@@ -242,7 +242,10 @@ u32 mg_arm_svc_call(u32 *regs, mg_addr *block, u32 on_block)
     memcpy(args, regs, sizeof(args));
     mg_atomic_add(&g_svc_calls, 1);
     if (on_block) mg_atomic_add(&g_svc_on_block, 1);
+    /* (Under way: a signal's handler run inside it is given words of its own for its calls, as the words are this call's.) */
+    block[MG_SC_BUSY]++;
     result = mg_bionic_syscall_raw(regs);
+    block[MG_SC_BUSY]--;
 #if MG_HOST_WINDOWS
     if (made && tp[1]) {
         mg_gthread *g = (mg_gthread *)tp[1];

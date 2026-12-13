@@ -750,6 +750,14 @@ bool mg_thread_interrupt(mg_thread *t)
     return pthread_kill(t->t, INTERRUPT_SIGNAL) == 0;
 }
 
+/* (The stack is not looked at here: mg_host.h. The core moves the guest's handler itself.) */
+bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
+{
+    (void)stack_lo;
+    (void)stack_hi;
+    return mg_thread_interrupt(t);
+}
+
 mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const char *name)
 {
     mg_thread *t = (mg_thread *)mg_alloc(sizeof(*t));

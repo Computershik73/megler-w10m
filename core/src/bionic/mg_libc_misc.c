@@ -6,6 +6,8 @@
 #include "../ld/mg_ld.h"
 #include "../ld/mg_ld_internal.h"
 #include "../run/mg_run.h"
+#include "../arm/mg_stubs.h"
+#include "../dvm/mg_dvm_internal.h"
 
 #include <stdio.h>
 
@@ -1711,6 +1713,7 @@ static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
 #define SIGSET_BITS (8 * (int)sizeof(gulong))
 #define SIG_RT_BIT(sig) (1u << ((sig) - 33))
 #define G_SA_SIGINFO 4u
+#define G_SA_ONSTACK 0x08000000u
 #define G_SA_RESTART 0x10000000u
 #define G_SA_NODEFER 0x40000000u
 
@@ -1735,8 +1738,24 @@ static mg_addr g_signal(int sig, mg_addr handler)
     return old;
 }
 
-static void call_handler(const g_sigaction *a, int sig)
+/* Whether `a` is on the thread's alternate signal stack (sigaltstack). */
+static bool on_altstack(const mg_gthread *t, mg_addr a)
 {
+    mg_addr lo = (mg_addr)t->altstack_sp;
+    return lo && a >= lo && a - lo < t->altstack_size;
+}
+
+typedef struct handler_call {
+    const g_sigaction *a;
+    int sig;
+} handler_call;
+
+/* The guest's handler called, on the stack the thread is on: what call_handler does, below. */
+static void handler_run(void *arg)
+{
+    const handler_call *c = (const handler_call *)arg;
+    const g_sigaction *a = c->a;
+    int sig = c->sig;
 #if MG_ARCH_ARM64
     /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register.) */
     void **tp = mg_tls_thread_pointer(), *x18 = tp[MG_TCB_X18];
@@ -1754,6 +1773,101 @@ static void call_handler(const g_sigaction *a, int sig)
 #if MG_ARCH_ARM64
     tp[MG_TCB_X18] = x18;
 #endif
+}
+
+#if MG_ARCH_ARM32
+typedef void (*handler_stack_fn)(void *arg, void (*fn)(void *), void *top);
+
+/*
+ * The handler moved where Linux runs it, on 32-bit ARM (the stub that changes stacks, mg_stubs.S's on_stack, is that
+ * processor's): false where nothing is to be moved, and call_handler calls it where it is.
+ *
+ * - One that asked for the thread's alternate signal stack (SA_ONSTACK) runs on it, from its top, unless the thread is on
+ *   it already (sigaltstack). Go's runtime sets up its own for each of its threads, its gsignal stack, and its handler
+ *   checks that it was given that stack: SIGURG, which it sends a thread to stop a goroutine (async preemption) and which
+ *   Megler now delivers, ran on the goroutine's stack, and the runtime threw "non-Go code set up signal handler without
+ *   SA_ONSTACK flag" -- WhatsApp's libgojni.so (its Psiphon tunnel, Go 1.26.5) ended so three seconds after its home screen
+ *   came up, each time (HP Elite x3, 0.1.0.886). The collector, which scans a stopped thread's stack from its sp up where sp
+ *   is within it, is told the part of the thread's own stack in use meanwhile (the runtime's outer stacks, as for Java's
+ *   on_more_stack in dvm/mg_dvm_interp.c).
+ *
+ * - One run inside a system call of a library's own led out to the core (arm/mg_stubs.S, mg_stub_svc_entry: Go's way to
+ *   the kernel) finds that call's words in the thread's block for system calls (ld/mg_tls.c, MG_TCB_SYSCALL) -- the way
+ *   back to its library, the guest's sp and flags -- and its frames, where the call is made on the block's stack. A call
+ *   of the handler's own by svc wrote its words over the first's, and on another stack than the block's made it from the
+ *   block's top, over the first's frames: the first then went back to the handler's place. So the handler is given words of
+ *   its own for its calls, 4 KB below where it is on the block's stack (or 1 KB below the words, where the first call is
+ *   on the thread's own), the block's stack below them its calls' -- and runs below them itself where it stays on the
+ *   block's stack.
+ */
+static bool handler_moved(handler_call *c)
+{
+    mg_gthread *t = mg_gthread_self();
+    void *stub = mg_stub(MG_STUB_ON_STACK);
+    void **tp = (void **)mg_guest_tp_get();
+    mg_addr here = (mg_addr)&t, top, at;
+    mg_addr *block = tp ? (mg_addr *)tp[MG_TCB_SYSCALL] : NULL, *sub = NULL;
+    bool alt = (c->a->flags & G_SA_ONSTACK) && t->altstack_sp && t->altstack_size && !on_altstack(t, here);
+    bool busy = block && block[MG_SC_BUSY] > 0;
+    bool on_block = busy && here >= block[MG_SC_BASE] && here < (mg_addr)block;
+    mg_dvm_thread *d = NULL;
+    int n = 0;
+    if (!stub || (!alt && !busy)) return false;
+    if (busy) {
+        at = (on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)7;
+        /* (Room for the handler's calls left, 32 KB at least; else they share the first's words, as before.) */
+        if (at >= block[MG_SC_LIMIT] + 32 * 1024) {
+            sub = (mg_addr *)at;
+            memset(sub, 0, MG_SC_WORDS * sizeof(mg_addr));
+            sub[MG_SC_OWN_LO] = block[MG_SC_OWN_LO];
+            sub[MG_SC_OWN_HI] = block[MG_SC_OWN_HI];
+            sub[MG_SC_LIMIT] = block[MG_SC_LIMIT];
+            sub[MG_SC_BASE] = block[MG_SC_BASE];
+        } else if (!alt) {
+            return false;
+        }
+    }
+    if (sub) tp[MG_TCB_SYSCALL] = sub;
+    if (!alt && !on_block) {
+        handler_run(c);
+    } else {
+        top = alt ? ((mg_addr)t->altstack_sp + t->altstack_size) & ~(mg_addr)7 : sub ? (mg_addr)sub : here - 4096;
+        if (alt && (d = mg_dvm_self_existing()) != NULL && (n = d->nouter) < DVM_C_STACKS && here >= d->stack_lo && here < d->stack_hi) {
+            d->outer_lo[n] = here - 512 > d->stack_lo ? here - 512 : d->stack_lo;
+            d->outer_hi[n] = d->stack_hi;
+            d->nouter = n + 1;
+        } else {
+            d = NULL;
+        }
+        if (alt) mg_atomic_add(&t->altstack_in, 1);
+        MG_GFN(handler_stack_fn, stub)(c, handler_run, (void *)top);
+        if (alt) mg_atomic_add(&t->altstack_in, -1);
+        if (d) d->nouter = n;
+    }
+    if (sub) tp[MG_TCB_SYSCALL] = block;
+    return true;
+}
+#endif
+
+/*
+ * A signal's handler called on the thread: where Linux would run it (handler_moved, 32-bit ARM's), or where the thread is.
+ * One the thread's interruption landed on its alternate signal stack for (mg_thread_interrupt_on, sig_kick) is on it.
+ */
+static void call_handler(const g_sigaction *a, int sig)
+{
+    handler_call c;
+    mg_gthread *t;
+    bool on;
+    c.a = a;
+    c.sig = sig;
+#if MG_ARCH_ARM32
+    if (handler_moved(&c)) return;
+#endif
+    t = mg_gthread_self();
+    on = t->altstack_sp && on_altstack(t, (mg_addr)&c);
+    if (on) mg_atomic_add(&t->altstack_in, 1);
+    handler_run(&c);
+    if (on) mg_atomic_add(&t->altstack_in, -1);
 }
 
 /*
@@ -2067,6 +2181,35 @@ MG_HOSTCB void mg_signals_check(void)
 /* The flag "no-interrupt": threads are only told where they wait, never stopped in the middle of guest code. */
 static bool g_sig_no_interrupt;
 
+/*
+ * The stack a thread's interruption is to land on (mg_thread_interrupt_on): its alternate signal stack, where the handler of
+ * the signal it runs first (as mg_signals_check takes them) asked for it (SA_ONSTACK), and the stack has room for the
+ * landing's frames too -- the core's, the handler's and the dispatch of the landing's exception on Windows: 16 KB. Go's
+ * gsignal stacks have 32. None otherwise: it lands where the thread is, and call_handler moves the handler itself.
+ */
+static void kick_stack(const mg_gthread *t, mg_addr *lo, mg_addr *hi)
+{
+    u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt;
+    mg_addr sp = (mg_addr)t->altstack_sp;
+    u32 size = t->altstack_size;
+    int sig = 0;
+    if (!sp || size < 16u * 1024u) return;
+    if (!ready && !ready_rt) {
+        ready = (u32)g_sig_shared & ~t->sig_blocked;
+        ready_rt = (u32)g_sig_shared_rt & ~t->sig_blocked_rt;
+    }
+    if (ready) {
+        sig = 1;
+        while (!(ready & SIG_BIT(sig))) sig++;
+    } else if (ready_rt) {
+        sig = 33;
+        while (!(ready_rt & SIG_RT_BIT(sig))) sig++;
+    }
+    if (!sig || g_sigs[sig].handler <= 1 || !(g_sigs[sig].flags & G_SA_ONSTACK)) return;
+    *lo = sp;
+    *hi = sp + size;
+}
+
 /* Whatever the thread is doing, it is told: woken where it waits, or interrupted where it runs guest code. */
 static void sig_kick(mg_gthread *t)
 {
@@ -2076,7 +2219,11 @@ static void sig_kick(mg_gthread *t)
     mg_futex_wake(&t->sig_park, true);
     if (addr) mg_futex_wake(addr, true);
     if (cond) mg_cond_broadcast(cond);
-    if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) mg_thread_interrupt(t->sig_thread);
+    if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
+        mg_addr lo = 0, hi = 0;
+        kick_stack(t, &lo, &hi);
+        mg_thread_interrupt_on(t->sig_thread, lo, hi);
+    }
 }
 
 /*
@@ -2658,17 +2805,42 @@ typedef struct g_stack_t {
     size_t size;
 } g_stack_t;
 
+/*
+ * sigaltstack, as Linux has it: SS_ONSTACK said while a handler runs on the stack (on_altstack, call_handler), which is not
+ * to be changed then (EPERM); SS_DISABLE takes it away -- Go's runtime gives its gsignal stack back so as a thread ends,
+ * whose memory goes back to its heap -- and a stack under MINSIGSTKSZ is refused (ENOMEM). A stack of SA_ONSTACK's
+ * handlers: call_handler, sig_kick.
+ */
+#define G_SS_ONSTACK 1
+#define G_SS_DISABLE 2
+#define G_MINSIGSTKSZ 2048u
 static int g_sigaltstack(const g_stack_t *ss, g_stack_t *old)
 {
     mg_gthread *t = mg_gthread_self();
+    bool on = t->altstack_in > 0 || on_altstack(t, (mg_addr)&t);
+    void *sp = ss ? ss->sp : NULL;
+    size_t size = ss ? ss->size : 0;
+    i32 flags = ss ? ss->flags : 0;
     if (old) {
         old->sp = t->altstack_sp;
         old->size = t->altstack_size;
-        old->flags = t->altstack_sp ? 0 : 2;       /* SS_DISABLE */
+        old->flags = !t->altstack_sp ? G_SS_DISABLE : on ? G_SS_ONSTACK : 0;
     }
     if (ss) {
-        t->altstack_sp = ss->sp;
-        t->altstack_size = (u32)ss->size;
+        if (on) {
+            mg_set_errno(GE_PERM);
+            return -1;
+        }
+        if ((flags & G_SS_DISABLE) || !sp) {
+            t->altstack_sp = NULL;
+            t->altstack_size = 0;
+        } else if (size < G_MINSIGSTKSZ) {
+            mg_set_errno(GE_NOMEM);
+            return -1;
+        } else {
+            t->altstack_size = (u32)size;
+            t->altstack_sp = sp;
+        }
     }
     return 0;
 }

@@ -200,8 +200,10 @@ typedef struct mg_gthread {
     char name[32];
     void *stack_lo, *stack_hi;
     void *cleanup;                     /* __pthread_cleanup_push's chain */
+    /* Its alternate signal stack (sigaltstack; NULL for none), and how many of its handlers run there now (mg_libc_misc.c). */
     void *altstack_sp;
     u32 altstack_size;
+    volatile i32 altstack_in;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
     volatile i32 sig_pending;          /* bit n-1: signal n is waiting for its handler */
     u32 sig_blocked;                   /* the thread's signal mask */
