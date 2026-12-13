@@ -7980,6 +7980,63 @@ static int camera_news(mg_jcamera *c, int want, int ms)
 
 static i32 camera_number(const u8 *p) { return (i32)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24); }
 
+static u8 camera_clamp(int v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+/*
+ * mg_jcamera_render_nv21 against the plain way, a pixel at a time (BT.601 video range, the pixel (dx, dy) of the result the
+ * picture's mirrored and turned): every byte of pictures of noise, for each turn with and without the mirror, at sizes that
+ * are and are not whole squares of the 32 x 32 it draws in, and at an odd size, which it draws a pixel at a time.
+ */
+static bool camera_render_exact(void)
+{
+    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 7, 5 } };
+    u32 seed = 12345;
+    bool ok = true;
+    size_t s;
+    for (s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        const int w = sizes[s][0], h = sizes[s][1], cw = (w + 1) / 2, ch = (h + 1) / 2;
+        u8 *nv21 = (u8 *)mg_alloc((size_t)(w * h + cw * ch * 2)), *got = (u8 *)mg_alloc((size_t)(w * h * 4)), *want = (u8 *)mg_alloc((size_t)(w * h * 4));
+        int i, r, m;
+        for (i = 0; i < w * h + cw * ch * 2; i++) {
+            seed = seed * 1103515245u + 12345u;
+            nv21[i] = (u8)(seed >> 16);
+        }
+        for (m = 0; m < 2; m++)
+            for (r = 0; r < 4; r++) {
+                const int bw = r % 2 ? h : w, bh = r % 2 ? w : h;
+                int dx, dy;
+                for (dy = 0; dy < bh; dy++)
+                    for (dx = 0; dx < bw; dx++) {
+                        int fx, fy, l, u, v;
+                        u8 *p = want + ((size_t)dy * (size_t)bw + (size_t)dx) * 4;
+                        switch (r) {
+                        case 1: fx = dy, fy = h - 1 - dx; break;
+                        case 2: fx = w - 1 - dx, fy = h - 1 - dy; break;
+                        case 3: fx = w - 1 - dy, fy = dx; break;
+                        default: fx = dx, fy = dy; break;
+                        }
+                        if (m) fx = w - 1 - fx;
+                        l = 298 * (nv21[fy * w + fx] - 16) + 128;
+                        v = nv21[w * h + ((fy / 2) * cw + fx / 2) * 2] - 128;
+                        u = nv21[w * h + ((fy / 2) * cw + fx / 2) * 2 + 1] - 128;
+                        p[0] = camera_clamp((l + 516 * u) >> 8);
+                        p[1] = camera_clamp((l - 100 * u - 208 * v) >> 8);
+                        p[2] = camera_clamp((l + 409 * v) >> 8);
+                        p[3] = 255;
+                    }
+                memset(got, 0, (size_t)(w * h * 4));
+                if (!mg_jcamera_render_nv21(nv21, w, h, got, bw, bh, bw * 4, r * 90, m == 1) || memcmp(got, want, (size_t)(w * h * 4))) {
+                    ok = false;
+                    say("  a %dx%d picture turned %d degrees%s is not drawn as a pixel at a time draws it", w, h, r * 90, m ? ", mirrored," : "");
+                }
+            }
+        free(nv21);
+        free(got);
+        free(want);
+    }
+    return ok;
+}
+
 /*
  * The cameras behind a Java app's android.hardware.Camera (drivers/mg_java_camera.c), over the stand-in for the shell's
  * (mg_camera_standin.c): what the cameras are, opening (refused, busy, no such camera), the stand-in's pictures held as
@@ -8049,6 +8106,15 @@ static void test_camera(void)
         }
     CHECK(all);
     CHECK(!mg_jcamera_render(c, bgra, 320, 240, 320 * 4, 90, false));
+    CHECK(camera_render_exact());
+    /* Held for a view: the same picture drawn from the copy, which stays as it was while the camera goes on. */
+    CHECK(mg_jcamera_view_size(c) == 0 && mg_jcamera_hold_view(c) && mg_jcamera_view_size(c) == (320 << 16 | 240));
+    {
+        u8 *a = (u8 *)mg_alloc(320 * 240 * 4);
+        CHECK(mg_jcamera_render(c, a, 240, 320, 240 * 4, 90, false) && mg_jcamera_render_view(c, bgra, 240, 320, 240 * 4, 90, false) &&
+              !memcmp(a, bgra, 320 * 240 * 4));
+        free(a);
+    }
     /* The next picture has a higher number. */
     news = camera_news(c, MG_JCAMERA_FRAME, 5000);
     CHECK((news & MG_JCAMERA_FRAME) && mg_jcamera_copy(c, nv21, 115200, 17) == 115200 && (second = camera_number(nv21)) > first && camera_nv21_right(nv21, 320, 240));
