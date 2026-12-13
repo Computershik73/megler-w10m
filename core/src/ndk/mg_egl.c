@@ -473,6 +473,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE 0x320B
 #define EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE 0x320F
 #define EGL_FEATURE_OVERRIDES_DISABLED_ANGLE 0x3467
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
 #define EGL_DEVICE_EXT 0x322C
 #define EGL_D3D11_DEVICE_ANGLE 0x33A1
 #define EGL_D3D_TEXTURE_ANGLE 0x33A3
@@ -561,6 +562,37 @@ typedef struct made_display {
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
 static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
+
+/*
+ * And features of ANGLE's turned on by the flags angle-enable-<name> (its FeaturesD3D's names: zeroMaxLodWorkaround,
+ * emulateIsnanFloat, rewriteUnaryMinusOperator...), to try one of its driver workarounds on a device it is not turned on for
+ * -- Subway Surfers' reflective trains hung the HP Elite x3's Adreno, for which this ANGLE has no workaround of its own
+ * (renderer11_utils.cpp names none for Qualcomm). At most eight; their names kept for the display's life.
+ */
+#define FEATURES_ON_MAX 8
+static char g_features_on_names[FEATURES_ON_MAX][64];
+static const char *g_features_on[FEATURES_ON_MAX + 1];
+static int g_features_on_count = -1;
+
+static void feature_on_flag(const char *rest, void *user)
+{
+    (void)user;
+    if (g_features_on_count >= FEATURES_ON_MAX || !rest[0]) return;
+    mg_strlcpy(g_features_on_names[g_features_on_count], rest, sizeof(g_features_on_names[0]));
+    g_features_on[g_features_on_count] = g_features_on_names[g_features_on_count];
+    g_features_on_count++;
+}
+
+static const char *const *features_on(void)
+{
+    if (g_features_on_count < 0) {
+        g_features_on_count = 0;
+        mg_flags_each("angle-enable-", feature_on_flag, NULL);
+        g_features_on[g_features_on_count] = NULL;
+        if (g_features_on_count) mg_info("egl: ANGLE's features turned on by the flags angle-enable-*: %d (the first: %s)", g_features_on_count, g_features_on[0]);
+    }
+    return g_features_on_count ? g_features_on : NULL;
+}
 
 /* Those features as words: "a, b and c". */
 static void features_off_text(char *out, size_t n)
@@ -684,14 +716,18 @@ static void make_display(made_display *m)
         mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
                 get_attrib ? ", without its " : "", get_attrib ? features : "");
         if (get_attrib) {
-            intptr_t attribs[16];
+            intptr_t attribs[24];
             size_t k = 0, n;
-            for (n = 0; tries[i].attribs[n] != EGL_NONE && k + 4 < MG_COUNT(attribs); n += 2) {
+            for (n = 0; tries[i].attribs[n] != EGL_NONE && k + 8 < MG_COUNT(attribs); n += 2) {
                 attribs[k++] = tries[i].attribs[n];
                 attribs[k++] = tries[i].attribs[n + 1];
             }
             attribs[k++] = EGL_FEATURE_OVERRIDES_DISABLED_ANGLE;
             attribs[k++] = (intptr_t)k_app_features_off;
+            if (features_on()) {
+                attribs[k++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+                attribs[k++] = (intptr_t)features_on();
+            }
             attribs[k] = EGL_NONE;
             d = get_attrib(EGL_PLATFORM_ANGLE_ANGLE, m->native, attribs);
         } else {
