@@ -20,7 +20,7 @@
 // It differs from AOSP's in what is this framework's to give:
 //  - isMultiProcessEnabled() is megler.WebViewFlags.multiProcess(): true only with the app's flag webview-multiprocess
 //    (Android 9 says true on every 64-bit phone and on a 32-bit one that is not "low RAM"; here the renderer apart is not
-//    finished, and an app's processes share one 2 GB of addresses on a 32-bit Megler). With true
+//    seen on a phone yet, and an app's processes share one 2 GB of addresses on a 32-bit Megler). With true
 //    the WebView adds --webview-sandboxed-renderer and binds its SandboxedProcessService0 as an isolated process of the
 //    app's (megler.Services); with false it runs the renderer on threads of the app's process (AwMainDelegate's
 //    --single-process), as WebView did before Android 8. Its GPU work is in-process in any case.

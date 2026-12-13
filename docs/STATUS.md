@@ -1227,9 +1227,9 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   in Chromium's own out-of-memory crash in the WebView of their ads (`libwebviewchromium.so+0x1f4c35a`). Since 2026-12-13 a
   fatal fault or abort() on a thread of one of the app's other processes ends that process alone, as on Android (the
   test app `isoproc`); the WebView's renderer in such a process of its own (Android 9's multiprocess WebView) is behind
-  the flag `webview-multiprocess` and not finished: under qemu Chromium stops the renderer before its ContentMain
-  (docs/JAVA.md, "The WebView", "Not finished"). It would not give the renderer addresses of its own on a phone: an app's
-  processes are scopes of one Windows process. Facebook (0.1.0.876, HP Elite x3) ended after two minutes
+  the flag `webview-multiprocess`: under qemu the test app `webview` passes with its renderer apart, ended
+  (onRenderProcessGone) and started again (docs/JAVA.md, "The WebView", "What it took"); not seen on a phone yet. It does
+  not give the renderer addresses of its own on a phone: an app's processes are scopes of one Windows process. Facebook (0.1.0.876, HP Elite x3) ended after two minutes
   of its feed on a 12 MB picture (`OutOfMemoryError: Bitmap 1520x2048`) with 365 MB free in stretches of 11 MB at most:
   pictures' pixels had come and gone among the heap's 1 MB segments at the bottom, each reserve had gone whole to one
   picture, and its 20 MB font was held six times over. Since then (not yet seen on a phone): bitmaps' pixels and the Java

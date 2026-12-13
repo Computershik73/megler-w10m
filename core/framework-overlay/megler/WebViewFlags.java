@@ -87,10 +87,10 @@ public final class WebViewFlags {
      * what it held goes back, and the app's WebViews are told onRenderProcessGone, as on Android. Else the renderer is
      * threads of the app's process (Chromium's --single-process), as WebView's was before Android 8.
      *
-     * Only with the app's flag webview-multiprocess for now, on every processor: the renderer apart does not get as far as
-     * Chromium's ContentMain yet (the browser stops it as soon as it is set up: docs/JAVA.md, "The WebView"). And here an
-     * app's processes are scopes of one Windows process, with one 2 GB of addresses on a 32-bit Megler: the renderer brings
-     * a second copy of libwebviewchromium.so (72 MB of them) where it had shared the app's.
+     * Only with the app's flag webview-multiprocess for now, on every processor: it passes the WebView test app under qemu
+     * and has not been seen on a phone (docs/JAVA.md, "The WebView"). And here an app's processes are scopes of one Windows
+     * process, with one 2 GB of addresses on a 32-bit Megler: the renderer brings a second copy of libwebviewchromium.so (72
+     * MB of them) where it had shared the app's.
      */
     public static synchronized boolean multiProcess() {
         if (sMulti == 0) {

@@ -6797,7 +6797,8 @@ glue then adds `--webview-sandboxed-renderer` and binds the WebView package's
 `android:externalService`) with `BIND_EXTERNAL_SERVICE`, which Android runs in
 an isolated process of the calling app, with the WebView's code. Here
 (`megler.WebViewFlags.multiProcess`) the answer is no unless the app's flag
-`webview-multiprocess` is set, on every processor. Chromium's `AwMainDelegate`
+`webview-multiprocess` is set, on every processor, until it has been seen on
+a phone. Chromium's `AwMainDelegate`
 then adds `--single-process`: the renderer is threads of the app's process,
 as WebView's was before Android 8, and the log says `multiprocess=false`.
 
@@ -6813,24 +6814,47 @@ app's 2 GB of addresses and brings its own copy of `libwebviewchromium.so` (72
 MB of them; its code's pages are shared with the browser's copy, its
 addresses are not).
 
-**Not finished (2026-12-13).** With the flag, under qemu: the glue says
-`multiprocess=true`, binds `SandboxedProcessService1` with instance names "0",
-"1"..., the process is made (its Application, `ChildProcessService` created,
-its own `libwebviewchromium.so` loaded through `WebViewLibraryLoader`), and a
-few seconds later Chromium's browser asks for the renderer's termination
-status and stops it (`ChildProcessLauncherHelperImpl.getTerminationInfoAndStop`),
-logging "Renderer process (30003) crash detected (code -1)": the renderer
-never reached `ContentMain`. Not found yet; looked at and ruled out: the
-binding race (fixed: a binding counts from bindService, `megler.Services`),
-the child's classpath check (fixed: the process has the WebView's
-`ApplicationInfo`), the descriptors (a `ParcelFileDescriptor` crosses a Parcel
-as a duplicate). Also seen: the child's `onCreate` loads its library on the
-app's main thread (Android runs it on the renderer's own main thread), and
-its `ChildProcessService` sets the default uncaught-exception handler, which
-here is the whole app's (`Thread` is the platform's, one for every scope),
-and kills its own pid. The test app `webview` has the run for it (the
-script's `multiprocess`: `mg_tests --java webview ... - 0 480x800@160
-multiprocess`), not yet in `tools/build-tests.sh`.
+**What it took (2026-12-13/14, under qemu).** Three things stood between
+the glue's bind and a page drawn by the renderer apart:
+
+- `PackageManager.getServiceInfo` did not know the WebView package's
+  services, and Chromium's launcher asks for `SandboxedProcessService0`
+  before it binds (NameNotFoundException);
+- a binding counted only once made on the main thread: Chromium binds its
+  renderer anew at each change of its importance and lets the old binding go
+  at once, and the process ended under the new one (`megler.Services`: a
+  binding counts from bindService, as Android's activity manager records it);
+- the renderer's end of the Mojo channel was the browser's own descriptor.
+  A Bundle went through a Parcel as the same objects, so the
+  `FileDescriptorInfo` of `setupConnection` held the browser's
+  `ParcelFileDescriptor`; the renderer answers (`IParentProcess`) within that
+  call here, the browser closed its copy, its end of the channel heard the
+  other closed, and it stopped the renderer as crashed ("Renderer process
+  crash detected (code -1)") before its `ContentMain`. A Bundle written into a
+  Parcel now has its descriptors duplicated, the copy owning them, as the
+  binder delivers them (`android/os/Parcel.java`, `withOwnDescriptors`).
+
+And for its end: an ended process kept its descriptors, so the browser never
+heard the renderer gone and waited for good on its synchronous compositor's
+call. Each descriptor now knows the process whose code made it or detached it
+(`ParcelFileDescriptor.detachFd`, `megler.Processes.claimDescriptor`), and the
+end of a process closes its own, a socket no live descriptor shares shut first
+(`mg_fd_close_process`): the app's WebViews are told `onRenderProcessGone`.
+Its renderer's process also sets the default uncaught-exception handler,
+which here is the whole app's (`Thread` is the platform's, one for every
+scope), and that handler kills its own pid; not changed yet. And its
+`onCreate` loads its library on the app's main thread (Android runs it on the
+renderer's own), which blocks the app's frames while it loads.
+
+The test app `webview` runs a second time with the flag (the script's
+`multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
+pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the
+process ends (some 150 MB of its mappings and its 72 MB library given back,
+26 descriptors closed), the WebView is told `onRenderProcessGone` (not a
+crash), and a new WebView's page comes from a new renderer process (78
+checks). Not seen on a phone yet; the flag stays the only way in until it is
+(and on a 32-bit phone the renderer's library costs 72 MB more of the app's
+2 GB).
 
 The WebView's `PackageInfo` lists its services from its manifest
 (`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer

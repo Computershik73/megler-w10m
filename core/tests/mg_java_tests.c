@@ -7845,7 +7845,7 @@ static int run_webview(void)
     CHECK(find_line("I/WebViewTest: glue ok", 0) >= 0);
     /*
      * The WebView's own word on how it runs: in this process, its renderer threads of the app's; in a run with the flag
-     * webview-multiprocess (the script's "multiprocess", not yet in tools/build-tests.sh) its renderer in an isolated process of the app's, the
+     * webview-multiprocess (the script's "multiprocess", the suite's second run) its renderer in an isolated process of the app's, the
      * WebView package's SandboxedProcessService0 in a scope over the WebView's APK with a library of its own
      * (megler.Processes.webView), as Android 9 runs it.
      */
