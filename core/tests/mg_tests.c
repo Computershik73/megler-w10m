@@ -570,7 +570,7 @@ static void test_wait_said(void)
 typedef struct hu_probe {
     volatile i32 go, spinning;
     volatile u64 waited, stopped, ran_at;
-    volatile u32 stops;
+    volatile u32 stops, wakes_before, wakes_after;
 } hu_probe;
 
 static MG_HOSTCB void hu_held(void *arg)
@@ -579,8 +579,11 @@ static MG_HOSTCB void hu_held(void *arg)
     volatile u32 n = 0;
     u64 waited, stopped;
     u32 stops;
-    /* 30 ms in a wait of the layer's, then running until told. */
+    /* 30 ms in a wait of the layer's, then running until told; the waits it came out of counted (mg_thread_wakes). */
+    p->wakes_before = mg_thread_wakes(mg_thread_current());
     mg_sleep_ns(30000000ull);
+    mg_sleep_ns(1000000ull);
+    p->wakes_after = mg_thread_wakes(mg_thread_current());
     mg_atomic_xchg(&p->spinning, 1);
     while (!mg_atomic_cas(&p->go, 1, 1)) n++;
     (void)n;
@@ -634,6 +637,22 @@ static void test_thread_held_up(void)
     CHECK(g_hu_joined);
     if (j) mg_thread_join(j);
     CHECK(p.waited >= 25000000ull && p.stops == (u32)stopped && stopped == 2 && p.stopped >= 35000000ull);
+    say("  its wakes: %u before its two sleeps, %u after", (unsigned)p.wakes_before, (unsigned)p.wakes_after);
+    CHECK(p.wakes_after == p.wakes_before + 2);
+#if MG_HOST_WINDOWS
+    {
+        /* A system call's stub named by ntdll's exports, as the processor's profile names the places its stops found. */
+        void *nt = mg_dl_sym(mg_dl_open("ntdll.dll"), "NtClose");
+        char fn[64];
+        mg_addr at = 0;
+        CHECK(nt != NULL);
+        if (nt) {
+            CHECK(mg_host_export_near((mg_addr)nt + 4, fn, sizeof(fn), &at));
+            say("  ntdll.dll's NtClose + 4 is named %s+0x%x", fn, (unsigned)((mg_addr)nt + 4 - at));
+            CHECK(!strcmp(fn, "NtClose") || !strcmp(fn, "ZwClose"));
+        }
+    }
+#endif
     /* The bench: started 50 times, each from mg_thread_start to its first instruction. */
     for (i = 0; i < 50; i++) {
         u64 from, took;

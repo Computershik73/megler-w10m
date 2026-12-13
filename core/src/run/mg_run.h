@@ -18,6 +18,8 @@ bool mg_run_active(void);
 bool mg_run_over(void);
 /* The app is not on the screen: what megler_set_paused last said. */
 bool mg_run_paused(void);
+/* The system timer's finer tick held or let go as the app is seen or heard (mg_run.c). */
+void mg_run_timer_check(void);
 const char *mg_run_last_error(void);
 void mg_run_set_error(const char *fmt, ...) MG_PRINTF(1, 2);
 void mg_run_touch(int phase, int pointer_id, float x, float y);
