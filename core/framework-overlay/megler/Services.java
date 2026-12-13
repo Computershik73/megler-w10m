@@ -54,8 +54,14 @@ public final class Services {
         if (s == null) {
             Processes.Scope process = Processes.of(c);
             if (process != null) {
-                s = (Service) process.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
-                s.meglerAttach(process.application());
+                // (made and created with its process's loader the thread's context class loader: Processes.InScope)
+                try (Processes.InScope in = new Processes.InScope(process.classLoader())) {
+                    s = (Service) process.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
+                    s.meglerAttach(process.application());
+                    synchronized (sRunning) { sRunning.put(c.name, s); }
+                    s.onCreate();
+                }
+                return s;
             } else {
                 // (one of an isolated split's: made by the split's class loader, on the split's context, as handleCreateService
                 // makes it -- megler.Splits)
@@ -83,7 +89,9 @@ public final class Services {
             try {
                 Service s = create(c);
                 synchronized (sRunning) { sStarted.add(c.name); }
-                s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id);
+                try (Processes.InScope in = new Processes.InScope(s.getClass().getClassLoader())) {
+                    s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id);
+                }
             }
             catch (Processes.Exited e) { throw e; }
             catch (Processes.Ended e) { android.util.Log.w("Megler", "service " + c.name + " not started: " + e.getMessage()); }
@@ -181,7 +189,8 @@ public final class Services {
                 Service s = create(c);
                 Intent with = Processes.forLoader(i, s.getClass().getClassLoader());
                 synchronized (sRunning) { sBound.put(conn, c.name); sBoundWith.put(conn, with); }
-                IBinder b = s.onBind(with);
+                IBinder b;
+                try (Processes.InScope in = new Processes.InScope(s.getClass().getClassLoader())) { b = s.onBind(with); }
                 ComponentName cn = new ComponentName(Native.packageName(), c.name);
                 if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn);
             }
@@ -256,6 +265,7 @@ public final class Services {
                 if (p == null) return;
                 IBinder b;
                 synchronized (p.services) {
+                  try (Processes.InScope in = new Processes.InScope(p.classLoader())) {
                     android.app.Service s = p.services.get(c.name);
                     if (s == null) {
                         s = (android.app.Service) p.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
@@ -266,6 +276,7 @@ public final class Services {
                     // (onBind once for a service, as Android asks it once and gives every binding that binder.)
                     if (!p.binders.containsKey(c.name)) p.binders.put(c.name, s.onBind(Processes.forLoader(i, p.classLoader())));
                     b = p.binders.get(c.name);
+                  }
                 }
                 synchronized (sIsolated) { sIsolated.put(conn, new Isolated(p, cn, run)); }
                 run.execute(() -> { if (b != null) conn.onServiceConnected(cn, b); else conn.onNullBinding(cn); });

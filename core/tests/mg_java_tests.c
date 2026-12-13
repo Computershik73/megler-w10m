@@ -7221,6 +7221,9 @@ static int run_procs(void)
     CHECK(wait_line(made, 0, 120) >= 0);
     procs_line(line, sizeof(line), far ? "near-service" : "far-service", other, own, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
+    /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
+       loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
+    CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
     procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
