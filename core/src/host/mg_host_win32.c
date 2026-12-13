@@ -7090,7 +7090,8 @@ bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
     if (best_fn < 0) return false;
     /* Its name: Nt's rather than Zw's where ntdll exports both at one address; an export by ordinal alone is #n. */
     for (k = 0; k < ex->NumberOfNames; k++) {
-        if (ords[k] != (WORD)best_fn) continue;
+        /* (Every export at that address: Nt and Zw are two functions of one place.) */
+        if (ords[k] >= ex->NumberOfFunctions || (funcs[ords[k]] & ~1u) != best) continue;
         if (!name[0] || (name[0] == 'Z' && name[1] == 'w')) mg_strlcpy(name, (const char *)(b + names[k]), size);
     }
     if (!name[0]) snprintf(name, size, "#%u", (unsigned)(ex->Base + (DWORD)best_fn));
