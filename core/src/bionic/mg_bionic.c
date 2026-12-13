@@ -1703,8 +1703,8 @@ void mg_bionic_cpu_trace_start(void)
  * at normal, as Android's nice 0 is (the default since 0.1.0.891). Windows runs the ready threads of the highest priority
  * and no other, where Linux gives a thread of a higher nice value a share of the processor and never nothing: below
  * normal, an app's threads waited for a core behind every thread at normal and above for as long as those were busy --
- * Telegram's Java threads from start() to run() 512 ms on average over its start, its first frame 29.3 s after the session
- * began; with the flag normal-priority, the same build and phone, 63 ms and 21.8 s (0.1.0.889, the HP Elite x3). The
+ * Telegram's Java threads from start() to run() 512 and 258 ms on average over two cold starts; with the flag
+ * normal-priority, the same build and phone, 63 ms (0.1.0.889, the HP Elite x3). The
  * shell's UI thread runs above normal for it, so that input still goes first (App.cpp). The flag normal-priority, which
  * turned this on before, is the default now.
  */
