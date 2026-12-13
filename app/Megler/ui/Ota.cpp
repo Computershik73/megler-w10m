@@ -426,18 +426,19 @@ constexpr uint64_t baseRoom = uint64_t(1024) << 20;
 
 /// A package of Megler to download the newer one in part from (a worker thread): of LocalState\update\base, or the one in
 /// Pictures\Megler this Megler was installed from (copied there over USB, or fetched with the browser), this Megler's own
-/// version first, else the newest older than `version`. Empty where there is none.
+/// version first, else the newest (one newer than the release serves as well: flags\ota-again offers an older release). Empty
+/// where there is none.
 struct Base {
     std::wstring path;
     std::string version, name;
     uint64_t size = 0;
 };
-std::optional<Base> findBase(const std::string& version) {
+std::optional<Base> findBase() {
     const std::string suffix = packageSuffix(), current = appPackage::meglerVersion();
     std::optional<Base> best;
     const auto consider = [&](const std::wstring& folder, const std::string& name, uint64_t size) {
         const std::string v = ownUpdate::versionInName(name, suffix);
-        if (v.empty() || appPackage::olderVersion(version, v) || !size) return;
+        if (v.empty() || !size) return;
         const std::wstring path = folder + L"\\" + widen(name);
         // This Megler's own first; else the newest.
         const bool better = !best || (v == current && best->version != current) ||
@@ -491,7 +492,7 @@ bool fetchInPart(const Found& f, const std::wstring& path) {
         shellLog::write("ota: GitHub says no SHA-256 of " + f.file + ": downloaded whole, not in part");
         return false;
     }
-    const std::optional<Base> base = findBase(f.version);
+    const std::optional<Base> base = findBase();
     if (!base) {
         shellLog::write("ota: no package of Megler is kept here to download " + f.file + " in part from: downloaded whole");
         return false;
