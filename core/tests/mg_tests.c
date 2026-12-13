@@ -10218,6 +10218,30 @@ static void test_weak_imports(void)
     CHECK_INT(FN(use, int (*)(void), "t_weakuse_strong")(), 77);
 }
 
+/*
+ * The system's libraries an app opens by name: those that are here open; those of whose functions none is here are not
+ * found, as on a phone without them -- the Neural Networks API and Vulkan, and the binder's NDK, which Chromium on an
+ * Android of API 29 or later takes to be there once it opens and calls through unlooked-at (Chrome 138's renderer called a
+ * null pointer, report #133).
+ */
+static void test_dlopen_system_libs(void)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    const char *(*dl_error)(void) = (const char *(*)(void))mg_bionic_find("dlerror");
+    static const char *const absent[] = { "libbinder_ndk.so", "libneuralnetworks.so", "libvulkan.so" };
+    size_t i;
+    say("dlopen: the system's libraries by name, those with nothing here not found");
+    CHECK(dl_open != NULL && dl_error != NULL);
+    if (!dl_open || !dl_error) return;
+    CHECK(dl_open("libandroid.so", 0) != NULL && dl_open("liblog.so", 0) != NULL);
+    for (i = 0; i < MG_COUNT(absent); i++) {
+        const char *e;
+        CHECK(dl_open(absent[i], 0) == NULL);
+        e = dl_error();
+        CHECK(e != NULL && strstr(e, absent[i]) != NULL && strstr(e, "not found") != NULL);
+    }
+}
+
 #if !MG_ARCH_ARM32
 /*
  * C++ exceptions thrown in one library and caught in another through libc.so's unwinder (bionic/mg_unwind.c): libt_cxx.so
@@ -11997,6 +12021,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_guest_kinds(libdir);
     test_unresolved_imports();
     test_weak_imports();
+    test_dlopen_system_libs();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif
