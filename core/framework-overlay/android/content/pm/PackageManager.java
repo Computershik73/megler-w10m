@@ -77,6 +77,8 @@
 // gives those of another app the phone has, read from its APK: Google Play services' injected location settings, which
 // Android's Settings reads through PackageItemInfo.loadXmlMetaData, were looked up in the app's own resources, and Settings >
 // Location ended on Resources$NotFoundException. getXml answers null, as Android's, where the package or the XML is not there.
+// And getServiceInfo knows the WebView package's renderer services (android.webkit.WebViewFactory.meglerRendererService):
+// Chromium's child process launcher asks for SandboxedProcessService0 before it binds it, and ended on NameNotFoundException.
 package android.content.pm;
 
 import android.content.ComponentName;
@@ -284,7 +286,7 @@ public class PackageManager {
     public ActivityInfo getReceiverInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getReceiverInfo(c, (int) flags.getValue()); }
     public ProviderInfo getProviderInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getProviderInfo(c, (int) flags.getValue()); }
     public ActivityInfo getReceiverInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component r : megler.Manifest.receivers) if (r.name.equals(c.getClassName())) return activity(r); throw new NameNotFoundException(c.toString()); }
-    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { ServiceInfo speech = megler.Speech.serviceInfo(c); if (speech != null) return speech; ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external; ServiceInfo other = otherService(c); if (other != null) return other; for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
+    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { ServiceInfo speech = megler.Speech.serviceInfo(c); if (speech != null) return speech; ServiceInfo web = android.webkit.WebViewFactory.meglerRendererService(c); if (web != null) return new ServiceInfo(web); ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external; ServiceInfo other = otherService(c); if (other != null) return other; for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
     public ServiceInfo getServiceInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getServiceInfo(c, (int) flags.getValue()); }
     public ProviderInfo getProviderInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(c.getClassName())) return provider(p); throw new NameNotFoundException(c.toString()); }
     public ProviderInfo resolveContentProvider(String authority, int flags) {
