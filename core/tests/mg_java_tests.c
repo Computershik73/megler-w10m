@@ -4604,7 +4604,9 @@ static int run_lvlclient(void)
         /* The Play Store's side: the visit taken up, its service bound. */
         lvl_append("1.events", "{\"taken\":true}\n{\"bound\":true}\n");
         expect_line("I/LvlClientTest: connected ok", &at, 60);
-        CHECK(find_line("I/MeglerPlayLicensing: visit 1: the Play Store's licensing service is bound; 1 connections told", 0) >= 0);
+        /* (with how long after the Play Store's start, in the log for tuning the waits) */
+        CHECK(find_line("I/MeglerPlayLicensing: visit 1: the Play Store's licensing service is bound, ", 0) >= 0
+              && find_line(" ms after the Play Store was started; 1 connections told", 0) >= 0);
         /* Check 1, as LVL asks: its nonce and package as the app gave them; answered LICENSED with data the server signed. */
         CHECK(lvl_ask(1, 1, line, sizeof(line)));
         CHECK(strstr(line, "\"package\":\"" LVL_CLIENT "\"") != NULL && strstr(line, "\"v2\"") == NULL);

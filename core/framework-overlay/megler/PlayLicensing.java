@@ -230,11 +230,10 @@ public final class PlayLicensing {
                     return false;
                 }
             }
+            // (a visit that cannot be made fails this bind: its connection is never told, as on Android when bindService
+            // answers false -- the connections waiting before are told of the stand-in, as dead() tells them)
+            if ((sState != ASKED || sLate) && !visit(dir, app, "a bind")) return false;
             sWaiting.add(conn);
-            if ((sState != ASKED || sLate) && !visit(dir, app, "a bind")) {
-                sWaiting.remove(conn);
-                return false;
-            }
             tick();
         }
         return true;
