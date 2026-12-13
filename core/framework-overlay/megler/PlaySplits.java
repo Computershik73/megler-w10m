@@ -948,7 +948,7 @@ public final class PlaySplits {
             if (over) {
                 synchronized (PlaySplits.class) {
                     sFollowed.remove(id);
-                    if (confirmable(end)) sConfirmable.put(id, this);
+                    if (confirmable(end) && confirmFile(end) != null) sConfirmable.put(confirmFile(end), this);
                 }
                 Log.i(TAG, "request " + id + " is over, " + (android.os.SystemClock.uptimeMillis() - started) + " ms after it was started");
                 if (background) letGo(pkg);
@@ -1322,8 +1322,17 @@ public final class PlaySplits {
         return android.app.PendingIntent.getActivity(context, c.getString("file").hashCode(), i, 0x04000000 /* FLAG_IMMUTABLE */);
     }
 
-    /** The requests that ended asking for the user's confirmation, by number: followed again once the app shows it (confirming). */
-    private static final HashMap<Integer, Follow> sConfirmable = new HashMap<>();
+    /** The requests that ended asking for the user's confirmation, by the confirmation's file: followed again once the app
+     *  shows it (confirming). */
+    private static final HashMap<String, Follow> sConfirmable = new HashMap<>();
+
+    /** The file of the confirmation a request's line asks for, or null. */
+    private static String confirmFile(JSONObject e) {
+        JSONObject state = e != null ? e.optJSONObject("state") : null;
+        JSONArray c = state != null ? state.optJSONArray("user_confirmation_intent") : null;
+        JSONObject o = c != null ? c.optJSONObject(1) : null;
+        return o != null ? o.optString("file", null) : null;
+    }
 
     /**
      * PhoneApps.startWith: the app starts the Play Store's confirmation it was given -- the Play Store comes in front with it,
@@ -1334,10 +1343,9 @@ public final class PlaySplits {
         String path = i != null ? i.getStringExtra(CONFIRM_EXTRA) : null;
         if (path == null) return false;
         String name = new File(path).getName();
-        int id;
-        try { id = Integer.parseInt(name.substring(0, name.indexOf('.'))); } catch (RuntimeException e) { return true; }
         synchronized (PlaySplits.class) {
-            Follow done = sConfirmable.remove(id);
+            Follow done = sConfirmable.remove(name);
+            int id = done != null ? done.id : -1;
             if (done == null || sFollowed.containsKey(id)) {
                 Log.i(TAG, "the app shows the Play Store's confirmation " + name + (done == null ? "; its request is followed no longer in this run" : ""));
                 return true;
