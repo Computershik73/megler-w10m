@@ -20,12 +20,14 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
+#include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
 #include "shell/ScreenSaver.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
+#include "ui/AfterUpdate.h"
 #include "ui/AppShell.h"
 #include "ui/GooglePlay.h"
 #include "ui/Ota.h"
@@ -396,6 +398,27 @@ private:
                            (suffix.empty() ? t("settings.updates.footer.none") : t("settings.updates.footer", {{"file", "Megler_<version>_" + suffix + ".appx"}})) +
                                " " + t("settings.updates.footer.checked") +
                                (platform::isXbox() ? std::string() : " " + t("settings.updates.footer.browser")));
+    }
+
+    /// After a Megler Update (ui/AfterUpdate.h, shell/AfterUpdate.h): every app made by another Megler updated by itself at the
+    /// first start of a new Megler, or only those the testers' list names; and what the list names.
+    UIElement afterUpdateSection() {
+        using megler::app::afterUpdate::Scope;
+        const bool listed = ui::afterUpdate::scope() == Scope::listed;
+        std::vector<UIElement> rows;
+        rows.push_back(choice(t("settings.afterUpdate.all"), t("settings.afterUpdate.all.detail"), !listed,
+                              [this] { put(settings::afterUpdate, std::string(megler::app::afterUpdate::settingAll)); }));
+        rows.push_back(choice(t("settings.afterUpdate.listed"), t("settings.afterUpdate.listed.detail", {{"file", megler::app::afterUpdate::listPlace}}), listed,
+                              [this] { put(settings::afterUpdate, std::string(megler::app::afterUpdate::settingListed)); }));
+        const std::vector<std::string> names = ui::afterUpdate::listed();
+        std::string list;
+        for (const auto& n : names) list += (list.empty() ? "" : ", ") + n;
+        const bool there = picturesDiag::updateList() == picturesDiag::List::read;
+        return listSection(t("settings.afterUpdate"), rows,
+                           t("settings.afterUpdate.footer") + " " +
+                               (!there ? t("settings.afterUpdate.noList", {{"file", megler::app::afterUpdate::listPlace}})
+                                       : names.empty() ? t("settings.afterUpdate.emptyList", {{"file", megler::app::afterUpdate::listPlace}})
+                                                       : plural("settings.afterUpdate.list", (long long)names.size(), {{"file", megler::app::afterUpdate::listPlace}, {"apps", list}})));
     }
 
     /// Apps' Storage is Megler's own alone: not an app's settings, nor in an app's own package, nor on an Xbox, where the
@@ -1002,6 +1025,7 @@ private:
         if (!forApp()) add(column, themeSection());
         if (!forApp()) add(column, screenSaverSection());
         if (!forApp() && !appPackage::isSingleApp()) add(column, updatesSection());
+        if (!forApp() && !appPackage::isSingleApp()) add(column, afterUpdateSection());
         // Compatibility reports (ui/ReportScreen.h): on or off, the Windows Hello key, the queue.
         if (!forApp() && !appPackage::isSingleApp()) add(column, reportsSettingsSection(shell_, [this] { rebuild(); }));
         storageNow_ = nullptr;

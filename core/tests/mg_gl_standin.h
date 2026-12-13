@@ -137,6 +137,8 @@ void mg_gl_standin_set_mesa_sharing(bool on);
 void *mg_gl_standin_image_display(void);
 /* The features of ANGLE's the app's display was asked to be made without, by name, separated by spaces ("" for none). */
 const char *mg_gl_standin_app_features_off(void);
+/* And those asked to be turned on (mg_egl.c, features_on: the flags angle-enable-<name>). */
+const char *mg_gl_standin_app_features_on(void);
 bool mg_gl_standin_shared(void *share_handle, const u8 **rgba, int *width, int *height);
 
 #ifdef __cplusplus

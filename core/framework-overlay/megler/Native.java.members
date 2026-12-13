@@ -135,6 +135,11 @@
     /** Another app the phone has, started: its package, and its activity's class or null for its launcher activity. */
     public static native boolean launchApp(String packageName, String activity);
     /**
+     * Another app the phone has, started out of sight for a request of this app's (megler_system_host.background_app): what
+     * MEGLER_BACKGROUND_START (1), _STATE (2) or _END (0) answers -- for STATE, -1 failed, 0 none, 1 opening, 2 open.
+     */
+    public static native int backgroundApp(String packageName, String request, int what);
+    /**
      * The activity another app asked this one for (megler_start_activity) that the app has not been handed yet, taken: what
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.
      */
@@ -153,6 +158,8 @@
     /** The isolated process of class scope `scope` has ended (megler.Processes.end): the core stops its threads and gives back
      *  its own copies of the native libraries and what they mapped, as Android's kernel does (mg_bionic_end_process). */
     public static native void processEnded(int scope);
+    /** Descriptor `fd` is the process of class scope `scope`'s own from now on (0: the app's own), as one handed to it is: its end closes it. */
+    public static native void fdProcess(int fd, int scope);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.

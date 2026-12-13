@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The test app for databases (tools/build-test-app.sh): one Activity that goes through android.database.sqlite as an app does and says in the
      log how each step went. The test runs it twice: what the first run left in its database must be there for the second. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.data" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.data" android:versionCode="1" android:versionName="1.0" android:installLocation="internalOnly">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
     <!-- The phone's text messages and calls (Main's phoneEvents): Android gives them to an app that holds these. READ_CALL_LOG
          asked for as WhatsApp asks for it, for Android 6 and later only. -->
@@ -85,8 +85,10 @@
         <!-- A translucent activity over Main, as TikTok Lite's consent dialog is (Main's "translucent-over", F11). -->
         <activity android:name=".Main$Clear" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
         <!-- An activity of no class, as those of a feature module that is not installed are: an Instrumentation of the app's own
-             makes Main$Stand for its name (Main's "instrumentation-replaced", F10), as TikTok Lite's "mini" app does. -->
-        <activity android:name=".Main$Absent" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+             makes Main$Stand for its name (Main's "instrumentation-replaced", F10), as TikTok Lite's "mini" app does. Its parent
+             is Main, for a TaskStackBuilder's back stack made from the manifest (Main's "task-stack-builder"). -->
+        <activity android:name=".Main$Absent" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false"
+                  android:parentActivityName=".Main" />
         <!-- Screens an implicit intent reaches only while they are on, as Android's Settings finds its own tiles (Main's
              "disabled-activities"): off in the manifest, on, and off by a boolean resource. No classes: none is started. -->
         <activity android:name=".Main$TileOff" android:enabled="false" android:exported="false">

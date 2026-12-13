@@ -56,6 +56,18 @@ public class Application extends android.content.ContextWrapper implements andro
         attachBaseContext(base);
         if (mLoadedApk == null) mLoadedApk = ActivityThread.meglerPackageInfoOf(base);
     }
+    /*
+     * Android's hidden attach, which LoadedApk.makeApplication calls through Instrumentation.newApplication: attached to the
+     * base context, its mLoadedApk then the package's of the ContextImpl under that context (megler.ContextImpl.mPackageInfo).
+     * Packers that make the app's own Application in place of theirs call it themselves, by reflection or JNI
+     * (GetMethodID "attach"), on a context of the package; it was not here, and the real Application stayed without a base
+     * context ("ContextWrapper with no base context: com.netease.cloudmusic.common.ApplicationWrapper" under NetEase's Yidun
+     * wrapper, 0.1.0.884) -- whether it is what that wrapper asks for is not known.
+     */
+    final void attach(Context context) {
+        attachBaseContext(context);
+        mLoadedApk = megler.ContextImpl.packageInfoOf(context);
+    }
     public static void meglerSet(Application a) { sApp = a; }
     public static Application meglerGet() { if (sApp == null) { sApp = new Application(); sApp.meglerAttach(megler.ContextImpl.app()); } return sApp; }
     public ArrayList<ActivityLifecycleCallbacks> meglerLifecycleCallbacks() { return mCallbacks; }

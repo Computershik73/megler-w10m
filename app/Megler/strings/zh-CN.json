@@ -440,6 +440,17 @@
   "settings.updates.footer.none": "Megler 的新版本来自其在 GitHub 上的发布（Computershik73/megler-w10m），每个安装包对应一种 Windows 和处理器：没有适用于此设备的安装包。",
   "settings.updates.footer.checked": "下载的内容会与 GitHub 提供的 SHA-256 进行核对，然后像复制到 Pictures\\Megler 的更新一样进行安装。",
   "settings.updates.footer.browser": "如果下载太慢，可以使用「在浏览器中」（在更新提示和下载对话框中都有）：它会提供安装包的直接链接供浏览器使用，并说明文件应放在哪里：Pictures\\Megler，Megler 会在那里找到它，Windows 会在安装时对其进行校验。",
+  "settings.afterUpdate": "Megler 更新之后",
+  "settings.afterUpdate.all": "更新所有应用",
+  "settings.afterUpdate.all.detail": "新版 Megler 首次启动时，会为每个由其他 Megler 制作的应用自动开始「全部更新」",
+  "settings.afterUpdate.listed": "仅更新列表中的应用",
+  "settings.afterUpdate.listed.detail": "只有 {file} 中列出的应用会自动更新；其他应用等待「全部更新」或其自己的「更新」",
+  "settings.afterUpdate.footer": "由旧版 Megler 制作的应用在更新之前仍照常运行。该列表供测试人员使用：每行一个 Android 包名，通过 USB 放到手机上。如果这里未作选择，Megler 会更新所有应用，除非手机上有该列表。",
+  "settings.afterUpdate.noList": "此手机上没有 {file}：选择「仅更新列表中的应用」时，不会自动更新任何应用。",
+  "settings.afterUpdate.emptyList": "{file} 中没有列出任何应用：选择「仅更新列表中的应用」时，不会自动更新任何应用。",
+  "settings.afterUpdate.list": {
+    "other": "{file} 列出了 {n} 个应用：{apps}。"
+  },
   "settings.storage": "应用存储",
   "settings.storage.way.phone": "手机的「设置」›「系统」›「存储」",
   "settings.storage.way.pc": "Windows 的「设置」›「系统」›「存储」",
@@ -599,6 +610,7 @@
   "settings.files.app": "apps：该应用的私有文件 · megler.log：日志",
   "settings.files": "apks：应用库 · apps：每个应用的文件和存档 · megler.log、megler-probe.log、megler-selftest.log：日志",
   "app.startFailed": "Megler 无法启动：{why}\n\n其日志（Megler 的 LocalState 文件夹中的 megler.log）中有更多信息。",
+  "app.busyInBackground": "此应用正在后台响应另一个应用的请求，稍后即会打开。",
   "log.files": "LocalState\\megler.log · 上一次运行：megler.prev.log",
   "log.saveAll": "保存所有日志",
   "log.saveAll.detail": "将 Megler 和每个应用的日志保存到一个 ZIP 文件中，用于报告问题。",
@@ -678,6 +690,8 @@
   "ota.progress.installing.xbox": "{file} 已下载并校验，Windows 正在安装它。Windows 接手安装时会关闭 Megler，需要几分钟：之后请重新打开 Megler。",
   "ota.progress.coming": "正在从 GitHub 下载 {file}。之后 Megler 会校验并安装它，在 Windows 安装期间 Megler 会关闭：之后请重新打开 Megler。在此期间请让 Megler 保持在屏幕上：Windows 可能会暂停未显示的应用，连同其下载一起。",
   "ota.progress.coming.phone": "正在从 GitHub 下载 {file}。之后 Megler 会校验并安装它，在 Windows 安装期间 Megler 会关闭：之后请重新打开 Megler。在此期间请让 Megler 保持在屏幕上并保持手机开机：Windows 可能会暂停未显示的应用，连同其下载一起。",
+  "ota.delta.part": "只下载有变化的部分：{size}，整个包为 {full}；其余部分取自安装此 Megler 时所用的包。",
+  "ota.delta.assembling": "正在用已下载的部分和安装此 Megler 时所用的包组装新包并校验：{percent}%。",
   "ota.progress.browser": "如果下载太慢，「在浏览器中」会说明如何改用浏览器获取该文件。",
   "common.next": "下一步",
   "separate.keeping": "正在保存 {name} 的副本…",
@@ -730,6 +744,12 @@
   },
   "afterUpdate.waitsForApp": {
     "other": "手机上有 {n} 个应用需要用此 Megler 更新。在 Megler 中运行的应用关闭后，「全部更新」会自动开始。"
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "other": "列表中有 {n} 个应用需要用此 Megler 更新。手机开始充电或电量超过 {minimum}% 后（当前为 {percent}%），它们会自动更新：如果 Windows 替换应用安装包期间手机没电，可能会导致应用无法启动。"
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "other": "列表中有 {n} 个应用需要用此 Megler 更新。在 Megler 中运行的应用关闭后，它们会自动更新。"
   },
   "googlePlay.title": "Google Play？",
   "googlePlay.message": "Megler 带有 Google Play 服务和 Google Play 商店。有了它们，应用可以使用 Google 帐户登录，并从 Google Play 安装。Megler 现在会安装这两者，在 Google Play 服务安装完成之前，应用会使用 microG 运行。\n\n如果不安装，应用会使用 microG 运行，占用的内存要少得多。之后仍可以从「应用库」安装 Google Play 服务。",

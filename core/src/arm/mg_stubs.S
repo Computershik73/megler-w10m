@@ -349,6 +349,30 @@ mg_slot_svc_call:
 mg_slot_svc_teb:
     .word   0
 
+@ void signal_call(void (*handler)(int, void *, void *), int sig, void *info, void *uc)
+@ A guest signal's handler called with r0..r2 its arguments, and everything a function is to keep -- r4-r11, d8-d15,
+@ FPSCR -- kept here whatever the handler does, as the kernel's sigreturn puts back every register: a handler need not
+@ keep them. Go's runtime's cgoSigtramp does not: it puts runtime.sigtramp's address into r11 before it saves anything,
+@ and mg_signals_check, whose r11 held the process's waiting signals' word, wrote through it into libgojni.so's code
+@ (WhatsApp, HP Elite x3, 0.1.0.887). The handler may be ARM or Thumb code (bit 0); sp is the caller's, 8-aligned.
+    .align 2
+    .global mg_stub_signal_call
+    .thumb_func
+mg_stub_signal_call:
+    push    {r4-r12, lr}
+    vpush   {d8-d15}
+    vmrs    r4, fpscr
+    push    {r4, r5}
+    mov     r12, r0
+    mov     r0, r1
+    mov     r1, r2
+    mov     r2, r3
+    blx     r12
+    pop     {r4, r5}
+    vmsr    fpscr, r4
+    vpop    {d8-d15}
+    pop     {r4-r12, pc}
+
     .align 2
     .global mg_stub_end
 mg_stub_end:

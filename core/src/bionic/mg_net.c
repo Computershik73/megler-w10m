@@ -1942,6 +1942,8 @@ static int g_shutdown(int fd, int how)
     return e ? fail(e) : 0;
 }
 
+int mg_net_shutdown_fd(int fd) { return g_shutdown(fd, 2); }
+
 static int name_of(int fd, void *addr, u32 *len, bool peer)
 {
     mg_sockaddr a;

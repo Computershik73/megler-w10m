@@ -202,6 +202,9 @@ public final class AppRunner {
         try { Thread.class.getMethod("setUncaughtExceptionPreHandler", Thread.UncaughtExceptionHandler.class).invoke(null, uncaught.logging); }
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
+        // As RuntimeInit.commonInit: the system property http.agent, the user agent HttpURLConnection and apps' own clients send.
+        // It was not set, and TikTok 37's start read it and ended on its null (NetWorkInjectImpl.getUserAgentString).
+        if (System.getProperty("http.agent") == null) System.setProperty("http.agent", defaultUserAgent());
         Manifest.read();
         // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
@@ -233,7 +236,12 @@ public final class AppRunner {
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
         // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
-        // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
+        // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
+        ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
+        // As Android's handleBindApplication, before the app's code can make anything of TLS: the user's folder of authorities
+        // for conscrypt's TrustedCertificateStore (AndroidCAStore's "user:" aliases, megler.UserCerts), and the app's network
+        // security configuration.
+        UserCerts.bind();
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
         // own here, begin with them so (megler.Processes.providersReady).
@@ -310,6 +318,17 @@ public final class AppRunner {
         // was taken before the Application was made, which runs in that activity's process; one that came while it was made
         // is taken now, as before, and its activity runs in its own process's scope where that is another.)
         if (request == null) request = Native.requestedActivity();
+        // Started out of sight for another app's request (MEGLER_BACKGROUND_PREFIX: the shell started this package in the
+        // background, megler_system_host.background_app): as Android starts a process for a service another app binds, no
+        // activity -- the request alone is taken up, from the main loop, and nothing is shown. (docs/PLAY-LICENSING.md)
+        if (request != null && request.startsWith(BACKGROUND) && relayed(request.substring(BACKGROUND.length()))) {
+            final String alone = request.substring(BACKGROUND.length());
+            sBackground = true;
+            android.util.Log.i("Megler", "started in the background for another app's request (" + alone + "): no activity is started");
+            sHandler.post(() -> startRequested(alone));
+            Looper.loop();
+            return;
+        }
         // (An app's requests for its feature modules, or its licence checks, which the Play Store is started for, are no
         // activity: taken up from the main loop after the launcher's activity, as they were before, megler.PlaySplits and
         // megler.PlayLicensing.)
@@ -626,7 +645,8 @@ public final class AppRunner {
      * activity in its place after it: itself, or the one made again.
      */
     static Activity ensureConfiguration(Activity a, int to) {
-        android.content.res.Configuration was = a.meglerCurrentConfig(), now = Screen.configuration();
+        /* (the system's configuration, as Android compares it: a language the app set in its own resources is no change) */
+        android.content.res.Configuration was = a.meglerSystemConfig(), now = Screen.system();
         if (was == null || a.isFinishing() || a.isDestroyed()) return a;
         /* Developer options' Don't keep activities (megler.PhoneSettings): one that was stopped comes back made again from the
            state it saved, as Android, which destroyed it as it stopped, makes it then. */
@@ -638,7 +658,7 @@ public final class AppRunner {
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
         if ((Screen.relaunchFor(changes, was, now) & ~handled) != 0) return relaunch(a, changes, to);
-        a.meglerConfigurationChanged(now, (changes & ~handled) == 0);
+        a.meglerConfigurationChanged(Screen.configuration(), (changes & ~handled) == 0);
         return a;
     }
 
@@ -710,6 +730,8 @@ public final class AppRunner {
      * manifest has the activity and exports it, as Android requires of a component another app starts.
      */
     public static void startRequested(String request) {
+        // (a request another app's process started this one for out of sight: taken up as any, the process shown or not)
+        if (request != null && request.startsWith(BACKGROUND)) request = request.substring(BACKGROUND.length());
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
@@ -728,6 +750,25 @@ public final class AppRunner {
        exports it (as requested below starts it); null otherwise. Read before the request's intent is. */
     /* Whether another app's request is no activity's name but the word that an app has requests for the Play Store -- its
        feature modules (megler.PlaySplits) or its licence checks (megler.PlayLicensing). */
+    /** RuntimeInit.getDefaultUserAgent: "Dalvik/2.1.0 (Linux; U; Android 14; Pixel Build/AP1A)", of the phone Build says. */
+    static String defaultUserAgent() {
+        StringBuilder b = new StringBuilder(64).append("Dalvik/").append(System.getProperty("java.vm.version", "2.1.0")).append(" (Linux; U; Android ");
+        String release = android.os.Build.VERSION.RELEASE;
+        b.append(release != null && !release.isEmpty() ? release : "1.0");
+        String model = android.os.Build.MODEL;
+        if ("REL".equals(android.os.Build.VERSION.CODENAME) && model != null && !model.isEmpty()) b.append("; ").append(model);
+        String id = android.os.Build.ID;
+        if (id != null && !id.isEmpty()) b.append(" Build/").append(id);
+        return b.append(')').toString();
+    }
+
+    /** megler.h's MEGLER_BACKGROUND_PREFIX: what the shell puts before a request it started this package out of sight for. */
+    static final String BACKGROUND = "megler.background:";
+    /** This process was started out of sight for another app's request, and has no activity of its own (run). */
+    private static volatile boolean sBackground;
+    /** Whether this process was started out of sight for another app's request (megler.PlayLicensing, megler.PlaySplits). */
+    public static boolean startedInBackground() { return sBackground; }
+
     private static boolean relayed(String request) {
         return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
     }
@@ -1107,7 +1148,15 @@ public final class AppRunner {
     }
     /** The finished activities not stopped yet, stopped and destroyed now: before the app ends. */
     private static void endPending() { for (Runnable r : new ArrayList<>(sEnding)) r.run(); }
-    public static void finishAll() { sHandler.post(() -> { while (!sStack.isEmpty()) finishNow(top(), false); endPending(); }); }
+    public static void finishAll() {
+        sHandler.post(() -> {
+            // (a process started in the background for another app's request has no activity to end with: it ends now)
+            final boolean none = sStack.isEmpty();
+            while (!sStack.isEmpty()) finishNow(top(), false);
+            endPending();
+            if (none && sBackground) Native.exit();
+        });
+    }
     /*
      * Activity.finishAffinity(), as Android's ActivityStack.finishActivityAffinityLocked: the activity and those under it of
      * its task affinity (android:taskAffinity, the package's unless the manifest names another) go, together; those it

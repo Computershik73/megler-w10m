@@ -1541,6 +1541,61 @@ bool mg_dvm_monitor_exit(mg_jobj *o)
     return true;
 }
 
+/* The gate parked threads leave their wait through while a collection's stop holds them (mg_dvm_thread.parked). */
+static mg_lock g_park_lock = MG_LOCK_INIT;
+static mg_cond g_park_cond = MG_COND_INIT;
+
+bool mg_dvm_park_hold(mg_dvm_thread *t) { return mg_atomic_cas(&t->parked, 1, 2) == 1; }
+
+void mg_dvm_park_release(mg_dvm_thread *t)
+{
+    mg_lock_acquire(&g_park_lock);
+    mg_atomic_cas(&t->parked, 2, 1);
+    mg_cond_broadcast(&g_park_cond);
+    mg_lock_release(&g_park_lock);
+}
+
+/*
+ * Out of the parked state, 1 to 0; while a stop holds the thread (2), it waits for the stop to let it go -- with the
+ * monitor's lock let go meanwhile, taken again after, as wait() takes it again anyway: the collector's threads may want it.
+ */
+static void park_leave(mg_dvm_thread *self, monitor *m)
+{
+    if (mg_atomic_cas(&self->parked, 1, 0) == 1) return;
+    mg_lock_release(&m->mu);
+    mg_lock_acquire(&g_park_lock);
+    while (mg_atomic_cas(&self->parked, 1, 0) != 1) mg_cond_wait(&g_park_cond, &g_park_lock);
+    mg_lock_release(&g_park_lock);
+    mg_lock_acquire(&m->mu);
+}
+
+/*
+ * wait()'s wait, parked: the callee-saved registers into the thread's record, the stack from here up left alone, and the
+ * thread marked parked (1) before it waits; out of it (park_leave) before anything else. Nothing here holds an object:
+ * the caller's (the object waited on) is in its frame or its registers, which setjmp has put in park_regs. A function of
+ * its own, never inlined, so that its caller's frame is above `park_sp`.
+ */
+static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64 deadline)
+{
+    volatile mg_addr here = 0;
+    if (setjmp(self->park_regs) == 0) {
+        self->park_sp = (mg_addr)&here;
+        mg_atomic_xchg(&self->parked, 1);
+    }
+    while (m->notified == seen && !self->interrupted) {
+        u64 now;
+        if (!deadline) {
+            mg_cond_wait(&m->cv, &m->mu);
+            continue;
+        }
+        now = mg_time_monotonic_ns();
+        if (now >= deadline) break;
+        mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
+    }
+    park_leave(self, m);
+    (void)here;
+}
+
 bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
 {
     monitor *m = (monitor *)MG_DVM_OBJ(o)->monitor;
@@ -1577,16 +1632,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
-        while (m->notified == seen && !self->interrupted) {
-            u64 now;
-            if (!deadline) {
-                mg_cond_wait(&m->cv, &m->mu);
-                continue;
-            }
-            now = mg_time_monotonic_ns();
-            if (now >= deadline) break;
-            mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
-        }
+        park_wait(self, m, seen, deadline);
         self->waiting_on = NULL;
         self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;

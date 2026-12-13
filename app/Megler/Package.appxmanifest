@@ -98,6 +98,15 @@
             <uap:DisplayName>Megler</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
+        <!-- An app service, by which a package of Megler's starts another
+             one out of sight for a request of its app's: the Play Store for
+             an app's licence check, with no window coming in front of the app
+             (player/PlayService.h; docs/PLAY-LICENSING.md). In the package's
+             own process (no entry point: App.cpp, OnBackgroundActivated).
+             Every app's own package has it too. -->
+        <uap:Extension Category="windows.appService">
+          <uap:AppService Name="megler.play" />
+        </uap:Extension>
       </Extensions>
     </Application>
   </Applications>

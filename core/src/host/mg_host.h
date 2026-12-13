@@ -295,6 +295,15 @@ MG_HOSTAPI u64 mg_process_cpu_ns(void);
  */
 MG_HOSTAPI void mg_thread_set_interrupt(void (MG_HOSTCB *fn)(void), bool (MG_HOSTCB *in_guest_code)(mg_addr pc));
 MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
+/*
+ * The same, `fn` run on the stack [stack_lo, stack_hi) -- the thread's alternate signal stack (sigaltstack), where the
+ * guest's handler asked for it (SA_ONSTACK) -- unless the thread is on that stack already, where it lands below its sp as
+ * mg_thread_interrupt has it land. As Linux sets up a signal's frame. Nothing of the landing then goes below the stack the
+ * thread was on: a goroutine's of Go's, two to eight kilobytes cut from its heap, had the landing's frames, the handler's
+ * and the dispatch of the landing's exception written below it. On the POSIX host, whose interruption is a signal of its
+ * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
+ */
+MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -342,6 +351,11 @@ typedef struct mg_thread_regs {
      */
     int n_was;
     mg_addr was[32];
+    /*
+     * And its stack pointer, 0 for none: an interruption that landed on the thread's alternate signal stack
+     * (mg_thread_interrupt_on) has its sp there, and what the interrupted code holds on its own stack is from was_sp up.
+     */
+    mg_addr was_sp;
     /*
      * Where Windows stopped it: 1 in the kernel (a system call under way, an exception's dispatch), 0 in user mode, -1 where
      * the host does not say (Windows on ARM32, which is not asked: see mg_host_win32.c, ASK_WHERE_STOPPED; POSIX).
@@ -429,6 +443,12 @@ MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
  * which GetThreadTimes, a clock tick's grain, does not say of a short run.
  */
 MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
+/*
+ * How many times the thread has come out of the layer's waits (the outermost: a futex, a condition, a sleep, a lock another
+ * thread held, a join) since it began -- each a wake-up, which costs the processor a switch and the thread's work after it
+ * however little that is: what keeps an idle app's process busy. 0 for a thread the layer did not see start.
+ */
+MG_HOSTAPI u32 mg_thread_wakes(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
 /*
  * A thread kept from ending until mg_thread_let_go -- its record, its handle and its stack stay; one that is ending waits
@@ -447,6 +467,12 @@ MG_HOSTAPI void mg_thread_let_go(mg_thread *t);
 MG_HOSTAPI void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns);
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
+/*
+ * Whether the system's finer timer tick (1 ms; mg_sleep_ns asks for it at the first sleep) is wanted now: Windows 10 Mobile
+ * ticks the whole phone at the finest any process asks for, a suspended one's request included. The core lets it go while
+ * the app is neither seen nor heard (mg_run_timer_check), as Android gives a background app's timers slack. Nothing elsewhere.
+ */
+MG_HOSTAPI void mg_host_timer_fine(bool want);
 MG_HOSTAPI int mg_cpu_count(void);
 /* The processor the calling thread runs on now, 0 to mg_cpu_count() - 1 (0 where the host cannot tell): sched_getcpu's. */
 MG_HOSTAPI int mg_cpu_current(void);
@@ -1074,6 +1100,29 @@ MG_HOSTAPI void mg_host_stderr_to_log_end(void);
 MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
+/*
+ * The function of a host module an address is in, by the module's exports (Windows' DLLs: ntdll's system calls are each
+ * an export) or its dynamic symbols: the nearest exported at or before it, its name into `name` and its address into *at.
+ * False where none is known (a module without exports, an address past its code). For the processor's profile.
+ */
+MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at);
+/*
+ * The exceptions the process's threads have raised since it began, by kind, as the host's handler sees them -- each one a
+ * trip into the kernel and through ntdll's dispatch, some tens of microseconds on a phone: access violations (a library's
+ * page filled, a page flipped between writable and executable, the kernel's user helpers), illegal instructions (an svc
+ * made a trap, a PLT entry in ARM state), breakpoints (an svc or a thread-pointer read stopped at a hardware breakpoint),
+ * misaligned accesses done in the processor's place, C++ exceptions (the system's DLLs throw and catch their own),
+ * interruptions coming back (a signal's delivery), other programs' traffic (debug output, a thread's name), and the rest.
+ * Zeros where the host has no such handler (POSIX: signals).
+ */
+enum { MG_EXC_ACCESS, MG_EXC_ILLEGAL, MG_EXC_BREAKPOINT, MG_EXC_ALIGN, MG_EXC_CPP, MG_EXC_RESUME, MG_EXC_TRAFFIC, MG_EXC_OTHER, MG_EXC_KINDS };
+MG_HOSTAPI void mg_host_exception_counts(u32 out[MG_EXC_KINDS]);
+/*
+ * Each core's clock now, its limit and its highest, and its idle state, as Windows' power manager says them (Windows:
+ * NtPowerInformation's ProcessorInformation): "cores 0-3 at 1036/1593/1593 MHz (idle state 1), ..." into `out`. A limit
+ * under the highest is the phone holding a core back -- heat, or the battery. False where the host does not say.
+ */
+MG_HOSTAPI bool mg_host_core_clocks(char *out, size_t size);
 /*
  * The flag kmt-trace (ndk/mg_egl.c): every call of the graphics kernel's functions (D3DKMT) the process makes from now on,
  * by any module -- Qualcomm's Direct3D driver, Mesa's core -- written with its private data and the command buffers it

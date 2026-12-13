@@ -44,6 +44,9 @@ void mg_voice_set_gains(mg_voice *v, float left, float right);
  */
 void mg_voice_set_stream(mg_voice *v, int stream);
 void mg_audio_stream_gain(int stream, float gain);
+/* The voice's stream, and a stream's gain now (for the log). */
+int mg_voice_stream(const mg_voice *v);
+float mg_audio_stream_gain_of(int stream);
 /* The rate its frames are played at from now on: SoundPool's playback rate. */
 void mg_voice_set_rate(mg_voice *v, int rate);
 void mg_voice_set_done(mg_voice *v, mg_voice_done_fn fn, void *user);

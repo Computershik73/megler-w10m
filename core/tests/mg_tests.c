@@ -61,6 +61,7 @@
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
 #include "../src/zip/mg_zip.h"
+#include "../src/xaac/mg_xaac.h"
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
@@ -569,7 +570,7 @@ static void test_wait_said(void)
 typedef struct hu_probe {
     volatile i32 go, spinning;
     volatile u64 waited, stopped, ran_at;
-    volatile u32 stops;
+    volatile u32 stops, wakes_before, wakes_after;
 } hu_probe;
 
 static MG_HOSTCB void hu_held(void *arg)
@@ -578,8 +579,11 @@ static MG_HOSTCB void hu_held(void *arg)
     volatile u32 n = 0;
     u64 waited, stopped;
     u32 stops;
-    /* 30 ms in a wait of the layer's, then running until told. */
+    /* 30 ms in a wait of the layer's, then running until told; the waits it came out of counted (mg_thread_wakes). */
+    p->wakes_before = mg_thread_wakes(mg_thread_current());
     mg_sleep_ns(30000000ull);
+    mg_sleep_ns(1000000ull);
+    p->wakes_after = mg_thread_wakes(mg_thread_current());
     mg_atomic_xchg(&p->spinning, 1);
     while (!mg_atomic_cas(&p->go, 1, 1)) n++;
     (void)n;
@@ -633,6 +637,22 @@ static void test_thread_held_up(void)
     CHECK(g_hu_joined);
     if (j) mg_thread_join(j);
     CHECK(p.waited >= 25000000ull && p.stops == (u32)stopped && stopped == 2 && p.stopped >= 35000000ull);
+    say("  its wakes: %u before its two sleeps, %u after", (unsigned)p.wakes_before, (unsigned)p.wakes_after);
+    CHECK(p.wakes_after == p.wakes_before + 2);
+#if MG_HOST_WINDOWS
+    {
+        /* A system call's stub named by ntdll's exports, as the processor's profile names the places its stops found. */
+        void *nt = mg_dl_sym(mg_dl_open("ntdll.dll"), "NtClose");
+        char fn[64];
+        mg_addr at = 0;
+        CHECK(nt != NULL);
+        if (nt) {
+            CHECK(mg_host_export_near((mg_addr)nt + 4, fn, sizeof(fn), &at));
+            say("  ntdll.dll's NtClose + 4 is named %s+0x%x", fn, (unsigned)((mg_addr)nt + 4 - at));
+            CHECK(!strcmp(fn, "NtClose"));
+        }
+    }
+#endif
     /* The bench: started 50 times, each from mg_thread_start to its first instruction. */
     for (i = 0; i < 50; i++) {
         u64 from, took;
@@ -2057,6 +2077,7 @@ static void test_etc(void)
     CHECK(!memcmp(packed + 16, again, 16));
 
     mg_gltex_reset();
+    mg_gltex_set_etc_native(0);
     g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb GL_ANGLE_lossy_etc_decode";
     mg_gltex_set_host(f_tex_resolve);
     compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
@@ -2183,6 +2204,28 @@ static void test_etc(void)
     bind(0x0DE1, 10);
     compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
     CHECK(g_tex_got.internal == 0x83F3);
+
+    /* On Mesa's freedreno, which samples ETC itself: RGBA8 ETC2 EAC as the app gave it, not packed again as DXT5; a large one still halved. */
+    mg_gltex_reset();
+    mg_gltex_set_etc_native(1);
+    g_tex_ext = "GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_s3tc_srgb";
+    mg_gltex_set_host(f_tex_resolve);
+    compressed = (compressed_fn)mg_gltex_wrap("glCompressedTexImage2D", (void *)f_compressed_2d);
+    bind = (bind_fn)mg_gltex_wrap("glBindTexture", (void *)f_bind_texture);
+    bind(0x0DE1, 14);
+    compressed(0x0DE1, 0, 0x9278, 8, 8, 0, 64, block);
+    CHECK(g_tex_got.internal == 0x9278 && g_tex_got.size == 64 && !memcmp(g_tex_got.first, block, 16));
+    {
+        u8 *level = (u8 *)malloc(1024 * 1024);
+        if (level) {
+            for (i = 0; i < 1024 * 1024; i++) level[i] = block[i & 63];
+            bind(0x0DE1, 15);
+            compressed(0x0DE1, 0, 0x9278, 1024, 1024, 0, 1024 * 1024, level);
+            CHECK(g_tex_got.internal == 0x83F3 && g_tex_got.w == 512 && g_tex_got.h == 512);
+            free(level);
+        }
+    }
+    mg_gltex_set_etc_native(0);
     mg_gltex_reset();
 }
 
@@ -2276,6 +2319,31 @@ static void test_textures_pressed(void)
     CHECK(g_plain_images == 2 && g_tex_got.internal == 0x1908);
     mg_gltex_report(report, sizeof(report));
     CHECK(strstr(report, "kept as DXT5 or BC1: 2, ") != NULL);
+
+    /*
+     * Two contexts that share nothing, each with a texture 40 (Spotify's Rive renderer beside the app's other contexts): the
+     * first's held back for packing; the second's, of another size, made and filled as that context's own, untouched by the
+     * first's -- its storage not asked again (which ANGLE refuses for an immutable texture: "Texture is immutable"), its level
+     * given as it is; and the first's then packed when its level comes. Each context's bindings its own again when it is
+     * current again.
+     */
+    mg_gltex_made_current((void *)1, 101);
+    bind(0x0DE1, 40);
+    g_tex_got.internal = 0;
+    storage(0x0DE1, 11, 0x8058, 1024, 1024);
+    CHECK(g_tex_got.internal == 0);
+    mg_gltex_made_current((void *)2, 102);
+    bind(0x0DE1, 40);
+    storage(0x0DE1, 1, 0x8058, 256, 256);
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.w == 256);
+    g_tex_got.internal = 0;
+    sub_image(0x0DE1, 0, 0, 0, 256, 256, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x1908 && g_tex_got.w == 256);
+    mg_gltex_made_current((void *)1, 101);
+    sub_image(0x0DE1, 0, 0, 0, 1024, 1024, 0x1908, 0x1401, px);
+    CHECK(g_plain_images == 3 && g_tex_got.internal == 0x83F3 && g_tex_got.level == 10);
+    mg_gltex_group_gone(102);
+    mg_gltex_made_current(NULL, 0);
     mg_gltex_reset();
     free(px);
 }
@@ -6315,6 +6383,7 @@ static void test_appx_manifest(void)
         "          <uap:FileTypeAssociation Name=\"apk\"><uap:SupportedFileTypes><uap:FileType>.apk</uap:FileType></uap:SupportedFileTypes>\r\n"
         "          </uap:FileTypeAssociation>\r\n        </uap:Extension>\r\n"
         "        <uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"megler\" />\r\n        </uap:Extension>\r\n"
+        "        <uap:Extension Category=\"windows.appService\">\r\n          <uap:AppService Name=\"megler.play\" />\r\n        </uap:Extension>\r\n"
         "      </Extensions>\r\n    </Application></Applications>\r\n"
         "  <Capabilities>\r\n    <!-- The network: <Capability Name=\"webcam\" /> in a comment is no capability. -->\r\n"
         "    <Capability Name=\"internetClient\" />\r\n    <Capability Name=\"internetClientServer\" />\r\n"
@@ -6403,6 +6472,8 @@ static void test_appx_manifest(void)
     CHECK(strstr(m, "windows.fileTypeAssociation") == NULL && strstr(m, "<uap:FileTypeAssociation") == NULL);
     CHECK(strstr(m, "<uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"megler\" />") != NULL);
     CHECK(strstr(m, "      </uap:VisualElements>\r\n      <Extensions>\r\n        <uap:Extension Category=\"windows.protocol\">") != NULL);
+    /* And the app service by which another package of Megler's starts it out of sight (the Play Store for an app's licence check). */
+    CHECK(strstr(m, "<uap:Extension Category=\"windows.appService\">\r\n          <uap:AppService Name=\"megler.play\" />") != NULL);
     /* Asked for none of its own (-1): every capability of Megler's, its comments too. */
     CHECK(strstr(m, "<!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />") != NULL && strstr(m, "Name=\"packageManagement\"") != NULL &&
           strstr(m, "Name=\"chat\"") != NULL && strstr(m, "Name=\"documentsLibrary\"") != NULL);
@@ -7976,6 +8047,63 @@ static int camera_news(mg_jcamera *c, int want, int ms)
 
 static i32 camera_number(const u8 *p) { return (i32)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24); }
 
+static u8 camera_clamp(int v) { return (u8)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+/*
+ * mg_jcamera_render_nv21 against the plain way, a pixel at a time (BT.601 video range, the pixel (dx, dy) of the result the
+ * picture's mirrored and turned): every byte of pictures of noise, for each turn with and without the mirror, at sizes that
+ * are and are not whole squares of the 32 x 32 it draws in, and at an odd size, which it draws a pixel at a time.
+ */
+static bool camera_render_exact(void)
+{
+    static const int sizes[][2] = { { 70, 46 }, { 64, 32 }, { 96, 130 }, { 40, 24 }, { 1280, 720 }, { 7, 5 } };
+    u32 seed = 12345;
+    bool ok = true;
+    size_t s;
+    for (s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        const int w = sizes[s][0], h = sizes[s][1], cw = (w + 1) / 2, ch = (h + 1) / 2;
+        u8 *nv21 = (u8 *)mg_alloc((size_t)(w * h + cw * ch * 2)), *got = (u8 *)mg_alloc((size_t)(w * h * 4)), *want = (u8 *)mg_alloc((size_t)(w * h * 4));
+        int i, r, m;
+        for (i = 0; i < w * h + cw * ch * 2; i++) {
+            seed = seed * 1103515245u + 12345u;
+            nv21[i] = (u8)(seed >> 16);
+        }
+        for (m = 0; m < 2; m++)
+            for (r = 0; r < 4; r++) {
+                const int bw = r % 2 ? h : w, bh = r % 2 ? w : h;
+                int dx, dy;
+                for (dy = 0; dy < bh; dy++)
+                    for (dx = 0; dx < bw; dx++) {
+                        int fx, fy, l, u, v;
+                        u8 *p = want + ((size_t)dy * (size_t)bw + (size_t)dx) * 4;
+                        switch (r) {
+                        case 1: fx = dy, fy = h - 1 - dx; break;
+                        case 2: fx = w - 1 - dx, fy = h - 1 - dy; break;
+                        case 3: fx = w - 1 - dy, fy = dx; break;
+                        default: fx = dx, fy = dy; break;
+                        }
+                        if (m) fx = w - 1 - fx;
+                        l = 298 * (nv21[fy * w + fx] - 16) + 128;
+                        v = nv21[w * h + ((fy / 2) * cw + fx / 2) * 2] - 128;
+                        u = nv21[w * h + ((fy / 2) * cw + fx / 2) * 2 + 1] - 128;
+                        p[0] = camera_clamp((l + 516 * u) >> 8);
+                        p[1] = camera_clamp((l - 100 * u - 208 * v) >> 8);
+                        p[2] = camera_clamp((l + 409 * v) >> 8);
+                        p[3] = 255;
+                    }
+                memset(got, 0, (size_t)(w * h * 4));
+                if (!mg_jcamera_render_nv21(nv21, w, h, got, bw, bh, bw * 4, r * 90, m == 1) || memcmp(got, want, (size_t)(w * h * 4))) {
+                    ok = false;
+                    say("  a %dx%d picture turned %d degrees%s is not drawn as a pixel at a time draws it", w, h, r * 90, m ? ", mirrored," : "");
+                }
+            }
+        free(nv21);
+        free(got);
+        free(want);
+    }
+    return ok;
+}
+
 /*
  * The cameras behind a Java app's android.hardware.Camera (drivers/mg_java_camera.c), over the stand-in for the shell's
  * (mg_camera_standin.c): what the cameras are, opening (refused, busy, no such camera), the stand-in's pictures held as
@@ -8045,6 +8173,15 @@ static void test_camera(void)
         }
     CHECK(all);
     CHECK(!mg_jcamera_render(c, bgra, 320, 240, 320 * 4, 90, false));
+    CHECK(camera_render_exact());
+    /* Held for a view: the same picture drawn from the copy, which stays as it was while the camera goes on. */
+    CHECK(mg_jcamera_view_size(c) == 0 && mg_jcamera_hold_view(c) && mg_jcamera_view_size(c) == (320 << 16 | 240));
+    {
+        u8 *a = (u8 *)mg_alloc(320 * 240 * 4);
+        CHECK(mg_jcamera_render(c, a, 240, 320, 240 * 4, 90, false) && mg_jcamera_render_view(c, bgra, 240, 320, 240 * 4, 90, false) &&
+              !memcmp(a, bgra, 320 * 240 * 4));
+        free(a);
+    }
     /* The next picture has a higher number. */
     news = camera_news(c, MG_JCAMERA_FRAME, 5000);
     CHECK((news & MG_JCAMERA_FRAME) && mg_jcamera_copy(c, nv21, 115200, 17) == 115200 && (second = camera_number(nv21)) > first && camera_nv21_right(nv21, 320, 240));
@@ -8558,6 +8695,31 @@ static void test_audio_continuity(void)
     test_audio_continuity_case(48000, true);
     test_audio_continuity_case(48000, false);
     test_audio_continuity_case(22050, true);
+}
+
+/*
+ * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
+ * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
+ * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
+ */
+static void test_xaac_short_of_memory(void)
+{
+    static const u8 asc[] = { 0x12, 0x10 }; /* AAC LC, 44100 Hz, two channels */
+    int k, refused = 0, made = 0;
+    say("libxaac's decoder, its memory refused at each of its allocations in turn");
+    for (k = 1; k <= 16; k++) {
+        mg_xaac *x;
+        mg_xaac_test_fail_alloc(k);
+        x = mg_xaac_open(asc, sizeof(asc), NULL);
+        mg_xaac_test_fail_alloc(0);
+        if (x) {
+            made++;
+            mg_xaac_close(x);
+        } else {
+            refused++;
+        }
+    }
+    CHECK(refused >= 3 && made >= 1);
 }
 
 static void test_input(void)
@@ -9318,6 +9480,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK(counter && *counter == 555);
     FN(lib, void (*)(int), "t_tls_set")(100);
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
+    /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
+    CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
+    /* (fdsan, Android 10's: QQ Music's libfd_scan_setter.so calls android_fdsan_set_error_level from dlsym unchecked) */
+    CHECK_INT(FN(lib, int (*)(void), "t_fdsan")(), 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_initstate")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_tls_app_slot")(), 0);
     /* A wait is woken by what it waits on: a byte passed back and forth over two pipes, with 32 other threads waiting
        in epoll_wait each on an eventfd of its own (an app's Loopers), and with none. */
@@ -9412,6 +9579,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_proc_status")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_statm")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_pid")(), 1);
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_dir")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_smaps")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_props")(), 28);
     CHECK_INT(FN(lib, int (*)(void), "t_dl")(), 4);
@@ -9469,6 +9637,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
     {
         /*
          * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,
@@ -9595,6 +9764,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);
+    /* A listing's descriptor (dirfd), as Rust's std stats each entry by it (fstatat). */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_dirfd")(buf), 3);
     /* Realm's reader view: a file mapped shared over a reservation (MAP_FIXED) is kept in step with its commits (bionic/mg_libc_mem.c, fixed_file_join). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_realm_view")(buf), 7);
     /* (No Android root here, so no /system/fonts: an empty iterator, opened and closed; the fonts themselves under the apps' runs.) */
@@ -9766,6 +9937,14 @@ static void test_go_stack(void)
         say("  ARM svc led out: %u calls, %u of them on a stack for system calls", made - made0, on - on0);
         CHECK(made - made0 == 1305 && on - on0 >= 500 && on - on0 < made - made0);
     }
+    /*
+     * SIGURG, Go's async preemption, sent by tgkill to a thread on a goroutine's stack whose handler asked for its alternate
+     * signal stack (SA_ONSTACK): run on that stack, spinning and inside a futex wait led out to the core, its own call by
+     * number inside the wait's coming back right (t_go_arm_altstack). WhatsApp's libgojni.so threw "non-Go code set up
+     * signal handler without SA_ONSTACK flag" and ended (HP Elite x3, 0.1.0.886).
+     */
+    say("  a signal's handler on the thread's alternate signal stack (SA_ONSTACK), spinning and inside a call led out");
+    CHECK_INT(FN(go, long (*)(void), "t_go_arm_altstack")(), 0);
 #else
     /* (Its calls of three arguments and of six: t_go_syscall3, t_go_syscall6.) */
     CHECK_INT(st.svc_sites, 2);
@@ -10216,6 +10395,30 @@ static void test_weak_imports(void)
     CHECK_INT(FN(use, int (*)(void), "t_weakuse_sibling")(), 9);
     /* Not weak: any library of its kind, as before. */
     CHECK_INT(FN(use, int (*)(void), "t_weakuse_strong")(), 77);
+}
+
+/*
+ * The system's libraries an app opens by name: those that are here open; those of whose functions none is here are not
+ * found, as on a phone without them -- the Neural Networks API and Vulkan, and the binder's NDK, which Chromium on an
+ * Android of API 29 or later takes to be there once it opens and calls through unlooked-at (Chrome 138's renderer called a
+ * null pointer, report #133).
+ */
+static void test_dlopen_system_libs(void)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    const char *(*dl_error)(void) = (const char *(*)(void))mg_bionic_find("dlerror");
+    static const char *const absent[] = { "libbinder_ndk.so", "libneuralnetworks.so", "libvulkan.so" };
+    size_t i;
+    say("dlopen: the system's libraries by name, those with nothing here not found");
+    CHECK(dl_open != NULL && dl_error != NULL);
+    if (!dl_open || !dl_error) return;
+    CHECK(dl_open("libandroid.so", 0) != NULL && dl_open("liblog.so", 0) != NULL);
+    for (i = 0; i < MG_COUNT(absent); i++) {
+        const char *e;
+        CHECK(dl_open(absent[i], 0) == NULL);
+        e = dl_error();
+        CHECK(e != NULL && strstr(e, absent[i]) != NULL && strstr(e, "not found") != NULL);
+    }
 }
 
 #if !MG_ARCH_ARM32
@@ -11997,6 +12200,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_guest_kinds(libdir);
     test_unresolved_imports();
     test_weak_imports();
+    test_dlopen_system_libs();
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif
@@ -12097,6 +12301,28 @@ static void test_guest(const char *libdir, const char *scratch)
                             CHECK_INT(MG_GFN(int (*)(void), (mg_addr)lit | thumb)(), 4242);
                             ((u8 *)b)[trap - 1] = was;
                             mg_mem_protect(page, 2 * MG_PAGE, MG_PROT_RX);
+                        }
+                        /*
+                         * And a copy made where no recorded trap's surroundings are alike any more (Siralim Ultimate's
+                         * cacheflush, run after its stub had mapped over the library, report #163): t_svc_getpid copied
+                         * alone, the original's byte before its trap changed, is answered by the number set before it.
+                         */
+                        {
+                            const u8 *apage = (const u8 *)MG_ALIGN_DOWN((mg_addr)(a - 32), (mg_addr)MG_PAGE);
+                            u8 *alone = mem + 0x8000;
+                            int at = -1;
+                            for (k = 0; k < 16 && at < 0; k += 2)
+                                if (j == 0 ? mg_rd16(a + k) == 0xDEA6 : mg_rd32(a + k) == 0xE7F00AF6u) at = k;
+                            CHECK(at > 0);
+                            memcpy(alone, a - 32, 64);
+                            mg_icache_flush(alone, 64);
+                            if (at > 0 && mg_mem_protect((void *)apage, 2 * MG_PAGE, MG_PROT_RWX)) {
+                                was = a[at - 1];
+                                ((u8 *)a)[at - 1] ^= 0x10;
+                                CHECK_INT(MG_GFN(int (*)(void), (mg_addr)(alone + 32) | thumb)(), 4242);
+                                ((u8 *)a)[at - 1] = was;
+                                mg_mem_protect((void *)apage, 2 * MG_PAGE, MG_PROT_RX);
+                            }
                         }
                         munmap_(mem, 0x10000);
                     }
@@ -13666,6 +13892,43 @@ static void test_arsc(const char *libdir)
     free(apk);
 }
 
+/*
+ * The groups of mg_tests_run, each named as its function is without test_ (or as its file's run is: storage, net, adbd,
+ * sensor, bluetooth, wifi, gfx):
+ *   MG_TESTS_ONLY=name,name...  only those groups (tools/build-tests.sh --groups): what a change touched, quickly. A group
+ *                               that sets up what a later one needs is not run for it: name both.
+ *   MG_TESTS_TIMES=1            each group's time said after it.
+ */
+static u64 g_group_start;
+
+static bool group_listed(const char *list, const char *name)
+{
+    size_t n = strlen(name);
+    const char *at = list;
+    while ((at = strstr(at, name)) != NULL) {
+        if ((at == list || at[-1] == ',') && (!at[n] || at[n] == ',')) return true;
+        at += n;
+    }
+    return false;
+}
+
+static bool group_begin(const char *name)
+{
+    const char *only = getenv("MG_TESTS_ONLY");
+    if (only && only[0] && !group_listed(only, name)) return false;
+    g_group_start = mg_time_monotonic_ns();
+    return true;
+}
+
+static void group_end(const char *name)
+{
+    const char *times = getenv("MG_TESTS_TIMES");
+    if (times && times[0] == '1')
+        say("(group %s: %u ms, %d checks so far)", name, (unsigned)((mg_time_monotonic_ns() - g_group_start) / 1000000u), g_checks);
+}
+
+#define GROUP(name, call)                do {                                     if (group_begin(name)) {                 call;                                group_end(name);                 }                                } while (0)
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
@@ -13674,129 +13937,132 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     g_sink_user = user;
     can_run = mg_core_init();
     mg_path_mkdirs(scratch);
-    test_host(scratch);
-    test_lock_holders();
-    test_thread_list();
-    test_wait_said();
-    test_getcpu_yield();
-    test_thread_held_up();
-    test_starved_watch();
-    test_lock_holder_lifted();
-    test_log_sink_past_lock();
-    test_unlink_open(scratch);
-    test_mesa_cache_bound(scratch);
-    test_gpu_names();
-    test_fd_links(scratch);
-    test_fs_ownership(scratch);
+    if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
+    GROUP("host", test_host(scratch));
+    GROUP("lock_holders", test_lock_holders());
+    GROUP("thread_list", test_thread_list());
+    GROUP("wait_said", test_wait_said());
+    GROUP("getcpu_yield", test_getcpu_yield());
+    GROUP("thread_held_up", test_thread_held_up());
+    GROUP("starved_watch", test_starved_watch());
+    GROUP("lock_holder_lifted", test_lock_holder_lifted());
+    GROUP("log_sink_past_lock", test_log_sink_past_lock());
+    GROUP("unlink_open", test_unlink_open(scratch));
+    GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
+    GROUP("gpu_names", test_gpu_names());
+    GROUP("fd_links", test_fd_links(scratch));
+    GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)
-    test_dl_open_why();
+    GROUP("dl_open_why", test_dl_open_why());
 #endif
-    test_tpm_probe(scratch);
-    g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks);
-    g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks);
-    g_failed += mg_sensor_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_bluetooth_tests_run(g_sink, g_sink_user, &g_checks);
-    g_failed += mg_wifi_tests_run(g_sink, g_sink_user, &g_checks);
-    test_zip(scratch);
-    test_place_libs(scratch);
-    test_sqlite(scratch);
-    test_textures();
-    test_media(scratch);
-    test_codecs();
-    test_camera();
-    test_camera_ndk();
-    test_battery();
-    test_network();
-    test_libc_odds();
-    test_malloc_threads();
-    test_malloc_made();
-    test_malloc_map_from();
-    test_threads_by_name();
-    test_appx_manifest();
-    test_appx_pri();
-    test_arsc(libdir);
-    test_kuser();
-    test_palette();
-    test_syscall_fds(scratch);
-    test_mmap_commit();
-    test_mmap_pieces();
-    test_mmap_lasting();
-    test_mmap_two_ends();
-    test_mmap_hint_near();
-    test_trim_level();
-    test_stack_said();
-    test_mmap_file(scratch);
-    test_host_fonts(scratch);
-    test_host_font_names(scratch);
-    test_mmap_file_written(scratch);
-    test_mmap_write_back_unlocked(scratch);
-    test_mmap_lock_order(scratch);
-    test_libc_gaps(scratch);
-    test_libm_rounding();
-    test_inotify(scratch);
-    test_mmap_madvise(scratch);
+    GROUP("tpm_probe", test_tpm_probe(scratch));
+    GROUP("storage", g_failed += mg_storage_tests_run(scratch, g_sink, g_sink_user, &g_checks));
+    GROUP("net", g_failed += mg_net_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("adbd", g_failed += mg_adbd_tests_run(scratch, g_sink, g_sink_user, &g_checks));
+    GROUP("sensor", g_failed += mg_sensor_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("bluetooth", g_failed += mg_bluetooth_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("wifi", g_failed += mg_wifi_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("zip", test_zip(scratch));
+    GROUP("place_libs", test_place_libs(scratch));
+    GROUP("sqlite", test_sqlite(scratch));
+    GROUP("textures", test_textures());
+    GROUP("media", test_media(scratch));
+    GROUP("codecs", test_codecs());
+    GROUP("camera", test_camera());
+    GROUP("camera_ndk", test_camera_ndk());
+    GROUP("battery", test_battery());
+    GROUP("network", test_network());
+    GROUP("libc_odds", test_libc_odds());
+    GROUP("malloc_threads", test_malloc_threads());
+    GROUP("malloc_made", test_malloc_made());
+    GROUP("malloc_map_from", test_malloc_map_from());
+    GROUP("threads_by_name", test_threads_by_name());
+    GROUP("appx_manifest", test_appx_manifest());
+    GROUP("appx_pri", test_appx_pri());
+    GROUP("arsc", test_arsc(libdir));
+    GROUP("kuser", test_kuser());
+    GROUP("palette", test_palette());
+    GROUP("syscall_fds", test_syscall_fds(scratch));
+    GROUP("mmap_commit", test_mmap_commit());
+    GROUP("mmap_pieces", test_mmap_pieces());
+    GROUP("mmap_lasting", test_mmap_lasting());
+    GROUP("mmap_two_ends", test_mmap_two_ends());
+    GROUP("mmap_hint_near", test_mmap_hint_near());
+    GROUP("trim_level", test_trim_level());
+    GROUP("stack_said", test_stack_said());
+    GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("host_fonts", test_host_fonts(scratch));
+    GROUP("host_font_names", test_host_font_names(scratch));
+    GROUP("mmap_file_written", test_mmap_file_written(scratch));
+    GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
+    GROUP("libc_gaps", test_libc_gaps(scratch));
+    GROUP("libm_rounding", test_libm_rounding());
+    GROUP("inotify", test_inotify(scratch));
+    GROUP("mmap_madvise", test_mmap_madvise(scratch));
 #if MG_HOST_WINDOWS
-    test_fault_races_apart();
+    GROUP("fault_races_apart", test_fault_races_apart());
 #endif
-    test_pread_threads(scratch);
-    test_rename_in_use(scratch);
-    test_rename_over_view(scratch);
-    test_rename_dir_in_use(scratch);
-    test_chromium_oom_report();
-    test_shm_views();
-    test_free_stretches();
-    test_address_reserve();
-    test_big_blocks();
-    test_alloc_fit();
-    test_input();
-    test_looper_wake();
-    test_choreographer();
-    test_thermal();
-    test_audio_callback_stack();
-    test_audio_queue_max();
-    test_audio_heard();
-    test_audio_continuity();
-    {
+    GROUP("pread_threads", test_pread_threads(scratch));
+    GROUP("rename_in_use", test_rename_in_use(scratch));
+    GROUP("rename_over_view", test_rename_over_view(scratch));
+    GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
+    GROUP("chromium_oom_report", test_chromium_oom_report());
+    GROUP("shm_views", test_shm_views());
+    GROUP("free_stretches", test_free_stretches());
+    GROUP("address_reserve", test_address_reserve());
+    GROUP("big_blocks", test_big_blocks());
+    GROUP("alloc_fit", test_alloc_fit());
+    GROUP("input", test_input());
+    GROUP("looper_wake", test_looper_wake());
+    GROUP("choreographer", test_choreographer());
+    GROUP("thermal", test_thermal());
+    GROUP("audio_callback_stack", test_audio_callback_stack());
+    GROUP("audio_queue_max", test_audio_queue_max());
+    GROUP("audio_heard", test_audio_heard());
+    GROUP("audio_continuity", test_audio_continuity());
+    GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
+    if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
         mg_gfx_tests_set_scratch(scratch);
         g_failed += mg_gfx_tests_run(g_sink, g_sink_user, &checks);
         g_checks += checks;
+        group_end("gfx");
     }
 #if MG_GUEST_CODE
-    test_proxies();
+    GROUP("proxies", test_proxies());
     if (can_run) {
 #if MG_ARCH_ARM32
 #if !MG_HOST_WINDOWS
         /* (First, while this process has few threads of its own: the test forks.) */
-        test_chromium_oom_end();
+        GROUP("chromium_oom_end", test_chromium_oom_end());
 #endif
-        test_mechanisms();
-        test_suspend_arm();
+        GROUP("mechanisms", test_mechanisms());
+        GROUP("suspend_arm", test_suspend_arm());
 #endif
         if (libdir) {
-            test_guest(libdir, scratch);
-            test_guest_sqlite(libdir, scratch);
-            test_app(libdir);
-            test_dvm(libdir, scratch, true);
+            GROUP("guest", test_guest(libdir, scratch));
+            GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
+            GROUP("app", test_app(libdir));
+            GROUP("dvm", test_dvm(libdir, scratch, true));
 #if MG_ARCH_ARM32
-            test_guest_arm(scratch);
+            GROUP("guest_arm", test_guest_arm(scratch));
 #else
-            test_guest_packed(scratch);
+            GROUP("guest_packed", test_guest_packed(scratch));
 #endif
         } else {
-            test_dvm(NULL, scratch, false);
+            GROUP("dvm", test_dvm(NULL, scratch, false));
         }
     } else {
         g_failed++;
         say("FAIL: executable memory was refused; guest code cannot run");
-        test_dvm(libdir, scratch, false);
+        GROUP("dvm", test_dvm(libdir, scratch, false));
     }
 #else
     (void)can_run;
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
-    test_dvm(libdir, scratch, false);
+    GROUP("dvm", test_dvm(libdir, scratch, false));
 #endif
     /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */
     {

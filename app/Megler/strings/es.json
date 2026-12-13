@@ -455,6 +455,18 @@
   "settings.updates.footer.none": "Las nuevas versiones de Megler vienen de sus versiones publicadas en GitHub (Computershik73/megler-w10m), cada paquete para un Windows y un procesador: ninguno es para este.",
   "settings.updates.footer.checked": "Lo descargado se comprueba con el SHA-256 que da GitHub y se instala igual que una actualización copiada a Imágenes\\Megler.",
   "settings.updates.footer.browser": "Cuando eso es demasiado lento, «En el navegador» -- en la oferta y en el diálogo de la descarga -- da el enlace directo del paquete para el navegador y dice dónde poner el archivo: Imágenes\\Megler, donde Megler lo encuentra y Windows lo comprueba al instalarlo.",
+  "settings.afterUpdate": "Tras una actualización de Megler",
+  "settings.afterUpdate.all": "Actualizar todas las aplicaciones",
+  "settings.afterUpdate.all.detail": "En el primer inicio de un Megler nuevo, «Actualizar todo» empieza por sí solo para cada aplicación hecha por otro Megler",
+  "settings.afterUpdate.listed": "Solo las aplicaciones de la lista",
+  "settings.afterUpdate.listed.detail": "Solo se actualizan por sí solas las aplicaciones nombradas en {file}; las demás esperan a «Actualizar todo» o a su propio «Actualizar»",
+  "settings.afterUpdate.footer": "Una aplicación hecha por un Megler anterior sigue funcionando como estaba hasta que se actualiza. La lista es para quienes prueban: un paquete de Android por línea, puesta en el teléfono por USB. Si aquí no se elige nada, Megler actualiza todas las aplicaciones salvo que la lista esté en el teléfono.",
+  "settings.afterUpdate.noList": "No hay {file} en este teléfono: con «Solo las aplicaciones de la lista», ninguna aplicación se actualiza por sí sola.",
+  "settings.afterUpdate.emptyList": "{file} no nombra ninguna aplicación: con «Solo las aplicaciones de la lista», ninguna aplicación se actualiza por sí sola.",
+  "settings.afterUpdate.list": {
+    "one": "{file} nombra {n} aplicación: {apps}.",
+    "other": "{file} nombra {n} aplicaciones: {apps}."
+  },
   "settings.storage": "Almacenamiento de aplicaciones",
   "settings.storage.way.phone": "Configuración › Sistema › Almacenamiento del teléfono",
   "settings.storage.way.pc": "Configuración › Sistema › Almacenamiento de Windows",
@@ -620,6 +632,7 @@
   "settings.files.app": "apps: los archivos privados de la aplicación · megler.log: el registro",
   "settings.files": "apks: la biblioteca · apps: los archivos y partidas guardadas de cada aplicación · megler.log, megler-probe.log, megler-selftest.log: los registros",
   "app.startFailed": "Megler no pudo iniciarse: {why}\n\nSu registro, megler.log en la carpeta LocalState de Megler, da más detalles.",
+  "app.busyInBackground": "Esta app está respondiendo en segundo plano a la solicitud de otra app. Se abrirá en un momento.",
   "log.files": "LocalState\\megler.log · la ejecución anterior: megler.prev.log",
   "log.saveAll": "Guardar todos los registros",
   "log.saveAll.detail": "Los registros de Megler y de cada aplicación en un archivo ZIP, para informar de un problema.",
@@ -700,6 +713,8 @@
   "ota.progress.installing.xbox": "{file} está descargado y comprobado, y Windows lo está instalando. Megler se cierra cuando Windows se pone a instalarlo, en unos minutos: vuelve a abrir Megler después.",
   "ota.progress.coming": "{file} está llegando desde GitHub. Después Megler lo comprueba y lo instala, y se cierra mientras Windows lo instala: vuelve a abrir Megler después. Mientras tanto, mantén Megler en pantalla: Windows puede frenar una aplicación que no se ve, y su descarga con ella.",
   "ota.progress.coming.phone": "{file} está llegando desde GitHub. Después Megler lo comprueba y lo instala, y se cierra mientras Windows lo instala: vuelve a abrir Megler después. Mientras tanto, mantén Megler en pantalla y el teléfono encendido: Windows puede frenar una aplicación que no se ve, y su descarga con ella.",
+  "ota.delta.part": "Solo se descarga lo que cambió: {size} de los {full} del paquete; el resto se toma del paquete con el que se instaló este Megler.",
+  "ota.delta.assembling": "El nuevo paquete se arma con lo descargado y el paquete con el que se instaló este Megler, y se comprueba: {percent} %.",
   "ota.progress.browser": "Si llega demasiado despacio, «En el navegador» explica cómo conseguir el archivo con el navegador.",
   "common.next": "Siguiente",
   "separate.keeping": "Guardando una copia de {name}…",
@@ -755,6 +770,14 @@
   "afterUpdate.waitsForApp": {
     "one": "Hay que actualizar una aplicación del teléfono con este Megler. «Actualizar todo» empieza por sí solo en cuanto se cierre la aplicación que se ejecuta en Megler.",
     "other": "Hay que actualizar {n} de las aplicaciones del teléfono con este Megler. «Actualizar todo» empieza por sí solo en cuanto se cierre la aplicación que se ejecuta en Megler."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "one": "Hay que actualizar una aplicación de la lista con este Megler. Se actualiza por sí sola en cuanto el teléfono se esté cargando o tenga más del {minimum} % (está al {percent} %): un teléfono que se queda sin batería mientras Windows reemplaza los paquetes de las aplicaciones puede quedarse con aplicaciones que no se inician.",
+    "other": "Hay que actualizar {n} aplicaciones de la lista con este Megler. Se actualizan por sí solas en cuanto el teléfono se esté cargando o tenga más del {minimum} % (está al {percent} %): un teléfono que se queda sin batería mientras Windows reemplaza los paquetes de las aplicaciones puede quedarse con aplicaciones que no se inician."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "one": "Hay que actualizar una aplicación de la lista con este Megler. Se actualiza por sí sola en cuanto se cierre la aplicación que se ejecuta en Megler.",
+    "other": "Hay que actualizar {n} aplicaciones de la lista con este Megler. Se actualizan por sí solas en cuanto se cierre la aplicación que se ejecuta en Megler."
   },
   "googlePlay.title": "¿Google Play?",
   "googlePlay.message": "Megler trae los servicios de Google Play y Google Play Store. Con ellos, las aplicaciones inician sesión con Google e instalan desde Google Play. Megler instala ambos ahora, y las aplicaciones funcionan con microG hasta que los servicios de Google Play estén instalados.\n\nSin ellos, las aplicaciones funcionan con microG, que ocupa mucha menos memoria. Los servicios de Google Play se pueden instalar más tarde desde la Biblioteca.",

@@ -98,38 +98,41 @@ open(sys.argv[1], 'wb').write(png)
 EOF
 fi
 
-for app in "$APPS"/*/; do
+# Each app is built by a process of its own, MEGLER_JOBS at once (each in its own folder, build/guest/java/<name>.tmp); what
+# each says is printed when it is done, in the apps' order, and the script fails if any failed.
+build_app() {
+  local app="$1" name
   name="$(basename "$app")"
   if [ -f "$app/built-by" ]; then
     echo "(the test app $name is built by $(head -1 "$app/built-by"))"
-    continue
+    return 0
   fi
   if [ -f "$app/splits" ]; then
     # An app in several APKs: a base and splits, bundled as an .apks and an .xapk (tools/build-split-app.py says how).
     if [ "$FORCE" = 0 ] && [ -f "$OUT/$name.xapk" ] && [ -z "$(find "$app" "$0" "$ROOT/tools/build-split-app.py" -newer "$OUT/$name.xapk" -type f -print -quit)" ]; then
       echo "build/guest/java/$name.apks and .xapk are newer than their sources"
-      continue
+      return 0
     fi
     CC=-
     [ -f "$NDKCC" ] && CC="$(m "$NDKCC")"
     if [ -d "$app/jni" ] && [ "$CC" = - ]; then
       echo "(no NDK at $NDK (MEGLER_NDK): the test app $name, which has native code, is not built)"
       rm -f "$OUT/$name.apks" "$OUT/$name.xapk" "$OUT/$name-base.apk"
-      continue
+      return 0
     fi
     python "$(m "$ROOT/tools/build-split-app.py")" "$(m "$app")" "$(m "$OUT")" "$(m "$BT")" "$(m "$JAR")" "$(m "$JDK")" "$CC" \
       || { rm -f "$OUT/$name.apks" "$OUT/$name.xapk" "$OUT/$name-base.apk"; echo "the split test app $name could not be built" >&2; exit 1; }
-    continue
+    return 0
   fi
   apk="$OUT/$name.apk"
   if [ "$FORCE" = 0 ] && [ -f "$apk" ] && [ -z "$(find "$app" "$0" -newer "$apk" -type f -print -quit)" ]; then
     echo "build/guest/java/$name.apk is newer than its sources"
-    continue
+    return 0
   fi
   if [ -d "$app/jni" ] && [ ! -f "$NDKCC" ]; then
     echo "(no NDK at $NDK (MEGLER_NDK): the test app $name, which has native code, is not built)"
     rm -f "$apk"
-    continue
+    return 0
   fi
   W="$OUT/$name.tmp"
   rm -rf "$W" && mkdir -p "$W/gen" "$W/classes" "$W/dex" "$W/lib"
@@ -234,4 +237,51 @@ with zipfile.ZipFile(out, 'a', zipfile.ZIP_DEFLATED) as z:
 EOF
   rm -rf "$W"
   echo "built build/guest/java/$name.apk ($(stat -c%s "$apk") bytes: $(python -c "import zipfile,sys; print(' '.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))" "$(m "$apk")"))"
+}
+JOBS="${MEGLER_JOBS:-6}"
+LOGS="$OUT/.build-logs"
+rm -rf "$LOGS"
+mkdir -p "$LOGS"
+NAMES=()
+RUNNING=0
+# (Which apps' APKs are newer than their sources -- most of them, most times -- found in one pass over the sources and one
+# over the APKs, and said so here, with no process of their own: this script and build-split-app.py are sources of each.)
+declare -A FRESH=()
+if [ "$FORCE" = 0 ]; then
+  while read -r name; do FRESH[$name]=1; done < <(
+    { find "$APPS" -type f -printf 'S %T@ %P\n'; find "$0" "$ROOT/tools/build-split-app.py" -printf 'T %T@ -\n'
+      find "$OUT" -maxdepth 1 -type f \( -name '*.apk' -o -name '*.xapk' \) -printf 'O %T@ %f\n'; } |
+    awk '$1 == "S" { split($3, p, "/"); if ($2 > src[p[1]]) src[p[1]] = $2 }
+         $1 == "T" { if ($2 > tool) tool = $2 }
+         $1 == "O" { out[$3] = $2 }
+         END { for (a in src) { o = out[a ".apk"]; if (a ".xapk" in out) o = out[a ".xapk"]
+                                if (o != "" && o > src[a] && o > tool) print a } }')
+fi
+for app in "$APPS"/*/; do
+  name="${app%/}"
+  name="${name##*/}"
+  NAMES+=("$name")
+  if [ ! -f "$app/built-by" ] && [ -n "${FRESH[$name]:-}" ]; then
+    if [ -f "$app/splits" ]; then
+      echo "build/guest/java/$name.apks and .xapk are newer than their sources"
+    else
+      echo "build/guest/java/$name.apk is newer than its sources"
+    fi > "$LOGS/$name.log"
+    echo 0 > "$LOGS/$name.status"
+    continue
+  fi
+  if [ "$RUNNING" -ge "$JOBS" ]; then
+    wait -n 2> /dev/null || true
+    RUNNING=$((RUNNING - 1))
+  fi
+  ( build_app "$app"; echo $? > "$LOGS/$name.status" ) > "$LOGS/$name.log" 2>&1 &
+  RUNNING=$((RUNNING + 1))
 done
+wait
+FAILED=0
+for name in "${NAMES[@]}"; do
+  cat "$LOGS/$name.log"
+  [ "$(cat "$LOGS/$name.status" 2> /dev/null)" = 0 ] || FAILED=1
+done
+rm -rf "$LOGS"
+exit $FAILED

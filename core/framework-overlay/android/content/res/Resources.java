@@ -899,6 +899,8 @@ public class Resources {
             XmlBlock.Parser p = new XmlBlock(meglerFile(path, id), path).newParser();
             p.mRes = this;
             p.meglerPlatform = (id >>> 24) == 1;
+            // (A shared library's XML names its own resources with package 0: the id its resources were given here.)
+            if ((id >>> 24) > 1) p.meglerPackageId = id >>> 24;
             return p;
         } catch (org.xmlpull.v1.XmlPullParserException e) { throw new NotFoundException(e.getMessage()); }
     }
@@ -961,9 +963,14 @@ public class Resources {
     public TypedArray obtainAttributes(android.util.AttributeSet set, int[] attrs) { return new Theme().obtainStyledAttributes(set, attrs, 0, 0, false); }
     public int getConfigurationChangesMegler() { return 0; }
 
-    /** A theme: attribute values from the styles applied to it, each later style overriding (or not, without force). */
+    /**
+     * A theme: attribute values from the styles applied to it, each later style overriding (or not, without force). Its values
+     * are read without a lock and changed under the theme's own, as Android's ThemeImpl changes them under its key: apps make
+     * themes on several threads, and one copied (setTo) while another thread applied a style to it threw
+     * ConcurrentModificationException from HashMap.putAll -- Instagram's main thread ended so at its tab buttons.
+     */
     public final class Theme {
-        final HashMap<Integer, TypedValue> mAttrs = new HashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Integer, TypedValue> mAttrs = new java.util.concurrent.ConcurrentHashMap<>();
         private int mKey;
         private final java.util.ArrayList<int[]> mApplied = new java.util.ArrayList<>();
         Theme() {}
@@ -972,6 +979,9 @@ public class Resources {
             if (resId == 0) return;
             Bag b = meglerBag(resId);
             if (b == null) return;
+            synchronized (this) { applyBag(resId, b, force); }
+        }
+        private void applyBag(int resId, Bag b, boolean force) {
             mApplied.add(new int[] { resId, force ? 1 : 0 });
             for (int i = 0; i < b.n; i++) {
                 if (!force && mAttrs.containsKey(b.keys[i])) continue;
@@ -981,12 +991,29 @@ public class Resources {
             }
             mKey = mKey * 31 + resId;
         }
-        public void setTo(Theme o) { mAttrs.clear(); mAttrs.putAll(o.mAttrs); mApplied.clear(); mApplied.addAll(o.mApplied); mKey = o.mKey; }
+        public void setTo(Theme o) {
+            if (o == this) return;
+            java.util.HashMap<Integer, TypedValue> attrs;
+            java.util.ArrayList<int[]> applied;
+            int key;
+            synchronized (o) {
+                attrs = new java.util.HashMap<>(o.mAttrs);
+                applied = new java.util.ArrayList<>(o.mApplied);
+                key = o.mKey;
+            }
+            synchronized (this) {
+                mAttrs.clear();
+                mAttrs.putAll(attrs);
+                mApplied.clear();
+                mApplied.addAll(applied);
+                mKey = key;
+            }
+        }
         /**
          * As Android's: the styles applied to the theme, in their order and with their force, applied again to its Resources as
          * they are now -- their configuration, and the implementation setImpl gave them. It did nothing.
          */
-        public void rebase() {
+        public synchronized void rebase() {
             java.util.ArrayList<int[]> applied = new java.util.ArrayList<>(mApplied);
             mAttrs.clear();
             mApplied.clear();

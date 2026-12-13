@@ -20,6 +20,7 @@ IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_module_obj, WORD32 i_cmd, WORD32 i_idx, p
 
 struct mg_xaac {
     void *dec, *drc;                   /* the two modules' API objects */
+    bool made;                         /* init_decoder went through: the decoder has all its memory and takes calls */
     void *allocs[MAX_ALLOCS];          /* the decoder's memory, each block as allocated */
     int nallocs;
     void *drc_allocs[MAX_ALLOCS];      /* the DRC decoder's, made again with each configuration */
@@ -66,12 +67,18 @@ u32 mg_xaac_object_type(const u8 *d, size_t n)
     return aot;
 }
 
+/* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. */
+static int g_fail_alloc;
+
+void mg_xaac_test_fail_alloc(int n) { g_fail_alloc = n; }
+
 /* Memory for libxaac, aligned as it asks; freed with the decoder (or with the DRC decoder's configuration). */
 static void *xalloc(void **list, int *count, u32 size, u32 align)
 {
     u8 *p;
     uintptr_t a;
     if (*count >= MAX_ALLOCS) return NULL;
+    if (g_fail_alloc > 0 && --g_fail_alloc == 0) return NULL;
     if (align < 8) align = 8;
     p = (u8 *)mg_try_alloc((size_t)size + align);
     if (!p) return NULL;
@@ -123,7 +130,8 @@ static bool init_decoder(mg_xaac *x)
             x->out_size = (u32)msize;
         }
     }
-    return x->in && x->out;
+    x->made = x->in && x->out;
+    return x->made;
 }
 
 /* initXAACDrc: the format's DRC settings (their values as C2SoftXaacDec turns them into libxaac's). */
@@ -415,7 +423,12 @@ void mg_xaac_flush(mg_xaac *x)
 void mg_xaac_close(mg_xaac *x)
 {
     if (!x) return;
-    if (x->dec) (void)dec(x, IA_API_CMD_INPUT_OVER, 0, NULL);
+    /*
+     * The end of its input told only to a decoder that was made whole: one whose memory could not all be had (a 32-bit
+     * process short of addresses) has an API object without its tables, and libxaac wrote through null there -- Instagram
+     * ended at its next video so, the decoder said "could not be made" first (0.1.0.880 and 885).
+     */
+    if (x->dec && x->made) (void)dec(x, IA_API_CMD_INPUT_OVER, 0, NULL);
     if (x->units) mg_info("xaac: a decoder closed after %lld access units, %lld not decoded", (long long)x->units, (long long)x->failed);
     free_list(x->drc_allocs, &x->ndrc);
     free_list(x->allocs, &x->nallocs);

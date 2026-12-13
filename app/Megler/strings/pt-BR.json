@@ -455,6 +455,18 @@
   "settings.updates.footer.none": "As novas versões do Megler vêm dos releases dele no GitHub (Computershik73/megler-w10m), cada pacote para um Windows e processador: nenhum é para este.",
   "settings.updates.footer.checked": "O que é baixado é verificado com o SHA-256 que o GitHub informa, e instalado como é instalada uma atualização copiada para Imagens\\Megler.",
   "settings.updates.footer.browser": "Onde isso for lento demais, “No navegador” -- na oferta e na janela do download -- dá o link direto do pacote para o navegador e diz onde colocar o arquivo: Imagens\\Megler, onde o Megler o encontra e o Windows o verifica ao instalá-lo.",
+  "settings.afterUpdate": "Depois de uma atualização do Megler",
+  "settings.afterUpdate.all": "Atualizar todos os apps",
+  "settings.afterUpdate.all.detail": "Na primeira abertura de um Megler novo, “Atualizar tudo” começa sozinho para cada app feito por outro Megler",
+  "settings.afterUpdate.listed": "Só os apps da lista",
+  "settings.afterUpdate.listed.detail": "Só os apps citados em {file} são atualizados sozinhos; os outros esperam “Atualizar tudo” ou o próprio “Atualizar”",
+  "settings.afterUpdate.footer": "Um app feito por um Megler mais antigo continua rodando como estava até ser atualizado. A lista é para testadores: um pacote Android por linha, colocada no telefone por USB. Sem escolha aqui, o Megler atualiza todos os apps, a não ser que a lista esteja no telefone.",
+  "settings.afterUpdate.noList": "Não há {file} neste telefone: com “Só os apps da lista”, nenhum app é atualizado sozinho.",
+  "settings.afterUpdate.emptyList": "{file} não cita nenhum app: com “Só os apps da lista”, nenhum app é atualizado sozinho.",
+  "settings.afterUpdate.list": {
+    "one": "{file} cita {n} app: {apps}.",
+    "other": "{file} cita {n} apps: {apps}."
+  },
   "settings.storage": "Armazenamento dos apps",
   "settings.storage.way.phone": "Configurações › Sistema › Armazenamento do telefone",
   "settings.storage.way.pc": "Configurações › Sistema › Armazenamento do Windows",
@@ -620,6 +632,7 @@
   "settings.files.app": "apps: os arquivos privados do app · megler.log: o log",
   "settings.files": "apks: a biblioteca · apps: os arquivos e jogos salvos de cada app · megler.log, megler-probe.log, megler-selftest.log: os logs",
   "app.startFailed": "O Megler não conseguiu iniciar: {why}\n\nO log dele, megler.log na pasta LocalState do Megler, diz mais.",
+  "app.busyInBackground": "Este app está respondendo em segundo plano ao pedido de outro app. Ele abre em instantes.",
   "log.files": "LocalState\\megler.log · a execução anterior: megler.prev.log",
   "log.saveAll": "Salvar todos os logs",
   "log.saveAll.detail": "Os logs do Megler e de todos os apps num arquivo ZIP, para relatar um problema.",
@@ -700,6 +713,8 @@
   "ota.progress.installing.xbox": "{file} foi baixado e verificado, e o Windows está instalando. O Megler é fechado quando o Windows o assume, em alguns minutos: abra o Megler de novo depois disso.",
   "ota.progress.coming": "{file} está vindo do GitHub. Depois o Megler o verifica e instala, e fica fechado enquanto o Windows o instala: abra o Megler de novo depois disso. Enquanto isso, mantenha o Megler na tela: o Windows pode segurar um app que não está visível, e o download junto.",
   "ota.progress.coming.phone": "{file} está vindo do GitHub. Depois o Megler o verifica e instala, e fica fechado enquanto o Windows o instala: abra o Megler de novo depois disso. Enquanto isso, mantenha o Megler na tela e o telefone ligado: o Windows pode segurar um app que não está visível, e o download junto.",
+  "ota.delta.part": "Só o que mudou é baixado: {size} dos {full} do pacote; o resto vem do pacote com que este Megler foi instalado.",
+  "ota.delta.assembling": "O novo pacote é montado com o que foi baixado e o pacote com que este Megler foi instalado, e verificado: {percent}%.",
   "ota.progress.browser": "Se estiver vindo devagar demais, “No navegador” explica como obter o arquivo pelo navegador.",
   "common.next": "Avançar",
   "separate.keeping": "Guardando uma cópia de {name}…",
@@ -755,6 +770,14 @@
   "afterUpdate.waitsForApp": {
     "one": "{n} app do telefone precisa ser atualizado com este Megler. “Atualizar tudo” começa sozinho assim que o app que está rodando no Megler for fechado.",
     "other": "{n} apps do telefone precisam ser atualizados com este Megler. “Atualizar tudo” começa sozinho assim que o app que está rodando no Megler for fechado."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "one": "{n} app da lista precisa ser atualizado com este Megler. Ele é atualizado sozinho assim que o telefone estiver carregando, ou carregado acima de {minimum}% (está em {percent}%): um telefone que descarrega enquanto o Windows substitui os pacotes dos apps pode ficar com apps que não abrem.",
+    "other": "{n} apps da lista precisam ser atualizados com este Megler. Eles são atualizados sozinhos assim que o telefone estiver carregando, ou carregado acima de {minimum}% (está em {percent}%): um telefone que descarrega enquanto o Windows substitui os pacotes dos apps pode ficar com apps que não abrem."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "one": "{n} app da lista precisa ser atualizado com este Megler. Ele é atualizado sozinho assim que o app que está rodando no Megler for fechado.",
+    "other": "{n} apps da lista precisam ser atualizados com este Megler. Eles são atualizados sozinhos assim que o app que está rodando no Megler for fechado."
   },
   "googlePlay.title": "Google Play?",
   "googlePlay.message": "O Megler traz o Google Play Services e a Google Play Store. Com eles, os apps entram com a conta do Google e instalam pelo Google Play. O Megler instala os dois agora, e os apps rodam com o microG até o Google Play Services ser instalado.\n\nSem eles, os apps rodam com o microG, que usa muito menos memória. O Google Play Services ainda pode ser instalado depois pela “Biblioteca”.",

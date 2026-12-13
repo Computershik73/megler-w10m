@@ -451,6 +451,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_VERSION 0x3054
 #define EGL_EXTENSIONS 0x3055
 #define EGL_CONTEXT_CLIENT_VERSION 0x3098
+#define EGL_CONFIG_ID 0x3028
 #define EGL_CONTEXT_MINOR_VERSION 0x30FB
 #define EGL_CONTEXT_FLAGS_KHR 0x30FC
 #define EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT 0x30BF
@@ -472,6 +473,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE 0x320B
 #define EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE 0x320F
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
 #define EGL_FEATURE_OVERRIDES_DISABLED_ANGLE 0x3467
 #define EGL_DEVICE_EXT 0x322C
 #define EGL_D3D11_DEVICE_ANGLE 0x33A1
@@ -561,6 +563,46 @@ typedef struct made_display {
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
 static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
+
+/*
+ * Features of ANGLE's turned on by the flags angle-enable-<name> (its FeaturesD3D's names: zeroMaxLodWorkaround,
+ * emulateIsnanFloat, rewriteUnaryMinusOperator...), to try one of its driver workarounds on a device it is not turned on for
+ * -- Subway Surfers' reflective trains hung the HP Elite x3's Adreno, for which this ANGLE has no workaround of its own
+ * (renderer11_utils.cpp names none for Qualcomm). At most nine; their names kept for the display's life.
+ *
+ * Not cacheCompiledShader, ANGLE's front end's own (each shader it translates, GLSL to HLSL, kept with its linked programs
+ * in the blob cache and loaded from there when the same shader is compiled again): this ANGLE has it off but on Vulkan,
+ * and over Direct3D 11 its loading is broken -- the first shader found there ended the process, a read at address 0x14 in
+ * libGLESv2.dll, at the second context of the core's ANGLE tests on a PC (the win suite's --angle-windows, all of its
+ * runs, with it asked for by default between codex d1eec7a0 and this). Without it every context translates its shaders
+ * again (Spotify's Rive renderer, a context for each animated card, its interface waiting), and its linked programs are
+ * still found again (HLSL compiled by d3dcompiler, the costly part). The flag angle-enable-cacheCompiledShader asks for
+ * it, to try it where it is fixed.
+ */
+#define FEATURES_ON_MAX 9
+static char g_features_on_names[FEATURES_ON_MAX][64];
+static const char *g_features_on[FEATURES_ON_MAX + 1];
+static int g_features_on_count = -1;
+
+static void feature_on_flag(const char *rest, void *user)
+{
+    (void)user;
+    if (g_features_on_count >= FEATURES_ON_MAX || !rest[0]) return;
+    mg_strlcpy(g_features_on_names[g_features_on_count], rest, sizeof(g_features_on_names[0]));
+    g_features_on[g_features_on_count] = g_features_on_names[g_features_on_count];
+    g_features_on_count++;
+}
+
+static const char *const *features_on(void)
+{
+    if (g_features_on_count < 0) {
+        g_features_on_count = 0;
+        mg_flags_each("angle-enable-", feature_on_flag, NULL);
+        g_features_on[g_features_on_count] = NULL;
+        if (g_features_on_count) mg_info("egl: ANGLE's features turned on by the flags angle-enable-*: %d (the first: %s)", g_features_on_count, g_features_on[0]);
+    }
+    return g_features_on_count ? g_features_on : NULL;
+}
 
 /* Those features as words: "a, b and c". */
 static void features_off_text(char *out, size_t n)
@@ -684,14 +726,18 @@ static void make_display(made_display *m)
         mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
                 get_attrib ? ", without its " : "", get_attrib ? features : "");
         if (get_attrib) {
-            intptr_t attribs[16];
+            intptr_t attribs[24];
             size_t k = 0, n;
-            for (n = 0; tries[i].attribs[n] != EGL_NONE && k + 4 < MG_COUNT(attribs); n += 2) {
+            for (n = 0; tries[i].attribs[n] != EGL_NONE && k + 8 < MG_COUNT(attribs); n += 2) {
                 attribs[k++] = tries[i].attribs[n];
                 attribs[k++] = tries[i].attribs[n + 1];
             }
             attribs[k++] = EGL_FEATURE_OVERRIDES_DISABLED_ANGLE;
             attribs[k++] = (intptr_t)k_app_features_off;
+            if (features_on()) {
+                attribs[k++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+                attribs[k++] = (intptr_t)features_on();
+            }
             attribs[k] = EGL_NONE;
             d = get_attrib(EGL_PLATFORM_ANGLE_ANGLE, m->native, attribs);
         } else {
@@ -933,9 +979,12 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     if (found && value) {
         i32 n = mg_atomic_add(&g_blob_hits, 1);
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
+            mg_info("egl: ANGLE's cache of programs and shaders: %d found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
     } else if (!found) {
-        mg_atomic_add(&g_blob_misses, 1);
+        /* (And the misses at the same counts: a program asked for and not there is one d3dcompiler compiles now.) */
+        i32 n = mg_atomic_add(&g_blob_misses, 1);
+        if (n == 1 || n == 10 || n == 100 || n == 1000)
+            mg_info("egl: ANGLE's cache of programs and shaders: %d not there (compiled now), %d found, %d kept", (int)n, (int)g_blob_hits, (int)g_blob_stores);
     }
     return found;
 }
@@ -972,7 +1021,7 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
         i32 n = mg_atomic_add(&g_blob_stores, 1);
         g_blob_bytes += size;
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
+            mg_info("egl: ANGLE's cache of programs and shaders: %d kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
     } else {
         mg_path_remove(next, NULL);
     }
@@ -1572,8 +1621,15 @@ static void context_refused(EGLContext share, const EGLint *attribs, volatile i3
     int major, minor, has = display_es_version();
     char rest[200];
     i32 n;
-    if (e && e != EGL_SUCCESS) g_error = e;
     context_asked(attribs, &major, &minor, rest, sizeof(rest));
+    /*
+     * A refusal says why on Android, always: Mesa's EGL over WGL refuses a version its driver does not make with no error
+     * set (EGL_SUCCESS, Chrome 158 on an HP Elite x3's Adreno 530 asking for 3.2, report #173), and an app that reads
+     * eglGetError after the null context to choose what to try next was told nothing failed. Above what the display makes
+     * that is EGL_BAD_MATCH, as EGL_KHR_create_context has it; any other such refusal EGL_BAD_ALLOC.
+     */
+    if (!e || e == EGL_SUCCESS) e = major >= 2 && major * 10 + minor > has ? EGL_BAD_MATCH : EGL_BAD_ALLOC;
+    g_error = e;
     if (e == EGL_BAD_MATCH && major >= 2 && major * 10 + minor > has) {
         i32 bit = (i32)1 << ((major & 3) * 4 + (minor & 3)), was = versions_said;
         while (!(was & bit) && mg_atomic_cas(&versions_said, was, was | bit) != was) was = versions_said;
@@ -1629,12 +1685,14 @@ static EGLBoolean g_eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor)
 }
 
 static const char *layer_extensions(const char *angle);
+static const char *client_extensions(const char *angle);
 
 static const char *g_eglQueryString(EGLDisplay d, EGLint name)
 {
     fn_query_string real = A(fn_query_string, "eglQueryString");
     if (name == EGL_VERSION && ours(d) && g_told_version[0]) return g_told_version;
     if (name == EGL_EXTENSIONS && ours(d)) return layer_extensions(real ? real(d, name) : NULL);
+    if (name == EGL_EXTENSIONS && !d) return client_extensions(real ? real(d, name) : NULL);
     return real ? real(d, name) : NULL;
 }
 
@@ -1934,11 +1992,11 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[16];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
-static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLint *attribs)
+static void live_add(EGLDisplay d, EGLContext ctx, EGLConfig config, EGLContext share, const EGLint *attribs)
 {
     u32 group = 0, textures = 0;
     bool display_textures = false;
@@ -1960,6 +2018,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLContext share, const EGLin
         if (!g_live[i].ctx) {
             g_live[i].d = d;
             g_live[i].ctx = ctx;
+            g_live[i].config = config;
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
@@ -2005,6 +2064,42 @@ static u32 live_textures(EGLContext ctx)
         if (g_live[i].ctx == ctx) textures = g_live[i].textures;
     mg_lock_release(&g_live_lock);
     return textures;
+}
+
+/*
+ * eglQueryContext, as Android's EGL answers it: EGL_CONFIG_ID is the configuration the app made the context with. Where the
+ * display makes contexts without one (EGL_KHR_no_config_context, g_eglCreateContext), ANGLE says 0, and code that makes a
+ * surface of its own for the context by that number (eglChooseConfig with EGL_CONFIG_ID) finds none: Rive's renderer
+ * (Spotify's Wrapped cards) made its 1x1 pbuffer so, on a context of EGL14's. Everything else is ANGLE's answer.
+ */
+static EGLBoolean g_eglQueryContext(EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value)
+{
+    typedef EGLBoolean (*fn_query_context)(EGLDisplay, EGLContext, EGLint, EGLint *);
+    fn_query_context real = A(fn_query_context, "eglQueryContext");
+    fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
+    EGLConfig config = NULL;
+    size_t i;
+    if (!real) return 0;
+    if (attrib == EGL_CONFIG_ID && ctx && value) {
+        mg_lock_acquire(&g_live_lock);
+        for (i = 0; i < MG_COUNT(g_live); i++)
+            if (g_live[i].ctx == ctx && g_live[i].d == d) config = g_live[i].config;
+        mg_lock_release(&g_live_lock);
+        if (config && get && get(d, config, EGL_CONFIG_ID, value)) return 1;
+    }
+    return real(d, ctx, attrib, value);
+}
+
+/* Whether a live context of the app's is in share group of textures `textures`. */
+static bool live_group_has(u32 textures)
+{
+    bool has = false;
+    size_t i;
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++)
+        if (g_live[i].ctx && g_live[i].textures == textures) has = true;
+    mg_lock_release(&g_live_lock);
+    return has;
 }
 
 static void live_remove(EGLContext ctx)
@@ -2151,7 +2246,7 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
                      "with one (every other version without)");
     if (!made) context_refused(share, attribs, &said);
-    else live_add(d, made, share, attribs);
+    else live_add(d, made, config, share, attribs);
     mg_trace("eglCreateContext -> %p", made);
     return made;
 }
@@ -2499,6 +2594,8 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
     if (doom(d, ctx, true)) return 1;
     if (!real || !real(d, ctx)) return 0;
     turn_forget(d);
+    /* The last context of a share group gone: its textures' names are free (mg_gltex.c's spaces). */
+    if (textures && !live_group_has(textures)) mg_gltex_group_gone(textures);
     return 1;
 }
 
@@ -3463,6 +3560,8 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         surface_let_go(was_draw);
         surface_let_go(was_read);
         turn_bound(d, real_draw, real_read, ctx);
+        /* (The texture policy's tables are the share group's of the context current: mg_gltex.c's spaces.) */
+        mg_gltex_made_current(ctx, live_textures(ctx));
         if (ctx && gl_errors_wanted()) gl_debug_context(ctx);
         /* (Textures whose EGL images are gone, of this context's textures, deleted now: below.) */
         if (ctx) kept_sweep();
@@ -3497,6 +3596,10 @@ static EGLBoolean window_swap(EGLDisplay d, surface *w)
 {
     EGLSurface before, after;
     bool shown;
+    if (mg_egl_angle_lost()) {
+        g_error = EGL_CONTEXT_LOST;
+        return 0;
+    }
     if (t_draw != w) {
         /* As EGL has it: the surface swapped must be the calling thread's current one. */
         static volatile i32 said;
@@ -3840,6 +3943,60 @@ static const char *layer_extensions(const char *angle)
     }
     out = g_ext;
     mg_lock_release(&g_ext_lock);
+    return out;
+}
+
+/*
+ * The client extensions (eglQueryString of EGL_NO_DISPLAY) an app is told: ANGLE's without the ways to ask ANGLE itself for
+ * a display of a renderer or a device of its choosing -- EGL_ANGLE_platform_angle_d3d, _opengl, _null, _vulkan and the other
+ * EGL_ANGLE_platform_angle_*, EGL_ANGLE_device_creation*, EGL_EXT_platform_device -- which no Android device's EGL names. A
+ * display got so is ANGLE's own, none of the layer's (eglInitialize refuses it). Chromium's older GL code (gl_surface_egl.cc)
+ * asks for ANGLE's Direct3D 11 display, then Direct3D 9, wherever the client extensions name EGL_ANGLE_platform_angle_d3d, and
+ * eglGetDisplay's only where they name none: CCTV News' UC WebView core (libwebviewuc.so) found neither ("eglInitialize
+ * D3D11 failed with error EGL_BAD_DISPLAY"), its GPU thread ended with gpu::InitializeGLThreadSafe() failed, and the app
+ * with it (0.1.0.880). EGL_ANGLE_platform_angle itself stays, as Android 10 on names it.
+ */
+static mg_lock g_client_ext_lock = MG_LOCK_INIT;
+static const char *g_client_ext_from;
+static char *g_client_ext;
+
+static bool client_extension_hidden(const char *name, size_t n)
+{
+    static const char *const prefixes[] = { "EGL_ANGLE_platform_angle_", "EGL_ANGLE_device_creation", "EGL_EXT_platform_device" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(prefixes); i++) {
+        size_t k = strlen(prefixes[i]);
+        if (n >= k && !strncmp(name, prefixes[i], k)) return true;
+    }
+    return false;
+}
+
+static const char *client_extensions(const char *angle)
+{
+    const char *out;
+    if (!angle) return angle;
+    mg_lock_acquire(&g_client_ext_lock);
+    if (g_client_ext_from != angle || !g_client_ext) {
+        char *ext = (char *)mg_alloc(strlen(angle) + 1), *w = ext;
+        const char *p = angle;
+        while (*p) {
+            const char *e;
+            while (*p == ' ') p++;
+            for (e = p; *e && *e != ' '; e++) {}
+            if (e > p && !client_extension_hidden(p, (size_t)(e - p))) {
+                if (w != ext) *w++ = ' ';
+                memcpy(w, p, (size_t)(e - p));
+                w += e - p;
+            }
+            p = e;
+        }
+        *w = 0;
+        /* (One made before may still be read by whoever asked for it then: it is kept.) */
+        g_client_ext = ext;
+        g_client_ext_from = angle;
+    }
+    out = g_client_ext;
+    mg_lock_release(&g_client_ext_lock);
     return out;
 }
 
@@ -5349,6 +5506,7 @@ FRESH(EGLBoolean, eglMakeCurrent, (EGLDisplay d, EGLSurface draw, EGLSurface rea
 FRESH(EGLSurface, eglGetCurrentSurface, (EGLint which), (which))
 FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint attrib, EGLint value), (d, handle, attrib, value))
 FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
+FRESH(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value), (d, ctx, attrib, value))
 #undef FRESH
 
 static const mg_sym g_egl_overrides[] = {
@@ -5379,6 +5537,7 @@ static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetCurrentSurface", e_eglGetCurrentSurface),
     MG_WRAP("eglSurfaceAttrib", e_eglSurfaceAttrib),
     MG_WRAP("eglSwapInterval", e_eglSwapInterval),
+    MG_WRAP("eglQueryContext", e_eglQueryContext),
     MG_WRAP("eglGetProcAddress", g_eglGetProcAddress),
     MG_END
 };
@@ -6579,7 +6738,32 @@ void *mg_egl_host(const char *name)
     return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
-u32 mg_egl_device_removed(void) { return mg_host_d3d11_removed_reason(g_d3d_device); }
+static u32 g_removed_set;   /* tests: a device removed for this reason (mg_egl_set_device_removed) */
+
+void mg_egl_set_device_removed(u32 reason) { g_removed_set = reason; }
+
+u32 mg_egl_device_removed(void) { return g_removed_set ? g_removed_set : mg_host_d3d11_removed_reason(g_d3d_device); }
+
+/*
+ * ANGLE's Direct3D device removed -- a GPU hang the driver gave up on (DXGI_ERROR_DEVICE_HUNG), a reset -- as the app's swap is
+ * to answer it: EGL_CONTEXT_LOST, as Android's EGL answers after a GPU reset. ANGLE says so itself for every call of its
+ * own, but an app's window surface on a view is swapped by the layer, which hands the frame to the shell and never calls
+ * ANGLE's eglSwapBuffers: Subway Surfers' Unity, its device hung by a draw at its main menu (HP Elite x3, 0.1.0.888), was
+ * told its frames were shown, saw no loss, and linked every program after on the lost context, drawing only what it had
+ * linked before. Mesa's device lost is told by mg_egl_lost. Said once.
+ */
+bool mg_egl_angle_lost(void)
+{
+    static volatile i32 said;
+    u32 reason;
+    if (!g_removed_set && (!g_d3d_device || mg_egl_is_mesa())) return false;
+    reason = mg_egl_device_removed();
+    if (!reason) return false;
+    if (!mg_atomic_xchg(&said, 1))
+        mg_warn("egl: ANGLE's Direct3D device has been removed (0x%x): the app's swaps are told EGL_CONTEXT_LOST from now on, as by Android's EGL after a "
+                "GPU reset", (unsigned)reason);
+    return true;
+}
 
 bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg_host_gpu_memory(g_d3d_device, budget_mb, used_mb); }
 
@@ -8726,6 +8910,351 @@ int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user)
     return wrong;
 }
 
+/*
+ * The cube checks (the flag probe-cube; the probe's, mg_egl_probe): Subway Surfers' reflective trains, drawn at its main
+ * menu, hung the HP Elite x3's Adreno under ANGLE's Direct3D 11 (0.1.0.888/889: DXGI_ERROR_DEVICE_HUNG some 2.5 s after the
+ * program's first draw, every context lost, every program after failing to link). The game's program is ordinary: a
+ * vertex shader that bends the world (gl_Position.xy plus w squared times _BendX and _BendY) and passes on the camera's
+ * offset reflected about a constant direction (_RefDir), unnormalized, a few hundred long; a fragment shader that reads a
+ * 2D texture and a samplerCube with it -- the cube 256x256, one level, linear, ETC2 RGB8 given to ANGLE as
+ * GL_COMPRESSED_RGB8_LOSSY_DECODE_ETC2_ANGLE (BC1 on the device; as the app gave it, decoded to RGBA8 by ANGLE, it hung too).
+ * Here its pieces are drawn one at a time, the least likely to hang first, into a 64x64 framebuffer, each read back (the
+ * draw waited for): a line before each draw, written out before it is made, so that the probe's step file ends with the one
+ * that hung; then what it drew, or that the device is gone (and the next are not drawn). The flag probe-cube-skip-<name>
+ * leaves a check out, to find what hangs after one that does. Not run without the flag probe-cube: a hang ends the device.
+ * The shaders are of the same arithmetic as the game's, written here.
+ */
+typedef struct cube_gl {
+    void (*GenTextures)(i32, u32 *);
+    void (*DeleteTextures)(i32, const u32 *);
+    void (*BindTexture)(u32, u32);
+    void (*TexImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*CompressedTexImage2D)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    void (*TexStorage2D)(u32, i32, u32, i32, i32);
+    void (*CompressedTexSubImage2D)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    void (*TexParameteri)(u32, u32, i32);
+    void (*GenerateMipmap)(u32);
+    void (*GenFramebuffers)(i32, u32 *);
+    void (*DeleteFramebuffers)(i32, const u32 *);
+    void (*BindFramebuffer)(u32, u32);
+    void (*FramebufferTexture2D)(u32, u32, u32, u32, i32);
+    void (*Viewport)(i32, i32, i32, i32);
+    void (*ClearColor)(float, float, float, float);
+    void (*Clear)(u32);
+    u32 (*CreateShader)(u32);
+    void (*ShaderSource)(u32, i32, const char *const *, const i32 *);
+    void (*CompileShader)(u32);
+    u32 (*CreateProgram)(void);
+    void (*AttachShader)(u32, u32);
+    void (*BindAttribLocation)(u32, u32, const char *);
+    void (*LinkProgram)(u32);
+    void (*GetProgramiv)(u32, u32, i32 *);
+    void (*UseProgram)(u32);
+    void (*DeleteProgram)(u32);
+    void (*DeleteShader)(u32);
+    i32 (*GetUniformLocation)(u32, const char *);
+    void (*Uniform1f)(i32, float);
+    void (*Uniform1i)(i32, i32);
+    void (*Uniform3f)(i32, float, float, float);
+    void (*Uniform4fv)(i32, i32, const float *);
+    void (*ActiveTexture)(u32);
+    void (*VertexAttribPointer)(u32, i32, u32, u8, i32, const void *);
+    void (*EnableVertexAttribArray)(u32);
+    void (*DisableVertexAttribArray)(u32);
+    void (*BindBuffer)(u32, u32);
+    void (*DrawArrays)(u32, i32, i32);
+    void (*ReadPixels)(i32, i32, i32, i32, u32, u32, void *);
+    void (*PixelStorei)(u32, i32);
+    u32 (*GetError)(void);
+    void (*TexSubImage2D)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*GenBuffers)(i32, u32 *);
+    void (*DeleteBuffers)(i32, const u32 *);
+    void (*BufferData)(u32, intptr_t, const void *, u32);
+} cube_gl;
+
+static const char *const k_cube_names[] = {
+    "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexImage2D", "glCompressedTexImage2D", "glTexStorage2D", "glCompressedTexSubImage2D",
+    "glTexParameteri", "glGenerateMipmap", "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D",
+    "glViewport", "glClearColor", "glClear", "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader",
+    "glBindAttribLocation", "glLinkProgram", "glGetProgramiv", "glUseProgram", "glDeleteProgram", "glDeleteShader", "glGetUniformLocation",
+    "glUniform1f", "glUniform1i", "glUniform3f", "glUniform4fv", "glActiveTexture", "glVertexAttribPointer", "glEnableVertexAttribArray",
+    "glDisableVertexAttribArray", "glBindBuffer", "glDrawArrays", "glReadPixels", "glPixelStorei", "glGetError", "glTexSubImage2D",
+    "glGenBuffers", "glDeleteBuffers", "glBufferData",
+};
+
+/* The game's way: the world bent, the camera's offset reflected about _RefDir (unnormalized), fog; `p` in clip space, w 1 to 3. */
+static const char k_cube_bend_vs[] =
+    "#version 300 es\n"
+    "uniform vec3 camera; uniform vec3 refDir; uniform float bendX; uniform float bendY; uniform float lengthScale;\n"
+    "in highp vec4 p; in highp vec4 uv0;\n"
+    "out highp vec3 vUv; out mediump vec3 vRef;\n"
+    "void main() {\n"
+    "    vec4 c = vec4(p.xy * p.w, 0.5 * p.w, p.w);\n"
+    "    float w2 = c.w * c.w;\n"
+    "    gl_Position = vec4(c.x + w2 * bendX, c.y + w2 * bendY, c.zw);\n"
+    "    vUv = vec3(uv0.xy, 0.5);\n"
+    "    vec3 o = (vec3(p.x * 40.0, p.y * 40.0 - 33.8, 210.0) - camera) * lengthScale;\n"
+    "    float d = dot(o, refDir);\n"
+    "    vRef = refDir * -(d + d) + o;\n"
+    "}\n";
+/* Its fragment shader's arithmetic: the cube read with the reflection, scaled by the 2D texture's brightness, fog mixed in. */
+static const char k_cube_fs[] =
+    "#version 300 es\n"
+    "uniform mediump vec4 fogColor; uniform mediump vec4 refColor;\n"
+    "uniform mediump sampler2D mainTex; uniform mediump samplerCube refCube;\n"
+    "in highp vec3 vUv; in mediump vec3 vRef;\n"
+    "layout(location = 0) out mediump vec4 o;\n"
+    "void main() {\n"
+    "    mediump vec4 r = texture(refCube, vRef) * refColor;\n"
+    "    mediump vec4 t = texture(mainTex, vUv.xy);\n"
+    "    mediump float b = (t.x + t.y + t.z) * 0.495;\n"
+    "    mediump vec4 c = r * b + t;\n"
+    "    o = vec4(mix(fogColor.xyz, c.xyz, clamp(vUv.z, 0.0, 1.0)), c.w);\n"
+    "}\n";
+/* The same without the cube: the 2D texture and the fog alone. */
+static const char k_cube_fs_2d[] =
+    "#version 300 es\n"
+    "uniform mediump vec4 fogColor; uniform mediump sampler2D mainTex;\n"
+    "in highp vec3 vUv; in mediump vec3 vRef;\n"
+    "layout(location = 0) out mediump vec4 o;\n"
+    "void main() { mediump vec4 t = texture(mainTex, vUv.xy); o = vec4(mix(fogColor.xyz, t.xyz, clamp(vUv.z, 0.0, 1.0)), t.w); }\n";
+
+enum { CUBE_NONE, CUBE_RGBA8, CUBE_BC1, CUBE_ETC2_LOSSY, CUBE_ETC2 };
+
+static const struct {
+    const char *name;
+    int cube;        /* the cube's format (CUBE_NONE: the 2D shader) */
+    int size;        /* its size */
+    bool mips;       /* every level, trilinear */
+    bool storage;    /* glTexStorage2D and a part of each face, as Unity makes it; else glTexImage2D/glCompressedTexImage2D */
+    float length;    /* how long the reflection is: 1 as the game has it, else scaled (0.005: about one) */
+    float bend;      /* _BendX and _BendY */
+} k_cube_checks[] = {
+    { "2d", CUBE_NONE, 0, false, false, 1.0f, 0.0f },
+    { "2d-bent", CUBE_NONE, 0, false, false, 1.0f, -0.002f },
+    { "rgba8-1x1", CUBE_RGBA8, 1, false, false, 1.0f, 0.0f },
+    { "rgba8-256-short", CUBE_RGBA8, 256, false, false, 0.005f, 0.0f },
+    { "rgba8-256", CUBE_RGBA8, 256, false, false, 1.0f, 0.0f },
+    { "rgba8-256-mips", CUBE_RGBA8, 256, true, false, 1.0f, 0.0f },
+    { "rgba8-256-storage", CUBE_RGBA8, 256, false, true, 1.0f, 0.0f },
+    { "bc1-256", CUBE_BC1, 256, false, false, 1.0f, 0.0f },
+    { "bc1-256-storage", CUBE_BC1, 256, false, true, 1.0f, 0.0f },
+    { "etc2-lossy-256-storage", CUBE_ETC2_LOSSY, 256, false, true, 1.0f, 0.0f },
+    { "etc2-256-storage", CUBE_ETC2, 256, false, true, 1.0f, 0.0f },
+    { "game", CUBE_ETC2_LOSSY, 256, false, true, 1.0f, -0.002f },
+};
+
+/* A cube of `size` in the check's format bound to unit 1, a face a colour of its own; 0 where it could not be made. */
+static u32 cube_make(const cube_gl *g, int kind, int size, bool mips, bool storage)
+{
+    static const u32 k_face_rgb[6] = { 0xC04040, 0x40C040, 0x4040C0, 0xC0C040, 0x40C0C0, 0xC040C0 };
+    const u32 format = kind == CUBE_RGBA8 ? 0x8058 : kind == CUBE_BC1 ? 0x83F0 : kind == CUBE_ETC2_LOSSY ? 0x9695 : 0x9274;
+    const int levels = mips ? (size >= 256 ? 9 : 1) : 1;
+    u32 tex = 0;
+    int face, level;
+    g->GenTextures(1, &tex);
+    g->ActiveTexture(0x84C1);
+    g->BindTexture(0x8513, tex);
+    if (storage) g->TexStorage2D(0x8513, levels, format, size, size);
+    for (face = 0; face < 6; face++) {
+        for (level = 0; level < levels; level++) {
+            const int s = size >> level > 0 ? size >> level : 1, blocks = ((s + 3) / 4) * ((s + 3) / 4);
+            const u32 rgb = k_face_rgb[face];
+            const u32 target = 0x8515 + (u32)face;
+            if (kind == CUBE_RGBA8) {
+                u8 *px = (u8 *)malloc((size_t)s * (size_t)s * 4);
+                int i;
+                if (!px) break;
+                for (i = 0; i < s * s; i++) {
+                    px[i * 4] = (u8)(rgb >> 16);
+                    px[i * 4 + 1] = (u8)(rgb >> 8);
+                    px[i * 4 + 2] = (u8)rgb;
+                    px[i * 4 + 3] = (u8)((i & 1) ? 255 : 128);
+                }
+                if (storage) g->TexSubImage2D(target, level, 0, 0, s, s, 0x1908, 0x1401, px);
+                else g->TexImage2D(target, level, 0x8058, s, s, 0, 0x1908, 0x1401, px);
+                free(px);
+            } else {
+                u8 *data = (u8 *)malloc((size_t)blocks * 8);
+                u32 seed = 0x2545F491u * (u32)(face + 1);
+                int i, k;
+                if (!data) break;
+                for (i = 0; i < blocks; i++) {
+                    u8 *b = data + i * 8;
+                    if (kind == CUBE_BC1) {
+                        /* Both colours the face's in RGB565, the indices any: a solid block. */
+                        const u16 c = (u16)(((rgb >> 19) & 0x1F) << 11 | ((rgb >> 10) & 0x3F) << 5 | ((rgb >> 3) & 0x1F));
+                        b[0] = b[2] = (u8)c;
+                        b[1] = b[3] = (u8)(c >> 8);
+                        for (k = 4; k < 8; k++) b[k] = 0;
+                    } else {
+                        /* Any eight bytes are a block of ETC2 RGB8: a varied one, as a picture's. */
+                        for (k = 0; k < 8; k++) {
+                            seed = seed * 1103515245u + 12345u;
+                            b[k] = (u8)(seed >> 16);
+                        }
+                    }
+                }
+                if (storage) g->CompressedTexSubImage2D(target, level, 0, 0, s, s, format, blocks * 8, data);
+                else g->CompressedTexImage2D(target, level, format, s, s, 0, blocks * 8, data);
+                free(data);
+            }
+        }
+    }
+    g->TexParameteri(0x8513, 0x2801, mips ? 0x2703 : 0x2601);
+    g->TexParameteri(0x8513, 0x2800, 0x2601);
+    g->TexParameteri(0x8513, 0x2802, 0x812F);
+    g->TexParameteri(0x8513, 0x2803, 0x812F);
+    g->ActiveTexture(0x84C0);
+    return tex;
+}
+
+/* Whether the device is gone: removed (its reason) or the context lost (GL_CONTEXT_LOST from glGetError). */
+static u32 cube_device_gone(const cube_gl *g)
+{
+    u32 removed = mg_host_d3d11_removed_reason(g_d3d_device), e;
+    if (removed) return removed;
+    while ((e = g->GetError()) != 0)
+        if (e == 0x0507) return 0x0507;
+    return 0;
+}
+
+int mg_egl_cube_checks(void (*say)(void *user, const char *line), void *user)
+{
+    cube_gl g;
+    void **slots = (void **)&g;
+    char text[400], skip[64];
+    u32 target = 0, fbo = 0, main_tex = 0, programs[2] = { 0, 0 }, buffers[2] = { 0, 0 };
+    size_t i;
+    int drawn = 0;
+    for (i = 0; i < MG_COUNT(k_cube_names); i++)
+        if (!(slots[i] = angle(k_cube_names[i]))) {
+            snprintf(text, sizeof(text), "gles-cube: not run (no %s)", k_cube_names[i]);
+            say(user, text);
+            return -1;
+        }
+    /* The framebuffer, 64x64 RGBA8, and the game's 2D texture: 64x64, a grey ramp. */
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 64, 64, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    {
+        u8 *px = (u8 *)malloc(64 * 64 * 4);
+        int k;
+        if (px) {
+            for (k = 0; k < 64 * 64; k++) px[k * 4] = px[k * 4 + 1] = px[k * 4 + 2] = (u8)(64 + (k & 127)), px[k * 4 + 3] = 255;
+            g.GenTextures(1, &main_tex);
+            g.BindTexture(0x0DE1, main_tex);
+            g.TexImage2D(0x0DE1, 0, 0x8058, 64, 64, 0, 0x1908, 0x1401, px);
+            g.TexParameteri(0x0DE1, 0x2801, 0x2601);
+            g.TexParameteri(0x0DE1, 0x2800, 0x2601);
+            free(px);
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        const char *vs = k_cube_bend_vs, *fs = i ? k_cube_fs : k_cube_fs_2d;
+        u32 v = g.CreateShader(0x8B31), f = g.CreateShader(0x8B30), p;
+        i32 linked = 0;
+        g.ShaderSource(v, 1, &vs, NULL);
+        g.ShaderSource(f, 1, &fs, NULL);
+        g.CompileShader(v);
+        g.CompileShader(f);
+        p = g.CreateProgram();
+        g.AttachShader(p, v);
+        g.AttachShader(p, f);
+        g.BindAttribLocation(p, 0, "p");
+        g.BindAttribLocation(p, 1, "uv0");
+        g.LinkProgram(p);
+        g.GetProgramiv(p, 0x8B82, &linked);
+        g.DeleteShader(v);
+        g.DeleteShader(f);
+        if (linked) programs[i] = p;
+        else g.DeleteProgram(p);
+    }
+    if (!programs[0] || !programs[1] || !main_tex) {
+        say(user, "gles-cube: not run (its programs did not link)");
+        drawn = -1;
+    }
+    for (i = 0; drawn >= 0 && i < MG_COUNT(k_cube_checks); i++) {
+        /* A strip over the whole picture, w from 1 to 3 down it, as far ground is; the texture coordinates over it. */
+        static const float k_verts[4 * 4] = { -1, -1, 0, 1, 1, -1, 0, 1, -1, 1, 0, 3, 1, 1, 0, 3 };
+        static const float k_uvs[4 * 4] = { 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0 };
+        static const float k_fog[4] = { 0.54f, 0.13f, 0.26f, 1.0f }, k_ref[4] = { 0.62f, 0.62f, 0.62f, 1.0f };
+        const bool cube = k_cube_checks[i].cube != CUBE_NONE;
+        const u32 p = programs[cube ? 1 : 0];
+        u32 tex = 0, gone;
+        u8 px[4] = { 0, 0, 0, 0 };
+        snprintf(skip, sizeof(skip), "probe-cube-skip-%s", k_cube_checks[i].name);
+        if (mg_flag(skip)) {
+            snprintf(text, sizeof(text), "gles-cube-%s: left out (the flag %s)", k_cube_checks[i].name, skip);
+            say(user, text);
+            continue;
+        }
+        if (cube) tex = cube_make(&g, k_cube_checks[i].cube, k_cube_checks[i].size, k_cube_checks[i].mips, k_cube_checks[i].storage);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.Viewport(0, 0, 64, 64);
+        g.ClearColor(0, 0, 0, 1);
+        g.Clear(0x4000);
+        g.UseProgram(p);
+        g.Uniform3f(g.GetUniformLocation(p, "camera"), 0.0f, 33.8f, 147.0f);
+        g.Uniform3f(g.GetUniformLocation(p, "refDir"), 1.0f, 0.0f, 0.0f);
+        g.Uniform1f(g.GetUniformLocation(p, "bendX"), k_cube_checks[i].bend);
+        g.Uniform1f(g.GetUniformLocation(p, "bendY"), k_cube_checks[i].bend);
+        g.Uniform1f(g.GetUniformLocation(p, "lengthScale"), k_cube_checks[i].length);
+        g.Uniform4fv(g.GetUniformLocation(p, "fogColor"), 1, k_fog);
+        g.Uniform4fv(g.GetUniformLocation(p, "refColor"), 1, k_ref);
+        g.Uniform1i(g.GetUniformLocation(p, "mainTex"), 0);
+        g.Uniform1i(g.GetUniformLocation(p, "refCube"), 1);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, main_tex);
+        if (!buffers[0]) {
+            g.GenBuffers(2, buffers);
+            g.BindBuffer(0x8892, buffers[0]);
+            g.BufferData(0x8892, (intptr_t)sizeof(k_verts), k_verts, 0x88E4);
+            g.BindBuffer(0x8892, buffers[1]);
+            g.BufferData(0x8892, (intptr_t)sizeof(k_uvs), k_uvs, 0x88E4);
+        }
+        g.BindBuffer(0x8892, buffers[0]);
+        g.VertexAttribPointer(0, 4, 0x1406, 0, 0, NULL);
+        g.BindBuffer(0x8892, buffers[1]);
+        g.VertexAttribPointer(1, 4, 0x1406, 0, 0, NULL);
+        g.BindBuffer(0x8892, 0);
+        g.EnableVertexAttribArray(0);
+        g.EnableVertexAttribArray(1);
+        /* (Written out before the draw: where the device hangs, the probe's step file ends here.) */
+        snprintf(text, sizeof(text), "gles-cube-%s: drawing (if this is the last line, the draw hung the device)", k_cube_checks[i].name);
+        say(user, text);
+        g.DrawArrays(0x0005, 0, 4);
+        g.PixelStorei(0x0D05, 1);
+        g.ReadPixels(32, 32, 1, 1, 0x1908, 0x1401, px);
+        g.DisableVertexAttribArray(0);
+        g.DisableVertexAttribArray(1);
+        if (tex) g.DeleteTextures(1, &tex);
+        gone = cube_device_gone(&g);
+        if (gone) {
+            snprintf(text, sizeof(text), "gles-cube-%s: HUNG the device (%s 0x%x); the checks after it are not drawn", k_cube_checks[i].name,
+                     gone == 0x0507 ? "GL_CONTEXT_LOST" : "removed", (unsigned)gone);
+            say(user, text);
+            return -1;
+        }
+        snprintf(text, sizeof(text), "gles-cube-%s: drawn, the middle %02x%02x%02x%02x", k_cube_checks[i].name, px[0], px[1], px[2], px[3]);
+        say(user, text);
+        drawn++;
+    }
+    for (i = 0; i < 2; i++)
+        if (programs[i]) g.DeleteProgram(programs[i]);
+    if (buffers[0]) g.DeleteBuffers(2, buffers);
+    g.BindFramebuffer(0x8D40, 0);
+    g.DeleteFramebuffers(1, &fbo);
+    g.DeleteTextures(1, &target);
+    if (main_tex) g.DeleteTextures(1, &main_tex);
+    g.UseProgram(0);
+    while (g.GetError()) {}
+    return drawn;
+}
+
 static void (*g_probe_line)(const char *fmt, ...);
 static void probe_said(void *user, const char *text)
 {
@@ -8795,6 +9324,8 @@ void mg_egl_probe(void (*line)(const char *fmt, ...))
             if (version >= 3 && gs(GL_RENDERER) && !strstr((const char *)gs(GL_RENDERER), "stand-in")) {
                 g_probe_line = line;
                 line("gles-draw-checks: %d wrong", mg_egl_draw_checks(probe_said, NULL));
+                /* (And the cube checks, which may hang the device: only under the flag probe-cube.) */
+                if (mg_flag("probe-cube")) line("gles-cube: %d drawn", mg_egl_cube_checks(probe_said, NULL));
             }
             current(d, NULL, NULL, NULL);
             if (destroy_surface) destroy_surface(d, surf);

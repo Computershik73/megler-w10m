@@ -28,10 +28,16 @@
 //    {"released":true} and asks the shell to show the app again. A check made after that is a visit of its own, the Play
 //    Store started for it again (up already by then).
 //
-// Where the app runs on behind the Play Store (In the Background: Keeps Running, Megler's default), it is connected and
-// asks while the Play Store is in front, and one visit does it. Where it is suspended there, the first visit only binds
-// the service -- the Play Store, not hearing the app's word that it runs ({"seen":true}), soon shows the app again -- and
-// the app's check is then a second visit, to a Play Store already up.
+// The Play Store is started in the background (megler_system_host.background_app: an app service connection to its package,
+// which Windows runs with no window while the app stays in front), as Android starts its process for the service an app
+// binds; the process the request finds already running (In the Background: Keeps Running) is handed it, nothing shown. Its
+// relay takes the visit up with no activity (megler.AppRunner, MEGLER_BACKGROUND_PREFIX), and the app lets the connection go
+// at the visit's end, whereupon a Play Store started for it alone ends. A start that Windows refuses, a Play Store not ready
+// in READY_TICKS, or a visit whose checks got no answer, fails the bind as on a phone whose Play Store cannot be reached
+// (LVL's RETRY) -- and holds the next ones back: not again in this run, then for 15 minutes, an hour, four hours, a day
+// (the file `holds`, as megler.PlaySplits holds its requests). The visit in front, as before (the Play Store shown, then the
+// app again), is the flag play-licensing-foreground's, for a diagnosis: there an app running behind the Play Store is
+// connected and asks while the Play Store is in front, and one suspended there asks in a second visit.
 //
 // Before the bind, as Android does: no Play Store among the phone's apps, or one without this service, and the bind fails
 // (bindService answers false); an app that does not ask for the service's permission (com.android.vending.CHECK_LICENSE)
@@ -78,13 +84,32 @@ public final class PlayLicensing {
     // ILicensingService's transactions (the Play Store 53.7's stub: 1 checkLicense, 2 checkLicenseV2), and its listeners' one.
     private static final int CHECK_LICENSE = 1, CHECK_LICENSE_V2 = 2, VERIFY_LICENSE = 1;
 
-    /** How often each side looks at the other's lines, and -- in looks, the app's own running time -- how long the app waits
-     *  for the Play Store to take a visit up (40 s: a Play Store's cold start on a phone), to bind its service once it did
-     *  (a minute), and for an answer (two minutes, long past LVL's own ten seconds: what comes later is the app's to have). */
-    private static final int TICK_MS = 250, TAKEN_TICKS = 160, BOUND_TICKS = 240, ANSWER_TICKS = 480;
-    /** The Play Store's side: how long an open visit waits for the app's first check -- an app not seen running behind it
-     *  (suspended) shown again soon, one that runs given time to connect and ask -- and for its service to bind or to answer. */
-    private static final long IDLE_MS = 3000, SEEN_MS = 20000, BIND_MS = 30000, SILENT_MS = 30000;
+    // ---- the waits, all of them (docs/PLAY-LICENSING.md, "The waits"); each one's actual length is said in the log
+    /** How often each side looks at the other's lines. */
+    private static final int TICK_MS = 250;
+    /** The app's side, in looks -- the app's own running time: how long it waits for the Play Store started in the background
+     *  to say its service is bound (90 s: the Play Store's cold start, longer on a Lumia than on the HP, its libraries and its
+     *  own service; never on the app's main thread), and for an answer (two minutes, long past LVL's own ten seconds: what
+     *  comes later is the app's to have). */
+    private static final int READY_TICKS = 360, ANSWER_TICKS = 480;
+    /** The app's side of a visit in front (the flag play-licensing-foreground): the Play Store to take it up (40 s), and to
+     *  bind its service once it did (a minute). */
+    private static final int TAKEN_TICKS = 160, BOUND_TICKS = 240;
+    /** The Play Store's side, counted from when its relay took the visit up -- its own start never counted: how long its
+     *  service may take to bind, how long the visit waits for the app's first check, and how long for each answer of its
+     *  service (whose server's answer can take long on a phone). In the background the app runs in front all along. */
+    private static final long BIND_MS = 60000, FIRST_CHECK_MS = 60000, SILENT_MS = 90000;
+    /** The same for a visit in front: an app not seen running behind it (suspended) shown again soon, one that runs given
+     *  time to connect and ask. */
+    private static final long IDLE_MS = 3000, SEEN_MS = 20000, FRONT_BIND_MS = 30000, FRONT_SILENT_MS = 30000;
+    /** How long the Play Store is not started for the app's checks after the k-th visit in a row that failed or got no
+     *  answer: a quarter of an hour, an hour, four hours, then a day; and not at all in the run where that happened. */
+    private static final long[] HOLD_MS = { 15 * 60000L, 60 * 60000L, 4 * 3600000L, 24 * 3600000L };
+    /** megler.h's MEGLER_BACKGROUND_*: what Native.backgroundApp is asked and answers. */
+    private static final int BG_END = 0, BG_START = 1, BG_STATE = 2, BG_FAILED = -1;
+    /** The flag (the app's own) that has the Play Store started in front for its checks, as Megler did before it started it in
+     *  the background: for a diagnosis. */
+    static final String FOREGROUND_FLAG = "play-licensing-foreground";
 
     private static Handler sHandler;
     /** A thread of the relay's own, in either process: the app's main thread may be busy (a game's start), and the Play
@@ -130,6 +155,7 @@ public final class PlayLicensing {
         final IBinder listener;
         final JSONObject line;
         int visit, quiet;
+        long at;
         Ask(int id, boolean v2, IBinder listener, JSONObject line) { this.id = id; this.v2 = v2; this.listener = listener; this.line = line; }
     }
 
@@ -141,6 +167,14 @@ public final class PlayLicensing {
     private static boolean sSeen, sLate;
     /** The Play Store cannot be had (it could not be started, or has no licensing service): the binds that follow fail. */
     private static String sDead;
+    /** The latest visit was started in the background (the Play Store's package started out of sight), not in front (the
+     *  flag); when it was started (uptime), how many looks it has waited for the Play Store to be ready, how many checks of it
+     *  were written and how many answered; and whether its connection was let go of. */
+    private static boolean sBackground, sLetGo = true;
+    private static long sVisitAt;
+    private static int sReadyLooks, sWritten, sGiven;
+    /** Why the Play Store is not started for this app's checks in this run (a visit that failed or got no answer), or null. */
+    private static String sHeldRun;
     private static int sAsked;
     private static boolean sTicking;
     private static ComponentName sName = new ComponentName(GooglePackages.VENDING, LICENSING_SERVICE);
@@ -187,11 +221,19 @@ public final class PlayLicensing {
                 connect(conn);
                 return true;
             }
-            sWaiting.add(conn);
-            if ((sState != ASKED || sLate) && !visit(dir, app, "a bind")) {
-                sWaiting.remove(conn);
-                return false;
+            // A visit that failed or got no answer holds the next ones back: the bind fails, as on a phone whose Play Store
+            // cannot be reached (LVL: RETRY), and nothing is started.
+            if (sState != ASKED) {
+                String held = held(dir);
+                if (held != null) {
+                    Log.i(TAG, "the app binds the Play Store's licensing service: the bind fails, " + held);
+                    return false;
+                }
             }
+            // (a visit that cannot be made fails this bind: its connection is never told, as on Android when bindService
+            // answers false -- the connections waiting before are told of the stand-in, as dead() tells them)
+            if ((sState != ASKED || sLate) && !visit(dir, app, "a bind")) return false;
+            sWaiting.add(conn);
             tick();
         }
         return true;
@@ -220,8 +262,16 @@ public final class PlayLicensing {
         int n = Math.max(PlaySplits.latest(dir), sVisit) + 1;
         Manifest.read();
         forget(dir, n, true);
+        letGo();
+        // In the background, as Android starts the Play Store's process for a service an app binds: its package started out of
+        // sight (an app service connection, megler_system_host.background_app), the app staying in front. In front only
+        // under the app's flag, as before.
+        final boolean background = !Native.flag(FOREGROUND_FLAG);
         JSONObject request = line("app", app);
-        try { request.put("version", Manifest.versionCode); } catch (JSONException e) { }
+        try {
+            request.put("version", Manifest.versionCode);
+            request.put("background", background);
+        } catch (JSONException e) { }
         if (!PlaySplits.write(file(dir, n, "request"), request.toString())) {
             dead("the visit could not be written for the Play Store");
             return false;
@@ -232,16 +282,40 @@ public final class PlayLicensing {
         sQuiet = 0;
         sSeen = false;
         sLate = false;
-        Log.i(TAG, "visit " + n + " (" + why + "): the Play Store is started to bind its licensing service for the app");
-        if (!Native.launchApp(GooglePackages.VENDING, MARKER + app)) {
-            dead("the Play Store could not be started");
+        sBackground = background;
+        sVisitAt = SystemClock.uptimeMillis();
+        sReadyLooks = 0;
+        sWritten = 0;
+        sGiven = 0;
+        if (!background) {
+            Log.i(TAG, "visit " + n + " (" + why + "): the Play Store is started in front to bind its licensing service for the app (the flag " + FOREGROUND_FLAG + ")");
+            if (!Native.launchApp(GooglePackages.VENDING, MARKER + app)) {
+                dead("the Play Store could not be started");
+                return false;
+            }
+            return true;
+        }
+        Log.i(TAG, "visit " + n + " (" + why + "): the Play Store is started in the background to bind its licensing service for the app");
+        if (Native.backgroundApp(GooglePackages.VENDING, MARKER + app, BG_START) == 0) {
+            dead("the Play Store could not be started in the background");
             return false;
         }
+        // (a start the shell took is let go of at the visit's end; one it refused has nothing to let go of)
+        sLetGo = false;
         return true;
     }
 
+    /** The Play Store's package started in the background for the latest visit let go of: its process ends. Called with the
+     *  class's lock held. */
+    private static void letGo() {
+        if (sLetGo) return;
+        sLetGo = true;
+        Native.backgroundApp(GooglePackages.VENDING, MARKER + Native.packageName(), BG_END);
+    }
+
     /** The Play Store is not to be had: connections waiting are told of the stand-in, whose checks then go nowhere and end
-     *  as LVL ends one that is not answered; the binds after fail. Called with the class's lock held. */
+     *  as LVL ends one that is not answered; the binds after fail, in this run and for a while after (held). Called with the
+     *  class's lock held. */
     private static void dead(String why) {
         sDead = why;
         sState = NONE;
@@ -250,6 +324,59 @@ public final class PlayLicensing {
         sWaiting.clear();
         for (Ask a : sAsks.values()) Log.i(TAG, "check " + a.id + " is not answered: " + why);
         sAsks.clear();
+        letGo();
+        failed(dir(Native.packageName()), why);
+    }
+
+    // ---- the app's side: when the Play Store is not started for its checks (held), as megler.PlaySplits holds its requests
+
+    /** The file of the holds, in the app's licensing folder: {"version": .., "failures": k, "at": ms, "why": ..}. */
+    private static final String HOLDS = "holds";
+
+    private static String minutes(long ms) {
+        return Math.max(1, (ms + 59999) / 60000) + " min";
+    }
+
+    /** Why the Play Store is not started for a check now, or null. */
+    private static String held(File dir) {
+        if (sHeldRun != null) return "the Play Store is not started for the app's checks again in this run: " + sHeldRun;
+        if (dir == null) return null;
+        try {
+            JSONObject o = new JSONObject(String.valueOf(PlaySplits.read(new File(dir, HOLDS))));
+            Manifest.read();
+            if (o.optLong("version", -1) != Manifest.versionCode) return null;
+            int k = Math.max(1, o.optInt("failures", 1));
+            long now = System.currentTimeMillis(), at = o.optLong("at"), until = at + HOLD_MS[Math.min(k, HOLD_MS.length) - 1];
+            // (a clock put back does not hold it longer)
+            if (now >= until || at > now + 60000) return null;
+            return "the Play Store is not started for the app's checks for " + minutes(until - now) + " more (" + k + " visit" + (k == 1 ? "" : "s in a row")
+                   + " that failed or got no answer, the last " + minutes(now - at) + " ago: " + o.optString("why") + ")";
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** A visit that failed or got no answer: the next ones held back (held). */
+    private static void failed(File dir, String why) {
+        if (sHeldRun != null) return;
+        sHeldRun = why;
+        int k = 1;
+        if (dir != null) try {
+            File f = new File(dir, HOLDS);
+            Manifest.read();
+            if (f.isFile()) {
+                JSONObject o = new JSONObject(String.valueOf(PlaySplits.read(f)));
+                if (o.optLong("version", -1) == Manifest.versionCode) k = o.optInt("failures", 0) + 1;
+            }
+            PlaySplits.write(f, new JSONObject().put("version", Manifest.versionCode).put("failures", k).put("at", System.currentTimeMillis()).put("why", why).toString());
+        } catch (JSONException e) { }
+        Log.i(TAG, "the Play Store is not started for the app's checks again in this run, nor for " + minutes(HOLD_MS[Math.min(k, HOLD_MS.length) - 1])
+                   + " after (" + k + " in a row): " + why);
+    }
+
+    /** A visit whose checks the Play Store answered: its holds let go. */
+    private static void succeeded(File dir) {
+        if (dir != null && new File(dir, HOLDS).delete()) Log.i(TAG, "the Play Store answered the app's checks: its holds are let go");
     }
 
     /** What the Play Store said of the latest visit since the last look; true when it said anything. Called with the class's
@@ -262,10 +389,12 @@ public final class PlayLicensing {
         for (int i = sAt; i < all.size(); i++) released |= all.get(i).has("released");
         for (; sAt < all.size(); sAt++) {
             JSONObject e = all.get(sAt);
-            if (e.has("taken") && sState == ASKED) Log.i(TAG, "visit " + sVisit + " is taken up by the Play Store");
+            if (e.has("taken") && sState == ASKED)
+                Log.i(TAG, "visit " + sVisit + " is taken up by the Play Store, " + (SystemClock.uptimeMillis() - sVisitAt) + " ms after it was started");
             if (e.has("bound") && sState == ASKED) {
                 sState = BOUND;
-                Log.i(TAG, "visit " + sVisit + ": the Play Store's licensing service is bound; " + sWaiting.size() + " connections told");
+                Log.i(TAG, "visit " + sVisit + ": the Play Store's licensing service is bound, " + (SystemClock.uptimeMillis() - sVisitAt)
+                           + " ms after the Play Store was started; " + sWaiting.size() + " connections told");
                 for (ServiceConnection c : sWaiting) connect(c);
                 sWaiting.clear();
                 // (the app's word that it runs while the Play Store is in front, which then waits for its checks)
@@ -277,7 +406,12 @@ public final class PlayLicensing {
             if (e.has("answer")) give(e);
             if (e.has("released")) {
                 sState = RELEASED;
-                Log.i(TAG, "visit " + sVisit + " is over: the Play Store let it go");
+                Log.i(TAG, "visit " + sVisit + " is over: the Play Store let it go, " + (SystemClock.uptimeMillis() - sVisitAt) + " ms after it was started ("
+                           + sGiven + " of " + sWritten + " checks answered)");
+                letGo();
+                // A visit whose checks got no answer holds the next ones back; one with an answer lets the holds go.
+                if (sGiven > 0) succeeded(dir);
+                else if (sWritten > 0) failed(dir, "visit " + sVisit + " got no answer to its " + sWritten + " check" + (sWritten == 1 ? "" : "s"));
             }
             if (e.has("lost") && !e.has("answer")) {
                 dead("the Play Store said: " + e.optString("lost"));
@@ -288,7 +422,17 @@ public final class PlayLicensing {
             // Checks the Play Store did not read before it let the visit go (made as it did): asked in a visit of their own.
             ArrayList<Ask> left = new ArrayList<>();
             for (Ask a : sAsks.values()) if (a.visit == sVisit) left.add(a);
-            if (!sWaiting.isEmpty() || !left.isEmpty()) {
+            String held = !sWaiting.isEmpty() || !left.isEmpty() ? held(dir) : null;
+            if (held != null) {
+                // (held back: the connections told of the stand-in, whose checks go nowhere, as LVL's that are not answered)
+                Log.i(TAG, "visit " + sVisit + " is over, and no new one is made: " + held);
+                for (ServiceConnection c : sWaiting) connect(c);
+                sWaiting.clear();
+                for (Ask a : left) {
+                    Log.i(TAG, "check " + a.id + " is not answered: " + held);
+                    sAsks.remove(a.id);
+                }
+            } else if (!sWaiting.isEmpty() || !left.isEmpty()) {
                 if (visit(dir, Native.packageName(), left.isEmpty() ? "a bind" : left.size() + " checks the visit before did not take"))
                     for (Ask a : left) put(dir, a);
             } else if (news) {
@@ -302,6 +446,8 @@ public final class PlayLicensing {
     private static void put(File dir, Ask a) {
         a.visit = sVisit;
         a.quiet = 0;
+        a.at = SystemClock.uptimeMillis();
+        sWritten++;
         if (!PlaySplits.append(file(dir, sVisit, "asks"), a.line)) Log.w(TAG, "check " + a.id + " could not be written for the Play Store");
     }
 
@@ -337,7 +483,9 @@ public final class PlayLicensing {
             p.recycle();
             return;
         }
-        Log.i(TAG, "check " + id + (a.v2 ? " (the second version)" : "") + ": the Play Store's licensing service answers " + code + "; given to the app's listener");
+        if (a.visit == sVisit) sGiven++;
+        Log.i(TAG, "check " + id + (a.v2 ? " (the second version)" : "") + ": the Play Store's licensing service answers " + code + "; given to the app's listener ("
+                   + (SystemClock.uptimeMillis() - a.at) + " ms after the check was written for the Play Store)");
         handler().post(() -> {
             try {
                 a.listener.transact(VERIFY_LICENSE, p, null, IBinder.FLAG_ONEWAY);
@@ -363,7 +511,17 @@ public final class PlayLicensing {
             File dir = dir(Native.packageName());
             boolean news = refresh(dir);
             sQuiet = news ? 0 : sQuiet + 1;
-            if (sState == ASKED && !sLate && sQuiet > (sAt == 0 ? TAKEN_TICKS : BOUND_TICKS)) {
+            if (sBackground && !sLetGo && sDead == null && (sState == ASKED || sState == BOUND)) {
+                // The Play Store started in the background: given up when Windows could not start it or its process went (the
+                // connection lost), or when it was not ready in READY_TICKS of the app's running time.
+                int state = Native.backgroundApp(GooglePackages.VENDING, MARKER + Native.packageName(), BG_STATE);
+                long ms = SystemClock.uptimeMillis() - sVisitAt;
+                if (state == BG_FAILED) dead("the Play Store started in the background is not to be had (" + ms + " ms after it was started; the shell's log says why)");
+                else if (sState == ASKED && ++sReadyLooks > READY_TICKS)
+                    dead("the Play Store started in the background " + (sAt == 0 ? "did not take the visit up" : "did not bind its licensing service") + " in "
+                         + READY_TICKS * TICK_MS / 1000 + " s of the app's running time (" + ms + " ms)");
+            }
+            if (sState == ASKED && !sBackground && !sLate && sQuiet > (sAt == 0 ? TAKEN_TICKS : BOUND_TICKS)) {
                 // Not yet: the connections are told now, and their checks wait in the visit for a Play Store that may yet come
                 // (or end as LVL ends a check that is not answered). A bind after this asks for the Play Store again.
                 sLate = true;
@@ -378,7 +536,8 @@ public final class PlayLicensing {
                 Log.i(TAG, "check " + a.id + " is not answered: the Play Store said nothing of it");
                 it.remove();
             }
-            if ((sState == ASKED && !sLate) || !sWaiting.isEmpty() || !sAsks.isEmpty()) tick();
+            // (and, in the background, until the visit's connection is let go of: its loss is a visit lost)
+            if ((sState == ASKED && !sLate) || !sWaiting.isEmpty() || !sAsks.isEmpty() || (sBackground && !sLetGo && sDead == null)) tick();
         }
     }
 
@@ -432,6 +591,11 @@ public final class PlayLicensing {
             }
             Ask a = new Ask(id, v2, listener, line);
             if (sState == RELEASED || sState == NONE) {
+                String held = held(dir);
+                if (held != null) {
+                    Log.i(TAG, "check " + id + " is not passed: " + held + "; the app's own wait ends it");
+                    return;
+                }
                 if (!visit(dir, app, "check " + id)) return;
             }
             sAsks.put(id, a);
@@ -448,13 +612,15 @@ public final class PlayLicensing {
         final String app;
         final int uid, visit;
         final File asks, events;
+        /** Started in the background for the visit (the app in front all along: it is not shown again at the end). */
+        final boolean background;
         final long taken = SystemClock.uptimeMillis();
-        long bound;
-        int at, passed;
+        long bound, firstCheck;
+        int at, passed, answered;
         boolean seen, over;
         final HashMap<Integer, Long> open = new HashMap<>();
-        Served(String app, int uid, File dir, int visit) {
-            this.app = app; this.uid = uid; this.visit = visit;
+        Served(String app, int uid, File dir, int visit, boolean background) {
+            this.app = app; this.uid = uid; this.visit = visit; this.background = background;
             asks = file(dir, visit, "asks");
             events = file(dir, visit, "events");
         }
@@ -507,13 +673,15 @@ public final class PlayLicensing {
                 return;
             }
         }
-        final Served s = new Served(app, asking.uid, dir, n);
+        boolean background = false;
+        try { background = new JSONObject(String.valueOf(PlaySplits.read(file(dir, n, "request")))).optBoolean("background"); } catch (JSONException e) { }
+        final Served s = new Served(app, asking.uid, dir, n, background);
         synchronized (PlayLicensing.class) {
             if (old != null) old.over = true;
             sServed.put(app, s);
         }
         say(s, line("taken", true));
-        Log.i(TAG, "visit " + n + " of " + app + " is taken up: its checks go to the Play Store's licensing service as the app's calls");
+        Log.i(TAG, "visit " + n + " of " + app + " is taken up" + (background ? " in the background" : "") + ": its checks go to the Play Store's licensing service as the app's calls");
         if (sService != null) bound(s);
         else if (!sBinding) bindOwn();
         serve();
@@ -545,7 +713,8 @@ public final class PlayLicensing {
     private static void bound(Served s) {
         s.bound = SystemClock.uptimeMillis();
         say(s, line("bound", true));
-        Log.i(TAG, "visit " + s.visit + " of " + s.app + ": the licensing service is bound; the app's checks are waited for");
+        Log.i(TAG, "visit " + s.visit + " of " + s.app + ": the licensing service is bound; the app's checks are waited for (bound " + (s.bound - s.taken)
+                   + " ms after the visit was taken up)");
     }
 
     /** The open visits looked at, every TICK_MS while there are any (the handler's thread). */
@@ -562,11 +731,12 @@ public final class PlayLicensing {
         synchronized (PlayLicensing.class) { open = new ArrayList<>(sServed.values()); }
         for (Served s : open) {
             if (s.over) continue;
+            final long bindMs = s.background ? BIND_MS : FRONT_BIND_MS, silentMs = s.background ? SILENT_MS : FRONT_SILENT_MS;
             if (s.bound == 0) {
-                if (now - s.taken > BIND_MS) {
+                if (now - s.taken > bindMs) {
                     // (and the next visit binds it anew)
                     sBinding = false;
-                    end(s, "lost", "the Play Store's licensing service was not bound in " + BIND_MS / 1000 + " s");
+                    end(s, "lost", "the Play Store's licensing service was not bound in " + bindMs / 1000 + " s");
                 }
                 continue;
             }
@@ -577,22 +747,29 @@ public final class PlayLicensing {
                     s.seen = true;
                     Log.i(TAG, "visit " + s.visit + " of " + s.app + ": the app runs behind the Play Store; its checks are waited for");
                 }
-                if (a.has("check")) pass(s, a);
+                if (a.has("check")) {
+                    if (s.firstCheck == 0) {
+                        s.firstCheck = now;
+                        Log.i(TAG, "visit " + s.visit + " of " + s.app + ": the app's first check came " + (now - s.bound) + " ms after the service was bound");
+                    }
+                    pass(s, a);
+                }
             }
             boolean waiting;
             synchronized (PlayLicensing.class) {
                 for (Iterator<java.util.Map.Entry<Integer, Long>> it = s.open.entrySet().iterator(); it.hasNext(); ) {
                     java.util.Map.Entry<Integer, Long> o = it.next();
-                    if (now - o.getValue() <= SILENT_MS) continue;
+                    if (now - o.getValue() <= silentMs) continue;
                     it.remove();
-                    say(s, answerLost(o.getKey(), "the Play Store's licensing service did not answer in " + SILENT_MS / 1000 + " s"));
-                    Log.i(TAG, "visit " + s.visit + " of " + s.app + ": check " + o.getKey() + " was not answered in " + SILENT_MS / 1000 + " s");
+                    say(s, answerLost(o.getKey(), "the Play Store's licensing service did not answer in " + silentMs / 1000 + " s"));
+                    Log.i(TAG, "visit " + s.visit + " of " + s.app + ": check " + o.getKey() + " was not answered in " + silentMs / 1000 + " s");
                 }
                 waiting = !s.open.isEmpty();
             }
             if (waiting) continue;
             if (s.passed > 0) end(s, "released", "every check passed is answered");
-            else if (now - s.bound > (s.seen ? SEEN_MS : IDLE_MS))
+            else if (s.background && now - s.bound > FIRST_CHECK_MS) end(s, "released", "the app asked nothing in " + FIRST_CHECK_MS / 1000 + " s");
+            else if (!s.background && now - s.bound > (s.seen ? SEEN_MS : IDLE_MS))
                 end(s, "released", s.seen ? "the app asked nothing" : "the app does not run behind the Play Store: it asks once it is shown");
         }
         synchronized (PlayLicensing.class) {
@@ -669,8 +846,9 @@ public final class PlayLicensing {
             if (code != VERIFY_LICENSE) return super.onTransact(code, data, reply, flags);
             data.enforceInterface(v2 ? LISTENER_V2 : LISTENER);
             final JSONObject e = line("answer", id);
+            final int answer;
             try {
-                e.put("code", data.readInt());
+                e.put("code", answer = data.readInt());
                 if (v2) {
                     e.put("v2", true);
                     if (data.readInt() != 0) e.put("bundle", PlaySplits.json(Bundle.CREATOR.createFromParcel(data)));
@@ -685,10 +863,13 @@ public final class PlayLicensing {
             }
             synchronized (PlayLicensing.class) {
                 // (one answer a check, and none once it was given up on)
-                if (s.open.remove(id) == null) return true;
+                Long passedAt = s.open.remove(id);
+                if (passedAt == null) return true;
+                s.answered++;
                 say(s, e);
+                Log.i(TAG, "visit " + s.visit + " of " + s.app + ": check " + id + " answered " + answer + " by the licensing service, "
+                           + (SystemClock.uptimeMillis() - passedAt) + " ms after it was passed");
             }
-            Log.i(TAG, "visit " + s.visit + " of " + s.app + ": check " + id + " answered " + e.optInt("code") + " by the licensing service");
             return true;
         }
     }
@@ -703,7 +884,14 @@ public final class PlayLicensing {
             say(s, line(how, how.equals("lost") ? (Object) why : (Object) Boolean.TRUE));
         }
         WRITER.execute(() -> {
-            Log.i(TAG, "visit " + s.visit + " of " + s.app + " is over (" + why + "): the app is shown again");
+            long ms = SystemClock.uptimeMillis() - s.taken;
+            if (s.background) {
+                // (the app is in front all along; the shell ends this process once the app lets the connection go)
+                Log.i(TAG, "visit " + s.visit + " of " + s.app + " is over (" + why + "), " + ms + " ms after it was taken up, " + s.answered + " of " + s.passed
+                           + " checks answered: the app, in front, reads it; this process waits to be let go of");
+                return;
+            }
+            Log.i(TAG, "visit " + s.visit + " of " + s.app + " is over (" + why + "), " + ms + " ms after it was taken up: the app is shown again");
             Native.launchApp(s.app, null);
         });
     }

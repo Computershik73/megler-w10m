@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "player/SystemHost.h"
+#include "player/PlayService.h"
 
 #include "library/PhoneAppsList.h"
 #include "player/PermissionHost.h"
@@ -201,10 +202,19 @@ int adbKeyThunk(void*, const char* fingerprint, const char* comment) {
     return button == 2 ? 2 : button == 1 ? 1 : 0;
 }
 
+// megler_system_host.background_app: another package of Megler's started out of sight for a request (player/PlayService.h).
+int backgroundAppThunk(void*, const char* package, const char* request, int what) {
+    return playService::backgroundApp(package ? package : "", request ? request : "", what);
+}
+
 bool launchAppThunk(void*, const char* package, const char* activity) {
     const std::string p = package ? package : "", a = activity ? activity : "";
     if (p.empty()) return false;
-    onUi([p, a] { launch(p, a); });
+    // (its process started with no window for another app's request, while it still runs, ended first: player/PlayService.h)
+    std::thread([p, a] {
+        playService::waitForHeadlessEnd(p);
+        onUi([p, a] { launch(p, a); });
+    }).detach();
     return true;
 }
 
@@ -215,18 +225,29 @@ void attach(Hooks hooks) {
     gDispatcher = winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread().Dispatcher();
     gHooks = std::move(hooks);
     pickerHost::attach(gDispatcher);
-    // A folder picked for an app (ACTION_OPEN_DOCUMENT_TREE) is found among the storage's links, or added as one.
+    // A folder picked for an app (ACTION_OPEN_DOCUMENT_TREE) is found among the links the running app has, or added as one
+    // for its next start. Only the links its layer was given: one added since this start is not in the app's storage yet,
+    // and a tree of it was a path that led nowhere -- PPSSPP's write test failed in it on a phone, and on a PC it led into
+    // the layer's own folder of the same name (issue #108). Such a folder, picked again, is not added twice.
     pickerHost::setStorage(
         [] {
             std::vector<pickerHost::LinkedFolder> l;
-            for (const StorageHost::Link& link : StorageHost::shared().links())
+            for (const StorageHost::Link& link : StorageHost::shared().linksGiven())
                 if (link.answers && !link.path.empty()) l.push_back({link.name, widen(link.path)});
             return l;
         },
         [](winrt::Windows::Storage::StorageFolder const& folder) {
-            const std::vector<std::string> names = StorageHost::shared().namesFor(narrow(std::wstring(folder.Name())));
-            if (names.empty()) return std::string();
-            const std::string name = names.back(), why = StorageHost::shared().add(folder, name);
+            std::vector<pickerHost::LinkedFolder> added;
+            for (const StorageHost::Link& link : StorageHost::shared().links())
+                if (!link.path.empty()) added.push_back({link.name, widen(link.path)});
+            const std::string already = pickerHost::pathInStorage(std::wstring(folder.Path()), added);
+            if (!already.empty()) {
+                shellLog::write("picker: the folder picked is /sdcard/" + already + ", added since the app started: apps have it from their next start");
+                return already;
+            }
+            const std::string name = StorageHost::shared().nameForPicked(narrow(std::wstring(folder.Name())));
+            if (name.empty()) return std::string();
+            const std::string why = StorageHost::shared().add(folder, name);
             if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
             return why.empty() ? name : std::string();
         });
@@ -242,6 +263,7 @@ megler_system_host callbacks() {
     host.permission = &permissionHost::thunk;
     host.pick = &pickerHost::thunk;
     host.adb_key = &adbKeyThunk;
+    host.background_app = &backgroundAppThunk;
     return host;
 }
 

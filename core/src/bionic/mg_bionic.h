@@ -200,8 +200,10 @@ typedef struct mg_gthread {
     char name[32];
     void *stack_lo, *stack_hi;
     void *cleanup;                     /* __pthread_cleanup_push's chain */
+    /* Its alternate signal stack (sigaltstack; NULL for none), and how many of its handlers run there now (mg_libc_misc.c). */
     void *altstack_sp;
     u32 altstack_size;
+    volatile i32 altstack_in;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
     volatile i32 sig_pending;          /* bit n-1: signal n is waiting for its handler */
     u32 sig_blocked;                   /* the thread's signal mask */
@@ -619,6 +621,16 @@ extern volatile i32 mg_guest_exit_now;
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
+/*
+ * A fatal fault in guest code -- an illegal instruction (Chromium's IMMEDIATE_CRASH after its out-of-memory report), an
+ * access violation, a trap -- on a thread of such a process's own (one its native code made, or a Java thread its classes
+ * started) ends that process alone, as the kernel's signal ends it on Android, and abort() from its code likewise:
+ * mg_bionic_fault_process says that process's pid (0 for any other thread, whose fault ends the app as before), and the
+ * fault's handler (mg_core.c) sends the thread on to mg_bionic_fault_exit with 128 and the signal's number, which reports
+ * the end as exit does (mg_process_exit_hook, with the signal's number negated as the status) and never returns.
+ */
+int mg_bionic_fault_process(void);
+void mg_bionic_fault_exit(int status);
 /*
  * exit, _exit and exit_group (`how`) from code of no such process, before they end the app: the JNI layer's
  * (jni/mg_jni.c, mg_jni_exit_guard), which ends instead the native method's call they were made under where it is

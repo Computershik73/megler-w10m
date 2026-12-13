@@ -976,6 +976,38 @@ static bool copy_of_site(const mg_lib *lib, const u8 *s, const u8 *c, u32 len)
     return !memcmp(s - before, c - before, before + len + after);
 }
 
+/*
+ * A trap of ours that no recorded trap's surroundings match, where the code before it numbers a system call as a stub does:
+ * r7 set within the instructions just before it, nothing between that ends the flow (t_svc_numbered, a_svc_numbered).
+ * Siralim Ultimate's libSignatureKiller.so (0.1.0.884, compatibility report #163) copied its stub, ARM code, and its first
+ * trap there was matched and three others found at the same distance -- but its cacheflush (mov r7, #2; orr r7, r7,
+ * #0xf0000; udf #0xa6), run once the stub had mapped over the library and unpacked into it, was none of them, and with the
+ * library's bytes gone no site could be matched any more: an illegal instruction, and the app ended. On Android the copy
+ * holds the svc, which makes the call; such a trap is answered as one too (the number in r7, as for every trap), kept as a
+ * site written there. An app's own udf #0xa6 just after setting r7 is no app's.
+ */
+static bool copied_numbered_trap(const u8 *p, bool thumb, mg_addr *target)
+{
+    const u8 *page = (const u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE), *base = page;
+    bool numbered, kept;
+    static volatile i32 said;
+    if ((size_t)(p - page) < 32 && copy_page_readable(page - MG_PAGE)) base = page - MG_PAGE;
+    if (p - base < 4) return false;
+    numbered = thumb ? t_svc_numbered(base, (size_t)(p - base)) : a_svc_numbered(base, (size_t)(p - base));
+    if (!numbered) return false;
+    mg_lock_acquire(&g_written_lock);
+    {
+        u32 i = written_at((mg_addr)p);
+        kept = (i < g_written_n && (g_written[i] & ~(mg_addr)1) == (mg_addr)p) || written_add((mg_addr)p | (thumb ? 1u : 0u));
+    }
+    mg_lock_release(&g_written_lock);
+    if (mg_atomic_add(&said, 1) <= 4)
+        mg_info("ld: a trap of ours at %p, in code no library's site of it was found copied to, after a system call's number: "
+                "answered as the system call it was%s", (const void *)p, kept ? "" : " (not kept: no memory)");
+    *target = ((mg_addr)p + (thumb ? 2 : 4)) | (thumb ? 1u : 0u);
+    return true;
+}
+
 static bool copied_svc_target(mg_addr pc, mg_addr *target)
 {
     const u8 *p = (const u8 *)pc;
@@ -998,7 +1030,7 @@ static bool copied_svc_target(mg_addr pc, mg_addr *target)
             }
         }
     }
-    if (!from) return false;
+    if (!from) return copied_numbered_trap(p, thumb, target);
     mg_lock_acquire(&g_written_lock);
     {
         mg_svc_site *site;

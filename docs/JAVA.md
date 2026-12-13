@@ -130,6 +130,16 @@ apps, and `natives` an NDK as well; where those are not there the script says
 so and leaves them out (`--no-java` does too, `--no-libcore` the libcore run
 as well).
 
+Each of these runs is a job of the script's (`--list` lists them): the two runs
+of the core, the bundles, the Unity game, and an app's runs -- those that must
+find what the one before left run in turn in one job, the data app's two, Play
+Feature Delivery's thirteen. The jobs run several at once (`-j`, MEGLER_JOBS),
+each with data folders of its own, and each one's lines are printed together
+when it ends, under `=== <job>: <seconds>s`. `--only data,play` runs some of
+them, `--quick` the core's first run alone, `--groups dvm,guest` only those
+groups of the core's tests (`MG_TESTS_ONLY`, mg_tests.c's `mg_tests_run`). A
+change is tested with the jobs it touches; the whole suite is run on merges.
+
 `bash tools/build-appx.sh arm` compiles all of it with the phone's compiler
 (MSVC for ARM, `/W3`) without a warning and packs `Megler_<version>_ARM.appx`
 (3078 KB); with `--libcore` the package also carries everything Java runs on
@@ -2593,8 +2603,23 @@ Android's package `android.security.net.config`
 provider `AndroidNSSP` first; its `TrustManagerFactory` gives a
 `RootTrustManager` that checks each server by the configuration of its host:
 conscrypt's `TrustManagerImpl` over that configuration's anchors (the root's
-cacerts, the app's certificates in `res/raw`; there are no user ones here),
-then its pins. Russian apps need it: Ozon and VTB's bank trust the Russian
+cacerts, the app's certificates in `res/raw`, and the authorities the user
+installed where it names `src="user"`, or by default for an app targeting API
+23 or lower), then its pins. The user's authorities (issue #103) are kept as Android keeps them, a
+DER file each named by the subject's `X509_NAME_hash_old` in the user's
+`cacerts-added` folder -- here `misc/user/0/cacerts-added` of the folder every
+app of Megler's shares (`megler.UserCerts`) -- and installed through Android's
+certificate installer, whose screen Megler shows (`KeyChain.createInstallIntent`,
+Android's Settings' Install from storage: `megler.SystemScreens.InstallCertificate`,
+certificate authorities' certificates only, after the user says so); conscrypt's
+`TrustedCertificateStore` is given that folder at the start, so the
+`AndroidCAStore` KeyStore lists them as `user:` aliases, and Settings' Trusted
+credentials lists and removes them through the KeyChain service
+(`megler.PlatformInterfaces.KeyChains`). One installed in an app is every app's
+from its next start (the installing process takes it at once). The data app's
+step "network-trust-user" installs its test authority there, is trusted by it
+for a host whose configuration names the user's, and refused once it is gone.
+Russian apps need it: Ozon and VTB's bank trust the Russian
 Trusted Root CA, which Android 9 does not have, from their own `res/raw`. The
 data app's steps "network-trust", "network-trust-domains" and
 "network-trust-pins" show it with a test authority of the app's own: trusted
@@ -3086,7 +3111,15 @@ no native code or has it for 32-bit ARM.
   a group's to the children under the pointer, the top one first; a view that
   can be clicked is hovered (`state_hovered`). `ScrollView`,
   `HorizontalScrollView` and `AbsListView` scroll a notch by their scroll factor
-  (64 dp); RecyclerView, Compose and Chromium have their own. A keyboard's keys
+  (64 dp); RecyclerView, Compose and Chromium have their own. Chromium's
+  WebView takes every `ACTION_SCROLL` over it (its `ContentUiEventHandler`
+  answers true), as on Android: a list round a WebView as tall as its page
+  does not scroll by the wheel over the page (issue #97), and a page taller
+  than its WebView scrolls by Chromium's notch (the theme's
+  `listPreferredItemHeight`). A left click over a page is pointerdown,
+  mousedown, pointerup, mouseup and click of a mouse (`ACTION_BUTTON_PRESS`
+  and `_RELEASE`, through `onGenericMotionEvent`); the WebView test app's
+  mouse steps check both, and a right-click on a selection (issue #98). A keyboard's keys
   come through `megler_key_meta` (the keyboard's device, 2) or
   `megler_device_key`, with Android's meta state, each side's modifier its own
   (`META_SHIFT_RIGHT_ON`...). `AppRunner.key` counts the keys held: a down while
@@ -3856,6 +3889,21 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   no text with it, directly or into a list; a bitmap drawn with it is drawn,
   as the shader does not come into that on Android either. The log says it
   once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
+  Since issue #107 (Cobo's dialogs and cards, left out, showed the feed
+  through them) the `RuntimeShader` keeps its uniforms and inputs, and at
+  each draw `Paint.meglerShader` asks it for something it holds that can be
+  drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
+  paint has the shader: its first colour uniform (`setColorUniform`), as a
+  solid shader at the paint's alpha -- only one the program declares
+  `layout(color) uniform`, the only kind Android's `setColorUniform` takes;
+  a colour passed as a plain `float4` is a parameter of the program's own
+  arithmetic -- else its first input shader if that can be drawn (a bitmap,
+  a gradient); else nothing, as before, for a program whose colours come
+  from its code alone. YouTube's light over its buttons (21.50.522: the
+  program with `uLightColor` and `uRimLightColor`, both plain `float4`, no
+  input) is such a program and stays left out. What the program does to them (a
+  blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
+  compiler in front of Direct2D's effects, or of OpenGL ES: not done.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is
@@ -6249,7 +6297,12 @@ display of its own). The app's display is made without that feature
 now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
 `GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
 addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
-device removed or reset is still a reset to every context. A context that
+device removed or reset is still a reset to every context. And the app's swap
+of a window surface on a view -- the layer's, which hands the frame to the
+shell and never calls ANGLE's eglSwapBuffers -- says EGL_CONTEXT_LOST once
+the device is removed, as Android's EGL after a GPU reset (`mg_egl_angle_lost`,
+`test_angle_device_removed`): Subway Surfers' Unity, its device hung at its
+main menu (HP Elite x3, 0.1.0.888), was told every frame was shown. A context that
 says it was reset is named in the log (the app's how-manieth, how long ago it
 was made, how many were made after it), which tells one asked again from one
 made anew. The win suite's ANGLE test (`gl1_out_of_memory`) has a context
@@ -6262,6 +6315,20 @@ room Direct3D lacked is still lacking there: with the largest free stretch
 under the driver's 32 MB, Chrome's surface of 1440x2476 is refused again,
 and Chrome can only draw again once there is room.
 
+A fatal fault in its code on a thread of its own -- one its native code made,
+or a Java thread its classes started -- ends that process alone, as the
+kernel's signal ends it on Android (`mg_core.c`, `resume_at_call`;
+`mg_bionic_fault_process`, `mg_bionic_fault_exit`): after the fault's report
+the thread is sent on, out of the fault's handler, to the process's exit,
+which tells `megler.Processes.exited` that signal N ended it; its clients hear
+`onServiceDisconnected` and what it held goes back as for an exit. `abort()`
+from its code does the same with SIGABRT. Up to 0.1.0.888 any such fault ended
+the whole app. A fault in the layer's own code, or on a thread of the app's
+own process, ends the app as before. The test app `isoproc` has a process whose
+own thread runs an undefined instruction (as Chromium's `IMMEDIATE_CRASH`
+does) and one whose thread calls `abort()`: each ends alone, and the app goes
+on.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -6269,7 +6336,7 @@ phone; an ended process's descriptors closed, its class scope given back for
 another (each process has one for good: 31 in all, 15 before, where Chrome
 started ten in its first two and a half minutes on 0.1.0.769), and the memory
 its code took from the core's allocator (malloc) or that Java objects of its
-classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
+classes hold; a fault in its code on a thread of the app's own (one that called into it) ends the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO: here it would save memory, not addresses, above); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
@@ -6774,12 +6841,105 @@ code or the framework loaded it before (`dvm/mg_dvm_jvm.c`). Then
 given a `WebViewDelegate`, and every `WebView` is that provider's
 `WebViewProvider`, as on Android.
 
-**One process.** Windows 10 Mobile lets an app start no process.
-`WebViewDelegate.isMultiProcessEnabled()` answers false, so the glue adds no
-`--webview-sandboxed-renderer`, and Chromium's `AwMainDelegate` adds
-`--single-process`: the renderer is threads of the app's process, as
-WebView's was before Android 8. Its log says `multiprocess=false`. Its GPU
-work is in the process in any case.
+**One process, or the renderer apart.** Chromium's glue asks
+`WebViewDelegate.isMultiProcessEnabled()` whether to run its renderer in a
+process of its own. Android 9 says yes on every 64-bit phone and on a 32-bit
+one that is not "low RAM" (`SystemImpl.isMultiProcessDefaultEnabled`); the
+glue then adds `--webview-sandboxed-renderer` and binds the WebView package's
+`SandboxedProcessService0` (isolated and external: `android:isolatedProcess`,
+`android:externalService`) with `BIND_EXTERNAL_SERVICE`, which Android runs in
+an isolated process of the calling app, with the WebView's code. Here
+(`megler.WebViewFlags.multiProcess`) the answer is no unless the app's flag
+`webview-multiprocess` is set, on every processor, until it has been seen on
+a phone. Chromium's `AwMainDelegate`
+then adds `--single-process`: the renderer is threads of the app's process,
+as WebView's was before Android 8, and the log says `multiprocess=false`.
+
+Why the renderer apart is wanted: a crash or an out-of-memory end of the
+renderer -- Chromium's `IMMEDIATE_CRASH` after "Chromium ran out of memory",
+which ended South Park, Subway Surfers and T-Bank on 836-888 -- would end the
+renderer alone, give back what it held, and tell the app's WebViews
+`onRenderProcessGone`; an app whose client does not take that is ended by
+Chromium itself, as on Android. What it does not buy on a phone: Windows 10
+Mobile lets an app start no Windows process of its own, so an app's processes
+are scopes of one (below, "Isolated processes"); a renderer apart shares the
+app's 2 GB of addresses and brings its own copy of `libwebviewchromium.so` (72
+MB of them; its code's pages are shared with the browser's copy, its
+addresses are not).
+
+**What it took (2026-12-13/14, under qemu).** Three things stood between
+the glue's bind and a page drawn by the renderer apart:
+
+- `PackageManager.getServiceInfo` did not know the WebView package's
+  services, and Chromium's launcher asks for `SandboxedProcessService0`
+  before it binds (NameNotFoundException);
+- a binding counted only once made on the main thread: Chromium binds its
+  renderer anew at each change of its importance and lets the old binding go
+  at once, and the process ended under the new one (`megler.Services`: a
+  binding counts from bindService, as Android's activity manager records it);
+- the renderer's end of the Mojo channel was the browser's own descriptor.
+  A Bundle went through a Parcel as the same objects, so the
+  `FileDescriptorInfo` of `setupConnection` held the browser's
+  `ParcelFileDescriptor`; the renderer answers (`IParentProcess`) within that
+  call here, the browser closed its copy, its end of the channel heard the
+  other closed, and it stopped the renderer as crashed ("Renderer process
+  crash detected (code -1)") before its `ContentMain`. A Bundle written into a
+  Parcel now has its descriptors duplicated, the copy owning them, as the
+  binder delivers them (`android/os/Parcel.java`, `withOwnDescriptors`).
+
+And for its end: an ended process kept its descriptors, so the browser never
+heard the renderer gone and waited for good on its synchronous compositor's
+call. Each descriptor now knows the process whose code made it or detached it
+(`ParcelFileDescriptor.detachFd`, `megler.Processes.claimDescriptor`), and the
+end of a process shuts its own sockets that no live descriptor of another
+process shares, as the last close of them is on Linux (`mg_fd_close_process`):
+the app's WebViews are told `onRenderProcessGone`. The numbers stay taken:
+whose a descriptor is goes by the thread that made it, and the browser's code
+runs on the renderer's threads here (a binder's call back is made on the
+caller's thread), so one of the browser's may be counted the renderer's;
+closing them made the browser's own later close fail (EBADF), and Chromium's
+`ScopedFD` ends the app on that.
+Its renderer's process also sets the default uncaught-exception handler,
+which here is the whole app's (`Thread` is the platform's, one for every
+scope), and that handler kills its own pid: the app's own handler is kept
+now, and the isolated process's is said in the log and dropped
+(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
+throws to its end still ends that process). And its
+`onCreate` loads its library on the app's main thread (Android runs it on the
+renderer's own), which blocks the app's frames while it loads.
+
+On the combined tree of 2026-12-14 (codex 3925e270) the app then ended at
+Chromium's `ScopedFD` CHECK (close: EBADF) on its GPU thread after the
+renderer's end: the WebView's file input had handed a picked file's number to
+Chromium (`ContentUriUtils`, `ParcelFileDescriptor.detachFd`), and the stream
+`ParcelFileDescriptor.open` had opened it with was finalized later and closed
+the number, by then a shared memory region's the GPU thread held. `detachFd`
+now takes the number from that stream's `FileDescriptor` too (the data app's
+step `pfd-detach-stream`), and a close of a number that is not open says who
+made it and who closed it last (`mg_libc_io.c`), as it found this one.
+
+The test app `webview` runs a second time with the flag (the script's
+`multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
+pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the
+process ends (some 150 MB of its mappings and its 72 MB library given back,
+its sockets shut), the WebView is told `onRenderProcessGone` (not a
+crash), and a new WebView's page comes from a new renderer process (78
+checks). Not seen on a phone yet; the flag stays the only way in until it is
+(and on a 32-bit phone the renderer's library costs 72 MB more of the app's
+2 GB).
+
+The WebView's `PackageInfo` lists its services from its manifest
+(`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer
+service of them (`WebViewFactory.meglerRendererService`), with an instance name
+(`bindIsolatedService`, Chromium's way on Android 10 and later) or without, in
+a process made over the WebView's APK (`megler.Processes.webView`): a class
+scope and a copy of the library of its own, its Application the WebView's
+`WebViewApkApplication`, named as Android names it
+(`com.android.webview:sandboxed_process1:org.chromium.content.app.SandboxedProcessService1:0`).
+Its last binding going (`WebViewRenderProcess.terminate`), its exit, or a fatal
+fault on one of its own threads ends it alone (below). The GPU work stays in
+the app's process in either case: WebView's GPU is in its browser, drawn
+through the draw functor.
 
 **One class path.** This runtime has one name space for classes, not one per
 class loader (`dvm/mg_dvm_art.c`, `DexFile`). The WebView's 3478 classes join
@@ -7143,7 +7303,15 @@ addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
 more of the APKs it reads (`megler.Native.addApk`, numbers from 34 on), and
 `Resources` reads its table with the package given the next free id from
 0x02, as Android's `AssetManager2` gives a dynamic package; ids that name
-package 0 in that table are given 0x02 as they are read (`ResTable`).
+package 0 in that table are given 0x02 as they are read (`ResTable`), and so
+are those of its compiled XML -- a layout's references, dynamic references
+and attribute names (`XmlBlock.Parser.meglerPackageId`, which
+`Resources.meglerXml` sets from the resource's id), as Android's
+`DynamicRefTable` gives them to `ResXMLParser`. The XML's kept package 0:
+Chromium's drop-down menu for a mouse's selection (on a screen 600 dp wide
+or more) inflated its `list_menu_layout`, found no `ListView` by its id and
+ended the app (issue #98); the WebView test app right-clicks its page's text
+in a WebView of a context 640 dp wide.
 `getAssignedPackageIdentifiers` says so, and the WebView renumbers its R
 class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
@@ -8006,6 +8174,27 @@ keeps a local reference in a local, which is what local references are for.
   `sigsuspend` for the resume signal. `mg_thread_resume` returns only once the
   handler has left its wait, so the next suspension cannot find it still
   there (the first version deadlocked on exactly that).
+- *A thread waiting in wait() is held, not stopped* (`mg_dvm_thread.parked`,
+  `park_wait` in mg_dvm_object.c), as ART leaves a suspended thread alone.
+  `Object.wait`, `LockSupport.park` and `Thread.sleep` all wait there; before
+  its wait the thread puts its callee-saved registers in its record (`setjmp`,
+  never jumped to) and where its stack is, and marks itself parked (1). A stop
+  takes a parked thread from 1 to 2 (`mg_dvm_park_hold`) and scans those
+  registers and its stack from there, with no `SuspendThread` and no wake-up;
+  the thread, leaving its wait, takes itself from 1 to 0, and while a stop holds
+  it waits at a gate with the monitor's lock let go, until every path that lets
+  stopped threads go lets it go too (`mg_dvm_park_release`). The collection's
+  line says how many of the threads stopped were held so. Before, Spotify's 215
+  threads, most of them idle pool threads, were each stopped by Windows at both
+  stops of every collection: 21 to 46 ms of each 26 to 51 ms pause (the HP Elite
+  x3, 0.1.0.886).
+- *A thread asked to stop is lifted until it has* (`stop_lift` in
+  mg_host_win32.c): `SuspendThread` is done by the thread itself when it next
+  gets a core, and an app's thread below normal on a busy phone waited for one
+  -- 80 ms to stop 12 of Spotify's threads, 456 ms to stop 79, 1.6 s once
+  (0.1.0.889). Between the ask and the stop it runs at
+  `THREAD_PRIORITY_HIGHEST` (nothing of its own: only the kernel's stop), and is
+  put back to its own level (`prio_apply`) while it is stopped.
 - *ARM state.* Real libraries have hundreds of ARM-mode functions (MX
   Player's `libmxvp.so`: 358). If a thread stopped in one came back in Thumb
   state, the collector would crash apps at random. The core's tests have a
@@ -8201,8 +8390,14 @@ keeps a local reference in a local, which is what local references are for.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
-  192 MB, and with fewer than 128 MB free a collection due to allocation stops
-  the app while it marks, so that nothing made meanwhile is kept.
+  192 MB. With fewer than 128 MB free a collection due to allocation (or
+  System.gc) stopped the app while it marked, so that nothing made meanwhile
+  was kept; Subway Surfers' game threads, which allocated nothing, stood
+  still 170 to 280 ms every second with the rest (0.1.0.887). Now it marks
+  alongside as ever, and, as ART's allocating threads wait at the heap's
+  limit, every thread that makes anything after the budget it was asked at
+  waits for it (the main thread too), its markers not giving way to the app
+  (`test_gc_alongside_short_of_addresses`).
   `mg_dvm_gc_set_address_probe` stands in for them in the tests.
 - `test_gc_heap_near_live` (`core/tests/mg_dvm_tests_gc.c`, and
   `MG_DVM_TESTS_ONLY=gc` with `mg_tests --dvm-only` runs the collector's tests
@@ -11622,10 +11817,19 @@ in the overlay's list above).
   copies each picture it keeps as it comes (the shell's memory is its own for
   the call alone), NV12 into NV21, in three buffers -- the one the shell's thread fills, the latest whole one,
   the one the preview thread works from -- so that neither waits for the
-  other and a picture not taken in time is replaced by the next. For the
+  other and a picture not taken in time is replaced by the next. Each
+  picture goes to the app's preview callback first and then to the view,
+  the slower of the two, as Android's camera hands both out at once. For the
   view the picture is drawn into a `Bitmap` of the turned size, mirrored
   first for a front camera, then turned by `setDisplayOrientation`, as
-  Android shows a preview (BT.601 video range, from tables); the bitmap is
+  Android shows a preview (BT.601 video range, from tables; on the phone's
+  ARM with NEON, in blocks of 8 x 8, eight pixels converted at a time and a
+  block turned a quarter in registers, the tables' sums to the bit;
+  elsewhere in squares of 32 x 32 of the result, so that a turned picture's
+  columns are read from rows still in the processor's cache, and in blocks
+  of 2 x 2 that share one V, U pair -- a pixel at a time, down the
+  picture's columns, it took most of a scanner's time on the HP Elite x3,
+  and 31 to 35 ms a 1280 x 720 picture in squares); the bitmap is
   then posted whole as the surface's front buffer (`meglerPostBitmap`, on the
   `SurfaceView` given by `setPreviewDisplay` or the `SurfaceTexture` given by
   `setPreviewTexture`, which a `TextureView` shows), and the view scales it
@@ -11724,11 +11928,24 @@ image to Huawei's ScanKit), is over the same natives:
   JPEG and the private format, its frame rates, focus modes, the torch.
 - `camera2/impl/MeglerCameraDevice.java` is the device and its sessions, one
   stream at a time as a LEGACY camera has it: the size of the session's
-  `ImageReader` when it has one, else the camera's nearest to 1280 x 720.
+  `ImageReader` of YUV when it has one (the largest of them), else the
+  camera's nearest to 1280 x 720. A reader of JPEG or another format does not
+  set it: it gets no pictures here, and CameraX's `ImageCapture` beside its
+  `ImageAnalysis` (1024 x 768 against 640 x 480, a scanner's usual pair)
+  left the analysis without any.
   Each picture answers the next request queued by `capture`, else the
   repeating one, and goes to the request's targets: an `ImageReader` gets it
-  as an image, a `SurfaceView` or `SurfaceTexture` as a bitmap turned
-  upright (mirrored for the front camera). `PreviewView` uses a
+  as an image at once, on the camera's thread ("Camera2 N"); a `SurfaceView`
+  or `SurfaceTexture` as a bitmap turned upright (mirrored for the front
+  camera), drawn on a thread of its own ("Camera2 N preview") from a copy of
+  the picture (`CameraNative.holdView`, `renderView`), so that drawing it --
+  the slowest part on a phone -- holds up neither the reader's images nor the
+  next picture. A picture that comes while the preview still draws the one
+  before is not drawn, as a display shows only the latest. Every ten seconds
+  of streaming the log says what the camera's threads did ("camera 0, 10.0 s:
+  N pictures from the core (it kept K, dropped D ...); I images to readers
+  (... ms each to copy); P previews drawn (... ms each to turn, ... to post),
+  S pictures not drawn while the one before was"). `PreviewView` uses a
   `TextureView` on a LEGACY camera and lays it out at the stream's size,
   then scales the view, so the upright bitmap squeezed into it comes out
   right. The result is a `TotalCaptureResult` whose `SENSOR_TIMESTAMP` is
@@ -11739,23 +11956,61 @@ image to Huawei's ScanKit), is over the same natives:
 - `android/media/ImageReader.java` in place of the stub (null surface, no
   images): NV21 buffers the camera fills, given as YUV_420_888's three
   planes as Android's devices give them (Y pixel stride 1, U and V 2, row
-  stride the width), `maxImages` enforced.
+  stride the width), `maxImages` enforced. The buffers are direct ones
+  (`allocateDirect`, filled by `CameraNative.copyFrameTo` at their address),
+  as an Android image's planes are: native code reads them by
+  `GetDirectBufferAddress`, which has no address for an array's buffer.
+  SberBank Online's QR scanner (SaluteVision, `initSaluteVisionImageWithYuvPlanes`)
+  then fell back to turning each image into a bitmap through RenderScript.
+- `params/StreamConfigurationMap`'s output classes are Android's six
+  (`ImageReader`, `MediaRecorder`, `MediaCodec`, RenderScript's `Allocation`,
+  `SurfaceHolder`, `SurfaceTexture`), each with the camera's sizes:
+  Instagram's camera reads `getOutputSizes(MediaRecorder.class)` as it opens
+  one.
+- `android/media/CamcorderProfile.java` in place of the stub (no profile
+  anywhere): every Android camera has camcorder profiles (`QUALITY_HIGH` and
+  `QUALITY_LOW` at least), and apps take its video sizes from them --
+  Instagram's camera (Facebook's Optic) lists them by `hasProfile` as it
+  opens a camera, CameraX its video qualities. A camera has the profiles of
+  the standard sizes it streams at (QCIF, QVGA, CIF, VGA, 480P, 720P, 1080P
+  and the larger ones), each also as its time-lapse profile; HIGH is the
+  largest, LOW the smallest; H.264 and AAC in MPEG-4, 30 frames a second.
+  `get` refuses a quality of no known kind (`IllegalArgumentException`) and
+  one the camera has not (`RuntimeException`), as Android's does; `getAll`,
+  Android 12's way, is the same profile as an `EncoderProfiles`
+  (`android/media/EncoderProfiles.java`, in place of the stub, whose
+  `VideoProfile` had no methods) or null where there is none: Instagram
+  reads each profile's frame rate from it on Android 12 and later. Without
+  profiles Instagram's camera opened and closed again at once, "No supported
+  profile found" in its code and "Unable to start camera" on the screen.
 - The metadata classes (`CameraCharacteristics`, `CaptureRequest`,
   `CaptureResult`, `CameraCaptureSession`'s state callback, and
   `params/StreamConfigurationMap`, `OutputConfiguration`,
   `SessionConfiguration`) are written from the generated stubs by
   `tools/compat/camera2-overlays.py`: each key a real key with Android's
   name, values kept by name.
-- **Not done:** an `ImageReader` of another size than the stream (it gets
-  no pictures, said once in the log), JPEG captures, reprocessing,
+- **Not done:** an `ImageReader` of YUV of another size than the stream (it
+  gets no pictures, said once in the log), JPEG captures, reprocessing,
   high-speed and custom sessions (`onConfigureFailed`), zoom, regions,
   manual sensor control, and a display turned from 0.
 - The test app `camera`'s step "camera2": two cameras, facing and
-  orientation, 640 x 480 among the YUV sizes; the back camera opened, a
-  session of a 640 x 480 `ImageReader`, a repeating request with a tag;
-  three images with the stand-in's picture in their planes (its number,
-  the red top left and white bottom right in YUV), the strides, and each
-  image's timestamp among the results' `SENSOR_TIMESTAMP`s; closed.
+  orientation, 640 x 480 among the YUV sizes and among `MediaRecorder`'s,
+  `MediaCodec` an output class; the camcorder profiles of the stand-in's
+  sizes (HIGH 1280 x 720, LOW 320 x 240, VGA, a time-lapse one; no 1080P,
+  which `get` refuses, no high-speed one, none of a camera there is not;
+  `getAll`'s video profile of HIGH, 1280 x 720, 30 a second, `video/avc`);
+  the back camera opened, a session of a 640 x 480 `ImageReader`, a
+  1280 x 720 one of JPEG and a `SurfaceTexture`, a repeating request with a
+  tag to the first and the last; three images with the stand-in's picture in
+  their planes (its number, the red top left and white bottom right in
+  YUV), the planes direct buffers, the strides, and each image's timestamp
+  among the results' `SENSOR_TIMESTAMP`s; the `SurfaceTexture`'s picture
+  480 x 640, turned upright (its quarters blue, red, white, green); closed.
+  The core's checks add the drawing for a view against the plain way, a
+  pixel at a time, byte for byte on pictures of noise in every turn,
+  mirrored and not, at sizes in and out of whole squares and blocks of 8
+  (NEON's path in the ARM builds), 1280 x 720 among them, and at an odd one;
+  and the picture held for a view drawn the same as the one held.
 
 Native code's camera2, `libcamera2ndk.so` (`drivers/mg_java_camera_ndk.c`),
 has the camera manager and the cameras' characteristics over the same

@@ -41,6 +41,10 @@ public class App extends Application {
         try { junit = Class.forName("junit.framework.Assert", false, App.class.getClassLoader()) != null ? "yes" : "no"; }
         catch (Throwable t) { junit = "no (" + t.getClass().getSimpleName() + ")"; }
         Log.i("ProcsTest", "junit in " + madeIn + ": " + junit);
+        // The thread's context class loader is its process's own while its Application is created, as each process's main
+        // thread has its own on Android: java.util.ServiceLoader loads by it (CCTV News' ":channel" found its provider of the
+        // app's own scope "not a subtype" of its own interface).
+        Log.i("ProcsTest", "context loader in " + madeIn + ": " + (Thread.currentThread().getContextClassLoader() == App.class.getClassLoader() ? "own" : "other"));
         // (the Application of ":broken" fails: on Android that process crashes as it starts, Broken)
         if (madeIn != null && madeIn.endsWith(":broken")) throw new IllegalStateException("procs: the Application of :broken fails on purpose");
     }

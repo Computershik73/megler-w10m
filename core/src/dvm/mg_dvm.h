@@ -220,6 +220,7 @@ typedef struct mg_dvm_gc_result {
     u64 freed_objects, freed_bytes;
     u32 cleared, enqueued, to_finalize;      /* references cleared, of them enqueued; objects found to finalize */
     u32 threads_stopped;
+    u32 threads_held;                  /* of them, held where they wait in wait(), not woken (mg_dvm_thread.parked) */
     u32 markers, sweepers;                   /* threads that marked at once, at the most; that swept */
     u64 stop_ns, mark_ns, sweep_ns;
     u64 locks_ns;                            /* before the stop, the wait for the runtime's locks (the app running) */
@@ -280,6 +281,8 @@ void mg_dvm_gc_app_frozen(bool frozen);
 void mg_dvm_gc_native(i64 bytes);
 /* Collections made so far and the time they took, for the frame meter. */
 void mg_dvm_gc_totals(u64 *collections, u64 *pause_ns);
+/* The collections that marked alongside the app so far (tests). */
+u64 mg_dvm_gc_alongside_count(void);
 /* Whether a collection is under way now (the world stopped, or the heap being swept): for the main thread's sampler. */
 bool mg_dvm_gc_busy(void);
 /*

@@ -38,6 +38,9 @@ constexpr unsigned quietMilliseconds = 10000;
 constexpr unsigned pausedMilliseconds = 300000;
 /// How long the first block heard after that waits for the output to be made again.
 constexpr int madeWaitMilliseconds = 2000;
+/// How long Windows.Media's player's request for a sample waits for the mixer's next block before it is given silence
+/// (MediaOut): a little more than a block of the mixer's comes late; an app's thread that stops is silence, as on Android.
+constexpr int silenceAfterMilliseconds = 20;
 
 long long qpcNow() {
     LARGE_INTEGER t;
@@ -215,7 +218,11 @@ struct AudioHost::Engine final : public IXAudio2VoiceCallback, public IXAudio2En
 /*
  * Windows.Media's player, playing what the mixer writes: a MediaStreamSource of 16-bit stereo PCM at the mixer's rate, whose
  * samples are the blocks queued here, 20 ms at the most each. The player asks for a sample on a thread of its own
- * (SampleRequested): one is made of what is queued, or the request waits (a deferral) for write() to bring the next block.
+ * (SampleRequested): one is made of what is queued, or of the mixer's next block when it comes within 20 ms; else it is 20 ms
+ * of silence, as Android's mixer plays silence when a track has nothing for it. (Until 0.1.0.888 the request waited, on a
+ * deferral, for as long as the mixer gave nothing: a thread of the app's that stopped -- the app going to the background, a
+ * track changing -- left Windows' audio without a sample, and the phone played the last of what it had again and again, a
+ * grinding hang, until it stopped asking for a second.)
  * write() holds the mixer back while more than about 50 ms waits to be taken, as it does for XAudio2; a player that has
  * taken nothing for a second (Windows paused it: a call, another app's sound) has the blocks dropped at their own pace
  * until it takes again. Made and let go of by the owner thread; the player's own controls are off, the system media
@@ -228,10 +235,10 @@ struct AudioHost::MediaOut {
     winrt::event_token requested{}, starting{}, failed{}, stateChanged{};
     std::mutex m; // all below
     std::condition_variable taken; // a sample went to the player, or it is closing or broken
+    std::condition_variable arrived; // a block was queued, or it is closing
     std::vector<int16_t> queue;    // interleaved stereo, from `head` on
     size_t head = 0;
-    winrt::Windows::Media::Core::MediaStreamSourceSampleRequest pending{nullptr};
-    winrt::Windows::Media::Core::MediaStreamSourceSampleRequestDeferral deferral{nullptr};
+    uint64_t silences = 0; // the samples of silence given for want of the mixer's blocks
     int64_t nextTime = 0; // the next sample's time in the stream, in 100 ns
     bool closing = false;
     bool stalled = false; // nothing taken for a second: write() does not wait for it
@@ -262,6 +269,20 @@ struct AudioHost::MediaOut {
             stalled = false;
             shellLog::write("audio: Windows.Media's player takes the app's sound again");
         }
+        return sample;
+    }
+
+    /// Under m: 20 ms of silence, in the stream's time where the next block's would be.
+    winrt::Windows::Media::Core::MediaStreamSample silence() {
+        const size_t frames = size_t(rate / 50);
+        winrt::Windows::Storage::Streams::Buffer buffer(uint32_t(frames * 4));
+        buffer.Length(uint32_t(frames * 4));
+        memset(buffer.data(), 0, frames * 4);
+        auto sample = winrt::Windows::Media::Core::MediaStreamSample::CreateFromBuffer(buffer, winrt::Windows::Foundation::TimeSpan{nextTime});
+        const int64_t duration = int64_t(frames) * 10000000 / rate;
+        sample.Duration(winrt::Windows::Foundation::TimeSpan{duration});
+        nextTime += duration;
+        ++silences;
         return sample;
     }
 };
@@ -386,14 +407,17 @@ std::shared_ptr<AudioHost::MediaOut> AudioHost::makeMedia(int rate, std::string&
             auto request = e.Request();
             std::unique_lock<std::mutex> lock(self->m);
             if (self->closing) return; // (no sample: the stream's end)
+            // The mixer's next block, if it comes in time; else silence (MediaOut).
+            if (!self->queuedFrames())
+                self->arrived.wait_for(lock, std::chrono::milliseconds(silenceAfterMilliseconds), [&] { return self->closing || self->queuedFrames() > 0; });
+            if (self->closing) return;
             if (self->queuedFrames()) {
                 request.Sample(self->take());
                 lock.unlock();
                 self->taken.notify_all();
                 return;
             }
-            self->pending = request;
-            self->deferral = request.GetDeferral();
+            request.Sample(self->silence());
         });
         out->player = Playback::MediaPlayer();
         // The system media controls are the app's (MediaControls): a pause from the lock screen goes to the app, not to the
@@ -428,18 +452,14 @@ std::shared_ptr<AudioHost::MediaOut> AudioHost::makeMedia(int rate, std::string&
 
 void AudioHost::retireMedia(std::shared_ptr<MediaOut>& out) {
     if (!out) return;
-    winrt::Windows::Media::Core::MediaStreamSourceSampleRequestDeferral deferral{nullptr};
     {
         std::lock_guard<std::mutex> lock(out->m);
         out->closing = true;
-        // A request still waiting gets no sample: the stream's end.
-        if (out->pending) deferral = out->deferral;
-        out->pending = nullptr;
-        out->deferral = nullptr;
     }
+    // (A request still waiting for a block gets no sample: the stream's end.)
     out->taken.notify_all();
+    out->arrived.notify_all();
     try {
-        if (deferral) deferral.Complete();
         out->player.PlaybackSession().PlaybackStateChanged(out->stateChanged);
         out->player.MediaFailed(out->failed);
         out->source.SampleRequested(out->requested);
@@ -754,8 +774,14 @@ void AudioHost::logCounts() {
         try {
             const auto session = media->player.PlaybackSession();
             const double at = double(session.Position().count()) / 1e7;
-            output = format("Windows.Media's player has taken %.2f s of sound and is %s at %.2f s of it, %.0f ms behind", taken,
-                            playbackStateName(session.PlaybackState()), at, (taken - at) * 1000.0);
+            uint64_t silences = 0;
+            {
+                std::lock_guard<std::mutex> lock(media->m);
+                silences = media->silences;
+            }
+            output = format("Windows.Media's player has taken %.2f s of sound and is %s at %.2f s of it, %.0f ms behind; %llu of its samples "
+                            "silence for want of the mixer's blocks", taken, playbackStateName(session.PlaybackState()), at, (taken - at) * 1000.0,
+                            (unsigned long long)silences);
         } catch (winrt::hresult_error const& e) {
             output = format("Windows.Media's player has taken %.2f s of sound (its session: 0x%08X)", taken, unsigned(e.code().value));
         }
@@ -866,7 +892,6 @@ void AudioHost::write(const int16_t* samples, int frames) {
 
 bool AudioHost::writeMedia(MediaOut& out, const int16_t* samples, int frames) {
     const size_t limit = size_t(out.rate) * queuedMilliseconds / 1000;
-    winrt::Windows::Media::Core::MediaStreamSourceSampleRequestDeferral deferral{nullptr};
     {
         std::unique_lock<std::mutex> lock(out.m);
         // Hold the mixer back while more than about 50 ms waits to be taken; a player that takes nothing for a second has
@@ -884,15 +909,9 @@ bool AudioHost::writeMedia(MediaOut& out, const int16_t* samples, int frames) {
         }
         if (out.closing || out.broken.load()) return false;
         out.queue.insert(out.queue.end(), samples, samples + size_t(frames) * 2);
-        // A request waiting for this block has it now.
-        if (out.pending) {
-            out.pending.Sample(out.take());
-            out.pending = nullptr;
-            deferral = out.deferral;
-            out.deferral = nullptr;
-        }
     }
-    if (deferral) deferral.Complete();
+    // A request waiting for this block has it now.
+    out.arrived.notify_all();
     return true;
 }
 

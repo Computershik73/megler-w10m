@@ -6,7 +6,8 @@ package megler.test.data;
  * ActivityThread.currentActivityThread() and its field mInitialApplication, and currentApplication(), by reflection. Main's
  * step "activity-thread-application" looks at what it found. And in attachBaseContext, as Mir Pay's protection library asks
  * from there through JNI: ActivityThread's mBoundApplication, its info (the package's LoadedApk) and that one's mClassLoader,
- * mApplication and mPackageName (Main's step "activity-thread-bound-application"); and its mInitialApplication,
+ * mApplication and mPackageName, and the base context's mPackageInfo, as Alipay's quinox reads it (Main's step
+ * "activity-thread-bound-application"); and its mInitialApplication,
  * currentApplication() and mAllApplications, which have no Application yet there on Android (Mir Pay's protection checks
  * the field is null before it puts its own Application in it), and getSystemContext(), which is there all along
  * (Main's step "activity-thread-application").
@@ -17,6 +18,8 @@ public class DataApplication extends android.app.Application {
     /** What attachBaseContext found: the LoadedApk, its class loader, its Application and package then. */
     static volatile Object boundInfo;
     static volatile String seenInAttach = "not run";
+    /** The base context's mPackageInfo in attachBaseContext, read as Alipay's quinox reads it (or what reading it threw). */
+    static volatile Object packageInfoInAttach;
     /** What ActivityThread said of the process's Application in attachBaseContext. */
     static volatile String applicationInAttach = "not run";
 
@@ -42,6 +45,13 @@ public class DataApplication extends android.app.Application {
                     + " package " + pkg.get(apk);
         } catch (Throwable e) {
             seenInAttach = String.valueOf(e);
+        }
+        try {
+            java.lang.reflect.Field pi = base.getClass().getDeclaredField("mPackageInfo");
+            pi.setAccessible(true);
+            packageInfoInAttach = pi.get(base);
+        } catch (Throwable e) {
+            packageInfoInAttach = e;
         }
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");

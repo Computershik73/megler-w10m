@@ -455,6 +455,18 @@
   "settings.updates.footer.none": "Neue Versionen von Megler kommen aus seinen Releases auf GitHub (Computershik73/megler-w10m), jedes Paket für ein Windows und einen Prozessor: Für dieses gibt es keines.",
   "settings.updates.footer.checked": "Was heruntergeladen wird, wird mit dem SHA-256 von GitHub geprüft und so installiert wie ein nach Bilder\\Megler kopiertes Update.",
   "settings.updates.footer.browser": "Wo das zu langsam ist, gibt „Im Browser“ -- im Angebot und im Download-Dialog -- den direkten Link des Pakets für den Browser und sagt, wohin die Datei gehört: nach Bilder\\Megler, wo Megler sie findet und Windows sie beim Installieren prüft.",
+  "settings.afterUpdate": "Nach einem Megler-Update",
+  "settings.afterUpdate.all": "Alle Apps aktualisieren",
+  "settings.afterUpdate.all.detail": "Beim ersten Start eines neuen Megler startet „Alle aktualisieren“ von selbst für jede App, die ein anderer Megler erstellt hat",
+  "settings.afterUpdate.listed": "Nur die Apps der Liste",
+  "settings.afterUpdate.listed.detail": "Nur die in {file} genannten Apps werden von selbst aktualisiert; die anderen warten auf „Alle aktualisieren“ oder ihr eigenes „Aktualisieren“",
+  "settings.afterUpdate.footer": "Eine App, die ein älterer Megler erstellt hat, läuft weiter wie bisher, bis sie aktualisiert wird. Die Liste ist für Tester: ein Android-Paket pro Zeile, per USB auf das Telefon gelegt. Ist hier nichts gewählt, aktualisiert Megler alle Apps, außer die Liste liegt auf dem Telefon.",
+  "settings.afterUpdate.noList": "Auf diesem Telefon gibt es keine {file}: Mit „Nur die Apps der Liste“ wird keine App von selbst aktualisiert.",
+  "settings.afterUpdate.emptyList": "{file} nennt keine App: Mit „Nur die Apps der Liste“ wird keine App von selbst aktualisiert.",
+  "settings.afterUpdate.list": {
+    "one": "{file} nennt {n} App: {apps}.",
+    "other": "{file} nennt {n} Apps: {apps}."
+  },
   "settings.storage": "Speicherort der Apps",
   "settings.storage.way.phone": "Einstellungen › System › Speicher des Telefons",
   "settings.storage.way.pc": "Einstellungen › System › Speicher von Windows",
@@ -620,6 +632,7 @@
   "settings.files.app": "apps: die privaten Dateien der App · megler.log: das Protokoll",
   "settings.files": "apks: die Bibliothek · apps: Dateien und Spielstände jeder App · megler.log, megler-probe.log, megler-selftest.log: die Protokolle",
   "app.startFailed": "Megler konnte nicht starten: {why}\n\nSein Protokoll, megler.log im Ordner LocalState von Megler, sagt mehr.",
+  "app.busyInBackground": "Diese App beantwortet im Hintergrund die Anfrage einer anderen App. Sie öffnet sich gleich.",
   "log.files": "LocalState\\megler.log · der Lauf davor: megler.prev.log",
   "log.saveAll": "Alle Protokolle speichern",
   "log.saveAll.detail": "Die Protokolle von Megler und jeder App in einer ZIP-Datei, für eine Problemmeldung.",
@@ -700,6 +713,8 @@
   "ota.progress.installing.xbox": "{file} ist heruntergeladen und geprüft, und Windows installiert es. Megler wird geschlossen, wenn Windows es übernimmt, in einigen Minuten: Öffnen Sie Megler danach erneut.",
   "ota.progress.coming": "{file} kommt von GitHub. Megler prüft und installiert es dann und wird geschlossen, während Windows es installiert: Öffnen Sie Megler danach erneut. Lassen Sie Megler unterdessen auf dem Bildschirm: Windows kann eine nicht angezeigte App anhalten und ihren Download mit ihr.",
   "ota.progress.coming.phone": "{file} kommt von GitHub. Megler prüft und installiert es dann und wird geschlossen, während Windows es installiert: Öffnen Sie Megler danach erneut. Lassen Sie Megler unterdessen auf dem Bildschirm und das Telefon eingeschaltet: Windows kann eine nicht angezeigte App anhalten und ihren Download mit ihr.",
+  "ota.delta.part": "Nur was sich geändert hat, wird heruntergeladen: {size} von {full} des Pakets; der Rest kommt aus dem Paket, aus dem dieser Megler installiert wurde.",
+  "ota.delta.assembling": "Das neue Paket wird aus dem Heruntergeladenen und dem Paket, aus dem dieser Megler installiert wurde, zusammengesetzt und geprüft: {percent} %.",
   "ota.progress.browser": "Kommt es zu langsam, erklärt „Im Browser“, wie Sie die Datei stattdessen mit dem Browser erhalten.",
   "common.next": "Weiter",
   "separate.keeping": "Kopie von {name} wird behalten…",
@@ -755,6 +770,14 @@
   "afterUpdate.waitsForApp": {
     "one": "Eine App auf dem Telefon muss mit diesem Megler aktualisiert werden. „Alle aktualisieren“ startet von selbst, sobald die in Megler laufende App geschlossen ist.",
     "other": "{n} der Apps auf dem Telefon müssen mit diesem Megler aktualisiert werden. „Alle aktualisieren“ startet von selbst, sobald die in Megler laufende App geschlossen ist."
+  },
+  "afterUpdate.listed.waitsForPower": {
+    "one": "Eine App der Liste muss mit diesem Megler aktualisiert werden. Sie wird von selbst aktualisiert, sobald das Telefon lädt oder über {minimum}% geladen ist (jetzt {percent}%): Ein Telefon, dessen Akku leer wird, während Windows die Pakete der Apps ersetzt, kann mit Apps zurückbleiben, die nicht starten.",
+    "other": "{n} Apps der Liste müssen mit diesem Megler aktualisiert werden. Sie werden von selbst aktualisiert, sobald das Telefon lädt oder über {minimum}% geladen ist (jetzt {percent}%): Ein Telefon, dessen Akku leer wird, während Windows die Pakete der Apps ersetzt, kann mit Apps zurückbleiben, die nicht starten."
+  },
+  "afterUpdate.listed.waitsForApp": {
+    "one": "Eine App der Liste muss mit diesem Megler aktualisiert werden. Sie wird von selbst aktualisiert, sobald die in Megler laufende App geschlossen ist.",
+    "other": "{n} Apps der Liste müssen mit diesem Megler aktualisiert werden. Sie werden von selbst aktualisiert, sobald die in Megler laufende App geschlossen ist."
   },
   "googlePlay.title": "Google Play?",
   "googlePlay.message": "Megler bringt Google Play-Dienste und Google Play Store mit. Mit ihnen melden sich Apps mit Google an und installieren aus Google Play. Megler installiert jetzt beide, und Apps laufen mit microG, bis die Google Play-Dienste installiert sind.\n\nOhne sie laufen Apps mit microG, das weit weniger Speicher braucht. Die Google Play-Dienste können später trotzdem aus der Bibliothek installiert werden.",

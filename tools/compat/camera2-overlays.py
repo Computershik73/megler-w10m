@@ -264,7 +264,9 @@ write("CameraCaptureSession.java", text)
 text = read("params/StreamConfigurationMap.java")
 for start, new in [
     ("public static boolean isOutputSupportedFor(java.lang.Class p0)",
-     "    public static boolean isOutputSupportedFor(java.lang.Class p0) { return p0 == android.graphics.SurfaceTexture.class || p0 == android.view.SurfaceHolder.class || p0 == android.media.ImageReader.class; }"),
+     # Android's six (StreamConfigurationMap.isOutputSupportedFor(Class)): Instagram's camera reads the sizes for MediaRecorder.
+     "    public static boolean isOutputSupportedFor(java.lang.Class p0) { return p0 == android.graphics.SurfaceTexture.class || p0 == android.view.SurfaceHolder.class || p0 == android.media.ImageReader.class"
+     " || p0 == android.media.MediaRecorder.class || p0 == android.media.MediaCodec.class || p0 != null && \"android.renderscript.Allocation\".equals(p0.getName()); }"),
     ("public android.util.Size[] getHighResolutionOutputSizes(int p0)", "    public android.util.Size[] getHighResolutionOutputSizes(int p0) { return null; }"),
     ("public android.util.Range[] getHighSpeedVideoFpsRanges()", "    public android.util.Range[] getHighSpeedVideoFpsRanges() { return new android.util.Range[0]; }"),
     ("public android.util.Size[] getHighSpeedVideoSizes()", "    public android.util.Size[] getHighSpeedVideoSizes() { return new android.util.Size[0]; }"),

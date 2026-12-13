@@ -6,6 +6,8 @@
 #include "../ld/mg_ld.h"
 #include "../ld/mg_ld_internal.h"
 #include "../run/mg_run.h"
+#include "../arm/mg_stubs.h"
+#include "../dvm/mg_dvm_internal.h"
 
 #include <stdio.h>
 
@@ -122,11 +124,36 @@ static void process_exit(int status, const char *how)
     mg_gthread *t;
     if (!pid) return;
     t = mg_gthread_self();
-    mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
+    /* (A status below 0 is a fatal signal's, its number negated: mg_bionic_fault_exit, abort.) */
+    if (status < 0)
+        mg_info("guest: %s (signal %d) in the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how,
+                -status, scope, pid);
+    else
+        mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
     /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
     if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
     mg_atomic_xchg(&t->parked, 1);
     process_thread_end(t, t->java_home == scope || (t->host && t->ld_scope == scope) ? scope : 0);
+}
+
+int mg_bionic_fault_process(void)
+{
+    mg_gthread *t;
+    int scope, pid;
+    if (!mg_guest_tp_get()) return 0;
+    scope = mg_ld_scope();
+    pid = mg_bionic_process_pid(scope);
+    if (!pid) return 0;
+    t = mg_gthread_self();
+    return t->java_home == scope || (t->host && t->ld_scope == scope) ? pid : 0;
+}
+
+/* Where a faulting thread of such a process goes on (mg_core.c), out of the fault's handler: its process ends; never returns. */
+void mg_bionic_fault_exit(int status)
+{
+    process_exit(status > 128 ? 128 - status : status, "a fatal fault");
+    /* (Not one of the app's other processes after all: stopped for good, as the crash's hook stops a faulting thread.) */
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }
 
 volatile i32 mg_guest_exit_stays;
@@ -177,6 +204,8 @@ static void g_abort(void)
     char where[900];
     mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
     mg_err("guest: abort()%s", where);
+    /* (From the code of one of the app's other processes: SIGABRT ends that process alone, as on Android.) */
+    process_exit(-6, "abort()");
     if (mg_guest_exit_hook) mg_guest_exit_hook(134);
     abort();
 }
@@ -1576,6 +1605,41 @@ static void g_srand(unsigned seed) { g_rand_state = seed; }
 static long g_random(void) { return g_rand(); }
 
 /*
+ * initstate and setstate: random()'s state in the caller's array, as BSD's (bionic's) random keeps it. Here the state is
+ * the one word above, kept in the array's first word while another array is in use: initstate seeds it and makes the
+ * array the one in use, setstate takes up an array given before, each answering the array in use until then (NULL with
+ * EINVAL for an array under 8 bytes, as BSD's). XMEye's libFunSDK.so imports both, which were not here ("2 imports are
+ * not provided: initstate, setstate", 0.1.0.884): its calls had the loader's stub, which answers NULL.
+ */
+static u32 g_rand_own[2];
+static u32 *g_rand_array = g_rand_own;
+static char *g_initstate(unsigned seed, char *state, size_t n)
+{
+    u32 *was = g_rand_array;
+    if (!state || n < 8) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    was[0] = g_rand_state;
+    g_rand_array = (u32 *)state;
+    g_srand(seed);
+    g_rand_array[0] = g_rand_state;
+    return (char *)was;
+}
+static char *g_setstate(char *state)
+{
+    u32 *was = g_rand_array;
+    if (!state) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    was[0] = g_rand_state;
+    g_rand_array = (u32 *)state;
+    g_rand_state = g_rand_array[0];
+    return (char *)was;
+}
+
+/*
  * The 48-bit generator of drand48 and its kin. Those that take an array (erand48, nrand48, jrand48) step the caller's
  * three shorts instead of the shared state, with the same multiplier and addend, which lcong48 sets and srand48 and seed48
  * put back to the defaults, as POSIX has it. VLC's libvlc.so imports erand48, nrand48 and jrand48 (KMPlayer, issue #28).
@@ -1676,6 +1740,7 @@ static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
 #define SIGSET_BITS (8 * (int)sizeof(gulong))
 #define SIG_RT_BIT(sig) (1u << ((sig) - 33))
 #define G_SA_SIGINFO 4u
+#define G_SA_ONSTACK 0x08000000u
 #define G_SA_RESTART 0x10000000u
 #define G_SA_NODEFER 0x40000000u
 
@@ -1700,11 +1765,44 @@ static mg_addr g_signal(int sig, mg_addr handler)
     return old;
 }
 
-static void call_handler(const g_sigaction *a, int sig)
+/* Whether `a` is on the thread's alternate signal stack (sigaltstack). */
+static bool on_altstack(const mg_gthread *t, mg_addr a)
 {
+    mg_addr lo = (mg_addr)t->altstack_sp;
+    return lo && a >= lo && a - lo < t->altstack_size;
+}
+
+typedef struct handler_call {
+    const g_sigaction *a;
+    int sig;
+} handler_call;
+
+/* The guest's handler called, on the stack the thread is on: what call_handler does, below. */
+static void handler_run(void *arg)
+{
+    const handler_call *c = (const handler_call *)arg;
+    const g_sigaction *a = c->a;
+    int sig = c->sig;
 #if MG_ARCH_ARM64
     /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register.) */
     void **tp = mg_tls_thread_pointer(), *x18 = tp[MG_TCB_X18];
+#endif
+#if MG_ARCH_ARM32
+    /*
+     * Through the stub that keeps r4-r11, d8-d15 and FPSCR whatever the handler does (mg_stubs.S, signal_call): Linux puts
+     * every register back after a handler, which need not keep them. Go's cgoSigtramp writes r11 first, and the core's
+     * mg_signals_check, which kept a pointer there, wrote into libgojni.so's code after the fourth SIGURG.
+     */
+    void *keep = mg_stub(MG_STUB_SIGNAL_CALL);
+    if (keep) {
+        u32 info[32], context[192];
+        typedef void (*signal_call_fn)(mg_addr handler, int sig, void *info, void *uc);
+        memset(info, 0, sizeof(info));
+        memset(context, 0, sizeof(context));
+        info[0] = (u32)sig;
+        MG_GFN(signal_call_fn, keep)((mg_addr)mg_code_entry((mg_addr)a->handler), sig, info, context);
+        return;
+    }
 #endif
     if (a->flags & G_SA_SIGINFO) {
         /* A siginfo that says which signal, and a context with nothing in it: no handler seen so far reads more. */
@@ -1719,6 +1817,101 @@ static void call_handler(const g_sigaction *a, int sig)
 #if MG_ARCH_ARM64
     tp[MG_TCB_X18] = x18;
 #endif
+}
+
+#if MG_ARCH_ARM32
+typedef void (*handler_stack_fn)(void *arg, void (*fn)(void *), void *top);
+
+/*
+ * The handler moved where Linux runs it, on 32-bit ARM (the stub that changes stacks, mg_stubs.S's on_stack, is that
+ * processor's): false where nothing is to be moved, and call_handler calls it where it is.
+ *
+ * - One that asked for the thread's alternate signal stack (SA_ONSTACK) runs on it, from its top, unless the thread is on
+ *   it already (sigaltstack). Go's runtime sets up its own for each of its threads, its gsignal stack, and its handler
+ *   checks that it was given that stack: SIGURG, which it sends a thread to stop a goroutine (async preemption) and which
+ *   Megler now delivers, ran on the goroutine's stack, and the runtime threw "non-Go code set up signal handler without
+ *   SA_ONSTACK flag" -- WhatsApp's libgojni.so (its Psiphon tunnel, Go 1.26.5) ended so three seconds after its home screen
+ *   came up, each time (HP Elite x3, 0.1.0.886). The collector, which scans a stopped thread's stack from its sp up where sp
+ *   is within it, is told the part of the thread's own stack in use meanwhile (the runtime's outer stacks, as for Java's
+ *   on_more_stack in dvm/mg_dvm_interp.c).
+ *
+ * - One run inside a system call of a library's own led out to the core (arm/mg_stubs.S, mg_stub_svc_entry: Go's way to
+ *   the kernel) finds that call's words in the thread's block for system calls (ld/mg_tls.c, MG_TCB_SYSCALL) -- the way
+ *   back to its library, the guest's sp and flags -- and its frames, where the call is made on the block's stack. A call
+ *   of the handler's own by svc wrote its words over the first's, and on another stack than the block's made it from the
+ *   block's top, over the first's frames: the first then went back to the handler's place. So the handler is given words of
+ *   its own for its calls, 4 KB below where it is on the block's stack (or 1 KB below the words, where the first call is
+ *   on the thread's own), the block's stack below them its calls' -- and runs below them itself where it stays on the
+ *   block's stack.
+ */
+static bool handler_moved(handler_call *c)
+{
+    mg_gthread *t = mg_gthread_self();
+    void *stub = mg_stub(MG_STUB_ON_STACK);
+    void **tp = (void **)mg_guest_tp_get();
+    mg_addr here = (mg_addr)&t, top, at;
+    mg_addr *block = tp ? (mg_addr *)tp[MG_TCB_SYSCALL] : NULL, *sub = NULL;
+    bool alt = (c->a->flags & G_SA_ONSTACK) && t->altstack_sp && t->altstack_size && !on_altstack(t, here);
+    bool busy = block && block[MG_SC_BUSY] > 0;
+    bool on_block = busy && here >= block[MG_SC_BASE] && here < (mg_addr)block;
+    mg_dvm_thread *d = NULL;
+    int n = 0;
+    if (!stub || (!alt && !busy)) return false;
+    if (busy) {
+        at = (on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)7;
+        /* (Room for the handler's calls left, 32 KB at least; else they share the first's words, as before.) */
+        if (at >= block[MG_SC_LIMIT] + 32 * 1024) {
+            sub = (mg_addr *)at;
+            memset(sub, 0, MG_SC_WORDS * sizeof(mg_addr));
+            sub[MG_SC_OWN_LO] = block[MG_SC_OWN_LO];
+            sub[MG_SC_OWN_HI] = block[MG_SC_OWN_HI];
+            sub[MG_SC_LIMIT] = block[MG_SC_LIMIT];
+            sub[MG_SC_BASE] = block[MG_SC_BASE];
+        } else if (!alt) {
+            return false;
+        }
+    }
+    if (sub) tp[MG_TCB_SYSCALL] = sub;
+    if (!alt && !on_block) {
+        handler_run(c);
+    } else {
+        top = alt ? ((mg_addr)t->altstack_sp + t->altstack_size) & ~(mg_addr)7 : sub ? (mg_addr)sub : here - 4096;
+        if (alt && (d = mg_dvm_self_existing()) != NULL && (n = d->nouter) < DVM_C_STACKS && here >= d->stack_lo && here < d->stack_hi) {
+            d->outer_lo[n] = here - 512 > d->stack_lo ? here - 512 : d->stack_lo;
+            d->outer_hi[n] = d->stack_hi;
+            d->nouter = n + 1;
+        } else {
+            d = NULL;
+        }
+        if (alt) mg_atomic_add(&t->altstack_in, 1);
+        MG_GFN(handler_stack_fn, stub)(c, handler_run, (void *)top);
+        if (alt) mg_atomic_add(&t->altstack_in, -1);
+        if (d) d->nouter = n;
+    }
+    if (sub) tp[MG_TCB_SYSCALL] = block;
+    return true;
+}
+#endif
+
+/*
+ * A signal's handler called on the thread: where Linux would run it (handler_moved, 32-bit ARM's), or where the thread is.
+ * One the thread's interruption landed on its alternate signal stack for (mg_thread_interrupt_on, sig_kick) is on it.
+ */
+static void call_handler(const g_sigaction *a, int sig)
+{
+    handler_call c;
+    mg_gthread *t;
+    bool on;
+    c.a = a;
+    c.sig = sig;
+#if MG_ARCH_ARM32
+    if (handler_moved(&c)) return;
+#endif
+    t = mg_gthread_self();
+    on = t->altstack_sp && on_altstack(t, (mg_addr)&c);
+    if (on) mg_atomic_add(&t->altstack_in, 1);
+    handler_run(&c);
+    if (on) mg_atomic_add(&t->altstack_in, -1);
 }
 
 /*
@@ -2032,6 +2225,35 @@ MG_HOSTCB void mg_signals_check(void)
 /* The flag "no-interrupt": threads are only told where they wait, never stopped in the middle of guest code. */
 static bool g_sig_no_interrupt;
 
+/*
+ * The stack a thread's interruption is to land on (mg_thread_interrupt_on): its alternate signal stack, where the handler of
+ * the signal it runs first (as mg_signals_check takes them) asked for it (SA_ONSTACK), and the stack has room for the
+ * landing's frames too -- the core's, the handler's and the dispatch of the landing's exception on Windows: 16 KB. Go's
+ * gsignal stacks have 32. None otherwise: it lands where the thread is, and call_handler moves the handler itself.
+ */
+static void kick_stack(const mg_gthread *t, mg_addr *lo, mg_addr *hi)
+{
+    u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt;
+    mg_addr sp = (mg_addr)t->altstack_sp;
+    u32 size = t->altstack_size;
+    int sig = 0;
+    if (!sp || size < 16u * 1024u) return;
+    if (!ready && !ready_rt) {
+        ready = (u32)g_sig_shared & ~t->sig_blocked;
+        ready_rt = (u32)g_sig_shared_rt & ~t->sig_blocked_rt;
+    }
+    if (ready) {
+        sig = 1;
+        while (!(ready & SIG_BIT(sig))) sig++;
+    } else if (ready_rt) {
+        sig = 33;
+        while (!(ready_rt & SIG_RT_BIT(sig))) sig++;
+    }
+    if (!sig || g_sigs[sig].handler <= 1 || !(g_sigs[sig].flags & G_SA_ONSTACK)) return;
+    *lo = sp;
+    *hi = sp + size;
+}
+
 /* Whatever the thread is doing, it is told: woken where it waits, or interrupted where it runs guest code. */
 static void sig_kick(mg_gthread *t)
 {
@@ -2041,7 +2263,11 @@ static void sig_kick(mg_gthread *t)
     mg_futex_wake(&t->sig_park, true);
     if (addr) mg_futex_wake(addr, true);
     if (cond) mg_cond_broadcast(cond);
-    if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) mg_thread_interrupt(t->sig_thread);
+    if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
+        mg_addr lo = 0, hi = 0;
+        kick_stack(t, &lo, &hi);
+        mg_thread_interrupt_on(t->sig_thread, lo, hi);
+    }
 }
 
 /*
@@ -2232,7 +2458,7 @@ static int forget_process_calls(mg_lib *const *libs, int n)
  */
 static MG_HOSTCB void process_end_main(void *arg)
 {
-    int scope = (int)(mg_addr)arg, n, keys, calls, round;
+    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds;
     mg_lib *libs[32];
     process_scan c;
     u64 libs_bytes = 0, mapped, released;
@@ -2247,6 +2473,8 @@ static MG_HOSTCB void process_end_main(void *arg)
         }
         mg_sleep_ns(50000000ull);
     }
+    /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
+    fds = mg_fd_close_process(scope);
     n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
     calls = forget_process_calls(libs, n);
     keys = mg_pthread_forget_keys(scope, libs, n);
@@ -2260,9 +2488,9 @@ static MG_HOSTCB void process_end_main(void *arg)
     released = mg_ld_release_unloaded(libs, n);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
-            " and signal handlers and %d thread keys forgotten -- as Android's kernel gives back a process that ends", scope,
+            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
-            (unsigned)(released >> 20), calls, keys);
+            (unsigned)(released >> 20), calls, keys, fds);
 }
 
 void mg_bionic_end_process(int ld_scope)
@@ -2623,17 +2851,42 @@ typedef struct g_stack_t {
     size_t size;
 } g_stack_t;
 
+/*
+ * sigaltstack, as Linux has it: SS_ONSTACK said while a handler runs on the stack (on_altstack, call_handler), which is not
+ * to be changed then (EPERM); SS_DISABLE takes it away -- Go's runtime gives its gsignal stack back so as a thread ends,
+ * whose memory goes back to its heap -- and a stack under MINSIGSTKSZ is refused (ENOMEM). A stack of SA_ONSTACK's
+ * handlers: call_handler, sig_kick.
+ */
+#define G_SS_ONSTACK 1
+#define G_SS_DISABLE 2
+#define G_MINSIGSTKSZ 2048u
 static int g_sigaltstack(const g_stack_t *ss, g_stack_t *old)
 {
     mg_gthread *t = mg_gthread_self();
+    bool on = t->altstack_in > 0 || on_altstack(t, (mg_addr)&t);
+    void *sp = ss ? ss->sp : NULL;
+    size_t size = ss ? ss->size : 0;
+    i32 flags = ss ? ss->flags : 0;
     if (old) {
         old->sp = t->altstack_sp;
         old->size = t->altstack_size;
-        old->flags = t->altstack_sp ? 0 : 2;       /* SS_DISABLE */
+        old->flags = !t->altstack_sp ? G_SS_DISABLE : on ? G_SS_ONSTACK : 0;
     }
     if (ss) {
-        t->altstack_sp = ss->sp;
-        t->altstack_size = (u32)ss->size;
+        if (on) {
+            mg_set_errno(GE_PERM);
+            return -1;
+        }
+        if ((flags & G_SS_DISABLE) || !sp) {
+            t->altstack_sp = NULL;
+            t->altstack_size = 0;
+        } else if (size < G_MINSIGSTKSZ) {
+            mg_set_errno(GE_NOMEM);
+            return -1;
+        } else {
+            t->altstack_size = (u32)size;
+            t->altstack_sp = sp;
+        }
     }
     return 0;
 }
@@ -3490,6 +3743,7 @@ const mg_sym mg_tab_misc[] = {
     M("tsearch", g_tsearch), M("tfind", g_tfind), M("tdelete", g_tdelete), M("twalk", g_twalk), M("tdestroy", g_tdestroy),
     M("lfind", g_lfind), M("lsearch", g_lsearch), M("insque", g_insque), M("remque", g_remque),
     M("rand", g_rand), M("srand", g_srand), M("rand_r", g_rand_r), M("random", g_random), M("srandom", g_srand),
+    M("initstate", g_initstate), M("setstate", g_setstate),
     M("srand48", g_srand48), M("lrand48", g_lrand48), M("mrand48", g_mrand48), M("drand48", g_drand48),
     M("erand48", g_erand48), M("nrand48", g_nrand48), M("jrand48", g_jrand48), M("seed48", g_seed48), M("lcong48", g_lcong48),
     M("arc4random", g_arc4random), M("arc4random_uniform", g_arc4random_uniform), M("arc4random_buf", g_arc4random_buf),

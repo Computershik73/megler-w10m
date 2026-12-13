@@ -1867,7 +1867,18 @@ static void ino_destroy(struct gobj *o);
 
 #define MAX_FDS 1024
 static gobj *g_fds[MAX_FDS];
+/* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
+static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
+/*
+ * The process each descriptor is its own: the linker scope of one of the app's other processes whose code made it, or was
+ * handed it (mg_fd_set_process: a ParcelFileDescriptor detached there), 0 for the app's own process. When such a process
+ * ends its own are closed (mg_fd_close_process), as the kernel closes a dead process's: the WebView's renderer in a process
+ * of its own, ended, kept its end of the Mojo channel open, and the browser, never told, waited for good on its
+ * synchronous compositor's call to it.
+ */
+static u8 g_fd_process[MAX_FDS];
+static void fd_made(int fd);
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
@@ -2094,8 +2105,11 @@ static int fd_alloc_locked(gobj *o, int at_least)
     int fd;
     for (fd = at_least < 0 ? 0 : at_least; fd < MAX_FDS; fd++) {
         if (!g_fds[fd]) {
+            int scope = mg_ld_scope();
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
+            g_fd_process[fd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
+            fd_made(fd);
             return fd;
         }
     }
@@ -2554,6 +2568,30 @@ static int g_creat(const char *path, int mode) { return g_open(path, 1 | G_O_CRE
 static int g_open_2(const char *path, int flags) { return g_open(path, flags, 0); }
 static int g_openat_2(int dirfd, const char *path, int flags) { return g_openat(dirfd, path, flags, 0); }
 
+/*
+ * Who closed each descriptor last (its thread's id and its process's linker scope), for the line a close of one that is
+ * not open says: all of an app's processes share one table here, and a descriptor one closes under another's feet is
+ * found so (the WebView's renderer apart: Chromium ends the app when a close fails).
+ */
+static i32 g_fd_closed_tid[MAX_FDS];
+static u8 g_fd_closed_scope[MAX_FDS];
+/* And who made it (its thread's id and the linker scope then): fd_alloc_locked, g_dup3. */
+static i32 g_fd_made_tid[MAX_FDS];
+static u8 g_fd_made_scope[MAX_FDS];
+/* (The first 20 such closes are said.) */
+static volatile i32 g_fd_ebadf_said;
+static void fd_made(int fd)
+{
+    if (mg_guest_tp_get()) {
+        int scope = mg_ld_scope();
+        g_fd_made_tid[fd] = mg_gthread_self()->tid;
+        g_fd_made_scope[fd] = scope > 0 && scope < 256 ? (u8)scope : 0;
+    } else {
+        g_fd_made_tid[fd] = 0;
+        g_fd_made_scope[fd] = 0;
+    }
+}
+
 static int g_close(int fd)
 {
     gobj *o;
@@ -2567,12 +2605,76 @@ static int g_close(int fd)
     g_fds[fd] = NULL;
     mg_lock_release(&g_io_lock);
     if (!o) {
+        if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
+            int scope = mg_ld_scope();
+            mg_warn("close(%d): not open (EBADF), asked by thread %d of scope %d; it was made by thread %d of scope %d and closed last by"
+                    " thread %d of scope %d", fd, (int)mg_gthread_self()->tid, scope, (int)g_fd_made_tid[fd], (int)g_fd_made_scope[fd],
+                    (int)g_fd_closed_tid[fd], (int)g_fd_closed_scope[fd]);
+        }
         mg_set_errno(GE_BADF);
         return -1;
     }
+    if (mg_guest_tp_get()) {
+        int scope = mg_ld_scope();
+        g_fd_closed_tid[fd] = mg_gthread_self()->tid;
+        g_fd_closed_scope[fd] = scope > 0 && scope < 256 ? (u8)scope : 0;
+    }
+    g_fd_tags[fd] = 0;
     fd_put(o);
     return 0;
 }
+
+/*
+ * fdsan, bionic's file descriptor sanitizer (Android 10 on, <android/fdsan.h>): the owner tag of each descriptor
+ * (android_fdsan_exchange_owner_tag, _close_with_tag, _get_owner_tag), the tags' parts, and the process's error level. Its
+ * functions were not here at all, and Android 9's libc.so has none: QQ Music's libfd_scan_setter.so, told the device is
+ * Android 14, takes android_fdsan_set_error_level by dlsym and calls it unchecked, and the app ended calling address 0
+ * (0.1.0.880); Tencent's RMonitor and Cronet import them weakly. The tags are kept and answered as bionic's are -- an
+ * exchange takes only from the tag expected, a close drops the tag -- but nothing is checked: a mismatch, or a plain close
+ * of an owned descriptor, which Android reports at the error level (or aborts at FATAL), passes here unsaid. The level is
+ * kept and told; it starts at WARN_ONCE, an app's process's on Android.
+ */
+static volatile i32 g_fdsan_level = 1;           /* ANDROID_FDSAN_ERROR_LEVEL_WARN_ONCE */
+
+static u64 g_fdsan_create_owner_tag(u32 type, u64 tag)
+{
+    if (!tag) return 0;
+    return ((u64)(type & 0xFF) << 56) | (tag & ((1ull << 56) - 1));
+}
+
+static void g_fdsan_exchange_owner_tag(int fd, u64 expected, u64 tag)
+{
+    if (fd < 0 || fd >= MAX_FDS) return;
+    mg_lock_acquire(&g_io_lock);
+    if (g_fd_tags[fd] == expected) g_fd_tags[fd] = tag;
+    mg_lock_release(&g_io_lock);
+}
+
+static u64 g_fdsan_get_owner_tag(int fd)
+{
+    return fd >= 0 && fd < MAX_FDS ? g_fd_tags[fd] : 0;
+}
+
+static int g_fdsan_close_with_tag(int fd, u64 tag)
+{
+    (void)tag;
+    return g_close(fd);
+}
+
+static const char *g_fdsan_get_tag_type(u64 tag)
+{
+    static const char *const names[] = { "native object of unknown type", "FILE*", "DIR*", "unique_fd", "sqlite", "FileInputStream",
+                                         "FileOutputStream", "RandomAccessFile", "ParcelFileDescriptor", "ART FdFile",
+                                         "DatagramSocketImpl", "SocketImpl", "ZipArchive", "native_handle_t", "Parcel" };
+    u32 type = (u32)(tag >> 56);
+    if (type == 0xFF) return "Java object of unknown type";
+    return type < MG_COUNT(names) ? names[type] : names[0];
+}
+
+static u64 g_fdsan_get_tag_value(u64 tag) { return (u64)((i64)(tag << 8) >> 8); }
+static int g_fdsan_get_error_level(void) { return g_fdsan_level; }
+static int g_fdsan_set_error_level(int level) { return mg_atomic_xchg(&g_fdsan_level, level); }
+static int g_fdsan_set_error_level_from_property(int level) { return g_fdsan_set_error_level(level); }
 
 /*
  * An open or a close that bionic makes inside its C library for an app's call -- fopen's open, fclose's close, mkstemp's,
@@ -2968,6 +3070,42 @@ static gssize g_write(int fd, const void *buf, size_t n)
 i32 mg_fd_read(int fd, void *buf, u32 n) { return (i32)g_read(fd, buf, n); }
 i32 mg_fd_write(int fd, const void *buf, u32 n) { return (i32)g_write(fd, buf, n); }
 int mg_fd_close(int fd) { return g_close(fd); }
+
+void mg_fd_set_process(int fd, int ld_scope)
+{
+    if (fd < 0 || fd >= MAX_FDS || ld_scope < 0 || ld_scope >= 256) return;
+    mg_lock_acquire(&g_io_lock);
+    if (g_fds[fd]) g_fd_process[fd] = (u8)ld_scope;
+    mg_lock_release(&g_io_lock);
+}
+
+int mg_fd_close_process(int ld_scope)
+{
+    int fd, n = 0;
+    if (ld_scope <= 0 || ld_scope >= 256) return 0;
+    io_init();
+    for (fd = 3; fd < MAX_FDS; fd++) {
+        bool its, shared = false;
+        int other, e;
+        mg_lock_acquire(&g_io_lock);
+        its = g_fds[fd] && g_fd_process[fd] == (u8)ld_scope;
+        for (other = 0; its && !shared && other < MAX_FDS; other++)
+            shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
+        mg_lock_release(&g_io_lock);
+        if (!its || shared) continue;
+        /*
+         * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.
+         * The number itself stays taken: whose a descriptor is goes by the thread that made it, and the browser's own code
+         * runs on the renderer's threads here (the binder's calls back are made on the caller's thread), so a descriptor of
+         * the browser's may be counted the renderer's; closed, the browser's own close of it later failed (EBADF), and
+         * Chromium's ScopedFD ends the app on that. Left open, it costs a slot of the table.
+         */
+        e = *mg_errno_ptr();
+        if (mg_net_shutdown_fd(fd) == 0) n++;
+        mg_set_errno(e);
+    }
+    return n;
+}
 
 char *mg_fd_file_path(int fd, u32 *ino)
 {
@@ -4592,6 +4730,7 @@ typedef struct g_dir {
     u8 *types;
     u32 count, cap, at;
     int fd;
+    char *path;                     /* the guest's path of it, whole: what dirfd opens (g_dirfd) */
     g_dirent ent;
 } g_dir;
 
@@ -4671,7 +4810,7 @@ static void map_files_dir_add(const char *name, void *user)
     d->types[d->count - 1] = 10;
 }
 
-static g_dir *g_opendir(const char *path)
+static g_dir *g_opendir_listed(const char *path)
 {
     char *g, *h;
     g_dir *d;
@@ -4744,6 +4883,30 @@ static g_dir *g_opendir(const char *path)
         }
         free(g);
         if (!d) mg_set_errno(GE_NOENT);
+        return d;
+    }
+    /*
+     * /proc itself: the process's own folder by its pid (getpid's, the app's other process's where its code asks), self and
+     * thread-self, and the files made up for it. It was no folder at all: GTA Vice City's code said "can't open /proc"
+     * (compatibility report #164). Other processes' folders are not there, as an app on Android 7 and later sees none.
+     */
+    if (!strcmp(g, "/proc")) {
+        static const char *const files[] = { "cpuinfo", "meminfo", "stat", "version" };
+        char name[16];
+        int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
+        d = (g_dir *)mg_alloc(sizeof(*d));
+        d->fd = -1;
+        dir_add(".", true, d);
+        dir_add("..", true, d);
+        snprintf(name, sizeof(name), "%d", pid ? pid : 4242);
+        dir_add(name, true, d);
+        dir_add("self", false, d);
+        d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
+        dir_add("thread-self", false, d);
+        d->types[d->count - 1] = 10;
+        dir_add("sys", true, d);
+        for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);
+        free(g);
         return d;
     }
     h = host_of_normal(g);
@@ -4844,6 +5007,14 @@ static g_dir *g_opendir(const char *path)
     return d;
 }
 
+/* A directory listed, with the whole path it was opened by kept for dirfd (g_dirfd). */
+static g_dir *g_opendir(const char *path)
+{
+    g_dir *d = g_opendir_listed(path);
+    if (d) d->path = normalize(path);
+    return d;
+}
+
 static g_dir *g_fdopendir(int fd)
 {
     gobj *o = fd_get(fd);
@@ -4885,6 +5056,7 @@ static int g_closedir(g_dir *d)
     u32 i;
     if (!d) return -1;
     if (d->fd >= 0) g_close(d->fd);
+    free(d->path);
     for (i = 0; i < d->count; i++) free(d->names[i]);
     free(d->names);
     free(d->types);
@@ -4951,11 +5123,27 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
 static void g_rewinddir(g_dir *d) { if (d) d->at = 0; }
 static long g_telldir(g_dir *d) { return d ? (long)d->at : -1; }
 static void g_seekdir(g_dir *d, long at) { if (d && at >= 0 && (u32)at <= d->count) d->at = (u32)at; }
+/*
+ * dirfd: the directory's descriptor, as bionic's DIR holds one from its opendir -- here opened at the first call (read-only,
+ * O_DIRECTORY, close-on-exec), by the whole path the listing was made from, and closed by closedir; fdopendir's own. Rust's
+ * std reads an entry's metadata by fstatat(dirfd(dir), name) (fs::read_dir's DirEntry::metadata), and this said EOPNOTSUPP:
+ * AnkiDroid's media sync (its Rust backend) failed at once with "Operation not supported on transport endpoint (os error
+ * 95)" (compatibility report #128, 0.1.0.880).
+ */
 static int g_dirfd(g_dir *d)
 {
-    (void)d;
-    mg_set_errno(GE_OPNOTSUPP);
-    return -1;
+    if (!d) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (d->fd < 0) {
+        if (!d->path) {
+            mg_set_errno(GE_NOENT);
+            return -1;
+        }
+        d->fd = g_open(d->path, G_O_DIRECTORY | G_O_CLOEXEC, 0);
+    }
+    return d->fd;
 }
 
 static int g_scandir(const char *path, g_dirent ***out, mg_addr filter, mg_addr compare)
@@ -6114,6 +6302,11 @@ static int g_dup3(int fd, int nfd, int flags)
     old = g_fds[nfd];
     g_fds[nfd] = o;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
+    {
+        int scope = mg_ld_scope();
+        g_fd_process[nfd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
+    }
+    fd_made(nfd);
     mg_lock_release(&g_io_lock);
     if (old) fd_put(old);
     return nfd;
@@ -7067,6 +7260,11 @@ static g_dir *g_opendir_said(const char *path) { g_dir *d = g_opendir(path); FIL
 const mg_sym mg_tab_io[] = {
     IO("open", g_open_said), IO("open64", g_open_said), IO("__open_2", g_open_2_said), IO("openat", g_openat_said), IO("openat64", g_openat_said),
     IO("__openat_2", g_openat_2_said), IO("creat", g_creat), IO("creat64", g_creat), IO("close", g_close),
+    IO("android_fdsan_create_owner_tag", g_fdsan_create_owner_tag), IO("android_fdsan_exchange_owner_tag", g_fdsan_exchange_owner_tag),
+    IO("android_fdsan_close_with_tag", g_fdsan_close_with_tag), IO("android_fdsan_get_owner_tag", g_fdsan_get_owner_tag),
+    IO("android_fdsan_get_tag_type", g_fdsan_get_tag_type), IO("android_fdsan_get_tag_value", g_fdsan_get_tag_value),
+    IO("android_fdsan_get_error_level", g_fdsan_get_error_level), IO("android_fdsan_set_error_level", g_fdsan_set_error_level),
+    IO("android_fdsan_set_error_level_from_property", g_fdsan_set_error_level_from_property),
 #if !MG_GUEST_LP64
     /* bionic's own system call behind open() and openat(), which the 32-bit ABIs' libc.so exports and dlsym finds there (the
        64-bit ABIs' has it local, in its .symtab only, and so does Megler's: tools/libc-so.py, INTERNAL). Its sibling ___close,

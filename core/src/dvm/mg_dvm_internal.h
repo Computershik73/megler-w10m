@@ -5,6 +5,8 @@
 #include "../host/mg_host.h"
 #include "mg_dvm.h"
 
+#include <setjmp.h>
+
 typedef struct mg_dvm_dex mg_dvm_dex;
 typedef struct mg_dvm_class mg_dvm_class;
 typedef struct mg_dvm_method mg_dvm_method;
@@ -544,6 +546,17 @@ struct mg_dvm_thread {
     mg_jobj *volatile waiting_on;
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
+     * Parked in a wait() (mg_dvm_monitor_wait, park_wait): 1 while it waits there, its frames and the C stack above
+     * `park_sp` left as they are and its callee-saved registers in `park_regs` (setjmp's, never jumped to); 2 while a
+     * collection's stop holds it so, instead of stopping it (mg_dvm_gc.c, stop_some); 0 otherwise. Leaving the wait, the
+     * thread takes it from 1 to 0 itself, and waits while it is 2 (mg_dvm_park_gate). As ART does not wake a suspended
+     * thread to stop it: Spotify's 215 threads, most of them idle in wait(), were each stopped by Windows (and had to get a
+     * core for it) at both stops of every collection, 21 to 46 ms of each pause (0.1.0.886, HP Elite x3).
+     */
+    volatile i32 parked;
+    mg_addr park_sp;
+    jmp_buf park_regs;
+    /*
      * Of its wait() or its wait to enter a monitor, as the thread writes them itself before it waits, for the main thread's
      * profile (mg_java.c, hot_main), which reads them without stopping it: the class of the object (classes stay), the Java
      * method that waits (the first frame that is not Object.wait's), the owner of the monitor when it began to wait to enter
@@ -906,6 +919,12 @@ void mg_dvm_stacks_trace_start(void);
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
 /* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);
+/*
+ * A parked thread (mg_dvm_thread.parked) held by a collection's stop (1 to 2: true) or not (it is not parked: stop it);
+ * let go again (2 to 1, and the threads at the gate told). And the gate: a thread leaving its wait while held waits here.
+ */
+bool mg_dvm_park_hold(mg_dvm_thread *t);
+void mg_dvm_park_release(mg_dvm_thread *t);
 /* The same for the runtime's thread on host thread `h` (compared, never read), with its id; false for none. */
 bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id);
 /* Whether `waiter` stands waiting to enter a monitor that the thread `holder` (its id) holds, or one whose holder waits to

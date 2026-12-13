@@ -91,6 +91,9 @@ typedef struct aa_stream {
     /* A Java track's, for the line said as it closes: how often it was started, and its volume, the loudest it was set to. */
     u32 starts;
     float gain_l, gain_r, gain_max;
+    /* ... and the loudest sample the app wrote (16-bit), as it came: a sound quieter than on Android is the app's own when this
+       is low, the mixer's when it is not (issue #99: XStreaming ~20 dB below another app). */
+    i32 peak_in;
 } aa_stream;
 
 /* What an app asks of AAudio, said for its first calls: a stream it gives up on is the last line here. */
@@ -649,6 +652,15 @@ int mg_pcm_buffer(mg_pcm *p, int frames)
 int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
 {
     if (!p || !frames || count <= 0 || p->closed || p->released) return 0;
+    if (p->java && p->b.format == FMT_I16) {
+        const i16 *x = (const i16 *)frames;
+        i32 i, n = count * p->b.channels, peak = p->peak_in;
+        for (i = 0; i < n; i++) {
+            const i32 a = x[i] < 0 ? -(i32)x[i] : (i32)x[i];
+            if (a > peak) peak = a;
+        }
+        p->peak_in = peak > 32767 ? 32767 : peak;
+    }
     return stream_write(p, frames, count, 0, wait, true);
 }
 
@@ -695,9 +707,11 @@ void mg_pcm_close(mg_pcm *p)
        doing -- a player that never got going, a video that plays muted.) */
     if (p->java && p->written)
         mg_info("audio: a Java track closed: %llu frames written, %llu played, started %u times, it ran dry %u times while playing; "
-                "its volume %.2f/%.2f%s", (unsigned long long)p->written,
+                "its volume %.2f/%.2f%s; the loudest sample written %d of 32767; Android's stream %d, at a gain of %.3f",
+                (unsigned long long)p->written,
                 (unsigned long long)(p->voice && !p->released ? mg_voice_position(p->voice) : 0), (unsigned)p->starts, (unsigned)p->xruns, (double)p->gain_l, (double)p->gain_r,
-                p->gain_max < 0 ? " (never set)" : p->gain_max == 0 ? " (never above silence)" : "");
+                p->gain_max < 0 ? " (never set)" : p->gain_max == 0 ? " (never above silence)" : "", (int)p->peak_in,
+                p->voice ? mg_voice_stream(p->voice) : 3, (double)mg_audio_stream_gain_of(p->voice ? mg_voice_stream(p->voice) : 3));
     AAudioStream_close(p);
 }
 
