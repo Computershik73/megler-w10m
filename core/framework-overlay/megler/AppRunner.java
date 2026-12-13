@@ -315,6 +315,17 @@ public final class AppRunner {
         // was taken before the Application was made, which runs in that activity's process; one that came while it was made
         // is taken now, as before, and its activity runs in its own process's scope where that is another.)
         if (request == null) request = Native.requestedActivity();
+        // Started out of sight for another app's request (MEGLER_BACKGROUND_PREFIX: the shell started this package in the
+        // background, megler_system_host.background_app): as Android starts a process for a service another app binds, no
+        // activity -- the request alone is taken up, from the main loop, and nothing is shown. (docs/PLAY-LICENSING.md)
+        if (request != null && request.startsWith(BACKGROUND) && relayed(request.substring(BACKGROUND.length()))) {
+            final String alone = request.substring(BACKGROUND.length());
+            sBackground = true;
+            android.util.Log.i("Megler", "started in the background for another app's request (" + alone + "): no activity is started");
+            sHandler.post(() -> startRequested(alone));
+            Looper.loop();
+            return;
+        }
         // (An app's requests for its feature modules, or its licence checks, which the Play Store is started for, are no
         // activity: taken up from the main loop after the launcher's activity, as they were before, megler.PlaySplits and
         // megler.PlayLicensing.)
@@ -716,6 +727,8 @@ public final class AppRunner {
      * manifest has the activity and exports it, as Android requires of a component another app starts.
      */
     public static void startRequested(String request) {
+        // (a request another app's process started this one for out of sight: taken up as any, the process shown or not)
+        if (request != null && request.startsWith(BACKGROUND)) request = request.substring(BACKGROUND.length());
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
@@ -745,6 +758,13 @@ public final class AppRunner {
         if (id != null && !id.isEmpty()) b.append(" Build/").append(id);
         return b.append(')').toString();
     }
+
+    /** megler.h's MEGLER_BACKGROUND_PREFIX: what the shell puts before a request it started this package out of sight for. */
+    static final String BACKGROUND = "megler.background:";
+    /** This process was started out of sight for another app's request, and has no activity of its own (run). */
+    private static volatile boolean sBackground;
+    /** Whether this process was started out of sight for another app's request (megler.PlayLicensing, megler.PlaySplits). */
+    public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
         return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
@@ -1125,7 +1145,15 @@ public final class AppRunner {
     }
     /** The finished activities not stopped yet, stopped and destroyed now: before the app ends. */
     private static void endPending() { for (Runnable r : new ArrayList<>(sEnding)) r.run(); }
-    public static void finishAll() { sHandler.post(() -> { while (!sStack.isEmpty()) finishNow(top(), false); endPending(); }); }
+    public static void finishAll() {
+        sHandler.post(() -> {
+            // (a process started in the background for another app's request has no activity to end with: it ends now)
+            final boolean none = sStack.isEmpty();
+            while (!sStack.isEmpty()) finishNow(top(), false);
+            endPending();
+            if (none && sBackground) Native.exit();
+        });
+    }
     /*
      * Activity.finishAffinity(), as Android's ActivityStack.finishActivityAffinityLocked: the activity and those under it of
      * its task affinity (android:taskAffinity, the package's unless the manifest names another) go, together; those it

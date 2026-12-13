@@ -599,6 +599,7 @@
   "settings.files.app": "apps：该应用的私有文件 · megler.log：日志",
   "settings.files": "apks：应用库 · apps：每个应用的文件和存档 · megler.log、megler-probe.log、megler-selftest.log：日志",
   "app.startFailed": "Megler 无法启动：{why}\n\n其日志（Megler 的 LocalState 文件夹中的 megler.log）中有更多信息。",
+  "app.busyInBackground": "此应用正在后台响应另一个应用的请求，稍后即会打开。",
   "log.files": "LocalState\\megler.log · 上一次运行：megler.prev.log",
   "log.saveAll": "保存所有日志",
   "log.saveAll.detail": "将 Megler 和每个应用的日志保存到一个 ZIP 文件中，用于报告问题。",

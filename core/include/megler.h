@@ -1738,8 +1738,22 @@ typedef struct megler_display_host {
  *                for Allow this once, 0 for anything else. It comes on a thread of the adb daemon's that waits for the answer,
  *                one question at a time; only while USB debugging is on (Settings.Global's adb_enabled). Left NULL: every new
  *                key is refused.
+ *   background_app  Another app the phone has, started out of sight for a request of this one's, as Android starts a process
+ *                for a service another app binds (docs/PLAY-LICENSING.md: the Play Store, for an app's licence check or its
+ *                feature modules). `request` is megler.PlayLicensing's or megler.PlaySplits' word, which the shell of that app
+ *                hands to its megler_start_activity with MEGLER_BACKGROUND_PREFIX before it: the app starts no activity for
+ *                it, and shows nothing. `what`: MEGLER_BACKGROUND_START, the app started (Windows: an app service connection to its package,
+ *                which Windows runs in the background, no window, while the connection is open) -- 1 when the shell is about
+ *                it, 0 when it cannot be (no such package, no way here); MEGLER_BACKGROUND_STATE, how that start stands:
+ *                MEGLER_BACKGROUND_OPENING, _OPEN (the app took the request), _FAILED (refused, or the connection lost before
+ *                it was closed: the app is not to be had now) or _NONE; MEGLER_BACKGROUND_END, the connection closed (the app's
+ *                process ends then, if it was started for this), 0. Keyed by the package and the request. Any thread; returns
+ *                at once. Left NULL: no app is started so (START answers 0).
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
+enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
+enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGROUND_OPENING = 1, MEGLER_BACKGROUND_OPEN = 2 };
+#define MEGLER_BACKGROUND_PREFIX "megler.background:"
 
 /*
  * A request for the phone's picker or camera (megler_system_host.pick), made by the framework (megler.Pickers):
@@ -1802,6 +1816,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *permission)(void *user, const char *group, bool ask);
     bool (MEGLER_CB *pick)(void *user, const megler_pick_request *request);
     int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
+    int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
 } megler_system_host;
 
 /*

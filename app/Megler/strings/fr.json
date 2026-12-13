@@ -620,6 +620,7 @@
   "settings.files.app": "apps : les fichiers privés de l'application · megler.log : le journal",
   "settings.files": "apks : la bibliothèque · apps : les fichiers et sauvegardes de chaque application · megler.log, megler-probe.log, megler-selftest.log : les journaux",
   "app.startFailed": "Megler n'a pas pu démarrer : {why}\n\nSon journal, megler.log dans le dossier LocalState de Megler, en dit plus.",
+  "app.busyInBackground": "Cette app répond en arrière-plan à la demande d'une autre app. Elle s'ouvre dans un instant.",
   "log.files": "LocalState\\megler.log · l'exécution précédente : megler.prev.log",
   "log.saveAll": "Enregistrer tous les journaux",
   "log.saveAll.detail": "Les journaux de Megler et de chaque application dans un seul fichier ZIP, pour signaler un problème.",
