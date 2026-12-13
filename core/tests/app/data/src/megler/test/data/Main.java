@@ -10901,6 +10901,52 @@ public class Main extends Activity {
                     argb, android.graphics.Color.alpha(washLong), both, once, redOver, listedWash, listedWhite, listedCleared, flags);
             return longs && direct && recorded && flags;
         });
+        /*
+         * A paint with a RuntimeShader that holds a colour uniform fills with that colour at the paint's alpha, set after the paint
+         * has the shader as apps set them each frame: Cobo's dialog scrims and cards were left out, the feed showing through them
+         * (issue #107). One with no colour but an input shader fills with the input; one with neither is still left out (#24).
+         */
+        step("runtime-shader-fallback", () -> {
+            Class<?> rs = Class.forName("android.graphics.RuntimeShader");
+            java.lang.reflect.Constructor<?> make = rs.getConstructor(String.class);
+            android.graphics.Shader scrim = (android.graphics.Shader) make.newInstance("layout(color) uniform half4 c; half4 main(float2 p) { return c; }");
+            android.graphics.Shader glass = (android.graphics.Shader) make.newInstance("uniform shader content; half4 main(float2 p) { return content.eval(p); }");
+            android.graphics.Shader plain = (android.graphics.Shader) make.newInstance("half4 main(float2 p) { return half4(1.0, 0.0, 0.0, 1.0); }");
+            android.graphics.Paint scrimPaint = new android.graphics.Paint(), glassPaint = new android.graphics.Paint(), plainPaint = new android.graphics.Paint();
+            scrimPaint.setShader(scrim);
+            glassPaint.setShader(glass);
+            plainPaint.setShader(plain);
+            android.graphics.Bitmap blue = bitmap(4, 4);
+            blue.eraseColor(0xFF0000FF);
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFFFF0000);
+            rs.getMethod("setInputShader", String.class, android.graphics.Shader.class).invoke(glass, "content",
+                new android.graphics.BitmapShader(blue, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT));
+            android.graphics.Bitmap bm = bitmap(40, 10);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            c.drawColor(0xFFFFFFFF);
+            c.drawRect(0, 0, 10, 10, scrimPaint);
+            scrimPaint.setAlpha(0x80);
+            c.drawRect(10, 0, 20, 10, scrimPaint);
+            c.drawRect(20, 0, 30, 10, glassPaint);
+            c.drawRect(30, 0, 40, 10, plainPaint);
+            // and through a RenderNode's list, the uniform changed after the paint was given the shader
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFF00FF00);
+            scrimPaint.setAlpha(0xFF);
+            android.graphics.RenderNode node = new android.graphics.RenderNode("scrim");
+            node.setPosition(0, 0, 20, 10);
+            android.graphics.RecordingCanvas rc = node.beginRecording(20, 10);
+            rc.drawColor(0xFFFFFFFF);
+            rc.drawRect(0, 0, 10, 10, scrimPaint);
+            rc.drawRect(10, 0, 20, 10, plainPaint);
+            node.endRecording();
+            android.graphics.Bitmap listed = drawn(node, 20, 10);
+            int solid = bm.getPixel(5, 5), half = bm.getPixel(15, 5), input = bm.getPixel(25, 5), none = bm.getPixel(35, 5);
+            int listedSolid = listed.getPixel(5, 5), listedNone = listed.getPixel(15, 5);
+            boolean direct = solid == 0xFFFF0000 && pixelNear(half, 0xFFFF7F7F, 2) && input == 0xFF0000FF && none == 0xFFFFFFFF;
+            boolean recorded = listedSolid == 0xFF00FF00 && listedNone == 0xFFFFFFFF;
+            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, neither %08x; listed %08x %08x", solid, half, input, none, listedSolid, listedNone);
+            return direct && recorded;
+        });
         /* Canvas.drawColor(long, BlendMode) draws the colour, of any space, by the mode: into a bitmap and into a RenderNode's list.
            It was a signature that drew nothing in both. */
         step("draw-color-long-blend", () -> {

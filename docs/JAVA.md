@@ -3856,6 +3856,18 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   no text with it, directly or into a list; a bitmap drawn with it is drawn,
   as the shader does not come into that on Android either. The log says it
   once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
+  Since issue #107 (Cobo's dialogs and cards, left out, showed the feed
+  through them) the `RuntimeShader` keeps its uniforms and inputs, and at
+  each draw `Paint.meglerShader` asks it for something it holds that can be
+  drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
+  paint has the shader: its first colour uniform (`setColorUniform`), as a
+  solid shader at the paint's alpha; else its first input shader if that
+  can be drawn (a bitmap, a gradient); else nothing, as before, for a
+  program whose colours come from its code alone. (Whether YouTube's light
+  sets a colour uniform was not seen: if it does, its buttons are filled
+  with that colour now.) What the program does to them (a
+  blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
+  compiler in front of Direct2D's effects, or of OpenGL ES: not done.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is

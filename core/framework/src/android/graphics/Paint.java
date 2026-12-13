@@ -135,8 +135,8 @@ public class Paint {
         setFlags(mFlags);
         if ((mP[P_FLAGS] & PF_UNDRAWABLE) != 0 && !sUndrawableSaid) {
             sUndrawableSaid = true;
-            android.util.Log.w("Paint", "a " + s.getClass().getName() + " is not drawn here (its AGSL program is not run): what a paint with it fills "
-                + "is left out (said once)");
+            android.util.Log.w("Paint", "a " + s.getClass().getName() + " is not drawn here (its AGSL program is not run): a paint with it fills "
+                + "with its colour uniform or its input shader, else nothing (said once)");
         }
         return s;
     }
@@ -200,7 +200,18 @@ public class Paint {
     public Typeface setTypeface(Typeface t) { mTypeface = t; return t; }
     /** The native face and shader megler.Gfx draws with. */
     public long meglerFace() { return mTypeface == null ? 0 : mTypeface.native_instance; }
-    public long meglerShader() { return mShader == null ? 0 : mShader.meglerNative(); }
+    /*
+     * The native shader the packet is drawn with. For a shader nothing here can draw (a RuntimeShader), what it holds that can be
+     * drawn instead (Shader.meglerFallbackNative), asked now because an app sets its uniforms after giving it to the paint; with
+     * nothing, PF_UNDRAWABLE leaves the fill out. Canvas passes the packet and this together, and the packet is read after this.
+     */
+    public long meglerShader() {
+        if (mShader == null) return 0;
+        if (!mShader.meglerUndrawable()) return mShader.meglerNative();
+        long fallback = mShader.meglerFallbackNative();
+        if (fallback != 0) mP[P_FLAGS] &= ~PF_UNDRAWABLE; else mP[P_FLAGS] |= PF_UNDRAWABLE;
+        return fallback;
+    }
 
     public float ascent() { megler.Gfx.txMetrics(mP, meglerFace(), mMetrics); return mMetrics[1]; }
     public float descent() { megler.Gfx.txMetrics(mP, meglerFace(), mMetrics); return mMetrics[2]; }

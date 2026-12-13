@@ -5469,6 +5469,9 @@ static int run_data(void)
                                          /* And a paint with a RuntimeShader, whose AGSL is not run here, fills nothing, not its own
                                             colour: YouTube's buttons under a video were black pills under its light (issue #24). */
                                          "runtime-shader",
+                                         /* And one that holds a colour uniform fills with it at the paint's alpha, one with an input
+                                            shader with the input: Cobo's dialog scrims and cards were left out (issue #107). */
+                                         "runtime-shader-fallback",
                                          /* And Canvas.drawColor(long, BlendMode) draws, into a bitmap and a node's list. */
                                          "draw-color-long-blend",
                                          /* And BlendMode.MULTIPLY is its own blend, not PorterDuff's MULTIPLY (MODULATE). */
