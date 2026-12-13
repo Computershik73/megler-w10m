@@ -95,7 +95,7 @@ fire_and_forget openOut(std::shared_ptr<Outgoing> o, std::wstring family) {
                                : status == AppServiceConnectionStatus::AppUnavailable       ? "its package is unavailable (being updated, or not registered)"
                                : status == AppServiceConnectionStatus::AppServiceUnavailable ? "its package has no app service megler.play (made by an older Megler)"
                                : status == AppServiceConnectionStatus::NotAuthorized        ? "Windows did not allow it"
-                               : status == AppServiceConnectionStatus::ResourceLimitsExceeded ? "Windows has no resources for it now"
+                               : status == AppServiceConnectionStatus::DisabledByPolicy     ? "a policy of the device's forbids it"
                                                                                              : "Windows refused the connection";
             failedOut(o, format("OpenAsync answered %d: ", int(status)) + said);
             co_return;
