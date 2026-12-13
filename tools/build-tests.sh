@@ -190,7 +190,8 @@
 # `playstore`, Google Play licensing (docs/PLAY-LICENSING.md): an app that
 # checks its licence as the License Verification Library does, on a phone
 # without the Play Store and on one with it, whose side the test plays; and
-# the Play Store answering the checks it left (three runs; run_lvlclient).
+# the Play Store answering the checks it left, then the Play Store's start refused and the run it holds back (five runs;
+# run_lvlclient).
 # And `crossapp` with `plugin`,
 # two apps that work together as Total Commander and its plug-ins do: the
 # first asks for an activity of the second with a whole Intent, the second is
@@ -425,11 +426,11 @@ EOF
       # run has the other app among the phone's apps (MG_JAVA_OTHER_APKS), described as the shell describes it.
       if [ -f "$ROOT/build/guest/java/lvlclient.apk" ] && [ -f "$ROOT/build/guest/java/playstore.apk" ]; then
         MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "cp -u '$WROOT/build/guest/java/lvlclient.apk' $WB/lvlclient.apk && cp -u '$WROOT/build/guest/java/playstore.apk' $WB/playstore.apk && rm -rf $WB/java-data-lvl" || STATUS=1
-        for run in lvlclient:no-store lvlclient playstore:licensing; do
+        for run in lvlclient:no-store lvlclient playstore:licensing lvlclient:refused lvlclient:held; do
           app=${run%%:*}
           script=; [ "$run" != "$app" ] && script=${run#*:}
           other=
-          [ "$run" = lvlclient ] && other="MG_JAVA_OTHER_APKS=$WB/playstore.apk"
+          [ "$app" = lvlclient ] && [ "$script" != no-store ] && other="MG_JAVA_OTHER_APKS=$WB/playstore.apk"
           [ "$app" = playstore ] && other="MG_JAVA_OTHER_APKS=$WB/lvlclient.apk"
           echo "the Java test app $app (build/guest/java/$app.apk), through megler_run: Google Play licensing, ${script:-with the Play Store on the phone}"
           MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash -c "$other qemu-arm -L /usr/arm-linux-gnueabihf $WB/mg_tests --java $app $WB/$app.apk $WB/java-data-lvl $WB/android-root - 0 480x800@160 $script 2>&1" || STATUS=1
