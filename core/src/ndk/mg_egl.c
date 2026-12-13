@@ -565,19 +565,19 @@ typedef struct made_display {
 static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
 
 /*
- * And the one it is made with: cacheCompiledShader -- each shader ANGLE translates (glCompileShader: the app's GLSL to HLSL,
- * with what ANGLE learns of its variables) kept in the same cache as its linked programs (EGL_ANDROID_blob_cache, below:
- * the app's angle-cache folder), by a hash of its source and the translator's options, and loaded from there the next
- * time the same shader is compiled, in any context and at any later start. ANGLE has it off but on Vulkan; without it
- * only the program's link was found again, and every context translated every shader again before it: Spotify's Rive
- * renderer makes a context of its own, and compiles its shaders, for each animated card it shows (0.1.0.889), with the
- * app's interface waiting. On Android the driver keeps compiled shaders so too. The flag no-shader-cache leaves it off.
- *
- * And features of ANGLE's turned on by the flags angle-enable-<name> (its FeaturesD3D's names: zeroMaxLodWorkaround,
+ * Features of ANGLE's turned on by the flags angle-enable-<name> (its FeaturesD3D's names: zeroMaxLodWorkaround,
  * emulateIsnanFloat, rewriteUnaryMinusOperator...), to try one of its driver workarounds on a device it is not turned on for
  * -- Subway Surfers' reflective trains hung the HP Elite x3's Adreno, for which this ANGLE has no workaround of its own
- * (renderer11_utils.cpp names none for Qualcomm). At most eight, after cacheCompiledShader; their names kept for the display's
- * life.
+ * (renderer11_utils.cpp names none for Qualcomm). At most nine; their names kept for the display's life.
+ *
+ * Not cacheCompiledShader, ANGLE's front end's own (each shader it translates, GLSL to HLSL, kept with its linked programs
+ * in the blob cache and loaded from there when the same shader is compiled again): this ANGLE has it off but on Vulkan,
+ * and over Direct3D 11 its loading is broken -- the first shader found there ended the process, a read at address 0x14 in
+ * libGLESv2.dll, at the second context of the core's ANGLE tests on a PC (the win suite's --angle-windows, all of its
+ * runs, with it asked for by default between codex d1eec7a0 and this). Without it every context translates its shaders
+ * again (Spotify's Rive renderer, a context for each animated card, its interface waiting), and its linked programs are
+ * still found again (HLSL compiled by d3dcompiler, the costly part). The flag angle-enable-cacheCompiledShader asks for
+ * it, to try it where it is fixed.
  */
 #define FEATURES_ON_MAX 9
 static char g_features_on_names[FEATURES_ON_MAX][64];
@@ -597,10 +597,9 @@ static const char *const *features_on(void)
 {
     if (g_features_on_count < 0) {
         g_features_on_count = 0;
-        if (!mg_flag("no-shader-cache") && !mg_flag("no-angle-cache")) g_features_on[g_features_on_count++] = "cacheCompiledShader";
         mg_flags_each("angle-enable-", feature_on_flag, NULL);
         g_features_on[g_features_on_count] = NULL;
-        if (g_features_on_count) mg_info("egl: ANGLE's features turned on: %d (the first: %s; the rest from the flags angle-enable-*)", g_features_on_count, g_features_on[0]);
+        if (g_features_on_count) mg_info("egl: ANGLE's features turned on by the flags angle-enable-*: %d (the first: %s)", g_features_on_count, g_features_on[0]);
     }
     return g_features_on_count ? g_features_on : NULL;
 }
@@ -724,9 +723,8 @@ static void make_display(made_display *m)
             }
         }
         /* Said before it is tried: this is the first thing ANGLE does on a device, and where a bad package would end the process. */
-        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
-                get_attrib ? ", without its " : "", get_attrib ? features : "",
-                get_attrib && !mg_flag("no-shader-cache") && !mg_flag("no-angle-cache") ? ", with its cacheCompiledShader" : "");
+        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
+                get_attrib ? ", without its " : "", get_attrib ? features : "");
         if (get_attrib) {
             intptr_t attribs[24];
             size_t k = 0, n;
