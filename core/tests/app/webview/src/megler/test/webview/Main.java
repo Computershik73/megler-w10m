@@ -364,6 +364,14 @@ public class Main extends Activity {
             }
             return true;
         }
+        // (The mouse's steps: F10 the wheel over the list, F9 the page taller than its WebView.)
+        if (mouseWeb != null && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10 || e.getKeyCode() == android.view.KeyEvent.KEYCODE_F9)) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
+                if (e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10) mouseWheel();
+                else mouseScroll();
+            }
+            return true;
+        }
         return super.dispatchKeyEvent(e);
     }
 
@@ -494,8 +502,215 @@ public class Main extends Activity {
         public void callV2(String id, String metadata, boolean dismiss) {
             Log.i(T, "popup " + ("open".equals(id) && metadata.contains("wrapped") && dismiss ? "ok" : "FAILED") + " id=" + id + " metadata=" + metadata
                     + " dismiss=" + dismiss + " main=" + (Looper.myLooper() == Looper.getMainLooper()));
-            Log.i(T, "done");
+            main.post(Main.this::mouse);
         }
+    }
+
+    /*
+     * A mouse over WebViews, as Android has one (issues #97, #98, #104): a WebView as tall as its page in a list that scrolls
+     * (a ScrollView, as GitHub's README in its RecyclerView), its page a button whose pointer and mouse events the page tells
+     * the app (Pointer) and a paragraph of text. The test clicks the button with the left button (mouse-at): the page has
+     * pointerdown, mousedown, pointerup, mouseup and click of a mouse; it right-clicks the text (mouse-text-at): Chromium's
+     * menu for a mouse's selection, a window of its own over the app's; it turns the wheel over the WebView (mouse-wheel-at);
+     * then a WebView whose page is taller than it (mouse-scroll-at): the wheel scrolls the page.
+     */
+    private android.widget.ScrollView mouseList;
+    private WebView mouseWeb;
+    private final StringBuilder mouseEvents = new StringBuilder();
+    private volatile boolean mouseClicked;
+
+    /** The list's WebView: what of the mouse it was given and whether it took it, in the log (mouse-view). */
+    final class MouseWeb extends WebView {
+        MouseWeb() { super(Main.this); }
+        MouseWeb(android.content.Context c) { super(c); }
+
+        private void say(String how, android.view.MotionEvent e, boolean took) {
+            Log.i(T, "mouse-view " + how + " " + android.view.MotionEvent.actionToString(e.getAction()) + " at " + Math.round(e.getX()) + "," + Math.round(e.getY())
+                    + " buttons=" + e.getButtonState() + " button=" + e.getActionButton() + " tool=" + e.getToolType(0) + " took=" + took);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            boolean took = super.onTouchEvent(e);
+            say("touch", e, took);
+            return took;
+        }
+
+        @Override
+        public boolean onGenericMotionEvent(android.view.MotionEvent e) {
+            boolean took = super.onGenericMotionEvent(e);
+            say("generic", e, took);
+            return took;
+        }
+
+        @Override
+        public boolean onHoverEvent(android.view.MotionEvent e) {
+            boolean took = super.onHoverEvent(e);
+            if (e.getActionMasked() != android.view.MotionEvent.ACTION_HOVER_MOVE) say("hover", e, took);
+            return took;
+        }
+    }
+
+    final class Pointer {
+        @JavascriptInterface
+        public void event(String what) {
+            Log.i(T, "mouse-page " + what);
+            if (what.startsWith("page-")) return;
+            synchronized (mouseEvents) {
+                if (mouseEvents.length() > 0) mouseEvents.append(' ');
+                mouseEvents.append(what);
+            }
+            if (what.startsWith("click:") && !mouseClicked) {
+                mouseClicked = true;
+                String all;
+                synchronized (mouseEvents) { all = mouseEvents.toString(); }
+                // A mouse's click, as Android's Chromium makes it of ACTION_BUTTON_PRESS and _RELEASE: each event once, a mouse's.
+                boolean ok = all.equals("pointerdown:mouse:0 mousedown:0 pointerup:mouse:0 mouseup:0 click:0");
+                Log.i(T, "mouse-click " + (ok ? "ok" : "FAILED") + " events=" + all);
+                main.postDelayed(Main.this::mouseText, 300);
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        Log.i(T, "window-focus " + focus);
+    }
+
+    private void mouse() {
+        final android.view.ViewGroup root = (android.view.ViewGroup) web.getParent();
+        // (The steps' views before go: the mouse is the list's alone.)
+        root.removeAllViews();
+        android.util.TypedValue tv = new android.util.TypedValue();
+        boolean has = getTheme().resolveAttribute(android.R.attr.listPreferredItemHeight, tv, true);
+        // Chromium's wheel moves a notch by the theme's listPreferredItemHeight (WindowAndroid's mouse wheel scroll factor).
+        Log.i(T, "mouse-wheel-factor " + (has ? tv.getDimension(getResources().getDisplayMetrics()) : 0f));
+        // (A WebView filling the window, as a Capacitor app's; its context a tablet's, 640 dp wide and more, as a PC's window
+        // is: Chromium's menu for a mouse's selection is its drop-down there, min_screen_width_bucket 2.)
+        android.view.ContextThemeWrapper wide = new android.view.ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Light);
+        android.content.res.Configuration c = new android.content.res.Configuration(getResources().getConfiguration());
+        c.smallestScreenWidthDp = Math.max(c.smallestScreenWidthDp, 640);
+        c.screenWidthDp = Math.max(c.screenWidthDp, 640);
+        wide.applyOverrideConfiguration(c);
+        mouseWeb = new MouseWeb(wide);
+        mouseWeb.getSettings().setJavaScriptEnabled(true);
+        mouseWeb.addJavascriptInterface(new Pointer(), "pointer");
+        mouseWeb.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                main.postDelayed(() -> at(mouseWeb, "b", "mouse-at"), 800);
+                // (No click in a minute: said, and the steps after it go on.)
+                main.postDelayed(() -> {
+                    if (mouseClicked) return;
+                    String all;
+                    synchronized (mouseEvents) { all = mouseEvents.toString(); }
+                    Log.i(T, "mouse-click FAILED no click; events=" + all);
+                    mouseText();
+                }, 60000);
+            }
+        });
+        root.addView(mouseWeb, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        mouseWeb.loadUrl(base + "/mouse");
+    }
+
+    /** Where the element `id` of the page of `view` is on the screen, its middle: logged as "<what> x,y". */
+    private void at(final WebView view, String id, final String what) {
+        view.evaluateJavascript("(function(){ var r = document.getElementById('" + id + "').getBoundingClientRect();"
+                + " return [r.left + r.width / 2, r.top + r.height / 2, window.devicePixelRatio].join(','); })()", value -> {
+            String[] f = value.replace("\"", "").split(",");
+            int[] on = new int[2];
+            view.getLocationOnScreen(on);
+            float dpr = Float.parseFloat(f[2]);
+            Log.i(T, what + " " + (on[0] + Math.round(Float.parseFloat(f[0]) * dpr)) + "," + (on[1] + Math.round(Float.parseFloat(f[1]) * dpr)));
+        });
+    }
+
+    /** The text for the test's right-click; then, once the test has turned the wheel over the list, where the list is. */
+    private void mouseText() {
+        // (Its words selected first, as a drag of the left button selects them: the right-click is on a selection, whose menu
+        // Chromium shows for a mouse as its drop-down.)
+        mouseWeb.evaluateJavascript("(function(){ var s = window.getSelection(); s.removeAllRanges(); var r = document.createRange();"
+                + " r.selectNodeContents(document.getElementById('t')); s.addRange(r); return s.toString().length; })()",
+                n -> at(mouseWeb, "t", "mouse-text-at"));
+    }
+
+    /** Called by the test's key F10 (after the right-click): a WebView as tall as its page in a list, for the wheel. */
+    private void mouseWheel() {
+        final android.view.ViewGroup root = (android.view.ViewGroup) mouseWeb.getParent();
+        root.removeAllViews();
+        int tall = 3 * root.getHeight();
+        mouseList = new android.widget.ScrollView(this);
+        mouseList.setBackgroundColor(0xFF202020);
+        android.widget.LinearLayout column = new android.widget.LinearLayout(this);
+        column.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.view.View head = new android.view.View(this);
+        head.setBackgroundColor(0xFF3060A0);
+        column.addView(head, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 60));
+        mouseWeb = new MouseWeb();
+        mouseWeb.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                main.postDelayed(() -> {
+                    int[] on = new int[2];
+                    mouseWeb.getLocationOnScreen(on);
+                    Log.i(T, "mouse-wheel-at " + (on[0] + mouseWeb.getWidth() / 2) + "," + Math.max(on[1] + 200, 200) + " list-y=" + mouseList.getScrollY());
+                }, 800);
+            }
+        });
+        column.addView(mouseWeb, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, tall));
+        android.view.View foot = new android.view.View(this);
+        foot.setBackgroundColor(0xFF30A060);
+        column.addView(foot, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, root.getHeight()));
+        mouseList.addView(column);
+        root.addView(mouseList, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        mouseWeb.loadUrl(base + "/mouse");
+    }
+
+    /** Called by the test's key F9 (after the wheel): what the list did, and a WebView whose page is taller than it. */
+    private void mouseScroll() {
+        Log.i(T, "mouse-wheel-list y=" + mouseList.getScrollY() + " web-y=" + mouseWeb.getScrollY());
+        final android.view.ViewGroup root = (android.view.ViewGroup) mouseList.getParent();
+        root.removeAllViews();
+        final WebView page = new WebView(this);
+        page.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                main.postDelayed(() -> {
+                    int[] on = new int[2];
+                    page.getLocationOnScreen(on);
+                    Log.i(T, "mouse-scroll-at " + (on[0] + page.getWidth() / 2) + "," + (on[1] + page.getHeight() / 2) + " y=" + page.getScrollY());
+                    watchScroll(page, 0);
+                }, 800);
+            }
+        });
+        root.addView(page, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        page.loadUrl(base + "/long");
+    }
+
+    private void watchScroll(final WebView page, final int tries) {
+        if (page.getScrollY() > 0) {
+            Log.i(T, "mouse-scroll ok y=" + page.getScrollY());
+            Log.i(T, "done");
+            return;
+        }
+        if (tries > 100) {
+            Log.i(T, "mouse-scroll FAILED y=" + page.getScrollY());
+            Log.i(T, "done");
+            return;
+        }
+        main.postDelayed(() -> watchScroll(page, tries + 1), 300);
     }
 
     private WebView popupWeb;
@@ -661,6 +876,10 @@ public class Main extends Activity {
                     send(out, "200 OK", "text/html; charset=utf-8", "<!DOCTYPE html><html><body style=\"background:#1e78c8\">cookie=" + cookie + "</body></html>", "");
                 } else if (path.equals("/upload")) {
                     send(out, "200 OK", "text/html; charset=utf-8", UPLOAD, "");
+                } else if (path.equals("/mouse")) {
+                    send(out, "200 OK", "text/html; charset=utf-8", MOUSE, "");
+                } else if (path.equals("/long")) {
+                    send(out, "200 OK", "text/html; charset=utf-8", LONG, "");
                 } else if (path.equals("/layers")) {
                     send(out, "200 OK", "text/html; charset=utf-8", LAYERS, "");
                 } else if (path.equals("/login")) {
@@ -701,6 +920,32 @@ public class Main extends Activity {
             + " #full { position: absolute; left: 240px; top: 120px; width: 100px; height: 100px; will-change: transform; background: #1fd07a; }</style>"
             + "</head><body><div id=\"check\"><input type=\"checkbox\"><div id=\"box\"></div></div>"
             + "<div id=\"plain\"><div id=\"inner\"></div></div><div id=\"full\"></div></body></html>";
+
+    /**
+     * A page no taller than its WebView (as a README sized to its content): a button that tells the app each pointer and mouse
+     * event it has, with its pointer type and button (Pointer), and a paragraph of text.
+     */
+    private static final String MOUSE = "<!DOCTYPE html><html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>mouse</title>"
+            + "<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; font: 20px sans-serif; }"
+            + " #b { position: absolute; left: 20px; top: 20px; width: 160px; height: 48px; }"
+            + " #t { position: absolute; left: 20px; top: 100px; width: 260px; margin: 0; }</style></head>"
+            + "<body><button id=\"b\">Card</button><p id=\"t\">Select these words with the mouse</p><script>"
+            + "var b = document.getElementById('b');"
+            + "['pointerdown', 'pointerup'].forEach(function(n) { b.addEventListener(n, function(e) { pointer.event(n + ':' + e.pointerType + ':' + e.button); }); });"
+            + "['mousedown', 'mouseup', 'click'].forEach(function(n) { b.addEventListener(n, function(e) { pointer.event(n + ':' + e.button); }); });"
+            // (where the page has the pointer: the first move over it, and each press anywhere, with what is under it)
+            + "var moved = false; document.addEventListener('mousemove', function(e) { if (!moved) { moved = true;"
+            + " pointer.event('page-mousemove:' + e.clientX + ',' + e.clientY); } });"
+            + "['pointerdown', 'mousedown', 'contextmenu'].forEach(function(n) { document.addEventListener(n, function(e) {"
+            + " pointer.event('page-' + n + ':' + e.clientX + ',' + e.clientY + ':' + (e.target.id || e.target.tagName)); }, true); });"
+            + "</script></body></html>";
+
+    /** A page three times as tall as its WebView, for the wheel to scroll. */
+    private static final String LONG = "<!DOCTYPE html><html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>long</title>"
+            + "<style>html, body { margin: 0; background: linear-gradient(#ffd200, #1e78c8); height: 300vh; }</style></head>"
+            + "<body></body></html>";
 
     /** A form of one file input, as big as the page; what it is given is read whole and told to the app (Upload). */
     private static final String UPLOAD = "<!DOCTYPE html><html><head>"

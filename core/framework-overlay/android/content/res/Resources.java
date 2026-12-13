@@ -899,6 +899,8 @@ public class Resources {
             XmlBlock.Parser p = new XmlBlock(meglerFile(path, id), path).newParser();
             p.mRes = this;
             p.meglerPlatform = (id >>> 24) == 1;
+            // (A shared library's XML names its own resources with package 0: the id its resources were given here.)
+            if ((id >>> 24) > 1) p.meglerPackageId = id >>> 24;
             return p;
         } catch (org.xmlpull.v1.XmlPullParserException e) { throw new NotFoundException(e.getMessage()); }
     }

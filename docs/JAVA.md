@@ -3086,7 +3086,15 @@ no native code or has it for 32-bit ARM.
   a group's to the children under the pointer, the top one first; a view that
   can be clicked is hovered (`state_hovered`). `ScrollView`,
   `HorizontalScrollView` and `AbsListView` scroll a notch by their scroll factor
-  (64 dp); RecyclerView, Compose and Chromium have their own. A keyboard's keys
+  (64 dp); RecyclerView, Compose and Chromium have their own. Chromium's
+  WebView takes every `ACTION_SCROLL` over it (its `ContentUiEventHandler`
+  answers true), as on Android: a list round a WebView as tall as its page
+  does not scroll by the wheel over the page (issue #97), and a page taller
+  than its WebView scrolls by Chromium's notch (the theme's
+  `listPreferredItemHeight`). A left click over a page is pointerdown,
+  mousedown, pointerup, mouseup and click of a mouse (`ACTION_BUTTON_PRESS`
+  and `_RELEASE`, through `onGenericMotionEvent`); the WebView test app's
+  mouse steps check both, and a right-click on a selection (issue #98). A keyboard's keys
   come through `megler_key_meta` (the keyboard's device, 2) or
   `megler_device_key`, with Android's meta state, each side's modifier its own
   (`META_SHIFT_RIGHT_ON`...). `AppRunner.key` counts the keys held: a down while
@@ -7143,7 +7151,15 @@ addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
 more of the APKs it reads (`megler.Native.addApk`, numbers from 34 on), and
 `Resources` reads its table with the package given the next free id from
 0x02, as Android's `AssetManager2` gives a dynamic package; ids that name
-package 0 in that table are given 0x02 as they are read (`ResTable`).
+package 0 in that table are given 0x02 as they are read (`ResTable`), and so
+are those of its compiled XML -- a layout's references, dynamic references
+and attribute names (`XmlBlock.Parser.meglerPackageId`, which
+`Resources.meglerXml` sets from the resource's id), as Android's
+`DynamicRefTable` gives them to `ResXMLParser`. The XML's kept package 0:
+Chromium's drop-down menu for a mouse's selection (on a screen 600 dp wide
+or more) inflated its `list_menu_layout`, found no `ListView` by its id and
+ended the app (issue #98); the WebView test app right-clicks its page's text
+in a WebView of a context 640 dp wide.
 `getAssignedPackageIdentifiers` says so, and the WebView renumbers its R
 class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
