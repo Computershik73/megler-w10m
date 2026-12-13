@@ -14642,7 +14642,7 @@ public class Main extends Activity {
                     + liteClass.getField("installLocation").get(lite) + " " + liteClass.getField("codePath").get(lite) + " cluster="
                     + liteClass.getField("codePath").get(cluster) + " " + liteClass.getField("baseCodePath").get(cluster) + " notApk=" + notApk;
             return "megler.test.data".equals(liteClass.getField("packageName").get(lite)) && Integer.valueOf(1).equals(liteClass.getField("versionCode").get(lite))
-                    && Integer.valueOf(-1).equals(liteClass.getField("installLocation").get(lite))
+                    && Integer.valueOf(1).equals(liteClass.getField("installLocation").get(lite))   /* (the manifest's internalOnly) */
                     && apk.getAbsolutePath().equals(liteClass.getField("codePath").get(lite)) && apk.getAbsolutePath().equals(liteClass.getField("baseCodePath").get(lite))
                     && liteClass.getField("splitNames").get(lite) == null && Long.valueOf(1).equals(liteClass.getMethod("getLongVersionCode").invoke(lite))
                     && "megler.test.data".equals(apkLite.getClass().getField("packageName").get(apkLite)) && apkLite.getClass().getField("splitName").get(apkLite) == null
