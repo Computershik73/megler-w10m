@@ -65,6 +65,8 @@ bool gBackground = false;
 // system media controls stand for it: player/MediaControls.cpp); an engine's game is not, whether or not it stops its
 // own sound when paused.
 bool gBackgroundAudio = false;
+/// The run is another app's request's alone, with no window (setHeadless): what only a shown app uses is not made.
+std::atomic<bool> gHeadless{false};
 
 /*
  * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app holds an extended execution session
@@ -364,13 +366,14 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
     // The app's data to be cleared as it starts (Android's Clear storage, megler_ask_clear_data): the user's answers to its
     // permissions go with it, as Android resets them; the core clears the files when it starts the app.
     if (megler_clear_data_asked(apk.report.package.c_str())) permissionHost::forgetAll(apk.report.package);
-    audio->setMedia(gBackgroundAudio);
-    // (And, a Java app, it is to run on minimized: Keeps Running's session, above.)
-    if (gBackgroundAudio) keepRunning();
+    audio->setMedia(gBackgroundAudio && !gHeadless);
+    // (And, a Java app, it is to run on minimized: Keeps Running's session, above. Not a run with no window, which Windows
+    // keeps for the connection it serves, and which ends with it.)
+    if (gBackgroundAudio && !gHeadless) keepRunning();
     // The sound output takes a second and a half to build the first time:
     // begun now, at the rate the core's mixer runs at, it is there before the
-    // app's first sound.
-    audio->prepare(44100);
+    // app's first sound. (A run with no window makes none: it plays nothing, and Windows allows it little memory.)
+    if (!gHeadless) audio->prepare(44100);
     // The phone's time zone and battery, which an app asks the layer for.
     phoneState::tell();
     shellLog::write(format("session: starting %s (%s%s) at %dx%d, %d dpi, turned %d degrees", apk.id.c_str(), apk.report.package.c_str(),
@@ -467,33 +470,39 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         config.media = MediaHost::shared().callbacks();
         // A Java app's MediaCodec: Media Foundation's decoder transforms, one sample at a time (player/CodecHost.h).
         config.codec = CodecHost::shared().callbacks();
-        // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
-        // upright by nature on a phone, what was learnt of them kept in LocalState.
-        CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
-                                       platform::isMobile());
-        config.camera = CameraHost::shared().callbacks();
         config.storage = StorageHost::shared().callbacks();
-        // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
-        // (player/LocationHost.h).
-        config.location = LocationHost::shared().callbacks();
-        config.microphone = MicrophoneHost::shared().callbacks();
-        // A Java app's BiometricPrompt and FingerprintManager: Windows Hello (player/BiometricHost.h).
-        config.biometric = biometricHost::callbacks();
-        // Its TextToSpeech: Megler's engine speaks with Windows' voices, Windows.Media.SpeechSynthesis (player/SpeechHost.h).
-        config.speech = SpeechHost::shared().callbacks();
-        // A Java app's SensorManager and native code's ASensorManager: Windows.Devices.Sensors (player/SensorHost.h); what
-        // the device has is looked for from here on, while the app starts.
-        config.sensors = SensorHost::shared().callbacks();
-        // Its android.bluetooth: Bluetooth LE's central side over Windows.Devices.Bluetooth (player/BluetoothHost.h); the radio is
-        // looked at from here on, while the app starts.
-        config.bluetooth = BluetoothHost::shared().callbacks();
-        // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
-        // finds the phone's location from.
-        config.wifi = WifiHost::shared().callbacks();
-        // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
-        // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
-        config.nfc = NfcHost::shared().callbacks();
-        NfcHost::shared().sessionRunning(true);
+        // The phone's devices -- cameras, location, microphone, Windows Hello, voices, sensors, Bluetooth, Wi-Fi, NFC -- for a run
+        // that is shown. A run with no window for another app's request (setHeadless: the Play Store for a licence check) has
+        // none of them, as the core lets a run have none: their hosts look the phone over as they start, and Windows allows
+        // such a process little memory (70 MB on the HP Elite x3, its own use 190-270 MB).
+        if (!gHeadless) {
+            // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
+            // upright by nature on a phone, what was learnt of them kept in LocalState.
+            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
+                                           platform::isMobile());
+            config.camera = CameraHost::shared().callbacks();
+            // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
+            // (player/LocationHost.h).
+            config.location = LocationHost::shared().callbacks();
+            config.microphone = MicrophoneHost::shared().callbacks();
+            // A Java app's BiometricPrompt and FingerprintManager: Windows Hello (player/BiometricHost.h).
+            config.biometric = biometricHost::callbacks();
+            // Its TextToSpeech: Megler's engine speaks with Windows' voices, Windows.Media.SpeechSynthesis (player/SpeechHost.h).
+            config.speech = SpeechHost::shared().callbacks();
+            // A Java app's SensorManager and native code's ASensorManager: Windows.Devices.Sensors (player/SensorHost.h); what
+            // the device has is looked for from here on, while the app starts.
+            config.sensors = SensorHost::shared().callbacks();
+            // Its android.bluetooth: Bluetooth LE's central side over Windows.Devices.Bluetooth (player/BluetoothHost.h); the radio is
+            // looked at from here on, while the app starts.
+            config.bluetooth = BluetoothHost::shared().callbacks();
+            // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
+            // finds the phone's location from.
+            config.wifi = WifiHost::shared().callbacks();
+            // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
+            // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
+            config.nfc = NfcHost::shared().callbacks();
+            NfcHost::shared().sessionRunning(true);
+        }
         // For an app that is Java: its drawing, and where Android's libcore and the framework are -- NULL is the folder
         // `android` of the installed package, which is where tools/build-appx.sh --libcore (or --java) puts them. An app
         // with a native engine uses neither.
@@ -524,7 +533,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         std::vector<GfxHost::HostFont> fontsFound;
         std::vector<std::string> fontPaths;
         std::vector<megler_host_font> fontsGiven;
-        if (java) {
+        // (not for a run with no window, which draws nothing)
+        if (java && !gHeadless) {
             const std::wstring shared = appPackage::sharedFolder();
             std::string said;
             fontsFound = GfxHost::hostFonts(shared.empty() ? platform::localStateDirectory() + L"\\host-fonts" : shared + L"\\fonts",
@@ -673,6 +683,8 @@ void setFocused(bool focused) {
     }
     tell();
 }
+
+void setHeadless(bool headless) { gHeadless = headless; }
 
 void setBackground(bool background) {
     // (The sound host alone is told, and whether or not the app runs yet: the app itself knows of paused and not, above.)

@@ -317,6 +317,8 @@ std::string startHeadless(const std::string& request) {
     megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
     gHeadlessAt = Clock::now();
     gHeadless = true;
+    // (no sound output, no extended execution, none of the phone's devices: player/Session.h)
+    session::setHeadless(true);
     // (A surface nobody sees: the app starts no activity, and draws nothing; its size is a phone's.)
     if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0)) {
         gHeadless = false;
