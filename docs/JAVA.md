@@ -3861,11 +3861,14 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   each draw `Paint.meglerShader` asks it for something it holds that can be
   drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
   paint has the shader: its first colour uniform (`setColorUniform`), as a
-  solid shader at the paint's alpha; else its first input shader if that
-  can be drawn (a bitmap, a gradient); else nothing, as before, for a
-  program whose colours come from its code alone. (Whether YouTube's light
-  sets a colour uniform was not seen: if it does, its buttons are filled
-  with that colour now.) What the program does to them (a
+  solid shader at the paint's alpha -- only one the program declares
+  `layout(color) uniform`, the only kind Android's `setColorUniform` takes;
+  a colour passed as a plain `float4` is a parameter of the program's own
+  arithmetic -- else its first input shader if that can be drawn (a bitmap,
+  a gradient); else nothing, as before, for a program whose colours come
+  from its code alone. YouTube's light over its buttons (21.50.522: the
+  program with `uLightColor` and `uRimLightColor`, both plain `float4`, no
+  input) is such a program and stays left out. What the program does to them (a
   blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
   compiler in front of Direct2D's effects, or of OpenGL ES: not done.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da

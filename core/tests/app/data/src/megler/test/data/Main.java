@@ -10904,7 +10904,9 @@ public class Main extends Activity {
         /*
          * A paint with a RuntimeShader that holds a colour uniform fills with that colour at the paint's alpha, set after the paint
          * has the shader as apps set them each frame: Cobo's dialog scrims and cards were left out, the feed showing through them
-         * (issue #107). One with no colour but an input shader fills with the input; one with neither is still left out (#24).
+         * (issue #107). One with no colour but an input shader fills with the input; one with neither is still left out (#24),
+         * and so is one whose colour is a plain float4 of its arithmetic, as YouTube's light over its buttons: only a colour the
+         * program declares "layout(color) uniform" is a fill.
          */
         step("runtime-shader-fallback", () -> {
             Class<?> rs = Class.forName("android.graphics.RuntimeShader");
@@ -10929,6 +10931,20 @@ public class Main extends Activity {
             c.drawRect(10, 0, 20, 10, scrimPaint);
             c.drawRect(20, 0, 30, 10, glassPaint);
             c.drawRect(30, 0, 40, 10, plainPaint);
+            // A light over a button as YouTube's (#24): its colours are plain float4 uniforms of its arithmetic, no fill -- left
+            // out; and a colour uniform declared only in a comment is none (Android's setColorUniform would throw for it).
+            android.graphics.Shader light = (android.graphics.Shader) make.newInstance("uniform float2 uSize;\nuniform float4 uLightColor;\n"
+                + "// layout(color) uniform half4 uLightColor;\nhalf4 main(float2 p) { return half4(uLightColor * (1.0 - p.y / uSize.y)); }");
+            rs.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class).invoke(light, "uLightColor", 1f, 0f, 0f, 1f);
+            rs.getMethod("setFloatUniform", String.class, float.class, float.class).invoke(light, "uSize", 10f, 10f);
+            rs.getMethod("setColorUniform", String.class, int.class).invoke(light, "uLightColor", 0xFFFF0000);
+            android.graphics.Paint lightPaint = new android.graphics.Paint();
+            lightPaint.setShader(light);
+            android.graphics.Bitmap lit = bitmap(10, 10);
+            android.graphics.Canvas lc = new android.graphics.Canvas(lit);
+            lc.drawColor(0xFFFFFFFF);
+            lc.drawPaint(lightPaint);
+            int unlit = lit.getPixel(5, 5);
             // and through a RenderNode's list, the uniform changed after the paint was given the shader
             rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFF00FF00);
             scrimPaint.setAlpha(0xFF);
@@ -10944,8 +10960,10 @@ public class Main extends Activity {
             int listedSolid = listed.getPixel(5, 5), listedNone = listed.getPixel(15, 5);
             boolean direct = solid == 0xFFFF0000 && pixelNear(half, 0xFFFF7F7F, 2) && input == 0xFF0000FF && none == 0xFFFFFFFF;
             boolean recorded = listedSolid == 0xFF00FF00 && listedNone == 0xFFFFFFFF;
-            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, neither %08x; listed %08x %08x", solid, half, input, none, listedSolid, listedNone);
-            return direct && recorded;
+            boolean effect = unlit == 0xFFFFFFFF;
+            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, neither %08x; listed %08x %08x; a light's float4 colour %08x",
+                    solid, half, input, none, listedSolid, listedNone, unlit);
+            return direct && recorded && effect;
         });
         /* Canvas.drawColor(long, BlendMode) draws the colour, of any space, by the mode: into a bitmap and into a RenderNode's list.
            It was a signature that drew nothing in both. */
