@@ -1405,6 +1405,18 @@ contract, and keeps the software way for when there is no device for it.
   drawing canvas's own (up to 4 MiB), not kept anew for every version. The
   flag `no-canvas-copy` turns `draw_canvas` off. (mayconus's work,
   docs/LUMIA-950XL.md: in TikTok Lite, 17.4 presents a second against 7.4.)
+- **`ALPHA_8` bitmaps.** Every bitmap keeps four bytes a pixel and whatever
+  colours are drawn into it; an `ALPHA_8` one is a mask on Android, which Skia
+  draws as its alpha in the paint's colour (opaque black without a paint),
+  through the paint's colour filter. `Canvas.drawBitmap` says so to the core
+  for such a bitmap (a copy of the paint's packet with `PF_ALPHA_MASK`), and
+  the core gives the shell the paint's colour, filtered, as a `SRC_IN` filter
+  of its own (`alpha_mask_paint`): the shell draws it as any tinted bitmap.
+  Instagram Lite and Facebook Lite rasterise their icon font's glyphs into
+  `ALPHA_8` bitmaps with a black paint and draw them in the text's colour; on
+  their dark theme the bars' icons were black on black. Not done: a
+  `BitmapShader` of an `ALPHA_8` bitmap, and `getPixel` or a copy to another
+  config answering the stored colours where Android has black.
 - **Threads.** The Direct2D factory is the multithreaded kind: it serialises
   every call, contexts' and the device's included, and with them Direct2D's use
   of the Direct3D device, which the shell never calls itself. Each canvas is

@@ -3067,6 +3067,7 @@ public class Main extends Activity {
         activityThreadApplication();
         dateFormats();
         roundRectShape();
+        alpha8Mask();
         visibilityAggregated();
         visibilityScrap();
         addViewParams();
@@ -9751,6 +9752,46 @@ public class Main extends Activity {
             Log.i("DataTest", "round-rect-shape " + detail);
             return centre == 0xFF3A3B3C && (corner >>> 24) == 0 && end == 0xFF3A3B3C && top == 0xFF3A3B3C && (hole >>> 24) == 0 && band == 0xFF00FF00
                     && insetOutline.isEmpty() && rounded && box.equals(new android.graphics.Rect(0, 0, 100, 40)) && outline.getRadius() == 20 && outline.getAlpha() == 1;
+        });
+    }
+
+    /**
+     * An ALPHA_8 bitmap drawn is a mask in the paint's colour, as Skia draws it: a glyph drawn into one with a black paint comes out
+     * in the paint's white, opaque black without a paint, half red with a half red paint, and green through a green SRC_IN colour
+     * filter. Instagram Lite and Facebook Lite draw their icon font's glyphs so; the bitmap's own black was drawn, and their bars'
+     * icons were black on their dark theme. An ARGB_8888 bitmap's own colours are drawn as before.
+     */
+    private void alpha8Mask() {
+        step("alpha8-mask", () -> {
+            android.graphics.Bitmap mask = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ALPHA_8);
+            android.graphics.Paint black = new android.graphics.Paint();
+            new android.graphics.Canvas(mask).drawRect(2, 2, 6, 6, black);
+            android.graphics.Bitmap argb = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888);
+            new android.graphics.Canvas(argb).drawRect(2, 2, 6, 6, black);
+            int[] got = new int[6];
+            android.graphics.Paint[] paints = new android.graphics.Paint[5];
+            paints[0] = new android.graphics.Paint();
+            paints[0].setColor(0xFFFFFFFF);
+            paints[1] = null;
+            paints[2] = new android.graphics.Paint();
+            paints[2].setColor(0x80FF0000);
+            paints[3] = new android.graphics.Paint();
+            paints[3].setColor(0xFFFFFFFF);
+            paints[3].setColorFilter(new android.graphics.PorterDuffColorFilter(0xFF00FF00, android.graphics.PorterDuff.Mode.SRC_IN));
+            paints[4] = paints[0];
+            for (int i = 0; i < 5; i++) {
+                android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(out);
+                if (i == 4) c.drawBitmap(argb, new android.graphics.Rect(0, 0, 8, 8), new android.graphics.Rect(0, 0, 8, 8), paints[i]);
+                else if (i == 1) c.drawBitmap(mask, 0, 0, paints[i]);
+                else c.drawBitmap(mask, new android.graphics.Rect(0, 0, 8, 8), new android.graphics.Rect(0, 0, 8, 8), paints[i]);
+                got[i] = out.getPixel(4, 4);
+                if (i == 0) got[5] = out.getPixel(0, 0);
+            }
+            detail = String.format("white=%08x none=%08x halfRed=%08x filtered=%08x argb=%08x outside=%08x", got[0], got[1], got[2], got[3], got[4], got[5]);
+            Log.i("DataTest", "alpha8-mask " + detail);
+            return got[0] == 0xFFFFFFFF && got[1] == 0xFF000000 && (got[2] >>> 24) >= 0x7E && (got[2] >>> 24) <= 0x81 && (got[2] & 0xFFFFFF) == 0xFF0000
+                    && got[3] == 0xFF00FF00 && got[4] == 0xFF000000 && (got[5] >>> 24) == 0;
         });
     }
 
