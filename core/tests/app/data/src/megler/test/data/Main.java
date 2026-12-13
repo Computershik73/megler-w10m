@@ -10007,12 +10007,29 @@ public class Main extends Activity {
             table.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
             table.layout(0, 0, table.getMeasuredWidth(), table.getMeasuredHeight());
             android.view.View value = first.getChildAt(1), x = second.getChildAt(0);
-            boolean laid = first.getWidth() == 300 && second.getWidth() == 300 && second.getHeight() == 30 && value.getWidth() > 0 && value.getHeight() > 0
+            // a TableRow is as high as its cells whatever it says, as Android's TableLayout makes it (findLargestCells)
+            boolean laid = first.getWidth() == 300 && second.getWidth() == 300 && second.getHeight() == 12 && value.getWidth() > 0 && value.getHeight() > 0
                 && x.getWidth() > 0 && x.getHeight() == 12;
             detail = "rows " + r1.width + "x" + r1.height + " " + r2.width + "x" + r2.height + ", cells " + c1.width + "x" + c1.height + " " + c2.width + "x" + c2.height
                 + " " + c3.width + "x" + c3.height + ", laid out " + first.getWidth() + "x" + first.getHeight() + " " + second.getWidth() + "x" + second.getHeight()
                 + " value " + value.getWidth() + "x" + value.getHeight() + " x " + x.getWidth() + "x" + x.getHeight();
             return rows && cells && laid;
+        });
+        // A TableRow's cells are measured by LinearLayout's own pass, as Android's are: two 0dp cells with a weight are the two
+        // halves of the row (they were 0 pixels wide: EhViewer's coloured category table was blank, issues #95 and #100); a
+        // stretchable column takes what the others leave over, and a cell that spans both columns is placed by its gravity.
+        step("table-weights", () -> {
+            android.widget.TableLayout table = (android.widget.TableLayout) android.view.LayoutInflater.from(this).inflate(R.layout.table_weights, null);
+            table.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+            table.layout(0, 0, table.getMeasuredWidth(), table.getMeasuredHeight());
+            android.view.ViewGroup r1 = (android.view.ViewGroup) table.getChildAt(0), r2 = (android.view.ViewGroup) table.getChildAt(1), r3 = (android.view.ViewGroup) table.getChildAt(2);
+            android.view.View a = r1.getChildAt(0), b = r1.getChildAt(1), narrow = r2.getChildAt(0), wide = r2.getChildAt(1), x = r3.getChildAt(0);
+            boolean halves = a.getWidth() == 150 && b.getWidth() == 150 && b.getLeft() == 150 && a.getHeight() == 40 && r1.getHeight() == 40;
+            boolean stretched = narrow.getWidth() == 50 && wide.getLeft() == 50 && wide.getWidth() == 250;
+            boolean spanned = x.getRight() == 300 && x.getLeft() > 0 && x.getWidth() > 0;
+            detail = "weighted " + a.getLeft() + "+" + a.getWidth() + " " + b.getLeft() + "+" + b.getWidth() + " x" + a.getHeight() + ", row " + r1.getHeight()
+                + "; columns " + narrow.getLeft() + "+" + narrow.getWidth() + " " + wide.getLeft() + "+" + wide.getWidth() + "; spanning " + x.getLeft() + "-" + x.getRight();
+            return halves && stretched && spanned;
         });
         // A grid whose cells leave layout_width or layout_height out inflates, and what is left out is WRAP_CONTENT
         // (GridLayout.LayoutParams, setBaseAttributes). It ended in "You must supply a layout_height attribute" (YouTube's

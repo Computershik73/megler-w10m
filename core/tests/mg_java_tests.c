@@ -5402,6 +5402,9 @@ static int run_data(void)
                                          /* And a table whose rows and cells leave layout_width or layout_height out inflates, with Android's
                                             sizes for what is left out (Device Info HW). */
                                          "table-cells",
+                                         /* And a TableRow's 0dp cells with a weight share the row, a stretchable column takes the rest,
+                                            a spanning cell is placed by its gravity (EhViewer's category table, issues #95, #100). */
+                                         "table-weights",
                                          /* And a grid whose cells leave them out inflates: what is left out is wrap_content (YouTube's
                                             res/lzI.xml). */
                                          "grid-cells",
