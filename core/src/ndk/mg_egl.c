@@ -473,6 +473,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE 0x3209
 #define EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE 0x320B
 #define EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE 0x320F
+#define EGL_FEATURE_OVERRIDES_ENABLED_ANGLE 0x3466
 #define EGL_FEATURE_OVERRIDES_DISABLED_ANGLE 0x3467
 #define EGL_DEVICE_EXT 0x322C
 #define EGL_D3D11_DEVICE_ANGLE 0x33A1
@@ -562,6 +563,17 @@ typedef struct made_display {
  * The WebView's display is made as ANGLE would make it: Chromium chooses for itself.
  */
 static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToStructuredBuffer", "loseContextOnOutOfMemory", NULL };
+
+/*
+ * And the one it is made with: cacheCompiledShader -- each shader ANGLE translates (glCompileShader: the app's GLSL to HLSL,
+ * with what ANGLE learns of its variables) kept in the same cache as its linked programs (EGL_ANDROID_blob_cache, below:
+ * the app's angle-cache folder), by a hash of its source and the translator's options, and loaded from there the next
+ * time the same shader is compiled, in any context and at any later start. ANGLE has it off but on Vulkan; without it
+ * only the program's link was found again, and every context translated every shader again before it: Spotify's Rive
+ * renderer makes a context of its own, and compiles its shaders, for each animated card it shows (0.1.0.889), with the
+ * app's interface waiting. On Android the driver keeps compiled shaders so too. The flag no-shader-cache leaves it off.
+ */
+static const char *const k_app_features_on[] = { "cacheCompiledShader", NULL };
 
 /* Those features as words: "a, b and c". */
 static void features_off_text(char *out, size_t n)
@@ -682,8 +694,9 @@ static void make_display(made_display *m)
             }
         }
         /* Said before it is tried: this is the first thing ANGLE does on a device, and where a bad package would end the process. */
-        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
-                get_attrib ? ", without its " : "", get_attrib ? features : "");
+        mg_info("egl: asking ANGLE for a display%s%s as %s%s%s%s", m->whose ? " for " : "", m->whose ? m->whose : "", tries[i].name,
+                get_attrib ? ", without its " : "", get_attrib ? features : "",
+                get_attrib && !mg_flag("no-shader-cache") && !mg_flag("no-angle-cache") ? ", with its cacheCompiledShader" : "");
         if (get_attrib) {
             intptr_t attribs[16];
             size_t k = 0, n;
@@ -693,6 +706,10 @@ static void make_display(made_display *m)
             }
             attribs[k++] = EGL_FEATURE_OVERRIDES_DISABLED_ANGLE;
             attribs[k++] = (intptr_t)k_app_features_off;
+            if (!mg_flag("no-shader-cache") && !mg_flag("no-angle-cache")) {
+                attribs[k++] = EGL_FEATURE_OVERRIDES_ENABLED_ANGLE;
+                attribs[k++] = (intptr_t)k_app_features_on;
+            }
             attribs[k] = EGL_NONE;
             d = get_attrib(EGL_PLATFORM_ANGLE_ANGLE, m->native, attribs);
         } else {
@@ -934,12 +951,12 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     if (found && value) {
         i32 n = mg_atomic_add(&g_blob_hits, 1);
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
+            mg_info("egl: ANGLE's cache of programs and shaders: %d found there, %d not, %d kept", (int)n, (int)g_blob_misses, (int)g_blob_stores);
     } else if (!found) {
         /* (And the misses at the same counts: a program asked for and not there is one d3dcompiler compiles now.) */
         i32 n = mg_atomic_add(&g_blob_misses, 1);
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs not there (compiled now), %d found, %d kept", (int)n, (int)g_blob_hits, (int)g_blob_stores);
+            mg_info("egl: ANGLE's cache of programs and shaders: %d not there (compiled now), %d found, %d kept", (int)n, (int)g_blob_hits, (int)g_blob_stores);
     }
     return found;
 }
@@ -976,7 +993,7 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
         i32 n = mg_atomic_add(&g_blob_stores, 1);
         g_blob_bytes += size;
         if (n == 1 || n == 10 || n == 100 || n == 1000)
-            mg_info("egl: ANGLE's program cache: %d programs kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
+            mg_info("egl: ANGLE's cache of programs and shaders: %d kept, %u KB in all", (int)n, (unsigned)(g_blob_bytes >> 10));
     } else {
         mg_path_remove(next, NULL);
     }
