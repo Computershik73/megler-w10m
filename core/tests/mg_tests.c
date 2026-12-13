@@ -9504,6 +9504,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
+    CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
     {
         /*
          * Mappings at addresses picked at random, as Chromium's: on a 32-bit host lined up where Windows has room, together,

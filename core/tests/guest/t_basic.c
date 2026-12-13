@@ -1528,6 +1528,29 @@ int t_mmap_hint(void)
 }
 
 /*
+ * A caller refusing the places it is given, as PartitionAlloc's pool for its pointers' reference counts refuses a super page
+ * it has banned and asks again (ReserveMemoryFromPool): 2 MB, at an address that is taken, each answer given back untouched.
+ * Each answer is a place it has not refused yet while there is one -- not the same place every time, on which PartitionAlloc
+ * ended in an out-of-memory crash with room elsewhere (Subway Surfers' ad WebView, 0.1.0.887). 5, or the negated step that failed.
+ */
+int t_mmap_refused(void)
+{
+    unsigned char *big = mmap(0, 6 << 20, 0, 0x22, -1, 0), *taken, *got[5];
+    int i, j;
+    if (big == (unsigned char *)-1) return -1;
+    taken = (unsigned char *)(((unsigned long)big + (2 << 20) - 1) & ~((2ul << 20) - 1));
+    for (i = 0; i < 5; i++) {
+        got[i] = mmap(taken, 2 << 20, 0, 0x22, -1, 0);
+        if (got[i] == (unsigned char *)-1 || got[i] == taken) return -(i + 2);
+        for (j = 0; j < i; j++)
+            if (got[j] == got[i]) return -(10 + i);
+        munmap(got[i], 2 << 20);
+    }
+    munmap(big, 6 << 20);
+    return 5;
+}
+
+/*
  * Mappings reserved as Chromium's PartitionAlloc reserves them on a 32-bit processor (AllocPagesWithAlignOffset), at
  * addresses it picks at random between 512 MB and 1.5 GB lined up on the mapping's alignment: the address asked for
  * first; where the answer is not lined up, it is given back and the lined-up address after it asked for; and failing
