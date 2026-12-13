@@ -6262,6 +6262,20 @@ room Direct3D lacked is still lacking there: with the largest free stretch
 under the driver's 32 MB, Chrome's surface of 1440x2476 is refused again,
 and Chrome can only draw again once there is room.
 
+A fatal fault in its code on a thread of its own -- one its native code made,
+or a Java thread its classes started -- ends that process alone, as the
+kernel's signal ends it on Android (`mg_core.c`, `resume_at_call`;
+`mg_bionic_fault_process`, `mg_bionic_fault_exit`): after the fault's report
+the thread is sent on, out of the fault's handler, to the process's exit,
+which tells `megler.Processes.exited` that signal N ended it; its clients hear
+`onServiceDisconnected` and what it held goes back as for an exit. `abort()`
+from its code does the same with SIGABRT. Up to 0.1.0.888 any such fault ended
+the whole app. A fault in the layer's own code, or on a thread of the app's
+own process, ends the app as before. The test app `isoproc` has a process whose
+own thread runs an undefined instruction (as Chromium's `IMMEDIATE_CRASH`
+does) and one whose thread calls `abort()`: each ends alone, and the app goes
+on.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -6269,7 +6283,7 @@ phone; an ended process's descriptors closed, its class scope given back for
 another (each process has one for good: 31 in all, 15 before, where Chrome
 started ten in its first two and a half minutes on 0.1.0.769), and the memory
 its code took from the core's allocator (malloc) or that Java objects of its
-classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
+classes hold; a fault in its code on a thread of the app's own (one that called into it) ends the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO: here it would save memory, not addresses, above); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
@@ -6774,12 +6788,62 @@ code or the framework loaded it before (`dvm/mg_dvm_jvm.c`). Then
 given a `WebViewDelegate`, and every `WebView` is that provider's
 `WebViewProvider`, as on Android.
 
-**One process.** Windows 10 Mobile lets an app start no process.
-`WebViewDelegate.isMultiProcessEnabled()` answers false, so the glue adds no
-`--webview-sandboxed-renderer`, and Chromium's `AwMainDelegate` adds
-`--single-process`: the renderer is threads of the app's process, as
-WebView's was before Android 8. Its log says `multiprocess=false`. Its GPU
-work is in the process in any case.
+**One process, or the renderer apart.** Chromium's glue asks
+`WebViewDelegate.isMultiProcessEnabled()` whether to run its renderer in a
+process of its own. Android 9 says yes on every 64-bit phone and on a 32-bit
+one that is not "low RAM" (`SystemImpl.isMultiProcessDefaultEnabled`); the
+glue then adds `--webview-sandboxed-renderer` and binds the WebView package's
+`SandboxedProcessService0` (isolated and external: `android:isolatedProcess`,
+`android:externalService`) with `BIND_EXTERNAL_SERVICE`, which Android runs in
+an isolated process of the calling app, with the WebView's code. Here
+(`megler.WebViewFlags.multiProcess`) the answer is no unless the app's flag
+`webview-multiprocess` is set, on every processor. Chromium's `AwMainDelegate`
+then adds `--single-process`: the renderer is threads of the app's process,
+as WebView's was before Android 8, and the log says `multiprocess=false`.
+
+Why the renderer apart is wanted: a crash or an out-of-memory end of the
+renderer -- Chromium's `IMMEDIATE_CRASH` after "Chromium ran out of memory",
+which ended South Park, Subway Surfers and T-Bank on 836-888 -- would end the
+renderer alone, give back what it held, and tell the app's WebViews
+`onRenderProcessGone`; an app whose client does not take that is ended by
+Chromium itself, as on Android. What it does not buy on a phone: Windows 10
+Mobile lets an app start no Windows process of its own, so an app's processes
+are scopes of one (below, "Isolated processes"); a renderer apart shares the
+app's 2 GB of addresses and brings its own copy of `libwebviewchromium.so` (72
+MB of them; its code's pages are shared with the browser's copy, its
+addresses are not).
+
+**Not finished (2026-12-13).** With the flag, under qemu: the glue says
+`multiprocess=true`, binds `SandboxedProcessService1` with instance names "0",
+"1"..., the process is made (its Application, `ChildProcessService` created,
+its own `libwebviewchromium.so` loaded through `WebViewLibraryLoader`), and a
+few seconds later Chromium's browser asks for the renderer's termination
+status and stops it (`ChildProcessLauncherHelperImpl.getTerminationInfoAndStop`),
+logging "Renderer process (30003) crash detected (code -1)": the renderer
+never reached `ContentMain`. Not found yet; looked at and ruled out: the
+binding race (fixed: a binding counts from bindService, `megler.Services`),
+the child's classpath check (fixed: the process has the WebView's
+`ApplicationInfo`), the descriptors (a `ParcelFileDescriptor` crosses a Parcel
+as a duplicate). Also seen: the child's `onCreate` loads its library on the
+app's main thread (Android runs it on the renderer's own main thread), and
+its `ChildProcessService` sets the default uncaught-exception handler, which
+here is the whole app's (`Thread` is the platform's, one for every scope),
+and kills its own pid. The test app `webview` has the run for it (the
+script's `multiprocess`: `mg_tests --java webview ... - 0 480x800@160
+multiprocess`), not yet in `tools/build-tests.sh`.
+
+The WebView's `PackageInfo` lists its services from its manifest
+(`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer
+service of them (`WebViewFactory.meglerRendererService`), with an instance name
+(`bindIsolatedService`, Chromium's way on Android 10 and later) or without, in
+a process made over the WebView's APK (`megler.Processes.webView`): a class
+scope and a copy of the library of its own, its Application the WebView's
+`WebViewApkApplication`, named as Android names it
+(`com.android.webview:sandboxed_process1:org.chromium.content.app.SandboxedProcessService1:0`).
+Its last binding going (`WebViewRenderProcess.terminate`), its exit, or a fatal
+fault on one of its own threads ends it alone (below). The GPU work stays in
+the app's process in either case: WebView's GPU is in its browser, drawn
+through the draw functor.
 
 **One class path.** This runtime has one name space for classes, not one per
 class loader (`dvm/mg_dvm_art.c`, `DexFile`). The WebView's 3478 classes join

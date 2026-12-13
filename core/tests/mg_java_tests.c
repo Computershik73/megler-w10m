@@ -7794,7 +7794,7 @@ static int run_webview(void)
     int at = -1, i, line, x = -1, y = -1, bar[4], body[4];
     i32 shown;
     /* (The second run, the script's "multiprocess", has the flag webview-multiprocess: mg_tests_java_run.) */
-    const bool multi = sizeof(void *) == 8 || (g_script_count && !strcmp(g_script[0], "multiprocess"));
+    const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess");
     expect_line("I/WebViewTest: onCreate", &at, 120);
     /* The default User-Agent before any WebView: given before Chromium was loaded, and the WebView's own once it is. */
     line = wait_line("I/WebViewTest: default user-agent ", 0, 120);
@@ -7844,19 +7844,18 @@ static int run_webview(void)
     if (line >= 0) say("  %s", strstr(line_at(line), "glue "));
     CHECK(find_line("I/WebViewTest: glue ok", 0) >= 0);
     /*
-     * The WebView's own word on how it runs: on a 32-bit Megler in this process, its renderer threads of the app's; in the
-     * run with the flag webview-multiprocess (and on a 64-bit Megler) its renderer in an isolated process of the app's, the
+     * The WebView's own word on how it runs: in this process, its renderer threads of the app's; in a run with the flag
+     * webview-multiprocess (the script's "multiprocess", not yet in tools/build-tests.sh) its renderer in an isolated process of the app's, the
      * WebView package's SandboxedProcessService0 in a scope over the WebView's APK with a library of its own
      * (megler.Processes.webView), as Android 9 runs it.
      */
     CHECK(find_line(multi ? "multiprocess=true" : "multiprocess=false", 0) >= 0);
     if (multi) {
         CHECK(find_line("the WebView runs its renderer in a process of its own (multiprocess), as Android 9 does", 0) >= 0);
-        line = find_line(":sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:", 0);
+        line = find_line("org.chromium.content.app.SandboxedProcessService", 0);
         CHECK(line >= 0 && strstr(line_at(line), "isolated, pid "));
         if (line >= 0) say("  %s", strstr(line_at(line), "process "));
-        CHECK(find_line(":sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0: a class scope of its own, and its Application, "
-                        "org.chromium.android_webview.nonembedded.WebViewApkApplication", 0) >= 0);
+        CHECK(find_line(": a class scope of its own, and its Application, org.chromium.android_webview.nonembedded.WebViewApkApplication", 0) >= 0);
         /* (Its renderer's copy of the library, loaded by Chromium's own System.loadLibrary in that process's scope.) */
         CHECK(count_lines("webview: libwebviewchromium.so loaded at ") == 1);
         CHECK(find_line("binding org.chromium.content.app.SandboxedProcessService", 0) < 0);
@@ -7985,11 +7984,11 @@ static int run_webview(void)
     if (multi) {
         int first;
         CHECK(wait_line("I/WebViewTest: terminate true", 0, 60) >= 0);
-        CHECK(wait_line("ends: its last binding went (org.chromium.content.app.SandboxedProcessService0)", 0, 120) >= 0);
+        CHECK(wait_line("ends: its last binding went (org.chromium.content.app.SandboxedProcessService", 0, 120) >= 0);
         CHECK(wait_line("I/WebViewTest: render-process-gone ok stage=20 did-crash=false", 0, 120) >= 0);
         CHECK(wait_line("I/WebViewTest: renderer-again ok", 0, 600) >= 0);
-        first = find_line(":sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:", 0);
-        CHECK(first >= 0 && find_line(":sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:", first + 1) > first);
+        first = find_line("org.chromium.content.app.SandboxedProcessService", 0);
+        CHECK(first >= 0 && find_line("org.chromium.content.app.SandboxedProcessService", first + 1) > first);
         CHECK(find_line("Render process's crash wasn't handled", 0) < 0);
     }
     expect_line("I/WebViewTest: done", &at, 120);
