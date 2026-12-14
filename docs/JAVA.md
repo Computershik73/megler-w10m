@@ -4954,6 +4954,22 @@ before. Windows allows this to a UWP app only under three conditions:
 - play and pause are on in the system media controls and their presses are
   answered (`player/MediaControls.cpp`).
 
+Which controls: the window's (`GetForCurrentView`) while the app's sound goes
+through XAudio2, and Windows.Media's player's own
+(`MediaPlayer.SystemMediaTransportControls`) once a media app's sound goes
+through the player, the window's then turned off (`mediaControls::
+usePlayerControls`, from the sound host as it makes and lets go of a player).
+The player's automatic integration is off (its `CommandManager`), and
+Microsoft's documents then have its own controls driven by hand: those are what
+Windows ties to the sound the player plays. Until 0.1.0.895 the window's were
+driven beside the player's, untouched, and on an HP Elite x3 Spotify, playing,
+was suspended five seconds after the screen was locked, the lock screen showing
+no track. Each switch tells the controls taken everything again (buttons,
+state, title, artist, the picture); the log says `media controls: the player's
+own (MediaPlayer.SystemMediaTransportControls), the window's off` or `media
+controls: the window's (GetForCurrentView)`. The flag `smtc-view` keeps the
+window's throughout, to compare. Not yet run on a phone.
+
 So the controls are on while a Java app runs. They show what the app's media
 session says (`megler_media_session_host`: its state, title, artist, album,
 art; the overlay of `android.media.session.MediaSession`). An app that has no
@@ -5052,6 +5068,56 @@ ended, had a hundred blocks of silence a second played for five hours, to
 Windows an app playing, and an Elite x3's battery went from 90% to 1%
 (0.1.0.695). `mg_tests` checks the measure (a voice's silence, a tone, its
 end), and the hello app's test the sampler's rest and its return.
+
+What plays the sound and which controls are the app's are said as the app goes
+to the background and as it is suspended (`audio: as the app goes to the
+background: Windows.Media's player is playing at 48.06 s, having taken ...; the
+media controls: the player's own, playing`), and as Windows takes the extended
+execution session back while the app's media plays: whether Windows suspends a
+player that plays is then in the log.
+
+### Where the sound goes: headphones, Bluetooth
+
+The sound goes where Windows' default output is (MediaDevice's default render
+endpoint), and an app is told what that is as Android's audio service tells it.
+The shell's sound host (`player/AudioHost.cpp`) hears Windows say the default
+output changed (`DefaultAudioRenderDeviceChanged`) and looks every two seconds
+besides. Each time it:
+
+- says it in the log: `audio: the default output is now, as Windows says,
+  "Headphones" (form factor headphones, under ...): Android's device type 4`,
+  and at the start every output Windows has (`audio: Windows' outputs: ...`);
+- tells the core in Android's words (`megler_set_audio_output`): the endpoint's
+  form factor and the bus under it (its devnode's parent) make wired
+  headphones, a wired headset, Bluetooth A2DP or SCO, USB, HDMI, a line output
+  or the loudspeaker. The core says `audio: the sound goes to wired headphones
+  (Android's device type 4, id 100)`;
+- makes Windows.Media's player or the XAudio2 engine again on it. Neither moves
+  by itself: the engine stays on the device it was made on, and the player,
+  its output gone, took the mixer's blocks as fast as they came while its
+  position stood still (an HP Elite x3, 894 and 895: Spotify silent once the
+  headphones were pulled out, a core of the processor spent on nothing). The
+  sound host also watches the player's pace: one that takes more than three
+  times the time passed and plays less than 0.2 s of it, two spans of two
+  seconds in a row, is made again (`audio: Windows.Media's player took ... and
+  played ... of it, its output lost under it ...: it is made again`), and after
+  the third time in a minute the app's sound goes through XAudio2.
+
+The framework's `megler.AudioOutput` tells the app, from the Java driver's poll
+(`mg_audio_output_changes`, as the battery's): `AudioManager.getDevices` lists
+the earpiece, the loudspeaker, the microphone and what is plugged in or
+connected (a headset's microphone too); `isWiredHeadsetOn` and
+`isBluetoothA2dpOn` say it; AudioTrack's, MediaPlayer's and AAudio's routed
+device is it (`AAudioStream_getDeviceId`, the same id); the sticky
+`ACTION_HEADSET_PLUG` says whether the jack has something in it. When it
+changes, in Android's order: `ACTION_AUDIO_BECOMING_NOISY` when an output of
+the listener's own goes (Spotify pauses on it), `ACTION_HEADSET_PLUG` where the
+jack's state changed, then each `AudioDeviceCallback`'s removed and added
+devices, on its Handler's thread (a new callback is told every device at once).
+The test app `data` (`audioOutputs`) and `audio_output_changes` in
+`mg_java_tests.c` check it. Not yet run on a phone: whether a phone's jack
+changes Windows' default endpoint, and what form factor it says, its log will
+tell.
 
 ### A media session's controllers
 
