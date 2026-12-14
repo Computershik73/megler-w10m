@@ -1751,6 +1751,10 @@ MEGLER_API int mg_tests_main(int argc, char **argv)
 int main(int argc, char **argv)
 #endif
 {
+#if defined(__QNXNTO__)
+    /* (Run over SSH into a file under a watchdog: a line at a time, so the log ends where the run stopped.) */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
     if (argc >= 3 && !strcmp(argv[1], "--gfx-windows")) return gfx_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--storage-windows")) return storage_windows_mode(argv);
     if (argc >= 4 && !strcmp(argv[1], "--codec-windows")) return codec_windows_mode(argc, argv);
