@@ -22,6 +22,7 @@
 #include "player/PlayService.h"
 #include "player/Session.h"
 #include "shell/AppPackage.h"
+#include "shell/CardProbe.h"
 #include "shell/Files.h"
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
@@ -238,6 +239,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         appPackage::probeDeployment("launched");
         // A diagnosis asked for over USB: its flags in place before an app runs, the log copied out (shell/PicturesDiag.h).
         startStep("looking for a diagnosis asked for over USB", [] { picturesDiag::start(); });
+        // The flag probe-card: what a memory card lets Megler and the apps do, links to it included (shell/CardProbe.h).
+        cardProbe::start();
         copySystemDlls();
         ensureContent();
         activate();
