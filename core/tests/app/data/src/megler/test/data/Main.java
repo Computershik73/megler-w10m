@@ -51,6 +51,18 @@ public class Main extends Activity {
         text.setText(lines);
     }
 
+    /** A bundle written into a Parcel and read back from it, as a binder call's argument goes. */
+    private static android.os.Bundle throughParcel(android.os.Bundle b) {
+        android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            p.writeBundle(b);
+            p.setDataPosition(0);
+            return p.readBundle(Main.class.getClassLoader());
+        } finally {
+            p.recycle();
+        }
+    }
+
     /** The step "own-first-scope": a plug-in loader that looks in its own files before its parent, as Bilibili's Tribe's. */
     static final class OwnFirstLoader extends dalvik.system.DexClassLoader {
         OwnFirstLoader(String path, ClassLoader parent) { super(path, null, null, parent); }
@@ -9077,6 +9089,55 @@ public class Main extends Activity {
             detail = "manager=" + (manager != null) + " heard=" + heard;
             return manager != null && all && heard.equals(java.util.Arrays.asList("error android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL",
                     "error android.credentials.CreateCredentialException.TYPE_NO_CREATE_OPTIONS", "result null"));
+        });
+        step("credential-provider-values", () -> {
+            // Android 14's credential provider values as Google Play services' credential chooser and provider pass them, in
+            // a Bundle through a Parcel: a BeginGetCredentialRequest of an option and the calling app, and an answer of a
+            // CredentialEntry whose slice holds a text, a time and a PendingIntent. The platform's classes had been signatures
+            // that dropped what they were given: the provider read a null option id, threw on its binder thread and never
+            // answered, and the chooser's empty window stayed over Spotify's sign-in, taking every tap (0.1.0.902).
+            android.content.pm.SigningInfo signing = getPackageManager().getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES).signingInfo;
+            android.os.Bundle query = new android.os.Bundle();
+            query.putString("q", "v");
+            android.service.credentials.BeginGetCredentialOption option = new android.service.credentials.BeginGetCredentialOption("0", "com.google.android.libraries.identity.googleid.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL", query);
+            android.service.credentials.BeginGetCredentialRequest request = new android.service.credentials.BeginGetCredentialRequest.Builder()
+                    .setCallingAppInfo(new android.service.credentials.CallingAppInfo(getPackageName(), signing, null))
+                    .setBeginGetCredentialOptions(java.util.Collections.singletonList(option)).build();
+            android.os.Bundle sent = new android.os.Bundle();
+            sent.putParcelable("androidx.credentials.provider.BeginGetCredentialRequest", request);
+            android.service.credentials.BeginGetCredentialRequest got = (android.service.credentials.BeginGetCredentialRequest) throughParcel(sent).getParcelable("androidx.credentials.provider.BeginGetCredentialRequest");
+            android.service.credentials.BeginGetCredentialOption o = got.getBeginGetCredentialOptions().get(0);
+            boolean asked = "0".equals(o.getId()) && option.getType().equals(o.getType()) && "v".equals(o.getCandidateQueryData().getString("q"))
+                    && "0".equals(o.getCandidateQueryData().getString("android.service.credentials.BeginGetCredentialOption.BUNDLE_ID_KEY"))
+                    && getPackageName().equals(got.getCallingAppInfo().getPackageName()) && got.getCallingAppInfo().getSigningInfo() != null
+                    && got.getCallingAppInfo().getOrigin() == null && query.size() == 1;
+            android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(this, 7, new android.content.Intent("megler.test.CREDENTIAL").setPackage(getPackageName()),
+                    android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.app.slice.Slice.Builder b = new android.app.slice.Slice.Builder(android.net.Uri.EMPTY, new android.app.slice.SliceSpec("android.credentials.TYPE_PASSWORD_CREDENTIAL", 1));
+            b.addText("someone@example.com", null, java.util.Collections.singletonList("androidx.credentials.provider.credentialEntry.SLICE_HINT_USER_NAME"));
+            b.addLong(1234L, null, java.util.Collections.singletonList("androidx.credentials.provider.credentialEntry.SLICE_HINT_LAST_USED_TIME_MILLIS"));
+            b.addAction(pi, new android.app.slice.Slice.Builder(b).addHints(java.util.Collections.singletonList("androidx.credentials.provider.credentialEntry.SLICE_HINT_PENDING_INTENT")).build(), null);
+            android.app.slice.Slice slice = b.build();
+            android.service.credentials.BeginGetCredentialResponse response = new android.service.credentials.BeginGetCredentialResponse.Builder()
+                    .addCredentialEntry(new android.service.credentials.CredentialEntry(o, slice)).addAction(new android.service.credentials.Action(slice)).build();
+            sent = new android.os.Bundle();
+            sent.putParcelable("androidx.credentials.provider.BeginGetCredentialResponse", response);
+            android.service.credentials.BeginGetCredentialResponse back = (android.service.credentials.BeginGetCredentialResponse) throughParcel(sent).getParcelable("androidx.credentials.provider.BeginGetCredentialResponse");
+            android.service.credentials.CredentialEntry e = back.getCredentialEntries().get(0);
+            android.app.slice.Slice s = e.getSlice();
+            StringBuilder items = new StringBuilder();
+            for (android.app.slice.SliceItem it : s.getItems()) items.append(it.getFormat()).append(it.getHints()).append(' ');
+            java.util.List<android.app.slice.SliceItem> l = s.getItems();
+            boolean answered = back.getCredentialEntries().size() == 1 && back.getActions().size() == 1 && back.getAuthenticationActions().isEmpty()
+                    && "0".equals(e.getBeginGetCredentialOptionId()) && option.getType().equals(e.getType())
+                    && "android.credentials.TYPE_PASSWORD_CREDENTIAL".equals(s.getSpec().getType()) && s.getSpec().getRevision() == 1 && l.size() == 3
+                    && "someone@example.com".contentEquals(l.get(0).getText()) && l.get(1).getLong() == 1234L
+                    && android.app.slice.SliceItem.FORMAT_ACTION.equals(l.get(2).getFormat()) && pi.equals(l.get(2).getAction())
+                    && l.get(2).getSlice().getHints().contains("androidx.credentials.provider.credentialEntry.SLICE_HINT_PENDING_INTENT")
+                    && l.get(0).hasHint("androidx.credentials.provider.credentialEntry.SLICE_HINT_USER_NAME");
+            detail = "option=" + o.getId() + "/" + o.getType() + " app=" + got.getCallingAppInfo().getPackageName() + " entries=" + back.getCredentialEntries().size()
+                    + " spec=" + s.getSpec() + " items=" + items;
+            return asked && answered;
         });
     }
 
