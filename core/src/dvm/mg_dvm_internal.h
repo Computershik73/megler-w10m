@@ -408,6 +408,12 @@ struct mg_dvm_frame {
  */
 #define DVM_STACK_SEGS 12
 /*
+ * The words above a thread's top frame the collector reads too (mg_dvm_gc.c, scan_frames), for a frame being made. What
+ * returned leaves its words there: a thread of native code's own, back in its code from its last call into Java, has them
+ * cleared (mg_dvm_interp.c, invoke_here), or the objects of its last call would be kept for as long as it waits for its next.
+ */
+#define DVM_FRAME_MARGIN 64
+/*
  * The host's stack, for Java called from native code (a native method calling back) deeper than a thread's own stack goes:
  * a stack of DVM_C_STACK_BYTES of its own, committed, with 64 KB below it never committed (so that running out of it is a
  * fault and not a write into whatever lies there), made when the call would have thrown StackOverflowError and let go when

@@ -2319,6 +2319,14 @@ static MG_NOINLINE bool invoke_here(mg_dvm_thread *t, mg_dvm_method *m, mg_jobj 
         if (m->stub) mg_dvm_stub_called(NULL, m);
         ok = interpret(t, f, ret);
     }
-    t->c_depth--;
+    /*
+     * A thread of native code's own back in its code, no frame of Java's left: the words its calls left above the frames'
+     * base, which the collector reads (DVM_FRAME_MARGIN), cleared: they held what its last call had -- a Rive command
+     * server's last decoded picture, an int[] of 10 to 14 MB in Spotify -- for as long as it waited for its next.
+     */
+    if (--t->c_depth == 0 && !t->top && t->stack) {
+        mg_dvm_reg *end = t->stack + t->stack_committed, *to = t->sp + DVM_FRAME_MARGIN < end ? t->sp + DVM_FRAME_MARGIN : end;
+        if (to > t->sp) memset(t->sp, 0, sizeof(mg_dvm_reg) * (size_t)(to - t->sp));
+    }
     return ok;
 }
