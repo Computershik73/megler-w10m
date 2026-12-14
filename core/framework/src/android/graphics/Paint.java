@@ -135,8 +135,9 @@ public class Paint {
         setFlags(mFlags);
         if ((mP[P_FLAGS] & PF_UNDRAWABLE) != 0 && !sUndrawableSaid) {
             sUndrawableSaid = true;
-            android.util.Log.w("Paint", "a " + s.getClass().getName() + " is not drawn here (its AGSL program is not run): a paint with it fills "
-                + "with its colour uniform or its input shader, else nothing (said once)");
+            android.util.Log.i("Paint", "a paint with a " + s.getClass().getName() + ": its AGSL program is run by the core over what is drawn "
+                + "(the log's gfx says which programs it does not understand: those fill with their colour uniform or input shader, "
+                + "else nothing) (said once)");
         }
         return s;
     }
@@ -211,6 +212,20 @@ public class Paint {
         long fallback = mShader.meglerFallbackNative();
         if (fallback != 0) mP[P_FLAGS] &= ~PF_UNDRAWABLE; else mP[P_FLAGS] |= PF_UNDRAWABLE;
         return fallback;
+    }
+    /* Whether the shader wants the bounds of what is drawn (meglerShader below): a RuntimeShader, whose program is run over them. */
+    public boolean meglerShaderWantsBounds() { return mShader != null && mShader.meglerUndrawable(); }
+    /*
+     * The same for a drawing that covers l, t, r, b of the canvas c, in its coordinates (a stroke's reach is added here),
+     * NaN where that is not known (text: the canvas's clip then): a RuntimeShader runs its program over them (mg_agsl.c) and
+     * the packet is filled with the picture that makes.
+     */
+    public long meglerShader(Canvas c, float l, float t, float r, float b) {
+        if (!meglerShaderWantsBounds()) return meglerShader();
+        float pad = mStyle != Style.FILL ? Math.max(f(mP[P_STROKE]), 1f) * 2 + 1 : 1;   /* a miter can reach past half the width */
+        long made = mShader.meglerFallbackNative(c, l - pad, t - pad, r + pad, b + pad);
+        if (made != 0) mP[P_FLAGS] &= ~PF_UNDRAWABLE; else mP[P_FLAGS] |= PF_UNDRAWABLE;
+        return made;
     }
 
     public float ascent() { megler.Gfx.txMetrics(mP, meglerFace(), mMetrics); return mMetrics[1]; }

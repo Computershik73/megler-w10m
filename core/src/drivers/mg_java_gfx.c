@@ -115,6 +115,7 @@
 #include "../host/mg_host.h"
 #include "../mg_core.h"
 #include "../webp/mg_webp.h"
+#include "mg_agsl.h"
 #include "mg_java_gfx.h"
 
 #define N(name) static void name(mg_jcall *c)
@@ -5079,6 +5080,141 @@ N(G_shFree)
     if (s) sh_release(s);
 }
 
+/* -------------------------------------------------- Gfx: RuntimeShader's AGSL */
+
+/*
+ * A RuntimeShader's program, run here on the processor (mg_agsl.c): the framework's RuntimeShader keeps one, gives it its
+ * uniforms and inputs at each draw, and has it rendered into a bitmap over what the paint covers, which it then fills with
+ * as a bitmap shader. A handle is an mg_agsl; 0 where the program is not understood (said once a program, with why).
+ */
+static u32 g_agsl_refused[32];
+static i32 g_agsl_nrefused;
+
+static u32 agsl_hash(const char *s)
+{
+    u32 h = 2166136261u;
+    for (; *s; s++) h = (h ^ (u8)*s) * 16777619u;
+    return h;
+}
+
+static mg_agsl *rs_of(i64 h) { return (mg_agsl *)pointer(h); }
+
+/* (String sksl) -> long */
+N(G_rsNew)
+{
+    const char *src = c->args[0].l ? mg_dvm_string_utf8(c->args[0].l) : NULL;
+    char err[200];
+    mg_agsl *s;
+    if (!src) return;
+    s = mg_agsl_new(src, err, sizeof(err));
+    if (!s) {
+        u32 h = agsl_hash(src);
+        bool said = false;
+        i32 i;
+        char first[64];
+        size_t n = 0;
+        const char *at = src;
+        mg_lock_acquire(&g_lock);
+        for (i = 0; i < g_agsl_nrefused; i++)
+            if (g_agsl_refused[i] == h) said = true;
+        if (!said && g_agsl_nrefused < (i32)(sizeof(g_agsl_refused) / sizeof(g_agsl_refused[0]))) g_agsl_refused[g_agsl_nrefused++] = h;
+        mg_lock_release(&g_lock);
+        if (!said) {
+            while (*at == ' ' || *at == '\n' || *at == '\r' || *at == '\t') at++;
+            while (at[n] && at[n] != '\n' && n < sizeof(first) - 1) n++;
+            memcpy(first, at, n);
+            first[n] = 0;
+            mg_warn("gfx: a RuntimeShader's AGSL program is not run here (%s); it begins \"%s\": a paint with it fills with what it holds "
+                    "that can be drawn, else nothing", err, first);
+        }
+        return;
+    }
+    c->ret.j = handle(s);
+}
+
+N(G_rsFree) { mg_agsl_free(rs_of(c->args[0].j)); }
+
+/* (long rs, String name) -> int: mg_agsl_kind's */
+N(G_rsKind)
+{
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    c->ret.i = rs_of(c->args[0].j) && name ? mg_agsl_kind(rs_of(c->args[0].j), name) : 0;
+}
+
+/* (long rs, String name, float[] values) -> boolean */
+N(G_rsFloats)
+{
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    const float *v = (const float *)elements(c->args[2].l, 'F', 0);
+    c->ret.z = rs_of(c->args[0].j) && name && v && mg_agsl_set_floats(rs_of(c->args[0].j), name, v, (int)length_of(c->args[2].l));
+}
+
+/* (long rs, String name, int[] values) -> boolean */
+N(G_rsInts)
+{
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    const i32 *v = (const i32 *)elements(c->args[2].l, 'I', 0);
+    c->ret.z = rs_of(c->args[0].j) && name && v && mg_agsl_set_ints(rs_of(c->args[0].j), name, v, (int)length_of(c->args[2].l));
+}
+
+/* (long rs, String name, int argb) -> boolean */
+N(G_rsColor)
+{
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    c->ret.z = rs_of(c->args[0].j) && name && mg_agsl_set_color(rs_of(c->args[0].j), name, (u32)c->args[2].i);
+}
+
+/* A local matrix's inverse as the Java passes it: float[6], or null for none. */
+static const float *rs_inverse(mg_jobj *a)
+{
+    const float *m = (const float *)elements(a, 'F', 6);
+    int i;
+    for (i = 0; m && i < 6; i++)
+        if (!isfinite(m[i])) return NULL;
+    return m;
+}
+
+/* (long rs, String name, long bm, int tileX, int tileY, boolean filter, float[] inverse) -> boolean: a BitmapShader input */
+N(G_rsChildBitmap)
+{
+    mg_agsl *s = rs_of(c->args[0].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    gbitmap *b = bm_of(c->args[2].j);
+    if (!s || !name) return;
+    if (!b || b->rgba_locks) {
+        c->ret.z = mg_agsl_child_none(s, name);
+        return;
+    }
+    bm_settle(b);
+    c->ret.z = mg_agsl_child_image(s, name, (const u32 *)(const void *)b->px, b->w, b->h, b->stride, b->id, b->version, c->args[3].i,
+                                   c->args[4].i, c->args[5].z != 0, rs_inverse(c->args[6].l));
+}
+
+/* (long rs, String name, long child, float[] inverse) -> boolean: another RuntimeShader as the input (0: none) */
+N(G_rsChildShader)
+{
+    mg_agsl *s = rs_of(c->args[0].j), *child = rs_of(c->args[2].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    if (!s || !name) return;
+    c->ret.z = child ? mg_agsl_child_shader(s, name, child, rs_inverse(c->args[3].l)) : mg_agsl_child_none(s, name);
+}
+
+/* (long rs) -> long: changes whenever what it would render does */
+N(G_rsSerial) { c->ret.j = rs_of(c->args[0].j) ? (i64)mg_agsl_serial(rs_of(c->args[0].j)) : 0; }
+
+/* (long rs, long bm, float[6] m) -> boolean: the program run for every pixel of the bitmap, the pixel (x, y)'s centre at
+   (m0 (x + 0.5) + m1 (y + 0.5) + m2, m3 (x + 0.5) + m4 (y + 0.5) + m5) in its coordinates */
+N(G_rsRender)
+{
+    mg_agsl *s = rs_of(c->args[0].j);
+    gbitmap *b = bm_of(c->args[1].j);
+    const float *m = (const float *)elements(c->args[2].l, 'F', 6);
+    if (!s || !b || !m) return;
+    bm_settle(b);
+    c->ret.z = mg_agsl_render(s, (u32 *)(void *)b->px, b->w, b->h, b->stride, m);
+    bm_changed(b);
+}
+
 /* ------------------------------------------------------------- Gfx: paths */
 
 /* (float[] path, int n, float[4] out): Path.computeBounds. Zeros for a path with nothing in it. */
@@ -5562,6 +5698,16 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "shBitmap", "(JI)J", G_shBitmap },
     { "megler/Gfx", "shMatrix", "(J[F)V", G_shMatrix },
     { "megler/Gfx", "shFree", "(J)V", G_shFree },
+    { "megler/Gfx", "rsNew", "(Ljava/lang/String;)J", G_rsNew },
+    { "megler/Gfx", "rsFree", "(J)V", G_rsFree },
+    { "megler/Gfx", "rsKind", "(JLjava/lang/String;)I", G_rsKind },
+    { "megler/Gfx", "rsFloats", "(JLjava/lang/String;[F)Z", G_rsFloats },
+    { "megler/Gfx", "rsInts", "(JLjava/lang/String;[I)Z", G_rsInts },
+    { "megler/Gfx", "rsColor", "(JLjava/lang/String;I)Z", G_rsColor },
+    { "megler/Gfx", "rsChildBitmap", "(JLjava/lang/String;JIIZ[F)Z", G_rsChildBitmap },
+    { "megler/Gfx", "rsChildShader", "(JLjava/lang/String;J[F)Z", G_rsChildShader },
+    { "megler/Gfx", "rsSerial", "(J)J", G_rsSerial },
+    { "megler/Gfx", "rsRender", "(JJ[F)Z", G_rsRender },
     { "megler/Gfx", "pathBounds", "([FI[F)V", G_pathBounds },
     { "megler/Gfx", "pathSegments", "([FI)[F", G_pathSegments },
     { "megler/Gfx", "pathContains", "([FIIFF)Z", G_pathContains },
