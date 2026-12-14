@@ -170,6 +170,10 @@ typedef struct marker {
     bool counting_conservative;
     u32 classes, strings;              /* exact roots read: classes, interned strings */
     volatile u32 beat;                 /* goes on while this thread reads roots and follows objects (the stop's watch) */
+    /* The words it scans conservatively now: whose (mg_dvm_thread.id), what of the thread's (KEPT_*), from where (big_kept_note). */
+    u8 src;
+    u32 src_tid;
+    mg_addr src_lo;
 } marker;
 
 typedef struct gc_state {
@@ -303,11 +307,11 @@ static void spill(marker *k);
  */
 static bool g_counting = true;
 
-/* An object reached: marked, and its references to follow later. `o` is an object's start, or anything else (ignored: nothing is read of it before the heap has said it is an object). */
-static void reach(marker *k, void *o)
+/* An object reached: marked, and its references to follow later. `o` is an object's start, or anything else (ignored: nothing is read of it before the heap has said it is an object). True: it was not marked before. */
+static bool reach(marker *k, void *o)
 {
     k->beat++;
-    if (!o || !(g_parallel || g_alongside ? mg_dvm_heap_set_mark_shared(o) : mg_dvm_heap_set_mark(o))) return;
+    if (!o || !(g_parallel || g_alongside ? mg_dvm_heap_set_mark_shared(o) : mg_dvm_heap_set_mark(o))) return false;
     k->marked++;
     if (k->counting_conservative) k->conservative++;
     if (g_counting) {
@@ -321,6 +325,7 @@ static void reach(marker *k, void *o)
     } else {
         G.overflow = true;
     }
+    return true;
 }
 
 /* A precise reference: an object of the runtime's, when the heap has it (one from before it started, or a C object, is not). */
@@ -337,16 +342,89 @@ static void reach_ref(mg_jobj *o, void *user)
 static volatile bool g_pinning;
 #define PIN_STACKS 1
 
-/* A word that may point into an object. */
-static void reach_word(marker *k, mg_addr w)
+/*
+ * The large objects (BIG_KEPT_BYTES or more) a word of a thread's stacks or registers was the first to reach, the first
+ * BIG_KEPT_MAX of a collection: whose word, where it was, for the log (big_kept_say). A conservative word keeps an object
+ * that nothing else does, and a large array is a big target -- any word into it keeps it. Spotify's process kept the int[]
+ * of Rive's ImageDecoder.decodeToBitmap, 251 MB of large objects (0.1.0.894), and no line said what held them.
+ */
+#define BIG_KEPT_BYTES (1u << 20)
+#define BIG_KEPT_MAX 8
+enum { KEPT_NONE, KEPT_FRAMES, KEPT_MARGIN, KEPT_SEGMENT, KEPT_C_STACK, KEPT_REGISTERS, KEPT_PARKED_REGS, KEPT_PARKED_STACK, KEPT_OUTER, KEPT_OWN };
+static const char *const k_kept_where[] = {
+    "", "its frames", "its frame stack above its frames", "a segment of its frames below the current one", "its C stack",
+    "its registers", "the registers it parked with", "its C stack (parked in a wait)", "a C stack it went on from", "the collector's own stack"
+};
+typedef struct big_kept {
+    const mg_dvm_class *c;
+    u64 bytes;
+    u32 tid, above;
+    u8 where;
+} big_kept;
+static big_kept g_big_kept[BIG_KEPT_MAX];
+static volatile i32 g_nbig_kept;
+
+static void big_kept_note(const marker *k, void *o, mg_addr at)
 {
+    i32 i = mg_atomic_add(&g_nbig_kept, 1) - 1;
+    big_kept *b;
+    if (i >= BIG_KEPT_MAX) return;
+    b = &g_big_kept[i];
+    b->c = MG_DVM_OBJ(o)->cls;
+    b->bytes = MG_DVM_OBJ(o)->size;
+    b->tid = k->src_tid;
+    b->where = k->src;
+    b->above = at && at >= k->src_lo ? (u32)(at - k->src_lo) : 0;
+}
+
+/*
+ * The large objects a thread's word reached first in the last collection, said (at most once in 30 s, `now`): "[I 9.6 MB by
+ * a word of "Rive CmdServer" (thread 7996): its frame stack above its frames, 48 bytes in". In a collection that stops the
+ * app the exact roots and what they reach were marked before: the word alone keeps the object. In one alongside the app
+ * every root is pushed before any is followed, and an object may be in a field too. Nothing when there were none.
+ */
+static u64 g_big_said_ns;
+static void big_kept_say(u64 now)
+{
+    char line[1400], name[64];
+    size_t at;
+    i32 n = g_nbig_kept, i;
+    if (!n || now - g_big_said_ns < 30000000000ull) return;
+    g_big_said_ns = now;
+    at = (size_t)snprintf(line, sizeof(line), "gc: large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
+    for (i = 0; i < n && i < BIG_KEPT_MAX && at + 200 < sizeof(line); i++) {
+        const big_kept *b = &g_big_kept[i];
+        if (!b->tid || !mg_dvm_thread_name_of(b->tid, name, sizeof(name))) mg_strlcpy(name, "?", sizeof(name));
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.1f MB by a word of \"%s\" (thread %u): %s", i ? ";" : "",
+                               b->c && b->c->name ? b->c->name : "?", (double)b->bytes / 1048576.0, name, (unsigned)b->tid,
+                               b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
+        if (b->where != KEPT_REGISTERS && b->where != KEPT_PARKED_REGS)
+            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
+    }
+    mg_info("%s", line);
+}
+
+/* Where a marker's words come from now, until the next (KEPT_NONE when they are not a thread's). */
+static void scanning(marker *k, u8 where, const mg_dvm_thread *t, mg_addr lo)
+{
+    k->src = where;
+    k->src_tid = t ? t->id : 0;
+    k->src_lo = lo;
+}
+
+/* A word that may point into an object, at `at` (0: a register). */
+static void reach_word_at(marker *k, mg_addr w, mg_addr at)
+{
+    void *o;
     if (g_pinning) {
         k->beat++;
         if (w - mg_dvm_evac_lo < mg_dvm_evac_span) mg_dvm_heap_compact_pin(mg_dvm_heap_find(w), PIN_STACKS);
         return;
     }
-    reach(k, mg_dvm_heap_find(w));
+    o = mg_dvm_heap_find(w);
+    if (reach(k, o) && k->src && MG_DVM_OBJ(o)->size >= BIG_KEPT_BYTES) big_kept_note(k, o, at);
 }
+static void reach_word(marker *k, mg_addr w) { reach_word_at(k, w, 0); }
 
 /* A reference object whose referent is decided about after marking, kept in the list; false when it has no room left. */
 static bool found_add(mg_jobj *r)
@@ -364,7 +442,7 @@ static void scan_words(marker *k, mg_addr from, mg_addr to)
 {
     mg_addr p;
     from = MG_ALIGN_UP(from, sizeof(mg_addr));
-    for (p = from; p + sizeof(mg_addr) <= to; p += sizeof(mg_addr)) reach_word(k, *(const mg_addr *)p);
+    for (p = from; p + sizeof(mg_addr) <= to; p += sizeof(mg_addr)) reach_word_at(k, *(const mg_addr *)p, p);
 }
 
 static void follow(marker *k, void *p)
@@ -1191,25 +1269,36 @@ static void scan_frames(mg_dvm_thread *t, void *user)
     if (!t->stack || stop_lost()) return;
     for (i = 0; i < t->nsegs && i < DVM_STACK_SEGS; i++) {
         mg_dvm_reg *base = t->segs[i].base, *end = t->segs[i].sp;
+        scanning(k, KEPT_SEGMENT, t, (mg_addr)base);
         if (base && end > base && end <= base + t->segs[i].committed) scan_words(k, (mg_addr)base, (mg_addr)end);
     }
-    top = t->sp + 64 < t->stack + t->stack_committed ? t->sp + 64 : t->stack + t->stack_committed;
-    if (top > t->stack) scan_words(k, (mg_addr)t->stack, (mg_addr)top);
+    top = t->sp + DVM_FRAME_MARGIN < t->stack + t->stack_committed ? t->sp + DVM_FRAME_MARGIN : t->stack + t->stack_committed;
+    /* (The frames, then the margin above them: told apart for the log, big_kept_say.) */
+    scanning(k, KEPT_FRAMES, t, (mg_addr)t->stack);
+    if (t->sp > t->stack && t->sp <= top) scan_words(k, (mg_addr)t->stack, (mg_addr)t->sp);
+    scanning(k, KEPT_MARGIN, t, (mg_addr)t->stack);
+    if (top > t->stack) scan_words(k, (mg_addr)(t->sp > t->stack && t->sp <= top ? t->sp : t->stack), (mg_addr)top);
+    scanning(k, KEPT_NONE, NULL, 0);
 }
 
 /* The parts still in use of the stacks a thread went on from (mg_dvm_invoke's on_more_stack): each from where it left it to its top. */
 static void outer_stacks_scanned(marker *k, mg_dvm_thread *t)
 {
     int j, n = t->nouter;
-    for (j = 0; j < n && j < DVM_C_STACKS; j++)
+    for (j = 0; j < n && j < DVM_C_STACKS; j++) {
+        scanning(k, KEPT_OUTER, t, t->outer_lo[j]);
         if (t->outer_hi[j] > t->outer_lo[j]) scan_words(k, t->outer_lo[j], t->outer_hi[j]);
+    }
+    scanning(k, KEPT_NONE, NULL, 0);
 }
 
 static MG_NOINLINE void scan_own_stack(void)
 {
     volatile mg_addr here = 0;
     mg_dvm_thread *t = g_collector;
+    scanning(&G.main, KEPT_OWN, t, (mg_addr)&here);
     if (t && t->stack_hi) scan_words(&G.main, (mg_addr)&here, t->stack_hi);
+    scanning(&G.main, KEPT_NONE, NULL, 0);
     if (t) outer_stacks_scanned(&G.main, t);
 }
 
@@ -1224,14 +1313,18 @@ static void stopped_scanned(marker *k, int i)
     if (stop_lost()) return;
     if (g_stopped[i].held) {
         /* Parked: the registers setjmp kept, and the stack from where it parked. */
+        scanning(k, KEPT_PARKED_REGS, t, 0);
         scan_words(k, (mg_addr)&t->park_regs, (mg_addr)&t->park_regs + sizeof(t->park_regs));
+        scanning(k, KEPT_PARKED_STACK, t, t->park_sp);
         if (t->park_sp >= lo && t->park_sp < hi) scan_words(k, t->park_sp, hi);
         outer_stacks_scanned(k, t);
         return;
     }
+    scanning(k, KEPT_REGISTERS, t, 0);
     for (j = 0; j < r->n; j++) reach_word(k, r->r[j]);
     /* (And, of a thread running a signal's handler, the registers of the code the signal interrupted: mg_host.h.) */
     for (j = 0; j < r->n_was; j++) reach_word(k, r->was[j]);
+    scanning(k, KEPT_C_STACK, t, r->sp >= lo && r->sp < hi ? r->sp : r->was_sp);
     if (r->sp >= lo && r->sp < hi) scan_words(k, r->sp, hi);
     /* (An interruption that landed on the thread's alternate signal stack: its own from where the code it interrupted was.) */
     else if (r->n_was && r->was_sp >= lo && r->was_sp < hi) scan_words(k, r->was_sp, hi);
@@ -1703,6 +1796,7 @@ static bool cycle_busy(void);
 static void marking_ready(u32 objects, u32 refs)
 {
     marking_room(objects, refs);
+    g_nbig_kept = 0;
     if (g_cap_to_finalize < g_nto_finalize + g_nfinalizable) {
         mg_jobj **grown = (mg_jobj **)realloc(g_to_finalize, sizeof(*grown) * ((size_t)g_nto_finalize + g_nfinalizable + 64));
         if (grown) {
@@ -1850,6 +1944,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     g_busy = 0;
     if (large[0]) mg_info("gc: the large objects (over 2 KB each) by class: %s", large);
     if (classes[0]) mg_info("gc: the live objects by class: %s", classes);
+    if (ok) big_kept_say(mg_time_monotonic_ns());
     if (ok) {
         mg_atomic_add(&g_collections, 1);
         const u64 paused = out->stop_ns + out->mark_ns + out->sweep_ns;
@@ -2946,6 +3041,7 @@ static void collect_alongside(void)
     }
     if (large[0]) mg_info("gc: the large objects (over 2 KB each) by class: %s", large);
     if (classes[0]) mg_info("gc: the live objects by class: %s", classes);
+    if (ok) big_kept_say(mg_time_monotonic_ns());
     if (ok) {
         /* (Windows' freezes of the app while it was stopped: said, and not counted as the collection's.) */
         const u64 fz1 = frozen2 - frozen0 < t2 - tl ? frozen2 - frozen0 : t2 - tl, fz2 = frozen7 - frozen4 < t7 - t4 ? frozen7 - frozen4 : t7 - t4;
