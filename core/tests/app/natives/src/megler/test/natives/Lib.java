@@ -203,6 +203,38 @@ public class Lib {
     /** Objects held in a native method's locals and by a global reference while System.gc() runs: 1 when all read as they were. */
     static native int holdAcrossGc();
 
+    /*
+     * Rive's image decode (rive-android's image_decode.cpp and ImageDecoder.decodeToBitmap, as Spotify 9.1.94 has them): a
+     * thread of the library's own, attached for good, waits for work; each piece of work hands Java the encoded bytes in a
+     * new byte[], is given back the pixels in an int[] (the width and height first), copies them out with
+     * GetIntArrayElements and lets go of the array (JNI_ABORT, DeleteLocalRef). Nothing holds the int[] after that.
+     */
+    static final java.util.ArrayList<java.lang.ref.WeakReference<int[]>> decoded = new java.util.ArrayList<>();
+
+    static int[] decodeToBitmap(byte[] encoded) {
+        try {
+            Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(encoded, 0, encoded.length, new android.graphics.BitmapFactory.Options());
+            int width = bitmap.getWidth(), height = bitmap.getHeight();
+            int[] pixels = new int[2 + width * height];
+            pixels[0] = width;
+            pixels[1] = height;
+            bitmap.getPixels(pixels, 2, width, 0, 0, width, height);
+            synchronized (decoded) {
+                decoded.add(new java.lang.ref.WeakReference<>(pixels));
+            }
+            return pixels;
+        } catch (Exception e) {
+            return new int[0];
+        }
+    }
+
+    /** Starts `threads` decoding threads (each attached for good, waiting for work): how many started. */
+    static native int decodersStart(int threads);
+    /** `times` decodes of `encoded` on each decoding thread, waited for: how many gave the picture's pixels back (its corner pixel `corner`). */
+    static native int decodersRun(byte[] encoded, int times, int corner);
+    /** The decoding threads told to end, detached, and waited for. */
+    static native void decodersStop();
+
     /**
      * ART's object of the APK's first DEX file as native code reads it through the loader's DexFile.mCookie: null when its
      * begin_, size_, location_ (`apk`), location_checksum_ (`crc`, the zip entry's) and header_ are the file's, else what is not.

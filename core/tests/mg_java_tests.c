@@ -4060,7 +4060,7 @@ static int run_natives(void)
                                          "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
                                          "bitmap", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
-                                         "missing-method", "looper-watched", "sensors", "gc-held", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
+                                         "missing-method", "looper-watched", "sensors", "gc-held", "attached-decodes", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
                                          "art-dexfile" };
     int at = -1, layout, pic[4], i;
     char want[120];

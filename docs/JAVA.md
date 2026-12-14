@@ -8193,12 +8193,33 @@ keeps a local reference in a local, which is what local references are for.
   - Every registered thread's C stack, from its stack pointer at the stop to
     the top recorded at registration (`mg_thread_stack_bounds`), and its
     registers at the stop. This covers the runtime's C code, the drivers, the
-    JNI layer and guest native code alike.
+    JNI layer and guest native code alike. One exception: a thread attached
+    by native code that waits in one of the app's waits (`mg_gwait_as`: its
+    pthread conditions, mutexes, semaphores, futexes) with nothing of Java's
+    under way -- no frame, no native method, no JNI function
+    (`mg_dvm_thread.idle_native`). Its code can then use no object except
+    through its local or global references, as on ART, where such a thread
+    holds its local references and nothing else. So a word of its registers
+    or C stack keeps a primitive array of 64 KB or more only when the array
+    is one of its local references (`jni_held`, what DeleteLocalRef has not
+    taken back; `idle_keeps` in `mg_dvm_gc.c`). Smaller objects stay
+    conservative. Before this, Rive's "Rive CmdServer" threads kept the int[] of
+    their last `ImageDecoder.decodeToBitmap` in a callee-saved register while
+    they waited for the next command. Spotify's large objects grew to 251 MB
+    of them, until a `new[]` of Rive's found no room (0.1.0.894). The natives
+    test app's step `attached-decodes` checks this.
   - Every thread's frame stack, the interpreter's registers, from its base to
-    its `sp` (plus a margin of 64 words). A register is untyped here: an int
-    that looks like an address keeps an object a little longer. In exchange
-    nothing has to know which register holds a reference at which pc, which
-    would take a verifier.
+    its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
+    untyped here: an int that looks like an address keeps an object a little
+    longer. In exchange nothing has to know which register holds a reference
+    at which pc, which would take a verifier. When a native thread's outermost
+    call into Java returns (`invoke_here`), the margin's words are cleared.
+    Otherwise its last call's objects would stay for as long as it waits.
+  - Which thread's word first reached a large object (1 MB or more), and
+    where the word was, is said in the log at most every 30 s. The line is
+    `gc: large objects a word of a thread's stack or registers reached first:
+    [I 9.6 MB by a word of "..." (thread N): its registers`, followed by
+    how many words of idle native threads were let go.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An
