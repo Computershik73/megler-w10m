@@ -33,6 +33,7 @@
  */
 #include "../bionic/mg_bionic.h"
 #include "../host/mg_host.h"
+#include "../run/mg_run.h"
 #include "mg_audio.h"
 
 #define AA_OK 0
@@ -556,7 +557,19 @@ static i32 AAudioStream_getFramesPerDataCallback(aa_stream *s) { return s ? s->b
 static i32 AAudioStream_getXRunCount(aa_stream *s) { return s ? (i32)s->xruns : AA_ERROR_NULL; }
 static i32 AAudioStream_getSampleRate(aa_stream *s) { return s ? s->b.rate : AA_ERROR_NULL; }
 static i32 AAudioStream_getChannelCount(aa_stream *s) { return s ? s->b.channels : AA_ERROR_NULL; }
-static i32 AAudioStream_getDeviceId(aa_stream *s) { return s ? 1 : AA_ERROR_NULL; }
+/*
+ * The device the stream is routed to, as AudioDeviceInfo.getId numbers it (the framework's megler.AudioOutput): an output's
+ * is the output sound goes to now -- the phone's loudspeaker (2), or headphones, Bluetooth... with the core's id of them
+ * (mg_audio_output_read) -- and an input's the phone's microphone (15). It was 1, the earpiece, for every stream.
+ */
+static i32 AAudioStream_getDeviceId(aa_stream *s)
+{
+    mg_audio_output o;
+    if (!s) return AA_ERROR_NULL;
+    if (s->b.direction == DIR_INPUT) return 15;
+    mg_audio_output_read(&o);
+    return o.id;
+}
 static i32 AAudioStream_getFormat(aa_stream *s) { return s ? s->b.format : AA_ERROR_NULL; }
 static i32 AAudioStream_getSharingMode(aa_stream *s) { return s ? 1 : AA_ERROR_NULL; }
 static i32 AAudioStream_getPerformanceMode(aa_stream *s) { return s ? s->b.performance : AA_ERROR_NULL; }

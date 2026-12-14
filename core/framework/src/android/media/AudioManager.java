@@ -12,6 +12,8 @@ package android.media;
  * Where a call's sound goes is the app's: in MODE_IN_COMMUNICATION or MODE_IN_CALL, or with a communication device set, to
  * the earpiece, or the loudspeaker when setSpeakerphoneOn or setCommunicationDevice says so; otherwise where sound always
  * goes. The shell is told each change (megler.Native.audioRoute, megler_audio_host.route), and routes the phone's sound so.
+ * The devices are the phone's own and the output Windows plays to now, headphones or Bluetooth among them, with Android's
+ * callbacks and broadcasts when it changes (megler.AudioOutput).
  */
 public class AudioManager {
     public static final int STREAM_VOICE_CALL = 0, STREAM_SYSTEM = 1, STREAM_RING = 2, STREAM_MUSIC = 3, STREAM_ALARM = 4, STREAM_NOTIFICATION = 5, STREAM_DTMF = 8, STREAM_ACCESSIBILITY = 10, USE_DEFAULT_STREAM_TYPE = Integer.MIN_VALUE;
@@ -184,18 +186,16 @@ public class AudioManager {
     public boolean isMicrophoneMute() { return false; }
     public void setMicrophoneMute(boolean on) {}
     public boolean isBluetoothScoOn() { return false; }
-    public boolean isBluetoothA2dpOn() { return false; }
-    public boolean isWiredHeadsetOn() { return false; }
+    public boolean isBluetoothA2dpOn() { return megler.AudioOutput.type() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP; }
+    public boolean isWiredHeadsetOn() { return megler.AudioOutput.wired(megler.AudioOutput.type()); }
     public void startBluetoothSco() {} public void stopBluetoothSco() {} public void setBluetoothScoOn(boolean o) {}
     public int generateAudioSessionId() { return ++sSession; }
     public void playSoundEffect(int effect) {}
     public void playSoundEffect(int effect, float volume) {}
     public void loadSoundEffects() {} public void unloadSoundEffects() {}
-    public AudioDeviceInfo[] getDevices(int flags) {
-        return (flags & GET_DEVICES_OUTPUTS) != 0 ? new AudioDeviceInfo[] { AudioDeviceInfo.meglerSpeaker(), AudioDeviceInfo.meglerEarpiece() } : new AudioDeviceInfo[0];
-    }
-    public void registerAudioDeviceCallback(AudioDeviceCallback cb, android.os.Handler h) {}
-    public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) {}
+    public AudioDeviceInfo[] getDevices(int flags) { return megler.AudioOutput.devices(flags); }
+    public void registerAudioDeviceCallback(AudioDeviceCallback cb, android.os.Handler h) { megler.AudioOutput.register(cb, h); }
+    public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) { megler.AudioOutput.unregister(cb); }
     public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler h) {}
     public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) {}
     public void dispatchMediaKeyEvent(android.view.KeyEvent e) {}
@@ -465,14 +465,15 @@ public class AudioManager {
     public int getAllowedCapturePolicy() { return (megler.Fill.get(meglerFill, "AllowedCapturePolicy") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "AllowedCapturePolicy") : 0); }
     public int[] getAssistantServicesUids() { return new int[0]; }
     /*
-     * The devices sound of these attributes goes to, as Android's routing answers: the loudspeaker, or for a call's sound
-     * (USAGE_VOICE_COMMUNICATION) the communication device. It was an empty list, as if the phone had no output: Spotify 9.2
-     * and media3's audio capabilities ask it as their player starts.
+     * The devices sound of these attributes goes to, as Android's routing answers: the output there is now (the loudspeaker,
+     * headphones, Bluetooth: megler.AudioOutput), or for a call's sound (USAGE_VOICE_COMMUNICATION) the communication device.
+     * It was an empty list, as if the phone had no output: Spotify 9.2 and media3's audio capabilities ask it as their player
+     * starts.
      */
     public java.util.List<AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes a) {
         java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
         boolean call = a != null && a.getUsage() == AudioAttributes.USAGE_VOICE_COMMUNICATION;
-        devices.add(call ? getCommunicationDevice() : AudioDeviceInfo.meglerSpeaker());
+        devices.add(call ? getCommunicationDevice() : megler.AudioOutput.current());
         return devices;
     }
     public int getAudioHwSyncForSession(int p0) { return 0; }

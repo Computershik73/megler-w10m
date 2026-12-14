@@ -119,7 +119,13 @@ winrt::fire_and_forget keepRunning() {
         asked.Description(L"Runs on in the background (Settings, In the Background: Keeps Running)");
         asked.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
             const bool resumed = e.Reason() == ExtendedExecutionRevokedReason::Resumed;
+            // (A media app whose session plays is Windows' background media playback's to keep running from here on: what
+            // plays its sound and which controls are its own are said, for whether Windows does.)
+            std::shared_ptr<AudioHost> heard = audio();
+            const bool plays = heard && heard->sessionPlays();
             keepRunningEnd(resumed ? "Windows took it back as the app was resumed; asked for again when it is shown"
+                           : plays ? ("Windows took it back (system policy, the screen locked?): the app's media plays, which Windows' background media "
+                                      "playback is to keep running: " + heard->describe() + "; the media controls: " + mediaControls::describe()).c_str()
                                    : "Windows took it back (system policy): minimized, the app is suspended from now on, until it is shown again");
         });
         result = co_await asked.RequestExtensionAsync();

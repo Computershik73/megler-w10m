@@ -244,7 +244,7 @@ public class AudioTrack implements AudioRouting {
         return w;
     }
     public int write(ByteBuffer data, int size, int mode, long ts) { return write(data, size, mode); }
-    public AudioDeviceInfo getRoutedDevice() { return AudioDeviceInfo.meglerSpeaker(); }
+    public AudioDeviceInfo getRoutedDevice() { return megler.AudioOutput.current(); }
     public boolean setPreferredDevice(AudioDeviceInfo d) { return true; }
     public AudioDeviceInfo getPreferredDevice() { return null; }
     public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener l, android.os.Handler h) {}

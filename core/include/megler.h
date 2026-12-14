@@ -407,6 +407,28 @@ typedef struct megler_audio_host {
 } megler_audio_host;
 
 /*
+ * Where the phone's sound goes now: the output Windows plays to by default (its default render endpoint), in Android's
+ * words, so that an app hears of it as Android tells it -- AudioManager.getDevices and isWiredHeadsetOn, an
+ * AudioDeviceCallback, the sticky ACTION_HEADSET_PLUG, ACTION_AUDIO_BECOMING_NOISY as headphones go (a music app pauses
+ * on it), AudioTrack's and AAudio's routed device. `type` is Android's AudioDeviceInfo.TYPE_*, the ones below; any other
+ * is the loudspeaker. `name` is the endpoint's as Windows names it (UTF-8; NULL or empty: none), told for an output that
+ * is not the phone's own. Any thread, any time, also before an app starts; until it is said, the loudspeaker. The same
+ * again is no news.
+ */
+enum {
+    MEGLER_AUDIO_OUT_SPEAKER = 2,          /* TYPE_BUILTIN_SPEAKER: the phone's own, or a PC's speakers */
+    MEGLER_AUDIO_OUT_WIRED_HEADSET = 3,    /* TYPE_WIRED_HEADSET: headphones with a microphone in the jack */
+    MEGLER_AUDIO_OUT_WIRED_HEADPHONES = 4, /* TYPE_WIRED_HEADPHONES */
+    MEGLER_AUDIO_OUT_LINE = 5,             /* TYPE_LINE_ANALOG */
+    MEGLER_AUDIO_OUT_BLUETOOTH_SCO = 7,    /* TYPE_BLUETOOTH_SCO: a Bluetooth headset's hands-free profile */
+    MEGLER_AUDIO_OUT_BLUETOOTH_A2DP = 8,   /* TYPE_BLUETOOTH_A2DP: Bluetooth headphones or a speaker, for music */
+    MEGLER_AUDIO_OUT_HDMI = 9,             /* TYPE_HDMI: a display's sound */
+    MEGLER_AUDIO_OUT_USB_DEVICE = 11,      /* TYPE_USB_DEVICE */
+    MEGLER_AUDIO_OUT_USB_HEADSET = 22,     /* TYPE_USB_HEADSET */
+};
+MEGLER_API void megler_set_audio_output(int type, const char *name);
+
+/*
  * Films. An app that plays a video file hands it to Android's decoders; here
  * the layer copies the file out to one of its own and the shell decodes it
  * with whatever the system has (Media Foundation's source reader on a phone):

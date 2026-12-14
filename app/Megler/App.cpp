@@ -15,6 +15,8 @@
 
 #include "auto/AutoRun.h"
 #include "library/Library.h"
+#include "player/AudioHost.h"
+#include "player/MediaControls.h"
 #include "player/NetworkState.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
@@ -74,6 +76,15 @@ std::string describe(std::exception_ptr exception) {
     shellLog::writeNow("FATAL: std::terminate on the UI thread (" + describe(std::current_exception()) + "), the start's step: " +
                        startup::current());
     abort();
+}
+
+/// What plays a running app's sound and what the system media controls show, said as Windows moves the app: whether Windows
+/// suspends an app whose player plays, and with which controls, is then in the log (an HP Elite x3's Spotify, 894: suspended
+/// five seconds after the screen was locked, its player playing).
+void soundSaid(const char* when) {
+    const auto audio = session::audio();
+    if (!audio) return;
+    shellLog::write(std::string("audio: ") + when + ": " + audio->describe() + "; the media controls: " + mediaControls::describe());
 }
 
 } // namespace
@@ -141,6 +152,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
         Suspending([this](auto&&, SuspendingEventArgs const& e) {
             shellLog::write("app: suspending");
+            soundSaid("as the app is suspended");
             session::setSuspended(true);
             if (shell_) shell_->suspending();
             // Windows freezes the app as it is: a database lock it held would keep the other apps' Play services waiting
@@ -201,6 +213,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         try {
             EnteredBackground([](auto&&, auto&&) {
                 shellLog::write("app: in the background; memory: " + platform::memorySummary());
+                soundSaid("as the app goes to the background");
                 session::setBackground(true);
             });
             LeavingBackground([](auto&&, auto&&) {

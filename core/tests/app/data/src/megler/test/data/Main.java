@@ -447,6 +447,7 @@ public class Main extends Activity {
         storage(run);
         battery();
         phoneEvents();
+        audioOutputs();
         connectivity();
         networkChanges();
         dnsServers();
@@ -3945,6 +3946,61 @@ public class Main extends Activity {
             public void onCallStateChanged(int state, String number) { Log.i("DataTest", "call-listener " + state + " " + number); }
         }, android.telephony.PhoneStateListener.LISTEN_CALL_STATE);
         Log.i("DataTest", "phone-ready token=" + token);
+    }
+
+    /**
+     * Where the sound goes, which the test's C side changes as the shell would once this says it is ready (megler_set_audio_output):
+     * a receiver of ACTION_AUDIO_BECOMING_NOISY and of the sticky ACTION_HEADSET_PLUG, and an AudioDeviceCallback, each heard a
+     * line with what AudioManager says then. The C side checks them (audio_output_changes).
+     */
+    private void audioOutputs() {
+        final android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        android.content.IntentFilter filter = new android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        filter.addAction(android.media.AudioManager.ACTION_HEADSET_PLUG);
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                if (android.media.AudioManager.ACTION_HEADSET_PLUG.equals(intent.getAction()))
+                    Log.i("DataTest", "audio-plug state=" + intent.getIntExtra("state", -1) + " name=" + intent.getStringExtra("name") + " microphone=" + intent.getIntExtra("microphone", -1) + where);
+                else Log.i("DataTest", "audio-noisy wired=" + am.isWiredHeadsetOn() + " a2dp=" + am.isBluetoothA2dpOn() + where);
+            }
+        }, filter);
+        am.registerAudioDeviceCallback(new android.media.AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) {
+                Log.i("DataTest", "audio-added " + devices(added) + " wired=" + am.isWiredHeadsetOn() + " a2dp=" + am.isBluetoothA2dpOn() + " routed=" + routed(am));
+            }
+            @Override
+            public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { Log.i("DataTest", "audio-removed " + devices(removed)); }
+        }, null);
+        android.content.Intent sticky = registerReceiver(null, new android.content.IntentFilter(android.media.AudioManager.ACTION_HEADSET_PLUG));
+        Log.i("DataTest", "audio-out-ready wired=" + am.isWiredHeadsetOn() + " sticky=" + (sticky == null ? "null" : String.valueOf(sticky.getIntExtra("state", -1)))
+                          + " outputs=" + devices(am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)));
+    }
+
+    /** Where media's sound goes, as AudioManager.getAudioDevicesForAttributes (Android 13's, by reflection) says it. */
+    private static String routed(android.media.AudioManager am) {
+        try {
+            android.media.AudioAttributes media = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+            java.util.List<?> list = (java.util.List<?>) android.media.AudioManager.class.getMethod("getAudioDevicesForAttributes", android.media.AudioAttributes.class).invoke(am, media);
+            return devices(list.toArray(new android.media.AudioDeviceInfo[0]));
+        } catch (Exception e) {
+            return String.valueOf(e);
+        }
+    }
+
+    /** Devices as a line: each its type, "in" for an input, and the name of one that is not the phone's own. */
+    private static String devices(android.media.AudioDeviceInfo[] list) {
+        StringBuilder b = new StringBuilder();
+        for (android.media.AudioDeviceInfo d : list) {
+            int t = d.getType();
+            if (b.length() > 0) b.append(',');
+            b.append(t).append(d.isSink() ? "" : "in");
+            if (t != android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE && t != android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER && t != android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC)
+                b.append('/').append(d.getProductName());
+        }
+        return b.toString();
     }
 
     /** A network's netId, from its handle (getNetId is hidden in the SDK's android.jar). */
