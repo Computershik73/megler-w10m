@@ -2108,7 +2108,119 @@ void mg_map_close(mg_map *m)
 struct mg_sock {
     int fd;
     int family, type;
+#if defined(__QNXNTO__)
+    struct mg_sock *peer;              /* the other end of a loopback connection in this process (pair_*), or NULL */
+    struct mg_sock *next_waiting;      /* in g_pair_waiting while its connection may be accepted here */
+    u8 local[16];                      /* its own address, as pair_key makes it, while waiting */
+    u16 local_port;
+#endif
 };
+
+#if defined(__QNXNTO__)
+/*
+ * Loopback connections within the process. Linux puts what is sent over loopback TCP in the receiver's queue before send
+ * returns; QNX's io-pkt does it on a thread of its own a moment later, so code that sends and at once asks whether the
+ * other end is readable (a select over both, mg_net_tests.c:896) is told no. Both ends of such a connection are known
+ * here when both are this process's: a connect to a loopback address leaves the socket waiting (g_pair_waiting) with its
+ * own address, and an accept whose peer is that address pairs the two. A send on one of a pair then waits, at most 20 ms
+ * and usually a few microseconds, until the other end is readable -- as Linux has it by then.
+ */
+static pthread_mutex_t g_pair_lock = PTHREAD_MUTEX_INITIALIZER;
+static mg_sock *g_pair_waiting;
+
+/* An address as one key: IPv4 and IPv4 mapped into IPv6 alike; false for one that is not loopback. */
+static bool pair_key(const struct sockaddr *sa, u8 key[16], u16 *port)
+{
+    memset(key, 0, 16);
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)sa;
+        memcpy(key + 12, &a->sin_addr, 4);
+        *port = a->sin_port;
+        return key[12] == 127;
+    }
+    if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)sa;
+        static const u8 mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff }, one[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+        *port = a->sin6_port;
+        if (!memcmp(&a->sin6_addr, mapped, 12)) {
+            memcpy(key + 12, (const u8 *)&a->sin6_addr + 12, 4);
+            return key[12] == 127;
+        }
+        memcpy(key, &a->sin6_addr, 16);
+        return !memcmp(key, one, 16);
+    }
+    return false;
+}
+
+static void pair_unwait_locked(mg_sock *k)
+{
+    mg_sock **at;
+    for (at = &g_pair_waiting; *at; at = &(*at)->next_waiting)
+        if (*at == k) {
+            *at = k->next_waiting;
+            k->next_waiting = NULL;
+            return;
+        }
+}
+
+/* After a connect of a stream socket: waiting to be paired, when it went to a loopback address. */
+static void pair_connecting(mg_sock *k, const struct sockaddr *to)
+{
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    u8 key[16];
+    u16 port;
+    if (k->type != MG_SOCK_STREAM || !pair_key(to, key, &port)) return;
+    if (getsockname(k->fd, (struct sockaddr *)&ss, &len) != 0 || !pair_key((const struct sockaddr *)&ss, k->local, &k->local_port)) return;
+    pthread_mutex_lock(&g_pair_lock);
+    pair_unwait_locked(k);
+    k->next_waiting = g_pair_waiting;
+    g_pair_waiting = k;
+    pthread_mutex_unlock(&g_pair_lock);
+}
+
+/* An accepted connection whose peer is a socket of this process waiting: the two paired. */
+static void pair_accepted(mg_sock *a, const struct sockaddr *peer)
+{
+    u8 key[16];
+    u16 port;
+    mg_sock *k;
+    if (a->type != MG_SOCK_STREAM || !pair_key(peer, key, &port)) return;
+    pthread_mutex_lock(&g_pair_lock);
+    for (k = g_pair_waiting; k; k = k->next_waiting)
+        if (k->local_port == port && !memcmp(k->local, key, 16)) {
+            pair_unwait_locked(k);
+            k->peer = a;
+            a->peer = k;
+            break;
+        }
+    pthread_mutex_unlock(&g_pair_lock);
+}
+
+static void pair_forget(mg_sock *k)
+{
+    pthread_mutex_lock(&g_pair_lock);
+    pair_unwait_locked(k);
+    if (k->peer) k->peer->peer = NULL;
+    k->peer = NULL;
+    pthread_mutex_unlock(&g_pair_lock);
+}
+
+/* After a send on one of a pair: the other end readable, or 20 ms gone. */
+static void pair_delivered(mg_sock *k)
+{
+    struct pollfd p;
+    int fd = -1;
+    pthread_mutex_lock(&g_pair_lock);
+    if (k->peer) fd = k->peer->fd;
+    pthread_mutex_unlock(&g_pair_lock);
+    if (fd < 0) return;
+    p.fd = fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    (void)poll(&p, 1, 20);
+}
+#endif
 
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
@@ -2427,6 +2539,7 @@ void mg_sock_close(mg_sock *k)
 {
     if (!k) return;
 #if defined(__QNXNTO__)
+    pair_forget(k);
     watch_del(k->fd);
 #else
     if (g_watch_fd >= 0) epoll_ctl(g_watch_fd, EPOLL_CTL_DEL, k->fd, NULL);
@@ -2473,7 +2586,15 @@ mg_sock *mg_sock_accept(mg_sock *k, mg_sockaddr *peer, int *err)
         return NULL;
     }
     if (peer) addr_from_native((const struct sockaddr *)&ss, len, peer);
+#if defined(__QNXNTO__)
+    {
+        mg_sock *a = sock_wrap(fd, k->family, k->type);
+        if (a) pair_accepted(a, (const struct sockaddr *)&ss);
+        return a;
+    }
+#else
     return sock_wrap(fd, k->family, k->type);
+#endif
 }
 
 bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
@@ -2488,8 +2609,16 @@ bool mg_sock_connect(mg_sock *k, const mg_sockaddr *a, int *err)
         *err = MG_NE_AFNOSUPPORT;
         return false;
     }
-    if (connect(k->fd, (const struct sockaddr *)&ss, len) == 0) return true;
+    if (connect(k->fd, (const struct sockaddr *)&ss, len) == 0) {
+#if defined(__QNXNTO__)
+        pair_connecting(k, (const struct sockaddr *)&ss);
+#endif
+        return true;
+    }
     *err = net_err(errno);
+#if defined(__QNXNTO__)
+    if (errno == EINPROGRESS) pair_connecting(k, (const struct sockaddr *)&ss);
+#endif
     return false;
 }
 
@@ -2512,6 +2641,9 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
         return -1;
     }
+#if defined(__QNXNTO__)
+    if (r > 0 && k->peer) pair_delivered(k);
+#endif
     return (i32)r;
 }
 
