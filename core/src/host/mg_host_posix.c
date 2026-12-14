@@ -52,6 +52,7 @@
 #include <sys/neutrino.h>
 #include <sys/procfs.h>
 #include <sys/procmgr.h>
+#include <sys/iomsg.h>
 #include <sys/storage.h>
 #include <sys/syspage.h>
 #include <utime.h>
@@ -1811,45 +1812,130 @@ bool mg_path_set_writable(const char *path, bool writable, int *err)
     return true;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * A directory's descriptor, a foreign one's from its owner: MG_E_NOTDIR when what is there is no directory (an open of a
+ * file succeeds here, where opendir would have refused it).
+ */
+static int qnx_dir_open(const char *path, bool foreign, int *err)
+{
+    struct stat s;
+    int dfd = foreign ? foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err) : open(path, O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) {
+        if (!foreign) SET_ERR();
+        return -1;
+    }
+    if (fstat(dfd, &s) == 0 && !S_ISDIR(s.st_mode)) {
+        close(dfd);
+        if (err) *err = MG_E_NOTDIR;
+        return -1;
+    }
+    return dfd;
+}
+
+typedef void (*qnx_entry_fn)(const char *name, const mg_stat *st, void *ctx);
+
+/*
+ * Each entry of a directory but . and .., with its stat (NULL for one gone meanwhile): QNX 6.6 has no fstatat, but a read
+ * of a directory's descriptor with _readx(_IO_XFLAG_DIR_EXTRA_HINT) brings each entry's stat along after its name
+ * (struct dirent_extra_stat; the QNX6 file system gives _DTYPE_LSTAT for every entry, measured: probe/dirextra.c). An
+ * entry without one, or a link (an lstat, where the entry's target is wanted), is asked by its path: through its owner
+ * for a foreign folder. A foreign name is given back as the app named it (mg_name_from_host).
+ */
+static void qnx_dir_each(int dfd, const char *path, bool foreign, qnx_entry_fn fn, void *ctx)
+{
+    u64 buf[1024];
+    ssize_t n;
+    while ((n = _readx(dfd, buf, sizeof buf, _IO_XTYPE_NONE | _IO_XFLAG_DIR_EXTRA_HINT, NULL, 0)) > 0) {
+        ssize_t off = 0;
+        off_t prev = -1, before;
+        while (off < n) {
+            struct dirent *d = (struct dirent *)((u8 *)buf + off);
+            struct dirent_extra *x;
+            const struct stat *got = NULL;
+            mg_stat st;
+            bool have = false;
+            char *name;
+            if (d->d_reclen <= 0) break;
+            off += d->d_reclen;
+            /* (A seek to an entry's d_offset reads on from the entry after it: the one before's is where this one is.) */
+            before = prev;
+            prev = d->d_offset;
+            if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) continue;
+            for (x = _DEXTRA_FIRST(d); _DEXTRA_VALID(x, d); x = _DEXTRA_NEXT(x)) {
+                const struct stat *xs = &((const struct dirent_extra_stat *)x)->d_stat;
+                if (x->d_type == _DTYPE_STAT || (x->d_type == _DTYPE_LSTAT && !S_ISLNK(xs->st_mode))) {
+                    got = xs;
+                    break;
+                }
+            }
+            /*
+             * The last entry of a read can come without its stat, when the buffer had no room left for it (measured: one
+             * in 300). Read again from that entry instead, where it comes first and whole (measured: probe/dirextra.c).
+             */
+            if (!got && off == n && before >= 0 && lseek(dfd, before, SEEK_SET) == before) break;
+            memset(&st, 0, sizeof(st));
+            if (got) {
+                fill_stat(got, &st);
+                have = true;
+            } else if (foreign) {
+                char sub[PATH_MAX];
+                int se = 0;
+                have = (size_t)snprintf(sub, sizeof sub, "%s/%s", path, d->d_name) < sizeof sub && mg_path_stat(sub, &st, &se);
+            } else {
+                struct stat s;
+                if (qnx_stat_in(path, d->d_name, &s) == 0) {
+                    fill_stat(&s, &st);
+                    have = true;
+                }
+            }
+            name = mg_strdup(d->d_name);
+            if (foreign) mg_name_from_host(name);
+            fn(name, have ? &st : NULL, ctx);
+            free(name);
+        }
+    }
+}
+
+typedef struct { mg_dir_cb cb; void *user; } list_ctx;
+static void list_entry(const char *name, const mg_stat *st, void *ctx)
+{
+    list_ctx *c = (list_ctx *)ctx;
+    c->cb(name, st && st->is_dir, c->user);
+}
+
+typedef struct { mg_dir_stat_cb cb; void *user; } list_stat_ctx;
+/* (An entry gone between the read and its stat is left out, as Linux's fstatat leaves it.) */
+static void list_stat_entry(const char *name, const mg_stat *st, void *ctx)
+{
+    list_stat_ctx *c = (list_stat_ctx *)ctx;
+    mg_stat copy;
+    if (!st) return;
+    copy = *st;
+    if (copy.is_dir) copy.size = 0;
+    c->cb(name, &copy, c->user);
+}
+#endif
+
 bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
 {
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
 #if defined(__QNXNTO__)
-    /* QNX 6.6 has no fdopendir. A foreign directory is read straight from the
-     * brokered fd (QNX returns struct dirent records on read() of a dir fd);
-     * each entry is stat'd back through the broker by its sub-path. */
-    if (foreign) {
-        mg_stat chk; int ce = 0;
-        int dfd;
-        char buf[4096];
-        ssize_t n;
-        if (mg_path_stat(path, &chk, &ce) && !chk.is_dir) { if (err) *err = MG_E_NOTDIR; return false; }
-        dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+    {
+        /* QNX 6.6 has no fdopendir and no fstatat: the directory's descriptor read whole (qnx_dir_each). */
+        list_ctx c;
+        int dfd = qnx_dir_open(path, foreign, err);
         if (dfd < 0) return false;
-        while ((n = read(dfd, buf, sizeof buf)) > 0) {
-            int off = 0;
-            while (off < (int)n) {
-                struct dirent *e2 = (struct dirent *)(buf + off);
-                if (e2->d_reclen <= 0) { off = (int)n; break; }
-                if (strcmp(e2->d_name, ".") && strcmp(e2->d_name, "..")) {
-                    char sub[PATH_MAX]; mg_stat st; int se = 0; char *name;
-                    bool is_dir = (size_t)snprintf(sub, sizeof sub, "%s/%s", path, e2->d_name) < sizeof sub
-                                  && mg_path_stat(sub, &st, &se) && st.is_dir;
-                    name = mg_strdup(e2->d_name);
-                    mg_name_from_host(name);
-                    cb(name, is_dir, user);
-                    free(name);
-                }
-                off += e2->d_reclen;
-            }
-        }
+        c.cb = cb;
+        c.user = user;
+        qnx_dir_each(dfd, path, foreign, list_entry, &c);
         close(dfd);
         return true;
     }
-    d = opendir(path);
-    if (!d) { SET_ERR(); return false; }
+    (void)d;
+    (void)e;
 #else
     if (foreign) {
         /* A foreign directory is read through the descriptor its owner hands over, which the DIR then owns. */
@@ -1905,46 +1991,32 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
 #if defined(__QNXNTO__)
-    /* Foreign dir: no fdopendir on QNX; read the brokered fd and stat each
-     * entry (and the directory itself) back through the broker. */
-    if (foreign) {
-        int dfd;
-        char buf[4096];
-        ssize_t n;
-        mg_stat self;
-        int se = 0;
-        if (mg_path_stat(path, &self, &se) && !self.is_dir) { if (err) *err = MG_E_NOTDIR; return false; }
-        dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+    {
+        /*
+         * QNX: the directory itself by its descriptor, the entries' stats from one read of it (qnx_dir_each) -- a foreign
+         * folder's owner is asked once, for the descriptor, as fdopendir and fstatat let Linux do it.
+         */
+        struct stat s;
+        mg_stat st;
+        list_stat_ctx c;
+        int dfd = qnx_dir_open(path, foreign, err);
         if (dfd < 0) return false;
-        if (mg_path_stat(path, &self, &se)) {
-            self.size = 0;
-            if (!self.id) self.id = 1;
-            cb(".", &self, user);
+        if (fstat(dfd, &s) == 0) {
+            memset(&st, 0, sizeof(st));
+            fill_stat(&s, &st);
+            st.size = 0;
+            st.id = (u64)s.st_ino ^ ((u64)s.st_dev << 40);
+            if (!st.id) st.id = 1;
+            cb(".", &st, user);
         }
-        while ((n = read(dfd, buf, sizeof buf)) > 0) {
-            int off = 0;
-            while (off < (int)n) {
-                struct dirent *e2 = (struct dirent *)(buf + off);
-                if (e2->d_reclen <= 0) { off = (int)n; break; }
-                if (strcmp(e2->d_name, ".") && strcmp(e2->d_name, "..")) {
-                    char sub[PATH_MAX]; mg_stat st; int se2 = 0; char *name;
-                    if ((size_t)snprintf(sub, sizeof sub, "%s/%s", path, e2->d_name) < sizeof sub
-                        && mg_path_stat(sub, &st, &se2)) {
-                        if (st.is_dir) st.size = 0;
-                        name = mg_strdup(e2->d_name);
-                        mg_name_from_host(name);
-                        cb(name, &st, user);
-                        free(name);
-                    }
-                }
-                off += e2->d_reclen;
-            }
-        }
+        c.cb = cb;
+        c.user = user;
+        qnx_dir_each(dfd, path, foreign, list_stat_entry, &c);
         close(dfd);
         return true;
     }
-    d = opendir(path);
-    if (!d) { SET_ERR(); return false; }
+    (void)d;
+    (void)e;
 #else
     if (foreign) {
         int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
