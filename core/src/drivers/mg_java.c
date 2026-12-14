@@ -4484,9 +4484,34 @@ static void push_event(int phase, int id, i32 x, i32 y)
     mg_lock_release(&J.lock);
 }
 
+/*
+ * The flag trace-input: each finger as the shell gives it (megler_touch), in the surface's pixels, with the surface's size and
+ * turn -- moves at most every 100 ms, 4000 lines at most. A tap in each corner of the screen should read near 0,0 and the
+ * surface's width and height less one; the app's side is said where it takes the event (ndk/mg_ndk.c, megler.ViewRoot).
+ */
+static void trace_touch(int phase, int pointer_id, float x, float y)
+{
+    static int on = -1, lines;
+    static i64 last_move;
+    static const char *const phases[] = { "down", "moves", "up", "cancelled" };
+    i64 now = (i64)mg_time_monotonic_ns();
+    mg_surface s;
+    if (on < 0) on = mg_flag("trace-input") ? 1 : 0;
+    if (!on || lines >= 4000) return;
+    if (phase == EV_MOVE) {
+        if (now - last_move < 100000000) return;
+        last_move = now;
+    }
+    lines++;
+    mg_run_surface(&s);
+    mg_info("input: from the shell, finger %d %s at %.1f,%.1f on a surface %dx%d turned %d degrees", pointer_id, phases[phase - EV_DOWN],
+            (double)x, (double)y, s.width, s.height, s.rotation * 90);
+}
+
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
     if (phase < EV_DOWN || phase > EV_CANCEL) return;
+    trace_touch(phase, pointer_id, x, y);
     /* A finger on the app: a Back after it is the app's again, whatever it said of going to the back before. */
     if (phase == EV_DOWN && B.ready == 2 && B.late_ns) {
         mg_lock_acquire(&B.lock);

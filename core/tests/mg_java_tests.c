@@ -3984,7 +3984,11 @@ static void natives_activity(const int tap_at[2])
     static const char *const order[] = { "I/NativesActivity: Java onCreate", "I/NativesActivity: onCreate sdk=", "I/NativesActivity: onStart",
                                          "I/NativesActivity: onResume" };
     int line, at = 0, i, w = 0, h = 0, x, y;
-    char text[200];
+    char text[200], *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/trace-input", flags);
+    /* The flag trace-input from here on: read where the activity lays out and where its native code takes its first event. */
+    mg_path_mkdirs(flags);
+    CHECK(mg_file_write_all(flag, "", 0));
+    free(flags);
     tap(tap_at[0], tap_at[1]);
     for (i = 0; i < (int)MG_COUNT(order); i++) expect_line(order[i], &at, 60);
     /* Then, as the window is added and laid out: its input queue, its surface's window, its focus. */
@@ -4012,6 +4016,26 @@ static void natives_activity(const int tap_at[2])
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
     CHECK(wait_line(text, 0, 30) >= 0);
+    /* And off the middle, where a turned or mirrored axis would show (Minecraft's touches on a Lumia 950 XL in landscape did not
+       land where the finger was): AMotionEvent_getX and _getY are the window's pixels the shell gave, as Android's. */
+    x = g_screen_w / 4 + 3;
+    y = g_screen_h * 3 / 4 + 5;
+    tap(x, y);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch down at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    /* The flag's lines: the event as the library took it from its queue, and the activity's content and root in its window. */
+    snprintf(text, sizeof(text), "input: the app took DOWN of pointer index 0 (source 0x1002, device ");
+    line = wait_line(text, 0, 30);
+    CHECK(line >= 0 && strstr(line_at(line), " ms in its queue: id 1 at "));
+    snprintf(text, sizeof(text), " at %d.0,%d.0", x, y);
+    CHECK(find_line(text, 0) >= 0 && strstr(line_at(find_line(text, 0)), "input: the app took DOWN"));
+    snprintf(text, sizeof(text), "the window's root %dx%d", w, h);
+    line = find_line("I/Megler: NativeActivity megler.test.natives.Glue: its content at ", 0);
+    CHECK(line >= 0 && strstr(line_at(line), text));
+    mg_path_remove(flag, NULL);
+    free(flag);
     megler_back(400, 10000);
     at = find_line("I/NativesActivity: touch up at ", 0);
     expect_line("I/NativesActivity: key 4 down, not handled", &at, 30);
