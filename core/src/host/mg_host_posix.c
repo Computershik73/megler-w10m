@@ -1561,9 +1561,12 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
      * brokered fd (QNX returns struct dirent records on read() of a dir fd);
      * each entry is stat'd back through the broker by its sub-path. */
     if (foreign) {
-        int dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+        mg_stat chk; int ce = 0;
+        int dfd;
         char buf[4096];
         ssize_t n;
+        if (mg_path_stat(path, &chk, &ce) && !chk.is_dir) { if (err) *err = MG_E_NOTDIR; return false; }
+        dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
         if (dfd < 0) return false;
         while ((n = read(dfd, buf, sizeof buf)) > 0) {
             int off = 0;
@@ -1645,11 +1648,13 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     /* Foreign dir: no fdopendir on QNX; read the brokered fd and stat each
      * entry (and the directory itself) back through the broker. */
     if (foreign) {
-        int dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+        int dfd;
         char buf[4096];
         ssize_t n;
         mg_stat self;
         int se = 0;
+        if (mg_path_stat(path, &self, &se) && !self.is_dir) { if (err) *err = MG_E_NOTDIR; return false; }
+        dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
         if (dfd < 0) return false;
         if (mg_path_stat(path, &self, &se)) {
             self.size = 0;
