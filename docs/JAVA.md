@@ -3162,7 +3162,25 @@ no native code or has it for 32-bit ARM.
   first 32 axes, which `AInputEvent_getSource`, `AMotionEvent_getAxisValue`,
   `AMotionEvent_getButtonState`, `AMotionEvent_getToolType` and the rest answer.
   The native-activity driver takes `megler_device_key` and `megler_gamepad_axes`
-  the same way.
+  the same way. Its pointers are the window's pixels, as the views' are: what
+  the shell gave (`megler_touch`, the surface's pixels with y down) less the
+  window's place, never turned or scaled for the display's rotation -- the
+  surface is already the turned screen's. The flag `trace-input` follows a touch
+  through: the shell's finger as the driver got it (`input: from the shell,
+  finger 0 down at 1874.0,212.0 on a surface 2560x1440 turned 90 degrees`), the
+  window ViewRoot gave it to and where in it (`D/Touch: ACTION_DOWN ... -> window
+  ...`), and the event as native code took it from its queue with what
+  `AMotionEvent_getX`/`_getY` answer and how long it waited there (`input: the
+  app took DOWN of pointer index 0 (source 0x1002, device ...), 3 ms in its
+  queue: id 0 at 1874.0,212.0`), moves at most every 100 ms; and a
+  NativeActivity's content and its window's root as they are laid out
+  (`I/Megler: NativeActivity ...: its content at 0,0 2560x1440 in its window,
+  the window's root 2560x1440`) -- Minecraft's MainActivity tells its native code
+  its touches' frame from that root's layout listener (`nativeResize`). A tap in
+  each corner of the screen reads near 0,0 and the surface's size less one in
+  the first. The natives app's NativeActivity is tapped in its middle and off
+  it (a tap in the middle hides a swapped or mirrored axis) with the flag on, and
+  the test checks the coordinates its library read and the flag's lines.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the

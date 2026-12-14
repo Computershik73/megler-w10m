@@ -1510,7 +1510,7 @@ public final class ViewRoot implements ViewParent {
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
         boolean h = r.mView.dispatchTouchEvent(l);
-        if (TOUCH_LOG && am != MotionEvent.ACTION_MOVE)
+        if (touchLog() && am != MotionEvent.ACTION_MOVE)
             android.util.Log.d("Touch", MotionEvent.actionToString(am) + " " + l.getX() + "," + l.getY() + " -> window " + r.mView.getClass().getName() + " at " + r.mX + "," + r.mY + " " + r.mW + "x" + r.mH + ": " + (h ? "handled" : "not handled") + ", under it " + deepest(r.mView, l.getX(), l.getY()));
         if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) sTouchTarget = null;
         return h;
@@ -1554,7 +1554,13 @@ public final class ViewRoot implements ViewParent {
         }
         return null;
     }
-    private static final boolean TOUCH_LOG = System.getenv("TL_TOUCH_LOG") != null;
+    /* Each touch's window and where in it (not the moves): the tests' TL_TOUCH_LOG, or the flag trace-input, whose lines from the core
+       say what the shell gave and what an app's native code took from its input queue (ndk/mg_ndk.c). */
+    private static int sTouchLog = -1;
+    private static boolean touchLog() {
+        if (sTouchLog < 0) sTouchLog = System.getenv("TL_TOUCH_LOG") != null || Native.flag("trace-input") ? 1 : 0;
+        return sTouchLog > 0;
+    }
     private static String deepest(View v, float x, float y) {
         String path = v.getClass().getSimpleName();
         while (v instanceof android.view.ViewGroup) {

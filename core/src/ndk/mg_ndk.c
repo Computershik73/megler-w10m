@@ -676,6 +676,51 @@ static void g_iq_detach(mg_input_queue *q)
 }
 static int g_iq_has_events(mg_input_queue *q) { return q ? (q->count > 0) : -1; }
 
+/*
+ * The flag trace-input: each event as native code takes it from its queue (AInputQueue_getEvent), with what its
+ * AMotionEvent_getX and _getY answer for each pointer -- the window's pixels, as Android's -- and how long it waited there.
+ * Moves at most every 100 ms, 4000 lines at most. With megler.ViewRoot's line for the window a touch went to and the Java
+ * driver's for what the shell gave (drivers/mg_java.c), it says where a game's touch was lost or moved: Minecraft's on a
+ * Lumia 950 XL in landscape did not land where the finger was.
+ */
+static int g_trace_input = -1;
+static i64 g_trace_input_move_ns;
+static int g_trace_input_lines;
+
+static const char *motion_action_name(int action)
+{
+    static const char *const names[] = { "DOWN", "UP", "MOVE", "CANCEL", "OUTSIDE", "POINTER_DOWN", "POINTER_UP", "HOVER_MOVE",
+                                         "SCROLL", "HOVER_ENTER", "HOVER_EXIT", "BUTTON_PRESS", "BUTTON_RELEASE" };
+    action &= 0xff;
+    return action < (int)MG_COUNT(names) ? names[action] : "?";
+}
+
+static void trace_input_taken(const g_input_event *e)
+{
+    char text[600];
+    size_t n;
+    int i;
+    i64 now = (i64)mg_time_monotonic_ns();
+    if (g_trace_input < 0) g_trace_input = mg_flag("trace-input") ? 1 : 0;
+    if (!g_trace_input || g_trace_input_lines >= 4000) return;
+    if (e->type == EV_MOTION && (e->action & 0xff) == 2) {
+        if (now - g_trace_input_move_ns < 100000000) return;
+        g_trace_input_move_ns = now;
+    }
+    g_trace_input_lines++;
+    if (e->type != EV_MOTION) {
+        mg_info("input: the app took key %d %s (source 0x%x, device %d), %d ms in its queue", e->keycode, e->action == 0 ? "down" : "up",
+                e->full ? e->source : 0x101, e->full ? e->device : 1, (int)((now - e->event_time) / 1000000));
+        return;
+    }
+    n = (size_t)snprintf(text, sizeof(text), "input: the app took %s of pointer index %d (source 0x%x, device %d), %d ms in its queue:",
+                         motion_action_name(e->action), (e->action >> 8) & 0xff, e->full ? e->source : 0x1002, e->full ? e->device : 1,
+                         (int)((now - e->event_time) / 1000000));
+    for (i = 0; i < e->pointer_count && n < sizeof(text) - 40; i++)
+        n += (size_t)snprintf(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
+    mg_info("%s", text);
+}
+
 static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 {
     g_input_event *e = NULL;
@@ -690,6 +735,7 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
     }
     mg_lock_release(&q->lock);
     if (!e) return -1;
+    trace_input_taken(e);
     *out = e;
     return 0;
 }

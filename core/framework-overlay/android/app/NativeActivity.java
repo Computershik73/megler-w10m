@@ -189,6 +189,13 @@ public class NativeActivity extends Activity implements SurfaceHolder.Callback2,
         mNativeContentView.getLocationInWindow(mLocation);
         int w = mNativeContentView.getWidth(), h = mNativeContentView.getHeight();
         if (mLocation[0] != mLastContentX || mLocation[1] != mLastContentY || w != mLastContentWidth || h != mLastContentHeight) {
+            if (megler.Native.flag("trace-input")) {
+                // (The flag trace-input: the content's place in the window and the window's root, which Minecraft's MainActivity
+                // tells its native code the size of from its layout listener -- the size its touches are read against.)
+                View root = mNativeContentView.getRootView();
+                android.util.Log.i("Megler", "NativeActivity " + getClass().getName() + ": its content at " + mLocation[0] + "," + mLocation[1]
+                        + " " + w + "x" + h + " in its window, the window's root " + root.getWidth() + "x" + root.getHeight());
+            }
             mLastContentX = mLocation[0];
             mLastContentY = mLocation[1];
             mLastContentWidth = w;
