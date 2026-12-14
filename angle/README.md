@@ -123,3 +123,24 @@ after its draws as dynamic. It was made for a loading screen that ran at seven
 frames a second, which turned out to be the shell composing the window from
 frames read back, not ANGLE's buffers; with it and without it a race ran the
 same, and it is gone.)
+
+- `0008-cube-map-storage-of-its-levels.patch` -- `TextureD3D.cpp`. A cube map
+  whose faces have level zero alone -- `glTexImage2D` or `glCompressedTexImage2D`
+  of level 0 for each face, as Unity makes a reflection cube, its
+  `GL_TEXTURE_MAX_LEVEL` 0 -- was given storage of a whole mipmap chain, of
+  which one level is defined, and sampled through a view of that first level.
+  On the HP Elite x3 the Adreno 530's Direct3D 11 driver hung on the first draw
+  that read such a cube: `DXGI_ERROR_DEVICE_HUNG` some 2.5 s after it, every
+  context lost, and Unity, its programs failing to link from then on, drew only
+  what it had linked before (Subway Surfers' reflective trains, 0.1.0.888-891).
+  The cube's format did not matter (BC1 by ANGLE's lossy ETC2 decode, RGBA8
+  decoded from ETC2), and `zeroMaxLodWorkaround`, which samples such a texture
+  from a copy of its level zero alone, avoided the hang -- but at 11_1 that
+  workaround broke other textures (the menu's text gone, a character drawn with
+  another texture). Now such a cube's storage is of its one level, as an app's
+  own one-level `glTexStorage2D` cube is; a level defined later, or made by
+  `glGenerateMipmap`, discards it for a whole chain, as a level beyond the
+  storage always did (`redefineImage`). Cube maps only: 2D textures of one
+  level drew as ever. `core/tests/mg_angle_windows.c` (`gl3_cube_levels`)
+  reads each face of such a cube, then a level given after it was drawn and a
+  level of a chain generated after it, on this PC's ANGLE.
