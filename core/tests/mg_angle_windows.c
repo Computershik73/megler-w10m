@@ -2812,6 +2812,163 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------------ textures of shared contexts */
+
+/*
+ * Two contexts sharing their textures, and a third sharing nothing, each making textures and drawing them, as Unity does
+ * (its loading thread's context shares the drawing one's; Subway Surfers on 0.1.0.891, ANGLE). The texture policy keeps
+ * what it knows of a texture by name in its share group's tables (mg_gltex.c's spaces, 3d22915b): A makes a texture of
+ * RGBA8 ETC2 EAC, 1024x1024, which goes to ANGLE halved as DXT5; B, sharing A's textures, gives part of it again
+ * (glCompressedTexSubImage2D: halved too, as the texture is) and makes one of its own; C, sharing nothing, makes a plain
+ * texture of the same name as A's. Each context then reads each texture it can see at its colours: A's corner given by
+ * B, its rest, B's own read in A, and C's own -- no error, no texture taken for another.
+ */
+static void ss_block(u8 *b, u8 r, u8 g, u8 bl)
+{
+    /* EAC alpha: base 255, multiplier 0 (every texel 255); ETC2 RGB: individual mode, both colours the same, table 0, indices 0 (+2). */
+    memset(b, 0, 16);
+    b[0] = 255;
+    b[8] = (u8)((r & 0xF0) | (r >> 4));
+    b[9] = (u8)((g & 0xF0) | (g >> 4));
+    b[10] = (u8)((bl & 0xF0) | (bl >> 4));
+}
+
+static void gl3_shared_textures(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_compressed)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (*fn_compressed_sub)(u32, i32, i32, i32, i32, i32, u32, i32, const void *);
+    typedef void (*fn_uniform2f)(i32, float, float);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision highp float; uniform sampler2D t; uniform vec2 uv; out vec4 o; void main() { o = texture(t, uv); }";
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_compressed compressed = (fn_compressed)mg_egl_resolve("glCompressedTexImage2D");
+    fn_compressed_sub compressed_sub = (fn_compressed_sub)mg_egl_resolve("glCompressedTexSubImage2D");
+    fn_uniform2f uniform2f = (fn_uniform2f)mg_egl_resolve("glUniform2f");
+    sa_gl g;
+    void **slots = (void **)&g, *a = NULL, *b = NULL, *c = NULL;
+    u32 tex_a = 0, tex_b = 0, tex_c = 0, errors = 0, e;
+    u8 *level = NULL, block[16], corner[16 * 16];
+    size_t i;
+    bool all, right;
+    struct { const char *what; void *ctx; u32 *tex; float u, v; u8 want[3]; } reads[] = {
+        { "A's texture's corner given by B, read in A", NULL, &tex_a, 0.004f, 0.004f, { 0x3A, 0xCE, 0x3A } },
+        { "A's texture's rest, read in A", NULL, &tex_a, 0.6f, 0.6f, { 0xCE, 0x3A, 0x3A } },
+        { "A's texture's corner, read in B", NULL, &tex_a, 0.004f, 0.004f, { 0x3A, 0xCE, 0x3A } },
+        { "B's texture, read in A", NULL, &tex_b, 0.5f, 0.5f, { 0x3A, 0x3A, 0xCE } },
+        { "C's texture of the same name as A's, read in C", NULL, &tex_c, 0.5f, 0.5f, { 0x80, 0x80, 0x20 } },
+    };
+    snprintf(r->scene, sizeof(r->scene), "textures of shared contexts");
+    if (level_9_3) return;
+    all = create && make_current && destroy_context && compressed && compressed_sub && uniform2f;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        return;
+    }
+    a = create(d, NULL, NULL, es3);
+    b = a ? create(d, NULL, a, es3) : NULL;
+    c = create(d, NULL, NULL, es3);
+    gl1_check(r, a && b && c, "the three contexts were not made");
+    level = (u8 *)malloc(1024 * 1024);
+    if (!a || !b || !c || !level) goto back;
+    /* A: 1024x1024 of RGBA8 ETC2 EAC, red. */
+    make_current(d, NULL, NULL, a);
+    ss_block(block, 0xCC, 0x33, 0x33);
+    for (i = 0; i < 256 * 256; i++) memcpy(level + i * 16, block, 16);
+    g.GenTextures(1, &tex_a);
+    g.BindTexture(0x0DE1, tex_a);
+    compressed(0x0DE1, 0, 0x9278, 1024, 1024, 0, 1024 * 1024, level);
+    g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+    while ((e = g.GetError()) != 0) errors++, gl1_say(r, "  A: glGetError 0x%x", (unsigned)e);
+    /* C, sharing nothing: a plain texture, most likely of the same name. */
+    make_current(d, NULL, NULL, c);
+    {
+        u8 px[4 * 4 * 4];
+        for (i = 0; i < 16; i++) px[i * 4] = 0x80, px[i * 4 + 1] = 0x80, px[i * 4 + 2] = 0x20, px[i * 4 + 3] = 255;
+        g.GenTextures(1, &tex_c);
+        g.BindTexture(0x0DE1, tex_c);
+        g.TexImage2D(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, px);
+        g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+        g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+    }
+    gl1_say(r, "  A's texture %u, C's %u (names are each share group's own)", tex_a, tex_c);
+    while ((e = g.GetError()) != 0) errors++, gl1_say(r, "  C: glGetError 0x%x", (unsigned)e);
+    /* B, sharing A's: A's corner (16x16) given again, green; a texture of its own, blue. */
+    make_current(d, NULL, NULL, b);
+    ss_block(block, 0x33, 0xCC, 0x33);
+    for (i = 0; i < 16; i++) memcpy(corner + i * 16, block, 16);
+    g.BindTexture(0x0DE1, tex_a);
+    compressed_sub(0x0DE1, 0, 0, 0, 16, 16, 0x9278, 16 * 16, corner);
+    ss_block(block, 0x33, 0x33, 0xCC);
+    for (i = 0; i < 256 * 256; i++) memcpy(level + i * 16, block, 16);
+    g.GenTextures(1, &tex_b);
+    g.BindTexture(0x0DE1, tex_b);
+    compressed(0x0DE1, 0, 0x9278, 1024, 1024, 0, 1024 * 1024, level);
+    g.TexParameteri(0x0DE1, 0x2801, 0x2600);
+    g.TexParameteri(0x0DE1, 0x2800, 0x2600);
+    while ((e = g.GetError()) != 0) errors++, gl1_say(r, "  B: glGetError 0x%x", (unsigned)e);
+    reads[0].ctx = a;
+    reads[1].ctx = a;
+    reads[2].ctx = b;
+    reads[3].ctx = a;
+    reads[4].ctx = c;
+    right = errors == 0;
+    for (i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+        u32 program, target = 0, fbo = 0, buffer = 0;
+        u8 px[4] = { 0, 0, 0, 0 };
+        int k;
+        bool ok = true;
+        make_current(d, NULL, NULL, reads[i].ctx);
+        program = sa_program(r, &g, vs, fs);
+        if (!program) {
+            right = false;
+            continue;
+        }
+        g.GenTextures(1, &target);
+        g.BindTexture(0x0DE1, target);
+        g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+        g.GenFramebuffers(1, &fbo);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+        g.Viewport(0, 0, 4, 4);
+        g.UseProgram(program);
+        g.ActiveTexture(0x84C0);
+        g.BindTexture(0x0DE1, *reads[i].tex);
+        g.Uniform1i(g.GetUniformLocation(program, "t"), 0);
+        uniform2f(g.GetUniformLocation(program, "uv"), reads[i].u, reads[i].v);
+        g.GenBuffers(1, &buffer);
+        sa_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(2, 2, 1, 1, 0x1908, 0x1401, px);
+        for (k = 0; k < 3; k++)
+            if (px[k] + 10 < reads[i].want[k] || px[k] > reads[i].want[k] + 10) ok = false;
+        e = g.GetError();
+        gl1_say(r, "  %s: %02x%02x%02x where %02x%02x%02x; glGetError 0x%x", reads[i].what, px[0], px[1], px[2], reads[i].want[0], reads[i].want[1],
+                reads[i].want[2], (unsigned)e);
+        if (!ok || e) right = false;
+        g.DeleteBuffers(1, &buffer);
+        g.DeleteFramebuffers(1, &fbo);
+        g.DeleteTextures(1, &target);
+        g.DeleteProgram(program);
+    }
+    gl1_check(r, right, "a texture of shared contexts read wrong, or a call of theirs refused");
+back:
+    free(level);
+    make_current(d, NULL, NULL, NULL);
+    if (b) destroy_context(d, b);
+    if (a) destroy_context(d, a);
+    if (c) destroy_context(d, c);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* ------------------------------------------------ OpenGL ES 3.2's names */
 
 /* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
@@ -3477,6 +3634,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);
     gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
+    gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
