@@ -460,7 +460,10 @@ registers, read or written, and where 31 is sp there -- ARMv8.0 to 8.4):
 - **blr x18**: x16 given the slot's value and x30 the site's own way back (adrp,
   add), then `br x16`: x16 is free at a call, AAPCS64's veneers may take it.
 - **br x18** of a jump table, as clang makes the dispatch (`ldrsw x18, [xB, xI,
-  lsl #2]; add x18, x18, xB; br x18`, the table found by xB's adrp and add, or
+  lsl #2]; add x18, x18, xB; br x18`, or with the table's address in x18 itself
+  and the entry loaded elsewhere, `ldrsw xT, [x18, xI, lsl #2]; add x18, xT,
+  x18`, as FreeType's switches in Minecraft's libminecraftpe.so have it; the
+  table found by xB's adrp and add, or
   the adr lld relaxes them into, its length by the `cmp wI, #n` before): the
   piece takes the lowest target from the slot's value and compares the rest by
   subtraction and cbz -- no flags -- to a branch to each. A value none of them
