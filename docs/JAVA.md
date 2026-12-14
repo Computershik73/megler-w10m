@@ -9324,6 +9324,29 @@ on a looper thread of its own and takes it back with `next()`.
   word, then the `CREATOR`), and Play Store's registration of apps with their
   `AppImportanceApiService` failed ("GUIL: Failed to register apps",
   0.1.0.836). The data app's step "framework-creators" reads them back so.
+- `android/service/credentials` (all thirteen of Android 14's value classes:
+  `BeginGetCredentialRequest`, `BeginGetCredentialOption`, `CallingAppInfo`,
+  `BeginGetCredentialResponse`, `CredentialEntry`, `Action`, `RemoteEntry`,
+  the create and clear ones) and `android/app/slice` (`Slice`, `SliceItem`,
+  `SliceSpec`), as Android's. The generated ones were signatures whose
+  constructors dropped what they were given (tools/list-stubs.py leaves
+  constructors out, so no "is a stub here" line said so): every getter said
+  null and every builder's `add...` was lost. Google Play services' credential
+  chooser (identitycredentials' `SignInCredentialChooserActivity`, which
+  androidx.credentials' `HiddenActivity` starts for "Sign in with Google" and
+  which runs in the app's process here) asks its credential provider
+  (`auth.api.identity.service.credentialprovider`) with a
+  `BeginGetCredentialRequest` in a Bundle, on Android 14 and later; the
+  provider read a null option id, threw a NullPointerException on its binder
+  thread (`alwr.d`) and never answered, and the chooser, which draws nothing
+  until it has the answer, stayed an empty full-screen window over Spotify's
+  sign-in that took every tap and handled none (0.1.0.902, a Lumia 950 XL,
+  until Back). The provider's answer comes back the same way, each credential
+  a `CredentialEntry` whose `Slice` holds its texts, times and PendingIntent.
+  The data app's step "credential-provider-values" sends both through a
+  Parcel. (`android.credentials`' own request classes are still signatures:
+  only Android 14's Credential Manager reads them, and here it answers "no
+  credential" before it would.)
 - `android/media/audiofx/AudioEffect.java`, the effect types
   (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
   9's and, for the haptic generator and the spatializer, Android 14's, where
