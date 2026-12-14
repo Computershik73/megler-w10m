@@ -647,7 +647,11 @@ drawing` line written out before each draw, so that the probe's step file ends w
 Direct3D 11 at all; at most eight); and
 `no-program-binary` (every program binary an app gives back refused, as a driver refuses another's after an update:
 the link fails, and the app links the program from its sources, which `dump-shaders` then catches; a line counts them;
-`ndk/mg_egl.c`, `program_binary`); and
+`ndk/mg_egl.c`, `program_binary`. Without the flag, a binary an app is given by `glGetProgramBinary` is marked as its
+ANGLE's -- its first 16 bytes, ANGLE's version, crossed with a key of libGLESv2.dll's link time and size and the features
+turned on and off -- and one of another ANGLE, or kept before the marking, is refused when given back: every ANGLE of
+Megler's says the same version, so Unity's shader cache had a program linked by whichever ANGLE first ran the game loaded
+by every later one; `binary_key`); and
 `no-shader-cache` (ANGLE's translated shaders not kept: since angle/0009-d3d-shader-cache.patch the app's display is made
 with ANGLE's `cacheCompiledShader`, each shader translated once and loaded from the app's `angle-cache` in every later context
 and start; with the flag every context translates its shaders again, as before; its linked programs are still kept, which

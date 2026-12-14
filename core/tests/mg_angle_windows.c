@@ -3044,7 +3044,8 @@ static const char *pb_line(const char *what)
  * gives the programs of its shader cache: with the flag dump-shaders the binary is written into the data folder's shaders\
  * and a line says ANGLE loaded it, and the program draws as the one it was taken from; with the flag no-program-binary too it
  * is refused as a driver refuses another's -- GL_LINK_STATUS false, no GL error, a line for it -- so that the app links it
- * from its sources.
+ * from its sources. The binary the app is given is marked as this ANGLE's (binary_key: its first 16 bytes crossed, the rest
+ * ANGLE's own), and ANGLE's own binary, unmarked -- one kept before, or by another ANGLE -- is refused when given back.
  */
 static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
 {
@@ -3129,6 +3130,27 @@ static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scen
         gl1_check(r, kept && size == (size_t)got, "the binary was not written into the data folder's shaders, whole");
         free(kept);
         mg_path_remove(path, NULL);
+    }
+    /* Marked: ANGLE's own binary differs in its first 16 bytes alone; given back unmarked, it is refused. */
+    {
+        fn_get_binary own = (fn_get_binary)mg_egl_host("glGetProgramBinary");
+        u8 *plain = (u8 *)malloc((size_t)got);
+        i32 plain_got = 0, ok = 1;
+        u32 plain_format = 0, other;
+        if (own && plain) own(program, got, &plain_got, &plain_format, plain);
+        gl1_check(r, own && plain && plain_got == got && memcmp(plain, bytes, 16) != 0 && !memcmp(plain + 16, bytes + 16, (size_t)got - 16),
+                  "the binary the app was given is not ANGLE's own with its first 16 bytes marked");
+        g_pb_count = 0;
+        mg_log_set_sink(pb_listen, NULL);
+        other = g.CreateProgram();
+        if (plain && plain_got == got) binary(other, plain_format, plain, plain_got);
+        mg_log_set_sink(g_oom_was, g_oom_was_user);
+        for (k = 0; k < g_pb_count; k++) gl1_say(r, "  %s", g_pb_lines[k]);
+        g.GetProgramiv(other, 0x8B82, &ok);
+        gl1_check(r, !ok && g.GetError() == 0, "ANGLE's own binary, unmarked, was loaded when given back, or an error was left");
+        gl1_check(r, pb_line("1 program binary of another ANGLE refused") != NULL, "no line that a binary of another ANGLE was refused");
+        g.DeleteProgram(other);
+        free(plain);
     }
     /* Both drawn: the same colour. */
     g.GenTextures(1, &target);

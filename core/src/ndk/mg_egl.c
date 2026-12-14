@@ -1085,18 +1085,25 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
  * is loaded; another ANGLE, or a folder without it (0.1.0.891 and before), and the folder is emptied first. Mesa's
  * freedreno keeps nothing here this way.
  */
-static void blob_stamp_check(void)
+/* Which libGLESv2.dll of ANGLE's this is, "libGLESv2.dll <link time> <size>"; false where the process's OpenGL ES is not one. */
+static bool angle_dll_stamp(char *out, size_t size)
 {
     const u8 *base = (const u8 *)g_lib_gles;
-    char path[700], want[80], *have;
-    size_t n = 0, w;
     u32 pe = 0, stamp = 0, image = 0;
-    if (!base || g_provider || g_mesa_loaded || base[0] != 'M' || base[1] != 'Z') return;
+    if (!base || g_provider || g_mesa_loaded || base[0] != 'M' || base[1] != 'Z') return false;
     memcpy(&pe, base + 0x3c, 4);
-    if (pe < 0x40 || pe > 4096 || memcmp(base + pe, "PE\0\0", 4)) return;
+    if (pe < 0x40 || pe > 4096 || memcmp(base + pe, "PE\0\0", 4)) return false;
     memcpy(&stamp, base + pe + 8, 4);                         /* IMAGE_FILE_HEADER.TimeDateStamp */
     memcpy(&image, base + pe + 24 + 56, 4);                   /* IMAGE_OPTIONAL_HEADER.SizeOfImage */
-    snprintf(want, sizeof(want), "libGLESv2.dll %08x %u", (unsigned)stamp, (unsigned)image);
+    snprintf(out, size, "libGLESv2.dll %08x %u", (unsigned)stamp, (unsigned)image);
+    return true;
+}
+
+static void blob_stamp_check(void)
+{
+    char path[700], want[80], *have;
+    size_t n = 0, w;
+    if (!angle_dll_stamp(want, sizeof(want))) return;
     w = strlen(want);
     snprintf(path, sizeof(path), "%s/angle.stamp", g_blob_dir);
     have = (char *)mg_file_read_all(path, &n);
@@ -5774,7 +5781,7 @@ static int g_dump_shaders = -1;
 static volatile i32 g_dump_lines;
 /* (The flag no-program-binary, and how many binaries it refused: below, program_binary.) */
 static int g_no_program_binary = -1;
-static volatile i32 g_binary_refused;
+static volatile i32 g_binary_refused, g_binary_foreign;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
@@ -5788,6 +5795,7 @@ void mg_egl_dump_shaders_again(void)
     g_dump_lines = 0;
     g_no_program_binary = -1;
     g_binary_refused = 0;
+    g_binary_foreign = 0;
     g_trace_params = -1;
     g_param_lines = 0;
     g_trace_draws = -1;
@@ -6632,6 +6640,78 @@ static bool no_program_binary_wanted(void)
     return g_no_program_binary > 0;
 }
 
+/*
+ * And every binary given to an app (glGetProgramBinary) says which ANGLE made it, and one of another ANGLE is refused when
+ * given back, as a driver refuses another driver's on Android after an update: its link fails and the app links the program
+ * from its sources. ANGLE refuses a binary of another version of itself by the version string it starts with, but
+ * gecko-w10m's build gives every ANGLE of Megler's the same one (ANGLE_PROGRAM_VERSION is made once from upstream's sources,
+ * the commit hash unknown), so a binary kept under an older package's ANGLE -- before a patch of angle/ that changes what a
+ * program is translated or compiled to, or under other angle-enable-* features -- was loaded by every later one as its own.
+ * Unity keeps them for good (its shader cache): Subway Surfers drew with programs whichever ANGLE first ran it had linked.
+ * So the first 16 bytes, that version, are given to the app crossed (XOR) with a key of this ANGLE's -- libGLESv2.dll's link
+ * time and size, as angle.stamp has them for ANGLE's own cache, and the features turned on and off for the app's display --
+ * and crossed back when given back: one of another ANGLE, or kept before this (its version plain), comes back as a version
+ * ANGLE does not know, and is refused. Not where the process's OpenGL ES is Mesa's or a test's (no key).
+ */
+typedef void (*fn_get_program_binary)(u32, i32, i32 *, u32 *, void *);
+static fn_get_program_binary h_get_program_binary[2];
+static const char *const k_get_program_binary_names[2] = { "glGetProgramBinary", "glGetProgramBinaryOES" };
+
+/* This ANGLE's key for its binaries (above); false where there is none. */
+static bool binary_key(u8 key[16])
+{
+    static volatile i32 state;              /* 0 not made yet, 1 made, 2 none */
+    static u8 made[16];
+    if (!state) {
+        const char *const *on = features_on();
+        char text[600];
+        size_t at, i;
+        int round;
+        if (!angle_dll_stamp(text, sizeof(text))) {
+            state = 2;
+            return false;
+        }
+        at = strlen(text);
+        for (i = 0; on && on[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " +%s", on[i]);
+        for (i = 0; k_app_features_off[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " -%s", k_app_features_off[i]);
+        if (at > sizeof(text) - 1) at = sizeof(text) - 1;
+        for (round = 0; round < 4; round++) {
+            u32 hash = 2166136261u ^ (0x9E3779B9u * (u32)(round + 1));
+            int b;
+            for (i = 0; i < at; i++) hash = (hash ^ (u8)text[i]) * 16777619u;
+            for (b = 0; b < 4; b++) {
+                const u8 byte = (u8)(hash >> (8 * b));
+                made[round * 4 + b] = byte ? byte : 0xA5;      /* none left plain */
+            }
+        }
+        state = 1;
+    }
+    if (state != 1) return false;
+    memcpy(key, made, 16);
+    return true;
+}
+
+static void binary_cross(u8 *bytes, const u8 key[16])
+{
+    int i;
+    for (i = 0; i < 16; i++) bytes[i] ^= key[i];
+}
+
+static void get_program_binary(int which, u32 program, i32 size, i32 *length, u32 *format, void *binary)
+{
+    /* (What ANGLE leaves alone it leaves alone here too: refused by its validation, neither is written.) */
+    i32 got = -1;
+    u32 fmt = 0xFFFFFFFFu;
+    u8 key[16];
+    h_get_program_binary[which](program, size, &got, &fmt, binary);
+    if (length && got != -1) *length = got;
+    if (format && fmt != 0xFFFFFFFFu) *format = fmt;
+    if (binary && fmt == GL_PROGRAM_BINARY_ANGLE_ && got >= 16 && got <= size && binary_key(key)) binary_cross((u8 *)binary, key);
+}
+
+static void w_get_program_binary0(u32 program, i32 size, i32 *length, u32 *format, void *binary) { get_program_binary(0, program, size, length, format, binary); }
+static void w_get_program_binary1(u32 program, i32 size, i32 *length, u32 *format, void *binary) { get_program_binary(1, program, size, length, format, binary); }
+
 /* What became of a binary given (dump-shaders): written once, a line with ANGLE's answer. */
 static void binary_said(u32 program, u32 format, const void *binary, i32 length, bool refused)
 {
@@ -6667,13 +6747,32 @@ static void program_binary(int which, u32 program, u32 format, const void *binar
     /* (Refused: a binary whose version ANGLE does not know, 16 bytes of none -- its own answer then, link failed and why.) */
     const void *given = refuse ? (const void *)k_none : binary;
     const i32 given_length = refuse ? (i32)sizeof(k_none) : length;
+    u8 key[16], *plain = NULL;
+    if (!refuse && format == GL_PROGRAM_BINARY_ANGLE_ && binary && length >= 16 && binary_key(key) && (plain = (u8 *)malloc((size_t)length)) != NULL) {
+        /* Crossed back with this ANGLE's key: its own version again, or, from another ANGLE, none (no hex digits, as ANGLE's are). */
+        bool version = true;
+        int i;
+        memcpy(plain, binary, (size_t)length);
+        binary_cross(plain, key);
+        given = plain;
+        for (i = 0; i < 16; i++)
+            if (!((plain[i] >= '0' && plain[i] <= '9') || (plain[i] >= 'a' && plain[i] <= 'f'))) version = false;
+        if (!version) {
+            i32 n = mg_atomic_add(&g_binary_foreign, 1);
+            if (n == 1 || n == 10 || n % 100 == 0)
+                mg_info("gl: %d program binar%s of another ANGLE refused (or kept before Megler marked them): the app links them from their sources", (int)n,
+                        n == 1 ? "y" : "ies");
+        }
+    }
     h_program_binary[which](program, format, given, given_length);
     if (refuse) {
         i32 n = mg_atomic_add(&g_binary_refused, 1);
         if (n == 1 || n == 10 || n % 100 == 0)
             mg_info("gl: %d program binar%s refused (the flag no-program-binary): the app links them from their sources", (int)n, n == 1 ? "y" : "ies");
     }
-    if (dump_shaders_wanted()) binary_said(program, format, binary, length, refuse);
+    /* (Written as ANGLE was given it, its own version first.) */
+    if (dump_shaders_wanted()) binary_said(program, format, plain ? plain : binary, length, refuse);
+    free(plain);
 }
 
 static void w_program_binary0(u32 program, u32 format, const void *binary, i32 length) { program_binary(0, program, format, binary, length); }
@@ -6711,11 +6810,18 @@ static void *resolve(const char *name)
         if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
         return h_attach_shader ? (void *)w_attach_shader : NULL;
     }
+    /* (Program binaries marked as this ANGLE's, and given back crossed again: binary_key.) */
     for (i = 0; i < 2; i++) {
         static void *const k_wrappers[2] = { (void *)w_program_binary0, (void *)w_program_binary1 };
-        if (strcmp(name, k_program_binary_names[i]) || !(dump_shaders_wanted() || no_program_binary_wanted())) continue;
-        if (!h_program_binary[i]) h_program_binary[i] = (fn_program_binary)angle(name);
-        return h_program_binary[i] ? k_wrappers[i] : NULL;
+        static void *const k_get_wrappers[2] = { (void *)w_get_program_binary0, (void *)w_get_program_binary1 };
+        if (!strcmp(name, k_program_binary_names[i])) {
+            if (!h_program_binary[i]) h_program_binary[i] = (fn_program_binary)angle(name);
+            return h_program_binary[i] ? k_wrappers[i] : NULL;
+        }
+        if (!strcmp(name, k_get_program_binary_names[i])) {
+            if (!h_get_program_binary[i]) h_get_program_binary[i] = (fn_get_program_binary)angle(name);
+            return h_get_program_binary[i] ? k_get_wrappers[i] : NULL;
+        }
     }
     if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
