@@ -3018,6 +3018,176 @@ away:
     gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
 }
 
+/* ------------------------------------------------ program binaries */
+
+/* The core's log while gl3_program_binary gives binaries: its "gl: program " and "program binar" lines (at most sixteen). */
+static char g_pb_lines[16][600];
+static int g_pb_count;
+
+static void pb_listen(int level, const char *line, void *user)
+{
+    (void)user;
+    if ((strstr(line, "gl: program ") || strstr(line, "program binar")) && g_pb_count < 16) mg_strlcpy(g_pb_lines[g_pb_count++], line, sizeof(g_pb_lines[0]));
+    if (g_oom_was) g_oom_was(level, line, g_oom_was_user);
+}
+
+static const char *pb_line(const char *what)
+{
+    int i;
+    for (i = 0; i < g_pb_count; i++)
+        if (strstr(g_pb_lines[i], what)) return g_pb_lines[i];
+    return NULL;
+}
+
+/*
+ * A program's binary given back through the core's OpenGL ES layer over this PC's ANGLE (mg_egl.c, program_binary), as Unity
+ * gives the programs of its shader cache: with the flag dump-shaders the binary is written into the data folder's shaders\
+ * and a line says ANGLE loaded it, and the program draws as the one it was taken from; with the flag no-program-binary too it
+ * is refused as a driver refuses another's -- GL_LINK_STATUS false, no GL error, a line for it -- so that the app links it
+ * from its sources.
+ */
+static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_get_binary)(u32, i32, i32 *, u32 *, void *);
+    typedef void (*fn_binary)(u32, u32, const void *, i32);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision mediump float; uniform vec4 u; out vec4 o; void main() { o = u.zyxw; }";
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_get_binary get_binary;
+    fn_binary binary;
+    const char *data = megler_data_dir(), *line;
+    char dump_flag[600], refuse_flag[600], flags[600], want[200];
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, loaded = 0, refused = 0, buffer = 0, target = 0, fbo = 0, format = 0;
+    u8 *bytes = NULL, px[2][4];
+    i32 length = 0, got = 0, linked = 0, k;
+    size_t i;
+    bool all;
+    FILE *f;
+    snprintf(r->scene, sizeof(r->scene), "program binaries given back");
+    if (level_9_3) {
+        gl1_say(r, "  (program binaries are tried in a context of OpenGL ES 3.0: not at 9_3)");
+        return;
+    }
+    if (!data || !*data) {
+        gl1_say(r, "  (no data folder for the flags: not tried)");
+        return;
+    }
+    snprintf(flags, sizeof(flags), "%s/flags", data);
+    snprintf(dump_flag, sizeof(dump_flag), "%s/flags/dump-shaders", data);
+    snprintf(refuse_flag, sizeof(refuse_flag), "%s/flags/no-program-binary", data);
+    mg_path_mkdirs(flags);
+    f = fopen(dump_flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    all = create && make_current && destroy_context;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    get_binary = (fn_get_binary)mg_egl_resolve("glGetProgramBinary");
+    binary = (fn_binary)mg_egl_resolve("glProgramBinary");
+    if (!all || !get_binary || !binary) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        goto away;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the program did not link");
+    if (!program) goto done;
+    g.GetProgramiv(program, 0x8741, &length);               /* GL_PROGRAM_BINARY_LENGTH */
+    bytes = length > 16 ? (u8 *)malloc((size_t)length) : NULL;
+    if (bytes) get_binary(program, length, &got, &format, bytes);
+    gl1_check(r, bytes && got == length && format == 0x93A6, "the program's binary was not given (GL_PROGRAM_BINARY_ANGLE, the length asked)");
+    if (!bytes || got != length) goto done;
+    g_pb_count = 0;
+    mg_log_get_sink(&g_oom_was, &g_oom_was_user);
+    mg_log_set_sink(pb_listen, NULL);
+    loaded = g.CreateProgram();
+    binary(loaded, format, bytes, got);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (k = 0; k < g_pb_count; k++) gl1_say(r, "  %s", g_pb_lines[k]);
+    g.GetProgramiv(loaded, 0x8B82, &linked);
+    gl1_check(r, linked && g.GetError() == 0, "the binary given back did not load");
+    snprintf(want, sizeof(want), "gl: program %u is given a binary ", (unsigned)loaded);
+    line = pb_line(want);
+    gl1_check(r, line && strstr(line, "; loaded") != NULL, "no line that the binary was given and loaded (the flag dump-shaders)");
+    if (line && strstr(line, "shaders/")) {
+        char path[700];
+        size_t size = 0;
+        u8 *kept;
+        snprintf(path, sizeof(path), "%s/%.20s", data, strstr(line, "shaders/"));
+        kept = mg_file_read_all(path, &size);
+        gl1_check(r, kept && size == (size_t)got, "the binary was not written into the data folder's shaders, whole");
+        free(kept);
+        mg_path_remove(path, NULL);
+    }
+    /* Both drawn: the same colour. */
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, 4, 4);
+    g.GenBuffers(1, &buffer);
+    for (k = 0; k < 2; k++) {
+        const u32 p = k ? loaded : program;
+        static const float u[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+        typedef void (*fn_uniform4fv)(i32, i32, const float *);
+        fn_uniform4fv uniform4fv = (fn_uniform4fv)mg_egl_resolve("glUniform4fv");
+        g.UseProgram(p);
+        if (uniform4fv) uniform4fv(g.GetUniformLocation(p, "u"), 1, u);
+        sa_quad(&g, buffer, -1.0f, 1.0f);
+        g.ReadPixels(1, 1, 1, 1, 0x1908, 0x1401, px[k]);
+    }
+    gl1_say(r, "  drawn by the program %02x%02x%02x%02x, by the one loaded from its binary %02x%02x%02x%02x", px[0][0], px[0][1], px[0][2], px[0][3], px[1][0],
+            px[1][1], px[1][2], px[1][3]);
+    gl1_check(r, !memcmp(px[0], px[1], 4) && px[0][0] > 140 && px[0][2] < 70, "the program loaded from its binary did not draw as the one it was taken from");
+    /* The flag no-program-binary: refused, as another driver's binary is. */
+    f = fopen(refuse_flag, "w");
+    if (f) fclose(f);
+    mg_egl_dump_shaders_again();
+    binary = (fn_binary)mg_egl_resolve("glProgramBinary");
+    g_pb_count = 0;
+    mg_log_set_sink(pb_listen, NULL);
+    refused = g.CreateProgram();
+    if (binary) binary(refused, format, bytes, got);
+    mg_log_set_sink(g_oom_was, g_oom_was_user);
+    for (k = 0; k < g_pb_count; k++) gl1_say(r, "  %s", g_pb_lines[k]);
+    linked = 1;
+    g.GetProgramiv(refused, 0x8B82, &linked);
+    gl1_check(r, binary && !linked && g.GetError() == 0, "with the flag no-program-binary the binary was loaded, or an error was left");
+    snprintf(want, sizeof(want), "gl: program %u is given a binary ", (unsigned)refused);
+    line = pb_line(want);
+    gl1_check(r, line && strstr(line, "refused (the flag no-program-binary)") != NULL, "no line that the binary was refused for the flag");
+    gl1_check(r, pb_line("1 program binary refused (the flag no-program-binary)") != NULL, "no line counting the binaries the flag refused");
+done:
+    free(bytes);
+    if (refused) g.DeleteProgram(refused);
+    if (loaded) g.DeleteProgram(loaded);
+    if (program) g.DeleteProgram(program);
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+away:
+    mg_path_remove(dump_flag, NULL);
+    mg_path_remove(refuse_flag, NULL);
+    mg_egl_dump_shaders_again();
+}
+
 /*
  * The flag vtf-fetch (mg_egl.c) through the core's OpenGL ES layer over this PC's ANGLE: a vertex shader with textureLod
  * given to glShaderSource is compiled rewritten as texel fetches (its line in the log) and draws the level asked for; a
@@ -4084,6 +4254,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);
     gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
+    gl3_program_binary(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);

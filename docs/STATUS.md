@@ -623,7 +623,10 @@ decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`; and every parameter an 
 texture's own that change how it reads -- comparison, swizzle, levels, LOD, sRGB decode -- at most 3000 more;
 `ndk/mg_egl.c`); and
 `dump-shaders` (every shader source an app gives written once into the data folder's `shaders\<FNV-1a hash>.glsl`,
-with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`; a landscape
+with a line for each source given and each shader attached to a program, at most 4000; and every program binary an app
+gives back (`glProgramBinary`, as Unity does from its shader cache at every start after the first, giving no source at all)
+written once as `shaders\<hash>.bin` -- ANGLE's binary holds the program's HLSL as text -- with whether ANGLE loaded it;
+`ndk/mg_egl.c`; a landscape
 fragment shader put in the probe's data folder as `probe-draws.glsl` is drawn by the probe on the device, term by
 term, as its `gles-landscape-*` lines); and
 `trace-draws` (at a program's 1st, 100th and 1000th draw, every uniform's value and, for each sampler, the texture on its
@@ -642,6 +645,9 @@ drawing` line written out before each draw, so that the probe's step file ends w
 `angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
 `emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
 Direct3D 11 at all; at most eight); and
+`no-program-binary` (every program binary an app gives back refused, as a driver refuses another's after an update:
+the link fails, and the app links the program from its sources, which `dump-shaders` then catches; a line counts them;
+`ndk/mg_egl.c`, `program_binary`); and
 `no-shader-cache` (ANGLE's translated shaders not kept: since angle/0009-d3d-shader-cache.patch the app's display is made
 with ANGLE's `cacheCompiledShader`, each shader translated once and loaded from the app's `angle-cache` in every later context
 and start; with the flag every context translates its shaders again, as before; its linked programs are still kept, which

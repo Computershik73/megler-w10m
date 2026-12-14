@@ -5772,6 +5772,9 @@ static fn_shader_source h_shader_source;
 static fn_attach_shader h_attach_shader;
 static int g_dump_shaders = -1;
 static volatile i32 g_dump_lines;
+/* (The flag no-program-binary, and how many binaries it refused: below, program_binary.) */
+static int g_no_program_binary = -1;
+static volatile i32 g_binary_refused;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
@@ -5783,6 +5786,8 @@ void mg_egl_dump_shaders_again(void)
 {
     g_dump_shaders = -1;
     g_dump_lines = 0;
+    g_no_program_binary = -1;
+    g_binary_refused = 0;
     g_trace_params = -1;
     g_param_lines = 0;
     g_trace_draws = -1;
@@ -6590,7 +6595,10 @@ static void w_shader_source(u32 shader, i32 count, const char *const *strings, c
         mg_path_mkdirs(dir);
         if (!mg_path_stat(path, &st, NULL)) mg_file_write_all(path, all, at);
     }
-    if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl", (unsigned)shader, (unsigned)hash, (unsigned)at, (unsigned)hash);
+    /* (Shader 0: glCreateShader gave none, as on a lost context -- Subway Surfers' Unity after its device hung, 0.1.0.899.) */
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000)
+        mg_info("gl: shader %u is given its source %08x (%u bytes): shaders/%08x.glsl%s", (unsigned)shader, (unsigned)hash, (unsigned)at, (unsigned)hash,
+                shader ? "" : " (shader 0: none was made, the context may be lost)");
     free(dir);
     free(path);
     free(all);
@@ -6601,6 +6609,75 @@ static void w_attach_shader(u32 program, u32 shader)
     h_attach_shader(program, shader);
     if (mg_atomic_add(&g_dump_lines, 1) < 4000) mg_info("gl: program %u has shader %u", (unsigned)program, (unsigned)shader);
 }
+
+/*
+ * Program binaries an app gives back (glProgramBinary, and the extension's glProgramBinaryOES), which ANGLE loads with no
+ * shader source given at all: Unity keeps every program it linked in its shader cache (Android/data/<package>/cache/
+ * UnityShaderCache) and, from the second start on, gives those binaries, so dump-shaders caught none of Subway Surfers'
+ * programs before its device hung (0.1.0.899: the 18 sources it wrote were given after the loss, to shader 0). With
+ * dump-shaders each binary given is written once into the data folder's shaders\<FNV-1a hash>.bin -- ANGLE's binary holds
+ * the program's HLSL as text -- with a line saying whether ANGLE took it. And the flag no-program-binary refuses every one,
+ * as a driver refuses the binaries of another driver after an update on Android (the link fails, GL_LINK_STATUS false, and
+ * the app links the program from its sources again: Unity does, as every app that keeps binaries must), so that the sources
+ * are given, dump-shaders writes them, and a program is drawn as linked in this run rather than as loaded.
+ */
+#define GL_PROGRAM_BINARY_ANGLE_ 0x93A6
+typedef void (*fn_program_binary)(u32, u32, const void *, i32);
+static fn_program_binary h_program_binary[2];
+static const char *const k_program_binary_names[2] = { "glProgramBinary", "glProgramBinaryOES" };
+
+static bool no_program_binary_wanted(void)
+{
+    if (g_no_program_binary < 0) g_no_program_binary = mg_flag("no-program-binary") ? 1 : 0;
+    return g_no_program_binary > 0;
+}
+
+/* What became of a binary given (dump-shaders): written once, a line with ANGLE's answer. */
+static void binary_said(u32 program, u32 format, const void *binary, i32 length, bool refused)
+{
+    fn_get_iv get = A(fn_get_iv, "glGetProgramiv");
+    fn_get_log get_log = A(fn_get_log, "glGetProgramInfoLog");
+    char log[300], *dir, *path;
+    u32 hash = 2166136261u;
+    i32 ok = 0, n = 0, i;
+    mg_stat st;
+    for (i = 0; binary && i < length; i++) hash = (hash ^ ((const u8 *)binary)[i]) * 16777619u;
+    dir = mg_sprintf("%s/shaders", megler_data_dir());
+    path = mg_sprintf("%s/shaders/%08x.bin", megler_data_dir(), (unsigned)hash);
+    if (dir && path && binary && length > 0) {
+        mg_path_mkdirs(dir);
+        if (!mg_path_stat(path, &st, NULL)) mg_file_write_all(path, binary, (size_t)length);
+    }
+    free(dir);
+    free(path);
+    log[0] = 0;
+    if (get) get(program, 0x8B82, &ok);                  /* GL_LINK_STATUS: the binary loaded, waited for */
+    if (!ok && get_log) get_log(program, (i32)sizeof(log) - 1, &n, log);
+    log[n > 0 && n < (i32)sizeof(log) ? n : 0] = 0;
+    if (mg_atomic_add(&g_dump_lines, 1) < 4000)
+        mg_info("gl: program %u is given a binary %08x (%d bytes, format 0x%x): shaders/%08x.bin; %s%s", (unsigned)program, (unsigned)hash, (int)length,
+                (unsigned)format, (unsigned)hash, ok ? "loaded" : refused ? "refused (the flag no-program-binary): the app is to link it from its sources" : "not loaded: ",
+                ok || refused ? "" : log[0] ? log : "(no log)");
+}
+
+static void program_binary(int which, u32 program, u32 format, const void *binary, i32 length)
+{
+    static const u8 k_none[16] = { 0 };
+    const bool refuse = no_program_binary_wanted() && format == GL_PROGRAM_BINARY_ANGLE_;
+    /* (Refused: a binary whose version ANGLE does not know, 16 bytes of none -- its own answer then, link failed and why.) */
+    const void *given = refuse ? (const void *)k_none : binary;
+    const i32 given_length = refuse ? (i32)sizeof(k_none) : length;
+    h_program_binary[which](program, format, given, given_length);
+    if (refuse) {
+        i32 n = mg_atomic_add(&g_binary_refused, 1);
+        if (n == 1 || n == 10 || n % 100 == 0)
+            mg_info("gl: %d program binar%s refused (the flag no-program-binary): the app links them from their sources", (int)n, n == 1 ? "y" : "ies");
+    }
+    if (dump_shaders_wanted()) binary_said(program, format, binary, length, refuse);
+}
+
+static void w_program_binary0(u32 program, u32 format, const void *binary, i32 length) { program_binary(0, program, format, binary, length); }
+static void w_program_binary1(u32 program, u32 format, const void *binary, i32 length) { program_binary(1, program, format, binary, length); }
 
 static void *resolve(const char *name)
 {
@@ -6633,6 +6710,12 @@ static void *resolve(const char *name)
     if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
         if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
         return h_attach_shader ? (void *)w_attach_shader : NULL;
+    }
+    for (i = 0; i < 2; i++) {
+        static void *const k_wrappers[2] = { (void *)w_program_binary0, (void *)w_program_binary1 };
+        if (strcmp(name, k_program_binary_names[i]) || !(dump_shaders_wanted() || no_program_binary_wanted())) continue;
+        if (!h_program_binary[i]) h_program_binary[i] = (fn_program_binary)angle(name);
+        return h_program_binary[i] ? k_wrappers[i] : NULL;
     }
     if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
