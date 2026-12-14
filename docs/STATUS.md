@@ -646,6 +646,9 @@ Direct3D 11 at all; at most eight); and
 with ANGLE's `cacheCompiledShader`, each shader translated once and loaded from the app's `angle-cache` in every later context
 and start; with the flag every context translates its shaders again, as before; its linked programs are still kept, which
 `no-angle-cache` turns off too; `ndk/mg_egl.c`); and
+`trace-shader-time` (each glCompileShader and glLinkProgram timed with its result asked for at once, a "gl: shader time" line
+at the 1st, 10th and every 25th: counts, milliseconds in all and the longest, what ANGLE's cache gave; with and without
+`no-shader-cache` it shows what the translated shaders kept save; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and

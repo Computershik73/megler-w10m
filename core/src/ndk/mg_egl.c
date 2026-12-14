@@ -2862,16 +2862,73 @@ static void gl_said_log(bool program, u32 name)
                 program ? "link" : "compile", log[0] ? log : "(no log)");
 }
 
+/*
+ * The flag trace-shader-time: what an app's shaders and programs cost the threads that make them -- each glCompileShader
+ * timed with its compile resolved (GL_COMPILE_STATUS asked at once, as the app asks before it links: ANGLE translates the
+ * GLSL to HLSL, or loads what it translated before from its cache, cacheCompiledShader), each glLinkProgram with its link
+ * (GL_LINK_STATUS: d3dcompiler compiles the HLSL, or the program is found in the cache). A line at the 1st, 10th, 25th
+ * and every 25th after: the counts, the milliseconds in all and the longest, and what ANGLE's cache gave so far. To
+ * compare a start with the flag no-shader-cache and one without.
+ */
+static int g_shader_time = -1;
+static mg_lock g_shader_time_lock = MG_LOCK_INIT;
+static struct {
+    int compiles, links;
+    u64 compile_ns, link_ns, compile_max, link_max;
+} g_st;
+
+static bool shader_time_wanted(void)
+{
+    if (g_shader_time < 0) g_shader_time = mg_flag("trace-shader-time") ? 1 : 0;
+    return g_shader_time != 0;
+}
+
+static void shader_time_add(bool link, u64 ns)
+{
+    int n, found = 0, missed = 0;
+    mg_lock_acquire(&g_shader_time_lock);
+    if (link) {
+        n = ++g_st.links;
+        g_st.link_ns += ns;
+        if (ns > g_st.link_max) g_st.link_max = ns;
+    } else {
+        n = ++g_st.compiles;
+        g_st.compile_ns += ns;
+        if (ns > g_st.compile_max) g_st.compile_max = ns;
+    }
+    mg_lock_release(&g_shader_time_lock);
+    if (n != 1 && n != 10 && n % 25) return;
+    mg_egl_blob_counts(&found, &missed, NULL);
+    mg_info("gl: shader time (the flag trace-shader-time): %d shaders compiled in %u ms (the longest %u ms), %d programs linked in "
+            "%u ms (the longest %u ms); ANGLE's cache so far: %d found, %d not%s", g_st.compiles, (unsigned)(g_st.compile_ns / 1000000),
+            (unsigned)(g_st.compile_max / 1000000), g_st.links, (unsigned)(g_st.link_ns / 1000000), (unsigned)(g_st.link_max / 1000000), found,
+            missed, mg_flag("no-shader-cache") ? " (no-shader-cache: shaders translated each time)" : "");
+}
+
 static void w_compile_shader(u32 shader)
 {
+    u64 t0 = shader_time_wanted() ? mg_time_monotonic_ns() : 0;
     h_compile_shader(shader);
-    gl_said_log(false, shader);
+    if (t0) {
+        fn_get_iv get = A(fn_get_iv, "glGetShaderiv");
+        i32 ok = 0;
+        if (get) get(shader, 0x8B81, &ok);
+        shader_time_add(false, mg_time_monotonic_ns() - t0);
+    }
+    if (gl_errors_wanted()) gl_said_log(false, shader);
 }
 
 static void w_link_program(u32 program)
 {
+    u64 t0 = shader_time_wanted() ? mg_time_monotonic_ns() : 0;
     h_link_program(program);
-    gl_said_log(true, program);
+    if (t0) {
+        fn_get_iv get = A(fn_get_iv, "glGetProgramiv");
+        i32 ok = 0;
+        if (get) get(program, 0x8B82, &ok);
+        shader_time_add(true, mg_time_monotonic_ns() - t0);
+    }
+    if (gl_errors_wanted()) gl_said_log(true, program);
 }
 
 /* ---------------------------------------------------------------- turns
@@ -6577,11 +6634,11 @@ static void *resolve(const char *name)
         if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
         return h_attach_shader ? (void *)w_attach_shader : NULL;
     }
-    if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
+    if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;
     }
-    if (gl_errors_wanted() && !strcmp(name, "glLinkProgram")) {
+    if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glLinkProgram")) {
         if (!h_link_program) h_link_program = (fn_gl_uint)angle(name);
         return h_link_program ? (void *)w_link_program : NULL;
     }
