@@ -15,6 +15,9 @@ public class Shader {
     /** Megler: for an undrawable shader, a native shader a paint with it is drawn with instead (RuntimeShader: a colour uniform
      * or an input it holds), or 0 to leave the fill out. Asked at each draw: an app sets uniforms after the paint has the shader. */
     long meglerFallbackNative() { return 0; }
+    /** Megler: the same for a paint drawn over l, t, r, b of the canvas c (its coordinates; NaN where that is not known): a
+     *  RuntimeShader renders its program over them. */
+    long meglerFallbackNative(Canvas c, float l, float t, float r, float b) { return meglerFallbackNative(); }
     public boolean getLocalMatrix(Matrix m) { if (mLocal == null) { m.reset(); return false; } m.set(mLocal); return !mLocal.isIdentity(); }
     public void setLocalMatrix(Matrix m) {
         mLocal = m == null ? null : new Matrix(m);

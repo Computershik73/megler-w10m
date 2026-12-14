@@ -3877,33 +3877,45 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   0.1.0.684 the framework added the run's box to the path at each call,
   which no graphics processor draws as letters: the names on Transit's map
   were grey boxes (a Lumia 650).
-- **A shader nothing here can draw.** A `RuntimeShader` is an AGSL program,
-  which nothing here compiles or runs: it has no native shader, and a paint
-  with it drew as a paint without one, its own colour -- opaque black, as
-  most such paints are new. YouTube lights the buttons under a video (like,
-  share, save) with one, `drawPaint` clipped to each button by a view of its
-  "Neon" component, and they were black pills over their 5% black wash
-  (issue #24, 0.1.0.734). Such a paint, or one with a `ComposeShader` whose
-  first shader is one, now fills nothing: `Paint` marks its packet
-  (`PF_UNDRAWABLE`, `Shader.meglerUndrawable`) and the core draws no shape and
-  no text with it, directly or into a list; a bitmap drawn with it is drawn,
-  as the shader does not come into that on Android either. The log says it
-  once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
-  Since issue #107 (Cobo's dialogs and cards, left out, showed the feed
-  through them) the `RuntimeShader` keeps its uniforms and inputs, and at
-  each draw `Paint.meglerShader` asks it for something it holds that can be
-  drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
-  paint has the shader: its first colour uniform (`setColorUniform`), as a
-  solid shader at the paint's alpha -- only one the program declares
-  `layout(color) uniform`, the only kind Android's `setColorUniform` takes;
-  a colour passed as a plain `float4` is a parameter of the program's own
-  arithmetic -- else its first input shader if that can be drawn (a bitmap,
-  a gradient); else nothing, as before, for a program whose colours come
-  from its code alone. YouTube's light over its buttons (21.50.522: the
-  program with `uLightColor` and `uRimLightColor`, both plain `float4`, no
-  input) is such a program and stays left out. What the program does to them (a
-  blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
-  compiler in front of Direct2D's effects, or of OpenGL ES: not done.
+- **A RuntimeShader's program, run on the processor.** A `RuntimeShader` is
+  an AGSL program, which Direct2D cannot take. The core runs it itself
+  (`core/src/drivers/mg_agsl.c`, `megler.Gfx.rs*`): the program is parsed
+  when the shader is made, every uniform and input is passed on as the app
+  sets it, and a paint with it is drawn by running the program over the
+  bounds of what is drawn (`Paint.meglerShader(Canvas, l, t, r, b)`: the
+  shape's box, a path's, the clip for text and `drawPaint`), clipped, at the
+  canvas's scale, into a bitmap the packet is then filled with as a bitmap
+  shader at the paint's alpha, as Skia multiplies a shader's colours by it.
+  The render is kept while its uniforms, its inputs, the bounds and the
+  scale stay (a list redrawn each frame does not run it again). The
+  interpreter takes the AGSL of Android 13 on: uniforms (float, half, int,
+  bool, vectors, matrices, arrays, `layout(color)`), `uniform shader`
+  inputs and their `eval` (a `BitmapShader` with its tile modes, local
+  matrix and filter mode, or another `RuntimeShader`), functions with in,
+  out and inout parameters, loops, swizzles, constructors and GLSL ES's
+  built-ins with SkSL's `saturate`, `unpremul`, `toLinearSrgb` and
+  `fromLinearSrgb`. It runs 32 pixels at a time, each node of the parsed
+  tree once for all of them, with masks where they part ways, and a picture
+  of 64K pixels or more is shared among up to four threads by rows: Spotify's
+  Wrapped plate, 1170x420 pixels, takes about 30 ms on one core of a PC, 9 on
+  four.
+  Spotify 9.1's Wrapped story cards put their text on a plate drawn with
+  one: a rounded rectangle feathered at its edges, a dark fill colour (a
+  plain `float4`) overlaid with a grain bitmap given as an input. Up to
+  0.1.0.899 nothing ran programs here, and such a paint was filled with what
+  it held that could be drawn -- here the grain itself: a box of grey TV
+  noise behind the text "Ta-dam! ...". The log says the first 24 shaders
+  rendered (`RuntimeShader: its AGSL program run here: WxH pixels in N ms`).
+  A program the interpreter does not take (a struct, a colour filter or
+  blender input, `discard`, a `main` of another form) is said once with why
+  (`gfx: a RuntimeShader's AGSL program is not run here (...)`), and drawn
+  as before 0.1.0.900: its first `layout(color)` uniform as a solid colour
+  (issue #107, Cobo's dialog scrims and cards), else its first input shader
+  if that can be drawn, else nothing (`PF_UNDRAWABLE`: issue #24, YouTube's
+  buttons under a video were black pills, the paint's own colour); a
+  program that runs away (a loop of 65536 turns in one run of 32 pixels)
+  the same from then on. A bitmap drawn with such a paint is drawn as it is,
+  as the shader does not come into that on Android either.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is

@@ -10977,11 +10977,12 @@ public class Main extends Activity {
             return named && curved && xyz && wide && connected && adapted && other && packed && objects && later;
         });
         /*
-         * A paint with a RuntimeShader fills nothing: its AGSL program is not run here, and the paint's own colour (opaque black, as
-         * the paint is new) is not what it draws. YouTube lights the buttons under a video so, drawPaint clipped to each button by a
-         * view of its own: they were black pills over their 5% black wash (issue #24). Into a bitmap and into a RenderNode's list,
-         * shapes and text alike; a bitmap drawn with such a paint is drawn, as on Android. And the wash itself, a translucent black
-         * of Display P3 as a long colour, keeps its alpha through Paint.setColor(long) and Canvas.drawColor(long).
+         * A paint with a RuntimeShader fills with what its AGSL program works out (the core runs it), never with the paint's own
+         * colour (opaque black, as the paint is new): YouTube lights the buttons under a video so, drawPaint clipped to each button
+         * by a view of its own, and they were black pills over their 5% black wash (issue #24). Into a bitmap and into a
+         * RenderNode's list, shapes and text alike; a bitmap drawn with such a paint is drawn as it is, as on Android. And the
+         * wash itself, a translucent black of Display P3 as a long colour, keeps its alpha through Paint.setColor(long) and
+         * Canvas.drawColor(long).
          */
         step("runtime-shader", () -> {
             android.graphics.ColorSpace p3 = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3);
@@ -11030,19 +11031,21 @@ public class Main extends Activity {
             // 5% of 1023, rounded, is 51: alpha 0x0d once more as an int; white under it once is 0xf2, twice 0xe6.
             boolean longs = argb == 0x0d000000 && Math.abs(android.graphics.Color.alpha(washLong) - 51 / 1023f) < 1e-6f
                 && android.graphics.Color.toArgb(washLong) == 0x0d000000;
-            boolean direct = pixelNear(both, 0xFFE6E6E6, 1) && pixelNear(once, 0xFFF2F2F2, 1) && redOver == 0xFFFF0000;
-            boolean recorded = pixelNear(listedWash, 0xFFF2F2F2, 1) && listedWhite == 0xFFFFFFFF && listedCleared == 0xFF000000;
+            // the program's red over the wash and the white, through the pill's clip and the shapes; the bitmap as it is
+            boolean direct = both == 0xFFFF0000 && once == 0xFFFF0000 && redOver == 0xFFFF0000;
+            boolean recorded = listedWash == 0xFFFF0000 && listedWhite == 0xFFFF0000 && listedCleared == 0xFF000000;
             boolean flags = light.getShader() == agsl && copied.getShader() == agsl && cleared.getShader() == null;
             detail = String.format("wash %08x (long alpha %.4f), direct %08x %08x red %08x, listed %08x %08x %08x, shaders kept %b",
                     argb, android.graphics.Color.alpha(washLong), both, once, redOver, listedWash, listedWhite, listedCleared, flags);
             return longs && direct && recorded && flags;
         });
         /*
-         * A paint with a RuntimeShader that holds a colour uniform fills with that colour at the paint's alpha, set after the paint
-         * has the shader as apps set them each frame: Cobo's dialog scrims and cards were left out, the feed showing through them
-         * (issue #107). One with no colour but an input shader fills with the input; one with neither is still left out (#24),
-         * and so is one whose colour is a plain float4 of its arithmetic, as YouTube's light over its buttons: only a colour the
-         * program declares "layout(color) uniform" is a fill.
+         * A paint with a RuntimeShader whose program returns a colour uniform fills with that colour at the paint's alpha, set
+         * after the paint has the shader as apps set them each frame: Cobo's dialog scrims and cards were left out, the feed
+         * showing through them (issue #107). One that returns its input shader fills with the input, one that returns a constant
+         * with the constant, and one whose colour is a plain float4 uniform of its arithmetic, as YouTube's light over its
+         * buttons, with what that arithmetic makes of it -- a colour declared "layout(color) uniform" only in a comment is not
+         * one, and setColorUniform of it changes nothing.
          */
         step("runtime-shader-fallback", () -> {
             Class<?> rs = Class.forName("android.graphics.RuntimeShader");
@@ -11067,8 +11070,8 @@ public class Main extends Activity {
             c.drawRect(10, 0, 20, 10, scrimPaint);
             c.drawRect(20, 0, 30, 10, glassPaint);
             c.drawRect(30, 0, 40, 10, plainPaint);
-            // A light over a button as YouTube's (#24): its colours are plain float4 uniforms of its arithmetic, no fill -- left
-            // out; and a colour uniform declared only in a comment is none (Android's setColorUniform would throw for it).
+            // A light over a button as YouTube's (#24): its colour a plain float4 uniform, faded down the button by the program --
+            // 0.45 of red at the middle of 10 pixels, over white; and a colour uniform declared only in a comment is none.
             android.graphics.Shader light = (android.graphics.Shader) make.newInstance("uniform float2 uSize;\nuniform float4 uLightColor;\n"
                 + "// layout(color) uniform half4 uLightColor;\nhalf4 main(float2 p) { return half4(uLightColor * (1.0 - p.y / uSize.y)); }");
             rs.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class).invoke(light, "uLightColor", 1f, 0f, 0f, 1f);
@@ -11079,7 +11082,12 @@ public class Main extends Activity {
             android.graphics.Bitmap lit = bitmap(10, 10);
             android.graphics.Canvas lc = new android.graphics.Canvas(lit);
             lc.drawColor(0xFFFFFFFF);
+            // (drawn through a clip of the one pixel read: the tests' stand-in for the shell fills with a bitmap shader's first
+            // pixel, and the program's picture then starts at that pixel)
+            lc.save();
+            lc.clipRect(5, 5, 6, 6);
             lc.drawPaint(lightPaint);
+            lc.restore();
             int unlit = lit.getPixel(5, 5);
             // and through a RenderNode's list, the uniform changed after the paint was given the shader
             rs.getMethod("setColorUniform", String.class, int.class).invoke(scrim, "c", 0xFF00FF00);
@@ -11094,12 +11102,98 @@ public class Main extends Activity {
             android.graphics.Bitmap listed = drawn(node, 20, 10);
             int solid = bm.getPixel(5, 5), half = bm.getPixel(15, 5), input = bm.getPixel(25, 5), none = bm.getPixel(35, 5);
             int listedSolid = listed.getPixel(5, 5), listedNone = listed.getPixel(15, 5);
-            boolean direct = solid == 0xFFFF0000 && pixelNear(half, 0xFFFF7F7F, 2) && input == 0xFF0000FF && none == 0xFFFFFFFF;
-            boolean recorded = listedSolid == 0xFF00FF00 && listedNone == 0xFFFFFFFF;
-            boolean effect = unlit == 0xFFFFFFFF;
-            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, neither %08x; listed %08x %08x; a light's float4 colour %08x",
+            boolean direct = solid == 0xFFFF0000 && pixelNear(half, 0xFFFF7F7F, 2) && input == 0xFF0000FF && none == 0xFFFF0000;
+            boolean recorded = listedSolid == 0xFF00FF00 && listedNone == 0xFFFF0000;
+            boolean effect = pixelNear(unlit, 0xFFFF8C8C, 2);
+            detail = String.format("colour uniform %08x, at half alpha %08x, input %08x, a constant %08x; listed %08x %08x; a light's float4 colour %08x",
                     solid, half, input, none, listedSolid, listedNone, unlit);
             return direct && recorded && effect;
+        });
+        /*
+         * A RuntimeShader's program run over what its paint fills, as Spotify's Wrapped cards put their text on a plate: a rounded
+         * rectangle, feathered at its edges, of a dark fill colour (a plain float4) overlaid with a grain bitmap at full strength,
+         * the grain an input shader (REPEAT). On Android the plate is a dark grain; up to 0.1.0.899 nothing ran the program, the
+         * paint was filled with its input, and the plate was the grain itself -- grey noise. Here the grain is a 2x1 bitmap, white
+         * and black, the plate 0.07 grey at 90% over black: 0.14 where the grain is white (36 of 255: the program does not
+         * multiply its colour by the fill's alpha), black where it is black, little at the feather, nothing beyond the rectangle
+         * drawn; into a bitmap at an offset, and through a RenderNode's list. Each pixel read is drawn through a clip of it alone,
+         * as the tests' stand-in for the shell fills with a bitmap shader's first pixel: the program's picture then starts there.
+         */
+        step("runtime-shader-program", () -> {
+            Class<?> rs = Class.forName("android.graphics.RuntimeShader");
+            String plate = "uniform float2 rectOrigin;\nuniform float2 rectSize;\nuniform float cornerRadius;\n"
+                + "uniform float innerFullOpacityRadius;\nuniform float outerFeatherRadius;\nuniform float4 fillColor;\n"
+                + "uniform float noiseStrength;\nuniform shader noiseTexture;\n"
+                + "float sdRoundedRect(float2 p, float2 halfSize, float radius) {\n"
+                + "    float2 q = abs(p) - halfSize + radius;\n"
+                + "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n}\n"
+                + "half4 main(float2 fragCoord) {\n"
+                + "    float2 rectCenter = rectOrigin + rectSize * 0.5;\n    float2 halfSize = rectSize * 0.5;\n"
+                + "    float dist = sdRoundedRect(fragCoord - rectCenter, halfSize, cornerRadius);\n"
+                + "    float feather = innerFullOpacityRadius + outerFeatherRadius;\n"
+                + "    float fadeT = feather > 0.0 ? clamp((dist + innerFullOpacityRadius) / feather, 0.0, 1.0) : step(0.0, dist);\n"
+                + "    float fade = fadeT * fadeT * (3.0 - 2.0 * fadeT);\n    float alpha = 1.0 - fade;\n"
+                + "    float3 base = fillColor.rgb;\n    float4 noiseSample = noiseTexture.eval(fragCoord);\n"
+                + "    float3 blend = float3(noiseSample.r);\n    float3 lo = 2.0 * base * blend;\n"
+                + "    float3 hi = 1.0 - 2.0 * (1.0 - base) * (1.0 - blend);\n    float3 blended = mix(lo, hi, step(0.5, base));\n"
+                + "    float3 result = mix(base, blended, noiseStrength);\n"
+                + "    return half4(half3(result) * half(alpha), half(fillColor.a * alpha));\n}\n";
+            android.graphics.Shader shader = (android.graphics.Shader) rs.getConstructor(String.class).newInstance(plate);
+            java.lang.reflect.Method f1 = rs.getMethod("setFloatUniform", String.class, float.class);
+            java.lang.reflect.Method f2 = rs.getMethod("setFloatUniform", String.class, float.class, float.class);
+            java.lang.reflect.Method f4 = rs.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class);
+            f2.invoke(shader, "rectOrigin", 10f, 4f);
+            f2.invoke(shader, "rectSize", 40f, 12f);
+            f1.invoke(shader, "cornerRadius", 2f);
+            f1.invoke(shader, "innerFullOpacityRadius", 1f);
+            f1.invoke(shader, "outerFeatherRadius", 2f);
+            f4.invoke(shader, "fillColor", 0.07f, 0.07f, 0.07f, 0.9f);
+            f1.invoke(shader, "noiseStrength", 1f);
+            android.graphics.Bitmap grain = bitmap(2, 1);
+            grain.setPixel(0, 0, 0xFFFFFFFF);
+            grain.setPixel(1, 0, 0xFF000000);
+            rs.getMethod("setInputShader", String.class, android.graphics.Shader.class).invoke(shader, "noiseTexture",
+                new android.graphics.BitmapShader(grain, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT));
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            paint.setShader(shader);
+            android.graphics.Bitmap bm = bitmap(64, 24);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            int[][] probes = { { 30, 10 }, { 31, 10 }, { 3, 10 }, { 8, 10 } };
+            c.drawColor(0xFF000000);
+            c.save();
+            c.translate(2, 2);
+            for (int[] at : probes) {
+                c.save();
+                c.clipRect(at[0], at[1], at[0] + 1, at[1] + 1);
+                c.drawRect(4, 0, 56, 20, paint);
+                c.restore();
+            }
+            c.restore();
+            // through a node's list: the same, each drawn twice (the second from the render kept)
+            android.graphics.RenderNode node = new android.graphics.RenderNode("plate");
+            node.setPosition(0, 0, 64, 24);
+            android.graphics.RecordingCanvas rc = node.beginRecording(64, 24);
+            rc.drawColor(0xFF000000);
+            for (int[] at : probes) {
+                rc.save();
+                rc.clipRect(at[0], at[1], at[0] + 1, at[1] + 1);
+                rc.drawRect(4, 0, 56, 20, paint);
+                rc.drawRect(4, 0, 56, 20, paint);
+                rc.restore();
+            }
+            node.endRecording();
+            android.graphics.Bitmap listed = drawn(node, 64, 24);
+            // the canvas moved by 2, 2: the plate's middle row is y 12 there; the grain by the program's own coordinates
+            int light = bm.getPixel(32, 12), dark = bm.getPixel(33, 12), beyond = bm.getPixel(5, 12), edge = bm.getPixel(10, 12);
+            // (the edge, local 8.5: 1.5 outside the rounded rectangle, 7% of the plate: 0.14 of it is 3 of 255)
+            int listedLight = listed.getPixel(30, 10), listedDark = listed.getPixel(31, 10), listedBeyond = listed.getPixel(3, 10);
+            boolean direct = pixelNear(light, 0xFF242424, 2) && dark == 0xFF000000 && beyond == 0xFF000000
+                && android.graphics.Color.red(edge) > 0 && android.graphics.Color.red(edge) < 8;
+            // (twice over itself in the list: 36 and a tenth of 36 more where the grain is white)
+            boolean recorded = pixelNear(listedLight, 0xFF282828, 2) && listedDark == 0xFF000000 && listedBeyond == 0xFF000000;
+            detail = String.format("grain white %08x, black %08x, beyond %08x, at the feather %08x; listed %08x %08x %08x",
+                    light, dark, beyond, edge, listedLight, listedDark, listedBeyond);
+            return direct && recorded;
         });
         /* Canvas.drawColor(long, BlendMode) draws the colour, of any space, by the mode: into a bitmap and into a RenderNode's list.
            It was a signature that drew nothing in both. */
@@ -14584,7 +14678,7 @@ public class Main extends Activity {
         if (flat) return;
         p.setColor(0xFFFFFFFF);
         c.drawOval(w / 4f, h / 4f, w * 3 / 4f, h * 3 / 4f, p);
-        p.setColor(0xFF202020);
+        p.setColor(0xFF242424);
         p.setStrokeWidth(2);
         c.drawLine(1, h - 2, w - 1, h - 2, p);
         p.setTextSize(Math.min(12, h / 2f));

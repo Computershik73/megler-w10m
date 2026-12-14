@@ -5508,12 +5508,18 @@ static int run_data(void)
                                          /* And ColorSpace has the named spaces, the RGB ones as ColorSpace.Rgb (YouTube casts sRGB to it in
                                             its settings), connectors between them, and Color the colours of a space. */
                                          "color-space",
-                                         /* And a paint with a RuntimeShader, whose AGSL is not run here, fills nothing, not its own
-                                            colour: YouTube's buttons under a video were black pills under its light (issue #24). */
+                                         /* And a paint with a RuntimeShader fills with what its AGSL program makes (the core runs
+                                            it), not with its own colour: YouTube's buttons under a video were black pills under its
+                                            light (issue #24). */
                                          "runtime-shader",
-                                         /* And one that holds a colour uniform fills with it at the paint's alpha, one with an input
-                                            shader with the input: Cobo's dialog scrims and cards were left out (issue #107). */
+                                         /* And one whose program returns a colour uniform fills with it at the paint's alpha, one
+                                            that returns its input with the input: Cobo's dialog scrims and cards were left out
+                                            (issue #107); a plain float4 colour is worked on by the program. */
                                          "runtime-shader-fallback",
+                                         /* And a program with a function, a feather and a grain input is run over what is drawn, at
+                                            the canvas's offset and through a node's list: Spotify's Wrapped cards had grey noise
+                                            behind their text, the grain input drawn as it was. */
+                                         "runtime-shader-program",
                                          /* And Canvas.drawColor(long, BlendMode) draws, into a bitmap and a node's list. */
                                          "draw-color-long-blend",
                                          /* And BlendMode.MULTIPLY is its own blend, not PorterDuff's MULTIPLY (MODULATE). */
