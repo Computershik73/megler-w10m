@@ -2677,6 +2677,141 @@ away:
     mg_egl_dump_shaders_again();
 }
 
+/* ------------------------------------------------ cube maps of level zero alone */
+
+/*
+ * A cube map whose faces have level zero alone, as Unity makes a reflection cube (glTexImage2D of level 0 for each face,
+ * GL_TEXTURE_MAX_LEVEL 0): ANGLE gives it storage of that one level (angle/0008-cube-map-storage-of-its-levels.patch),
+ * where a view of the first level of a whole chain hung the HP Elite x3's Adreno 530 (Subway Surfers, 0.1.0.888). Each
+ * face read through texture(samplerCube) is its own colour; then levels defined after it is drawn -- level 1 of each face
+ * given its own colour, and a second cube's chain made by glGenerateMipmap -- are read at their levels (textureLod), the
+ * one-level storage given up for a whole chain, as a level beyond the storage always had it be.
+ */
+static void gl3_cube_levels(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_uniform3f)(i32, float, float, float);
+    typedef void (*fn_generate)(u32);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs = "#version 300 es\nprecision highp float; uniform samplerCube t; uniform vec3 dir; uniform float lod;\n"
+                                  "out vec4 o; void main() { o = lod < 0.0 ? texture(t, dir) : textureLod(t, dir, lod); }";
+    /* +X -X +Y -Y +Z -Z, and a direction into each. */
+    static const u8 k_face[6][3] = { { 200, 40, 40 }, { 40, 200, 40 }, { 40, 40, 200 }, { 200, 200, 40 }, { 40, 200, 200 }, { 200, 40, 200 } };
+    static const float k_dir[6][3] = { { 1, 0.1f, 0.2f }, { -1, 0.1f, 0.2f }, { 0.1f, 1, 0.2f }, { 0.1f, -1, 0.2f }, { 0.1f, 0.2f, 1 }, { 0.1f, 0.2f, -1 } };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_uniform3f uniform3f = (fn_uniform3f)mg_egl_resolve("glUniform3f");
+    fn_generate generate = (fn_generate)mg_egl_resolve("glGenerateMipmap");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, cube = 0, cube2 = 0, target = 0, fbo = 0, buffer = 0;
+    u8 face[64 * 64 * 4];
+    size_t i;
+    int k, wrong[3] = { 0, 0, 0 }, n;
+    bool all;
+    snprintf(r->scene, sizeof(r->scene), "a cube map of level zero alone");
+    if (level_9_3) return;
+    all = create && make_current && destroy_context && uniform3f && generate;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program = sa_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the cube's program did not link");
+    if (!program) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, 4, 4);
+    g.GenBuffers(1, &buffer);
+    g.UseProgram(program);
+    g.Uniform1i(g.GetUniformLocation(program, "t"), 0);
+    g.ActiveTexture(0x84C0);
+    /* Level zero alone, each face its colour, as Unity makes it. */
+    g.GenTextures(1, &cube);
+    g.BindTexture(0x8513, cube);
+    for (k = 0; k < 6; k++) {
+        for (i = 0; i < 64 * 64; i++) memcpy(face + i * 4, k_face[k], 3), face[i * 4 + 3] = 255;
+        g.TexImage2D(0x8515 + (u32)k, 0, 0x1908, 64, 64, 0, 0x1908, 0x1401, face);
+    }
+    g.TexParameteri(0x8513, 0x2801, 0x2601);
+    g.TexParameteri(0x8513, 0x2800, 0x2601);
+    g.TexParameteri(0x8513, 0x813D, 0);
+    for (n = 0; n < 3; n++) {
+        /* 0: level 0 through texture(); 1: level 1, given after the first draws; 2: level 2 of a second cube's generated chain. */
+        if (n == 1) {
+            for (k = 0; k < 6; k++) {
+                for (i = 0; i < 32 * 32; i++) face[i * 4] = (u8)(255 - k_face[k][0]), face[i * 4 + 1] = (u8)(255 - k_face[k][1]), face[i * 4 + 2] = (u8)(255 - k_face[k][2]), face[i * 4 + 3] = 255;
+                g.TexImage2D(0x8515 + (u32)k, 1, 0x1908, 32, 32, 0, 0x1908, 0x1401, face);
+            }
+            g.TexParameteri(0x8513, 0x813D, 1);
+            g.TexParameteri(0x8513, 0x2801, 0x2700);
+        } else if (n == 2) {
+            g.GenTextures(1, &cube2);
+            g.BindTexture(0x8513, cube2);
+            for (k = 0; k < 6; k++) {
+                for (i = 0; i < 64 * 64; i++) memcpy(face + i * 4, k_face[k], 3), face[i * 4 + 3] = 255;
+                g.TexImage2D(0x8515 + (u32)k, 0, 0x1908, 64, 64, 0, 0x1908, 0x1401, face);
+            }
+            g.TexParameteri(0x8513, 0x2801, 0x2601);
+            g.TexParameteri(0x8513, 0x2800, 0x2601);
+            /* (Drawn once with level zero alone, then the chain made.) */
+            uniform3f(g.GetUniformLocation(program, "dir"), k_dir[0][0], k_dir[0][1], k_dir[0][2]);
+            g.Uniform1f(g.GetUniformLocation(program, "lod"), -1.0f);
+            sa_quad(&g, buffer, -1.0f, 1.0f);
+            generate(0x8513);
+            g.TexParameteri(0x8513, 0x2801, 0x2703);
+        }
+        for (k = 0; k < 6; k++) {
+            u8 px[4] = { 0, 0, 0, 0 }, want[3];
+            int c;
+            memcpy(want, k_face[k], 3);
+            if (n == 1)
+                for (c = 0; c < 3; c++) want[c] = (u8)(255 - k_face[k][c]);
+            uniform3f(g.GetUniformLocation(program, "dir"), k_dir[k][0], k_dir[k][1], k_dir[k][2]);
+            g.Uniform1f(g.GetUniformLocation(program, "lod"), n == 0 ? -1.0f : n == 1 ? 1.0f : 2.0f);
+            sa_quad(&g, buffer, -1.0f, 1.0f);
+            g.ReadPixels(2, 2, 1, 1, 0x1908, 0x1401, px);
+            for (c = 0; c < 3; c++)
+                if (px[c] + 3 < want[c] || px[c] > want[c] + 3) {
+                    wrong[n]++;
+                    gl1_say(r, "  %s, face %d: %02x%02x%02x where %02x%02x%02x", n == 0 ? "level 0" : n == 1 ? "level 1 given later" : "level 2 generated", k,
+                            px[0], px[1], px[2], want[0], want[1], want[2]);
+                    break;
+                }
+        }
+    }
+    gl1_say(r, "  faces wrong: level 0 %d, level 1 given after the first draws %d, level 2 of a generated chain %d; glGetError 0x%x", wrong[0], wrong[1],
+            wrong[2], (unsigned)g.GetError());
+    gl1_check(r, !wrong[0], "a face of the cube of level zero alone read wrong");
+    gl1_check(r, !wrong[1], "a face's level 1, given after the cube was drawn, read wrong");
+    gl1_check(r, !wrong[2], "a face's level 2, generated after the cube was drawn, read wrong");
+done:
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (cube) g.DeleteTextures(1, &cube);
+    if (cube2) g.DeleteTextures(1, &cube2);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* ------------------------------------------------ OpenGL ES 3.2's names */
 
 /* The core's log while gl3_es32_names asks for 3.2's names: its first line of a name given as its extension's, kept. */
@@ -3341,6 +3476,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);
     gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
+    gl3_cube_levels(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
