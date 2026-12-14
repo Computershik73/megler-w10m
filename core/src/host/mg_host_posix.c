@@ -1072,39 +1072,19 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
 
 #if defined(__QNXNTO__)
 /*
- * QNX has no pthread_getattr_np. The thread's own stack base and size come from procfs: open /proc/<pid>/ctl and ask for
- * this thread's status (DCMD_PROC_TIDSTATUS with tid filled in), which fills stkbase/stksize. If that fails, fall back to a
- * wide guess around the current frame (1 MB below the current SP up to the page above it) -- enough for the callers here,
- * which only want to know whether an address is "on the stack". The fallback is noted for device verification.
+ * QNX has no pthread_getattr_np, and procfs's DCMD_PROC_TIDSTATUS answers ENOTTY on the Leap. But a thread's own struct
+ * _thread_local_storage says where its stack begins (__stackaddr, its lowest address), and is itself the stack's top
+ * words: the kernel puts it there (measured: the main thread's 512 KB from 0x1085e000 with the struct at 0x108dde70; a
+ * pthread of 256 KB likewise). So the stack is [__stackaddr, the page above the struct).
  */
 void mg_thread_stack_bounds(void **lo, void **hi)
 {
-    char path[64];
-    int fd;
+    struct _thread_local_storage *t = __tls();
+    uintptr_t top = (uintptr_t)(t + 1);
     *lo = *hi = NULL;
-    snprintf(path, sizeof(path), "/proc/%d/ctl", (int)getpid());
-    fd = open(path, O_RDONLY);
-    if (fd >= 0) {
-        procfs_status st;
-        memset(&st, 0, sizeof(st));
-        st.tid = pthread_self();
-        if (devctl(fd, DCMD_PROC_TIDSTATUS, &st, sizeof(st), NULL) == EOK && st.stksize) {
-            *lo = (void *)(uintptr_t)st.stkbase;
-            *hi = (void *)(uintptr_t)(st.stkbase + st.stksize);
-            close(fd);
-            return;
-        }
-        close(fd);
-    }
-    {
-        /* Fallback: a wide band around the current frame (approximate; see comment above). */
-        volatile char here;
-        uintptr_t sp = (uintptr_t)&here;
-        uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
-        if (!page) page = 4096;
-        *lo = (void *)((sp - (1u << 20)) & ~(page - 1));
-        *hi = (void *)((sp + page) & ~(page - 1));
-    }
+    if (!t || !t->__stackaddr || (uintptr_t)t->__stackaddr >= top) return;
+    *lo = t->__stackaddr;
+    *hi = (void *)((top + MG_PAGE - 1) & ~(uintptr_t)(MG_PAGE - 1));
 }
 #else
 void mg_thread_stack_bounds(void **lo, void **hi)
