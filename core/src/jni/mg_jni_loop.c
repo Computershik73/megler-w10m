@@ -198,10 +198,17 @@ static void method_parameter_types(mg_jcall *c)
  * signal gets through, since the thread that holds the lock is in guest code.
  * (The few bytes are never freed: a thread may be waiting on them when the
  * object itself goes.)
+ *
+ * Taken in turn (a ticket lock): a thread that calls through a proxy over and
+ * over leaves it and takes it again in the same breath, and a waiter woken by
+ * the leave (here a disable) found it taken again each time -- for ever on QNX,
+ * whose woken thread is not on a core before the caller is back. With tickets
+ * the disable is next once it has asked.
  */
 typedef struct proxy_state {
-    volatile i32 busy;                 /* 1 while a thread is inside */
-    u32 owner;                         /* that thread */
+    volatile i32 next;                 /* the ticket the next thread to ask takes */
+    volatile i32 serving;              /* the ticket whose thread is inside */
+    volatile u32 owner;                /* that thread, 0 when none is */
     int depth;
 } proxy_state;
 
@@ -209,12 +216,14 @@ static proxy_state *proxy_enter(mg_jobj *proxy)
 {
     proxy_state *s = (proxy_state *)proxy->native;
     u32 me = mg_thread_self_id();
+    i32 mine, seen;
     if (!s) return NULL;
-    if (s->busy && s->owner == me) {
+    if (s->owner == me) {
         s->depth++;
         return s;
     }
-    while (mg_atomic_cas(&s->busy, 0, 1) != 0) mg_gwait(&s->busy, 1, 2000000ull);
+    mine = mg_atomic_add(&s->next, 1) - 1;
+    while ((seen = s->serving) != mine) mg_gwait(&s->serving, seen, 2000000ull);
     s->owner = me;
     s->depth = 1;
     return s;
@@ -224,8 +233,8 @@ static void proxy_leave(proxy_state *s)
 {
     if (!s || --s->depth) return;
     s->owner = 0;
-    mg_atomic_cas(&s->busy, 1, 0);
-    mg_futex_wake(&s->busy, true);
+    mg_atomic_add(&s->serving, 1);
+    mg_futex_wake(&s->serving, true);
 }
 
 static void bridge_new_proxy(mg_jcall *c)
