@@ -233,6 +233,9 @@ mg_stub_svc_entry:
 mg_stub_svc_tp:
     mrc     p15, 0, r1, c13, c0, 2          @ the host's thread register and the guest's thread pointer's offset from it:
     ldr.w   r1, [r1, #0]                    @ (both written in at the start as the host keeps them, mg_stubs.c)
+    nop.w                                   @ room for a chain of loads instead, where the host has one (QNX:
+    nop.w                                   @ movw/movt of an address and three loads, mg_guest_tp_chain)
+    nop.w
     cbz     r1, 9f
     ldr     r1, [r1, #60]                   @ its slot MG_TCB_SYSCALL: the block
     cbnz    r1, 8f
