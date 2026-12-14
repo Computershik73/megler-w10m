@@ -135,7 +135,10 @@ public final class MediaSession {
             MediaSession next;
             synchronized (sActive) { next = sActive.isEmpty() ? null : sActive.get(sActive.size() - 1); }
             if (next != null) { next.tellState(); next.tellMetadata(); }
-            else megler.Native.mediaSessionState(PlaybackState.STATE_NONE, 0);
+            else {
+                synchronized (sActive) { sToldSession = null; sToldState = -1; }
+                megler.Native.mediaSessionState(PlaybackState.STATE_NONE, 0);
+            }
         }
     }
     public void setCallback(android.media.session.MediaSession.Callback callback) { setCallback(callback, null); }
@@ -164,9 +167,25 @@ public final class MediaSession {
         tellControllers(MediaController.MSG_UPDATE_METADATA, metadata, null);
         if (isTop()) tellMetadata();
     }
+    /**
+     * As Android's MediaSessionStack: an active session that starts playing goes to the top, and the phone hears from it
+     * (its media controls, the lock screen) and sends it the keys. The top was only the session made active last: with more
+     * than one active, a later one that played was not heard, and the phone kept "paused" while music played. On an Elite
+     * x3 (894) Spotify's session said paused at its start, its music then played for four minutes, and the media controls
+     * were never told so: nothing on the lock screen. The log line of tellState says which session the phone hears.
+     */
     public void setPlaybackState(android.media.session.PlaybackState state) {
+        PlaybackState old = mPlaybackState;
         mPlaybackState = state;
         tellControllers(MediaController.MSG_UPDATE_PLAYBACK_STATE, state, null);
+        if (state != null && state.isActive() && (old == null || !old.isActive())) {
+            boolean moved;
+            synchronized (sActive) {
+                moved = mActive && !sActive.isEmpty() && sActive.get(sActive.size() - 1) != this;
+                if (moved) { sActive.remove(this); sActive.add(this); }
+            }
+            if (moved) { tellState(); tellMetadata(); return; }
+        }
         if (isTop()) tellState();
     }
     /** The session plays on the phone (as it does until told otherwise): its volume is the stream's of these attributes. */
@@ -261,8 +280,21 @@ public final class MediaSession {
     private boolean isTop() {
         synchronized (sActive) { return mActive && !sActive.isEmpty() && sActive.get(sActive.size() - 1) == this; }
     }
+    /** The session and state the phone was told last: a change is written to the log (which of an app's sessions it hears). */
+    private static MediaSession sToldSession;
+    private static int sToldState = -1;
     private void tellState() {
         PlaybackState s = mPlaybackState;
+        int state = s != null ? s.getState() : PlaybackState.STATE_NONE;
+        boolean changed;
+        int active;
+        synchronized (sActive) {
+            changed = sToldSession != this || sToldState != state;
+            sToldSession = this;
+            sToldState = state;
+            active = sActive.size();
+        }
+        if (changed) android.util.Log.i("MeglerMedia", "the phone hears the session \"" + mTag + "\": state " + state + " (" + active + " active)");
         megler.Native.mediaSessionState(s != null ? s.getState() : PlaybackState.STATE_NONE, s != null ? s.getActions() : 0);
     }
     /*
