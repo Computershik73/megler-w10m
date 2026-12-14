@@ -629,20 +629,29 @@ static bool emit_fp_convert(emitter *e, u32 op, u32 va, u32 vb)
  * hard-float procedure call standard has them (a long in r0:r1 and r2:r3, a float in s0 and s1, a double in d0 and d1),
  * with Java's answers where C's differ: MIN_VALUE / -1, a conversion of NaN or of what is out of range.
  */
+/*
+ * (A host whose own C is softfp -- QNX on the BlackBerry -- compiles these with floats in core registers: they are made
+ * hard-float functions there, as the calls above expect them.)
+ */
+#if defined(__arm__) && !defined(__ARM_PCS_VFP)
+#define JIT_VFP __attribute__((pcs("aapcs-vfp")))
+#else
+#define JIT_VFP
+#endif
 static i64 jit_div_long(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? a : a / b; }
 static i64 jit_rem_long(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? 0 : a % b; }
-static float jit_rem_float(float a, float b) { return fmodf(a, b); }
-static double jit_rem_double(double a, double b) { return fmod(a, b); }
-static float jit_long_to_float(i64 v) { return (float)v; }
-static double jit_long_to_double(i64 v) { return (double)v; }
-static i64 jit_double_to_long(double v)
+static JIT_VFP float jit_rem_float(float a, float b) { return fmodf(a, b); }
+static JIT_VFP double jit_rem_double(double a, double b) { return fmod(a, b); }
+static JIT_VFP float jit_long_to_float(i64 v) { return (float)v; }
+static JIT_VFP double jit_long_to_double(i64 v) { return (double)v; }
+static JIT_VFP i64 jit_double_to_long(double v)
 {
     if (v != v) return 0;
     if (v >= 9223372036854775808.0) return INT64_MAX;
     if (v <= -9223372036854775808.0) return INT64_MIN;
     return (i64)v;
 }
-static i64 jit_float_to_long(float v) { return jit_double_to_long((double)v); }
+static JIT_VFP i64 jit_float_to_long(float v) { return jit_double_to_long((double)v); }
 
 static void call_c(emitter *e, mg_addr fn)
 {
