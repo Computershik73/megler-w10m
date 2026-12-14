@@ -101,13 +101,15 @@
  *       tests' own at that address (tools/device-portal-mock.py, which tools/build-tests.sh win starts): its handshake, user
  *       name and password, CSRF token, an install, a refused one, the list of the packages, an uninstall. Only in the build
  *       tools/build-tests.sh win makes; any other says so and does nothing
- *   mg_tests --angle-windows <ANGLE dir> <scratch dir> [9_3] [mesa|mesa-missing|mesa-any-gpu]
+ *   mg_tests --angle-windows <ANGLE dir> <scratch dir> [9_3] [mesa|mesa-missing|mesa-any-gpu|shader-cache|shader-cache-again|shader-cache-damaged]
  *       OpenGL ES 1 on ANGLE itself (mg_angle_windows.c): Megler's own ANGLE for this PC from that folder
  *       (tools/build-angle.py --arch x64), loaded and driven by the core's EGL as an app's Java drives it, at Direct3D
  *       feature level 9_3 (the flag egl-level-9_3, as a Lumia 650's graphics processor has) or at this PC's own; scenes drawn
  *       as Google Maps' legacy renderer draws them, read back and checked, each written as a BMP into the scratch folder.
  *       With a Mesa mode, Mesa's freedreno is asked for first where it cannot be had (its DLLs missing, this PC's graphics
- *       processor no Adreno, its DLLs not loaded): ANGLE instead, and why in one line of the log.
+ *       processor no Adreno, its DLLs not loaded): ANGLE instead, and why in one line of the log. With a shader-cache
+ *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
+ *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
  *   mg_tests --bundles <test apps dir> <scratch dir> [real bundles dir]
  *       bundles of split APKs (.apks, .xapk, .apkm) unpacked as the shell unpacks them, and the APK report of what comes out
@@ -2154,10 +2156,11 @@ static int angle_windows_mode(int argc, char **argv)
     int checks = 0, failed, i;
     bool level_9_3 = false;
     const char *mesa = NULL;
-    /* [9_3] [mesa | mesa-missing | mesa-any-gpu], in either order. */
+    /* [9_3] [mesa | mesa-missing | mesa-any-gpu | shader-cache | shader-cache-again | shader-cache-damaged], in either order
+       (a shader-cache mode handed over as the Mesa mode is: mg_angle_windows_run tells them apart). */
     for (i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "9_3")) level_9_3 = true;
-        else if (!strncmp(argv[i], "mesa", 4)) mesa = argv[i];
+        else if (!strncmp(argv[i], "mesa", 4) || !strncmp(argv[i], "shader-cache", 12)) mesa = argv[i];
     }
     memset(&config, 0, sizeof(config));
     mg_path_mkdirs(argv[3]);

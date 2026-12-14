@@ -1029,6 +1029,13 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     return found;
 }
 
+void mg_egl_blob_counts(int *found, int *missed, int *kept)
+{
+    if (found) *found = (int)g_blob_hits;
+    if (missed) *missed = (int)g_blob_misses;
+    if (kept) *kept = (int)g_blob_stores;
+}
+
 static void blob_set(const void *key, blob_size key_size, const void *value, blob_size value_size)
 {
     char path[700], next[720];
