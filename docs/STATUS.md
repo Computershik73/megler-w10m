@@ -754,7 +754,12 @@ not Asphalt 9, which told of a Moto G5 Plus asks for 888x499 on the HP Elite x3 
 1280x720 `raise-buffers-1280` gave it; `ndk/mg_ndk.c`); and `memory-<MB>` (the app is told the
 phone has that much memory -- /proc/meminfo's MemTotal, sysinfo, sysconf's _SC_PHYS_PAGES, ActivityManager's totalMem --
 where it is told the process's limit otherwise, 2 GB on the HP Elite x3: Asphalt 9 chooses its textures by it, under
-1800 MB a mipmap level smaller; `mg_api.c`, `mg_mem_told`). Without any flag, on Windows, a
+1800 MB a mipmap level smaller; `mg_api.c`, `mg_mem_told`); and the shell's `probe-card` (in Megler's package, once a
+start: the drives, package volumes and removable devices, a folder `<drive>:\Megler-probe` written and read on each drive
+but C: by the plain file functions and by Windows.Storage, and a symbolic link and a junction to it in
+`<shared>\cardprobe`, read and written through; in an app's own package, the same folder by its path and through those
+links: whether the shared folder's APKs and /sdcard could be put on a memory card by a link; `card probe:` lines;
+`shell/CardProbe.h`, docs/PER-APP-PACKAGES.md, "A link to the card"). Without any flag, on Windows, a
 watchdog looks every two seconds at who holds the log's lock, the guest
 threads' lock and the mappings' lock: one held by the same thread for ten seconds is an app that stands
 still, whose core lines have stopped while the shell's go on (urent did, on the
