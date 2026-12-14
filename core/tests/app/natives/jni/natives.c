@@ -936,6 +936,246 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_holdAcrossGc(JNIEnv *env, jc
     return 1;
 }
 
+/* ------------------------------------------------------- Rive's image decode */
+
+/*
+ * Rive's command server threads (rive-android: "Rive CmdServer", attached to the VM for their life) decode an image so
+ * (helpers/image_decode.cpp, renderImageFromAndroidDecode): the bytes in a new byte[], ImageDecoder.decodeToBitmap called,
+ * the int[] it gives read with GetIntArrayElements into memory of its own, released with JNI_ABORT and its local reference
+ * deleted. Then the thread waits for the next command.
+ */
+#define DECODERS 4
+static struct {
+    pthread_t thread[DECODERS];
+    int n, started;
+    pthread_mutex_t lock;
+    pthread_cond_t work, done;
+    const jbyte *bytes;                /* the encoded picture, while a run lasts */
+    jsize length;
+    int corner;
+    int round, stop;                   /* the run's number, each thread's work; the threads to end */
+    int finished, good;                /* threads done with the round; decodes that gave the picture back */
+} g_dec = { .lock = PTHREAD_MUTEX_INITIALIZER, .work = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER };
+static int g_dec_times;
+
+static int decode_once(JNIEnv *env, jmethodID decode)
+{
+    jbyteArray encoded = (*env)->NewByteArray(env, g_dec.length);
+    jintArray pixels;
+    jint *raw;
+    jsize count;
+    uint32_t w, h;
+    size_t n, i;
+    uint8_t *out, *b;
+    int ok;
+    if (!encoded) return 0;
+    (*env)->SetByteArrayRegion(env, encoded, 0, g_dec.length, g_dec.bytes);
+    pixels = (jintArray)(*env)->CallStaticObjectMethod(env, g_lib, decode, encoded);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        pixels = NULL;
+    }
+    (*env)->DeleteLocalRef(env, encoded);
+    if (!pixels) return 0;
+    count = (*env)->GetArrayLength(env, pixels);
+    if (count < 2) {
+        (*env)->DeleteLocalRef(env, pixels);
+        return 0;
+    }
+    raw = (*env)->GetIntArrayElements(env, pixels, NULL);
+    w = (uint32_t)raw[0];
+    h = (uint32_t)raw[1];
+    n = (size_t)w * h;
+    if (!n || (size_t)count < 2 + n || !(out = (uint8_t *)malloc(n * 4))) {
+        (*env)->ReleaseIntArrayElements(env, pixels, raw, JNI_ABORT);
+        (*env)->DeleteLocalRef(env, pixels);
+        return 0;
+    }
+    for (i = 0, b = out; i < n; i++, b += 4) {
+        uint32_t p = (uint32_t)raw[2 + i];
+        b[0] = (uint8_t)(p >> 16);
+        b[1] = (uint8_t)(p >> 8);
+        b[2] = (uint8_t)p;
+        b[3] = (uint8_t)(p >> 24);
+    }
+    (*env)->ReleaseIntArrayElements(env, pixels, raw, JNI_ABORT);
+    (*env)->DeleteLocalRef(env, pixels);
+    ok = out[0] == (uint8_t)(g_dec.corner >> 16) && out[1] == (uint8_t)(g_dec.corner >> 8) && out[2] == (uint8_t)g_dec.corner && out[3] == (uint8_t)(g_dec.corner >> 24);
+    free(out);
+    return ok;
+}
+
+static void *decoder(void *arg)
+{
+    JNIEnv *env = NULL;
+    JavaVMAttachArgs args;
+    jmethodID decode;
+    int seen = 0, k, good;
+    char name[24];
+    snprintf(name, sizeof(name), "decoder %d", (int)(intptr_t)arg);
+    args.version = JNI_VERSION_1_6;
+    args.name = name;
+    args.group = NULL;
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, &args) != JNI_OK || !env) return NULL;
+    decode = (*env)->GetStaticMethodID(env, g_lib, "decodeToBitmap", "([B)[I");
+    pthread_mutex_lock(&g_dec.lock);
+    g_dec.started++;
+    pthread_cond_broadcast(&g_dec.done);
+    for (;;) {
+        while (!g_dec.stop && g_dec.round == seen) pthread_cond_wait(&g_dec.work, &g_dec.lock);
+        if (g_dec.stop) break;
+        seen = g_dec.round;
+        pthread_mutex_unlock(&g_dec.lock);
+        for (k = good = 0; k < g_dec_times && decode; k++) good += decode_once(env, decode);
+        pthread_mutex_lock(&g_dec.lock);
+        g_dec.good += good;
+        g_dec.finished++;
+        pthread_cond_broadcast(&g_dec.done);
+    }
+    pthread_mutex_unlock(&g_dec.lock);
+    (*g_vm)->DetachCurrentThread(g_vm);
+    return NULL;
+}
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_decodersStart(JNIEnv *env, jclass cls, jint threads)
+{
+    int i;
+    (void)env; (void)cls;
+    if (threads > DECODERS) threads = DECODERS;
+    pthread_mutex_lock(&g_dec.lock);
+    g_dec.stop = 0;
+    g_dec.started = 0;
+    pthread_mutex_unlock(&g_dec.lock);
+    for (g_dec.n = 0; g_dec.n < threads; g_dec.n++)
+        if (pthread_create(&g_dec.thread[g_dec.n], NULL, decoder, (void *)(intptr_t)g_dec.n) != 0) break;
+    pthread_mutex_lock(&g_dec.lock);
+    for (i = 0; i < 300 && g_dec.started < g_dec.n; i++) {
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 1;
+        pthread_cond_timedwait(&g_dec.done, &g_dec.lock, &until);
+    }
+    i = g_dec.started;
+    pthread_mutex_unlock(&g_dec.lock);
+    return i;
+}
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_decodersRun(JNIEnv *env, jclass cls, jbyteArray encoded, jint times, jint corner)
+{
+    jbyte *bytes = (*env)->GetByteArrayElements(env, encoded, NULL);
+    jint good;
+    (void)cls;
+    if (!bytes) return -1;
+    pthread_mutex_lock(&g_dec.lock);
+    g_dec.bytes = bytes;
+    g_dec.length = (*env)->GetArrayLength(env, encoded);
+    g_dec.corner = corner;
+    g_dec_times = times;
+    g_dec.finished = g_dec.good = 0;
+    g_dec.round++;
+    pthread_cond_broadcast(&g_dec.work);
+    while (g_dec.finished < g_dec.started) pthread_cond_wait(&g_dec.done, &g_dec.lock);
+    good = g_dec.good;
+    g_dec.bytes = NULL;
+    pthread_mutex_unlock(&g_dec.lock);
+    (*env)->ReleaseByteArrayElements(env, encoded, bytes, JNI_ABORT);
+    return good;
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_decodersStop(JNIEnv *env, jclass cls)
+{
+    int i;
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_dec.lock);
+    g_dec.stop = 1;
+    pthread_cond_broadcast(&g_dec.work);
+    pthread_mutex_unlock(&g_dec.lock);
+    for (i = 0; i < g_dec.n; i++) pthread_join(g_dec.thread[i], NULL);
+    g_dec.n = 0;
+}
+
+/* ---------------------------------------------- loose words into a big array */
+
+/*
+ * A word left in a thread's C stack that points into a big int[] nothing else holds -- what a socket's read, a wait or
+ * Rive's code leaves behind (Spotify, 0.1.0.897): stashInside keeps a pointer into the array's elements in a C global and
+ * lets go of them; a thread then copies it into its own stack (a native method's locals) and stays there, blocked in the
+ * library's own wait, parked in Object.wait, or parked in LockSupport.park, until unblock. On Android the array goes.
+ */
+static volatile uintptr_t g_stash;
+static pthread_mutex_t g_block_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_block_cond = PTHREAD_COND_INITIALIZER;
+static int g_unblocked;
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_stashInside(JNIEnv *env, jclass cls, jintArray a)
+{
+    jint *p = (*env)->GetIntArrayElements(env, a, NULL);
+    (void)cls;
+    if (!p) return;
+    g_stash = (uintptr_t)(p + 1000);
+    (*env)->ReleaseIntArrayElements(env, a, p, JNI_ABORT);
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_stashTaken(JNIEnv *env, jclass cls) { (void)env; (void)cls; return g_stash == 0; }
+
+/* The stash into this frame's locals, and the global cleared: the stack alone has the word from here on. */
+#define TAKE_STASH(keep) do { (keep)[0] = g_stash; (keep)[1] = (keep)[0] + 4096; g_stash = 0; } while (0)
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_blockWithStash(JNIEnv *env, jclass cls)
+{
+    volatile uintptr_t keep[2];
+    (void)env; (void)cls;
+    TAKE_STASH(keep);
+    pthread_mutex_lock(&g_block_lock);
+    while (!g_unblocked) pthread_cond_wait(&g_block_cond, &g_block_lock);
+    pthread_mutex_unlock(&g_block_lock);
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_waitWithStash(JNIEnv *env, jclass cls, jobject lock)
+{
+    volatile uintptr_t keep[2];
+    jmethodID wait = (*env)->GetMethodID(env, (*env)->FindClass(env, "java/lang/Object"), "wait", "()V");
+    (void)cls;
+    TAKE_STASH(keep);
+    if ((*env)->MonitorEnter(env, lock) != JNI_OK) return JNI_FALSE;
+    while (!g_unblocked) {
+        (*env)->CallVoidMethod(env, lock, wait);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            break;
+        }
+    }
+    (*env)->MonitorExit(env, lock);
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_parkWithStash(JNIEnv *env, jclass cls)
+{
+    volatile uintptr_t keep[2];
+    jclass support = (*env)->FindClass(env, "java/util/concurrent/locks/LockSupport");
+    jmethodID park = (*env)->GetStaticMethodID(env, support, "park", "()V");
+    (void)cls;
+    TAKE_STASH(keep);
+    while (!g_unblocked) {
+        (*env)->CallStaticVoidMethod(env, support, park);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            break;
+        }
+    }
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_unblock(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_block_lock);
+    g_unblocked = 1;
+    pthread_cond_broadcast(&g_block_cond);
+    pthread_mutex_unlock(&g_block_lock);
+}
+
 /* ---------------------------------------------------------- the system's ICU */
 
 /* A function of an ICU library by its name and the version ICU gives its names ("u_strlen_60"), the first version that has it. */

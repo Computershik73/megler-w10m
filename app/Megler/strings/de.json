@@ -446,7 +446,7 @@
   "settings.links.footer": "Welche Weblinks die App selbst öffnet. Gilt sofort.",
   "settings.updates": "Updates",
   "settings.updates.atStart": "Beim Start",
-  "settings.updates.atStart.detail": "Megler fragt beim Start, höchstens alle sechs Stunden, auf GitHub nach einem neueren Megler und bietet es an",
+  "settings.updates.atStart.detail": "Megler fragt beim Start und solange es offen ist, höchstens einmal pro Stunde, auf GitHub nach einem neueren Megler und bietet es an",
   "settings.updates.whenAsked": "Nur auf Anfrage",
   "settings.updates.whenAsked.detail": "Nur „Jetzt prüfen“ fragt nach",
   "settings.updates.checkNow": "Jetzt prüfen",

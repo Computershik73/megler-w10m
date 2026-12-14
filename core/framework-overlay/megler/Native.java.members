@@ -10,6 +10,10 @@
     // android.os.BatteryManager, both overlaid here to ask this instead).
     /** level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. */
     public static native int[] battery();
+    // Where the phone's sound goes, as the shell said it to the core (megler_set_audio_output, mg_audio_output_read): Android's
+    // AudioDeviceInfo type of the output and its id; its name, "" for the phone's own (megler.AudioOutput).
+    public static native int[] audioOutput();
+    public static native String audioOutputName();
     /** The calling thread's Android priority (Process.setThreadPriority), -20 to 19: the host thread's after it (core/src/drivers/mg_java.c). */
     public static native void threadNice(int nice);
     /** The same for another thread of the app's (Process.setThreadPriority(tid, priority)): false where it does not run. */

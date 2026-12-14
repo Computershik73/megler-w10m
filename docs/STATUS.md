@@ -623,7 +623,10 @@ decoded or halved; at most 3000 lines; `ndk/mg_gltex.c`; and every parameter an 
 texture's own that change how it reads -- comparison, swizzle, levels, LOD, sRGB decode -- at most 3000 more;
 `ndk/mg_egl.c`); and
 `dump-shaders` (every shader source an app gives written once into the data folder's `shaders\<FNV-1a hash>.glsl`,
-with a line for each source given and each shader attached to a program, at most 4000; `ndk/mg_egl.c`; a landscape
+with a line for each source given and each shader attached to a program, at most 4000; and every program binary an app
+gives back (`glProgramBinary`, as Unity does from its shader cache at every start after the first, giving no source at all)
+written once as `shaders\<hash>.bin` -- ANGLE's binary holds the program's HLSL as text -- with whether ANGLE loaded it;
+`ndk/mg_egl.c`; a landscape
 fragment shader put in the probe's data folder as `probe-draws.glsl` is drawn by the probe on the device, term by
 term, as its `gles-landscape-*` lines); and
 `trace-draws` (at a program's 1st, 100th and 1000th draw, every uniform's value and, for each sampler, the texture on its
@@ -638,10 +641,29 @@ patches past LOD 0 as nothing, the probe's `gles-landscape-state` too; `ndk/mg_e
 ANGLE, 0.1.0.888 -- a `samplerCube` read with a long reflection, the bent world, the cube as RGBA8, BC1, ETC2 given as ANGLE's
 lossy decode and as itself, one level or all, made whole or by `glTexStorage2D` -- one at a time, a `gles-cube-<name>:
 drawing` line written out before each draw, so that the probe's step file ends with the one that hung the device;
-`probe-cube-skip-<name>` leaves one out; `ndk/mg_egl.c`, `mg_egl_cube_checks`); and
+`probe-cube-skip-<name>` leaves one out; `ndk/mg_egl.c`, `mg_egl_cube_checks`; then, where the data folder's
+`probe-cube\vs.glsl` and `fs.glsl` -- or its root's `probe-cube-vs.glsl` and `probe-cube-fs.glsl` -- hold the game's own
+shaders, they are drawn as `trace-draws` logged the game's first draw with them, its uniforms, 1986 indices of interleaved
+vertices, a 512x512 and a 256x256 cube of ANGLE's lossy ETC2 decode into 720x1280 with depth, in four ways, the least likely
+to hang first: `given-nocube` (the cube's read taken out), `given-lod0` (read by `textureLod` at 0), `given`, and
+`given-binary` (the same program loaded from its binary, as Unity draws it); `cube_given_checks`); and
 `angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
 `emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
 Direct3D 11 at all; at most eight); and
+`no-program-binary` (every program binary an app gives back refused, as a driver refuses another's after an update:
+the link fails, and the app links the program from its sources, which `dump-shaders` then catches; a line counts them;
+`ndk/mg_egl.c`, `program_binary`. Without the flag, a binary an app is given by `glGetProgramBinary` is marked as its
+ANGLE's -- its first 16 bytes, ANGLE's version, crossed with a key of libGLESv2.dll's link time and size and the features
+turned on and off -- and one of another ANGLE, or kept before the marking, is refused when given back: every ANGLE of
+Megler's says the same version, so Unity's shader cache had a program linked by whichever ANGLE first ran the game loaded
+by every later one; `binary_key`); and
+`no-shader-cache` (ANGLE's translated shaders not kept: since angle/0009-d3d-shader-cache.patch the app's display is made
+with ANGLE's `cacheCompiledShader`, each shader translated once and loaded from the app's `angle-cache` in every later context
+and start; with the flag every context translates its shaders again, as before; its linked programs are still kept, which
+`no-angle-cache` turns off too; `ndk/mg_egl.c`); and
+`trace-shader-time` (each glCompileShader and glLinkProgram timed with its result asked for at once, a "gl: shader time" line
+at the 1st, 10th and every 25th: counts, milliseconds in all and the longest, what ANGLE's cache gave; with and without
+`no-shader-cache` it shows what the translated shaders kept save; `ndk/mg_egl.c`); and
 `trace-nulls` (at a NullPointerException an instruction of the app's bytecode throws, once a place, which register
 was null and where the method last gave it its value: which call's result, which field, the constant null, a
 parameter; at most 320 lines; `dvm/mg_dvm_interp.c`); and
@@ -747,7 +769,12 @@ not Asphalt 9, which told of a Moto G5 Plus asks for 888x499 on the HP Elite x3 
 1280x720 `raise-buffers-1280` gave it; `ndk/mg_ndk.c`); and `memory-<MB>` (the app is told the
 phone has that much memory -- /proc/meminfo's MemTotal, sysinfo, sysconf's _SC_PHYS_PAGES, ActivityManager's totalMem --
 where it is told the process's limit otherwise, 2 GB on the HP Elite x3: Asphalt 9 chooses its textures by it, under
-1800 MB a mipmap level smaller; `mg_api.c`, `mg_mem_told`). Without any flag, on Windows, a
+1800 MB a mipmap level smaller; `mg_api.c`, `mg_mem_told`); and the shell's `probe-card` (in Megler's package, once a
+start: the drives, package volumes and removable devices, a folder `<drive>:\Megler-probe` written and read on each drive
+but C: by the plain file functions and by Windows.Storage, and a symbolic link and a junction to it in
+`<shared>\cardprobe`, read and written through; in an app's own package, the same folder by its path and through those
+links: whether the shared folder's APKs and /sdcard could be put on a memory card by a link; `card probe:` lines;
+`shell/CardProbe.h`, docs/PER-APP-PACKAGES.md, "A link to the card"). Without any flag, on Windows, a
 watchdog looks every two seconds at who holds the log's lock, the guest
 threads' lock and the mappings' lock: one held by the same thread for ten seconds is an app that stands
 still, whose core lines have stopped while the shell's go on (urent did, on the

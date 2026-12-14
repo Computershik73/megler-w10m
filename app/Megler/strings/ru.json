@@ -461,7 +461,7 @@
   "settings.links.footer": "Какие веб-ссылки приложение открывает само. Действует сразу.",
   "settings.updates": "Обновления",
   "settings.updates.atStart": "При запуске",
-  "settings.updates.atStart.detail": "Megler при запуске, не чаще раза в шесть часов, спрашивает у GitHub, нет ли нового Megler, и предлагает его",
+  "settings.updates.atStart.detail": "Megler при запуске и пока он открыт, не чаще раза в час, спрашивает у GitHub, нет ли нового Megler, и предлагает его",
   "settings.updates.whenAsked": "Только по запросу",
   "settings.updates.whenAsked.detail": "Спрашивает только «Проверить сейчас»",
   "settings.updates.checkNow": "Проверить сейчас",

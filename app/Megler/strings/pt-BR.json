@@ -446,7 +446,7 @@
   "settings.links.footer": "Quais links da web o próprio app abre. Vale imediatamente.",
   "settings.updates": "Atualizações",
   "settings.updates.atStart": "Ao abrir",
-  "settings.updates.atStart.detail": "O Megler pergunta ao GitHub por um Megler mais novo ao abrir, no máximo a cada seis horas, e o oferece",
+  "settings.updates.atStart.detail": "O Megler pergunta ao GitHub por um Megler mais novo ao abrir e enquanto está aberto, no máximo uma vez por hora, e o oferece",
   "settings.updates.whenAsked": "Só quando pedido",
   "settings.updates.whenAsked.detail": "Só “Verificar agora” pergunta",
   "settings.updates.checkNow": "Verificar agora",

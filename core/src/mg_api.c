@@ -314,6 +314,32 @@ void megler_set_network(const megler_network *now)
                  n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
 }
 
+void megler_set_audio_output(int type, const char *name)
+{
+    static const struct {
+        int type;
+        const char *said;
+    } kinds[] = {
+        { MEGLER_AUDIO_OUT_SPEAKER, "the loudspeaker" }, { MEGLER_AUDIO_OUT_WIRED_HEADSET, "a wired headset" },
+        { MEGLER_AUDIO_OUT_WIRED_HEADPHONES, "wired headphones" }, { MEGLER_AUDIO_OUT_LINE, "a line output" },
+        { MEGLER_AUDIO_OUT_BLUETOOTH_SCO, "a Bluetooth headset (hands-free)" }, { MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Bluetooth audio (A2DP)" },
+        { MEGLER_AUDIO_OUT_HDMI, "HDMI" }, { MEGLER_AUDIO_OUT_USB_DEVICE, "a USB audio device" }, { MEGLER_AUDIO_OUT_USB_HEADSET, "a USB headset" },
+    };
+    const char *said = NULL;
+    mg_audio_output now;
+    size_t k;
+    for (k = 0; k < MG_COUNT(kinds); k++)
+        if (kinds[k].type == type) said = kinds[k].said;
+    if (!said) {
+        type = MEGLER_AUDIO_OUT_SPEAKER;
+        said = kinds[0].said;
+    }
+    if (!mg_audio_output_set(type, name)) return;
+    mg_audio_output_read(&now);
+    mg_info("audio: the sound goes to %s%s%s%s (Android's device type %d, id %d)", said, now.name[0] ? ", \"" : "", now.name, now.name[0] ? "\"" : "",
+            now.type, now.id);
+}
+
 void megler_set_battery(const megler_battery *now)
 {
     mg_battery b;

@@ -3162,7 +3162,25 @@ no native code or has it for 32-bit ARM.
   first 32 axes, which `AInputEvent_getSource`, `AMotionEvent_getAxisValue`,
   `AMotionEvent_getButtonState`, `AMotionEvent_getToolType` and the rest answer.
   The native-activity driver takes `megler_device_key` and `megler_gamepad_axes`
-  the same way.
+  the same way. Its pointers are the window's pixels, as the views' are: what
+  the shell gave (`megler_touch`, the surface's pixels with y down) less the
+  window's place, never turned or scaled for the display's rotation -- the
+  surface is already the turned screen's. The flag `trace-input` follows a touch
+  through: the shell's finger as the driver got it (`input: from the shell,
+  finger 0 down at 1874.0,212.0 on a surface 2560x1440 turned 90 degrees`), the
+  window ViewRoot gave it to and where in it (`D/Touch: ACTION_DOWN ... -> window
+  ...`), and the event as native code took it from its queue with what
+  `AMotionEvent_getX`/`_getY` answer and how long it waited there (`input: the
+  app took DOWN of pointer index 0 (source 0x1002, device ...), 3 ms in its
+  queue: id 0 at 1874.0,212.0`), moves at most every 100 ms; and a
+  NativeActivity's content and its window's root as they are laid out
+  (`I/Megler: NativeActivity ...: its content at 0,0 2560x1440 in its window,
+  the window's root 2560x1440`) -- Minecraft's MainActivity tells its native code
+  its touches' frame from that root's layout listener (`nativeResize`). A tap in
+  each corner of the screen reads near 0,0 and the surface's size less one in
+  the first. The natives app's NativeActivity is tapped in its middle and off
+  it (a tap in the middle hides a swapped or mirrored axis) with the flag on, and
+  the test checks the coordinates its library read and the flag's lines.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the
@@ -3877,33 +3895,45 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   0.1.0.684 the framework added the run's box to the path at each call,
   which no graphics processor draws as letters: the names on Transit's map
   were grey boxes (a Lumia 650).
-- **A shader nothing here can draw.** A `RuntimeShader` is an AGSL program,
-  which nothing here compiles or runs: it has no native shader, and a paint
-  with it drew as a paint without one, its own colour -- opaque black, as
-  most such paints are new. YouTube lights the buttons under a video (like,
-  share, save) with one, `drawPaint` clipped to each button by a view of its
-  "Neon" component, and they were black pills over their 5% black wash
-  (issue #24, 0.1.0.734). Such a paint, or one with a `ComposeShader` whose
-  first shader is one, now fills nothing: `Paint` marks its packet
-  (`PF_UNDRAWABLE`, `Shader.meglerUndrawable`) and the core draws no shape and
-  no text with it, directly or into a list; a bitmap drawn with it is drawn,
-  as the shader does not come into that on Android either. The log says it
-  once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
-  Since issue #107 (Cobo's dialogs and cards, left out, showed the feed
-  through them) the `RuntimeShader` keeps its uniforms and inputs, and at
-  each draw `Paint.meglerShader` asks it for something it holds that can be
-  drawn (`Shader.meglerFallbackNative`), as an app sets uniforms after the
-  paint has the shader: its first colour uniform (`setColorUniform`), as a
-  solid shader at the paint's alpha -- only one the program declares
-  `layout(color) uniform`, the only kind Android's `setColorUniform` takes;
-  a colour passed as a plain `float4` is a parameter of the program's own
-  arithmetic -- else its first input shader if that can be drawn (a bitmap,
-  a gradient); else nothing, as before, for a program whose colours come
-  from its code alone. YouTube's light over its buttons (21.50.522: the
-  program with `uLightColor` and `uRimLightColor`, both plain `float4`, no
-  input) is such a program and stays left out. What the program does to them (a
-  blur, a falloff, a noise) is not drawn. Running AGSL would need an SkSL
-  compiler in front of Direct2D's effects, or of OpenGL ES: not done.
+- **A RuntimeShader's program, run on the processor.** A `RuntimeShader` is
+  an AGSL program, which Direct2D cannot take. The core runs it itself
+  (`core/src/drivers/mg_agsl.c`, `megler.Gfx.rs*`): the program is parsed
+  when the shader is made, every uniform and input is passed on as the app
+  sets it, and a paint with it is drawn by running the program over the
+  bounds of what is drawn (`Paint.meglerShader(Canvas, l, t, r, b)`: the
+  shape's box, a path's, the clip for text and `drawPaint`), clipped, at the
+  canvas's scale, into a bitmap the packet is then filled with as a bitmap
+  shader at the paint's alpha, as Skia multiplies a shader's colours by it.
+  The render is kept while its uniforms, its inputs, the bounds and the
+  scale stay (a list redrawn each frame does not run it again). The
+  interpreter takes the AGSL of Android 13 on: uniforms (float, half, int,
+  bool, vectors, matrices, arrays, `layout(color)`), `uniform shader`
+  inputs and their `eval` (a `BitmapShader` with its tile modes, local
+  matrix and filter mode, or another `RuntimeShader`), functions with in,
+  out and inout parameters, loops, swizzles, constructors and GLSL ES's
+  built-ins with SkSL's `saturate`, `unpremul`, `toLinearSrgb` and
+  `fromLinearSrgb`. It runs 32 pixels at a time, each node of the parsed
+  tree once for all of them, with masks where they part ways, and a picture
+  of 64K pixels or more is shared among up to four threads by rows: Spotify's
+  Wrapped plate, 1170x420 pixels, takes about 30 ms on one core of a PC, 9 on
+  four.
+  Spotify 9.1's Wrapped story cards put their text on a plate drawn with
+  one: a rounded rectangle feathered at its edges, a dark fill colour (a
+  plain `float4`) overlaid with a grain bitmap given as an input. Up to
+  0.1.0.899 nothing ran programs here, and such a paint was filled with what
+  it held that could be drawn -- here the grain itself: a box of grey TV
+  noise behind the text "Ta-dam! ...". The log says the first 24 shaders
+  rendered (`RuntimeShader: its AGSL program run here: WxH pixels in N ms`).
+  A program the interpreter does not take (a struct, a colour filter or
+  blender input, `discard`, a `main` of another form) is said once with why
+  (`gfx: a RuntimeShader's AGSL program is not run here (...)`), and drawn
+  as before 0.1.0.900: its first `layout(color)` uniform as a solid colour
+  (issue #107, Cobo's dialog scrims and cards), else its first input shader
+  if that can be drawn, else nothing (`PF_UNDRAWABLE`: issue #24, YouTube's
+  buttons under a video were black pills, the paint's own colour); a
+  program that runs away (a loop of 65536 turns in one run of 32 pixels)
+  the same from then on. A bitmap drawn with such a paint is drawn as it is,
+  as the shader does not come into that on Android either.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is
@@ -4954,6 +4984,22 @@ before. Windows allows this to a UWP app only under three conditions:
 - play and pause are on in the system media controls and their presses are
   answered (`player/MediaControls.cpp`).
 
+Which controls: the window's (`GetForCurrentView`) while the app's sound goes
+through XAudio2, and Windows.Media's player's own
+(`MediaPlayer.SystemMediaTransportControls`) once a media app's sound goes
+through the player, the window's then turned off (`mediaControls::
+usePlayerControls`, from the sound host as it makes and lets go of a player).
+The player's automatic integration is off (its `CommandManager`), and
+Microsoft's documents then have its own controls driven by hand: those are what
+Windows ties to the sound the player plays. Until 0.1.0.895 the window's were
+driven beside the player's, untouched, and on an HP Elite x3 Spotify, playing,
+was suspended five seconds after the screen was locked, the lock screen showing
+no track. Each switch tells the controls taken everything again (buttons,
+state, title, artist, the picture); the log says `media controls: the player's
+own (MediaPlayer.SystemMediaTransportControls), the window's off` or `media
+controls: the window's (GetForCurrentView)`. The flag `smtc-view` keeps the
+window's throughout, to compare. Not yet run on a phone.
+
 So the controls are on while a Java app runs. They show what the app's media
 session says (`megler_media_session_host`: its state, title, artist, album,
 art; the overlay of `android.media.session.MediaSession`). An app that has no
@@ -5052,6 +5098,56 @@ ended, had a hundred blocks of silence a second played for five hours, to
 Windows an app playing, and an Elite x3's battery went from 90% to 1%
 (0.1.0.695). `mg_tests` checks the measure (a voice's silence, a tone, its
 end), and the hello app's test the sampler's rest and its return.
+
+What plays the sound and which controls are the app's are said as the app goes
+to the background and as it is suspended (`audio: as the app goes to the
+background: Windows.Media's player is playing at 48.06 s, having taken ...; the
+media controls: the player's own, playing`), and as Windows takes the extended
+execution session back while the app's media plays: whether Windows suspends a
+player that plays is then in the log.
+
+### Where the sound goes: headphones, Bluetooth
+
+The sound goes where Windows' default output is (MediaDevice's default render
+endpoint), and an app is told what that is as Android's audio service tells it.
+The shell's sound host (`player/AudioHost.cpp`) hears Windows say the default
+output changed (`DefaultAudioRenderDeviceChanged`) and looks every two seconds
+besides. Each time it:
+
+- says it in the log: `audio: the default output is now, as Windows says,
+  "Headphones" (form factor headphones, under ...): Android's device type 4`,
+  and at the start every output Windows has (`audio: Windows' outputs: ...`);
+- tells the core in Android's words (`megler_set_audio_output`): the endpoint's
+  form factor and the bus under it (its devnode's parent) make wired
+  headphones, a wired headset, Bluetooth A2DP or SCO, USB, HDMI, a line output
+  or the loudspeaker. The core says `audio: the sound goes to wired headphones
+  (Android's device type 4, id 100)`;
+- makes Windows.Media's player or the XAudio2 engine again on it. Neither moves
+  by itself: the engine stays on the device it was made on, and the player,
+  its output gone, took the mixer's blocks as fast as they came while its
+  position stood still (an HP Elite x3, 894 and 895: Spotify silent once the
+  headphones were pulled out, a core of the processor spent on nothing). The
+  sound host also watches the player's pace: one that takes more than three
+  times the time passed and plays less than 0.2 s of it, two spans of two
+  seconds in a row, is made again (`audio: Windows.Media's player took ... and
+  played ... of it, its output lost under it ...: it is made again`), and after
+  the third time in a minute the app's sound goes through XAudio2.
+
+The framework's `megler.AudioOutput` tells the app, from the Java driver's poll
+(`mg_audio_output_changes`, as the battery's): `AudioManager.getDevices` lists
+the earpiece, the loudspeaker, the microphone and what is plugged in or
+connected (a headset's microphone too); `isWiredHeadsetOn` and
+`isBluetoothA2dpOn` say it; AudioTrack's, MediaPlayer's and AAudio's routed
+device is it (`AAudioStream_getDeviceId`, the same id); the sticky
+`ACTION_HEADSET_PLUG` says whether the jack has something in it. When it
+changes, in Android's order: `ACTION_AUDIO_BECOMING_NOISY` when an output of
+the listener's own goes (Spotify pauses on it), `ACTION_HEADSET_PLUG` where the
+jack's state changed, then each `AudioDeviceCallback`'s removed and added
+devices, on its Handler's thread (a new callback is told every device at once).
+The test app `data` (`audioOutputs`) and `audio_output_changes` in
+`mg_java_tests.c` check it. Not yet run on a phone: whether a phone's jack
+changes Windows' default endpoint, and what form factor it says, its log will
+tell.
 
 ### A media session's controllers
 
@@ -8127,12 +8223,51 @@ keeps a local reference in a local, which is what local references are for.
   - Every registered thread's C stack, from its stack pointer at the stop to
     the top recorded at registration (`mg_thread_stack_bounds`), and its
     registers at the stop. This covers the runtime's C code, the drivers, the
-    JNI layer and guest native code alike.
+    JNI layer and guest native code alike. Large primitive arrays, of 64 KB
+    or more, are the exception (`loose_keeps` in `mg_dvm_gc.c`). ART is exact:
+    only a reference keeps an object. A loose word that only points into a
+    big array is usually something a wait or native code left behind, and
+    any such word keeps the whole array. What such a word keeps depends on
+    what runs on the thread at the stop:
+    - The runtime's own code (bytecode, compiled code, a JNI function, the
+      collector, the drawing): kept, as before. That code may hold a pointer
+      into the elements while it copies them.
+    - Native code (a native method, an attached thread's own code), or a
+      thread parked in `wait()`: a word at the array's start is a reference
+      and keeps it. A word inside the array keeps it only when native code
+      holds the elements (`Get<Type>ArrayElements`,
+      `GetPrimitiveArrayCritical`: `mg_dvm_gc_pin`), when the array's address
+      went out as a number (`MG_JOBJ_FIXED`: direct buffers, GL), or when it
+      is one of the thread's local references (`jni_held`). The table of
+      holds is read under its own lock, taken before each stop.
+    - An attached thread waiting in one of the app's waits (`mg_gwait_as`:
+      its pthread conditions, mutexes, semaphores, futexes) with nothing of
+      Java's under way (`mg_dvm_thread.idle_native`). Even a word at the
+      array's start keeps it only for those same reasons. Such a thread's
+      code can use no object except through its references; on ART it holds
+      its local references and nothing else.
+    Smaller objects stay conservative. Two Spotify logs showed the problem:
+    - 0.1.0.894: Rive's "Rive CmdServer" threads kept the int[] of their
+      last `ImageDecoder.decodeToBitmap` in a register while they waited for
+      the next command. The large objects grew to 251 MB.
+    - 0.1.0.897: ExoPlayer's, OkHttp's and RxJava's threads, parked in their
+      waits or blocked in a socket's read, kept 9.6 MB int[] by stale words on
+      their C stacks: 209 MB, until a `new[]` of Rive's found no room.
+    The natives test app's steps `attached-decodes` and `loose-words` check
+    this.
   - Every thread's frame stack, the interpreter's registers, from its base to
-    its `sp` (plus a margin of 64 words). A register is untyped here: an int
-    that looks like an address keeps an object a little longer. In exchange
-    nothing has to know which register holds a reference at which pc, which
-    would take a verifier.
+    its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
+    untyped here: an int that looks like an address keeps an object a little
+    longer. In exchange nothing has to know which register holds a reference
+    at which pc, which would take a verifier. When a native thread's outermost
+    call into Java returns (`invoke_here`), the margin's words are cleared.
+    Otherwise its last call's objects would stay for as long as it waits.
+  - Which thread's word first reached a large object (1 MB or more), where
+    the word was, and where it points in the object is said in the log at
+    most every 30 s. The line is `gc: large objects a word of a thread's
+    stack or registers reached first: [I 9.6 MB by a word of "..." (thread
+    N): its C stack, 64 bytes in, pointing 1296 bytes into it`. It also says
+    how many loose words into large arrays were let go.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An
@@ -9189,6 +9324,29 @@ on a looper thread of its own and takes it back with `next()`.
   word, then the `CREATOR`), and Play Store's registration of apps with their
   `AppImportanceApiService` failed ("GUIL: Failed to register apps",
   0.1.0.836). The data app's step "framework-creators" reads them back so.
+- `android/service/credentials` (all thirteen of Android 14's value classes:
+  `BeginGetCredentialRequest`, `BeginGetCredentialOption`, `CallingAppInfo`,
+  `BeginGetCredentialResponse`, `CredentialEntry`, `Action`, `RemoteEntry`,
+  the create and clear ones) and `android/app/slice` (`Slice`, `SliceItem`,
+  `SliceSpec`), as Android's. The generated ones were signatures whose
+  constructors dropped what they were given (tools/list-stubs.py leaves
+  constructors out, so no "is a stub here" line said so): every getter said
+  null and every builder's `add...` was lost. Google Play services' credential
+  chooser (identitycredentials' `SignInCredentialChooserActivity`, which
+  androidx.credentials' `HiddenActivity` starts for "Sign in with Google" and
+  which runs in the app's process here) asks its credential provider
+  (`auth.api.identity.service.credentialprovider`) with a
+  `BeginGetCredentialRequest` in a Bundle, on Android 14 and later; the
+  provider read a null option id, threw a NullPointerException on its binder
+  thread (`alwr.d`) and never answered, and the chooser, which draws nothing
+  until it has the answer, stayed an empty full-screen window over Spotify's
+  sign-in that took every tap and handled none (0.1.0.902, a Lumia 950 XL,
+  until Back). The provider's answer comes back the same way, each credential
+  a `CredentialEntry` whose `Slice` holds its texts, times and PendingIntent.
+  The data app's step "credential-provider-values" sends both through a
+  Parcel. (`android.credentials`' own request classes are still signatures:
+  only Android 14's Credential Manager reads them, and here it answers "no
+  credential" before it would.)
 - `android/media/audiofx/AudioEffect.java`, the effect types
   (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
   9's and, for the haptic generator and the spatializer, Android 14's, where

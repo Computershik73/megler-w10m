@@ -151,6 +151,9 @@ static struct {
     /* The network as the app was last told of it (at the start: as it was then), and the core's count of its changes at that time. */
     mg_network network;
     u32 network_changes;
+    /* The sound's output as the app was last told of it (at the start: as it was then), and the core's count of its changes then. */
+    mg_audio_output audio_output;
+    u32 audio_output_changes;
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
@@ -871,6 +874,29 @@ static void network_news(void)
 }
 
 /*
+ * The sound's output has become another since the app was last told (mg_audio_output_set, from the shell's thread; this is
+ * the app's main thread): headphones plugged in or pulled out, a Bluetooth device connected or gone. The framework's
+ * megler.AudioOutput tells the app as Android's audio service does -- ACTION_AUDIO_BECOMING_NOISY as an output of the
+ * listener's own goes, ACTION_HEADSET_PLUG, each AudioDeviceCallback -- and is given the output the app knew before, its
+ * type, id and name, to say what went.
+ */
+static void audio_output_news(void)
+{
+    mg_jvalue args[3];
+    J.audio_output_changes = mg_audio_output_changes();
+    args[0].j = args[1].j = args[2].j = 0;
+    args[0].i = J.audio_output.type;
+    args[1].i = J.audio_output.id;
+    args[2].l = mg_dvm_new_string(J.audio_output.name);
+    mg_audio_output_read(&J.audio_output);
+    if (!mg_dvm_call_static("megler/AudioOutput", "changed", "(IILjava/lang/String;)V", args, NULL)) {
+        mg_note_once("java: the sound's output changed and the app was not told: %s",
+                     mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AudioOutput.changed did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
+/*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
  * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
  */
@@ -940,6 +966,7 @@ N(Native_pollInput)
     }
     if (mg_battery_changes() != J.battery_changes) battery_news();
     if (mg_network_changes() != J.network_changes) network_news();
+    if (mg_audio_output_changes() != J.audio_output_changes) audio_output_news();
     surface_news();
     requested_activity();
     /*
@@ -1272,6 +1299,25 @@ N(Native_cellular)
     line = mg_sprintf("%d\t%s\t%s\t%d\t%d", s.sim_ready ? 1 : 0, s.operator_name, s.mcc_mnc, s.network_type, s.roaming ? 1 : 0);
     c->ret.l = mg_dvm_new_string(line);
     free(line);
+}
+
+/* The sound's output as the core has it now (mg_audio_output_read): {Android's device type, its id}; its name (megler.AudioOutput). */
+N(Native_audioOutput)
+{
+    mg_audio_output o;
+    mg_jobj *a = mg_dvm_new_array("[I", 2);
+    mg_audio_output_read(&o);
+    if (a) {
+        ((i32 *)a->u.arr.data)[0] = o.type;
+        ((i32 *)a->u.arr.data)[1] = o.id;
+    }
+    c->ret.l = a;
+}
+N(Native_audioOutputName)
+{
+    mg_audio_output o;
+    mg_audio_output_read(&o);
+    c->ret.l = mg_dvm_new_string(o.name);
 }
 
 N(Native_batteryTechnology)
@@ -2087,6 +2133,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "externalDir", NULL, Native_externalDir },
     { "megler/Native", "battery", NULL, Native_battery },
     { "megler/Native", "batteryTechnology", NULL, Native_batteryTechnology },
+    { "megler/Native", "audioOutput", NULL, Native_audioOutput },
+    { "megler/Native", "audioOutputName", NULL, Native_audioOutputName },
     { "megler/Native", "cellular", NULL, Native_cellular },
     { "megler/Native", "network", NULL, Native_network },
     { "megler/Native", "micStart", NULL, Native_micStart },
@@ -4381,6 +4429,9 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* And the network likewise (network_news). */
     J.network_changes = mg_network_changes();
     mg_network_read(&J.network);
+    /* And the sound's output (audio_output_news). */
+    J.audio_output_changes = mg_audio_output_changes();
+    mg_audio_output_read(&J.audio_output);
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);
@@ -4433,9 +4484,34 @@ static void push_event(int phase, int id, i32 x, i32 y)
     mg_lock_release(&J.lock);
 }
 
+/*
+ * The flag trace-input: each finger as the shell gives it (megler_touch), in the surface's pixels, with the surface's size and
+ * turn -- moves at most every 100 ms, 4000 lines at most. A tap in each corner of the screen should read near 0,0 and the
+ * surface's width and height less one; the app's side is said where it takes the event (ndk/mg_ndk.c, megler.ViewRoot).
+ */
+static void trace_touch(int phase, int pointer_id, float x, float y)
+{
+    static int on = -1, lines;
+    static i64 last_move;
+    static const char *const phases[] = { "down", "moves", "up", "cancelled" };
+    i64 now = (i64)mg_time_monotonic_ns();
+    mg_surface s;
+    if (on < 0) on = mg_flag("trace-input") ? 1 : 0;
+    if (!on || lines >= 4000) return;
+    if (phase == EV_MOVE) {
+        if (now - last_move < 100000000) return;
+        last_move = now;
+    }
+    lines++;
+    mg_run_surface(&s);
+    mg_info("input: from the shell, finger %d %s at %.1f,%.1f on a surface %dx%d turned %d degrees", pointer_id, phases[phase - EV_DOWN],
+            (double)x, (double)y, s.width, s.height, s.rotation * 90);
+}
+
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
     if (phase < EV_DOWN || phase > EV_CANCEL) return;
+    trace_touch(phase, pointer_id, x, y);
     /* A finger on the app: a Back after it is the app's again, whatever it said of going to the back before. */
     if (phase == EV_DOWN && B.ready == 2 && B.late_ns) {
         mg_lock_acquire(&B.lock);

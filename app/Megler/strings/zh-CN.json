@@ -431,7 +431,7 @@
   "settings.links.footer": "该应用自己打开哪些网页链接。立即生效。",
   "settings.updates": "更新",
   "settings.updates.atStart": "启动时",
-  "settings.updates.atStart.detail": "Megler 启动时会向 GitHub 查询是否有更新的 Megler（最多每六小时一次），并提供更新",
+  "settings.updates.atStart.detail": "Megler 启动时及运行期间会向 GitHub 查询是否有更新的 Megler（最多每小时一次），并提供更新",
   "settings.updates.whenAsked": "仅在请求时",
   "settings.updates.whenAsked.detail": "仅在点击「立即检查」时查询",
   "settings.updates.checkNow": "立即检查",

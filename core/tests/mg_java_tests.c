@@ -3984,7 +3984,11 @@ static void natives_activity(const int tap_at[2])
     static const char *const order[] = { "I/NativesActivity: Java onCreate", "I/NativesActivity: onCreate sdk=", "I/NativesActivity: onStart",
                                          "I/NativesActivity: onResume" };
     int line, at = 0, i, w = 0, h = 0, x, y;
-    char text[200];
+    char text[200], *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/trace-input", flags);
+    /* The flag trace-input from here on: read where the activity lays out and where its native code takes its first event. */
+    mg_path_mkdirs(flags);
+    CHECK(mg_file_write_all(flag, "", 0));
+    free(flags);
     tap(tap_at[0], tap_at[1]);
     for (i = 0; i < (int)MG_COUNT(order); i++) expect_line(order[i], &at, 60);
     /* Then, as the window is added and laid out: its input queue, its surface's window, its focus. */
@@ -4012,6 +4016,26 @@ static void natives_activity(const int tap_at[2])
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
     CHECK(wait_line(text, 0, 30) >= 0);
+    /* And off the middle, where a turned or mirrored axis would show (Minecraft's touches on a Lumia 950 XL in landscape did not
+       land where the finger was): AMotionEvent_getX and _getY are the window's pixels the shell gave, as Android's. */
+    x = g_screen_w / 4 + 3;
+    y = g_screen_h * 3 / 4 + 5;
+    tap(x, y);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch down at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    /* The flag's lines: the event as the library took it from its queue, and the activity's content and root in its window. */
+    snprintf(text, sizeof(text), "input: the app took DOWN of pointer index 0 (source 0x1002, device ");
+    line = wait_line(text, 0, 30);
+    CHECK(line >= 0 && strstr(line_at(line), " ms in its queue: id 1 at "));
+    snprintf(text, sizeof(text), " at %d.0,%d.0", x, y);
+    CHECK(find_line(text, 0) >= 0 && strstr(line_at(find_line(text, 0)), "input: the app took DOWN"));
+    snprintf(text, sizeof(text), "the window's root %dx%d", w, h);
+    line = find_line("I/Megler: NativeActivity megler.test.natives.Glue: its content at ", 0);
+    CHECK(line >= 0 && strstr(line_at(line), text));
+    mg_path_remove(flag, NULL);
+    free(flag);
     megler_back(400, 10000);
     at = find_line("I/NativesActivity: touch up at ", 0);
     expect_line("I/NativesActivity: key 4 down, not handled", &at, 30);
@@ -4060,7 +4084,7 @@ static int run_natives(void)
                                          "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
                                          "bitmap", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
-                                         "missing-method", "looper-watched", "sensors", "gc-held", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
+                                         "missing-method", "looper-watched", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
                                          "art-dexfile" };
     int at = -1, layout, pic[4], i;
     char want[120];
@@ -5087,6 +5111,48 @@ static void network_changes(void)
 }
 
 /*
+ * Where the sound goes changing under the app, as the shell says it (megler_set_audio_output; megler.AudioOutput). The app has,
+ * from audio-out-ready on, a receiver of ACTION_AUDIO_BECOMING_NOISY and ACTION_HEADSET_PLUG and an AudioDeviceCallback, which
+ * have heard what there is when they were registered: the jack empty (the sticky HEADSET_PLUG), the earpiece, the loudspeaker
+ * and the microphone. Then:
+ *   - a wired headset in the jack: HEADSET_PLUG says so, with its name and its microphone; the callback has the headset's
+ *     output and input added, and AudioManager says a wired headset is on and media's sound goes to it; no BECOMING_NOISY;
+ *   - the same again: no news;
+ *   - Bluetooth headphones in its place (the headset out): BECOMING_NOISY first, as Android sends it before anything else,
+ *     then HEADSET_PLUG with the jack empty, the headset's two removed and the headphones added, the sound routed to them;
+ *   - the loudspeaker again: BECOMING_NOISY, the headphones removed, no HEADSET_PLUG (the jack was empty already).
+ * Each broadcast and callback on the main thread, none twice.
+ */
+static void audio_output_changes(void)
+{
+    int noisy, plug, added;
+    CHECK(wait_line("I/DataTest: audio-out-ready wired=false sticky=0 outputs=1,2", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-plug state=0 name= microphone=0", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 1,2,15in wired=false a2dp=false routed=2", 0, 30) >= 0);
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
+    CHECK(wait_line("I/DataTest: audio-plug state=1 name=Headset Jack microphone=1", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 3/Headset Jack,3in/Headset Jack wired=true a2dp=false routed=3/Headset Jack", 0, 30) >= 0);
+    CHECK(find_line("I/DataTest: audio-noisy ", 0) < 0);
+    megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Buds");
+    added = wait_line("I/DataTest: audio-added 8/Buds wired=false a2dp=true routed=8/Buds", 0, 30);
+    noisy = find_line("I/DataTest: audio-noisy wired=false a2dp=true", 0);
+    plug = find_line("I/DataTest: audio-plug state=0 name= microphone=0", find_line("I/DataTest: audio-plug state=1 ", 0));
+    CHECK(added >= 0 && noisy >= 0 && plug > noisy && find_line("I/DataTest: audio-removed 3/Headset Jack,3in/Headset Jack", 0) >= 0);
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_SPEAKER, NULL);
+    CHECK(wait_line("I/DataTest: audio-removed 8/Buds", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-noisy wired=false a2dp=false", 0, 30) >= 0);
+
+    /* A moment for anything told twice to come, then each count. */
+    mg_sleep_ns(1000000000ull);
+    CHECK(count_lines("I/DataTest: audio-noisy ") == 2 && count_lines("I/DataTest: audio-plug ") == 3 && count_lines("I/DataTest: audio-added ") == 3 &&
+          count_lines("I/DataTest: audio-removed ") == 2 && count_lines("OFF THE MAIN THREAD") == 0);
+}
+
+/*
  * The phone's bars, as the shell has them. Said to cover 60 pixels at the top and 90 at the bottom (megler_set_insets), they
  * keep the app's content off them: its decor moves it down by 60 and shortens it by 150. Then the app hides and shows them
  * -- the status bar by its window's WindowInsetsController, both by its decor's system UI flags -- and the shell is asked
@@ -5328,7 +5394,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -5466,12 +5532,18 @@ static int run_data(void)
                                          /* And ColorSpace has the named spaces, the RGB ones as ColorSpace.Rgb (YouTube casts sRGB to it in
                                             its settings), connectors between them, and Color the colours of a space. */
                                          "color-space",
-                                         /* And a paint with a RuntimeShader, whose AGSL is not run here, fills nothing, not its own
-                                            colour: YouTube's buttons under a video were black pills under its light (issue #24). */
+                                         /* And a paint with a RuntimeShader fills with what its AGSL program makes (the core runs
+                                            it), not with its own colour: YouTube's buttons under a video were black pills under its
+                                            light (issue #24). */
                                          "runtime-shader",
-                                         /* And one that holds a colour uniform fills with it at the paint's alpha, one with an input
-                                            shader with the input: Cobo's dialog scrims and cards were left out (issue #107). */
+                                         /* And one whose program returns a colour uniform fills with it at the paint's alpha, one
+                                            that returns its input with the input: Cobo's dialog scrims and cards were left out
+                                            (issue #107); a plain float4 colour is worked on by the program. */
                                          "runtime-shader-fallback",
+                                         /* And a program with a function, a feather and a grain input is run over what is drawn, at
+                                            the canvas's offset and through a node's list: Spotify's Wrapped cards had grey noise
+                                            behind their text, the grain input drawn as it was. */
+                                         "runtime-shader-program",
                                          /* And Canvas.drawColor(long, BlendMode) draws, into a bitmap and a node's list. */
                                          "draw-color-long-blend",
                                          /* And BlendMode.MULTIPLY is its own blend, not PorterDuff's MULTIPLY (MODULATE). */
@@ -6206,6 +6278,7 @@ static int run_data(void)
     battery_changes(run == 2 && want == 2);
     phone_events();
     network_changes();
+    audio_output_changes();
     bars_and_insets();
     media_session_keys();
     system_requests();
@@ -6504,8 +6577,9 @@ static int run_gl(void)
        for each range bound) and without its contexts lost on a GL_OUT_OF_MEMORY (Android's drivers lose none for it; Chrome's
        ANGLE ran every context it made on the one lost: ndk/mg_egl.c, k_app_features_off). */
     CHECK(!strcmp(mg_gl_standin_app_features_off(), "allowTranslateUniformBlockToStructuredBuffer loseContextOnOutOfMemory"));
-    /* (And none turned on without a flag: not ANGLE's cacheCompiledShader, whose loading over Direct3D 11 ends the process.) */
-    CHECK(!strcmp(mg_gl_standin_app_features_on(), ""));
+    /* (And ANGLE's translated shaders kept with its programs, on without a flag: no context translates a shader again --
+       angle/0009-d3d-shader-cache.patch loads them over Direct3D 11; the flag no-shader-cache turns it off.) */
+    CHECK(!strcmp(mg_gl_standin_app_features_on(), "cacheCompiledShader"));
     CHECK(find_line("egl: asking ANGLE for a display as Direct3D 11, without its allowTranslateUniformBlockToStructuredBuffer and "
                     "loseContextOnOutOfMemory", 0) >= 0);
     /* (The app logs the strings just after that line, on the same thread: waited for too, not looked for at once. The stand-in

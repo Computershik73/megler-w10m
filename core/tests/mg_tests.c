@@ -39,6 +39,7 @@
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
+#include "../src/drivers/mg_agsl.h"
 #include "../src/drivers/mg_java.h"
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
@@ -1210,6 +1211,201 @@ static void gpu_name_is(const char *renderer, const char *vendor, const char *wa
  * anything without a name as the host has them, the host's strings with the flag gpu-host-name; EGL_VENDOR "Android"; and
  * whose code is told so: not Chromium's.
  */
+/*
+ * A RuntimeShader's AGSL run on the processor (mg_agsl.c). Spotify's Wrapped cards put their text on a plate of a program: a
+ * rounded rectangle feathered at its edges, a dark float4 fill overlaid with a grain bitmap input at full strength. Nothing
+ * ran it up to 0.1.0.899, and the paint was filled with the grain itself: grey noise behind the text. Here: that program
+ * over a grain of one white and one black pixel, its other program (a rotating gradient: arrays, a float2x2, smoothstep),
+ * and what else AGSL has -- functions with out and inout parameters, loops with break and continue, a while, swizzles
+ * written and read (SkSL's 1), arrays indexed by a value of each pixel, matrices and their inverse, a layout(color)
+ * uniform, ints, a global variable, an input that is another program under a local matrix, a filtered bitmap -- and the
+ * programs refused (a struct, discard, a uniform written, recursion, no main) and one that runs away (a loop without end).
+ */
+static const char *const AGSL_PLATE =
+    "uniform float2 rectOrigin;\n uniform float2 rectSize;\n uniform float cornerRadius;\n"
+    "uniform float innerFullOpacityRadius;\n uniform float outerFeatherRadius;\n uniform float4 fillColor;\n"
+    "uniform float noiseStrength;\n uniform shader noiseTexture;\n"
+    "float sdRoundedRect(float2 p, float2 halfSize, float radius) {\n"
+    "    float2 q = abs(p) - halfSize + radius;\n"
+    "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n}\n"
+    "half4 main(float2 fragCoord) {\n"
+    "    float2 rectCenter = rectOrigin + rectSize * 0.5;\n    float2 halfSize = rectSize * 0.5;\n"
+    "    float dist = sdRoundedRect(fragCoord - rectCenter, halfSize, cornerRadius);\n"
+    "    float feather = innerFullOpacityRadius + outerFeatherRadius;\n"
+    "    float fadeT = feather > 0.0\n        ? clamp((dist + innerFullOpacityRadius) / feather, 0.0, 1.0)\n        : step(0.0, dist);\n"
+    "    float fade = fadeT * fadeT * (3.0 - 2.0 * fadeT);\n    float alpha = 1.0 - fade;\n"
+    "    float3 base = fillColor.rgb;\n    float4 noiseSample = noiseTexture.eval(fragCoord);\n"
+    "    float3 blend = float3(noiseSample.r);\n    float3 lo = 2.0 * base * blend;\n"
+    "    float3 hi = 1.0 - 2.0 * (1.0 - base) * (1.0 - blend);\n    float3 blended = mix(lo, hi, step(0.5, base));\n"
+    "    float3 result = mix(base, blended, noiseStrength);\n"
+    "    return half4(half3(result) * half(alpha), half(fillColor.a * alpha));\n}\n";
+
+static const char *const AGSL_GRADIENT =
+    "// Rotating linear gradient shader\nuniform float2 iResolution;\nuniform float iRotation;\nuniform float iAlphaProgress;\n"
+    "half4 main(float2 fragCoord) {\n    half4 colors[4];\n"
+    "    colors[0] = half4(1.0, 1.0, 1.0, 1.0 * iAlphaProgress);\n    colors[1] = half4(1.0, 1.0, 1.0, 0.2 * iAlphaProgress);\n"
+    "    colors[2] = half4(1.0, 1.0, 1.0, 0.2 * iAlphaProgress);\n    colors[3] = half4(1.0, 1.0, 1.0, 0.8 * iAlphaProgress);\n"
+    "    float stops[4];\n    stops[0] = 0.0;\n    stops[1] = 0.3;\n    stops[2] = 0.66;\n    stops[3] = 1.0;\n"
+    "    half2 uv = fragCoord.xy / iResolution.xy;\n    half2 rotationCenter = half2(0.5, 0.5);\n    uv -= rotationCenter;\n"
+    "    float2x2 matrix = float2x2(cos(-iRotation),-sin(-iRotation),sin(-iRotation),cos(-iRotation));\n    uv *= matrix;\n"
+    "    uv += rotationCenter;\n"
+    "    half4 color = mix(colors[0], colors[1], smoothstep(stops[0], stops[1], uv.x));\n"
+    "    color = mix(color, colors[2], smoothstep(stops[1], stops[2], uv.x));\n"
+    "    color = mix(color, colors[3], smoothstep(stops[2], stops[3], uv.x));\n    return color;\n}\n";
+
+static const char *const AGSL_MISC =
+    "layout(color) uniform half4 tint;\n uniform int n;\n const float K = 2.0;\n float g = 0;\n"
+    "void bump(inout float v, out float w) { v += 1.0; w = v * K; }\n"
+    "float pick(float x) { if (x < 10.0) return 1.0; else if (x < 20.0) return 2.0; return 3.0; }\n"
+    "half4 main(float2 p) {\n"
+    "    float acc = 0;\n"
+    "    for (int i = 0; i < 8; i++) { if (i >= n) break; if (i == 1) continue; acc += float(i); }\n"
+    "    float a = 0, b;\n    bump(a, b);\n    int k = 0; while (k < 3) { k++; }\n"
+    "    float3x3 m = float3x3(2.0); float3 v = m * float3(1, 2, 3);\n"
+    "    float2 s = p.yx; s.y = 7;\n    float arr[3] = float[3](1, 2, 3); int j = int(p.x) % 3;\n    float sel = arr[j];\n"
+    "    g += 1;\n"
+    "    if (p.x < 1) return half4(acc, a, b, float(k));\n"
+    "    if (p.x < 2) return half4(v, pick(p.y));\n"
+    "    if (p.x < 3) return half4(s, sel, g);\n"
+    "    if (p.x < 4) return tint.rgb1;\n"
+    "    float2x2 q = inverse(float2x2(1, 2, 3, 4));\n    return half4(q[0], q[1]);\n}\n";
+
+static bool agsl_px_near(u32 got, u32 want, int eps)
+{
+    int i;
+    for (i = 0; i < 32; i += 8) {
+        int a = (int)((got >> i) & 255), b = (int)((want >> i) & 255);
+        if (a - b > eps || b - a > eps) return false;
+    }
+    return true;
+}
+
+static void test_agsl(void)
+{
+    static const float ident[6] = { 1, 0, 0, 0, 1, 0 };
+    char err[200];
+    u32 px[16 * 4], grain[2] = { 0xFFFFFFFFu, 0xFF000000u };
+    mg_agsl *s, *child;
+    int i;
+
+    /* Spotify's plate: 0.07 grey at 90%, the grain white then black; its inside, its feather and beyond it */
+    s = mg_agsl_new(AGSL_PLATE, err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        float o[2] = { 10, 0 }, sz[2] = { 100, 40 }, cr = 4, in = 1, out = 2, fill[4] = { 0.07f, 0.07f, 0.07f, 0.9f }, one = 1;
+        float m[6] = { 1, 0, 0, 0, 1, 10 };
+        u64 serial;
+        CHECK(mg_agsl_kind(s, "fillColor") == MG_AGSL_FLOAT && mg_agsl_kind(s, "noiseTexture") == MG_AGSL_SHADER && mg_agsl_kind(s, "x") == MG_AGSL_NONE);
+        CHECK(mg_agsl_set_floats(s, "rectOrigin", o, 2) && mg_agsl_set_floats(s, "rectSize", sz, 2) && mg_agsl_set_floats(s, "cornerRadius", &cr, 1));
+        CHECK(mg_agsl_set_floats(s, "innerFullOpacityRadius", &in, 1) && mg_agsl_set_floats(s, "outerFeatherRadius", &out, 1));
+        CHECK(mg_agsl_set_floats(s, "fillColor", fill, 4) && mg_agsl_set_floats(s, "noiseStrength", &one, 1));
+        CHECK(!mg_agsl_set_floats(s, "nothing", &one, 1) && !mg_agsl_set_color(s, "fillColor", 0xFFFFFFFFu));
+        CHECK(mg_agsl_child_image(s, "noiseTexture", grain, 2, 1, 8, 7, 1, 1, 1, false, NULL));
+        serial = mg_agsl_serial(s);
+        CHECK(mg_agsl_set_floats(s, "noiseStrength", &one, 1) && mg_agsl_serial(s) == serial);   /* the same value: nothing changed */
+        CHECK(mg_agsl_render(s, px, 16, 4, 64, m));
+        /* row y 10.5 of the program; x 0.5 .. 15.5: beyond the plate up to x 7, its feather to 11, then inside */
+        CHECK(px[0] == 0);
+        CHECK(px[12] >> 24 == 230 && agsl_px_near(px[12], 0xE6242424u, 1));   /* x 12.5: the white grain: 2 x 0.07 */
+        CHECK(px[13] == 0xE6000000u);                                         /* x 13.5: the black grain */
+        CHECK(px[9] >> 24 > 0 && px[9] >> 24 < 230);                           /* in the feather */
+        for (i = 12; i < 16; i++) CHECK((px[i] & 0xFF) == ((px[i] >> 16) & 0xFF) && (px[i] & 0xFF) <= 0x25);   /* never the grain's grey */
+        fill[3] = 0.5f;
+        CHECK(mg_agsl_set_floats(s, "fillColor", fill, 4) && mg_agsl_serial(s) != serial);
+        mg_agsl_free(s);
+    }
+
+    /* the gradient of white whose alpha goes 1, 0.2, 0.2, 0.8 across 16 pixels */
+    s = mg_agsl_new(AGSL_GRADIENT, err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        float res[2] = { 16, 4 }, zero = 0, one = 1;
+        mg_agsl_set_floats(s, "iResolution", res, 2);
+        mg_agsl_set_floats(s, "iRotation", &zero, 1);
+        mg_agsl_set_floats(s, "iAlphaProgress", &one, 1);
+        CHECK(mg_agsl_render(s, px, 16, 4, 64, ident));
+        CHECK(px[0] == 0xF9F9F9F9u && px[6] == 0x33333333u && px[15] == 0xC8C8C8C8u);
+        {
+            /* a picture of 64K pixels or more is shared among threads: the same, row for row, as rows drawn alone */
+            u32 *all = (u32 *)malloc(300 * 240 * 4), *one = (u32 *)malloc(300 * 4);
+            float big[2] = { 300, 240 }, quarter = 0.785f;
+            int y, same = 1;
+            mg_agsl_set_floats(s, "iResolution", big, 2);
+            mg_agsl_set_floats(s, "iRotation", &quarter, 1);
+            CHECK(all && one && mg_agsl_render(s, all, 300, 240, 1200, ident));
+            for (y = 0; all && one && y < 240; y += 37) {
+                float row[6] = { 1, 0, 0, 0, 1, (float)y };
+                mg_agsl_render(s, one, 300, 1, 1200, row);
+                if (memcmp(one, all + y * 300, 1200)) same = 0;
+            }
+            CHECK(same);
+            free(all);
+            free(one);
+        }
+        mg_agsl_free(s);
+    }
+
+    /* the rest of the language, lane by lane: x 0.5 .. 4.5 */
+    s = mg_agsl_new(AGSL_MISC, err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        i32 n = 5;
+        float m[6] = { 1, 0, 0, 0, 0, 4.5f };   /* every row y 4.5 */
+        u32 row[5];
+        CHECK(mg_agsl_kind(s, "tint") == MG_AGSL_COLOR && mg_agsl_kind(s, "n") == MG_AGSL_INT && mg_agsl_kind(s, "K") == MG_AGSL_NONE);
+        CHECK(mg_agsl_set_ints(s, "n", &n, 1) && mg_agsl_set_color(s, "tint", 0xFF336699u));
+        CHECK(mg_agsl_render(s, row, 5, 1, 20, m));
+        /* 0: acc 0+2+3+4 = 9, a 1, b 2, k 3 -- all clamped to 1; 1: v (2,4,6) clamped, pick 1; 3: the tint; 4: the inverse */
+        CHECK(row[0] == 0xFFFFFFFFu && row[1] == 0xFFFFFFFFu && row[3] == 0xFF336699u);
+        mg_agsl_free(s);
+    }
+    {
+        /* exact values through a program that scales them into colour: the inverse of float2x2(1, 2, 3, 4) is (-2, 1; 1.5, -0.5) */
+        mg_agsl *x = mg_agsl_new("half4 main(float2 p) { float2x2 q = inverse(float2x2(1, 2, 3, 4)); float a[2] = float[2](0.25, 0.75);"
+                                 " int i = int(p.x); float s = 0; for (int k = 0; k < 4; k++) { s += a[k % 2]; }"
+                                 " float2 v = q[1]; v.yx = v; return half4((v.y + 2.0) / 4.0, a[i] , s / 8.0, 1); }", err, sizeof(err));
+        u32 two[2];
+        CHECK(x != NULL);
+        if (x) {
+            CHECK(mg_agsl_render(x, two, 2, 1, 8, ident));
+            /* v = (1.5, -0.5) swapped: v.y 1.5 -> 0.875; a[0] 0.25, a[1] 0.75; s 2.0 -> 0.25 */
+            CHECK(agsl_px_near(two[0], 0xFFDF4040u, 1) && agsl_px_near(two[1], 0xFFDFBF40u, 1));
+            mg_agsl_free(x);
+        }
+    }
+
+    /* an input that is another program, under a local matrix (x doubled), and a filtered bitmap halfway between two pixels */
+    child = mg_agsl_new("half4 main(float2 p) { return half4(p.x / 32.0, 0, 0, 1); }", err, sizeof(err));
+    s = mg_agsl_new("uniform shader a; uniform shader b; half4 main(float2 p) { return p.y < 1 ? a.eval(p) : b.eval(float2(1.0, 0.5)); }", err, sizeof(err));
+    CHECK(child && s);
+    if (child && s) {
+        float inv[6] = { 2, 0, 0, 0, 1, 0 };
+        u32 two[2] = { 0xFF000000u, 0xFFFFFFFFu }, out[4 * 2];
+        CHECK(mg_agsl_child_shader(s, "a", child, inv));
+        CHECK(mg_agsl_child_image(s, "b", two, 2, 1, 8, 0, 0, 0, 0, true, NULL));
+        CHECK(mg_agsl_render(s, out, 4, 2, 16, ident));
+        CHECK(agsl_px_near(out[1], 0xFF180000u, 1));        /* x 1.5 doubled: 3 / 32 of red */
+        CHECK(agsl_px_near(out[4], 0xFF808080u, 1));        /* halfway between black and white */
+    }
+    mg_agsl_free(s);
+    mg_agsl_free(child);
+
+    /* refused, with why; and one that runs away is not drawn */
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
+    CHECK(mg_agsl_new("half4 main(float2 p) { discard; }", err, sizeof(err)) == NULL && strstr(err, "discard") != NULL);
+    CHECK(mg_agsl_new("uniform float u; half4 main(float2 p) { u = 1; return half4(0); }", err, sizeof(err)) == NULL && strstr(err, "written") != NULL);
+    CHECK(mg_agsl_new("half4 f(float2 p) { return f(p); } half4 main(float2 p) { return f(p); }", err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_new("half4 main(float p) { return half4(0); }", err, sizeof(err)) == NULL && strstr(err, "main") != NULL);
+    CHECK(mg_agsl_new("uniform colorFilter f; half4 main(float2 p) { return half4(0); }", err, sizeof(err)) == NULL);
+    s = mg_agsl_new("half4 main(float2 p) { float s = 0; for (;;) { s += 1; } return half4(s); }", err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        px[0] = 0x12345678u;
+        CHECK(!mg_agsl_render(s, px, 4, 1, 16, ident) && px[0] == 0);
+        mg_agsl_free(s);
+    }
+}
+
 static void test_gpu_names(void)
 {
     const char *data = megler_data_dir();
@@ -13950,6 +14146,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
     GROUP("gpu_names", test_gpu_names());
+    GROUP("agsl", test_agsl());
     GROUP("fd_links", test_fd_links(scratch));
     GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)

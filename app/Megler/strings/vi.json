@@ -431,7 +431,7 @@
   "settings.links.footer": "Những liên kết web mà ứng dụng tự mở. Áp dụng ngay.",
   "settings.updates": "Cập nhật",
   "settings.updates.atStart": "Khi khởi động",
-  "settings.updates.atStart.detail": "Megler hỏi GitHub xem có Megler mới hơn không khi khởi động, tối đa sáu giờ một lần, và đề nghị cài",
+  "settings.updates.atStart.detail": "Megler hỏi GitHub xem có Megler mới hơn không khi khởi động và khi đang mở, tối đa mỗi giờ một lần, và đề nghị cài",
   "settings.updates.whenAsked": "Chỉ khi được yêu cầu",
   "settings.updates.whenAsked.detail": "Chỉ “Kiểm tra ngay” mới hỏi",
   "settings.updates.checkNow": "Kiểm tra ngay",

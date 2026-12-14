@@ -176,6 +176,41 @@ void mg_battery_set(const mg_battery *now)
 
 u32 mg_battery_changes(void) { return (u32)g_battery_changes; }
 
+/* ------------------------------------------------- the sound's output (mg_run.h) */
+
+static mg_audio_output g_audio_output = { 2, 2, "" };
+static int g_audio_output_next_id = 100;
+static volatile i32 g_audio_output_changes;
+static mg_lock g_audio_output_lock = MG_LOCK_INIT;
+
+void mg_audio_output_read(mg_audio_output *out)
+{
+    mg_lock_acquire(&g_audio_output_lock);
+    *out = g_audio_output;
+    mg_lock_release(&g_audio_output_lock);
+}
+
+bool mg_audio_output_set(int type, const char *name)
+{
+    char text[sizeof(g_audio_output.name)];
+    bool changed;
+    mg_strlcpy(text, name ? name : "", sizeof(text));
+    /* (The phone's own loudspeaker has no name an app is told: Android's getProductName of it is the phone's model.) */
+    if (type == 2) text[0] = 0;
+    mg_lock_acquire(&g_audio_output_lock);
+    changed = type != g_audio_output.type || strcmp(text, g_audio_output.name) != 0;
+    if (changed) {
+        g_audio_output.type = type;
+        g_audio_output.id = type == 2 ? 2 : g_audio_output_next_id++;
+        mg_strlcpy(g_audio_output.name, text, sizeof(g_audio_output.name));
+        mg_atomic_add(&g_audio_output_changes, 1);
+    }
+    mg_lock_release(&g_audio_output_lock);
+    return changed;
+}
+
+u32 mg_audio_output_changes(void) { return (u32)g_audio_output_changes; }
+
 /* ----------------------------------------------------- the SIM (mg_run.h) */
 
 static mg_cellular g_cellular;

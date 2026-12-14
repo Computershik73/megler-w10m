@@ -125,6 +125,23 @@ void mg_battery_read(mg_battery *out);
 void mg_battery_set(const mg_battery *now);
 u32 mg_battery_changes(void);
 
+/*
+ * Where the phone's sound goes, as megler_set_audio_output says it (megler.h): Android's AudioDeviceInfo.TYPE_* of the
+ * output, its name, and the id Android's AudioDeviceInfo.getId gives it -- the phone's own loudspeaker 2 (as the framework
+ * has numbered it, by its type), an output plugged in or connected a new one each time, from 100 on, as Android's audio
+ * policy gives a device that comes a new port. Until it is said, the loudspeaker. mg_audio_output_changes counts the times
+ * it became another; the Java driver tells the app of each (megler.AudioOutput).
+ */
+typedef struct mg_audio_output {
+    int type;
+    int id;
+    char name[96];
+} mg_audio_output;
+void mg_audio_output_read(mg_audio_output *out);
+/* False when it is what it was already. */
+bool mg_audio_output_set(int type, const char *name);
+u32 mg_audio_output_changes(void);
+
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */
 typedef struct mg_cellular {
     bool sim_ready;

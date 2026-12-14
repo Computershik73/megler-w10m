@@ -83,6 +83,15 @@ std::atomic<bool> gHeadless{false};
 std::mutex gKeepMutex;
 winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession gKeep{nullptr};
 bool gKeepAsking = false;
+/*
+ * The app's media session plays (setMediaPlays): no extended execution session is held meanwhile. Windows' background
+ * media playback keeps such an app running, minimized or with the screen locked, as it did before Keeps Running held one
+ * (Spotify on a Lumia 650, 0.1.0.657: 18 minutes with the screen off). Held, the session was taken back as the screen
+ * locked ("system policy") and Windows suspended the app a second later while its Windows.Media player played, the
+ * player's own media controls saying so: Spotify on an HP Elite x3, 0.1.0.894-897, silent on the lock screen; with Rests
+ * (no session) it played on. Asked for again once the session stops playing while the app is shown.
+ */
+std::atomic<bool> gMediaPlays{false};
 
 void keepRunningEnd(const char* why) {
     winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession held{nullptr};
@@ -105,6 +114,10 @@ winrt::fire_and_forget keepRunning() {
         keepRunningEnd("Settings, In the Background: Rests");
         co_return;
     }
+    if (gMediaPlays) {
+        keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
+        co_return;
+    }
     {
         std::lock_guard<std::mutex> lock(gKeepMutex);
         if (gKeep || gKeepAsking) co_return;
@@ -119,7 +132,13 @@ winrt::fire_and_forget keepRunning() {
         asked.Description(L"Runs on in the background (Settings, In the Background: Keeps Running)");
         asked.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
             const bool resumed = e.Reason() == ExtendedExecutionRevokedReason::Resumed;
+            // (A media app whose session plays is Windows' background media playback's to keep running from here on: what
+            // plays its sound and which controls are its own are said, for whether Windows does.)
+            std::shared_ptr<AudioHost> heard = audio();
+            const bool plays = heard && heard->sessionPlays();
             keepRunningEnd(resumed ? "Windows took it back as the app was resumed; asked for again when it is shown"
+                           : plays ? ("Windows took it back (system policy, the screen locked?): the app's media plays, which Windows' background media "
+                                      "playback is to keep running: " + heard->describe() + "; the media controls: " + mediaControls::describe()).c_str()
                                    : "Windows took it back (system policy): minimized, the app is suspended from now on, until it is shown again");
         });
         result = co_await asked.RequestExtensionAsync();
@@ -359,6 +378,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // (An app may be started with Megler in the background already.)
         audio->setBackground(gBackground);
         gBackgroundAudio = apk.report.engine == "java";
+        gMediaPlays = false;
         gSurface = Surface{width, height, densityDpi, rotation};
         gSurfaceWaiting = Surface{};
         // The other apps the phone has, for a launcher (library/PhoneAppsList.h), where the folder is there.
@@ -700,6 +720,20 @@ void setFocused(bool focused) {
 }
 
 void setHeadless(bool headless) { gHeadless = headless; }
+
+void setMediaPlays(bool plays) {
+    if (gMediaPlays.exchange(plays) == plays) return;
+    if (plays) {
+        keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
+        return;
+    }
+    bool keep;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        keep = !gBackground && gVisible && gBackgroundAudio && !gHeadless && gSnapshot.state == State::running;
+    }
+    if (keep) keepRunning();
+}
 
 void setBackground(bool background) {
     // (The sound host alone is told, and whether or not the app runs yet: the app itself knows of paused and not, above.)

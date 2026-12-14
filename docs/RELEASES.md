@@ -1,8 +1,8 @@
 # Releases, and how Megler updates itself from them
 
 Megler's releases are on GitHub: <https://github.com/Computershik73/megler-w10m/releases>. Since 0.1.0.638 Megler
-updates itself from them over the air (`app/Megler/ui/Ota.cpp`): it asks GitHub's API for the releases when it starts, at
-most once in six hours (Settings › Updates: at start, or only when asked; Check Now), and offers the newest that has a
+updates itself from them over the air (`app/Megler/ui/Ota.cpp`): it asks GitHub's API for the releases when it starts and
+while it is open, at most once an hour (Settings › Updates: at start, or only when asked; Check Now), and offers the newest that has a
 package for it. Taken, the package is downloaded into `LocalState\update`, its size and its SHA-256 checked against what
 GitHub says of the asset, and installed as an update copied to `Pictures\Megler` is: Windows's deployment engine (on an
 Xbox, the console's Device Portal) closes Megler and installs the new one, and Megler is opened again. While it comes, a

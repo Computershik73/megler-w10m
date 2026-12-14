@@ -6,6 +6,7 @@
 #include "megler.h"
 #include "player/Session.h"
 #include "player/WindowHost.h"
+#include "shell/Checks.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
@@ -222,6 +223,12 @@ void poll(AppShell& shell) {
             const int n = lastNumber(flag);
             shellLog::write(shell.dialogShown() ? format("ui: the dialog answered with its button %d", n) : std::string("ui: no dialog to answer"));
             if (n >= 0) shell.pressDialog(n);
+        } else if (flag.rfind(L"ui-checks-probe", 0) == 0) {
+            // The device checks' probe, as its button on the Device tab starts it (shell/Checks.h): its lines in
+            // LocalState\megler-probe.log and megler-probe-steps.log -- the latter written out before each step, so that a
+            // step that ends the process or hangs the device (the flag probe-cube's draws) is its last line.
+            shell.selectTab(1);
+            shellLog::write(checks::start(checks::Kind::probe) ? "ui: the probe started (megler-probe.log)" : "ui: the probe did not start: a check is running");
         } else if (flag == L"ui-update-all") {
             separateApps::updateAll(shell);
         } else if (flag == L"ui-rescan-library") {
