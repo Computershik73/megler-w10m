@@ -5850,7 +5850,9 @@ static void test_go_stack(void)
     CHECK_INT(FN(go, long (*)(long), "t_go_nonzero")(1), 0);
     mg_mmap_given_back(&given, &again);
     CHECK(again == again0);
-#if !defined(_WIN32) && !defined(MG_CORE_ELF)
+    /* (Not on QNX: its libc has no SA_ONSTACK, so there is no stack for faults to repair a goroutine's touch of its own
+       decommitted stack on -- the signal's frame itself would go on that page. Go's own giving back is kept, above.) */
+#if !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__QNXNTO__)
     CHECK_INT(FN(go, long (*)(long), "t_go_give_back")(2), 0);
     mg_mmap_usage(&anon, NULL);
     CHECK(anon0 - anon == STACK);
