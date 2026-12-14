@@ -1557,7 +1557,34 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
 #if defined(__QNXNTO__)
-    /* No fdopendir on QNX; a foreign dir is a local path in this port. */
+    /* QNX 6.6 has no fdopendir. A foreign directory is read straight from the
+     * brokered fd (QNX returns struct dirent records on read() of a dir fd);
+     * each entry is stat'd back through the broker by its sub-path. */
+    if (foreign) {
+        int dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+        char buf[4096];
+        ssize_t n;
+        if (dfd < 0) return false;
+        while ((n = read(dfd, buf, sizeof buf)) > 0) {
+            int off = 0;
+            while (off < (int)n) {
+                struct dirent *e2 = (struct dirent *)(buf + off);
+                if (e2->d_reclen <= 0) { off = (int)n; break; }
+                if (strcmp(e2->d_name, ".") && strcmp(e2->d_name, "..")) {
+                    char sub[PATH_MAX]; mg_stat st; int se = 0; char *name;
+                    bool is_dir = (size_t)snprintf(sub, sizeof sub, "%s/%s", path, e2->d_name) < sizeof sub
+                                  && mg_path_stat(sub, &st, &se) && st.is_dir;
+                    name = mg_strdup(e2->d_name);
+                    mg_name_from_host(name);
+                    cb(name, is_dir, user);
+                    free(name);
+                }
+                off += e2->d_reclen;
+            }
+        }
+        close(dfd);
+        return true;
+    }
     d = opendir(path);
     if (!d) { SET_ERR(); return false; }
 #else
@@ -1615,6 +1642,42 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
 #if defined(__QNXNTO__)
+    /* Foreign dir: no fdopendir on QNX; read the brokered fd and stat each
+     * entry (and the directory itself) back through the broker. */
+    if (foreign) {
+        int dfd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+        char buf[4096];
+        ssize_t n;
+        mg_stat self;
+        int se = 0;
+        if (dfd < 0) return false;
+        if (mg_path_stat(path, &self, &se)) {
+            self.size = 0;
+            if (!self.id) self.id = 1;
+            cb(".", &self, user);
+        }
+        while ((n = read(dfd, buf, sizeof buf)) > 0) {
+            int off = 0;
+            while (off < (int)n) {
+                struct dirent *e2 = (struct dirent *)(buf + off);
+                if (e2->d_reclen <= 0) { off = (int)n; break; }
+                if (strcmp(e2->d_name, ".") && strcmp(e2->d_name, "..")) {
+                    char sub[PATH_MAX]; mg_stat st; int se2 = 0; char *name;
+                    if ((size_t)snprintf(sub, sizeof sub, "%s/%s", path, e2->d_name) < sizeof sub
+                        && mg_path_stat(sub, &st, &se2)) {
+                        if (st.is_dir) st.size = 0;
+                        name = mg_strdup(e2->d_name);
+                        mg_name_from_host(name);
+                        cb(name, &st, user);
+                        free(name);
+                    }
+                }
+                off += e2->d_reclen;
+            }
+        }
+        close(dfd);
+        return true;
+    }
     d = opendir(path);
     if (!d) { SET_ERR(); return false; }
 #else
