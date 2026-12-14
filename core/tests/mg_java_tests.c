@@ -5087,6 +5087,48 @@ static void network_changes(void)
 }
 
 /*
+ * Where the sound goes changing under the app, as the shell says it (megler_set_audio_output; megler.AudioOutput). The app has,
+ * from audio-out-ready on, a receiver of ACTION_AUDIO_BECOMING_NOISY and ACTION_HEADSET_PLUG and an AudioDeviceCallback, which
+ * have heard what there is when they were registered: the jack empty (the sticky HEADSET_PLUG), the earpiece, the loudspeaker
+ * and the microphone. Then:
+ *   - a wired headset in the jack: HEADSET_PLUG says so, with its name and its microphone; the callback has the headset's
+ *     output and input added, and AudioManager says a wired headset is on and media's sound goes to it; no BECOMING_NOISY;
+ *   - the same again: no news;
+ *   - Bluetooth headphones in its place (the headset out): BECOMING_NOISY first, as Android sends it before anything else,
+ *     then HEADSET_PLUG with the jack empty, the headset's two removed and the headphones added, the sound routed to them;
+ *   - the loudspeaker again: BECOMING_NOISY, the headphones removed, no HEADSET_PLUG (the jack was empty already).
+ * Each broadcast and callback on the main thread, none twice.
+ */
+static void audio_output_changes(void)
+{
+    int noisy, plug, added;
+    CHECK(wait_line("I/DataTest: audio-out-ready wired=false sticky=0 outputs=1,2", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-plug state=0 name= microphone=0", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 1,2,15in wired=false a2dp=false routed=2", 0, 30) >= 0);
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
+    CHECK(wait_line("I/DataTest: audio-plug state=1 name=Headset Jack microphone=1", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 3/Headset Jack,3in/Headset Jack wired=true a2dp=false routed=3/Headset Jack", 0, 30) >= 0);
+    CHECK(find_line("I/DataTest: audio-noisy ", 0) < 0);
+    megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Buds");
+    added = wait_line("I/DataTest: audio-added 8/Buds wired=false a2dp=true routed=8/Buds", 0, 30);
+    noisy = find_line("I/DataTest: audio-noisy wired=false a2dp=true", 0);
+    plug = find_line("I/DataTest: audio-plug state=0 name= microphone=0", find_line("I/DataTest: audio-plug state=1 ", 0));
+    CHECK(added >= 0 && noisy >= 0 && plug > noisy && find_line("I/DataTest: audio-removed 3/Headset Jack,3in/Headset Jack", 0) >= 0);
+
+    megler_set_audio_output(MEGLER_AUDIO_OUT_SPEAKER, NULL);
+    CHECK(wait_line("I/DataTest: audio-removed 8/Buds", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-noisy wired=false a2dp=false", 0, 30) >= 0);
+
+    /* A moment for anything told twice to come, then each count. */
+    mg_sleep_ns(1000000000ull);
+    CHECK(count_lines("I/DataTest: audio-noisy ") == 2 && count_lines("I/DataTest: audio-plug ") == 3 && count_lines("I/DataTest: audio-added ") == 3 &&
+          count_lines("I/DataTest: audio-removed ") == 2 && count_lines("OFF THE MAIN THREAD") == 0);
+}
+
+/*
  * The phone's bars, as the shell has them. Said to cover 60 pixels at the top and 90 at the bottom (megler_set_insets), they
  * keep the app's content off them: its decor moves it down by 60 and shortens it by 150. Then the app hides and shows them
  * -- the status bar by its window's WindowInsetsController, both by its decor's system UI flags -- and the shell is asked
@@ -6206,6 +6248,7 @@ static int run_data(void)
     battery_changes(run == 2 && want == 2);
     phone_events();
     network_changes();
+    audio_output_changes();
     bars_and_insets();
     media_session_keys();
     system_requests();
