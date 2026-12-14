@@ -8193,21 +8193,38 @@ keeps a local reference in a local, which is what local references are for.
   - Every registered thread's C stack, from its stack pointer at the stop to
     the top recorded at registration (`mg_thread_stack_bounds`), and its
     registers at the stop. This covers the runtime's C code, the drivers, the
-    JNI layer and guest native code alike. One exception: a thread attached
-    by native code that waits in one of the app's waits (`mg_gwait_as`: its
-    pthread conditions, mutexes, semaphores, futexes) with nothing of Java's
-    under way -- no frame, no native method, no JNI function
-    (`mg_dvm_thread.idle_native`). Its code can then use no object except
-    through its local or global references, as on ART, where such a thread
-    holds its local references and nothing else. So a word of its registers
-    or C stack keeps a primitive array of 64 KB or more only when the array
-    is one of its local references (`jni_held`, what DeleteLocalRef has not
-    taken back; `idle_keeps` in `mg_dvm_gc.c`). Smaller objects stay
-    conservative. Before this, Rive's "Rive CmdServer" threads kept the int[] of
-    their last `ImageDecoder.decodeToBitmap` in a callee-saved register while
-    they waited for the next command. Spotify's large objects grew to 251 MB
-    of them, until a `new[]` of Rive's found no room (0.1.0.894). The natives
-    test app's step `attached-decodes` checks this.
+    JNI layer and guest native code alike. Large primitive arrays, of 64 KB
+    or more, are the exception (`loose_keeps` in `mg_dvm_gc.c`). ART is exact:
+    only a reference keeps an object. A loose word that only points into a
+    big array is usually something a wait or native code left behind, and
+    any such word keeps the whole array. What such a word keeps depends on
+    what runs on the thread at the stop:
+    - The runtime's own code (bytecode, compiled code, a JNI function, the
+      collector, the drawing): kept, as before. That code may hold a pointer
+      into the elements while it copies them.
+    - Native code (a native method, an attached thread's own code), or a
+      thread parked in `wait()`: a word at the array's start is a reference
+      and keeps it. A word inside the array keeps it only when native code
+      holds the elements (`Get<Type>ArrayElements`,
+      `GetPrimitiveArrayCritical`: `mg_dvm_gc_pin`), when the array's address
+      went out as a number (`MG_JOBJ_FIXED`: direct buffers, GL), or when it
+      is one of the thread's local references (`jni_held`). The table of
+      holds is read under its own lock, taken before each stop.
+    - An attached thread waiting in one of the app's waits (`mg_gwait_as`:
+      its pthread conditions, mutexes, semaphores, futexes) with nothing of
+      Java's under way (`mg_dvm_thread.idle_native`). Even a word at the
+      array's start keeps it only for those same reasons. Such a thread's
+      code can use no object except through its references; on ART it holds
+      its local references and nothing else.
+    Smaller objects stay conservative. Two Spotify logs showed the problem:
+    - 0.1.0.894: Rive's "Rive CmdServer" threads kept the int[] of their
+      last `ImageDecoder.decodeToBitmap` in a register while they waited for
+      the next command. The large objects grew to 251 MB.
+    - 0.1.0.897: ExoPlayer's, OkHttp's and RxJava's threads, parked in their
+      waits or blocked in a socket's read, kept 9.6 MB int[] by stale words on
+      their C stacks: 209 MB, until a `new[]` of Rive's found no room.
+    The natives test app's steps `attached-decodes` and `loose-words` check
+    this.
   - Every thread's frame stack, the interpreter's registers, from its base to
     its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
     untyped here: an int that looks like an address keeps an object a little
@@ -8215,11 +8232,12 @@ keeps a local reference in a local, which is what local references are for.
     at which pc, which would take a verifier. When a native thread's outermost
     call into Java returns (`invoke_here`), the margin's words are cleared.
     Otherwise its last call's objects would stay for as long as it waits.
-  - Which thread's word first reached a large object (1 MB or more), and
-    where the word was, is said in the log at most every 30 s. The line is
-    `gc: large objects a word of a thread's stack or registers reached first:
-    [I 9.6 MB by a word of "..." (thread N): its registers`, followed by
-    how many words of idle native threads were let go.
+  - Which thread's word first reached a large object (1 MB or more), where
+    the word was, and where it points in the object is said in the log at
+    most every 30 s. The line is `gc: large objects a word of a thread's
+    stack or registers reached first: [I 9.6 MB by a word of "..." (thread
+    N): its C stack, 64 bytes in, pointing 1296 bytes into it`. It also says
+    how many loose words into large arrays were let go.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An

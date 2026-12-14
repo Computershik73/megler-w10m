@@ -174,8 +174,9 @@ typedef struct marker {
     u8 src;
     u32 src_tid;
     mg_addr src_lo;
-    /* The thread whose registers and C stack it scans now, where that one waits idle in its own native code (idle_keeps). */
-    const mg_dvm_thread *idle;
+    /* The thread whose registers and C stacks it scans now, and what runs on it (LOOSE_*): what their words keep (loose_keeps). */
+    const mg_dvm_thread *loose;
+    u8 loose_mode;
 } marker;
 
 typedef struct gc_state {
@@ -361,13 +362,14 @@ typedef struct big_kept {
     const mg_dvm_class *c;
     u64 bytes;
     u32 tid, above;
+    u32 into;                          /* the word's place in the object: 0 its start (a reference) */
     u8 where;
 } big_kept;
 static big_kept g_big_kept[BIG_KEPT_MAX];
 static volatile i32 g_nbig_kept;
-static volatile i32 g_idle_let_go;      /* words of idle threads into large arrays let go (idle_keeps) */
+static volatile i32 g_loose_let_go;     /* loose words into large primitive arrays that kept none (loose_keeps) */
 
-static void big_kept_note(const marker *k, void *o, mg_addr at)
+static void big_kept_note(const marker *k, void *o, mg_addr at, mg_addr w)
 {
     i32 i = mg_atomic_add(&g_nbig_kept, 1) - 1;
     big_kept *b;
@@ -378,6 +380,7 @@ static void big_kept_note(const marker *k, void *o, mg_addr at)
     b->tid = k->src_tid;
     b->where = k->src;
     b->above = at && at >= k->src_lo ? (u32)(at - k->src_lo) : 0;
+    b->into = (u32)(w - (mg_addr)o);
 }
 
 /*
@@ -391,13 +394,13 @@ static void big_kept_say(u64 now)
 {
     char line[1400], name[64];
     size_t at;
-    i32 n = g_nbig_kept, i, idle = g_idle_let_go;
-    if ((!n && !idle) || now - g_big_said_ns < 30000000000ull) return;
+    i32 n = g_nbig_kept, i, loose = g_loose_let_go;
+    if ((!n && !loose) || now - g_big_said_ns < 30000000000ull) return;
     g_big_said_ns = now;
     at = (size_t)snprintf(line, sizeof(line), "gc:");
-    if (idle)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, " %d words of threads waiting idle in their own native code pointed into large primitive "
-                               "arrays that are none of their local references, and kept none%s", (int)idle, n ? ";" : "");
+    if (loose)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
+                               "arrays that are none of their references, pinned or local, and kept none%s", (int)loose, n ? ";" : "");
     if (n) at += (size_t)snprintf(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
     for (i = 0; i < n && i < BIG_KEPT_MAX && at + 200 < sizeof(line); i++) {
         const big_kept *b = &g_big_kept[i];
@@ -407,32 +410,65 @@ static void big_kept_say(u64 now)
                                b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
         if (b->where != KEPT_REGISTERS && b->where != KEPT_PARKED_REGS)
             at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
+        if (b->into) at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing %u bytes into it", (unsigned)b->into);
+        else at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing at its start");
     }
     mg_info("%s", line);
 }
 
 /*
- * Whether a word of thread t's registers or C stack keeps object o, while t waits idle in its own native code
- * (mg_dvm_thread.idle_native): a primitive array of IDLE_KEPT_MIN bytes or more only when it is one of t's local references
- * (mg_dvm_thread.jni_held, what JNI handed it and DeleteLocalRef has not taken back), anything else always. ART's thread
- * with no frame holds its local references and nothing else; a stale register of native code's here held Rive's decoded
- * pictures (mg_dvm_thread.idle_native). Small objects stay conservative: what they cost is small. The words let go are
- * counted for the log (big_kept_say).
+ * Whether a loose word -- of a stopped thread's registers or C stacks (stopped_scanned), not of its frames -- keeps object o.
+ * ART's collector is exact: nothing keeps an object but a reference to it. Here a word of a C stack keeps whatever it points
+ * into, and a large array is a big target: in Spotify (0.1.0.897) the int[] of Rive's decodes, 9.6 MB each, were kept by
+ * words that pointed into them from the C stacks of ExoPlayer's, OkHttp's and RxJava's threads parked in their waits or
+ * blocked in a socket's read, and from the registers of Rive's own threads waiting for their next command: 209 MB of them,
+ * until a new[] of Rive's found no room. Such a word is something native code or a wait left behind.
+ *
+ * So a word keeps a primitive array of LOOSE_KEPT_MIN bytes or more only where something could still use it as Android lets
+ * it be used:
+ *  - LOOSE_RUNTIME: the runtime's own code runs on the thread (bytecode, compiled code, a JNI function, the collector, the
+ *    drawing...), which may hold a pointer into the elements while it copies them: kept, as before;
+ *  - LOOSE_NATIVE: the thread is in native code (a native method, an attached thread's own code) or parked in a wait(): a
+ *    word at the array's start is a reference and keeps it; a word inside it keeps it only when native code holds the
+ *    elements (Get<Type>ArrayElements, GetPrimitiveArrayCritical: mg_dvm_gc_pin), the array's address went out as a number
+ *    (MG_JOBJ_FIXED: a direct buffer's, GL's), or it is one of the thread's local references (mg_dvm_thread.jni_held);
+ *  - LOOSE_IDLE: an attached thread waiting in a wait of the app's with nothing of Java's under way
+ *    (mg_dvm_thread.idle_native): as LOOSE_NATIVE, and a word at its start too only for those reasons -- its code can use no
+ *    object but through its references, and a register of Rive's command server held its last picture's.
+ * Smaller objects stay conservative: what they cost is small. A word let go is counted for the log (big_kept_say). With the
+ * table of native code's holds not to be read (its lock was not had before the stop: g_held_read), a word keeps the array.
  */
-#define IDLE_KEPT_MIN (64u * 1024u)
+#define LOOSE_KEPT_MIN (64u * 1024u)
+enum { LOOSE_RUNTIME, LOOSE_NATIVE, LOOSE_IDLE };
+static bool held_by_native(const mg_jobj *o);
+static void held_take(void);
+static void held_give(void);
 
-static bool idle_keeps(const mg_dvm_thread *t, void *o)
+static bool loose_keeps(const marker *k, void *o, mg_addr w)
 {
     const mg_jobj *j = (const mg_jobj *)o;
-    u32 n, k;
-    if (j->kind != MG_J_PRIM_ARRAY || MG_DVM_OBJ(o)->size < IDLE_KEPT_MIN) return true;
+    const mg_dvm_thread *t = k->loose;
+    u32 n, i;
+    if (!t || k->loose_mode == LOOSE_RUNTIME || j->kind != MG_J_PRIM_ARRAY || MG_DVM_OBJ(o)->size < LOOSE_KEPT_MIN) return true;
+    if (k->loose_mode == LOOSE_NATIVE && w == (mg_addr)o) return true;
+    if (j->gc & MG_JOBJ_FIXED) return true;
+    if (held_by_native(j)) return true;
     if (t->jni_held) {
         n = t->jni_held_at < DVM_JNI_HELD ? t->jni_held_at : DVM_JNI_HELD;
-        for (k = 1; k <= n; k++)
-            if (t->jni_held[(t->jni_held_at - k) % DVM_JNI_HELD] == j) return true;
+        for (i = 1; i <= n; i++)
+            if (t->jni_held[(t->jni_held_at - i) % DVM_JNI_HELD] == j) return true;
     }
-    mg_atomic_add(&g_idle_let_go, 1);
+    mg_atomic_add(&g_loose_let_go, 1);
     return false;
+}
+
+/* What runs on a stopped thread, for its loose words (loose_keeps); `parked`: held in a wait() (mg_dvm_thread.parked). */
+static u8 loose_mode_of(const mg_dvm_thread *t, bool parked)
+{
+    if (t->idle_native) return LOOSE_IDLE;
+    if (parked) return LOOSE_NATIVE;
+    if (t->jni_kind == DVM_JNI_NONE && (t->doing == DVM_DOING_NATIVE || t->doing == DVM_DOING_NONE)) return LOOSE_NATIVE;
+    return LOOSE_RUNTIME;
 }
 
 /* Where a marker's words come from now, until the next (KEPT_NONE when they are not a thread's). */
@@ -453,8 +489,8 @@ static void reach_word_at(marker *k, mg_addr w, mg_addr at)
         return;
     }
     o = mg_dvm_heap_find(w);
-    if (o && k->idle && !idle_keeps(k->idle, o)) return;
-    if (reach(k, o) && k->src && MG_DVM_OBJ(o)->size >= BIG_KEPT_BYTES) big_kept_note(k, o, at);
+    if (o && k->loose && !loose_keeps(k, o, w)) return;
+    if (reach(k, o) && k->src && MG_DVM_OBJ(o)->size >= BIG_KEPT_BYTES) big_kept_note(k, o, at, w);
 }
 static void reach_word(marker *k, mg_addr w) { reach_word_at(k, w, 0); }
 
@@ -1343,6 +1379,9 @@ static void stopped_scanned(marker *k, int i)
     int j;
     /* (A stop given up: the thread runs again, or was never stopped and these are no registers of its.) */
     if (stop_lost()) return;
+    /* (What its loose words keep of large primitive arrays, by what runs on it: loose_keeps.) */
+    k->loose = t;
+    k->loose_mode = loose_mode_of(t, g_stopped[i].held != 0);
     if (g_stopped[i].held) {
         /* Parked: the registers setjmp kept, and the stack from where it parked. */
         scanning(k, KEPT_PARKED_REGS, t, 0);
@@ -1350,11 +1389,10 @@ static void stopped_scanned(marker *k, int i)
         scanning(k, KEPT_PARKED_STACK, t, t->park_sp);
         if (t->park_sp >= lo && t->park_sp < hi) scan_words(k, t->park_sp, hi);
         outer_stacks_scanned(k, t);
+        k->loose = NULL;
         return;
     }
     scanning(k, KEPT_REGISTERS, t, 0);
-    /* (Waiting idle in its own native code: what its words keep of large primitive arrays is its local references, idle_keeps.) */
-    k->idle = t->idle_native ? t : NULL;
     for (j = 0; j < r->n; j++) reach_word(k, r->r[j]);
     /* (And, of a thread running a signal's handler, the registers of the code the signal interrupted: mg_host.h.) */
     for (j = 0; j < r->n_was; j++) reach_word(k, r->was[j]);
@@ -1362,8 +1400,8 @@ static void stopped_scanned(marker *k, int i)
     if (r->sp >= lo && r->sp < hi) scan_words(k, r->sp, hi);
     /* (An interruption that landed on the thread's alternate signal stack: its own from where the code it interrupted was.) */
     else if (r->n_was && r->was_sp >= lo && r->was_sp < hi) scan_words(k, r->was_sp, hi);
-    k->idle = NULL;
     outer_stacks_scanned(k, t);
+    k->loose = NULL;
 }
 
 /*
@@ -1832,7 +1870,7 @@ static void marking_ready(u32 objects, u32 refs)
 {
     marking_room(objects, refs);
     g_nbig_kept = 0;
-    g_idle_let_go = 0;
+    g_loose_let_go = 0;
     if (g_cap_to_finalize < g_nto_finalize + g_nfinalizable) {
         mg_jobj **grown = (mg_jobj **)realloc(g_to_finalize, sizeof(*grown) * ((size_t)g_nto_finalize + g_nfinalizable + 64));
         if (grown) {
@@ -1901,6 +1939,8 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     mg_dvm_heap_lock();
     /* (And the by-name fields' list, which the marking reads: no stopped thread is in the middle of adding to it.) */
     mg_lock_acquire(&g_fields_lock);
+    /* (And the table of what native code holds, which the loose words' rule reads: loose_keeps.) */
+    held_take();
     /*
      * The stop is timed from here: the wait for the locks is the app's threads running, but for those that ask for one of
      * them meanwhile (a thread linking classes holds the runtime's). It was counted in "stop" before.
@@ -1929,6 +1969,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     }
     if (!resume_threads()) ok = false;
     t2 = mg_time_monotonic_ns();
+    held_give();
     mg_lock_release(&g_fields_lock);
     if (!ok) mg_strlcpy(out->not_collected, g_stop_failed_why, sizeof(out->not_collected));
     else if (sweep) makers_said(&made, out->makers, sizeof(out->makers));
@@ -2219,6 +2260,8 @@ static held *g_held;
 static u32 g_held_cap, g_held_used, g_held_n;
 /* The table could not grow: a hold may be missing from it, and nothing is moved from then on. */
 static volatile bool g_held_lost;
+/* Its lock had by the collection for its stop (held_take): the stop may read it (held_by_native). */
+static bool g_held_read;
 
 static u32 address_slot(const void *o, u32 cap) { return (u32)(((mg_addr)o >> 3) * 2654435761u) & (cap - 1); }
 
@@ -2228,6 +2271,27 @@ static held *held_find(const mg_jobj *o)
     for (k = 0, i = g_held_cap ? address_slot(o, g_held_cap) : 0; k < g_held_cap && g_held[i].o; k++, i = (i + 1) & (g_held_cap - 1))
         if (g_held[i].o == o) return &g_held[i];
     return NULL;
+}
+
+/* The table's lock had for a collection's stop, after the runtime's other locks, as the compaction has it; and let go. */
+static void held_take(void)
+{
+    mg_lock_acquire(&g_held_lock);
+    g_held_read = true;
+}
+static void held_give(void)
+{
+    g_held_read = false;
+    mg_lock_release(&g_held_lock);
+}
+
+/* Whether native code holds o's storage (mg_dvm_gc_pin), for a stop that had the table's lock; true where it cannot tell. */
+static bool held_by_native(const mg_jobj *o)
+{
+    const held *h;
+    if (!g_held_read || g_held_lost) return true;
+    h = held_find(o);
+    return h && h->n > 0;
 }
 
 void mg_dvm_gc_pin(mg_jobj *o)
@@ -2912,6 +2976,7 @@ static void collect_alongside(void)
     t0 = mg_time_monotonic_ns();
     tw = t0 - tw;
     locks_take();
+    held_take();
     /* (Timed from here, as the second stop is: the wait for the locks is the app running, but for whoever asks for one meanwhile.) */
     tl = mg_time_monotonic_ns();
     frozen0 = frozen_so_far();
@@ -2957,6 +3022,7 @@ static void collect_alongside(void)
     t2 = mg_time_monotonic_ns();
     frozen2 = frozen_so_far();
     if (ok) makers_said(&made, made_by, sizeof(made_by));
+    held_give();
     locks_give(true);
     if (!ok) {
         if (strings_held) mg_dvm_interned_release();
@@ -3003,6 +3069,7 @@ static void collect_alongside(void)
     t3 = mg_time_monotonic_ns();
     /* The second stop. */
     locks_take();
+    held_take();
     t4 = mg_time_monotonic_ns();
     frozen4 = frozen_so_far();
     g_busy = 1;
@@ -3047,6 +3114,7 @@ static void collect_alongside(void)
     if (!resume_threads()) ok = false;
     t7 = mg_time_monotonic_ns();
     frozen7 = frozen_so_far();
+    held_give();
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);

@@ -235,6 +235,19 @@ public class Lib {
     /** The decoding threads told to end, detached, and waited for. */
     static native void decodersStop();
 
+    /* A word into a big int[] left on threads' C stacks (jni/natives.c, "loose words"). */
+    /** A pointer 4000 bytes into the array's elements kept in a C global; the elements let go. */
+    static native void stashInside(int[] a);
+    /** Whether a thread has taken the stash into its own stack. */
+    static native boolean stashTaken();
+    /** The stash into this thread's stack, then blocked in the library's own wait until unblock: whether the word lasted. */
+    static native boolean blockWithStash();
+    /** The same, parked in lock.wait() (called through JNI) until unblock and a notify. */
+    static native boolean waitWithStash(Object lock);
+    /** The same, parked in LockSupport.park() (called through JNI) until unblock and an unpark. */
+    static native boolean parkWithStash();
+    static native void unblock();
+
     /**
      * ART's object of the APK's first DEX file as native code reads it through the loader's DexFile.mCookie: null when its
      * begin_, size_, location_ (`apk`), location_checksum_ (`crc`, the zip entry's) and header_ are the file's, else what is not.

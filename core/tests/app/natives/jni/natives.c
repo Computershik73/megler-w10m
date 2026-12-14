@@ -1094,6 +1094,88 @@ JNIEXPORT void JNICALL Java_megler_test_natives_Lib_decodersStop(JNIEnv *env, jc
     g_dec.n = 0;
 }
 
+/* ---------------------------------------------- loose words into a big array */
+
+/*
+ * A word left in a thread's C stack that points into a big int[] nothing else holds -- what a socket's read, a wait or
+ * Rive's code leaves behind (Spotify, 0.1.0.897): stashInside keeps a pointer into the array's elements in a C global and
+ * lets go of them; a thread then copies it into its own stack (a native method's locals) and stays there, blocked in the
+ * library's own wait, parked in Object.wait, or parked in LockSupport.park, until unblock. On Android the array goes.
+ */
+static volatile uintptr_t g_stash;
+static pthread_mutex_t g_block_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_block_cond = PTHREAD_COND_INITIALIZER;
+static int g_unblocked;
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_stashInside(JNIEnv *env, jclass cls, jintArray a)
+{
+    jint *p = (*env)->GetIntArrayElements(env, a, NULL);
+    (void)cls;
+    if (!p) return;
+    g_stash = (uintptr_t)(p + 1000);
+    (*env)->ReleaseIntArrayElements(env, a, p, JNI_ABORT);
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_stashTaken(JNIEnv *env, jclass cls) { (void)env; (void)cls; return g_stash == 0; }
+
+/* The stash into this frame's locals, and the global cleared: the stack alone has the word from here on. */
+#define TAKE_STASH(keep) do { (keep)[0] = g_stash; (keep)[1] = (keep)[0] + 4096; g_stash = 0; } while (0)
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_blockWithStash(JNIEnv *env, jclass cls)
+{
+    volatile uintptr_t keep[2];
+    (void)env; (void)cls;
+    TAKE_STASH(keep);
+    pthread_mutex_lock(&g_block_lock);
+    while (!g_unblocked) pthread_cond_wait(&g_block_cond, &g_block_lock);
+    pthread_mutex_unlock(&g_block_lock);
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_waitWithStash(JNIEnv *env, jclass cls, jobject lock)
+{
+    volatile uintptr_t keep[2];
+    jmethodID wait = (*env)->GetMethodID(env, (*env)->FindClass(env, "java/lang/Object"), "wait", "()V");
+    (void)cls;
+    TAKE_STASH(keep);
+    if ((*env)->MonitorEnter(env, lock) != JNI_OK) return JNI_FALSE;
+    while (!g_unblocked) {
+        (*env)->CallVoidMethod(env, lock, wait);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            break;
+        }
+    }
+    (*env)->MonitorExit(env, lock);
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_parkWithStash(JNIEnv *env, jclass cls)
+{
+    volatile uintptr_t keep[2];
+    jclass support = (*env)->FindClass(env, "java/util/concurrent/locks/LockSupport");
+    jmethodID park = (*env)->GetStaticMethodID(env, support, "park", "()V");
+    (void)cls;
+    TAKE_STASH(keep);
+    while (!g_unblocked) {
+        (*env)->CallStaticVoidMethod(env, support, park);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            break;
+        }
+    }
+    return keep[0] != 0 && keep[1] == keep[0] + 4096;
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_unblock(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_block_lock);
+    g_unblocked = 1;
+    pthread_cond_broadcast(&g_block_cond);
+    pthread_mutex_unlock(&g_block_lock);
+}
+
 /* ---------------------------------------------------------- the system's ICU */
 
 /* A function of an ICU library by its name and the version ICU gives its names ("u_strlen_60"), the first version that has it. */
