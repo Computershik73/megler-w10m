@@ -52,6 +52,9 @@
 #include <sys/neutrino.h>
 #include <sys/procfs.h>
 #include <sys/procmgr.h>
+#include <sys/storage.h>
+#include <sys/syspage.h>
+#include <utime.h>
 #if defined(__arm__)
 #include <arm/context.h>
 #endif
@@ -1667,9 +1670,30 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
 #if defined(__QNXNTO__)
-    /* QNX has no utimensat/futimens/UTIME_OMIT; use utimes(path) and fill a
-     * KEEP side from the current stat. Foreign paths have a real path too, so
-     * one code path covers both (whole-second resolution). */
+    /*
+     * QNX has no utimensat/futimens/UTIME_OMIT: utimes(path) for a path of the host's, a KEEP side filled from the current
+     * stat. A foreign path is no path of the host's: its owner's descriptor, and futime on it -- whole seconds, which is
+     * all QNX's stat says of a file's times anyway. A folder of a root is left as it is (as on Linux).
+     */
+    if (mg_path_is_foreign(path)) {
+        struct utimbuf ub;
+        struct stat cur;
+        int fd = foreign_fd(path, MG_O_WRITE, MG_FOREIGN_FILE, err), r;
+        if (fd < 0) {
+            if (err && *err == MG_E_ISDIR) {
+                *err = 0;
+                return true;
+            }
+            return false;
+        }
+        if ((atime_ns == MG_TIME_KEEP || mtime_ns == MG_TIME_KEEP) && fstat(fd, &cur) != 0) memset(&cur, 0, sizeof(cur));
+        ub.actime = atime_ns == MG_TIME_KEEP ? cur.st_atime : (time_t)(atime_ns >= 0 ? atime_ns / 1000000000ll : (atime_ns - 999999999ll) / 1000000000ll);
+        ub.modtime = mtime_ns == MG_TIME_KEEP ? cur.st_mtime : (time_t)(mtime_ns >= 0 ? mtime_ns / 1000000000ll : (mtime_ns - 999999999ll) / 1000000000ll);
+        r = futime(fd, &ub);
+        if (r != 0) SET_ERR();
+        close(fd);
+        return r == 0;
+    }
     {
         struct timeval tv[2];
         i64 t[2] = { atime_ns, mtime_ns };
@@ -1737,6 +1761,19 @@ bool mg_path_mkdir(const char *path, int *err)
 bool mg_path_remove(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, false, err);
+#if defined(__QNXNTO__)
+    {
+        /*
+         * QNX's unlink of a folder is EPERM (EACCES to the app), not EISDIR -- and root's may even take an empty one away,
+         * which a remove of a file must never do. So a folder is told apart first.
+         */
+        struct stat s;
+        if (lstat(path, &s) == 0 && S_ISDIR(s.st_mode)) {
+            if (err) *err = MG_E_ISDIR;
+            return false;
+        }
+    }
+#endif
     if (unlink(path) != 0) { SET_ERR(); return false; }
     return true;
 }
@@ -1754,7 +1791,29 @@ bool mg_path_rmdir(const char *path, int *err)
 bool mg_path_rename(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
+#if defined(__QNXNTO__)
+    if (rename(from, to) != 0) {
+        /*
+         * POSIX's rename of a folder replaces one that is there and empty; QNX's refuses (EEXIST). The empty one is taken
+         * away and the rename made again; one with something in it stays, and the rename fails as POSIX says (ENOTEMPTY).
+         */
+        struct stat a, b;
+        int e = errno;
+        if ((e == EEXIST || e == ENOTEMPTY || e == EBUSY) && lstat(from, &a) == 0 && S_ISDIR(a.st_mode) && lstat(to, &b) == 0 && S_ISDIR(b.st_mode)) {
+            if (rmdir(to) != 0) {
+                if (err) *err = MG_E_NOTEMPTY;
+                return false;
+            }
+            if (rename(from, to) == 0) return true;
+            e = errno;
+        }
+        errno = e;
+        SET_ERR();
+        return false;
+    }
+#else
     if (rename(from, to) != 0) { SET_ERR(); return false; }
+#endif
     return true;
 }
 
