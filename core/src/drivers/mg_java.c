@@ -189,18 +189,73 @@ static mg_jobj *bytes_of(const u8 *data, size_t size)
 }
 
 /* A file of one of the APKs, whole; null when it is not there. */
+/*
+ * Files of the APKs read lately, kept inflated (at most KEPT_BYTES in all, each at most KEPT_ONE): a list inflates the
+ * same row's layout and drawables for every row it shows, and each was found, read and inflated again -- AIDA64's page
+ * of a dozen rows read 17,000 files. The Java side has a new array each time all the same.
+ */
+#define KEPT_FILES 256
+#define KEPT_BYTES (4u << 20)
+#define KEPT_ONE (256u << 10)
+static struct { const mg_zip_entry *e; u8 *data; size_t size; u32 used; } g_kept_files[KEPT_FILES];
+static size_t g_kept_bytes;
+static u32 g_kept_clock;
+static mg_lock g_kept_lock = MG_LOCK_INIT;
+
 static mg_jobj *apk_file(int apk, const char *path)
 {
     const mg_zip_entry *e;
     size_t size = 0;
     u8 *data;
     mg_jobj *a;
+    int i, free_at = -1, oldest = 0;
     if (apk < 0 || apk >= MAX_APKS || !J.apk_open[apk]) return NULL;
     e = mg_zip_find(&J.apk[apk], path);
     if (!e) return NULL;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < KEPT_FILES; i++) {
+        if (g_kept_files[i].e == e) {
+            g_kept_files[i].used = ++g_kept_clock;
+            a = bytes_of(g_kept_files[i].data, g_kept_files[i].size);
+            mg_lock_release(&g_kept_lock);
+            return a;
+        }
+    }
+    mg_lock_release(&g_kept_lock);
     data = mg_zip_read(&J.apk[apk], e, 256u << 20, &size);
     if (!data) return NULL;
     a = bytes_of(data, size);
+    if (size > KEPT_ONE) {
+        free(data);
+        return a;
+    }
+    mg_lock_acquire(&g_kept_lock);
+    /* (The least lately used go until there is room: a slot and the bytes.) */
+    for (;;) {
+        free_at = -1;
+        for (i = 0; i < KEPT_FILES; i++) {
+            if (!g_kept_files[i].e) {
+                if (free_at < 0) free_at = i;
+            } else if (g_kept_files[i].used < g_kept_files[oldest].used || !g_kept_files[oldest].e) {
+                oldest = i;
+            }
+        }
+        if (free_at >= 0 && g_kept_bytes + size <= KEPT_BYTES) break;
+        if (!g_kept_files[oldest].e) break;
+        g_kept_bytes -= g_kept_files[oldest].size;
+        free(g_kept_files[oldest].data);
+        g_kept_files[oldest].e = NULL;
+        g_kept_files[oldest].data = NULL;
+    }
+    if (free_at >= 0 && g_kept_bytes + size <= KEPT_BYTES) {
+        g_kept_files[free_at].e = e;
+        g_kept_files[free_at].data = data;
+        g_kept_files[free_at].size = size;
+        g_kept_files[free_at].used = ++g_kept_clock;
+        g_kept_bytes += size;
+        data = NULL;
+    }
+    mg_lock_release(&g_kept_lock);
     free(data);
     return a;
 }
