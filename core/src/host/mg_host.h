@@ -368,6 +368,18 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Where no coprocessor register leads to a thread block of the host's own (QNX: c13 is not kept per thread, and the C
+ * library's TLS is emulated), a chain of loads that ends at the guest's thread pointer instead: the word at the fixed
+ * address `start`, then the word `offsets[0]` bytes above what that gave, and so on for `count` offsets (at most 3, each
+ * below 4096). The patched reads (arm/mg_patch.c) then load the address with movw/movt and follow the chain. False where
+ * mg_guest_tp_where is the way; tried first.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_guest_tp_chain(mg_addr *start, u32 *offsets, int *count);
+#else
+static inline bool mg_guest_tp_chain(mg_addr *start, u32 *offsets, int *count) { (void)start; (void)offsets; (void)count; return false; }
+#endif
+/*
  * The stack guard beside it, for the processors whose code reads its canary through the thread pointer (x86_64 at
  * %fs:0x28, x86 at %gs:0x14, ARM64 at TPIDR_EL0+0x28: bionic's slot 5): a slot of the host's thread block that holds the
  * guard on every thread that runs guest code, where the patched reads load it from (x86/mg_patch_x86.c). Its place as

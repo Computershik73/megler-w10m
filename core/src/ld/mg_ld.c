@@ -889,6 +889,16 @@ static size_t count_tp_reads(const lib_source *src, u64 off, size_t size)
     return n;
 }
 
+/*
+ * Island bytes per thread-pointer read counted: 12 for the coprocessor read, 24 for QNX's chain of loads (arm/mg_patch.c,
+ * mg_guest_tp_chain).
+ */
+#if defined(__QNXNTO__)
+#define MG_ISLAND_PER_TP_READ 24
+#else
+#define MG_ISLAND_PER_TP_READ 16
+#endif
+
 /* How much island a library may need, from its file alone: PLT entries and thread-pointer reads, plus a stub per import. */
 static size_t island_estimate(const lib_source *src, const ElfW(Phdr) *ph, int phnum)
 {
@@ -896,7 +906,7 @@ static size_t island_estimate(const lib_source *src, const ElfW(Phdr) *ph, int p
     int i;
     for (i = 0; i < phnum; i++) {
         if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X) && ph[i].p_offset <= size && ph[i].p_filesz <= size - ph[i].p_offset)
-            need += count_tp_reads(src, ph[i].p_offset, ph[i].p_filesz) * 16;
+            need += count_tp_reads(src, ph[i].p_offset, ph[i].p_filesz) * MG_ISLAND_PER_TP_READ;
         if (ph[i].p_type == PT_DYNAMIC && ph[i].p_offset <= size && ph[i].p_filesz <= size - ph[i].p_offset) {
             ElfW(Dyn) *d = (ElfW(Dyn) *)mg_alloc(ph[i].p_filesz + sizeof(ElfW(Dyn)));
             size_t n = (size_t)(ph[i].p_filesz / sizeof(ElfW(Dyn))), k;

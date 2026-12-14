@@ -759,8 +759,11 @@ bool mg_core_init(void)
 #if MG_GUEST_CODE
     {
         /* Asked for now, while few thread-local slots are taken: on Windows the slot has to be one of the first 64, which live in the TEB itself. */
-        u32 opc2 = 0, offset = 0;
-        if (!mg_guest_tp_where(&opc2, &offset)) mg_err("core: the guest thread pointer has no place on this host; libraries that read it will not work");
+        u32 opc2 = 0, offset = 0, chain[3];
+        mg_addr start = 0;
+        int count = 0;
+        if (!mg_guest_tp_chain(&start, chain, &count) && !mg_guest_tp_where(&opc2, &offset))
+            mg_err("core: the guest thread pointer has no place on this host; libraries that read it will not work");
     }
 #endif
     mg_info("megler core on %s%s", mg_host_name(), g_can_run ? "" : " (guest code cannot run here)");

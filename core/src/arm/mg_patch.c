@@ -119,11 +119,55 @@ static bool in_code(const mg_lib *lib, const u8 *at, size_t n)
     return false;
 }
 
+/*
+ * The same through a chain of loads from a fixed address (mg_guest_tp_chain: QNX), `count` offsets after the first load:
+ *
+ *     movw reg, #lo(start) ; movt reg, #hi(start) ; ldr reg, [reg] ; ldr reg, [reg, #offsets[i]]... ; b back
+ *
+ * Only `reg` changes, as with the coprocessor read: no flags, no other register.
+ */
+static bool patch_tp_read_chain(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr start, const u32 *offsets, int count)
+{
+    u32 lo = (u32)start & 0xFFFF, hi = (u32)start >> 16, r = (u32)reg;
+    size_t size = 8 + 4 * (size_t)(count + 1) + 4;
+    u8 *tr = mg_island_alloc(lib, (mg_addr)site, size, thumb ? (1u << 24) - 32 : (1u << 25) - 32);
+    u8 *p;
+    int i;
+    if (!tr) return false;
+    p = tr;
+    if (thumb) {
+        /* movw (T3) / movt (T1): imm16 = imm4:i:imm3:imm8 */
+        mg_wr16(p + 0, (u16)(0xF240 | ((lo >> 1) & 0x400) | (lo >> 12)));
+        mg_wr16(p + 2, (u16)(((lo << 4) & 0x7000) | (r << 8) | (lo & 0xFF)));
+        mg_wr16(p + 4, (u16)(0xF2C0 | ((hi >> 1) & 0x400) | (hi >> 12)));
+        mg_wr16(p + 6, (u16)(((hi << 4) & 0x7000) | (r << 8) | (hi & 0xFF)));
+        p += 8;
+        for (i = -1; i < count; i++) {
+            mg_wr16(p, (u16)(0xF8D0 | r));                         /* ldr.w reg, [reg, #imm12] */
+            mg_wr16(p + 2, (u16)((r << 12) | (i < 0 ? 0 : offsets[i])));
+            p += 4;
+        }
+        return t32_b_w(p, (mg_addr)p, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+    }
+    mg_wr32(p + 0, 0xE3000000u | ((lo >> 12) << 16) | (r << 12) | (lo & 0xFFF));  /* movw */
+    mg_wr32(p + 4, 0xE3400000u | ((hi >> 12) << 16) | (r << 12) | (hi & 0xFFF));  /* movt */
+    p += 8;
+    for (i = -1; i < count; i++) {
+        mg_wr32(p, 0xE5900000u | (r << 16) | (r << 12) | (i < 0 ? 0 : offsets[i]));  /* ldr reg, [reg, #imm12] */
+        p += 4;
+    }
+    return a32_b(p, (mg_addr)p, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+}
+
 /* One read made a branch to the island, which reads the guest's thread pointer: false when it could not be. */
 static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
 {
-    u32 opc2 = 0, offset = 0;
+    u32 opc2 = 0, offset = 0, offsets[3];
+    mg_addr start = 0;
+    int count = 0;
     u8 *tr;
+    if (mg_guest_tp_chain(&start, offsets, &count) && count >= 0 && count <= 3)
+        return patch_tp_read_chain(lib, site, thumb, reg, start, offsets, count);
     if (!mg_guest_tp_where(&opc2, &offset)) return false;
     tr = mg_island_alloc(lib, (mg_addr)site, 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
     if (!tr) return false;

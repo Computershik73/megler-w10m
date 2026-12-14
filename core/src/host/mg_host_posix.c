@@ -966,9 +966,59 @@ const char *mg_heap_kind(void) { return "the C library's own heap"; }
 static __thread void *g_guest_tp __attribute__((tls_model("initial-exec")));
 static __thread mg_addr g_guest_guard __attribute__((tls_model("initial-exec")));
 
+#if defined(__QNXNTO__) && defined(__arm__)
+/*
+ * QNX ARM: neither of the above is reachable from a thread register. The compiler's __thread is emulated here (a call of
+ * __emutls_get_address, no fixed offset from anything), and cp15 c13 holds nothing per thread: TPIDRURW is not saved and
+ * restored across a switch (measured on the Leap: a thread read another's value), TPIDRURO reads a constant. What QNX
+ * keeps per thread is its struct _thread_local_storage (<sys/storage.h>), and the current one is always the first word of
+ * the CPU's page (`_cpupage_ptr->tls`: one address in every thread of the process; on SMP each core's own page is mapped
+ * at it, and the kernel writes the word at each switch) -- __tls() is exactly that load. pthread_getspecific(key) is then
+ * `tls->__keydata[key]` (libc's own, disassembled: with key < tls->__numkeys). So the guest's thread pointer is kept as
+ * a pthread key's value, and a patched read is three loads from a fixed address: cpupage -> tls -> __keydata -> [key].
+ *
+ * A thread that never set it has no array to read (or a shorter one): the patched read would fault, where on Linux it
+ * reads NULL. No thread runs Android code before mg_guest_tp_set (ld/mg_tls.c), so none reads it unset.
+ */
+#include <stddef.h>
+#include <sys/storage.h>
+#include <sys/syspage.h>
+
+static pthread_key_t g_guest_tp_key;
+static volatile int g_guest_tp_keyed; /* 1 when the key was made, -1 when it could not be */
+static pthread_once_t g_guest_tp_once = PTHREAD_ONCE_INIT;
+
+static void guest_tp_key_make(void) { g_guest_tp_keyed = pthread_key_create(&g_guest_tp_key, NULL) == 0 ? 1 : -1; }
+
+void mg_guest_tp_set(void *tp)
+{
+    pthread_once(&g_guest_tp_once, guest_tp_key_make);
+    if (g_guest_tp_keyed > 0) pthread_setspecific(g_guest_tp_key, tp);
+    g_guest_tp = tp;
+}
+
+/* (The fault handler calls this too: pthread_getspecific is the three loads above and a compare.) */
+void *mg_guest_tp_get(void) { return g_guest_tp_keyed > 0 ? pthread_getspecific(g_guest_tp_key) : NULL; }
+
+bool mg_guest_tp_chain(mg_addr *start, u32 *offsets, int *count)
+{
+    struct cpupage_entry *cp = _cpupage_ptr;
+    struct _thread_local_storage *tls = __tls();
+    pthread_once(&g_guest_tp_once, guest_tp_key_make);
+    if (g_guest_tp_keyed <= 0 || !cp || (void *)cp->tls != (void *)tls) return false;
+    if ((u32)g_guest_tp_key * 4 > 4095) return false;
+    *start = (mg_addr)&cp->tls;
+    offsets[0] = (u32)offsetof(struct _thread_local_storage, __keydata);
+    offsets[1] = (u32)g_guest_tp_key * 4;
+    *count = 2;
+    return true;
+}
+#else
 void mg_guest_tp_set(void *tp) { g_guest_tp = tp; }
 void *mg_guest_tp_get(void) { return g_guest_tp; }
+#endif
 
+#if !(defined(__QNXNTO__) && defined(__arm__))
 /* glibc's own thread pointer: where TLS of the initial-exec model is found from (below it on the x86s, above on ARM). */
 static char *glibc_tp(void)
 {
@@ -984,26 +1034,16 @@ static char *glibc_tp(void)
     return (char *)__builtin_thread_pointer();
 #endif
 }
+#endif
 
 #if defined(__QNXNTO__) && defined(__arm__)
 /*
- * QNX ARM: the C library may keep its thread pointer in either TPIDRURO (c13,c0,3) or TPIDRURW (c13,c0,2); which one our
- * initial-exec __thread variables sit a small positive offset above is not fixed, so probe both. The patched read emits
- * `mrc p15,0,rX,c13,c0,<opc2>` then a load at <offset>, so report the coprocessor register (opc2) and the byte offset of
- * the variable above its value, when that offset is within a 12-bit load's reach (< 4096). If neither fits, return false
- * and the patcher leaves thread-pointer reads alone -- acceptable for a first bring-up (correctness refined against
- * mg_tests output).
+ * QNX ARM: no slot is reached from cp15 c13 (see mg_guest_tp_chain above: c13 is not per thread, __thread is emulated).
+ * The guest's thread pointer is found through mg_guest_tp_chain instead; the others have no place.
  */
 static bool slot_where(void *var, u32 *opc2, u32 *offset)
 {
-    u32 ro = 0, rw = 0;
-    intptr_t off;
-    __asm__ volatile("mrc p15,0,%0,c13,c0,3" : "=r"(ro));
-    __asm__ volatile("mrc p15,0,%0,c13,c0,2" : "=r"(rw));
-    off = (intptr_t)((char *)var - (char *)(uintptr_t)ro);
-    if (off >= 0 && off < 4096) { *opc2 = 3; *offset = (u32)off; return true; }
-    off = (intptr_t)((char *)var - (char *)(uintptr_t)rw);
-    if (off >= 0 && off < 4096) { *opc2 = 2; *offset = (u32)off; return true; }
+    (void)var; (void)opc2; (void)offset;
     return false;
 }
 #else
