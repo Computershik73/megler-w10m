@@ -24,6 +24,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -154,7 +155,17 @@ void *mg_mem_reserve(size_t size)
 /* Sections: an anonymous shared-memory object of that size (a memfd on Linux), viewed with mmap(MAP_SHARED). */
 struct mg_section {
     int fd;
+#if defined(__QNXNTO__)
+    u64 size;
+    bool on_file;                      /* moved to a file to be run (section_to_file) */
+#endif
 };
+
+static volatile i32 g_views_kb;
+
+static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)((size + 1023) >> 10)); }
+
+u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
 #if defined(__QNXNTO__)
 /*
@@ -177,13 +188,157 @@ static int shm_anon_open(void)
     return fd;
 #endif
 }
+
+/*
+ * Code in a section. BB10 runs nothing of a shared-memory object: PROT_EXEC of one is EPERM (shm_open'd, shm_ctl ANON, a
+ * read-only descriptor, /dev/shmem and /tmp alike; PROCMGR_AID_PROT_EXEC, PATH_TRUST, MEM_SPECIAL change nothing), while a
+ * file of a real file system (the QNX6 one of /accounts) maps MAP_SHARED|PROT_EXEC beside a writable view of it, and the
+ * two are the same pages (measured on the Leap: probe/shmexec.c). Sections stay shared memory -- most are ashmem's data, as
+ * Chromium's, which a file would send to the flash -- and the first time one is to be run it moves: its bytes are copied
+ * into a file of its own (unlinked at once: it lives as long as its descriptor and views), and every view of it made so far
+ * is mapped again over itself (MAP_FIXED) from the file, at the same address with the same access. A view is then the
+ * file's pages wherever it was made. So the views are kept in a table, by their base.
+ *
+ * (A write made through a view by another thread while the bytes are copied can be lost; the move happens when code is
+ * first mapped, which an app does after it wrote the code, not while it writes.)
+ */
+typedef struct section_view {
+    void *base;
+    size_t size;
+    u64 offset;
+    int prot;
+    mg_section *s;
+} section_view;
+
+static pthread_mutex_t g_views_lock = PTHREAD_MUTEX_INITIALIZER;
+static section_view *g_views;
+static int g_nviews, g_views_cap;
+
+/* Under g_views_lock. */
+static void view_add(mg_section *s, void *base, size_t size, u64 offset, int prot)
+{
+    if (g_nviews == g_views_cap) {
+        int cap = g_views_cap ? g_views_cap * 2 : 64;
+        section_view *n = (section_view *)realloc(g_views, (size_t)cap * sizeof(*n));
+        if (n) {
+            g_views = n;
+            g_views_cap = cap;
+        }
+    }
+    if (g_nviews < g_views_cap) {
+        section_view *v = &g_views[g_nviews++];
+        v->base = base;
+        v->size = size;
+        v->offset = offset;
+        v->prot = prot;
+        v->s = s;
+    }
+}
+
+static void view_remove(void *base)
+{
+    int i;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < g_nviews; i++)
+        if (g_views[i].base == base) {
+            g_views[i] = g_views[--g_nviews];
+            break;
+        }
+    pthread_mutex_unlock(&g_views_lock);
+}
+
+/* The views of a section that is closed stay (until unmapped), but no longer move with it. */
+static void views_forget(mg_section *s)
+{
+    int i;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < g_nviews; i++)
+        if (g_views[i].s == s) g_views[i].s = NULL;
+    pthread_mutex_unlock(&g_views_lock);
+}
+
+/* A new file, unlinked, in a folder whose files may be run: the first of these that takes one (kept once found). */
+static int section_file_open(u64 size)
+{
+    static char dir[512];
+    static volatile i32 seq;
+    const char *tries[6];
+    int n = 0, k;
+    if (dir[0]) {
+        tries[n++] = dir;
+    } else {
+        tries[n++] = getenv("MEGLER_SECTIONS");
+        tries[n++] = getenv("TMPDIR");
+        tries[n++] = "./tmp";
+        tries[n++] = "./data";
+        tries[n++] = "/accounts/1000/shared/misc";
+        tries[n++] = ".";
+    }
+    for (k = 0; k < n; k++) {
+        char path[600];
+        int fd;
+        void *x;
+        if (!tries[k] || !tries[k][0]) continue;
+        snprintf(path, sizeof(path), "%s/.megler-code-%d-%d", tries[k], (int)getpid(), (int)mg_atomic_add(&seq, 1));
+        fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0700);
+        if (fd < 0) continue;
+        unlink(path);
+        if (ftruncate(fd, (off_t)size) != 0) {
+            close(fd);
+            continue;
+        }
+        /* Whether this file system lets its files run (/tmp's does not). */
+        x = mmap(NULL, MG_PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+        if (x == MAP_FAILED) {
+            close(fd);
+            continue;
+        }
+        munmap(x, MG_PAGE);
+        if (!dir[0] && strlen(tries[k]) < sizeof(dir)) strcpy(dir, tries[k]);
+        return fd;
+    }
+    return -1;
+}
+
+/* The move (see above), under g_views_lock. False when no file could be had or a view could not be put over itself. */
+static bool section_to_file(mg_section *s)
+{
+    int fd, i;
+    u8 *from;
+    u64 done;
+    bool ok = true;
+    if (s->on_file) return true;
+    fd = section_file_open(s->size);
+    if (fd < 0) return false;
+    from = (u8 *)mmap(NULL, (size_t)s->size, PROT_READ, MAP_SHARED, s->fd, 0);
+    if (from == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+    for (done = 0; done < s->size;) {
+        ssize_t w = pwrite(fd, from + done, (size_t)(s->size - done), (off_t)done);
+        if (w <= 0) break;
+        done += (u64)w;
+    }
+    munmap(from, (size_t)s->size);
+    if (done != s->size) {
+        close(fd);
+        return false;
+    }
+    for (i = 0; i < g_nviews; i++) {
+        section_view *v = &g_views[i];
+        void *again;
+        if (v->s != s) continue;
+        again = mmap(v->base, v->size, v->prot, MAP_SHARED | MAP_FIXED, fd, (off_t)v->offset);
+        if (again != v->base) ok = false;
+    }
+    if (!ok) mg_err("host: a section moved to a file to be run left a view of it behind");
+    close(s->fd);
+    s->fd = fd;
+    s->on_file = true;
+    return ok;
+}
 #endif
-
-static volatile i32 g_views_kb;
-
-static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)((size + 1023) >> 10)); }
-
-u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
 mg_section *mg_section_create(u64 size)
 {
@@ -207,14 +362,26 @@ mg_section *mg_section_create(u64 size)
         return NULL;
     }
     s->fd = fd;
+#if defined(__QNXNTO__)
+    s->size = size;
+#endif
     return s;
 }
 
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)
 {
     void *v;
+    int prot = PROT_READ | (writable ? PROT_WRITE : 0);
     if (!s || !size) return NULL;
-    v = mmap(NULL, size, PROT_READ | (writable ? PROT_WRITE : 0), MAP_SHARED, s->fd, (off_t)offset);
+#if defined(__QNXNTO__)
+    /* (Under the lock: a move of the section in the meantime would leave this one on the old pages.) */
+    pthread_mutex_lock(&g_views_lock);
+    v = mmap(NULL, size, prot, MAP_SHARED, s->fd, (off_t)offset);
+    if (v != MAP_FAILED) view_add(s, v, size, offset, prot);
+    pthread_mutex_unlock(&g_views_lock);
+#else
+    v = mmap(NULL, size, prot, MAP_SHARED, s->fd, (off_t)offset);
+#endif
     if (v == MAP_FAILED) return NULL;
     views_count(size, 1);
     if (base) *base = v;
@@ -225,7 +392,15 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
 {
     void *v;
     if (!s || !size) return NULL;
+#if defined(__QNXNTO__)
+    pthread_mutex_lock(&g_views_lock);
     v = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_SHARED, s->fd, (off_t)offset);
+    if (v == MAP_FAILED && !s->on_file && section_to_file(s)) v = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_SHARED, s->fd, (off_t)offset);
+    if (v != MAP_FAILED) view_add(s, v, size, offset, PROT_READ | PROT_EXEC);
+    pthread_mutex_unlock(&g_views_lock);
+#else
+    v = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_SHARED, s->fd, (off_t)offset);
+#endif
     if (v == MAP_FAILED) return NULL;
     views_count(size, 1);
     if (base) *base = v;
@@ -235,6 +410,9 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base || !size) return;
+#if defined(__QNXNTO__)
+    view_remove(base);
+#endif
     munmap(base, size);
     views_count(size, -1);
 }
@@ -242,6 +420,9 @@ void mg_section_unmap(void *base, size_t size)
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
+#if defined(__QNXNTO__)
+    views_forget(s);
+#endif
     close(s->fd);
     free(s);
 }
