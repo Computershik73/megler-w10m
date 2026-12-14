@@ -955,8 +955,7 @@ static MG_HOSTCB void blob_count_one(const char *name, bool is_dir, void *user)
 static MG_HOSTCB void blob_remove_one(const char *name, bool is_dir, void *user)
 {
     char path[700];
-    (void)user;
-    if (is_dir) return;
+    if (is_dir || (!user && !strcmp(name, "angle.stamp"))) return;       /* (user: the stamp too, blob_stamp_check) */
     snprintf(path, sizeof(path), "%s/%s", g_blob_dir, name);
     mg_path_remove(path, NULL);
 }
@@ -1072,6 +1071,37 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
 }
 
 /*
+ * The cache is ANGLE's own: what it keeps is what this build of it translated and compiled, under keys of ANGLE's upstream
+ * version, which Megler's patches (angle/*.patch) leave as it is -- a patch that changes the HLSL a shader is translated
+ * to, or a program's, would find the old ones there and use them (angle/0009: translated shaders are kept too). So the
+ * folder says which libGLESv2.dll filled it, angle.stamp: its link time and size from its PE header, in memory where it
+ * is loaded; another ANGLE, or a folder without it (0.1.0.891 and before), and the folder is emptied first. Mesa's
+ * freedreno keeps nothing here this way.
+ */
+static void blob_stamp_check(void)
+{
+    const u8 *base = (const u8 *)g_lib_gles;
+    char path[700], want[80], *have;
+    size_t n = 0, w;
+    u32 pe = 0, stamp = 0, image = 0;
+    if (!base || g_provider || g_mesa_loaded || base[0] != 'M' || base[1] != 'Z') return;
+    memcpy(&pe, base + 0x3c, 4);
+    if (pe < 0x40 || pe > 4096 || memcmp(base + pe, "PE\0\0", 4)) return;
+    memcpy(&stamp, base + pe + 8, 4);                         /* IMAGE_FILE_HEADER.TimeDateStamp */
+    memcpy(&image, base + pe + 24 + 56, 4);                   /* IMAGE_OPTIONAL_HEADER.SizeOfImage */
+    snprintf(want, sizeof(want), "libGLESv2.dll %08x %u", (unsigned)stamp, (unsigned)image);
+    w = strlen(want);
+    snprintf(path, sizeof(path), "%s/angle.stamp", g_blob_dir);
+    have = (char *)mg_file_read_all(path, &n);
+    if (!have || n != w || memcmp(have, want, n)) {
+        if (have) mg_info("egl: ANGLE's cache was kept by another ANGLE (%.*s; now %s): emptied", (int)(n < 60 ? n : 60), have, want);
+        mg_path_list(g_blob_dir, blob_remove_one, (void *)1, NULL);
+        mg_file_write_all(path, want, w);
+    }
+    free(have);
+}
+
+/*
  * The app's display given the cache, before its first context is made (g_eglCreateContext): a program is linked in a
  * context, and the functions may be given a display once. Tried until a display that has the extension takes them.
  */
@@ -1094,6 +1124,7 @@ static void blob_cache_offer(EGLDisplay d)
         if (!mg_path_mkdirs(g_blob_dir)) {
             mg_warn("egl: no folder for ANGLE's program cache (%s): its programs are compiled at each start", g_blob_dir);
         } else {
+            blob_stamp_check();
             set(d, blob_set, blob_get);
             g_blob_started = true;
             mg_info("egl: ANGLE's programs kept in %s (EGL_ANDROID_blob_cache), at most %u MB", g_blob_dir, BLOB_CACHE_MAX >> 20);
