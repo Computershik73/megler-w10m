@@ -524,7 +524,22 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
         if (error.empty() && !files::move(part, folder))
             error = format("The APK's folder in the shared folder could not be put in place (error %lu).", GetLastError());
         if (!error.empty()) {
+            const DWORD why = GetLastError();
             files::removeTree(part);
+            // A full drive (ERROR_DISK_FULL, 112; ERROR_HANDLE_DISK_FULL, 39) said as such, with what it has and what the APKs
+            // take. The shared folder is Windows' publisher cache, in the user's Local AppData: on a phone always the phone's
+            // memory (C:), an SD card or not (docs/PER-APP-PACKAGES.md). A Lumia with a card said only "error 112" (Minion Rush).
+            if (why == ERROR_DISK_FULL || why == ERROR_HANDLE_DISK_FULL) {
+                uint64_t need = files::size(picked || bundled.empty() ? entry.path : bundled);
+                for (const auto& split : splits) need += files::size(entry.splitsDir + L"\\" + split);
+                ULARGE_INTEGER free = {};
+                const bool known = GetDiskFreeSpaceExW(sharedFolder().c_str(), &free, nullptr, nullptr) != 0;
+                return format("The APK could not be copied to the shared folder: its drive is full (%s free, %s needed; error %lu). "
+                              "The shared folder is always in the phone's memory (C:), even when apps are on an SD card: free some "
+                              "space there and make the package again.",
+                              known ? formattedByteCount(free.QuadPart).c_str() : "how much is not known",
+                              need ? formattedByteCount(need).c_str() : "how much is not known", why);
+            }
             return error;
         }
         if (mended)
