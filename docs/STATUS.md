@@ -641,7 +641,12 @@ patches past LOD 0 as nothing, the probe's `gles-landscape-state` too; `ndk/mg_e
 ANGLE, 0.1.0.888 -- a `samplerCube` read with a long reflection, the bent world, the cube as RGBA8, BC1, ETC2 given as ANGLE's
 lossy decode and as itself, one level or all, made whole or by `glTexStorage2D` -- one at a time, a `gles-cube-<name>:
 drawing` line written out before each draw, so that the probe's step file ends with the one that hung the device;
-`probe-cube-skip-<name>` leaves one out; `ndk/mg_egl.c`, `mg_egl_cube_checks`); and
+`probe-cube-skip-<name>` leaves one out; `ndk/mg_egl.c`, `mg_egl_cube_checks`; then, where the data folder's
+`probe-cube\vs.glsl` and `fs.glsl` -- or its root's `probe-cube-vs.glsl` and `probe-cube-fs.glsl` -- hold the game's own
+shaders, they are drawn as `trace-draws` logged the game's first draw with them, its uniforms, 1986 indices of interleaved
+vertices, a 512x512 and a 256x256 cube of ANGLE's lossy ETC2 decode into 720x1280 with depth, in four ways, the least likely
+to hang first: `given-nocube` (the cube's read taken out), `given-lod0` (read by `textureLod` at 0), `given`, and
+`given-binary` (the same program loaded from its binary, as Unity draws it); `cube_given_checks`); and
 `angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
 `emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
 Direct3D 11 at all; at most eight); and

@@ -3018,6 +3018,104 @@ away:
     gl1_check(r, mg_egl_resolve("glDrawArrays") != wrapped, "glDrawArrays given with the flag away is still the traced one");
 }
 
+/* ------------------------------------------------ the probe's cube checks */
+
+/* The lines mg_egl_cube_checks says (at most forty), each said in the run too. */
+static char g_cc_lines[40][400];
+static int g_cc_count;
+
+static void cc_said(void *user, const char *line)
+{
+    gl1_say((gl1_run *)user, "  %s", line);
+    if (g_cc_count < 40) mg_strlcpy(g_cc_lines[g_cc_count++], line, sizeof(g_cc_lines[0]));
+}
+
+static const char *cc_line(const char *what)
+{
+    int i;
+    for (i = 0; i < g_cc_count; i++)
+        if (strstr(g_cc_lines[i], what)) return g_cc_lines[i];
+    return NULL;
+}
+
+/*
+ * The probe's cube checks (mg_egl.c, mg_egl_cube_checks: the flag probe-cube on a phone, where Subway Surfers' reflective
+ * trains hung the HP Elite x3's Adreno) on this PC's ANGLE, which no draw of theirs hangs, with a program of the game's
+ * names given in the data folder's probe-cube\ (a shader of this test's, not the game's): every check drawn, the four with
+ * the given program among them; the one loaded from its binary drawing as the one linked, and the one with the cube's read
+ * taken out otherwise.
+ */
+static void gl3_cube_given(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char vs[] =
+        "#version 300 es\n"
+        "uniform vec3 _WorldSpaceCameraPos;\nuniform vec4 hlslcc_mtx4x4unity_MatrixVP[4];\nuniform vec3 _RefDir;\n"
+        "in highp vec4 in_POSITION0;\nin highp vec4 in_TEXCOORD0;\nout highp vec3 vs_TEXCOORD0;\nout mediump vec3 vs_TEXCOORD1;\n"
+        "void main()\n{\n"
+        "    gl_Position = hlslcc_mtx4x4unity_MatrixVP[0] * in_POSITION0.x + hlslcc_mtx4x4unity_MatrixVP[1] * in_POSITION0.y +\n"
+        "                  hlslcc_mtx4x4unity_MatrixVP[2] * in_POSITION0.z + hlslcc_mtx4x4unity_MatrixVP[3];\n"
+        "    vs_TEXCOORD0 = vec3(in_TEXCOORD0.xy, 1.0);\n"
+        "    vec3 o = in_POSITION0.xyz - _WorldSpaceCameraPos;\n"
+        "    vs_TEXCOORD1 = o - 2.0 * dot(o, _RefDir) * _RefDir;\n"
+        "}\n";
+    static const char fs[] =
+        "#version 300 es\nprecision highp float;\n"
+        "uniform mediump vec4 _RefColor;\nuniform mediump sampler2D _MainTex;\nuniform mediump samplerCube _RefCube;\n"
+        "in highp vec3 vs_TEXCOORD0;\nin mediump vec3 vs_TEXCOORD1;\nlayout(location = 0) out mediump vec4 SV_Target0;\n"
+        "void main()\n{\n"
+        "    mediump vec4 r = texture(_RefCube, vs_TEXCOORD1.xyz) * _RefColor;\n"
+        "    mediump vec4 t = texture(_MainTex, vs_TEXCOORD0.xy);\n"
+        "    SV_Target0 = vec4(r.xyz * 0.75 + t.xyz * 0.25, 1.0);\n"
+        "}\n";
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    const char *data = megler_data_dir(), *given, *binary, *nocube;
+    char dir[600], vs_path[700], fs_path[700];
+    void *ctx = NULL;
+    int drawn;
+    snprintf(r->scene, sizeof(r->scene), "the probe's cube checks");
+    if (level_9_3) {
+        gl1_say(r, "  (the cube checks are drawn in a context of OpenGL ES 3.0: not at 9_3)");
+        return;
+    }
+    if (!data || !*data || !create || !make_current || !destroy_context) {
+        gl1_say(r, "  (no data folder for the given shaders, or no EGL: not tried)");
+        return;
+    }
+    snprintf(dir, sizeof(dir), "%s/probe-cube", data);
+    snprintf(vs_path, sizeof(vs_path), "%s/vs.glsl", dir);
+    snprintf(fs_path, sizeof(fs_path), "%s/fs.glsl", dir);
+    mg_path_mkdirs(dir);
+    if (!mg_file_write_all(vs_path, vs, strlen(vs)) || !mg_file_write_all(fs_path, fs, strlen(fs))) {
+        gl1_check(r, false, "the given shaders could not be written into the data folder's probe-cube");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (ctx) {
+        g_cc_count = 0;
+        drawn = mg_egl_cube_checks(cc_said, r);
+        gl1_check(r, drawn == 16, "not every cube check was drawn (12 of Megler's shaders, 4 of the given program)");
+        given = cc_line("gles-cube-given: drawn");
+        binary = cc_line("gles-cube-given-binary: drawn");
+        nocube = cc_line("gles-cube-given-nocube: drawn");
+        gl1_check(r, given && binary && nocube && cc_line("gles-cube-given-lod0: drawn"), "a check of the given program was not drawn");
+        gl1_check(r, given && binary && !strcmp(strstr(given, " at "), strstr(binary, " at ")), "the given program loaded from its binary drew otherwise");
+        gl1_check(r, given && nocube && strcmp(strstr(given, " at "), strstr(nocube, " at ")) != 0 && strstr(given, " at (360,300) 000000ff") == NULL,
+                  "the given program drew nothing at (360,300), or the same with its cube's read taken out");
+        make_current(d, NULL, NULL, NULL);
+        destroy_context(d, ctx);
+        make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+    }
+    mg_path_remove(vs_path, NULL);
+    mg_path_remove(fs_path, NULL);
+}
+
 /* ------------------------------------------------ program binaries */
 
 /* The core's log while gl3_program_binary gives binaries: its "gl: program " and "program binar" lines (at most sixteen). */
@@ -4277,6 +4375,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);
     gl3_vtf_fetch(&r, d, ctx, pb, level_9_3);
     gl3_program_binary(&r, d, ctx, pb, level_9_3);
+    gl3_cube_given(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
