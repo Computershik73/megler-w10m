@@ -39,8 +39,12 @@ constexpr unsigned pausedMilliseconds = 300000;
 /// How long the first block heard after that waits for the output to be made again.
 constexpr int madeWaitMilliseconds = 2000;
 /// How long Windows.Media's player's request for a sample waits for the mixer's next block before it is given silence
-/// (MediaOut): a little more than a block of the mixer's comes late; an app's thread that stops is silence, as on Android.
+/// (MediaOut): at least a little more than a block of the mixer's comes late; an app's thread that stops is silence, as on Android.
 constexpr int silenceAfterMilliseconds = 20;
+/// While the mixer gives blocks (its last within this), a request waits for the next one up to this long after the last,
+/// as the player's pace: a player asking ahead of the sound (a phone with its screen off fills a deep buffer at once) is
+/// held back by the mixer, not given silence. A mixer that has given nothing for this long has stopped (MediaOut).
+constexpr int mixerQuietMilliseconds = 150;
 
 long long qpcNow() {
     LARGE_INTEGER t;
@@ -218,11 +222,14 @@ struct AudioHost::Engine final : public IXAudio2VoiceCallback, public IXAudio2En
 /*
  * Windows.Media's player, playing what the mixer writes: a MediaStreamSource of 16-bit stereo PCM at the mixer's rate, whose
  * samples are the blocks queued here, 20 ms at the most each. The player asks for a sample on a thread of its own
- * (SampleRequested): one is made of what is queued, or of the mixer's next block when it comes within 20 ms; else it is 20 ms
- * of silence, as Android's mixer plays silence when a track has nothing for it. (Until 0.1.0.888 the request waited, on a
+ * (SampleRequested): one is made of what is queued, or of the mixer's next block; while the mixer gives blocks, the
+ * request waits for the next one up to 150 ms after its last, else (the mixer has stopped) up to 20 ms, and is then 20 ms of
+ * silence, as Android's mixer plays silence when a track has nothing for it. (Until 0.1.0.888 the request waited, on a
  * deferral, for as long as the mixer gave nothing: a thread of the app's that stopped -- the app going to the background, a
  * track changing -- left Windows' audio without a sample, and the phone played the last of what it had again and again, a
- * grinding hang, until it stopped asking for a second.)
+ * grinding hang, until it stopped asking for a second. 0.1.0.888 to 893 gave silence after 20 ms whatever the mixer did: a
+ * player that asks ahead of the sound, as a phone's does with its screen off, had silence for most of what it asked, while
+ * the mixer, held to 50 ms ahead, could not keep up: Spotify was no longer heard with the screen off.)
  * write() holds the mixer back while more than about 50 ms waits to be taken, as it does for XAudio2; a player that has
  * taken nothing for a second (Windows paused it: a call, another app's sound) has the blocks dropped at their own pace
  * until it takes again. Made and let go of by the owner thread; the player's own controls are off, the system media
@@ -239,6 +246,7 @@ struct AudioHost::MediaOut {
     std::vector<int16_t> queue;    // interleaved stereo, from `head` on
     size_t head = 0;
     uint64_t silences = 0; // the samples of silence given for want of the mixer's blocks
+    std::chrono::steady_clock::time_point lastBlock{}; // when the mixer's last block was queued (none yet: the epoch)
     int64_t nextTime = 0; // the next sample's time in the stream, in 100 ns
     bool closing = false;
     bool stalled = false; // nothing taken for a second: write() does not wait for it
@@ -408,8 +416,12 @@ std::shared_ptr<AudioHost::MediaOut> AudioHost::makeMedia(int rate, std::string&
             std::unique_lock<std::mutex> lock(self->m);
             if (self->closing) return; // (no sample: the stream's end)
             // The mixer's next block, if it comes in time; else silence (MediaOut).
-            if (!self->queuedFrames())
-                self->arrived.wait_for(lock, std::chrono::milliseconds(silenceAfterMilliseconds), [&] { return self->closing || self->queuedFrames() > 0; });
+            if (!self->queuedFrames()) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto until = std::max(now + std::chrono::milliseconds(silenceAfterMilliseconds),
+                                            self->lastBlock + std::chrono::milliseconds(mixerQuietMilliseconds));
+                self->arrived.wait_until(lock, until, [&] { return self->closing || self->queuedFrames() > 0; });
+            }
             if (self->closing) return;
             if (self->queuedFrames()) {
                 request.Sample(self->take());
@@ -909,6 +921,7 @@ bool AudioHost::writeMedia(MediaOut& out, const int16_t* samples, int frames) {
         }
         if (out.closing || out.broken.load()) return false;
         out.queue.insert(out.queue.end(), samples, samples + size_t(frames) * 2);
+        out.lastBlock = std::chrono::steady_clock::now();
     }
     // A request waiting for this block has it now.
     out.arrived.notify_all();
