@@ -771,12 +771,13 @@ static void futex_setup(void)
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     unsigned b;
-    bool waited = false;
+    bool timed_out = false;
     pthread_once(&g_futex_once, futex_setup);
     b = (unsigned)(((uintptr_t)addr >> 2) & (FUTEX_BUCKETS - 1));
     pthread_mutex_lock(&g_futex[b].m);
+    /* Contract (mg_host.h): return false ONLY when the timeout ran out; true on
+     * a value mismatch (no wait), a wake, or spuriously. */
     if (*addr == expect) {
-        waited = true;
         if (timeout_ns == 0 || timeout_ns == (u64)-1) {
             pthread_cond_wait(&g_futex[b].c, &g_futex[b].m);
         } else {
@@ -785,11 +786,11 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
             ts.tv_sec += (time_t)(timeout_ns / 1000000000ull);
             ts.tv_nsec += (long)(timeout_ns % 1000000000ull);
             if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
-            pthread_cond_timedwait(&g_futex[b].c, &g_futex[b].m, &ts);
+            timed_out = (pthread_cond_timedwait(&g_futex[b].c, &g_futex[b].m, &ts) == ETIMEDOUT);
         }
     }
     pthread_mutex_unlock(&g_futex[b].m);
-    return waited;
+    return !timed_out;
 }
 
 void mg_futex_wake(volatile i32 *addr, bool all)
