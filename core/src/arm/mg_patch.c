@@ -90,6 +90,15 @@ static bool is_a32_tp_read(const u8 *p, int *reg)
     return *reg != 13 && *reg != 15;
 }
 
+#if defined(__QNXNTO__)
+/* SWP or SWPB (`swp{b}<cond> Rt, Rt2, [Rn]`, ARM) under a condition, none of its registers pc. */
+static bool is_cond_swp(u32 w)
+{
+    return (w & 0x0fb00ff0u) == 0x01000090u && (w >> 28) < 14 && ((w >> 16) & 15) != 15 && ((w >> 12) & 15) != 15 && (w & 15) != 15;
+}
+
+#endif
+
 /*
  * Island space the loader keeps for a library (ld/mg_ld.c, island_estimate, 16 bytes for each one counted): a thread
  * pointer's read its 12 bytes, and an ARM svc 0 the 32 of its way out, whether or not the library is one whose calls are
@@ -104,6 +113,9 @@ u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size)
         if (is_t32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && is_a32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && mg_rd32(bytes + i) == 0xEF000000u) n += 2;
+#if defined(__QNXNTO__)
+        else if (!(i & 3) && is_cond_swp(mg_rd32(bytes + i))) n++;     /* (patch_cond_swp's 8 bytes) */
+#endif
     }
     return n;
 }
@@ -618,6 +630,34 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
     if (svc || tp) mg_gthreads_arm_breakpoints();
 }
 
+#if defined(__QNXNTO__)
+/*
+ * SWP under a condition. On QNX the processor runs SWP itself (the core's emulation is never reached) and exchanges even
+ * when the condition fails (probe/swpprobe.c: swpne after a compare of a register with itself still exchanged). So each
+ * conditional one becomes a branch under its condition to the island, where the same SWP stands unconditional, and a
+ * branch back: a failed condition skips it, as the architecture says.
+ */
+static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
+{
+    size_t i;
+    u32 done = 0;
+    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+        u8 *site = seg + i, *tr;
+        u32 w = mg_rd32(site);
+        i32 off;
+        if (!is_cond_swp(w) || !in_code(lib, site, 4)) continue;
+        tr = mg_island_alloc(lib, (mg_addr)site, 8, (1u << 25) - 16);
+        if (!tr) continue;
+        mg_wr32(tr, (w & 0x0fffffffu) | 0xE0000000u);
+        if (!a32_b(tr + 4, (mg_addr)tr + 4, (mg_addr)site + 4)) continue;
+        off = (i32)((mg_addr)tr - ((mg_addr)site + 8));
+        mg_wr32(site, (w & 0xF0000000u) | 0x0A000000u | (((u32)off >> 2) & 0x00FFFFFFu));
+        done++;
+    }
+    if (done) mg_info("ld: %s: %u SWP under a condition made a branch under it (QNX runs SWP whatever its condition)", lib->name, (unsigned)done);
+}
+#endif
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     if (mg_breakpoints_available() && mg_patch_lib_pristine(lib)) {
@@ -627,6 +667,9 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     patch_plt(lib, seg, size);
     patch_tp_reads(lib, seg, size);
     patch_svc(lib, seg, size);
+#if defined(__QNXNTO__)
+    patch_cond_swp(lib, seg, size);
+#endif
 }
 
 /* ------------------------------------------------------ unresolved imports */
