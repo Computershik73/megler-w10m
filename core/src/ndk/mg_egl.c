@@ -11,6 +11,7 @@
 #include "mg_ahb.h"
 #include "mg_gpuname.h"
 #include "mg_ndk.h"
+#include "zlib.h"
 
 /* Where the function this is written in returns to: called by a guest, an address in the guest's code. */
 #if defined(_MSC_VER)
@@ -570,14 +571,18 @@ static const char *const k_app_features_off[] = { "allowTranslateUniformBlockToS
  * -- Subway Surfers' reflective trains hung the HP Elite x3's Adreno, for which this ANGLE has no workaround of its own
  * (renderer11_utils.cpp names none for Qualcomm). At most nine; their names kept for the display's life.
  *
- * Not cacheCompiledShader, ANGLE's front end's own (each shader it translates, GLSL to HLSL, kept with its linked programs
- * in the blob cache and loaded from there when the same shader is compiled again): this ANGLE has it off but on Vulkan,
- * and over Direct3D 11 its loading is broken -- the first shader found there ended the process, a read at address 0x14 in
- * libGLESv2.dll, at the second context of the core's ANGLE tests on a PC (the win suite's --angle-windows, all of its
- * runs, with it asked for by default between codex d1eec7a0 and this). Without it every context translates its shaders
- * again (Spotify's Rive renderer, a context for each animated card, its interface waiting), and its linked programs are
- * still found again (HLSL compiled by d3dcompiler, the costly part). The flag angle-enable-cacheCompiledShader asks for
- * it, to try it where it is fixed.
+ * And cacheCompiledShader, ANGLE's front end's own, first, unless the flag no-shader-cache (or no-angle-cache) is set: each
+ * shader ANGLE translates (glCompileShader: the app's GLSL to HLSL, with what it learns of its variables and registers) kept
+ * with its linked programs in the blob cache (below: the app's angle-cache folder), by a hash of its source and every
+ * option it is translated with, and loaded from there when the same shader is compiled again, in any context and at any
+ * later start. ANGLE has it off but on Vulkan; without it only the program's link was found again, and every context
+ * translated every shader again first: Spotify's Rive renderer makes a context of its own, and compiles its shaders, for
+ * each animated Wrapped card (13.8 s of its main thread on the HP Elite x3, 0.1.0.889). On Android the driver keeps
+ * compiled shaders so too. Over Direct3D 11 upstream ANGLE cannot load one (ShaderD3D::load is UNREACHABLE()): the first
+ * shader found there ended the process, a read at 0x14 in libGLESv2.dll (codex d1eec7a0 to 39949c68, the win suite's
+ * --angle-windows); angle/0009-d3d-shader-cache.patch keeps and loads the Direct3D part too. An ANGLE without that patch
+ * marks its shaders otherwise, and blob_get and blob_set leave those out (blob_unloadable): there the feature is asked
+ * for and does nothing. (The flag angle-enable-cacheCompiledShader, which asked for it while it was off, is left out.)
  */
 #define FEATURES_ON_MAX 9
 static char g_features_on_names[FEATURES_ON_MAX][64];
@@ -588,6 +593,7 @@ static void feature_on_flag(const char *rest, void *user)
 {
     (void)user;
     if (g_features_on_count >= FEATURES_ON_MAX || !rest[0]) return;
+    if (!strcmp(rest, "cacheCompiledShader")) return;     /* on by default, off by no-shader-cache, whatever this flag says */
     mg_strlcpy(g_features_on_names[g_features_on_count], rest, sizeof(g_features_on_names[0]));
     g_features_on[g_features_on_count] = g_features_on_names[g_features_on_count];
     g_features_on_count++;
@@ -597,9 +603,10 @@ static const char *const *features_on(void)
 {
     if (g_features_on_count < 0) {
         g_features_on_count = 0;
+        if (!mg_flag("no-shader-cache") && !mg_flag("no-angle-cache")) g_features_on[g_features_on_count++] = "cacheCompiledShader";
         mg_flags_each("angle-enable-", feature_on_flag, NULL);
         g_features_on[g_features_on_count] = NULL;
-        if (g_features_on_count) mg_info("egl: ANGLE's features turned on by the flags angle-enable-*: %d (the first: %s)", g_features_on_count, g_features_on[0]);
+        if (g_features_on_count) mg_info("egl: ANGLE's features turned on: %d (the first: %s; the rest from the flags angle-enable-*)", g_features_on_count, g_features_on[0]);
     }
     return g_features_on_count ? g_features_on : NULL;
 }
@@ -948,10 +955,42 @@ static MG_HOSTCB void blob_count_one(const char *name, bool is_dir, void *user)
 static MG_HOSTCB void blob_remove_one(const char *name, bool is_dir, void *user)
 {
     char path[700];
-    (void)user;
-    if (is_dir) return;
+    if (is_dir || (!user && !strcmp(name, "angle.stamp"))) return;       /* (user: the stamp too, blob_stamp_check) */
     snprintf(path, sizeof(path), "%s/%s", g_blob_dir, name);
     mg_path_remove(path, NULL);
+}
+
+/*
+ * A shader an ANGLE without angle/0009-d3d-shader-cache.patch kept (features_on: cacheCompiledShader): ANGLE's values are
+ * gzip, and its shaders begin with the front end's identifier, 0x12345678 where that patch's ANGLE writes "MGD1". Such an
+ * ANGLE keeps only the front end's part of a shader, and loading one ended the process (ShaderD3D::load, UNREACHABLE()):
+ * those are neither kept nor handed back, and the shader is translated again, as without the feature. Read from the first
+ * four bytes inflated; a program, or a damaged value, is not one.
+ */
+static volatile bool g_blob_said_unloadable;
+
+static bool blob_unloadable(const void *value, blob_size size)
+{
+    const u8 *v = (const u8 *)value;
+    u8 head[4] = { 0, 0, 0, 0 };
+    z_stream z;
+    bool old;
+    if (!v || size < 18 || v[0] != 0x1f || v[1] != 0x8b) return false;
+    memset(&z, 0, sizeof(z));
+    if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) return false;
+    z.next_in = (Bytef *)v;
+    z.avail_in = (uInt)size;
+    z.next_out = head;
+    z.avail_out = sizeof(head);
+    inflate(&z, Z_SYNC_FLUSH);
+    old = z.avail_out == 0 && head[0] == 0x78 && head[1] == 0x56 && head[2] == 0x34 && head[3] == 0x12;
+    inflateEnd(&z);
+    if (old && !g_blob_said_unloadable) {
+        g_blob_said_unloadable = true;
+        mg_warn("egl: this ANGLE keeps its translated shaders without their Direct3D part (built without "
+                "angle/0009-d3d-shader-cache.patch): they are not kept or loaded, and every context translates them again");
+    }
+    return old;
 }
 
 static blob_size blob_get(const void *key, blob_size key_size, void *value, blob_size value_size)
@@ -969,7 +1008,8 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     if (data && size >= 12 && !memcmp(data, "MGBC", 4)) {
         memcpy(&ks, data + 4, 4);
         memcpy(&vs, data + 8, 4);
-        if ((blob_size)ks == key_size && 12ull + ks + vs == size && !memcmp(data + 12, key, (size_t)ks)) {
+        if ((blob_size)ks == key_size && 12ull + ks + vs == size && !memcmp(data + 12, key, (size_t)ks)
+            && !blob_unloadable(data + 12 + ks, (blob_size)vs)) {
             found = (blob_size)vs;
             /* Asked with room enough, it is copied; asked with less (or none), its size alone is the answer. */
             if (value && value_size >= found) memcpy(value, data + 12 + ks, vs);
@@ -989,6 +1029,13 @@ static blob_size blob_get(const void *key, blob_size key_size, void *value, blob
     return found;
 }
 
+void mg_egl_blob_counts(int *found, int *missed, int *kept)
+{
+    if (found) *found = (int)g_blob_hits;
+    if (missed) *missed = (int)g_blob_misses;
+    if (kept) *kept = (int)g_blob_stores;
+}
+
 static void blob_set(const void *key, blob_size key_size, const void *value, blob_size value_size)
 {
     char path[700], next[720];
@@ -996,6 +1043,7 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
     u32 ks = (u32)key_size, vs = (u32)value_size;
     size_t size;
     if (!key || key_size <= 0 || !value || value_size <= 0 || (u64)key_size + (u64)value_size > BLOB_CACHE_MAX / 4) return;
+    if (blob_unloadable(value, value_size)) return;
     size = 12 + (size_t)ks + vs;
     data = (u8 *)malloc(size);
     if (!data) return;
@@ -1030,6 +1078,37 @@ static void blob_set(const void *key, blob_size key_size, const void *value, blo
 }
 
 /*
+ * The cache is ANGLE's own: what it keeps is what this build of it translated and compiled, under keys of ANGLE's upstream
+ * version, which Megler's patches (angle/*.patch) leave as it is -- a patch that changes the HLSL a shader is translated
+ * to, or a program's, would find the old ones there and use them (angle/0009: translated shaders are kept too). So the
+ * folder says which libGLESv2.dll filled it, angle.stamp: its link time and size from its PE header, in memory where it
+ * is loaded; another ANGLE, or a folder without it (0.1.0.891 and before), and the folder is emptied first. Mesa's
+ * freedreno keeps nothing here this way.
+ */
+static void blob_stamp_check(void)
+{
+    const u8 *base = (const u8 *)g_lib_gles;
+    char path[700], want[80], *have;
+    size_t n = 0, w;
+    u32 pe = 0, stamp = 0, image = 0;
+    if (!base || g_provider || g_mesa_loaded || base[0] != 'M' || base[1] != 'Z') return;
+    memcpy(&pe, base + 0x3c, 4);
+    if (pe < 0x40 || pe > 4096 || memcmp(base + pe, "PE\0\0", 4)) return;
+    memcpy(&stamp, base + pe + 8, 4);                         /* IMAGE_FILE_HEADER.TimeDateStamp */
+    memcpy(&image, base + pe + 24 + 56, 4);                   /* IMAGE_OPTIONAL_HEADER.SizeOfImage */
+    snprintf(want, sizeof(want), "libGLESv2.dll %08x %u", (unsigned)stamp, (unsigned)image);
+    w = strlen(want);
+    snprintf(path, sizeof(path), "%s/angle.stamp", g_blob_dir);
+    have = (char *)mg_file_read_all(path, &n);
+    if (!have || n != w || memcmp(have, want, n)) {
+        if (have) mg_info("egl: ANGLE's cache was kept by another ANGLE (%.*s; now %s): emptied", (int)(n < 60 ? n : 60), have, want);
+        mg_path_list(g_blob_dir, blob_remove_one, (void *)1, NULL);
+        mg_file_write_all(path, want, w);
+    }
+    free(have);
+}
+
+/*
  * The app's display given the cache, before its first context is made (g_eglCreateContext): a program is linked in a
  * context, and the functions may be given a display once. Tried until a display that has the extension takes them.
  */
@@ -1052,6 +1131,7 @@ static void blob_cache_offer(EGLDisplay d)
         if (!mg_path_mkdirs(g_blob_dir)) {
             mg_warn("egl: no folder for ANGLE's program cache (%s): its programs are compiled at each start", g_blob_dir);
         } else {
+            blob_stamp_check();
             set(d, blob_set, blob_get);
             g_blob_started = true;
             mg_info("egl: ANGLE's programs kept in %s (EGL_ANDROID_blob_cache), at most %u MB", g_blob_dir, BLOB_CACHE_MAX >> 20);
@@ -2782,16 +2862,73 @@ static void gl_said_log(bool program, u32 name)
                 program ? "link" : "compile", log[0] ? log : "(no log)");
 }
 
+/*
+ * The flag trace-shader-time: what an app's shaders and programs cost the threads that make them -- each glCompileShader
+ * timed with its compile resolved (GL_COMPILE_STATUS asked at once, as the app asks before it links: ANGLE translates the
+ * GLSL to HLSL, or loads what it translated before from its cache, cacheCompiledShader), each glLinkProgram with its link
+ * (GL_LINK_STATUS: d3dcompiler compiles the HLSL, or the program is found in the cache). A line at the 1st, 10th, 25th
+ * and every 25th after: the counts, the milliseconds in all and the longest, and what ANGLE's cache gave so far. To
+ * compare a start with the flag no-shader-cache and one without.
+ */
+static int g_shader_time = -1;
+static mg_lock g_shader_time_lock = MG_LOCK_INIT;
+static struct {
+    int compiles, links;
+    u64 compile_ns, link_ns, compile_max, link_max;
+} g_st;
+
+static bool shader_time_wanted(void)
+{
+    if (g_shader_time < 0) g_shader_time = mg_flag("trace-shader-time") ? 1 : 0;
+    return g_shader_time != 0;
+}
+
+static void shader_time_add(bool link, u64 ns)
+{
+    int n, found = 0, missed = 0;
+    mg_lock_acquire(&g_shader_time_lock);
+    if (link) {
+        n = ++g_st.links;
+        g_st.link_ns += ns;
+        if (ns > g_st.link_max) g_st.link_max = ns;
+    } else {
+        n = ++g_st.compiles;
+        g_st.compile_ns += ns;
+        if (ns > g_st.compile_max) g_st.compile_max = ns;
+    }
+    mg_lock_release(&g_shader_time_lock);
+    if (n != 1 && n != 10 && n % 25) return;
+    mg_egl_blob_counts(&found, &missed, NULL);
+    mg_info("gl: shader time (the flag trace-shader-time): %d shaders compiled in %u ms (the longest %u ms), %d programs linked in "
+            "%u ms (the longest %u ms); ANGLE's cache so far: %d found, %d not%s", g_st.compiles, (unsigned)(g_st.compile_ns / 1000000),
+            (unsigned)(g_st.compile_max / 1000000), g_st.links, (unsigned)(g_st.link_ns / 1000000), (unsigned)(g_st.link_max / 1000000), found,
+            missed, mg_flag("no-shader-cache") ? " (no-shader-cache: shaders translated each time)" : "");
+}
+
 static void w_compile_shader(u32 shader)
 {
+    u64 t0 = shader_time_wanted() ? mg_time_monotonic_ns() : 0;
     h_compile_shader(shader);
-    gl_said_log(false, shader);
+    if (t0) {
+        fn_get_iv get = A(fn_get_iv, "glGetShaderiv");
+        i32 ok = 0;
+        if (get) get(shader, 0x8B81, &ok);
+        shader_time_add(false, mg_time_monotonic_ns() - t0);
+    }
+    if (gl_errors_wanted()) gl_said_log(false, shader);
 }
 
 static void w_link_program(u32 program)
 {
+    u64 t0 = shader_time_wanted() ? mg_time_monotonic_ns() : 0;
     h_link_program(program);
-    gl_said_log(true, program);
+    if (t0) {
+        fn_get_iv get = A(fn_get_iv, "glGetProgramiv");
+        i32 ok = 0;
+        if (get) get(program, 0x8B82, &ok);
+        shader_time_add(true, mg_time_monotonic_ns() - t0);
+    }
+    if (gl_errors_wanted()) gl_said_log(true, program);
 }
 
 /* ---------------------------------------------------------------- turns
@@ -6497,11 +6634,11 @@ static void *resolve(const char *name)
         if (!h_attach_shader) h_attach_shader = (fn_attach_shader)angle(name);
         return h_attach_shader ? (void *)w_attach_shader : NULL;
     }
-    if (gl_errors_wanted() && !strcmp(name, "glCompileShader")) {
+    if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glCompileShader")) {
         if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
         return h_compile_shader ? (void *)w_compile_shader : NULL;
     }
-    if (gl_errors_wanted() && !strcmp(name, "glLinkProgram")) {
+    if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glLinkProgram")) {
         if (!h_link_program) h_link_program = (fn_gl_uint)angle(name);
         return h_link_program ? (void *)w_link_program : NULL;
     }

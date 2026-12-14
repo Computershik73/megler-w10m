@@ -1091,6 +1091,15 @@ PY
       step "rm -rf $(q "$OUT/scratch-angle")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")" 9_3)"
+      # ANGLE's translated shaders kept with its programs (cacheCompiledShader, angle/0009-d3d-shader-cache.patch): compiled
+      # in one context and loaded in the next, then at a start after, then with every entry of the cache damaged -- a process
+      # each, one folder for each level.
+      for level in own 9_3; do
+        step "rm -rf $(q "$OUT/scratch-angle-cache-$level")"
+        for mode in shader-cache shader-cache-again shader-cache-damaged; do
+          step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-cache-$level")" $mode $([ $level = 9_3 ] && echo 9_3))"
+        done
+      done
       # And an app set to Mesa's freedreno (Settings, Graphics) where Mesa cannot be had, a process each: its DLLs not in the
       # package, this PC's graphics processor no Adreno, its DLLs not loaded -- ANGLE instead, why said in one line, and the
       # scenes drawn on it as ever.

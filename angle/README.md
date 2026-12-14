@@ -144,3 +144,36 @@ same, and it is gone.)
   level drew as ever. `core/tests/mg_angle_windows.c` (`gl3_cube_levels`)
   reads each face of such a cube, then a level given after it was drawn and a
   level of a chain generated after it, on this PC's ANGLE.
+
+- `0009-d3d-shader-cache.patch` -- `Shader.cpp`, `ShaderD3D.cpp`. ANGLE's front
+  end can keep each shader it translates in the blob cache with its linked
+  programs and load it from there when the same shader is compiled again
+  (`cacheCompiledShader`, which `ndk/mg_egl.c` asks for on the app's display:
+  every context of an app translated every shader again first, and Spotify's
+  Rive renderer makes a context, and compiles its shaders, for each animated
+  Wrapped card). Upstream turns it on for Vulkan alone: over Direct3D the
+  front end kept only its own part of a shader, and `ShaderD3D::load` was
+  `UNREACHABLE()`, which a release build skips -- a shader found in the cache
+  had no Direct3D state, and the first program linked with it read through a
+  null pointer (`CompiledShaderStateD3D::generateWorkarounds`, address 0x14 in
+  `libGLESv2.dll`, the win suite's `--angle-windows` at its second context).
+  Now `Shader::serialize` writes the Direct3D part after the front end's
+  (`rx::SerializeShaderD3D`: which built-ins the HLSL uses, the registers of
+  its uniforms, uniform blocks and images, what the translator tells only while
+  it holds the compiled shader), under an identifier of its own ("MGD1", where
+  upstream's is 0x12345678), and `ShaderD3D::load` reads it back, with its own
+  magic, version and end mark; a part missing, short or of another layout is
+  refused -- `Shader::loadBinaryImpl` then gives up the load, and the shader is
+  translated from its source and kept anew. And the backend's options are
+  added before the shader's key is made (`ShaderD3D::compile` before
+  `Shader::setShaderKey`), so the key covers every option a shader is
+  translated with -- Direct3D's workarounds (`angle-enable-<feature>`), the
+  feature level's loop indexing -- and a shader translated with others is not
+  loaded. `core/tests/mg_angle_windows.c` (`gl3_shader_cache`, the
+  `shader-cache` modes of the win suite) compiles shaders with uniforms in
+  several registers and two uniform blocks in one context, loads them in the
+  next and at a start after, and with every entry of the cache damaged, and
+  checks the pictures. `ndk/mg_egl.c` leaves out the shaders of an ANGLE
+  without this patch (`blob_unloadable`: their identifier), and empties the
+  app's cache when another `libGLESv2.dll` filled it (`blob_stamp_check`), as a
+  patch that changes a translation would otherwise find the old ones there.

@@ -173,6 +173,12 @@ char *mg_egl_vtf_fetch(const char *src);
  */
 int mg_egl_draw_checks(void (*say)(void *user, const char *line), void *user);
 /*
+ * ANGLE's blob cache on the app's display (EGL_ANDROID_blob_cache, the data folder's angle-cache: its linked programs and,
+ * with cacheCompiledShader, its translated shaders) so far in this process: entries handed back to ANGLE, asked for and
+ * not there, kept. For the tests (core/tests/mg_angle_windows.c, gl3_shader_cache).
+ */
+void mg_egl_blob_counts(int *found, int *missed, int *kept);
+/*
  * With an OpenGL ES 3 context current: the pieces of Subway Surfers' reflective shader that hung the HP Elite x3's Adreno under
  * ANGLE (a samplerCube read with a long reflection, the bent world, the cube's formats as ANGLE is given them), drawn one at a
  * time, a line before each and after it; the number drawn, -1 where the device was lost (the line before says which). The

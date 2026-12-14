@@ -6504,8 +6504,9 @@ static int run_gl(void)
        for each range bound) and without its contexts lost on a GL_OUT_OF_MEMORY (Android's drivers lose none for it; Chrome's
        ANGLE ran every context it made on the one lost: ndk/mg_egl.c, k_app_features_off). */
     CHECK(!strcmp(mg_gl_standin_app_features_off(), "allowTranslateUniformBlockToStructuredBuffer loseContextOnOutOfMemory"));
-    /* (And none turned on without a flag: not ANGLE's cacheCompiledShader, whose loading over Direct3D 11 ends the process.) */
-    CHECK(!strcmp(mg_gl_standin_app_features_on(), ""));
+    /* (And ANGLE's translated shaders kept with its programs, on without a flag: no context translates a shader again --
+       angle/0009-d3d-shader-cache.patch loads them over Direct3D 11; the flag no-shader-cache turns it off.) */
+    CHECK(!strcmp(mg_gl_standin_app_features_on(), "cacheCompiledShader"));
     CHECK(find_line("egl: asking ANGLE for a display as Direct3D 11, without its allowTranslateUniformBlockToStructuredBuffer and "
                     "loseContextOnOutOfMemory", 0) >= 0);
     /* (The app logs the strings just after that line, on the same thread: waited for too, not looked for at once. The stand-in
