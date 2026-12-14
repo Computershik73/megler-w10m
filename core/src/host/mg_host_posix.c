@@ -2008,11 +2008,15 @@ void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
  * QNX has no epoll. A watcher thread poll()s every registered socket (level-triggered) and calls changed() after any
  * wakeup. A self-pipe lets mg_sock_open / mg_sock_close wake the poll so a new or closed socket is picked up at once; the
  * registry (g_watch_fds) is the list of live socket fds, rebuilt into the pollfd set each loop. Level-triggered poll may
- * call changed() repeatedly while a socket stays ready, which Linux's EPOLLET avoided; the contract only needs changed()
- * after a state may have changed, so this is correct, if busier -- a point to watch on the device.
+ * would return at once for as long as a socket stays ready (and one that can be written to nearly always is): the watcher
+ * would spin on a core. So EPOLLET is done by hand: each socket has the events still to be told of (g_watch_armed), and
+ * one that came is no longer asked for until somebody finds it not there -- mg_sock_ready, which every wait on a socket
+ * calls first, under the descriptors' lock, asks for what it did not find again (watch_arm). An error or a hang-up, which
+ * poll reports whatever is asked, takes the socket out of the wait until then.
  */
+#define WATCH_EVENTS (POLLIN | POLLOUT | POLLPRI | POLLRDHUP)
 static mg_lock g_watch_lock;
-static int *g_watch_fds;
+static int *g_watch_fds, *g_watch_armed;
 static int g_watch_n, g_watch_cap;
 static int g_watch_wake[2] = { -1, -1 };
 
@@ -2032,7 +2036,9 @@ static void watch_add(int fd)
     if (g_watch_n == g_watch_cap) {
         g_watch_cap = g_watch_cap ? g_watch_cap * 2 : 16;
         g_watch_fds = (int *)mg_realloc(g_watch_fds, sizeof(int) * (size_t)g_watch_cap);
+        g_watch_armed = (int *)mg_realloc(g_watch_armed, sizeof(int) * (size_t)g_watch_cap);
     }
+    g_watch_armed[g_watch_n] = WATCH_EVENTS;
     g_watch_fds[g_watch_n++] = fd;
     mg_lock_release(&g_watch_lock);
     watch_wake();
@@ -2043,9 +2049,30 @@ static void watch_del(int fd)
     int i;
     mg_lock_acquire(&g_watch_lock);
     for (i = 0; i < g_watch_n; i++)
-        if (g_watch_fds[i] == fd) { g_watch_fds[i] = g_watch_fds[--g_watch_n]; break; }
+        if (g_watch_fds[i] == fd) {
+            g_watch_n--;
+            g_watch_fds[i] = g_watch_fds[g_watch_n];
+            g_watch_armed[i] = g_watch_armed[g_watch_n];
+            break;
+        }
     mg_lock_release(&g_watch_lock);
     watch_wake();
+}
+
+/* Events of a socket to be told of again (those mg_sock_ready did not find); the watcher woken if that is news. */
+static void watch_arm(int fd, int events)
+{
+    int i;
+    bool news = false;
+    mg_lock_acquire(&g_watch_lock);
+    for (i = 0; i < g_watch_n; i++)
+        if (g_watch_fds[i] == fd) {
+            news = (g_watch_armed[i] | events) != g_watch_armed[i];
+            g_watch_armed[i] |= events;
+            break;
+        }
+    mg_lock_release(&g_watch_lock);
+    if (news) watch_wake();
 }
 
 static void *watch_main(void *arg)
@@ -2068,13 +2095,29 @@ static void *watch_main(void *arg)
         pf[n].revents = 0;
         n++;
         for (i = 0; i < g_watch_n; i++) {
+            if (!g_watch_armed[i]) continue;
             pf[n].fd = g_watch_fds[i];
-            pf[n].events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
+            pf[n].events = (short)g_watch_armed[i];
             pf[n].revents = 0;
             n++;
         }
         mg_lock_release(&g_watch_lock);
         r = poll(pf, (nfds_t)n, -1);
+        if (r > 0) {
+            /* What came is not asked for again until it is found gone (watch_arm). */
+            mg_lock_acquire(&g_watch_lock);
+            for (i = 1; i < n; i++) {
+                int k;
+                if (!pf[i].revents) continue;
+                for (k = 0; k < g_watch_n; k++)
+                    if (g_watch_fds[k] == pf[i].fd) {
+                        if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) g_watch_armed[k] = 0;
+                        else g_watch_armed[k] &= ~(int)pf[i].revents;
+                        break;
+                    }
+            }
+            mg_lock_release(&g_watch_lock);
+        }
         if (r < 0 && errno != EINTR) {
             mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
             return NULL;
@@ -2416,15 +2459,36 @@ int mg_sock_ready(mg_sock *k)
 {
     struct pollfd p;
     int out = 0;
+    bool rdhup = false;
     p.fd = k->fd;
     p.events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
     p.revents = 0;
+#if defined(__QNXNTO__)
+    if (poll(&p, 1, 0) < 0) p.revents = 0;
+    /* What is not there now is to be told of when it comes (the watcher's EPOLLET by hand). */
+    if (!(p.revents & (POLLERR | POLLHUP | POLLNVAL))) watch_arm(k->fd, WATCH_EVENTS & ~(int)p.revents);
+    /*
+     * QNX's stack (NetBSD's) has no POLLRDHUP and no POLLERR for a socket: a stream whose peer is done, and one with an
+     * error pending (a connection refused), are only readable. A peek tells which: 0 is the end of the stream, an error
+     * other than "nothing yet" or "not connected" (a listener's) is the pending one -- left pending, as MSG_PEEK leaves
+     * so_error there for SO_ERROR to say.
+     */
+    if ((p.revents & POLLIN) && k->type == MG_SOCK_STREAM) {
+        char b;
+        ssize_t got = recv(k->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (got == 0) rdhup = true;
+        else if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOTCONN && errno != EINVAL && errno != EOPNOTSUPP && errno != EINTR)
+            p.revents |= POLLERR;
+    }
+    if (!p.revents) return 0;
+#else
     if (poll(&p, 1, 0) <= 0) return 0;
+#endif
     if (p.revents & (POLLIN | POLLPRI)) out |= MG_SOCK_IN;
     if (p.revents & POLLOUT) out |= MG_SOCK_OUT;
     if (p.revents & POLLERR) out |= MG_SOCK_ERR;
     if (p.revents & POLLHUP) out |= MG_SOCK_HUP;
-    if (p.revents & POLLRDHUP) out |= MG_SOCK_RDHUP;
+    if ((p.revents & POLLRDHUP) || rdhup) out |= MG_SOCK_RDHUP;
     return out;
 }
 
@@ -2507,6 +2571,14 @@ bool mg_sock_set(mg_sock *k, int option, int value, int *err)
         r = setsockopt(k->fd, level, name, &a, sizeof(a));
     } else {
         r = setsockopt(k->fd, level, name, &value, sizeof(value));
+#if defined(__QNXNTO__) && defined(SO_REUSEPORT)
+        /*
+         * Linux lets datagram sockets that all ask for SO_REUSEADDR share a port (mDNS receivers on 5353); QNX's BSD stack
+         * shares a unicast one only with SO_REUSEPORT. Asked for both there.
+         */
+        if (r == 0 && option == MG_SO_REUSEADDR && k->type == MG_SOCK_DGRAM)
+            r = setsockopt(k->fd, SOL_SOCKET, SO_REUSEPORT, &value, sizeof(value));
+#endif
     }
     if (r != 0) {
         *err = net_err(errno);
@@ -2648,15 +2720,17 @@ int mg_net_name_of(const mg_sockaddr *a, char *name, size_t size)
     return e ? eai_of(e) : MG_EAI_OK;
 }
 
-static int prefix_of(const struct sockaddr *mask)
+/* (`family` the address's: a BSD stack, QNX's, leaves the netmask's own family 0.) */
+static int prefix_of(const struct sockaddr *mask, int family)
 {
     const u8 *b;
     int n = 0, len, i;
     if (!mask) return 0;
-    if (mask->sa_family == AF_INET) {
+    if (mask->sa_family) family = mask->sa_family;
+    if (family == AF_INET) {
         b = (const u8 *)&((const struct sockaddr_in *)mask)->sin_addr;
         len = 4;
-    } else if (mask->sa_family == AF_INET6) {
+    } else if (family == AF_INET6) {
         b = (const u8 *)&((const struct sockaddr_in6 *)mask)->sin6_addr;
         len = 16;
     } else {
@@ -2747,7 +2821,7 @@ int mg_net_interfaces(mg_netif *out, int max)
             addr_from_native(ifa->ifa_addr, ifa->ifa_addr->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in), &a);
             if (!a.family) continue;
             f->addrs[f->naddrs].addr = a;
-            f->addrs[f->naddrs].prefix = prefix_of(ifa->ifa_netmask);
+            f->addrs[f->naddrs].prefix = prefix_of(ifa->ifa_netmask, ifa->ifa_addr ? ifa->ifa_addr->sa_family : 0);
             f->naddrs++;
         }
     }
