@@ -174,6 +174,8 @@ typedef struct marker {
     u8 src;
     u32 src_tid;
     mg_addr src_lo;
+    /* The thread whose registers and C stack it scans now, where that one waits idle in its own native code (idle_keeps). */
+    const mg_dvm_thread *idle;
 } marker;
 
 typedef struct gc_state {
@@ -363,6 +365,7 @@ typedef struct big_kept {
 } big_kept;
 static big_kept g_big_kept[BIG_KEPT_MAX];
 static volatile i32 g_nbig_kept;
+static volatile i32 g_idle_let_go;      /* words of idle threads into large arrays let go (idle_keeps) */
 
 static void big_kept_note(const marker *k, void *o, mg_addr at)
 {
@@ -388,10 +391,14 @@ static void big_kept_say(u64 now)
 {
     char line[1400], name[64];
     size_t at;
-    i32 n = g_nbig_kept, i;
-    if (!n || now - g_big_said_ns < 30000000000ull) return;
+    i32 n = g_nbig_kept, i, idle = g_idle_let_go;
+    if ((!n && !idle) || now - g_big_said_ns < 30000000000ull) return;
     g_big_said_ns = now;
-    at = (size_t)snprintf(line, sizeof(line), "gc: large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
+    at = (size_t)snprintf(line, sizeof(line), "gc:");
+    if (idle)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, " %d words of threads waiting idle in their own native code pointed into large primitive "
+                               "arrays that are none of their local references, and kept none%s", (int)idle, n ? ";" : "");
+    if (n) at += (size_t)snprintf(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
     for (i = 0; i < n && i < BIG_KEPT_MAX && at + 200 < sizeof(line); i++) {
         const big_kept *b = &g_big_kept[i];
         if (!b->tid || !mg_dvm_thread_name_of(b->tid, name, sizeof(name))) mg_strlcpy(name, "?", sizeof(name));
@@ -402,6 +409,30 @@ static void big_kept_say(u64 now)
             at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
     }
     mg_info("%s", line);
+}
+
+/*
+ * Whether a word of thread t's registers or C stack keeps object o, while t waits idle in its own native code
+ * (mg_dvm_thread.idle_native): a primitive array of IDLE_KEPT_MIN bytes or more only when it is one of t's local references
+ * (mg_dvm_thread.jni_held, what JNI handed it and DeleteLocalRef has not taken back), anything else always. ART's thread
+ * with no frame holds its local references and nothing else; a stale register of native code's here held Rive's decoded
+ * pictures (mg_dvm_thread.idle_native). Small objects stay conservative: what they cost is small. The words let go are
+ * counted for the log (big_kept_say).
+ */
+#define IDLE_KEPT_MIN (64u * 1024u)
+
+static bool idle_keeps(const mg_dvm_thread *t, void *o)
+{
+    const mg_jobj *j = (const mg_jobj *)o;
+    u32 n, k;
+    if (j->kind != MG_J_PRIM_ARRAY || MG_DVM_OBJ(o)->size < IDLE_KEPT_MIN) return true;
+    if (t->jni_held) {
+        n = t->jni_held_at < DVM_JNI_HELD ? t->jni_held_at : DVM_JNI_HELD;
+        for (k = 1; k <= n; k++)
+            if (t->jni_held[(t->jni_held_at - k) % DVM_JNI_HELD] == j) return true;
+    }
+    mg_atomic_add(&g_idle_let_go, 1);
+    return false;
 }
 
 /* Where a marker's words come from now, until the next (KEPT_NONE when they are not a thread's). */
@@ -422,6 +453,7 @@ static void reach_word_at(marker *k, mg_addr w, mg_addr at)
         return;
     }
     o = mg_dvm_heap_find(w);
+    if (o && k->idle && !idle_keeps(k->idle, o)) return;
     if (reach(k, o) && k->src && MG_DVM_OBJ(o)->size >= BIG_KEPT_BYTES) big_kept_note(k, o, at);
 }
 static void reach_word(marker *k, mg_addr w) { reach_word_at(k, w, 0); }
@@ -1321,6 +1353,8 @@ static void stopped_scanned(marker *k, int i)
         return;
     }
     scanning(k, KEPT_REGISTERS, t, 0);
+    /* (Waiting idle in its own native code: what its words keep of large primitive arrays is its local references, idle_keeps.) */
+    k->idle = t->idle_native ? t : NULL;
     for (j = 0; j < r->n; j++) reach_word(k, r->r[j]);
     /* (And, of a thread running a signal's handler, the registers of the code the signal interrupted: mg_host.h.) */
     for (j = 0; j < r->n_was; j++) reach_word(k, r->was[j]);
@@ -1328,6 +1362,7 @@ static void stopped_scanned(marker *k, int i)
     if (r->sp >= lo && r->sp < hi) scan_words(k, r->sp, hi);
     /* (An interruption that landed on the thread's alternate signal stack: its own from where the code it interrupted was.) */
     else if (r->n_was && r->was_sp >= lo && r->was_sp < hi) scan_words(k, r->was_sp, hi);
+    k->idle = NULL;
     outer_stacks_scanned(k, t);
 }
 
@@ -1797,6 +1832,7 @@ static void marking_ready(u32 objects, u32 refs)
 {
     marking_room(objects, refs);
     g_nbig_kept = 0;
+    g_idle_let_go = 0;
     if (g_cap_to_finalize < g_nto_finalize + g_nfinalizable) {
         mg_jobj **grown = (mg_jobj **)realloc(g_to_finalize, sizeof(*grown) * ((size_t)g_nto_finalize + g_nfinalizable + 64));
         if (grown) {

@@ -552,6 +552,16 @@ struct mg_dvm_thread {
     mg_jobj *volatile waiting_on;
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
+     * 1 while a thread of native code's own waits in a wait of the app's (mg_gwait_as: its pthread conditions, mutexes,
+     * semaphores, futexes) with nothing of Java's under way: no frame, no native method, no JNI function (mg_dvm_idle_native).
+     * Its registers and C stack then hold only what its own code keeps, and that code can use no object but through its local
+     * references (or global ones): a large primitive array a word of them points into is kept only when it is one of its
+     * local references (mg_dvm_gc.c, idle_keeps), as ART's attached thread with no frame holds its local references and
+     * nothing else. Rive's "Rive CmdServer" threads kept the int[] of their last ImageDecoder.decodeToBitmap in a callee-saved
+     * register while they waited for the next command: Spotify's large objects grew to 251 MB of them (0.1.0.894).
+     */
+    volatile u8 idle_native;
+    /*
      * Parked in a wait() (mg_dvm_monitor_wait, park_wait): 1 while it waits there, its frames and the C stack above
      * `park_sp` left as they are and its callee-saved registers in `park_regs` (setjmp's, never jumped to); 2 while a
      * collection's stop holds it so, instead of stopping it (mg_dvm_gc.c, stop_some); 0 otherwise. Leaving the wait, the
@@ -894,6 +904,22 @@ mg_dvm_thread *mg_dvm_self(void);
 mg_thread *mg_dvm_host_of_peer(mg_jobj *peer);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
 mg_dvm_thread *mg_dvm_self_existing(void);
+/*
+ * A wait of the app's begins (mg_gwait_as): the calling thread marked idle in its own native code (mg_dvm_thread.idle_native)
+ * where it is one of the runtime's with nothing of Java's under way; the thread so marked, or NULL. mg_dvm_idle_native_end
+ * takes the mark back after the wait.
+ */
+static inline mg_dvm_thread *mg_dvm_idle_native(void)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    if (!t || t->c_depth || t->top || t->native_depth || t->jni_kind != DVM_JNI_NONE || t->doing != DVM_DOING_NONE) return NULL;
+    t->idle_native = 1;
+    return t;
+}
+static inline void mg_dvm_idle_native_end(mg_dvm_thread *t)
+{
+    if (t) t->idle_native = 0;
+}
 /*
  * mg_dvm_doing for the calling thread, where it is one of the runtime's (a thread that is not has nothing done): what it
  * did, or 0xFF for none; mg_dvm_done_self puts that back.

@@ -2642,8 +2642,11 @@ bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *wha
     /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
     mg_atomic_xchg(&t->waiting, 1);
     if (!mg_signals_ready(t)) {
+        /* (A thread of the app's own, attached, with nothing of Java's under way: what its registers and stack keep of large arrays is its local references alone, mg_dvm_thread.idle_native.) */
+        mg_dvm_thread *idle = mg_dvm_idle_native();
         mg_thread_wait_say(what);
         ok = mg_futex_wait(addr, expect, timeout_ns);
+        mg_dvm_idle_native_end(idle);
     }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_addr = NULL;

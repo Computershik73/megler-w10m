@@ -453,6 +453,38 @@ public class Main extends Activity {
             detail = "first " + first + " second " + second;
             return first == 1 && second == 1;
         });
+        step("attached-decodes", () -> {
+            /*
+             * Rive's image decode as Spotify runs it (Lib.decodeToBitmap): threads of the library's own, attached for good and
+             * waiting for work between decodes as Rive's "Rive CmdServer" threads do, have Java decode a picture to an int[] and
+             * let go of it. Spotify's process kept them (the large objects' [I from 1 to 251 MB, made by decodeToBitmap) until a
+             * 14 MB new[] of Rive's found no room. Collected, none of them may stay: on Android nothing holds them.
+             */
+            Bitmap picture = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
+            picture.eraseColor(0xFF336699);
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            if (!picture.compress(Bitmap.CompressFormat.PNG, 100, png)) { detail = "no PNG"; return false; }
+            picture.recycle();
+            byte[] encoded = png.toByteArray();
+            int threads = 3, times = 4;
+            int started = Lib.decodersStart(threads);
+            int done = started == threads ? Lib.decodersRun(encoded, times, 0xFF336699) : -1;
+            int made, alive = 0;
+            synchronized (Lib.decoded) { made = Lib.decoded.size(); }
+            for (int round = 0; round < 10; round++) {
+                System.gc();
+                System.runFinalization();
+                alive = 0;
+                synchronized (Lib.decoded) {
+                    for (java.lang.ref.WeakReference<int[]> w : Lib.decoded) if (w.get() != null) alive++;
+                }
+                if (alive == 0) break;
+                Thread.sleep(100);
+            }
+            Lib.decodersStop();
+            detail = "threads " + started + " decoded " + done + " of " + threads * times + ", made " + made + ", still alive after collections " + alive;
+            return started == threads && done == threads * times && made == threads * times && alive == 0;
+        });
         step("system-icu", () -> {
             /* Android 9's ICU is version 60; it is the Android root's, the one libcore uses. */
             int v = Lib.icuVersion();
