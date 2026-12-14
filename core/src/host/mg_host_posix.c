@@ -4,8 +4,11 @@
  */
 #if !defined(_WIN32) && !defined(MG_CORE_ELF)
 
+#if !defined(__QNXNTO__)
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE
+#define _GNU_SOURCE   /* glibc: exposes the *at() / GNU extensions. On QNX it
+                       * HIDES POSIX.1-2008 decls, so define _QNX_SOURCE there. */
+#endif
 #endif
 #define _FILE_OFFSET_BITS 64
 #include "mg_host.h"
@@ -20,24 +23,93 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <netpacket/packet.h>
 #include <poll.h>
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
-#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#include <sys/syscall.h>
 #include <sys/time.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+#if defined(__QNXNTO__)
+/*
+ * QNX (BlackBerry 10, ARMv7): no epoll, no Linux syscall() wrappers, no
+ * AF_PACKET; the signal mcontext, anonymous shared memory, executable-memory
+ * abilities and the thread-pointer coprocessor registers all differ. Every
+ * such spot below is guarded by __QNXNTO__ with the Linux code kept in #else.
+ */
+#include <devctl.h>
+#include <net/if_dl.h>
+#include <process.h>
+#include <sys/neutrino.h>
+#include <sys/procfs.h>
+#include <sys/procmgr.h>
+#if defined(__arm__)
+#include <arm/context.h>
+#endif
+/* Constants QNX's headers don't define; safe fallbacks for the build. */
+#ifndef SA_RESTART
+#define SA_RESTART 0
+#endif
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK 0   /* applied via fcntl(O_NONBLOCK) in sock_wrap */
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0    /* applied via fcntl(FD_CLOEXEC) in sock_wrap */
+#endif
+#ifndef O_DIRECTORY
+#define O_DIRECTORY 0
+#endif
+#ifndef AI_ADDRCONFIG
+#define AI_ADDRCONFIG 0
+#endif
+#if !defined(IPV6_ADD_MEMBERSHIP) && defined(IPV6_JOIN_GROUP)
+#define IPV6_ADD_MEMBERSHIP IPV6_JOIN_GROUP
+#endif
+#if !defined(IPV6_DROP_MEMBERSHIP) && defined(IPV6_LEAVE_GROUP)
+#define IPV6_DROP_MEMBERSHIP IPV6_LEAVE_GROUP
+#endif
+#ifndef TCP_KEEPIDLE
+#define TCP_KEEPIDLE (-1)   /* QNX lacks per-socket keepalive tuning; the */
+#endif
+#ifndef TCP_KEEPINTVL
+#define TCP_KEEPINTVL (-1)  /* setsockopt then fails harmlessly at runtime */
+#endif
+#ifndef TCP_KEEPCNT
+#define TCP_KEEPCNT (-1)
+#endif
+#include <limits.h>
+/* QNX libc lacks fstatat/fdopendir/accept4 (prototypes exist, symbols don't),
+ * so entries are stat'd by their full path. */
+static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
+{
+    char fp[PATH_MAX];
+    if ((size_t)snprintf(fp, sizeof fp, "%s/%s", dir, name) >= sizeof fp) return -1;
+    return stat(fp, s);
+}
+#else
+#include <netpacket/packet.h>
+#include <sys/epoll.h>
+#include <sys/syscall.h>
+#endif
+
+#if defined(__QNXNTO__)
+/* No MAP_NORESERVE semantics on QNX; MAP_LAZY (back pages on first touch) is the closest fit for a bare reservation. */
+#ifdef MAP_LAZY
+#define MG_RESERVE_EXTRA MAP_LAZY
+#else
+#define MG_RESERVE_EXTRA 0
+#endif
+#else
+#define MG_RESERVE_EXTRA MAP_NORESERVE
+#endif
 
 /* ---------------------------------------------------------------- memory */
 
@@ -52,16 +124,60 @@ static int prot_of(int prot)
     }
 }
 
+#if defined(__QNXNTO__)
+/*
+ * QNX gates PROT_EXEC and MAP_FIXED behind procmgr abilities even for uid 0. A process self-grants them once, for both the
+ * root and non-root domains and inherited across fork/spawn (the exact call proven on the device: probe/mg_probe.c). Called
+ * from the first executable-memory request below, so any program that maps code gets it without a separate startup step.
+ */
+static void exec_abilities_once(void)
+{
+    static volatile i32 done;
+    if (mg_atomic_cas(&done, 0, 1) != 0) return;
+    procmgr_ability(0,
+        PROCMGR_ADN_ROOT    | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PROT_EXEC,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_PROT_EXEC,
+        PROCMGR_ADN_ROOT    | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_MAP_FIXED,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_MAP_FIXED,
+        PROCMGR_AID_EOL);
+}
+#else
+#define exec_abilities_once() ((void)0)
+#endif
+
 void *mg_mem_reserve(size_t size)
 {
-    void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
 
-/* Sections: a memfd of that size, viewed with mmap(MAP_SHARED). */
+/* Sections: an anonymous shared-memory object of that size (a memfd on Linux), viewed with mmap(MAP_SHARED). */
 struct mg_section {
     int fd;
 };
+
+#if defined(__QNXNTO__)
+/*
+ * QNX anonymous shared memory. SHM_ANON (shm_open of an unnamed object) is used where the SDK declares it; this BB10 10.3.1
+ * SDK does not, so fall back to the portable idiom: shm_open a uniquely named object with O_EXCL, then shm_unlink the name at
+ * once so the object is anonymous and lives only as long as its descriptor and mappings. The object can still be mapped
+ * MAP_SHARED several times (the RW/RX double-map the sections rely on).
+ */
+static int shm_anon_open(void)
+{
+#ifdef SHM_ANON
+    return shm_open(SHM_ANON, O_RDWR | O_CREAT, 0600);
+#else
+    static volatile i32 seq;
+    char name[64];
+    int fd, n = mg_atomic_add(&seq, 1);
+    snprintf(name, sizeof(name), "/megler-sec-%d-%d", (int)getpid(), n);
+    fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) shm_unlink(name);
+    return fd;
+#endif
+}
+#endif
 
 static volatile i32 g_views_kb;
 
@@ -74,7 +190,12 @@ mg_section *mg_section_create(u64 size)
     mg_section *s;
     int fd;
     if (!size) return NULL;
+    exec_abilities_once();
+#if defined(__QNXNTO__)
+    fd = shm_anon_open();
+#else
     fd = (int)syscall(SYS_memfd_create, "megler-section", 1u /* MFD_CLOEXEC */);
+#endif
     if (fd < 0) return NULL;
     if (ftruncate(fd, (off_t)size) != 0) {
         close(fd);
@@ -128,7 +249,7 @@ void mg_section_close(mg_section *s)
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */
-    void *got = p ? mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+    void *got = p ? mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA, -1, 0) : MAP_FAILED;
     if (got == MAP_FAILED) return NULL;
     if (got != p) {
         munmap(got, size);
@@ -139,10 +260,11 @@ void *mg_mem_reserve_at(void *p, size_t size)
 
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
+    exec_abilities_once();
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
-bool mg_mem_rwx(void) { return true; }
+bool mg_mem_rwx(void) { exec_abilities_once(); return true; }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
@@ -151,7 +273,7 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size)
 {
-    void *q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+    void *q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
     return q != MAP_FAILED;
 }
 
@@ -186,7 +308,10 @@ void mg_mem_release(void *p, size_t size) { munmap(p, size); }
 
 void mg_icache_flush(void *p, size_t size)
 {
-#if defined(__arm__) || defined(__aarch64__)
+#if defined(__QNXNTO__)
+    /* QNX: flush the data cache and invalidate the i-cache over the range (proven on the device: probe/mg_probe.c). */
+    msync(p, size, MS_SYNC | MS_INVALIDATE_ICACHE);
+#elif defined(__arm__) || defined(__aarch64__)
     __builtin___clear_cache((char *)p, (char *)p + size);
 #else
     (void)p; (void)size;
@@ -314,7 +439,9 @@ static void on_interrupt(int sig, siginfo_t *si, void *ctx)
     int saved = errno;
     (void)sig; (void)si;
     /* (Where the thread was, in each processor's own context: the handler runs on its stack, below what it held.) */
-#if defined(__arm__)
+#if defined(__QNXNTO__) && defined(__arm__)
+    mg_addr pc = (mg_addr)(((ucontext_t *)ctx)->uc_mcontext.cpu.gpr[ARM_REG_PC] & ~1u);
+#elif defined(__arm__)
     mg_addr pc = (mg_addr)(((ucontext_t *)ctx)->uc_mcontext.arm_pc & ~1u);
 #elif defined(__x86_64__)
     mg_addr pc = (mg_addr)((ucontext_t *)ctx)->uc_mcontext.gregs[REG_RIP];
@@ -373,7 +500,19 @@ static void on_suspend(int sig, siginfo_t *si, void *ctx)
         errno = saved;
         return;
     }
-#if defined(__arm__)
+#if defined(__QNXNTO__) && defined(__arm__)
+    {
+        /* QNX ARM: r0..r15 in cpu.gpr[], the status word in cpu.spsr (arm/context.h). */
+        const ARM_CPU_REGISTERS *g = &((ucontext_t *)ctx)->uc_mcontext.cpu;
+        int i;
+        t->regs.sp = g->gpr[ARM_REG_SP];
+        t->regs.pc = g->gpr[ARM_REG_PC];
+        t->regs.flags = (u32)g->spsr;
+        for (i = 0; i < 14; i++) t->regs.r[i] = g->gpr[i]; /* r0..r12 and lr (r13 in r's order) */
+        t->regs.r[13] = g->gpr[ARM_REG_LR];
+        t->regs.n = 14;
+    }
+#elif defined(__arm__)
     {
         const mcontext_t *m = &((ucontext_t *)ctx)->uc_mcontext;
         t->regs.sp = m->arm_sp;
@@ -519,7 +658,11 @@ void mg_thread_exit(void)
     if (g_end_hook) g_end_hook();
     pthread_exit(NULL);
 }
+#if defined(__QNXNTO__)
+u32 mg_thread_self_id(void) { return (u32)gettid(); }
+#else
 u32 mg_thread_self_id(void) { return (u32)syscall(SYS_gettid); }
+#endif
 u32 mg_thread_id(const mg_thread *t) { (void)t; return 0; }
 
 int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_words)
@@ -546,7 +689,10 @@ int mg_cpu_count(void)
     return n > 0 ? (int)n : 1;
 }
 
-#if defined(__arm__)
+#if defined(__QNXNTO__) && defined(__arm__)
+/* QNX has no getauxval; BB10 SoCs are Krait/Cortex-A (MSM8960 etc.), which have Thumb hardware divide (SDIV/UDIV). */
+bool mg_cpu_arm_divide(void) { return true; }
+#elif defined(__arm__)
 #include <sys/auxv.h>
 /* HWCAP_IDIVT, which qemu-arm sets as the processor it plays has it: not for -cpu cortex-a9, a Surface RT's. */
 bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; }
@@ -595,6 +741,68 @@ i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return __sync_val_
  * default), the kernel read the low half of the seconds as the seconds and the high half as the nanoseconds, and every
  * wait shorter than a second ended at once. The seconds are kept to 31 bits.
  */
+#if defined(__QNXNTO__)
+/*
+ * QNX has no futex syscall. A fixed table of 64 buckets, each a mutex and a monotonic-clock condition, stands in: the
+ * address is hashed to a bucket, the wait checks *addr under the bucket lock and sleeps on its condition, and the wake
+ * broadcasts the bucket. Several addresses share a bucket, so a wake can touch unrelated waiters -- a spurious wake, which
+ * the contract allows (the caller rechecks *addr). Correct, if not as sharp as a per-address kernel futex.
+ */
+#define FUTEX_BUCKETS 64
+static struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+} g_futex[FUTEX_BUCKETS];
+static pthread_once_t g_futex_once = PTHREAD_ONCE_INIT;
+
+static void futex_setup(void)
+{
+    pthread_condattr_t a;
+    int i;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    for (i = 0; i < FUTEX_BUCKETS; i++) {
+        pthread_mutex_init(&g_futex[i].m, NULL);
+        pthread_cond_init(&g_futex[i].c, &a);
+    }
+    pthread_condattr_destroy(&a);
+}
+
+bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
+{
+    unsigned b;
+    bool waited = false;
+    pthread_once(&g_futex_once, futex_setup);
+    b = (unsigned)(((uintptr_t)addr >> 2) & (FUTEX_BUCKETS - 1));
+    pthread_mutex_lock(&g_futex[b].m);
+    if (*addr == expect) {
+        waited = true;
+        if (timeout_ns == 0 || timeout_ns == (u64)-1) {
+            pthread_cond_wait(&g_futex[b].c, &g_futex[b].m);
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            ts.tv_sec += (time_t)(timeout_ns / 1000000000ull);
+            ts.tv_nsec += (long)(timeout_ns % 1000000000ull);
+            if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
+            pthread_cond_timedwait(&g_futex[b].c, &g_futex[b].m, &ts);
+        }
+    }
+    pthread_mutex_unlock(&g_futex[b].m);
+    return waited;
+}
+
+void mg_futex_wake(volatile i32 *addr, bool all)
+{
+    unsigned b;
+    (void)all; /* the bucket is broadcast either way; a shared bucket cannot wake exactly one address */
+    pthread_once(&g_futex_once, futex_setup);
+    b = (unsigned)(((uintptr_t)addr >> 2) & (FUTEX_BUCKETS - 1));
+    pthread_mutex_lock(&g_futex[b].m);
+    pthread_cond_broadcast(&g_futex[b].c);
+    pthread_mutex_unlock(&g_futex[b].m);
+}
+#else
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     struct { long tv_sec, tv_nsec; } ts;
@@ -610,6 +818,7 @@ void mg_futex_wake(volatile i32 *addr, bool all)
 {
     syscall(SYS_futex, addr, 1 /* FUTEX_WAKE */, all ? 0x7FFFFFFF : 1, NULL, NULL, 0);
 }
+#endif
 
 /*
  * A stack for the thread's faults, of their own (sigaltstack), which the fault handler is taken on (SA_ONSTACK,
@@ -620,6 +829,14 @@ void mg_futex_wake(volatile i32 *addr, bool all)
  * goroutines with 64 KB frames, in 3 of 10 runs). Its lowest page is a guard; it goes with the thread (the key's
  * destructor), or stays with the first one.
  */
+#if defined(__QNXNTO__)
+/*
+ * QNX: SA_ONSTACK is not supported by this libc (signal.h marks it "not supported yet") and sigaltstack has no working
+ * symbol, so there is no alternate fault stack. Fault handlers run on the thread's own stack, which is how guard-page
+ * SIGSEGV delivery and resume were proven on the device (probe/mg_probe.c). fault_stack_take is a no-op here.
+ */
+static void fault_stack_take(void) { }
+#else
 enum { FAULT_STACK = 128 * 1024, FAULT_STACK_GUARD = 4096 };
 static pthread_key_t g_fault_stack_key;
 static pthread_once_t g_fault_stack_once = PTHREAD_ONCE_INIT;
@@ -643,7 +860,7 @@ static void fault_stack_take(void)
     if (t_fault_stack) return;
     t_fault_stack = true;
     pthread_once(&g_fault_stack_once, fault_stack_key);
-    base = (u8 *)mmap(NULL, FAULT_STACK_GUARD + FAULT_STACK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    base = (u8 *)mmap(NULL, FAULT_STACK_GUARD + FAULT_STACK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA, -1, 0);
     if (base == (u8 *)MAP_FAILED) return;
     memset(&ss, 0, sizeof(ss));
     ss.ss_sp = base + FAULT_STACK_GUARD;
@@ -654,6 +871,7 @@ static void fault_stack_take(void)
     }
     pthread_setspecific(g_fault_stack_key, base);
 }
+#endif
 
 /* A thread's stack is all there from the start here (and the first thread's grows wherever it is touched); its faults get a stack of their own. */
 void mg_thread_whole_stack(void) { fault_stack_take(); }
@@ -667,6 +885,43 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     if (was_hi) *was_hi = NULL;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * QNX has no pthread_getattr_np. The thread's own stack base and size come from procfs: open /proc/<pid>/ctl and ask for
+ * this thread's status (DCMD_PROC_TIDSTATUS with tid filled in), which fills stkbase/stksize. If that fails, fall back to a
+ * wide guess around the current frame (1 MB below the current SP up to the page above it) -- enough for the callers here,
+ * which only want to know whether an address is "on the stack". The fallback is noted for device verification.
+ */
+void mg_thread_stack_bounds(void **lo, void **hi)
+{
+    char path[64];
+    int fd;
+    *lo = *hi = NULL;
+    snprintf(path, sizeof(path), "/proc/%d/ctl", (int)getpid());
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        procfs_status st;
+        memset(&st, 0, sizeof(st));
+        st.tid = pthread_self();
+        if (devctl(fd, DCMD_PROC_TIDSTATUS, &st, sizeof(st), NULL) == EOK && st.stksize) {
+            *lo = (void *)(uintptr_t)st.stkbase;
+            *hi = (void *)(uintptr_t)(st.stkbase + st.stksize);
+            close(fd);
+            return;
+        }
+        close(fd);
+    }
+    {
+        /* Fallback: a wide band around the current frame (approximate; see comment above). */
+        volatile char here;
+        uintptr_t sp = (uintptr_t)&here;
+        uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+        if (!page) page = 4096;
+        *lo = (void *)((sp - (1u << 20)) & ~(page - 1));
+        *hi = (void *)((sp + page) & ~(page - 1));
+    }
+}
+#else
 void mg_thread_stack_bounds(void **lo, void **hi)
 {
     pthread_attr_t a;
@@ -680,6 +935,7 @@ void mg_thread_stack_bounds(void **lo, void **hi)
     }
     pthread_attr_destroy(&a);
 }
+#endif
 
 u32 mg_tls_alloc(void)
 {
@@ -728,6 +984,28 @@ static char *glibc_tp(void)
 #endif
 }
 
+#if defined(__QNXNTO__) && defined(__arm__)
+/*
+ * QNX ARM: the C library may keep its thread pointer in either TPIDRURO (c13,c0,3) or TPIDRURW (c13,c0,2); which one our
+ * initial-exec __thread variables sit a small positive offset above is not fixed, so probe both. The patched read emits
+ * `mrc p15,0,rX,c13,c0,<opc2>` then a load at <offset>, so report the coprocessor register (opc2) and the byte offset of
+ * the variable above its value, when that offset is within a 12-bit load's reach (< 4096). If neither fits, return false
+ * and the patcher leaves thread-pointer reads alone -- acceptable for a first bring-up (correctness refined against
+ * mg_tests output).
+ */
+static bool slot_where(void *var, u32 *opc2, u32 *offset)
+{
+    u32 ro = 0, rw = 0;
+    intptr_t off;
+    __asm__ volatile("mrc p15,0,%0,c13,c0,3" : "=r"(ro));
+    __asm__ volatile("mrc p15,0,%0,c13,c0,2" : "=r"(rw));
+    off = (intptr_t)((char *)var - (char *)(uintptr_t)ro);
+    if (off >= 0 && off < 4096) { *opc2 = 3; *offset = (u32)off; return true; }
+    off = (intptr_t)((char *)var - (char *)(uintptr_t)rw);
+    if (off >= 0 && off < 4096) { *opc2 = 2; *offset = (u32)off; return true; }
+    return false;
+}
+#else
 /* The place of one of the two, as mg_host.h says it: glibc's segment (x86) or TPIDR_EL0 (ARM64), and the offset from it. */
 static bool slot_where(void *var, u32 *opc2, u32 *offset)
 {
@@ -751,6 +1029,7 @@ static bool slot_where(void *var, u32 *opc2, u32 *offset)
     *offset = (u32)off;
     return true;
 }
+#endif
 
 bool mg_guest_tp_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest_tp, opc2, offset); }
 
@@ -781,7 +1060,20 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
        core's report names; the other signals keep their own. */
     f.code = sig == SIGTRAP ? 0x80000003u : (u32)sig;
     f.address = (mg_addr)si->si_addr;
-#if defined(__arm__)
+#if defined(__QNXNTO__) && defined(__arm__)
+    {
+        /* QNX ARM: r0..r15 live in cpu.gpr[] (r0..pc consecutive) and the status word in cpu.spsr (arm/context.h). */
+        ucontext_t *uc = (ucontext_t *)ctx;
+        mg_addr pc = (mg_addr)(uc->uc_mcontext.cpu.gpr[ARM_REG_PC] & ~(mg_addr)1);
+        f.regs = (mg_addr *)&uc->uc_mcontext.cpu.gpr[0];
+        f.cpsr = (u32 *)&uc->uc_mcontext.cpu.spsr;
+        f.exec = sig == SIGSEGV && f.address == pc;
+        /* No glibc-style fault status register (FSR) in the QNX mcontext: approximate a write as any non-exec access. A
+           precise FSR source (si_code or the instruction) can refine this later -- flagged for device verification. */
+        f.write = !f.exec;
+    }
+    if (g_fault_handler && g_fault_handler(&f)) return;
+#elif defined(__arm__)
     {
         ucontext_t *uc = (ucontext_t *)ctx;
         f.regs = (mg_addr *)&uc->uc_mcontext.arm_r0;
@@ -858,8 +1150,13 @@ void mg_fault_set_handler(mg_fault_handler h)
     g_fault_handler = h;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_signal;
-    /* ONSTACK: on the thread's stack for faults where it has one (mg_thread_whole_stack), this thread's from now on. */
+    /* ONSTACK: on the thread's stack for faults where it has one (mg_thread_whole_stack), this thread's from now on. QNX has
+       no SA_ONSTACK (and no alternate fault stack); its handlers run on the thread's own stack, proven to resume faults. */
+#if defined(__QNXNTO__)
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+#else
     sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+#endif
     sigemptyset(&sa.sa_mask);
     fault_stack_take();
     sigaction(SIGILL, &sa, NULL);
@@ -1105,9 +1402,17 @@ static void fill_stat(const struct stat *s, mg_stat *st)
     st->is_dir = S_ISDIR(s->st_mode);
     st->read_only = !st->is_dir && !(s->st_mode & S_IWUSR);
     st->size = (u64)s->st_size;
+#if defined(__QNXNTO__)
+    /* QNX's struct stat has no st_mtim/st_atim/st_ctim timespec members; it
+     * carries whole-second time_t fields only. Nanoseconds are lost. */
+    st->mtime_ns = (i64)s->st_mtime * 1000000000ll;
+    st->atime_ns = (i64)s->st_atime * 1000000000ll;
+    st->ctime_ns = (i64)s->st_ctime * 1000000000ll;
+#else
     st->mtime_ns = (i64)s->st_mtim.tv_sec * 1000000000ll + s->st_mtim.tv_nsec;
     st->atime_ns = (i64)s->st_atim.tv_sec * 1000000000ll + s->st_atim.tv_nsec;
     st->ctime_ns = (i64)s->st_ctim.tv_sec * 1000000000ll + s->st_ctim.tv_nsec;
+#endif
     st->id = (u64)s->st_ino;
 }
 
@@ -1139,6 +1444,29 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
 
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
+#if defined(__QNXNTO__)
+    /* QNX has no utimensat/futimens/UTIME_OMIT; use utimes(path) and fill a
+     * KEEP side from the current stat. Foreign paths have a real path too, so
+     * one code path covers both (whole-second resolution). */
+    {
+        struct timeval tv[2];
+        i64 t[2] = { atime_ns, mtime_ns };
+        struct stat cur; int have_cur = 0, i;
+        for (i = 0; i < 2; i++) {
+            if (t[i] == MG_TIME_KEEP) {
+                if (!have_cur) have_cur = (stat(path, &cur) == 0) ? 1 : -1;
+                tv[i].tv_sec = have_cur == 1 ? (i == 0 ? cur.st_atime : cur.st_mtime) : 0;
+                tv[i].tv_usec = 0;
+            } else {
+                tv[i].tv_sec = (time_t)(t[i] / 1000000000ll);
+                tv[i].tv_usec = (long)((t[i] % 1000000000ll) / 1000ll);
+                if (tv[i].tv_usec < 0) { tv[i].tv_usec += 1000000l; tv[i].tv_sec--; }
+            }
+        }
+        if (utimes(path, tv) != 0) { SET_ERR(); return false; }
+        return true;
+    }
+#else
     struct timespec ts[2];
     i64 t[2] = { atime_ns, mtime_ns };
     int i, r;
@@ -1174,6 +1502,7 @@ bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
         return false;
     }
     return true;
+#endif
 }
 
 bool mg_path_mkdir(const char *path, int *err)
@@ -1226,6 +1555,11 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+#if defined(__QNXNTO__)
+    /* No fdopendir on QNX; a foreign dir is a local path in this port. */
+    d = opendir(path);
+    if (!d) { SET_ERR(); return false; }
+#else
     if (foreign) {
         /* A foreign directory is read through the descriptor its owner hands over, which the DIR then owns. */
         int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
@@ -1240,15 +1574,24 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
         d = opendir(path);
         if (!d) { SET_ERR(); return false; }
     }
+#endif
     while ((e = readdir(d)) != NULL) {
         bool is_dir;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+#if defined(__QNXNTO__)
+        /* QNX's struct dirent carries no d_type; stat the entry by full path. */
+        {
+            struct stat s;
+            is_dir = qnx_stat_in(path, e->d_name, &s) == 0 && S_ISDIR(s.st_mode);
+        }
+#else
         is_dir = e->d_type == DT_DIR;
         if (e->d_type == DT_UNKNOWN || e->d_type == DT_LNK) {
             /* (Asked of the directory itself, not by path: a foreign one has no path to ask by.) */
             struct stat s;
             is_dir = fstatat(dirfd(d), e->d_name, &s, 0) == 0 && S_ISDIR(s.st_mode);
         }
+#endif
         if (foreign) {
             /* Its names were given to its owner as Windows takes them (mg_host.h); the app has them back as it named them. */
             char *name = mg_strdup(e->d_name);
@@ -1270,6 +1613,10 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+#if defined(__QNXNTO__)
+    d = opendir(path);
+    if (!d) { SET_ERR(); return false; }
+#else
     if (foreign) {
         int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
         if (fd < 0) return false;
@@ -1283,6 +1630,7 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
         d = opendir(path);
         if (!d) { SET_ERR(); return false; }
     }
+#endif
     {
         /* The directory itself first, its id its device's and its inode's. */
         struct stat s;
@@ -1301,7 +1649,11 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
         mg_stat st;
         char *name;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+#if defined(__QNXNTO__)
+        if (qnx_stat_in(path, e->d_name, &s) != 0) continue;
+#else
         if (fstatat(dirfd(d), e->d_name, &s, 0) != 0) continue;
+#endif
         memset(&st, 0, sizeof(st));
         fill_stat(&s, &st);
         if (st.is_dir) st.size = 0;
@@ -1357,10 +1709,114 @@ struct mg_sock {
     int family, type;
 };
 
-static int g_watch_fd = -1;
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+
+#if defined(__QNXNTO__)
+/*
+ * QNX has no epoll. A watcher thread poll()s every registered socket (level-triggered) and calls changed() after any
+ * wakeup. A self-pipe lets mg_sock_open / mg_sock_close wake the poll so a new or closed socket is picked up at once; the
+ * registry (g_watch_fds) is the list of live socket fds, rebuilt into the pollfd set each loop. Level-triggered poll may
+ * call changed() repeatedly while a socket stays ready, which Linux's EPOLLET avoided; the contract only needs changed()
+ * after a state may have changed, so this is correct, if busier -- a point to watch on the device.
+ */
+static mg_lock g_watch_lock;
+static int *g_watch_fds;
+static int g_watch_n, g_watch_cap;
+static int g_watch_wake[2] = { -1, -1 };
+
+#ifndef POLLRDHUP
+#define POLLRDHUP 0
+#endif
+
+static void watch_wake(void)
+{
+    char b = 1;
+    if (g_watch_wake[1] >= 0) { ssize_t r = write(g_watch_wake[1], &b, 1); (void)r; }
+}
+
+static void watch_add(int fd)
+{
+    mg_lock_acquire(&g_watch_lock);
+    if (g_watch_n == g_watch_cap) {
+        g_watch_cap = g_watch_cap ? g_watch_cap * 2 : 16;
+        g_watch_fds = (int *)mg_realloc(g_watch_fds, sizeof(int) * (size_t)g_watch_cap);
+    }
+    g_watch_fds[g_watch_n++] = fd;
+    mg_lock_release(&g_watch_lock);
+    watch_wake();
+}
+
+static void watch_del(int fd)
+{
+    int i;
+    mg_lock_acquire(&g_watch_lock);
+    for (i = 0; i < g_watch_n; i++)
+        if (g_watch_fds[i] == fd) { g_watch_fds[i] = g_watch_fds[--g_watch_n]; break; }
+    mg_lock_release(&g_watch_lock);
+    watch_wake();
+}
+
+static void *watch_main(void *arg)
+{
+    struct pollfd *pf = NULL;
+    int cap = 0;
+    sigset_t all;
+    (void)arg;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, NULL);
+    for (;;) {
+        int n = 0, i, r;
+        mg_lock_acquire(&g_watch_lock);
+        if (g_watch_n + 1 > cap) {
+            cap = g_watch_n + 1 + 16;
+            pf = (struct pollfd *)mg_realloc(pf, sizeof(*pf) * (size_t)cap);
+        }
+        pf[n].fd = g_watch_wake[0];
+        pf[n].events = POLLIN;
+        pf[n].revents = 0;
+        n++;
+        for (i = 0; i < g_watch_n; i++) {
+            pf[n].fd = g_watch_fds[i];
+            pf[n].events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
+            pf[n].revents = 0;
+            n++;
+        }
+        mg_lock_release(&g_watch_lock);
+        r = poll(pf, (nfds_t)n, -1);
+        if (r < 0 && errno != EINTR) {
+            mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
+            return NULL;
+        }
+        if (pf[0].revents & POLLIN) {
+            char buf[64];
+            while (read(g_watch_wake[0], buf, sizeof(buf)) > 0) { }
+        }
+        if (r > 0 && g_sock_notify) g_sock_notify();
+    }
+}
+
+static void watch_start(void)
+{
+    pthread_t t;
+    pthread_attr_t a;
+    mg_lock_init(&g_watch_lock);
+    if (pipe(g_watch_wake) != 0) {
+        mg_err("host: the socket watcher's wake pipe could not be made (errno %d)", errno);
+        g_watch_wake[0] = g_watch_wake[1] = -1;
+    } else {
+        fcntl(g_watch_wake[0], F_SETFL, fcntl(g_watch_wake[0], F_GETFL, 0) | O_NONBLOCK);
+        fcntl(g_watch_wake[0], F_SETFD, FD_CLOEXEC);
+        fcntl(g_watch_wake[1], F_SETFD, FD_CLOEXEC);
+    }
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &a, watch_main, NULL) != 0) mg_err("host: the thread that waits on the sockets could not be started");
+    pthread_attr_destroy(&a);
+}
+#else
+static int g_watch_fd = -1;
 
 static void *watch_main(void *arg)
 {
@@ -1394,6 +1850,7 @@ static void watch_start(void)
     if (pthread_create(&t, &a, watch_main, NULL) != 0) mg_err("host: the thread that waits on the sockets could not be started");
     pthread_attr_destroy(&a);
 }
+#endif
 
 static int net_err(int e)
 {
@@ -1476,11 +1933,26 @@ static void addr_from_native(const struct sockaddr *sa, socklen_t len, mg_sockad
 static mg_sock *sock_wrap(int fd, int family, int type)
 {
     mg_sock *k = (mg_sock *)mg_alloc(sizeof(*k));
-    struct epoll_event ev;
+#if defined(__QNXNTO__)
+    /* QNX socket()/accept4() ignore SOCK_NONBLOCK/SOCK_CLOEXEC (defined 0);
+     * apply them here so every wrapped socket is non-blocking + close-on-exec. */
+    {
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl != -1) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+#endif
     pthread_once(&g_watch_once, watch_start);
-    memset(&ev, 0, sizeof(ev));
-    ev.events = EPOLLIN | EPOLLOUT | EPOLLPRI | EPOLLRDHUP | EPOLLET;
-    if (g_watch_fd >= 0) epoll_ctl(g_watch_fd, EPOLL_CTL_ADD, fd, &ev);
+#if defined(__QNXNTO__)
+    watch_add(fd);
+#else
+    {
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN | EPOLLOUT | EPOLLPRI | EPOLLRDHUP | EPOLLET;
+        if (g_watch_fd >= 0) epoll_ctl(g_watch_fd, EPOLL_CTL_ADD, fd, &ev);
+    }
+#endif
     k->fd = fd;
     k->family = family;
     k->type = type;
@@ -1510,7 +1982,11 @@ mg_sock *mg_sock_open(int family, int type, int protocol, int *err)
 void mg_sock_close(mg_sock *k)
 {
     if (!k) return;
+#if defined(__QNXNTO__)
+    watch_del(k->fd);
+#else
     if (g_watch_fd >= 0) epoll_ctl(g_watch_fd, EPOLL_CTL_DEL, k->fd, NULL);
+#endif
     close(k->fd);
     free(k);
 }
@@ -1543,7 +2019,11 @@ mg_sock *mg_sock_accept(mg_sock *k, mg_sockaddr *peer, int *err)
 {
     struct sockaddr_storage ss;
     socklen_t len = sizeof(ss);
+#if defined(__QNXNTO__)
+    int fd = accept(k->fd, (struct sockaddr *)&ss, &len);  /* sock_wrap sets O_NONBLOCK+FD_CLOEXEC */
+#else
     int fd = accept4(k->fd, (struct sockaddr *)&ss, &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#endif
     if (fd < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
         return NULL;
@@ -1776,11 +2256,21 @@ bool mg_sock_multicast(mg_sock *k, bool join, const mg_sockaddr *group, const mg
 {
     int r;
     if (group->family == MG_AF_INET) {
+#if defined(__QNXNTO__)
+        /* QNX has no struct ip_mreqn (no imr_ifindex); use ip_mreq with the
+         * interface address (or INADDR_ANY) instead of an interface index. */
+        struct ip_mreq m;
+        memset(&m, 0, sizeof(m));
+        memcpy(&m.imr_multiaddr, group->addr, 4);
+        if (iface && iface->family == MG_AF_INET) memcpy(&m.imr_interface, iface->addr, 4);
+        (void)index;
+#else
         struct ip_mreqn m;
         memset(&m, 0, sizeof(m));
         memcpy(&m.imr_multiaddr, group->addr, 4);
         if (iface && iface->family == MG_AF_INET) memcpy(&m.imr_address, iface->addr, 4);
         m.imr_ifindex = (int)index;
+#endif
         r = setsockopt(k->fd, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &m, sizeof(m));
     } else if (group->family == MG_AF_INET6) {
         struct ipv6_mreq m;
@@ -1945,6 +2435,16 @@ int mg_net_interfaces(mg_netif *out, int max)
             n++;
         }
         if (!f || !ifa->ifa_addr) continue;
+#if defined(__QNXNTO__)
+        if (ifa->ifa_addr->sa_family == AF_LINK) {
+            /* BSD link-level address: sockaddr_dl, the hardware address at LLADDR() of length sdl_alen (net/if_dl.h). */
+            const struct sockaddr_dl *dl = (const struct sockaddr_dl *)ifa->ifa_addr;
+            if (dl->sdl_alen > 0 && (size_t)dl->sdl_alen <= sizeof(f->hw)) {
+                memcpy(f->hw, CLLADDR(dl), dl->sdl_alen);
+                f->hw_len = dl->sdl_alen;
+            }
+        } else if (f->naddrs < MG_NETIF_ADDRS) {
+#else
         if (ifa->ifa_addr->sa_family == AF_PACKET) {
             const struct sockaddr_ll *ll = (const struct sockaddr_ll *)ifa->ifa_addr;
             if (ll->sll_halen > 0 && ll->sll_halen <= sizeof(f->hw)) {
@@ -1952,6 +2452,7 @@ int mg_net_interfaces(mg_netif *out, int max)
                 f->hw_len = ll->sll_halen;
             }
         } else if (f->naddrs < MG_NETIF_ADDRS) {
+#endif
             mg_sockaddr a;
             addr_from_native(ifa->ifa_addr, ifa->ifa_addr->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in), &a);
             if (!a.family) continue;
@@ -2092,7 +2593,9 @@ void mg_host_print(const char *line)
 
 const char *mg_host_name(void)
 {
-#if defined(__arm__)
+#if defined(__QNXNTO__)
+    return "qnx-arm";
+#elif defined(__arm__)
     return "linux-arm";
 #else
     return "linux";
