@@ -446,7 +446,7 @@
   "settings.links.footer": "Which web links the app opens itself. It applies at once.",
   "settings.updates": "Updates",
   "settings.updates.atStart": "At Start",
-  "settings.updates.atStart.detail": "Megler asks GitHub for a newer Megler when it starts, at most every six hours, and offers it",
+  "settings.updates.atStart.detail": "Megler asks GitHub for a newer Megler when it starts and while it is open, at most once an hour, and offers it",
   "settings.updates.whenAsked": "Only When Asked",
   "settings.updates.whenAsked.detail": "Only Check Now asks",
   "settings.updates.checkNow": "Check Now",

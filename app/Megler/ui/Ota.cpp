@@ -34,8 +34,9 @@ using namespace winrt::Windows::Web::Http;
 namespace {
 
 constexpr const wchar_t* releasesUrl = L"https://api.github.com/repos/Computershik73/megler-w10m/releases?per_page=30";
-/// GitHub is asked at most this often at start (its API answers 60 asks an hour from one address without a sign-in).
-constexpr int64_t askEverySeconds = 6 * 3600;
+/// GitHub is asked at most this often, at start and while Megler is open (its API answers 60 asks an hour from one address
+/// without a sign-in). Six hours kept a release from most people for half a day.
+constexpr int64_t askEverySeconds = 3600;
 /// Room for Windows to install the package once it is here, besides the package itself.
 constexpr uint64_t installRoom = uint64_t(1200) << 20;
 /// A newer Megler fetched with the browser: Pictures\Megler is looked in for its file this long from Download or Copy

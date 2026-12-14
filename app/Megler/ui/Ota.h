@@ -1,7 +1,7 @@
 // Megler's own updates over the air, from its releases on GitHub (Computershik73/megler-w10m; the owner's wish,
 // 2026-11-05).
 //
-// Megler asks GitHub's API for the releases when it starts, at most once in six hours (Settings: at start, or only when
+// Megler asks GitHub's API for the releases when it starts and while it is open, at most once an hour (Settings: at start, or only when
 // asked), and takes the newest that has a package for this Megler: a release's assets are named by the Windows and the
 // processor they are for (docs/RELEASES.md), and only that name is taken:
 //   Megler_<version>_ARM.appx     Windows 10 Mobile, 32-bit ARM (every release so far)
