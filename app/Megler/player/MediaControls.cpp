@@ -211,7 +211,8 @@ void stateThunk(void*, int state, long long actions) {
     // kept for as long as the session says so, heard or not, and for five minutes of its pause (player/AudioHost.h).
     const bool plays = state != STATE_NONE && state != STATE_ERROR && state != STATE_STOPPED && state != STATE_PAUSED;
     if (const auto audio = session::audio()) audio->mediaSession(plays, state == STATE_PAUSED);
-    onUi([state, actions] {
+    onUi([state, actions, plays] {
+        session::setMediaPlays(plays);
         gSessionSaid = state != STATE_NONE;
         gActions = actions;
         setButtons(gControls);

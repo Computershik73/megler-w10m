@@ -105,6 +105,10 @@ void setFocused(bool focused);
 /// app silent there has no sound output, so that Windows can suspend it.
 void setBackground(bool background);
 
+/// The app's media session plays or no longer does (player/MediaControls.cpp, on the UI thread): while it plays no extended
+/// execution session is held, Windows' background media playback keeping the app running (Session.cpp, gMediaPlays).
+void setMediaPlays(bool plays);
+
 /// The next run is another app's request's alone, with no window (player/PlayService.h): no sound output is made, no
 /// extended execution asked for, and the phone's devices are not offered to it. Before start().
 void setHeadless(bool headless);
