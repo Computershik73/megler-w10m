@@ -4012,6 +4012,15 @@ static void natives_activity(const int tap_at[2])
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
     CHECK(wait_line(text, 0, 30) >= 0);
+    /* And off the middle, where a turned or mirrored axis would show (Minecraft's touches on a Lumia 950 XL in landscape did not
+       land where the finger was): AMotionEvent_getX and _getY are the window's pixels the shell gave, as Android's. */
+    x = g_screen_w / 4 + 3;
+    y = g_screen_h * 3 / 4 + 5;
+    tap(x, y);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch down at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
     megler_back(400, 10000);
     at = find_line("I/NativesActivity: touch up at ", 0);
     expect_line("I/NativesActivity: key 4 down, not handled", &at, 30);
