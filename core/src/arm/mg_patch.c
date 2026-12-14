@@ -637,6 +637,23 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size)
  * conditional one becomes a branch under its condition to the island, where the same SWP stands unconditional, and a
  * branch back: a failed condition skips it, as the architecture says.
  */
+/*
+ * Whether `at` is inside a function of the library's in ARM state, as its symbols say (an even address, a size). A word of
+ * Thumb code or of data can read as a conditional SWP -- libjavacore.so's Thumb code had four such, and rewriting them
+ * broke ICU's code under it (a stack check failed in libicuuc.so) -- so only ARM functions' words are taken as SWPs.
+ */
+static bool in_arm_function(const mg_lib *lib, const u8 *at)
+{
+    u32 v = (u32)(at - lib->base), i;
+    if (!lib->symtab) return false;
+    for (i = 1; i < lib->nsyms; i++) {
+        const ElfW(Sym) *s = &lib->symtab[i];
+        if (s->st_shndx == SHN_UNDEF || ELF_ST_TYPE(s->st_info) != STT_FUNC || (s->st_value & 1) || !s->st_size) continue;
+        if (v >= s->st_value && v - s->st_value < s->st_size) return true;
+    }
+    return false;
+}
+
 static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -645,7 +662,7 @@ static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
         u8 *site = seg + i, *tr;
         u32 w = mg_rd32(site);
         i32 off;
-        if (!is_cond_swp(w) || !in_code(lib, site, 4)) continue;
+        if (!is_cond_swp(w) || !in_code(lib, site, 4) || !in_arm_function(lib, site)) continue;
         tr = mg_island_alloc(lib, (mg_addr)site, 8, (1u << 25) - 16);
         if (!tr) continue;
         mg_wr32(tr, (w & 0x0fffffffu) | 0xE0000000u);
