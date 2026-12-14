@@ -2,6 +2,7 @@
 
 #include "player/AudioHost.h"
 
+#include "player/MediaControls.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
@@ -455,6 +456,14 @@ std::shared_ptr<AudioHost::MediaOut> AudioHost::makeMedia(int rate, std::string&
         });
         out->player.Source(Core::MediaSource::CreateFromMediaStreamSource(out->source));
         out->player.Play();
+        // The player's own system media controls are the app's from now on (player/MediaControls.h): those Windows ties to
+        // the sound this player plays, on the lock screen and in the background.
+        try {
+            mediaControls::usePlayerControls(out->player.SystemMediaTransportControls());
+        } catch (winrt::hresult_error const& e) {
+            shellLog::write(format("audio: Windows.Media's player has no media controls of its own (0x%08X): the window's stay the app's",
+                                   unsigned(e.code().value)));
+        }
         return out;
     } catch (winrt::hresult_error const& e) {
         why = format("0x%08X ", unsigned(e.code().value)) + narrow(std::wstring(e.message()));
@@ -471,6 +480,8 @@ void AudioHost::retireMedia(std::shared_ptr<MediaOut>& out) {
     // (A request still waiting for a block gets no sample: the stream's end.)
     out->taken.notify_all();
     out->arrived.notify_all();
+    // (The window's media controls are the app's again, unless another player's are by the time the UI thread comes to it.)
+    mediaControls::usePlayerControls(nullptr);
     try {
         out->player.PlaybackSession().PlaybackStateChanged(out->stateChanged);
         out->player.MediaFailed(out->failed);
