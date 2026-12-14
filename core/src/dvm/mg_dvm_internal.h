@@ -556,7 +556,7 @@ struct mg_dvm_thread {
      * semaphores, futexes) with nothing of Java's under way: no frame, no native method, no JNI function (mg_dvm_idle_native).
      * Its registers and C stack then hold only what its own code keeps, and that code can use no object but through its local
      * references (or global ones): a large primitive array a word of them points into is kept only when it is one of its
-     * local references (mg_dvm_gc.c, idle_keeps), as ART's attached thread with no frame holds its local references and
+     * local references (mg_dvm_gc.c, loose_keeps), as ART's attached thread with no frame holds its local references and
      * nothing else. Rive's "Rive CmdServer" threads kept the int[] of their last ImageDecoder.decodeToBitmap in a callee-saved
      * register while they waited for the next command: Spotify's large objects grew to 251 MB of them (0.1.0.894).
      */
