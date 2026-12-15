@@ -61,6 +61,7 @@
 
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace megler::app::ui {
 
@@ -170,6 +171,7 @@ public:
     }
 
     ~PlayerScreen() override {
+        unwireWindowTouches();
         if (keyToken_) {
             try {
                 Window::Current().CoreWindow().KeyDown(keyToken_);
@@ -1692,7 +1694,7 @@ private:
         touchLayer_.PointerPressed([this](auto&&, PointerRoutedEventArgs const& e) {
             auto point = e.GetCurrentPoint(touchLayer_);
             const Point position = point.Position();
-            noteCornerTap(upright(position));
+            cornerTap(point.PointerId(), position);
             if (!running_ || menuShown_) return;
             // (Where the app was last touched, in the window: where the text being typed is taken to be when the keyboard
             // asks -- the edit context's LayoutRequested.)
@@ -1710,19 +1712,8 @@ private:
                 }
                 return;
             }
-            if (touches_.count(pointer)) return;
-            // The lowest pointer id no finger is using: the first finger is 0,
-            // as Android numbers them.
-            int id = 0;
-            auto used = [this](int candidate) {
-                for (const auto& entry : touches_)
-                    if (entry.second == candidate) return true;
-                return false;
-            };
-            while (used(id)) ++id;
-            touches_[pointer] = id;
+            if (!fingerDown(pointer, position, false)) return;
             touchLayer_.CapturePointer(e.Pointer());
-            send(0, id, position);
             e.Handled(true);
         });
         touchLayer_.PointerMoved([this](auto&&, PointerRoutedEventArgs const& e) {
@@ -1744,9 +1735,7 @@ private:
                 }
                 return;
             }
-            auto it = touches_.find(point.PointerId());
-            if (it == touches_.end()) return;
-            send(1, it->second, point.Position());
+            if (!fingerMoved(point.PointerId(), point.Position(), false)) return;
             e.Handled(true);
         });
         touchLayer_.PointerExited([this](auto&&, PointerRoutedEventArgs const& e) {
@@ -1773,17 +1762,108 @@ private:
                 e.Handled(true);
                 return;
             }
-            auto it = touches_.find(point.PointerId());
-            if (it == touches_.end()) return;
-            const int id = it->second;
-            touches_.erase(it);
-            send(phase, id, point.Position());
+            if (!fingerUp(point.PointerId(), phase, point.Position(), false)) return;
             touchLayer_.ReleasePointerCapture(e.Pointer());
             e.Handled(true);
         };
         touchLayer_.PointerReleased([end](auto&&, PointerRoutedEventArgs const& e) { end(e, 2); });
         touchLayer_.PointerCanceled([end](auto&&, PointerRoutedEventArgs const& e) { end(e, 3); });
         touchLayer_.PointerCaptureLost([end](auto&&, PointerRoutedEventArgs const& e) { end(e, 3); });
+        wireWindowTouches();
+    }
+
+    /// Where Windows does not turn touches with a turned window (upright), XAML hit-tests them on the panel's natural axes
+    /// too: a finger on the part of a landscape window that is not also inside it as a portrait one never reached the touch
+    /// layer (on the Lumia 950 XL only the half by the earpiece answered). There the fingers are also taken from the window
+    /// itself, which hit-tests nothing; each finger is the source's that saw it first, so none comes twice.
+    void wireWindowTouches() {
+        if (!touchTurnOn()) return;
+        try {
+            auto core = Window::Current().CoreWindow();
+            using winrt::Windows::UI::Core::PointerEventArgs;
+            corePressed_ = core.PointerPressed([this](auto&&, PointerEventArgs const& e) {
+                auto point = e.CurrentPoint();
+                if (isMouse(point)) return;
+                const Point position = point.Position();
+                cornerTap(point.PointerId(), position);
+                if (!running_ || menuShown_) return;
+                if (fingerDown(point.PointerId(), position, true)) {
+                    lastTouch_ = upright(position);
+                    lastTouchKnown_ = true;
+                }
+            });
+            coreMoved_ = core.PointerMoved([this](auto&&, PointerEventArgs const& e) {
+                auto point = e.CurrentPoint();
+                if (!isMouse(point)) fingerMoved(point.PointerId(), point.Position(), true);
+            });
+            coreReleased_ = core.PointerReleased([this](auto&&, PointerEventArgs const& e) {
+                auto point = e.CurrentPoint();
+                if (!isMouse(point)) fingerUp(point.PointerId(), 2, point.Position(), true);
+            });
+            coreLost_ = core.PointerCaptureLost([this](auto&&, PointerEventArgs const& e) {
+                auto point = e.CurrentPoint();
+                if (!isMouse(point)) fingerUp(point.PointerId(), 3, point.Position(), true);
+            });
+            shellLog::write("player: fingers are also taken from the window itself, which does not hit-test them on the wrong axes");
+        } catch (const hresult_error& e) {
+            shellLog::write("player: the window's own touches could not be had: " + narrow(e.message()));
+        }
+    }
+
+    /// A finger down counted once toward the corner's three taps (noteCornerTap), whichever source saw it first.
+    void cornerTap(uint32_t pointer, Point position) {
+        if (cornerPointerKnown_ && pointer == cornerPointer_) return;
+        cornerPointer_ = pointer;
+        cornerPointerKnown_ = true;
+        noteCornerTap(upright(position));
+    }
+
+    void unwireWindowTouches() {
+        if (!corePressed_) return;
+        try {
+            auto core = Window::Current().CoreWindow();
+            core.PointerPressed(corePressed_);
+            core.PointerMoved(coreMoved_);
+            core.PointerReleased(coreReleased_);
+            core.PointerCaptureLost(coreLost_);
+        } catch (...) {
+        }
+        corePressed_ = {};
+    }
+
+    /// A finger down (Windows' `pointer`, at `position` on the touch layer or the window): the lowest Android id no finger
+    /// is using, the first finger 0 as Android numbers them. False where that finger is already down (the other source saw it).
+    bool fingerDown(uint32_t pointer, Point position, bool fromWindow) {
+        if (touches_.count(pointer)) return false;
+        int id = 0;
+        auto used = [this](int candidate) {
+            for (const auto& entry : touches_)
+                if (entry.second == candidate) return true;
+            return false;
+        };
+        while (used(id)) ++id;
+        touches_[pointer] = id;
+        if (fromWindow) fromWindow_.insert(pointer);
+        else fromWindow_.erase(pointer);
+        send(0, id, position);
+        return true;
+    }
+
+    bool fingerMoved(uint32_t pointer, Point position, bool fromWindow) {
+        auto it = touches_.find(pointer);
+        if (it == touches_.end() || fromWindow_.count(pointer) != (fromWindow ? 1u : 0u)) return false;
+        send(1, it->second, position);
+        return true;
+    }
+
+    bool fingerUp(uint32_t pointer, int phase, Point position, bool fromWindow) {
+        auto it = touches_.find(pointer);
+        if (it == touches_.end() || fromWindow_.count(pointer) != (fromWindow ? 1u : 0u)) return false;
+        const int id = it->second;
+        touches_.erase(it);
+        fromWindow_.erase(pointer);
+        send(phase, id, position);
+        return true;
     }
 
     /// A position on the touch layer, in DIPs, to the app's surface pixels,
@@ -1807,9 +1887,8 @@ private:
     /// stopped at its last row (Minecraft's menu lit up under the logo). There, and wherever a touch comes from outside the
     /// layer's bounds while the display is turned, the position is turned back by the display's rotation. The flag
     /// touch-turn turns them on any phone, no-touch-turn never.
-    Point upright(Point position) {
-        const float w = float(touchLayer_.ActualWidth()), h = float(touchLayer_.ActualHeight());
-        const int rotation = rotation_;  // the display's, as the app was last told it
+    /// Whether touches are turned (upright), decided once: the flags, else on Windows 10 Mobile's ARM64 builds.
+    bool touchTurnOn() {
         if (touchTurn_ < 0) {
             const std::wstring flags = platform::localStateDirectory() + L"\\flags\\";
             if (files::exists(flags + L"no-touch-turn")) touchTurn_ = 0;
@@ -1825,6 +1904,13 @@ private:
                 shellLog::write("player: touches are turned by the display's rotation (Windows 10 Mobile's ARM64 builds give them on the "
                                 "panel's natural axes; the flag no-touch-turn keeps them as Windows gives them)");
         }
+        return touchTurn_ > 0;
+    }
+
+    Point upright(Point position) {
+        const float w = float(touchLayer_.ActualWidth()), h = float(touchLayer_.ActualHeight());
+        const int rotation = rotation_;  // the display's, as the app was last told it
+        touchTurnOn();
         if (rotation == 0 || w <= 0 || h <= 0) return position;
         if (!touchTurn_ && platform::isMobile() && !touchTurnSeen_ &&
             (position.X > w + 2.0f || position.Y > h + 2.0f || position.X < -2.0f || position.Y < -2.0f)) {
@@ -2093,6 +2179,10 @@ private:
     int surfaceW_ = 0, surfaceH_ = 0, surfaceDpi_ = 0, rotation_ = 0;
     int touchTurn_ = -1;                        // touches turned by the display's rotation (upright): -1 not yet decided
     bool touchTurnSeen_ = false;                // a touch outside the turned window was looked for and seen
+    uint32_t cornerPointer_ = 0;                // the finger last counted toward the corner's taps (cornerTap)
+    bool cornerPointerKnown_ = false;
+    std::set<uint32_t> fromWindow_;             // fingers taken from the window itself (wireWindowTouches), not the touch layer
+    winrt::event_token corePressed_{}, coreMoved_{}, coreReleased_{}, coreLost_{};
     double pixelsPerDip_ = 0, density_ = 0, startScale_ = 0;
     int cap_ = 0;                          // the render cap the app was started with (a game's surface keeps within it)
     double windowW_ = 0, windowH_ = 0;     // the window that surface was made of, in DIPs
