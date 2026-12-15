@@ -57,6 +57,8 @@
 #include <sys/procfs.h>
 #include <sys/procmgr.h>
 #include <sys/iomsg.h>
+/* (In QNX's C library, not in its dirent.h.) */
+int dirfd(DIR *dirp);
 #include <sys/storage.h>
 #include <sys/syspage.h>
 #include <utime.h>
