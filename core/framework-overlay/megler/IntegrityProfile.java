@@ -82,7 +82,9 @@ public final class IntegrityProfile {
     }
 
     private static File profileFile() {
-        for (String name : new String[] { "custom.pif.prop", "custom.pif.json", "pif.prop", "pif.json" }) {
+        // .pif-selected.json is the profile the core copied in from a Settings choice (megler_set_integrity_profile); it is
+        // last, so a pif.json the user placed by hand still wins.
+        for (String name : new String[] { "custom.pif.prop", "custom.pif.json", "pif.prop", "pif.json", ".pif-selected.json" }) {
             File file = new File(Native.dataDir(), name);
             if (file.isFile()) return file;
         }

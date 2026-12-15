@@ -82,6 +82,11 @@ constexpr const char* googlePlay = "megler.googlePlay";
 /// which it is not installed again by itself (the user may have removed it); empty before.
 constexpr const char* androidSettings = "megler.androidSettings";
 
+/// The Play Integrity device profile an app presents (ui/SettingsScreen.cpp integritySection): a profile name from
+/// profiles/pif, "off", or empty (as in Megler). The core applies it at the app's start (megler_set_integrity_profile);
+/// identity only, for BASIC, not key attestation.
+constexpr const char* integrity = "megler.integrity";
+
 /// The package volume Megler's apps' packages are kept on, one for them all (shell/AppPackage.h, appsStorage): its volume's
 /// name, "\\?\Volume{...}", as the user chose it before the first install where there is more than one -- a phone with a
 /// memory card, a PC with more than one drive for apps -- or in Megler's Settings since; empty: none chosen, Megler's own

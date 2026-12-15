@@ -61,6 +61,20 @@ const RenderChoice renderChoices[] = {
     {0, "settings.render.native.detail"},
 };
 
+// The Play Integrity device profiles carried in the package (profiles/pif). The name is the template's file name without
+// .json; the core copies the chosen one into the app's data at its start (megler_set_integrity_profile).
+struct PifProfile {
+    const char* name;
+    const char* title;
+    const char* detail;
+};
+const PifProfile pifProfiles[] = {
+    {"pixel-8-arm64", "Pixel 8", "Google Pixel 8, Android 14 (64-bit): BASIC, and DEVICE while the fingerprint is certified"},
+    {"galaxy-s23-arm64", "Galaxy S23", "Samsung Galaxy S23, Android 14 (64-bit): BASIC, and DEVICE while certified"},
+    {"redmi-6a-arm32", "Redmi 6A", "Xiaomi Redmi 6A, Android 9 (32-bit): BASIC only"},
+    {"galaxy-j2-core-arm32", "Galaxy J2 Core", "Samsung Galaxy J2 Core, Android 8.1 (32-bit): BASIC only"},
+};
+
 int capOf(const std::string& value) {
     char* end = nullptr;
     const long parsed = strtol(value.c_str(), &end, 10);
@@ -374,6 +388,36 @@ private:
             }));
         }
         return listSection(t("settings.links"), rows, t("settings.links.footer"));
+    }
+
+    /// The device identity an app presents to Google Play's integrity checks (megler.IntegrityProfile): off, or one of the
+    /// profiles carried in the package (profiles/pif). Identity only (fingerprint and properties) -- for BASIC, and DEVICE
+    /// while the fingerprint is certified; not the key attestation (keybox).
+    void applyIntegrity(const std::optional<std::string>& value) {
+        put(settings::integrity, value);
+        megler_set_integrity_profile(forApp() ? scope_.package.c_str() : nullptr, value ? value->c_str() : nullptr);
+    }
+    UIElement integritySection() {
+        const auto mine = own(settings::integrity);
+        const std::string chosen = mine.value_or(meglerOr(settings::integrity, ""));
+        const bool set = !forApp() || mine.has_value();
+        const bool off = chosen.empty() || chosen == "off";
+        std::vector<UIElement> rows;
+        if (forApp()) {
+            const std::string meglerValue = meglerOr(settings::integrity, "");
+            rows.push_back(choice("As in Megler", meglerValue.empty() || meglerValue == "off" ? "Off" : meglerValue, !mine,
+                                  [this] { applyIntegrity(std::nullopt); }));
+        }
+        rows.push_back(choice("Off", "No device profile; the app sees Megler's own device", set && off,
+                              [this] { applyIntegrity(std::string("off")); }));
+        for (const PifProfile& prof : pifProfiles) {
+            const std::string name = prof.name;
+            rows.push_back(choice(prof.title, prof.detail, set && chosen == name, [this, name] { applyIntegrity(name); }));
+        }
+        return listSection("Play Integrity", rows,
+                           "Presents a certified device's identity to Google Play's integrity checks -- enough for BASIC, and DEVICE "
+                           "while the fingerprint stays certified. Identity only, not key attestation; may upset apps that read the "
+                           "device model, so it is off by default." + applies());
     }
 
     /// Megler's own updates from GitHub (ui/Ota.h): asked for at start or only when asked, and Check Now with where it stands.
@@ -1013,6 +1057,7 @@ private:
         // (Where Megler's package carries Mesa's freedreno: Windows 10 Mobile's.)
         if (appPackage::mesaChoosable()) add(column, graphicsSection());
         add(column, servicesSection());
+        add(column, integritySection());
         add(column, backgroundSection());
         if (!forApp() && !appPackage::isSingleApp()) {
             add(column, browserSection());
