@@ -126,7 +126,9 @@ int mg_egl_mesa_journal_verdict(const char *text, size_t n, char *last, size_t s
         stop = eol;
         while (stop > at && (stop[-1] == '\r' || stop[-1] == ' ')) stop--;
         if (stop > at) {
+            /* (The seconds come padded with spaces, "%7.3f": past them, past the number, past the space after it.) */
             what = at;
+            while (what < stop && *what == ' ') what++;
             while (what < stop && *what != ' ') what++;
             while (what < stop && *what == ' ') what++;
             if (what == stop) what = at;
