@@ -135,10 +135,6 @@ static const char *demand_refused(const mg_lib *lib)
     if (g_no_demand < 0) g_no_demand = mg_flag("ld-no-demand") ? 1 : 0;
     if (g_no_demand > 0) return "the flag ld-no-demand";
     if (MG_ARCH_X86_64 && MG_HOST_WINDOWS) return "x86_64 Windows lays a fault's records over the red zone";
-#if defined(__QNXNTO__)
-    /* (QNX gives back no thread from a fault whose page was made accessible in the handler: probe/README.md.) */
-    return "QNX resumes no fault after the page is made accessible";
-#endif
     if (mg_ld_lib_is_go(lib)) return "a library of Go's, whose goroutines' stacks a fault's records do not fit below";
     return NULL;
 }
