@@ -1241,9 +1241,10 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   with their command buffers in `fdkmt-submit-<n>.bin` before the kernel has them (`tools/fdkmt-dump.py` prints them as
   PM4), until `ok:`, `failed:` or `closed:`. At the app's next start `mesa_load` reads it (`mesa_journal`): one that did
   not end well goes into the log line by line and the app draws with ANGLE -- the start before took the phone or the app
-  down, or failed -- at every start until the flag `mesa-retry`; flags `mesa-steps`/`mesa-no-steps` and
-  `mesa-selftest`/`mesa-no-selftest` set them for any GPU or none. The log copies take the journal and the dumps. An
-  a3xx's or a4xx's buffers are mapped below 4 GB (their command streams' GPU addresses are 32 bits).
+  down, or failed -- at every start until the flag `mesa-retry`, or until another package of the app (an update) tries
+  again; flags `mesa-steps`/`mesa-no-steps` and `mesa-selftest`/`mesa-no-selftest` set them for any GPU or none. The log
+  copies take the journal and the dumps. An a3xx's or a4xx's buffers are mapped below 4 GB (their command streams' GPU
+  addresses are 32 bits).
   drivers/mesa-arm32/README.md, "The Snapdragon 810 restarts the phone".
 - **Mesa's own switches, by flags `mesa-env-<NAME>=<value>`.** Each sets that variable in the process's environment
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's

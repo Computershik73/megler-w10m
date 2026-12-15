@@ -305,8 +305,9 @@ the phone, in a way a restart cannot erase, and a GPU that fails is given ANGLE:
 - **Megler reads the journal at the app's next start** (`core/src/ndk/mg_egl.c`, `mesa_journal`): one that did not end
   well -- no `ok:` or `closed:`, or a `failed:` -- goes line by line into the log (`egl: the start before's journal:
   ...`), and the app draws with ANGLE (`egl: Mesa's freedreno was asked for, ANGLE instead: the start before on Mesa
-  ended while its graphics processor was being brought up ...`) at every start until the flag `mesa-retry` tries Mesa
-  again; a journal that ended well is kept as `fdkmt-steps.prev.txt`. The log copies take `fdkmt-steps.txt`,
+  ended while its graphics processor was being brought up ...`) at every start until the flag `mesa-retry`, or another
+  package of the app (an update), tries Mesa again; a journal that ended well is kept as `fdkmt-steps.prev.txt`. The log
+  copies take `fdkmt-steps.txt`,
   `fdkmt-steps.prev.txt` and `fdkmt-submit-1.bin` to `-6.bin` (Save All Logs, `Pictures\Megler\diag`), and the probe's
   (`mesa-probe.txt`, `fdkmt-steps-probe.txt`). `tools/fdkmt-dump.py` prints those dumps as PM4 packets, an a4xx's type 0
   and type 3 with a4xx.xml's register names, and marks an IB2 called at an address no buffer holds.

@@ -107,7 +107,8 @@ static void mesa_env(const char *rest, void *user)
  * its last four seconds was zeros. So the start before's journal is read here: one with none of "ok:" and "closed:" -- the
  * app, or the whole phone, ended while the GPU was being brought up, or it failed -- and Mesa is not tried again for this
  * app: its lines go into the log, the app draws with ANGLE, and the journal stays, so that every start says so, until the
- * flag mesa-retry tries Mesa again (the journal then kept as fdkmt-steps.prev.txt). False, with why, where Mesa is not to
+ * flag mesa-retry tries Mesa again, or another package of the app's does (an update: the journal names the package that
+ * asked for it in fdkmt-steps.package.txt) -- the journal then kept as fdkmt-steps.prev.txt. False, with why, where Mesa is not to
  * be tried. The flags mesa-steps and mesa-no-steps keep the journal on any GPU, or none (FDKMT_STEPS); mesa-selftest and
  * mesa-no-selftest run the core's self-test on any GPU, or none (FDKMT_SELFTEST).
  */
@@ -143,9 +144,16 @@ int mg_egl_mesa_journal_verdict(const char *text, size_t n, char *last, size_t s
 static bool mesa_journal(char *why, size_t size)
 {
     char *path = mg_sprintf("%s/fdkmt-steps.txt", megler_data_dir());
-    size_t n = 0;
+    char *made_by = mg_sprintf("%s/fdkmt-steps.package.txt", megler_data_dir());
+    const char *package = megler_package_dir() ? megler_package_dir() : "";
+    size_t n = 0, m = 0;
     u8 *text = path ? mg_file_read_all(path, &n) : NULL;
+    /* (The package the journal was asked for by: its folder's name has its version. Another package -- an update, which may
+       carry a Mesa that does better -- tries Mesa again once, as the flag mesa-retry does.) */
+    u8 *was = made_by ? mg_file_read_all(made_by, &m) : NULL;
+    const bool other_package = was && m && strcmp((const char *)was, package) != 0;
     bool go = true;
+    free(was);
     if (text && n) {
         char last[200];
         unsigned lines = 0;
@@ -170,6 +178,9 @@ static bool mesa_journal(char *why, size_t size)
             }
             if (mg_flag("mesa-retry")) {
                 mg_info("egl: the flag mesa-retry: Mesa is tried again; the journal before is kept as fdkmt-steps.prev.txt");
+            } else if (other_package) {
+                mg_info("egl: the journal before was another package's (an update since): Mesa is tried again; the journal before is "
+                        "kept as fdkmt-steps.prev.txt");
             } else {
                 snprintf(why, size, "%s (\"%s\"): Mesa is not tried again for this app on this GPU -- the flag mesa-retry tries it",
                          verdict == 2 ? "the start before on Mesa failed on this graphics processor"
@@ -192,6 +203,8 @@ static bool mesa_journal(char *why, size_t size)
     if (go) {
         if (!path || !mg_host_setenv("FDKMT_STEPS_FILE", path))
             mg_warn("egl: Mesa's bring-up journal could not be asked for (the process's environment refused it)");
+        else if (made_by)
+            (void)mg_file_write_all(made_by, package, strlen(package));
         if (mg_flag("mesa-steps") || mg_flag("mesa-no-steps")) {
             const bool on = mg_flag("mesa-steps");
             if (mg_host_setenv("FDKMT_STEPS", on ? "1" : "0"))
@@ -205,6 +218,7 @@ static bool mesa_journal(char *why, size_t size)
                         on ? "runs whatever the GPU" : "does not run");
         }
     }
+    free(made_by);
     free(path);
     return go;
 }
