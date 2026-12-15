@@ -2248,6 +2248,14 @@ MEGLER_API bool megler_ask_clear_data(const char *package);
    Clear storage does -- the user's answers to its permissions (player/PermissionHost.h). Needs megler_init. */
 MEGLER_API bool megler_clear_data_asked(const char *package);
 /*
+ * The Integrity device profile a client package presents to Google Play's integrity checks (megler.IntegrityProfile): a file
+ * in the folder "integrity" of the shared storage (megler_init's storage_dir), read at the app's next start. `package` NULL
+ * sets the global default that every app without its own follows; otherwise it is that one app's. `name` NULL or empty clears
+ * the choice, "off" turns it off, else it is the name of a profile carried in the package under profiles/pif. At start the
+ * named profile is copied into the app's data as .pif-selected.json, which IntegrityProfile reads. Identity only (Build fields
+ * and properties, enough for BASIC), not the key attestation. Needs megler_init. */
+MEGLER_API void megler_set_integrity_profile(const char *package, const char *name);
+/*
  * Clears an app's cache, as Android's "Clear cache" does, when the app next starts: before anything of it is open, what is in
  * its private cache and code_cache folders (/data/data/<package>/cache and code_cache) and in its own Android/data/<package>/
  * cache folder of the shared storage goes, the folders staying; its other files, settings, databases and accounts stay, and

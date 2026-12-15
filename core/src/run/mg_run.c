@@ -665,6 +665,90 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+/*
+ * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
+ * The choice is a file named after the package (or ".default" for the global one) in the shared storage's folder "integrity",
+ * whose text is the name of a profile carried in the package under profiles/pif, or "off". At the app's start the chosen
+ * template is copied into its data as ".pif-selected.json", which IntegrityProfile reads (a pif.json the user put there wins).
+ * It is identity only -- Build fields and properties, for BASIC -- not the key attestation.
+ */
+static char *read_small(const char *path)
+{
+    size_t n = 0;
+    u8 *b = mg_file_read_all(path, &n);
+    char *s;
+    if (!b) return NULL;
+    while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' ' || b[n - 1] == '\t')) n--;
+    s = (char *)mg_alloc(n + 1);
+    memcpy(s, b, n);
+    s[n] = 0;
+    free(b);
+    return s;
+}
+
+/* A profile name may name a file under profiles/pif, so only letters, digits and -_. , and never "..". */
+static bool safe_profile_name(const char *s)
+{
+    size_t i;
+    if (!s || !s[0]) return false;
+    for (i = 0; s[i]; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_' || s[i] == '.'))
+            return false;
+    return strstr(s, "..") == NULL;
+}
+
+static void integrity_apply(const char *storage_dir, const char *package, const char *internal)
+{
+    char *path, *name, *src, *dst;
+    size_t n = 0;
+    u8 *b;
+    if (!storage_dir || !storage_dir[0] || !package || !package[0] || strchr(package, '/')) return;
+    dst = mg_sprintf("%s/.pif-selected.json", internal);
+    path = mg_sprintf("%s/integrity/%s", storage_dir, package);
+    name = read_small(path);
+    free(path);
+    if (!name) {
+        path = mg_sprintf("%s/integrity/.default", storage_dir);
+        name = read_small(path);
+        free(path);
+    }
+    if (!name || !strcmp(name, "off") || !safe_profile_name(name)) {
+        mg_path_remove(dst, NULL);
+        free(name);
+        free(dst);
+        return;
+    }
+    src = mg_sprintf("%s/profiles/pif/%s.json", megler_package_dir(), name);
+    b = mg_file_read_all(src, &n);
+    if (b) {
+        mg_path_mkdirs(internal);
+        if (mg_file_write_all(dst, b, n)) mg_info("integrity: profile %s applied to %s", name, package);
+        else mg_warn("integrity: could not write %s", dst);
+        free(b);
+    } else {
+        mg_warn("integrity: profile %s has no file at %s; not applied", name, src);
+        mg_path_remove(dst, NULL);
+    }
+    free(src);
+    free(name);
+    free(dst);
+}
+
+/* Megler's Settings set it (ui/SettingsScreen.cpp): the choice above, written or removed in the shared storage. */
+void megler_set_integrity_profile(const char *package, const char *name)
+{
+    const char *storage = megler_storage_dir();
+    char *dir, *path;
+    if (!storage || !storage[0] || (package && strchr(package, '/'))) return;
+    dir = mg_sprintf("%s/integrity", storage);
+    mg_path_mkdirs(dir);
+    path = mg_sprintf("%s/%s", dir, (package && package[0]) ? package : ".default");
+    if (!name || !name[0]) mg_path_remove(path, NULL);
+    else mg_file_write_all(path, name, strlen(name));
+    free(dir);
+    free(path);
+}
+
 void mg_run_files(const char *data_dir, const char *storage_dir, const char *package, const megler_storage_host *storage)
 {
     char *services = mg_sprintf("%s/services/%s", storage_dir, services_folder());
@@ -676,6 +760,7 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
     internal = internal_dir(data_dir, storage_dir, package);
+    integrity_apply(storage_dir, package, internal);
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
     mg_fs_mount(SERVICES_GUEST, services);
