@@ -679,6 +679,15 @@ for f in Roboto-Regular.ttf Roboto-Medium.ttf Roboto-Bold.ttf DroidSansMono.ttf;
 done
 echo "    fonts: $(ls "$STAGE/fonts" | tr '\n' ' ')"
 
+# PlayIntegrityFork device-profile templates (profiles/pif): carried in the package so one can be copied into a client's data
+# folder as pif.json, which megler.IntegrityProfile reads there (profiles/pif/README.md). Device identity only -- enough for
+# BASIC, no keybox. Harmless if the folder is absent.
+if [ -d "$ROOT/profiles/pif" ]; then
+  mkdir -p "$STAGE/profiles/pif"
+  cp "$ROOT/profiles/pif/"* "$STAGE/profiles/pif/"
+  echo "    profiles: $(ls "$STAGE/profiles/pif" | tr '\n' ' ')"
+fi
+
 # The self-test's guest libraries: megler_selftest loads them from
 # <package>/selftest (core/src/mg_diag.c).
 GUEST="$ROOT/build/guest/$ABI"
