@@ -98,6 +98,118 @@ static void mesa_env(const char *rest, void *user)
 }
 
 /*
+ * The D3DKMT core's journal of bringing up a GPU it was never verified on (drivers/mesa-arm32/src/src/fdkmt/fd_kmt.c, "the
+ * bring-up journal"; the Lumia 950 XL's Adreno 430, the 950's 418): each step -- the adapter, the device, the first
+ * allocations, the core's own self-test, the first submits with their command buffers in fdkmt-submit-<n>.bin -- put on the
+ * disk before the next is tried, in the data folder's fdkmt-steps.txt (FDKMT_STEPS_FILE), until "ok: ..." (the GPU ran the
+ * first submits), "failed: ..." (a self-test or a submit refused, a lost device) or "closed: ...". A Lumia 950 XL on
+ * Windows 10 Mobile 15254 arm64 restarted itself at Minecraft's first frames on Mesa (0.1.0.908), and all the log had of
+ * its last four seconds was zeros. So the start before's journal is read here: one with none of "ok:" and "closed:" -- the
+ * app, or the whole phone, ended while the GPU was being brought up, or it failed -- and Mesa is not tried again for this
+ * app: its lines go into the log, the app draws with ANGLE, and the journal stays, so that every start says so, until the
+ * flag mesa-retry tries Mesa again (the journal then kept as fdkmt-steps.prev.txt). False, with why, where Mesa is not to
+ * be tried. The flags mesa-steps and mesa-no-steps keep the journal on any GPU, or none (FDKMT_STEPS); mesa-selftest and
+ * mesa-no-selftest run the core's self-test on any GPU, or none (FDKMT_SELFTEST).
+ */
+int mg_egl_mesa_journal_verdict(const char *text, size_t n, char *last, size_t size, unsigned *lines)
+{
+    const char *at = text, *end = text ? text + n : NULL;
+    bool ended = false, failed = false;
+    if (last && size) last[0] = 0;
+    if (lines) *lines = 0;
+    /* Its lines: "<seconds> <what>", CR LF after each; what a restart left unwritten reads as zeros, and ends it. */
+    while (at && at < end && *at) {
+        const char *eol = at, *what, *stop;
+        size_t len;
+        while (eol < end && *eol && *eol != '\n') eol++;
+        stop = eol;
+        while (stop > at && (stop[-1] == '\r' || stop[-1] == ' ')) stop--;
+        if (stop > at) {
+            what = at;
+            while (what < stop && *what != ' ') what++;
+            while (what < stop && *what == ' ') what++;
+            if (what == stop) what = at;
+            len = (size_t)(stop - what);
+            if ((len >= 3 && !strncmp(what, "ok:", 3)) || (len >= 7 && !strncmp(what, "closed:", 7))) ended = true;
+            if (len >= 7 && !strncmp(what, "failed:", 7)) failed = true;
+            if (last && size) snprintf(last, size, "%.*s", (int)len, what);
+            if (lines) (*lines)++;
+        }
+        at = eol < end && *eol == '\n' ? eol + 1 : eol;
+    }
+    return failed ? 2 : ended ? 0 : 1;
+}
+
+static bool mesa_journal(char *why, size_t size)
+{
+    char *path = mg_sprintf("%s/fdkmt-steps.txt", megler_data_dir());
+    size_t n = 0;
+    u8 *text = path ? mg_file_read_all(path, &n) : NULL;
+    bool go = true;
+    if (text && n) {
+        char last[200];
+        unsigned lines = 0;
+        const int verdict = mg_egl_mesa_journal_verdict((const char *)text, n, last, sizeof(last), &lines);
+        if (verdict == 0) {
+            mg_info("egl: Mesa's bring-up journal of the start before (%u lines) ended: %s", lines, last);
+        } else {
+            /* (Every line of it into the log: what the adapter said, where the GPU stopped.) */
+            unsigned said = 0;
+            char *line = (char *)text, *next;
+            mg_warn("egl: Mesa's bring-up journal of the start before (%s, %u lines) did not end well; its lines follow", path, lines);
+            for (; line && *line && said < 120; line = next) {
+                char *end;
+                next = strchr(line, '\n');
+                if (next) *next++ = 0;
+                end = line + strlen(line);
+                while (end > line && (end[-1] == '\r' || end[-1] == ' ')) *--end = 0;
+                if (*line) {
+                    mg_warn("egl: the start before's journal: %s", line);
+                    said++;
+                }
+            }
+            if (mg_flag("mesa-retry")) {
+                mg_info("egl: the flag mesa-retry: Mesa is tried again; the journal before is kept as fdkmt-steps.prev.txt");
+            } else {
+                snprintf(why, size, "%s (\"%s\"): Mesa is not tried again for this app on this GPU -- the flag mesa-retry tries it",
+                         verdict == 2 ? "the start before on Mesa failed on this graphics processor"
+                                      : "the start before on Mesa ended while its graphics processor was being brought up -- the "
+                                        "app or the whole phone stopped at its last step",
+                         last);
+                go = false;
+            }
+        }
+        if (go) {
+            char *prev = mg_sprintf("%s/fdkmt-steps.prev.txt", megler_data_dir());
+            if (prev) {
+                (void)mg_path_remove(prev, NULL);
+                (void)mg_path_rename(path, prev, NULL);
+            }
+            free(prev);
+        }
+    }
+    free(text);
+    if (go) {
+        if (!path || !mg_host_setenv("FDKMT_STEPS_FILE", path))
+            mg_warn("egl: Mesa's bring-up journal could not be asked for (the process's environment refused it)");
+        if (mg_flag("mesa-steps") || mg_flag("mesa-no-steps")) {
+            const bool on = mg_flag("mesa-steps");
+            if (mg_host_setenv("FDKMT_STEPS", on ? "1" : "0"))
+                mg_info("egl: the flag %s: Mesa's bring-up journal %s", on ? "mesa-steps" : "mesa-no-steps",
+                        on ? "is kept whatever the GPU" : "is not kept");
+        }
+        if (mg_flag("mesa-selftest") || mg_flag("mesa-no-selftest")) {
+            const bool on = mg_flag("mesa-selftest");
+            if (mg_host_setenv("FDKMT_SELFTEST", on ? "1" : "0"))
+                mg_info("egl: the flag %s: the D3DKMT core's self-test %s", on ? "mesa-selftest" : "mesa-no-selftest",
+                        on ? "runs whatever the GPU" : "does not run");
+        }
+    }
+    free(path);
+    return go;
+}
+
+/*
  * Mesa's freedreno (tools/build-appx.sh, drivers/mesa-arm32): its libEGL_mesa.dll and libGLESv2_mesa.dll import its driver,
  * libgallium_wgl.dll, which Windows finds beside them at the package's root. They are named apart from ANGLE's on purpose:
  * Windows takes a DLL asked for by name for any loaded module of that name, and ANGLE's libEGL.dll imports libGLESv2.dll by
@@ -227,6 +339,8 @@ static bool mesa_load(char *why, size_t size)
             return false;
         }
     }
+    /* (The start before's bring-up journal, and this one's asked for: mesa_journal.) */
+    if (!mesa_journal(why, size)) return false;
     /*
      * The flag mesa-diag: Mesa's own diagnosis, which Megler's patch to it leaves off (drivers/mesa-arm32, megler-0025):
      * its crash handlers -- a vectored one, for the whole process and in front of Megler's own, that prints a backtrace on

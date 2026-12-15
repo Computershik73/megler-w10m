@@ -315,6 +315,37 @@ static void test_gles_choice(void)
 }
 
 /*
+ * What the D3DKMT core's bring-up journal of the start before says (mg_egl.c, mesa_journal; drivers/mesa-arm32's fd_kmt.c):
+ * a Lumia 950 XL restarted itself at Minecraft's first frames on Mesa (0.1.0.908), and the start after must draw with ANGLE
+ * rather than restart the phone again. A journal that ends with "ok:" or "closed:" ended well; one cut off at a step --
+ * and one a restart left the rest of as zeros -- never ended; one with "failed:" failed. Its last line's words are said.
+ */
+static void test_mesa_journal(void)
+{
+    static const char ok[] = "  0.001 open: the D3DKMT core\r\n  0.050 submit 1 (fence 1): SubmitCommand 0\r\n"
+                             "  0.120 ok: the GPU ran the first 10 submits (fences 1 to 10); nothing more is journaled\r\n";
+    static const char closed[] = "  0.001 open: x\r\n  2.000 closed: the device closed; the GPU done through fence 3 of 3 submitted\r\n";
+    static const char cut[] = "  0.001 open: x\r\n  0.400 self-test: passed\r\n  0.410 submit 3 (fence 3): 120 dwords at 0x1000\r\n";
+    static const char failed[] = "  0.001 open: x\r\n  3.100 failed: the self-test: 4 NOPs (type 2) did not finish in 3000 ms\r\n";
+    char zeros[sizeof(cut) + 64];
+    char last[200];
+    unsigned lines = 0;
+    say("Mesa's bring-up journal of the start before: ended, cut off (zeros after a restart), failed");
+    CHECK(mg_egl_mesa_journal_verdict(ok, sizeof(ok) - 1, last, sizeof(last), &lines) == 0);
+    CHECK(lines == 3 && !strncmp(last, "ok: the GPU ran", 15));
+    CHECK(mg_egl_mesa_journal_verdict(closed, sizeof(closed) - 1, last, sizeof(last), NULL) == 0);
+    CHECK(mg_egl_mesa_journal_verdict(cut, sizeof(cut) - 1, last, sizeof(last), &lines) == 1);
+    CHECK(lines == 3 && !strcmp(last, "submit 3 (fence 3): 120 dwords at 0x1000"));
+    memset(zeros, 0, sizeof(zeros));
+    memcpy(zeros, cut, sizeof(cut) - 1);
+    CHECK(mg_egl_mesa_journal_verdict(zeros, sizeof(zeros), last, sizeof(last), &lines) == 1);
+    CHECK(lines == 3 && !strncmp(last, "submit 3", 8));
+    CHECK(mg_egl_mesa_journal_verdict(failed, sizeof(failed) - 1, last, sizeof(last), NULL) == 2);
+    CHECK(!strncmp(last, "failed: the self-test", 21));
+    CHECK(mg_egl_mesa_journal_verdict("", 0, last, sizeof(last), &lines) == 1 && lines == 0 && !last[0]);
+}
+
+/*
  * Which attempt makes the app's display (mg_egl.c, make_display) on a graphics processor below the 9_3 ANGLE needs -- a
  * Surface RT's or a Surface 2's 9_1, which the stand-in plays by making a display only on WARP: none where this machine's
  * own processor is 9_3 or more, as every phone's (nothing is tried in software there), and WARP's, the third, with the flag
@@ -3883,6 +3914,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_egl_set_provider(mg_gl_standin);
     test_angle_extensions();
     test_gles_choice();
+    test_mesa_journal();
     test_display_choice();
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();
