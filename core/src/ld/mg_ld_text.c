@@ -115,15 +115,6 @@ static volatile i32 g_private_wanted = -1;
 
 static bool private_wanted(void)
 {
-#if defined(__QNXNTO__)
-    /*
-     * QNX (BlackBerry 10) keeps every copy private: a section that code runs from cannot stay shared memory there (BB10
-     * runs nothing of one), so its views are moved to a file and mapped again over themselves, shared -- a text's
-     * copy-on-write views then are not copy-on-write, and a library that writes into its span faulted (Chromium's
-     * libwebviewchromium.so, the WebView of Google's sign-in, on the Leap 2026-12-16). As before the texts came.
-     */
-    return true;
-#endif
     if (g_private_wanted < 0) g_private_wanted = mg_flag("ld-private-copies") ? 1 : 0;
     return g_private_wanted > 0;
 }
@@ -145,7 +136,8 @@ static const char *demand_refused(const mg_lib *lib)
     if (g_no_demand > 0) return "the flag ld-no-demand";
     if (MG_ARCH_X86_64 && MG_HOST_WINDOWS) return "x86_64 Windows lays a fault's records over the red zone";
 #if defined(__QNXNTO__)
-    return "QNX keeps every copy private (private_wanted)";
+    /* (QNX gives back no thread from a fault whose page was made accessible in the handler: probe/README.md.) */
+    return "QNX resumes no fault after the page is made accessible";
 #endif
     if (mg_ld_lib_is_go(lib)) return "a library of Go's, whose goroutines' stacks a fault's records do not fit below";
     return NULL;
@@ -1048,7 +1040,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
         text_free(t);
         return true;
     }
-    t->sec = mg_section_create(size);
+    t->sec = mg_section_create_code(size);
     if (!eager) {
         t->file = mg_file_open(src->path, MG_O_READ, &err);
         t->file_at = src->file ? 0 : src->at;

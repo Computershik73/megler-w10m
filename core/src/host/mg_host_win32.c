@@ -301,6 +301,9 @@ static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
+/* (Code runs from Windows' sections as they are: mg_section_create's.) */
+mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
+
 mg_section *mg_section_create(u64 size)
 {
     mg_section *s;

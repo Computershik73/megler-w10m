@@ -140,6 +140,12 @@ MG_HOSTAPI bool mg_mem_flush_writes(void);
  */
 typedef struct mg_section mg_section;
 MG_HOSTAPI mg_section *mg_section_create(u64 size);
+/*
+ * A section that code will run from (a library's text, ld/mg_ld_text.c): where code cannot run from shared memory (QNX:
+ * BB10 runs nothing of it) one of a file from the start, so that its copy-on-write views (mg_section_map_private) are a
+ * file's private mappings, which may be run; elsewhere mg_section_create's.
+ */
+MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
 /*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the

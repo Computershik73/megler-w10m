@@ -384,6 +384,29 @@ mg_section *mg_section_create(u64 size)
     return s;
 }
 
+mg_section *mg_section_create_code(u64 size)
+{
+#if defined(__QNXNTO__)
+    mg_section *s;
+    int fd;
+    if (!size) return NULL;
+    exec_abilities_once();
+    fd = section_file_open(size);
+    if (fd < 0) return mg_section_create(size);
+    s = (mg_section *)calloc(1, sizeof(*s));
+    if (!s) {
+        close(fd);
+        return NULL;
+    }
+    s->fd = fd;
+    s->size = size;
+    s->on_file = true;
+    return s;
+#else
+    return mg_section_create(size);
+#endif
+}
+
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)
 {
     void *v;
@@ -428,6 +451,20 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     void *v;
     if (!s || !size || !at) return NULL;
+#if defined(__QNXNTO__)
+    /*
+     * A private view is to be run (a library's text): of a file, whose private mappings BB10 lets run and keeps
+     * copy-on-write -- the pages no copy wrote shared by every copy through the file's cache, a page a copy writes its own.
+     * A section still in shared memory goes to its file first (its other views with it).
+     */
+    if (!s->on_file) {
+        bool moved;
+        pthread_mutex_lock(&g_views_lock);
+        moved = section_to_file(s);
+        pthread_mutex_unlock(&g_views_lock);
+        if (!moved) return NULL;
+    }
+#endif
     v = mmap(at, size, PROT_NONE, MAP_PRIVATE, s->fd, (off_t)offset);
     if (v == MAP_FAILED) return NULL;
     if (v != at) {
