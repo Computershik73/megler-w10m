@@ -60,8 +60,12 @@
 #include <winrt/Windows.UI.Text.Core.h>
 
 #include <cmath>
+#include <algorithm>
 #include <map>
 #include <set>
+
+// Left out of the app partition by the SDK's headers, in every Windows's kernelbase all the same (player/WifiHost.cpp).
+extern "C" __declspec(dllimport) HMODULE WINAPI GetModuleHandleW(LPCWSTR moduleName);
 
 namespace megler::app::ui {
 
@@ -1695,6 +1699,7 @@ private:
             auto point = e.GetCurrentPoint(touchLayer_);
             const Point position = point.Position();
             cornerTap(point.PointerId(), position);
+            if (!isMouse(point)) noteInputAxes(point);
             if (!running_ || menuShown_) return;
             // (Where the app was last touched, in the window: where the text being typed is taken to be when the keyboard
             // asks -- the edit context's LayoutRequested.)
@@ -1735,7 +1740,7 @@ private:
                 }
                 return;
             }
-            if (!fingerMoved(point.PointerId(), point.Position(), false)) return;
+            if (!fingerMovedAll(point.PointerId(), e.GetIntermediatePoints(touchLayer_), point, false)) return;
             e.Handled(true);
         });
         touchLayer_.PointerExited([this](auto&&, PointerRoutedEventArgs const& e) {
@@ -1786,6 +1791,7 @@ private:
                 if (isMouse(point)) return;
                 const Point position = point.Position();
                 cornerTap(point.PointerId(), position);
+                noteInputAxes(point);
                 if (!running_ || menuShown_) return;
                 if (fingerDown(point.PointerId(), position, true)) {
                     lastTouch_ = upright(position);
@@ -1794,7 +1800,7 @@ private:
             });
             coreMoved_ = core.PointerMoved([this](auto&&, PointerEventArgs const& e) {
                 auto point = e.CurrentPoint();
-                if (!isMouse(point)) fingerMoved(point.PointerId(), point.Position(), true);
+                if (!isMouse(point)) fingerMovedAll(point.PointerId(), e.GetIntermediatePoints(), point, true);
             });
             coreReleased_ = core.PointerReleased([this](auto&&, PointerEventArgs const& e) {
                 auto point = e.CurrentPoint();
@@ -1808,6 +1814,50 @@ private:
         } catch (const hresult_error& e) {
             shellLog::write("player: the window's own touches could not be had: " + narrow(e.message()));
         }
+    }
+
+    /// What Windows says of a finger's axes, once for each rotation of the display (and at every finger down with the flag
+    /// trace-input): the pointer device's screen rectangle and the input transform Windows keeps for the pointer
+    /// (GetPointerInputTransform). Where Windows turns touches with the window these are turned too; where it does not (the
+    /// Lumia 950 XL's 15254 arm64) they should stay the panel's -- what touch-turn may be decided by, once both phones say.
+    void noteInputAxes(winrt::Windows::UI::Input::PointerPoint const& point) {
+        if (axesNoted_.count(rotation_) && !traceInputAxes()) return;
+        axesNoted_.insert(rotation_);
+        std::string device = "no device", transform = "no transform";
+        try {
+            const auto d = point.PointerDevice();
+            const auto r = d.ScreenRect(), ph = d.PhysicalDeviceRect();
+            device = format("screen rect %.0f,%.0f %.0fx%.0f, physical %.0f,%.0f %.0fx%.0f", double(r.X), double(r.Y), double(r.Width),
+                            double(r.Height), double(ph.X), double(ph.Y), double(ph.Width), double(ph.Height));
+        } catch (const hresult_error& e) {
+            device = "device: " + narrow(e.message());
+        }
+        using GetTransform = int(__stdcall*)(uint32_t, uint32_t, float*);
+        static GetTransform get = [] {
+            for (const wchar_t* name : {L"user32.dll", L"minuser.dll", L"ext-ms-win-ntuser-window-l1-1-0.dll"}) {
+                if (HMODULE m = GetModuleHandleW(name))
+                    if (auto f = GetProcAddress(m, "GetPointerInputTransform")) return reinterpret_cast<GetTransform>(reinterpret_cast<void*>(f));
+            }
+            return GetTransform(nullptr);
+        }();
+        if (get) {
+            float m[16] = {};
+            if (get(point.PointerId(), 1, m))
+                transform = format("transform [%.3g %.3g %.3g %.3g | %.3g %.3g %.3g %.3g | %.3g %.3g %.3g %.3g | %.3g %.3g %.3g %.3g]", m[0], m[1],
+                                   m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+            else transform = format("no transform (GetPointerInputTransform: error %lu)", (unsigned long)GetLastError());
+        } else {
+            transform = "no GetPointerInputTransform here";
+        }
+        const auto at = point.Position();
+        shellLog::write(format("player: touch axes, the display turned %d degrees, the window %.0fx%.0f DIPs, a finger at %.0f,%.0f: %s; %s",
+                               rotation_ * 90, double(touchLayer_.ActualWidth()), double(touchLayer_.ActualHeight()), double(at.X), double(at.Y),
+                               device.c_str(), transform.c_str()));
+    }
+
+    bool traceInputAxes() {
+        if (traceInputAxes_ < 0) traceInputAxes_ = files::exists(platform::localStateDirectory() + L"\\flags\\trace-input") ? 1 : 0;
+        return traceInputAxes_ > 0;
     }
 
     /// A finger down counted once toward the corner's three taps (noteCornerTap), whichever source saw it first.
@@ -1843,9 +1893,39 @@ private:
         };
         while (used(id)) ++id;
         touches_[pointer] = id;
+        lastMoveStamp_[pointer] = 0;
         if (fromWindow) fromWindow_.insert(pointer);
         else fromWindow_.erase(pointer);
         send(0, id, position);
+        return true;
+    }
+
+    /// A finger's move with the points Windows gathered since the last (GetIntermediatePoints): each one the app has not had
+    /// yet, oldest first, as Android gives a MOVE's history. Windows gives the UI thread a finger's moves together where it
+    /// is slow to take them -- on the Lumia 950 XL's 15254 arm64 one every 110 ms whatever the app draws -- and with only the
+    /// newest a game's camera jumped by a hundred pixels at a time.
+    bool fingerMovedAll(uint32_t pointer, winrt::Windows::Foundation::Collections::IVector<winrt::Windows::UI::Input::PointerPoint> const& points,
+                        winrt::Windows::UI::Input::PointerPoint const& current, bool fromWindow) {
+        auto it = touches_.find(pointer);
+        if (it == touches_.end() || fromWindow_.count(pointer) != (fromWindow ? 1u : 0u)) return false;
+        std::vector<std::pair<uint64_t, Point>> fresh;
+        uint64_t& last = lastMoveStamp_[pointer];
+        try {
+            if (points)
+                for (const auto& q : points)
+                    if (q.PointerId() == pointer && q.Timestamp() > last) fresh.emplace_back(q.Timestamp(), q.Position());
+        } catch (const hresult_error&) {
+        }
+        bool haveCurrent = false;
+        for (const auto& f : fresh) haveCurrent = haveCurrent || f.first == current.Timestamp();
+        if (!haveCurrent && current.Timestamp() > last) fresh.emplace_back(current.Timestamp(), current.Position());
+        std::sort(fresh.begin(), fresh.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (fresh.empty()) return true;
+        if (fresh.size() > 1) ++movesGathered_;
+        ++movesTaken_;
+        pointsGiven_ += fresh.size();
+        for (const auto& f : fresh) send(1, it->second, f.second);
+        last = fresh.back().first;
         return true;
     }
 
@@ -1862,7 +1942,13 @@ private:
         const int id = it->second;
         touches_.erase(it);
         fromWindow_.erase(pointer);
+        lastMoveStamp_.erase(pointer);
         send(phase, id, position);
+        if (movesTaken_ >= 50) {
+            shellLog::write(format("player: fingers' moves: %llu taken, %llu of them with points Windows gathered, %llu points given the app",
+                                   (unsigned long long)movesTaken_, (unsigned long long)movesGathered_, (unsigned long long)pointsGiven_));
+            movesTaken_ = movesGathered_ = pointsGiven_ = 0;
+        }
         return true;
     }
 
@@ -2181,6 +2267,10 @@ private:
     bool touchTurnSeen_ = false;                // a touch outside the turned window was looked for and seen
     uint32_t cornerPointer_ = 0;                // the finger last counted toward the corner's taps (cornerTap)
     bool cornerPointerKnown_ = false;
+    std::map<uint32_t, uint64_t> lastMoveStamp_; // the newest point of each finger given the app (fingerMovedAll)
+    uint64_t movesTaken_ = 0, movesGathered_ = 0, pointsGiven_ = 0;
+    std::set<int> axesNoted_;                   // the display's rotations noteInputAxes has said Windows' axes for
+    int traceInputAxes_ = -1;
     std::set<uint32_t> fromWindow_;             // fingers taken from the window itself (wireWindowTouches), not the touch layer
     winrt::event_token corePressed_{}, coreMoved_{}, coreReleased_{}, coreLost_{};
     double pixelsPerDip_ = 0, density_ = 0, startScale_ = 0;
