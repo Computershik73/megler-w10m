@@ -591,14 +591,96 @@ bool mg_mem_flush_writes(void) { return false; }
 
 static u64 (*g_limit)(void), (*g_usage)(void);
 void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit; g_usage = usage; }
-u64 mg_mem_limit(void) { return g_limit ? g_limit() : 0; }
-u64 mg_mem_usage(void) { return g_usage ? g_usage() : 0; }
+#if defined(__QNXNTO__)
+/*
+ * QNX (BlackBerry 10): the phone's memory, as pidin info says it -- its RAM the syspage's "ram" entries, what is free the
+ * size /proc gives in its stat -- and the process's own use, its private writable mappings (DCMD_PROC_MAPINFO), asked at
+ * most once a second. Without them an app was told 1 GB, its use was 0 and the collector never saw memory short (the
+ * owner asked whether Megler uses all the Leap's 2 GB, 2026-12-16). The process's limit is the phone's memory: BB10 gives
+ * an app no smaller one; its 32-bit address space (1.7 GB) is the loader's to mind.
+ */
+static u64 qnx_physical(void)
+{
+    static u64 total;
+    if (!total) {
+        const struct asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
+        const char *strings = SYSPAGE_ENTRY(strings)->data;
+        unsigned n = _syspage_ptr->asinfo.entry_size / sizeof(*as), i;
+        for (i = 0; i < n; i++)
+            if (!strcmp(strings + as[i].name, "ram")) total += as[i].end - as[i].start + 1;
+    }
+    return total;
+}
 
-/* Not known here (the tests run on whatever machine), but through a test's probe. */
+static u64 qnx_available(void)
+{
+    struct stat st;
+    return stat("/proc", &st) == 0 ? (u64)st.st_size : 0;
+}
+
+static u64 qnx_usage(void)
+{
+    static volatile i32 busy;
+    static u64 last, at;
+    u64 now = mg_time_monotonic_ns();
+    if (at && now - at < 1000000000ull) return last;
+    if (mg_atomic_xchg(&busy, 1)) return last;
+    {
+        int fd = open("/proc/self/as", O_RDONLY), n = 0, i;
+        procfs_mapinfo *maps = NULL;
+        u64 sum = 0;
+        if (fd >= 0 && devctl(fd, DCMD_PROC_MAPINFO, NULL, 0, &n) == EOK && n > 0) {
+            maps = (procfs_mapinfo *)malloc(sizeof(*maps) * (size_t)(n + 64));
+            if (maps && devctl(fd, DCMD_PROC_MAPINFO, maps, (int)(sizeof(*maps) * (size_t)(n + 64)), &n) == EOK) {
+                for (i = 0; i < n; i++)
+                    if ((maps[i].flags & MAP_PRIVATE) && (maps[i].flags & PROT_WRITE) && !(maps[i].flags & MAP_LAZY)) sum += maps[i].size;
+            }
+            free(maps);
+        }
+        if (fd >= 0) close(fd);
+        if (sum) last = sum;
+        at = now;
+    }
+    mg_atomic_xchg(&busy, 0);
+    return last;
+}
+#endif
+
+u64 mg_mem_limit(void)
+{
+#if defined(__QNXNTO__)
+    if (!g_limit) return qnx_physical();
+#endif
+    return g_limit ? g_limit() : 0;
+}
+
+u64 mg_mem_usage(void)
+{
+#if defined(__QNXNTO__)
+    if (!g_usage) return qnx_usage();
+#endif
+    return g_usage ? g_usage() : 0;
+}
+
+/* Not known here (the tests run on whatever machine), but through a test's probe -- and on QNX, the phone's. */
 static u64 (*g_available_probe)(void);
 void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = available; }
-u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
-u64 mg_mem_physical(void) { return 0; }
+u64 mg_mem_available(void)
+{
+#if defined(__QNXNTO__)
+    if (!g_available_probe) return qnx_available();
+#endif
+    return g_available_probe ? g_available_probe() : 0;
+}
+
+u64 mg_mem_physical(void)
+{
+#if defined(__QNXNTO__)
+    return qnx_physical();
+#else
+    return 0;
+#endif
+}
 
 /* (Linux overcommits: no commit charge of the process's to say.) */
 bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
