@@ -1,0 +1,22 @@
+{
+  "FINGERPRINT": "samsung/dm1qzcx/dm1q:14/UP1A.231005.007/S911BXXS4AWK9:user/release-keys",
+  "ID": "UP1A.231005.007",
+  "DISPLAY": "UP1A.231005.007",
+  "TAGS": "release-keys",
+  "TYPE": "user",
+  "MODEL": "SM-S911B",
+  "MANUFACTURER": "samsung",
+  "BRAND": "samsung",
+  "PRODUCT": "dm1qzcx",
+  "DEVICE": "dm1q",
+  "HARDWARE": "qcom",
+  "RELEASE": "14",
+  "INCREMENTAL": "S911BXXS4AWK9",
+  "SECURITY_PATCH": "2023-12-01",
+  "SDK_INT": "34",
+  "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist32": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist64": "arm64-v8a",
+  "ro.board.platform": "kalama",
+  "ro.product.first_api_level": "33"
+}

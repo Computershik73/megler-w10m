@@ -1,0 +1,22 @@
+{
+  "FINGERPRINT": "xiaomi/cactus/cactus:9/PPR1.180610.011/V10.2.3.0.PCCMIXM:user/release-keys",
+  "ID": "PPR1.180610.011",
+  "DISPLAY": "PPR1.180610.011",
+  "TAGS": "release-keys",
+  "TYPE": "user",
+  "MODEL": "Redmi 6A",
+  "MANUFACTURER": "Xiaomi",
+  "BRAND": "xiaomi",
+  "PRODUCT": "cactus",
+  "DEVICE": "cactus",
+  "HARDWARE": "mt6765",
+  "RELEASE": "9",
+  "INCREMENTAL": "V10.2.3.0.PCCMIXM",
+  "SECURITY_PATCH": "2019-03-01",
+  "SDK_INT": "28",
+  "ro.product.cpu.abilist": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist32": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist64": "",
+  "ro.board.platform": "mt6765",
+  "ro.product.first_api_level": "28"
+}

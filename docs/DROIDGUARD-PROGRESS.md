@@ -45,7 +45,11 @@ certificate-chain blocking. It validates unsupported options and profile values.
 Signature spoofing and Play Store-specific spoof modes are not implemented;
 wildcard properties must be expanded into explicit names. Because hosted GMS
 shares the client's process, the configured Build/property changes affect that
-whole process. Without a profile, they are inactive.
+whole process. Without a profile, they are inactive. Ready-made templates for
+common arm64 and arm32 devices are in `profiles/pif/` (see its README): copy one into
+a client's data directory as `pif.json`. They carry a device identity only -- enough
+for BASIC, and for DEVICE while the fingerprint stays certified -- and do not attempt a
+keybox or STRONG.
 
 **Play Integrity Break-style error handling.** The `play-integrity-break` flag
 enables synthetic error callbacks for applications that can take an alternate
