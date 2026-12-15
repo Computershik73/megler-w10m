@@ -181,7 +181,10 @@ void copyChecks(StorageFolder const& folder, std::map<std::wstring, uint64_t>& c
 /// fd_kmt's statistics every 2 s and the shared pbuffers it could not make, each again when it has changed; and, with
 /// mesa-env-FDKMT_DUMP_HANG=1 too, the command buffers of the first two waits on a hung GPU (fdkmt_hang_<n>.bin).
 void copyMesa(StorageFolder const& folder, std::map<std::wstring, uint64_t>& copied) {
-    copyChanged(folder, {L"fdkmt.log", L"fd_egl_share.log", L"fdkmt_hang_1.bin", L"fdkmt_hang_2.bin"}, copied);
+    copyChanged(folder, {L"fdkmt.log", L"fd_egl_share.log", L"fdkmt_hang_1.bin", L"fdkmt_hang_2.bin", L"fdkmt-steps.txt",
+                         L"fdkmt-steps.prev.txt", L"fdkmt-submit-1.bin", L"fdkmt-submit-2.bin", L"fdkmt-submit-3.bin",
+                         L"fdkmt-submit-4.bin", L"fdkmt-submit-5.bin", L"fdkmt-submit-6.bin"},
+                copied);
 }
 
 /// The newest folder mesa-<n> of the diagnosis's folder (the largest n), copied into LocalState\mesa: Mesa's DLLs for the flag

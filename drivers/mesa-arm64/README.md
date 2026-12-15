@@ -44,10 +44,15 @@ What was checked of these DLLs on the PC (none of them has run on a phone yet):
 - no LSE atomic (`ldadd`, `cas`, `swp`...) and no pointer authentication in their code; their `mrs` read FPCR and FPSR,
   and three words of data after functions that a disassembler takes for `mrs`.
 
-SHA-256 (the tree of `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)", as `../mesa-arm32`'s):
+SHA-256 (the tree of `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)", as `../mesa-arm32`'s; libgallium_wgl.dll built again,
+from nothing, with the D3DKMT core that keeps the bring-up journal and runs the self-test on a GPU it was never verified
+on -- the Lumia 950 XL's Adreno 430 under chimera's WOA driver, which restarted the phone at Minecraft's first frames on
+the DLL before: `../mesa-arm32/README.md`, "The Snapdragon 810 restarts the phone"; libEGL.dll and libGLESv2.dll those of
+the build before, their sources unchanged). Checked as above: the same imports as the DLL before, nothing for
+`tools/arm64-unwind-1703.py` to change, no LSE atomic, no pointer authentication, no `CurrentEL`.
 
 ```
 257315e4ebb3d8c023748662dadc6d43006283c8497045cde4a6cd3fe7856a53  libEGL.dll
 63730f8f2389bf141a0e01bf02d7153414c86fa1ef0e0f6c1504605b62d5b678  libGLESv2.dll
-667ce711e2e0fe3f25d5a99553b0e72a3e8664524e45711764d92bd49e2e11ee  libgallium_wgl.dll
+0f913350b80934b5d50d14de3367bf233147ac47c1f5016d0a32b7933c0a37d1  libgallium_wgl.dll
 ```

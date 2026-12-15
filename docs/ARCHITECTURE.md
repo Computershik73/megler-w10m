@@ -1230,6 +1230,22 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   reason, unless it ended itself (`mg_run_stop_because`: on_exit's reason and `megler_last_error`). What Mesa itself
   should do -- report the loss (`FD_CTX_FAULTS`), let the refused submits' buffers go, stop submitting --
   drivers/mesa-arm32/README.md, "A lost device, and the Adreno 430".
+- **A GPU the D3DKMT core was never verified on: a journal on the disk, a self-test, and ANGLE after a failure.** The
+  Lumia 950 XL's Adreno 430 on Windows 10 Mobile 15254 arm64 (WOA's desktop qcdx) restarted the whole phone at
+  Minecraft's first frames on Mesa (0.1.0.908): the end of `megler.log`, and Mesa's shader cache written seconds before,
+  came back as zeros, written and never on the disk. For a GPU `gpu_table.c` has as not verified (8994, 8992) the core
+  writes each step of bringing it up into `LocalState\fdkmt-steps.txt` and flushes it before the next (`mesa_load` sets
+  `FDKMT_STEPS_FILE`): the adapter, its driver, WDDM, the GPU MMU's address bits, the device and context, the first
+  allocations with their GPU addresses, its own self-test -- NOPs, then CP_MEM_WRITE of a word it reads back, each waited
+  for 3 s; failing it fails Mesa's display, and the app draws with ANGLE -- and the first submits, the first six dumped
+  with their command buffers in `fdkmt-submit-<n>.bin` before the kernel has them (`tools/fdkmt-dump.py` prints them as
+  PM4), until `ok:`, `failed:` or `closed:`. At the app's next start `mesa_load` reads it (`mesa_journal`): one that did
+  not end well goes into the log line by line and the app draws with ANGLE -- the start before took the phone or the app
+  down, or failed -- at every start until the flag `mesa-retry`, or until another package of the app (an update) tries
+  again; flags `mesa-steps`/`mesa-no-steps` and `mesa-selftest`/`mesa-no-selftest` set them for any GPU or none. The log
+  copies take the journal and the dumps. An a3xx's or a4xx's buffers are mapped below 4 GB (their command streams' GPU
+  addresses are 32 bits).
+  drivers/mesa-arm32/README.md, "The Snapdragon 810 restarts the phone".
 - **Mesa's own switches, by flags `mesa-env-<NAME>=<value>`.** Each sets that variable in the process's environment
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through

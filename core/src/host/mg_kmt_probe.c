@@ -85,6 +85,7 @@ typedef struct probe {
     char *text;                 /* the report so far, for mesa-probe.txt */
     size_t len, cap;
     char path[700];
+    bool begun;                 /* mesa-probe.txt begun anew by this probe */
     unsigned what;              /* MG_KMT_PROBE_* */
     char soc[16];               /* the user-mode driver's last digits, as the core reads them */
     int gen;                    /* the Adreno's generation for those digits (3, 4, 5), 0 where not known */
@@ -114,7 +115,20 @@ static void say(probe *p, const char *fmt, ...)
     memcpy(p->text + p->len, line, n);
     p->len += n;
     p->text[p->len++] = '\n';
-    if (p->path[0]) mg_file_write_all(p->path, p->text, p->len);
+    /*
+     * The line appended to mesa-probe.txt and put on the disk before the next step is tried: a step that takes the whole
+     * phone down -- a Lumia 950 XL on 15254 arm64 restarted itself at Mesa's first command buffers (0.1.0.908) -- left what
+     * was written in its last seconds as zeros, written and never on the disk. The file begun anew at the probe's first line.
+     */
+    if (p->path[0]) {
+        mg_file *f = mg_file_open(p->path, MG_O_WRITE | MG_O_CREATE | (p->begun ? MG_O_APPEND : MG_O_TRUNC), NULL);
+        if (f) {
+            (void)mg_file_write(f, p->text + p->len - n - 1, n + 1, NULL);
+            (void)mg_file_sync(f);
+            mg_file_close(f);
+            p->begun = true;
+        }
+    }
 }
 
 static void utf8(const WCHAR *w, char *out, size_t size)
@@ -976,6 +990,15 @@ static void mesa(probe *p, const char *data_dir)
     mg_host_setenv("FDKMT_DEBUG", "1");
     mg_host_setenv("FDKMT_DUMP_HANG", "1");
     mg_host_setenv("MESA_LOG_DIR", data_dir);
+    /* And the core's bring-up journal, whatever the GPU, each step on the disk before the next (fd_kmt.c; mg_egl.c,
+       mesa_journal): fdkmt-steps-probe.txt, with the first submits' command buffers in fdkmt-submit-<n>.bin. */
+    {
+        char journal[760];
+        snprintf(journal, sizeof(journal), "%s/fdkmt-steps-probe.txt", data_dir);
+        mg_host_setenv("FDKMT_STEPS_FILE", journal);
+        mg_host_setenv("FDKMT_STEPS", "1");
+        say(p, "6. the D3DKMT core's bring-up journal: %s", journal);
+    }
     if (p->what & MG_KMT_PROBE_SYSMEM) {
         mg_host_setenv("FD_D3DKMT_GMEM", "0");
         say(p, "6. Mesa renders every batch in system memory (FD_D3DKMT_GMEM=0: the flag mesa-sysmem)");
@@ -1002,8 +1025,17 @@ static void step_mark(const char *file, int step)
 {
     char text[8];
     int n = snprintf(text, sizeof(text), "%d", step);
-    if (step) mg_file_write_all(file, text, (size_t)n);
-    else mg_path_remove(file, NULL);
+    if (step) {
+        /* (On the disk before the step: a phone that restarts in it keeps what was not yet there as zeros.) */
+        mg_file *f = mg_file_open(file, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+        if (f) {
+            (void)mg_file_write(f, text, (size_t)n, NULL);
+            (void)mg_file_sync(f);
+            mg_file_close(f);
+        }
+    } else {
+        mg_path_remove(file, NULL);
+    }
 }
 
 static DWORD WINAPI probe_thread(void *arg)

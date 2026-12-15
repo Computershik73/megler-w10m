@@ -88,6 +88,13 @@ bool mg_egl_is_mesa(void);
  * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
  */
 void mg_egl_mesa_cache_bound(const char *dir, u64 limit);
+/*
+ * What the D3DKMT core's bring-up journal of a GPU it was never verified on (fdkmt-steps.txt, `n` bytes of `text`) says of
+ * the start that wrote it: 0 it ended well ("ok: ..." or "closed: ..."), 1 it never ended -- the app or the whole phone
+ * stopped while the GPU was being brought up -- or 2 it failed ("failed: ..."), which mesa_load then refuses Mesa for. Its
+ * last line's words in `last`, its lines in *lines (either may be NULL).
+ */
+int mg_egl_mesa_journal_verdict(const char *text, size_t n, char *last, size_t size, unsigned *lines);
 /* megler_gles: "mesa" or "angle", which the process draws with; NULL before EGL is first used. */
 const char *mg_egl_gles(void);
 
