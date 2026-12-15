@@ -1692,7 +1692,7 @@ private:
         touchLayer_.PointerPressed([this](auto&&, PointerRoutedEventArgs const& e) {
             auto point = e.GetCurrentPoint(touchLayer_);
             const Point position = point.Position();
-            noteCornerTap(position);
+            noteCornerTap(upright(position));
             if (!running_ || menuShown_) return;
             // (Where the app was last touched, in the window: where the text being typed is taken to be when the keyboard
             // asks -- the edit context's LayoutRequested.)
@@ -1792,12 +1792,58 @@ private:
         const auto window = session::window();
         if (!window) return false;
         const float surfaceWidth = float(window->surfaceWidth()), surfaceHeight = float(window->surfaceHeight());
+        position = upright(position);
         const auto shown = WindowHost::letterbox(float(touchLayer_.ActualWidth()), float(touchLayer_.ActualHeight()), surfaceWidth,
                                                  surfaceHeight);
         if (shown.width <= 0 || shown.height <= 0) return false;
         x = std::min(std::max((position.X - shown.x) / shown.width, 0.0f), 1.0f) * (surfaceWidth - 1);
         y = std::min(std::max((position.Y - shown.y) / shown.height, 0.0f), 1.0f) * (surfaceHeight - 1);
         return true;
+    }
+
+    /// A touch's position on the touch layer as the layer is shown. Windows 10 Mobile's ARM64 builds (15254 on the Lumia
+    /// 950 and 950 XL) turn the window of an app held in landscape but not its touches: those come on the panel's natural
+    /// (portrait) axes, so a finger at the top left of a landscape game reached the middle of it and one near the bottom
+    /// stopped at its last row (Minecraft's menu lit up under the logo). There, and wherever a touch comes from outside the
+    /// layer's bounds while the display is turned, the position is turned back by the display's rotation. The flag
+    /// touch-turn turns them on any phone, no-touch-turn never.
+    Point upright(Point position) {
+        const float w = float(touchLayer_.ActualWidth()), h = float(touchLayer_.ActualHeight());
+        const int rotation = rotation_;  // the display's, as the app was last told it
+        if (touchTurn_ < 0) {
+            const std::wstring flags = platform::localStateDirectory() + L"\\flags\\";
+            if (files::exists(flags + L"no-touch-turn")) touchTurn_ = 0;
+            else if (files::exists(flags + L"touch-turn")) touchTurn_ = 1;
+            else {
+#if defined(_M_ARM64)
+                touchTurn_ = platform::isMobile() ? 1 : 0;
+#else
+                touchTurn_ = 0;
+#endif
+            }
+            if (touchTurn_ > 0)
+                shellLog::write("player: touches are turned by the display's rotation (Windows 10 Mobile's ARM64 builds give them on the "
+                                "panel's natural axes; the flag no-touch-turn keeps them as Windows gives them)");
+        }
+        if (rotation == 0 || w <= 0 || h <= 0) return position;
+        if (!touchTurn_ && platform::isMobile() && !touchTurnSeen_ &&
+            (position.X > w + 2.0f || position.Y > h + 2.0f || position.X < -2.0f || position.Y < -2.0f)) {
+            touchTurnSeen_ = true;
+            if (!files::exists(platform::localStateDirectory() + L"\\flags\\no-touch-turn")) {
+                touchTurn_ = 1;
+                shellLog::write(format("player: a touch came at %.0f,%.0f, outside the %.0fx%.0f DIPs of the turned window: Windows gives "
+                                       "touches on the panel's natural axes here, and they are turned from now on",
+                                       double(position.X), double(position.Y), double(w), double(h)));
+            }
+        }
+        if (touchTurn_ <= 0) return position;
+        // On the natural axes the layer is h wide and w tall (a quarter turn) or w by h (a half turn).
+        switch (rotation) {
+        case 1: return Point(position.Y, h - position.X);  // Landscape: the panel's top is the window's left
+        case 3: return Point(w - position.Y, position.X);  // LandscapeFlipped
+        case 2: return Point(w - position.X, h - position.Y);
+        default: return position;
+        }
     }
 
     void send(int phase, int id, Point position) {
@@ -2045,6 +2091,8 @@ private:
     // The surface as the app was last told of it (start, followWindow), and what it follows the window with: the pixels for
     // a DIP of the window and the density as at the start, and the display's scale then.
     int surfaceW_ = 0, surfaceH_ = 0, surfaceDpi_ = 0, rotation_ = 0;
+    int touchTurn_ = -1;                        // touches turned by the display's rotation (upright): -1 not yet decided
+    bool touchTurnSeen_ = false;                // a touch outside the turned window was looked for and seen
     double pixelsPerDip_ = 0, density_ = 0, startScale_ = 0;
     int cap_ = 0;                          // the render cap the app was started with (a game's surface keeps within it)
     double windowW_ = 0, windowH_ = 0;     // the window that surface was made of, in DIPs
