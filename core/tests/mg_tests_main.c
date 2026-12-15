@@ -260,6 +260,10 @@ static int load_mode(int argc, char **argv)
     if (getenv("MG_TESTS_LOAD_LIBS") && !mg_ld_add_apk(getenv("MG_TESTS_LOAD_LIBS")))
         printf("%s: not an APK the libraries can be taken from\n", getenv("MG_TESTS_LOAD_LIBS"));
     mg_ld_set_verbosity(2);
+#if MG_ARCH_ARM64
+    /* MG_TESTS_LOAD_VIRTUAL_X18=1: x18 made virtual in the libraries that write it (arm64/mg_x18_arm64.c), as on Windows. */
+    if (getenv("MG_TESTS_LOAD_VIRTUAL_X18")) mg_patch_set_virtual_x18(1);
+#endif
     mg_ld_add_search_dir(argv[2]);
     /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library's JNI_OnLoad run
        after its constructors, as System.loadLibrary runs it, with that runtime's JavaVM (a protection unpacks its code there). */
@@ -283,6 +287,59 @@ static int load_mode(int argc, char **argv)
             if (getenv("MG_TESTS_LOAD_NO_INIT")) continue;
         }
 #endif
+        /*
+         * MG_TESTS_LOAD_CODE_DUMP=PREFIX: the library as the loader left it, before its constructors -- its image from its base
+         * to the end of its last segment in PREFIX.image, each island it has (its patches' pieces: the virtual x18's among
+         * them) in PREFIX.island<k>, and their addresses in PREFIX.txt -- for tools/x18-verify.py, which checks every
+         * instruction the rewriting changed against the file's. With MG_TESTS_LOAD_NO_INIT its constructors are not run.
+         */
+        if (getenv("MG_TESTS_LOAD_CODE_DUMP")) {
+            const char *prefix = getenv("MG_TESTS_LOAD_CODE_DUMP");
+            char *name = mg_sprintf("%s.txt", prefix);
+            FILE *t = fopen(name, "w"), *f;
+            static u8 zeros[MG_PAGE], copy[MG_PAGE];
+            u8 *page, *base = (u8 *)mg_ld_lib_base(lib);
+            size_t size = mg_ld_lib_span(lib);
+            int k;
+            free(name);
+            name = mg_sprintf("%s.image", prefix);
+            f = fopen(name, "wb");
+            free(name);
+            for (page = base; f && page < base + size; page += MG_PAGE) {
+                bool committed = false, in_load = false;
+                int prot = -1;
+                /* (A page of a PT_LOAD not yet committed is a shared text's, filled as it is touched: read, it is filled.) */
+                for (k = 0; k < lib->phnum && !in_load; k++)
+                    in_load = lib->phdr[k].p_type == PT_LOAD && (mg_addr)(page - base) + MG_PAGE > lib->phdr[k].p_vaddr &&
+                              (mg_addr)(page - base) < lib->phdr[k].p_vaddr + lib->phdr[k].p_memsz;
+                /* (Copied first: the kernel's write() of a page not yet filled fails, where a read of it here fills it.) */
+                memcpy(copy, (mg_mem_page_state(page, &committed, &prot) && committed && prot != MG_PROT_NONE) || in_load ? page : zeros, MG_PAGE);
+                fwrite(copy, 1, MG_PAGE, f);
+            }
+            if (f) fclose(f);
+            if (t) {
+                u32 where = 1, offset = 0;
+                /* (Where the pieces find the guest's thread block: 1 TPIDR_EL0 itself, 0 a word at TPIDR_EL0 + offset.) */
+                if (!mg_guest_tp_native()) mg_guest_tp_where(&where, &offset);
+                fprintf(t, "base %llx %llx\ntp %u %u\n", (unsigned long long)(mg_addr)base, (unsigned long long)size, (unsigned)where,
+                        (unsigned)offset);
+            }
+            for (k = 0; k < 2; k++) {
+                if (!lib->island[k] || !lib->island_used[k]) continue;
+                name = mg_sprintf("%s.island%d", prefix, k);
+                f = fopen(name, "wb");
+                free(name);
+                if (f) {
+                    fwrite(lib->island[k], 1, lib->island_used[k], f);
+                    fclose(f);
+                }
+                if (t) fprintf(t, "island%d %llx %llx\n", k, (unsigned long long)(mg_addr)lib->island[k], (unsigned long long)lib->island_used[k]);
+            }
+            if (t) fclose(t);
+            printf("%s: its image and islands before its constructors written to %s.*\n", argv[i], prefix);
+            fflush(stdout);
+            if (getenv("MG_TESTS_LOAD_NO_INIT")) continue;
+        }
         mg_ld_init(lib);
         last = lib;
         /* MG_TESTS_LOAD_DUMP=FILE: its image as its constructors left it -- what a library that unpacks its own code made of

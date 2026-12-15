@@ -18,6 +18,9 @@
  *                         of libunity.so's unwind tables that write x18 have no other -- and every register back in io,
  *                         x18's result in io[18]
  *   t_x18_switch(i)       a jump table dispatched by br x18, clang's way: 100 + i for 0..4, -1 else
+ *   t_x18_switch2(i)      the same with the table's address in x18 and its entry loaded elsewhere, FreeType's way in
+ *                         libminecraftpe.so: 199 + i for 1..5, -1 else
+ *   t_x18_switch3(i)      clang's way with x18 the index, loaded over: 299 + i for 1..5, -1 else
  *   t_x18_jump(i)         br x18 to an address made by adr and add, no table: 7 + i for 0, 1
  *   t_x18_call(fn, arg)   blr x18: fn(arg); t_x18_tail(fn, arg) the same by ret x18 to fn, as a tail call
  *   t_x18_middle(i)       a branch into the middle of what is rewritten: 101 for 0, 111 else
@@ -168,6 +171,44 @@ __asm__(".text\n"
         ".size t_x18_switch, .-t_x18_switch\n"
         ".section .rodata\n  .p2align 2\n"
         "t_x18_table: .word 10b - t_x18_table, 11b - t_x18_table, 12b - t_x18_table, 13b - t_x18_table, 14b - t_x18_table\n"
+        ".text\n"
+
+        /*
+         * The same with the table's address in x18 itself and the entry loaded into another register, other loads between,
+         * as FreeType's switches in Minecraft's libminecraftpe.so (1.14.60, +0x37327f4 and +0x44d1ef4) have it.
+         */
+        ".globl t_x18_switch2\n.type t_x18_switch2, %function\n"
+        "t_x18_switch2:\n"
+        "  sub w9, w0, #1\n  cmp w9, #4\n  b.hi 29f\n"
+        "  adrp x18, t_x18_table2\n  add x18, x18, :lo12:t_x18_table2\n"
+        "  ldrsw x0, [x18, x9, lsl #2]\n  ldrb w10, [x18]\n  ldrb w11, [x18, #1]\n"
+        "  add x18, x0, x18\n  br x18\n"
+        "20: mov x0, #200\n  ret\n"
+        "21: mov x0, #201\n  ret\n"
+        "22: mov x0, #202\n  ret\n"
+        "23: mov x0, #203\n  ret\n"
+        "24: mov x0, #204\n  ret\n"
+        "29: mov x0, #-1\n  ret\n"
+        ".size t_x18_switch2, .-t_x18_switch2\n"
+        ".section .rodata\n  .p2align 2\n"
+        "t_x18_table2: .word 20b - t_x18_table2, 21b - t_x18_table2, 22b - t_x18_table2, 23b - t_x18_table2, 24b - t_x18_table2\n"
+        ".text\n"
+
+        /* And clang's with x18 the index too, loaded over (FreeType's +0x44bc9c0 there). */
+        ".globl t_x18_switch3\n.type t_x18_switch3, %function\n"
+        "t_x18_switch3:\n"
+        "  sub w18, w0, #1\n  cmp w18, #4\n  b.hi 39f\n"
+        "  adrp x9, t_x18_table3\n  add x9, x9, :lo12:t_x18_table3\n"
+        "  ldrsw x18, [x9, x18, lsl #2]\n  add x18, x18, x9\n  br x18\n"
+        "30: mov x0, #300\n  ret\n"
+        "31: mov x0, #301\n  ret\n"
+        "32: mov x0, #302\n  ret\n"
+        "33: mov x0, #303\n  ret\n"
+        "34: mov x0, #304\n  ret\n"
+        "39: mov x0, #-1\n  ret\n"
+        ".size t_x18_switch3, .-t_x18_switch3\n"
+        ".section .rodata\n  .p2align 2\n"
+        "t_x18_table3: .word 30b - t_x18_table3, 31b - t_x18_table3, 32b - t_x18_table3, 33b - t_x18_table3, 34b - t_x18_table3\n"
         ".text\n"
 
         /* br x18 with no table: the trap. */

@@ -12150,10 +12150,10 @@ static void test_virtual_x18(void)
     say("  %u instructions rewritten (%u only read x18), %u exclusive sequences, %u jump tables, %u traps, %u leading runs of "
         "neighbours in one piece, %u left, %u in doubt, %u bytes of island", st.x18_rewritten, st.x18_reads, st.x18_seqs, st.x18_tables,
         st.x18_traps, st.x18_runs, st.x18_left, st.x18_doubt, st.x18_island);
-    CHECK_INT(st.x18_rewritten, 215);
-    CHECK_INT(st.x18_rewritten - st.x18_reads, 119);
+    CHECK_INT(st.x18_rewritten, 227);
+    CHECK_INT(st.x18_rewritten - st.x18_reads, 125);
     CHECK_INT(st.x18_seqs, 2);
-    CHECK_INT(st.x18_tables, 1);
+    CHECK_INT(st.x18_tables, 3);
     CHECK_INT(st.x18_traps, 2);
     CHECK(st.x18_runs > 100);
     CHECK_INT(st.x18_left, 0);
@@ -12178,6 +12178,8 @@ static void test_virtual_x18(void)
     CHECK_INT(x18_forms(vx, out, want), 0);
     CHECK_INT(x18_allregs(vx), 0);
     for (i = -1; i < 6; i++) CHECK_INT(FN(vx, long (*)(long), "t_x18_switch")(i), i >= 0 && i <= 4 ? 100 + i : -1);
+    for (i = -1; i < 7; i++) CHECK_INT(FN(vx, long (*)(long), "t_x18_switch2")(i), i >= 1 && i <= 5 ? 199 + i : -1);
+    for (i = -1; i < 7; i++) CHECK_INT(FN(vx, long (*)(long), "t_x18_switch3")(i), i >= 1 && i <= 5 ? 299 + i : -1);
     CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(0), 7);
     CHECK_INT(FN(vx, long (*)(long), "t_x18_jump")(1), 8);
     CHECK_INT(FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), 21), 42);
@@ -12215,6 +12217,8 @@ static void test_virtual_x18(void)
             if (x18_forms(vx, out, want)) bad++;
             if (x18_allregs(vx)) bad++;
             if (FN(vx, long (*)(long), "t_x18_switch")(k % 5) != 100 + k % 5) bad++;
+            if (FN(vx, long (*)(long), "t_x18_switch2")(1 + k % 5) != 200 + k % 5) bad++;
+            if (FN(vx, long (*)(long), "t_x18_switch3")(1 + k % 5) != 300 + k % 5) bad++;
             if (FN(vx, long (*)(long), "t_x18_jump")(k & 1) != 7 + (k & 1)) bad++;
             if (FN(vx, long (*)(void *, long), "t_x18_call")(SYM(vx, "t_x18_twice"), k) != 2 * k) bad++;
             if (FN(vx, long (*)(long), "t_x18_middle")(k & 1) != ((k & 1) ? 111 : 101)) bad++;

@@ -51,7 +51,8 @@
  *   - blr x18: x16 given the slot's value and x30 the site's return address (adrp, add), then `br x16` -- x16 is free at
  *     a call by AAPCS64, whose veneers may take it there;
  *   - br x18 and ret x18: a jump table's dispatch where one is recognised (clang's `ldrsw x18, [xB, xI, lsl #2]; add
- *     x18, x18, xB; br x18`, its table found by the adrp and add, or adr, of xB and its length by the `cmp wI, #n` before): the
+ *     x18, x18, xB; br x18`, or `ldrsw xT, [x18, xI, lsl #2]; add x18, xT, x18` with the table's address in x18, its
+ *     table found by the adrp and add, or adr, of xB and its length by the `cmp wI, #n` before): the
  *     island compares the slot's value with each of the table's targets by subtraction and cbz -- no flags -- and
  *     branches to the one it is; any other value, and any other br x18, is `udf #0xa7`, where the fault handler sends
  *     the thread to the slot's value (mg_patch_x18_fault), every register as it was: correct, and slow;
@@ -1127,35 +1128,43 @@ static int cmp_addr(const void *a, const void *b)
 
 /*
  * The targets of the jump table the br x18 at `at` (from base; its function's code from `lo`) dispatches by, as clang
- * makes the dispatch: `ldrsw x18, [xB, xI, lsl #2]; add x18, x18, xB; br x18` (other instructions among them), the table
- * at xB from an adrp and an add before (or the adr lld relaxes them into), its length from the `cmp wI, #n` before the load. Sorted, each once, each within
+ * makes the dispatch: `ldrsw x18, [xB, xI, lsl #2]; add x18, x18, xB; br x18` (other instructions among them), or with
+ * the table's address in x18 and the entry loaded into another register (`ldrsw xT, [x18, xI, lsl #2]; add x18, xT,
+ * x18`), the table at xB from an adrp and an add before (or the adr lld relaxes them into), its length from the `cmp wI,
+ * #n` before the load. Sorted, each once, each within
  * a megabyte of the br; how many, 0 where none is recognised. Nothing depends on it being right: a value of x18 the island
  * does not find among them goes to the trap, which goes where x18 says.
  */
 static int jump_table(const mg_x18_pass *c, u32 at, u32 lo, mg_addr *out, int cap)
 {
     const mg_lib *lib = c->lib;
-    u32 k, rb = 32, ri = 32, n = 0, ld = 0, table = 0, w, i;
+    u32 k, rb = 32, ri = 32, ra = 32, n = 0, ld = 0, table = 0, w, i;
     bool added = false;
     int m = 0, j;
-    for (k = 1; k <= 8 && !ld && at >= lo + 4 * k; k++) {
+    for (k = 1; k <= 12 && !ld && at >= lo + 4 * k; k++) {
         w = orig(c, at - 4 * k);
         if (!added) {
-            if ((w & 0xFFE0FC00u) == 0x8B000000u && (w & 31u) == 18u) {            /* add x18, x18, xB */
-                u32 x = reg_at(w, 5), y = reg_at(w, 16);
-                if (x == 18u && y != 18u) rb = y;
-                else if (y == 18u && x != 18u) rb = x;
-                else return 0;
+            if ((w & 0xFFE0FC00u) == 0x8B000000u && (w & 31u) == 18u) {            /* add x18, xA, xC */
+                ra = reg_at(w, 5);
+                rb = reg_at(w, 16);
+                if (ra == rb) return 0;
                 added = true;
             } else if (writes_reg(w, 18)) {
                 return 0;
             }
             continue;
         }
-        if ((w & 0xFFE0FC00u) == 0xB8A07800u && (w & 31u) == 18u && reg_at(w, 5) == rb) {    /* ldrsw x18, [xB, xI, lsl #2] */
+        /*
+         * ldrsw xT, [xB, xI, lsl #2], where the add's two are T and B: clang's `ldrsw x18, [xB, ...]; add x18, x18, xB`,
+         * or the table's address in x18 itself, as FreeType's in Minecraft's libminecraftpe.so has it (`adrp x18; add x18,
+         * x18, #lo; ldrsw x0, [x18, x9, lsl #2]; ...; add x18, x0, x18`).
+         */
+        if ((w & 0xFFE0FC00u) == 0xB8A07800u &&
+            (((w & 31u) == ra && reg_at(w, 5) == rb) || ((w & 31u) == rb && reg_at(w, 5) == ra))) {
+            rb = reg_at(w, 5);
             ri = reg_at(w, 16);
             ld = k;
-        } else if (writes_reg(w, 18) || writes_reg(w, rb)) {
+        } else if (writes_reg(w, ra) || writes_reg(w, rb)) {
             return 0;
         }
     }
