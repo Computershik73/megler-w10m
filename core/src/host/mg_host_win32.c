@@ -7192,6 +7192,19 @@ bool mg_host_setenv(const char *name, const char *value)
     return ok != 0;
 }
 
+bool mg_host_getenv(const char *name, char *out, size_t size)
+{
+    wchar_t *n = wide_of(name), value[512];
+    DWORD got = GetEnvironmentVariableW(n, value, 512);
+    free(n);
+    if (!got || got >= 512 || !size) return false;
+    if (!WideCharToMultiByte(CP_UTF8, 0, value, -1, out, (int)size, NULL, NULL)) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
+
 /* -------------------------------------------- the host DLLs' standard error */
 
 /* The pipe the DLLs loaded meanwhile take as their standard error, its reading end, and what it was before. */

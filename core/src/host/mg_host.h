@@ -1090,6 +1090,11 @@ MG_HOSTAPI void *mg_dl_open_file(const char *path);
  */
 MG_HOSTAPI bool mg_host_setenv(const char *name, const char *value);
 /*
+ * The host process's environment variable `name` into `out` (UTF-8, at most `size` bytes with its end): false where it is
+ * not set, or longer. What a host DLL said there for the log: ANGLE's way of writing uniforms (ndk/mg_egl.c).
+ */
+MG_HOSTAPI bool mg_host_getenv(const char *name, char *out, size_t size);
+/*
  * The host's standard error, for the DLLs loaded between _begin and _end, made a pipe whose lines go into the log, each
  * as "<prefix><line>" (at most 2000 of them a process; those after, counted). A DLL whose C runtime is linked into it
  * takes the standard handles as it loads, and an app's process has none: what Mesa's freedreno says of its errors was
