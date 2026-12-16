@@ -1383,6 +1383,9 @@ void mg_bionic_fast_cores_start(void)
     return;
 #endif
     mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (some cores are faster here; the flag no-fast-cores keeps it off)");
+    if (mg_flag("fast-cores-hard"))
+        mg_info(mg_host_fast_cores_hard() ? "cores: the flag fast-cores-hard: those threads are kept on the fastest cores alone (an affinity mask, not a wish of CPU sets)"
+                                          : "cores: the flag fast-cores-hard: no mask of the fastest cores here, CPU sets as before");
     t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
     if (t) mg_thread_detach(t);
 }

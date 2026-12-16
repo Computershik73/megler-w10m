@@ -1538,6 +1538,9 @@ static ULONG g_fast_sets[64];
 static ULONG g_fast_count;
 static thread_cpu_sets_fn g_set_thread_sets;
 static volatile LONG g_fast_asked;
+/* The fastest class's logical processors as an affinity mask, for the flag fast-cores-hard (mg_host_fast_cores_hard). */
+static DWORD_PTR g_fast_class_mask;
+static volatile LONG g_fast_hard;
 
 static void fast_cores_ask(void)
 {
@@ -1584,7 +1587,11 @@ static void fast_cores_ask(void)
             for (at = 0; at + 24 <= size && n < 64;) {
                 DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
                 if (!len) break;
-                if (type == 0 && buf[at + 18] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                if (type == 0 && buf[at + 18] == best) {
+                    g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    if (buf[at + 14] < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0)
+                        g_fast_class_mask |= (DWORD_PTR)1 << buf[at + 14];
+                }
                 at += len;
             }
             mg_info("host: the fastest cores are the %lu of efficiency class %u (of classes %u to %u)", (unsigned long)n, (unsigned)best,
@@ -1666,10 +1673,10 @@ static MG_NOINLINE ULONG64 clock_chain(ULONG64 x, ULONG64 key, ULONG iterations)
 
 /*
  * The clock a thread running on the calling thread's core gets, in MHz: the fastest of 8 runs of the chain of 64 000
- * operations each (32 us at 2 GHz), after 5 ms of it, so that a core woken from idle has been asked to go faster
- * and a run Windows cut into for another thread does not count. 0 where the counter says nothing.
+ * operations each (32 us at 2 GHz), after `warm` seconds of it, so that a core woken from idle has been asked to go
+ * faster and a run Windows cut into for another thread does not count. 0 where the counter says nothing.
  */
-static ULONG measured_mhz(void)
+static ULONG measured_mhz(double warm)
 {
     static volatile ULONG64 sink;
     LARGE_INTEGER freq, a, b;
@@ -1681,7 +1688,7 @@ static ULONG measured_mhz(void)
     do { /* the warm-up */
         x = clock_chain(x, key, 2000);
         QueryPerformanceCounter(&b);
-    } while ((double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart < 0.005);
+    } while ((double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart < warm);
     for (run = 0; run < 8; run++) {
         double seconds;
         QueryPerformanceCounter(&a);
@@ -1724,7 +1731,7 @@ bool mg_host_core_clocks(char *out, size_t size)
             DWORD_PTR was = affinity(GetCurrentThread(), (DWORD_PTR)1 << cores[i].number);
             if (was) {
                 Sleep(0); /* onto that core */
-                mhz = measured_mhz();
+                mhz = measured_mhz(0.005);
                 affinity(GetCurrentThread(), was);
             }
         }
@@ -1947,6 +1954,24 @@ bool mg_host_has_fast_cores(void)
     return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
 }
 
+bool mg_host_fast_cores_hard(void)
+{
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    SYSTEM_INFO si;
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (!g_set_affinity) g_set_affinity = kernel ? (thread_affinity_fn)(void *)GetProcAddress(kernel, "SetThreadAffinityMask") : NULL;
+    if (!g_any_mask) {
+        GetNativeSystemInfo(&si);
+        g_any_mask = si.dwNumberOfProcessors >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << si.dwNumberOfProcessors) - 1);
+    }
+    if (!g_set_affinity || !(g_fast_class_mask || g_fast_mask)) return false;
+    InterlockedExchange(&g_fast_hard, 1);
+    return true;
+}
+
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {
     HANDLE h;
@@ -1954,6 +1979,15 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     if (!InterlockedExchange(&g_fast_asked, 1)) {
         fast_cores_ask();
         if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (g_fast_hard) {
+        DWORD_PTR mask = on ? (g_fast_class_mask ? g_fast_class_mask : g_fast_mask) : g_any_mask;
+        if (!t || t->id == GetCurrentThreadId()) return g_set_affinity(GetCurrentThread(), mask) != 0;
+        h = self_take(t);
+        if (!h) return false;
+        ok = g_set_affinity(h, mask) != 0;
+        self_give(t);
+        return ok != 0;
     }
     if ((!g_fast_count || !g_set_thread_sets) && g_fast_mask && g_set_affinity) {
         if (!t || t->id == GetCurrentThreadId()) return g_set_affinity(GetCurrentThread(), on ? g_fast_mask : g_any_mask) != 0;

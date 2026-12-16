@@ -280,6 +280,13 @@ MG_HOSTAPI u64 mg_thread_cpu_ns(mg_thread *t);
 MG_HOSTAPI bool mg_thread_prefer_fast_cores(mg_thread *t, bool on);
 /* Whether some cores are faster than others and can be chosen (mg_thread_prefer_fast_cores does something). */
 MG_HOSTAPI bool mg_host_has_fast_cores(void);
+/*
+ * From now on mg_thread_prefer_fast_cores keeps a thread on the fastest cores with SetThreadAffinityMask -- only there --
+ * where it gave Windows the thread's CPU sets, which Windows takes as a wish: a phone's heterogeneous scheduler may still
+ * run it on the slow cores (the Lumia 950 XL's arm64 port: the big cores unparked only above 90% of the little ones). The
+ * flag fast-cores-hard. False where there is no such mask (one class of cores, or no affinity on the host).
+ */
+MG_HOSTAPI bool mg_host_fast_cores_hard(void);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
