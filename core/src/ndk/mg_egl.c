@@ -3056,9 +3056,12 @@ static void turn_lock(gl_turn *g, turn_thread *t)
     }
 }
 
-static void turn_begin(void)
+/*
+ * (Of the thread `t`, the calling thread's own: the thunks find it once for each call -- each reach of a thread-local
+ * variable of the core's is a call into the host, ndk/mg_crt_bridge.c's -- and give it on.)
+ */
+static void turn_begin_of(turn_thread *t)
 {
-    turn_thread *t = &t_turn;
     gl_turn *g;
     if (t->depth++) return;
     g = turn_of(t->dpy);
@@ -3080,9 +3083,8 @@ static void turn_begin(void)
     if (t->ctx && g->last != t->ctx) turn_refresh(t, g);
 }
 
-static void turn_end(void)
+static void turn_end_of(turn_thread *t)
 {
-    turn_thread *t = &t_turn;
     if (--t->depth) return;
     if (t->loose) {
         mg_atomic_add(&t->loose->loose, -1);
@@ -3094,6 +3096,9 @@ static void turn_end(void)
         mg_lock_release(&g->lock);
     }
 }
+
+static void turn_begin(void) { turn_begin_of(&t_turn); }
+static void turn_end(void) { turn_end_of(&t_turn); }
 
 /*
  * Before a make-current of `ctx` on `d` (inside turn_begin): a second thread with a context of the display current turns
@@ -3523,14 +3528,14 @@ static void *turn_enter(mg_addr lr, u32 slot)
     }
     if (t->depth < TURN_DEPTH) t->lr[t->depth] = lr;
     else mg_err("egl: calls of EGL and OpenGL ES %d deep, one inside another, on one thread: the deepest cannot return", t->depth);
-    turn_begin();
+    turn_begin_of(t);
     return g_turn_target[slot];
 }
 
 static mg_addr turn_leave(void)
 {
     turn_thread *t = &t_turn;
-    turn_end();
+    turn_end_of(t);
     return t->depth < TURN_DEPTH ? t->lr[t->depth] : 0;
 }
 
