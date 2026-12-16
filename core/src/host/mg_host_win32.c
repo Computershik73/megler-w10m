@@ -1554,23 +1554,37 @@ static void fast_cores_ask(void)
     info(NULL, 0, &size, GetCurrentProcess(), 0);
     if (!size || !(buf = (BYTE *)malloc(size))) return;
     if (info(buf, size, &size, GetCurrentProcess(), 0)) {
-        /* SYSTEM_CPU_SET_INFORMATION: Size (DWORD), Type (DWORD), then CpuSet: Id, Group (WORD), LogicalProcessorIndex,
-           CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass (BYTEs) ... */
+        /*
+         * SYSTEM_CPU_SET_INFORMATION: Size (DWORD), Type (DWORD), then CpuSet: Id (DWORD, +8), Group (WORD, +12),
+         * LogicalProcessorIndex (+14), CoreIndex (+15), LastLevelCacheIndex (+16), NumaNodeIndex (+17), EfficiencyClass
+         * (+18), AllFlags (+19: Parked 1, Allocated 2, AllocatedToTargetProcess 4, RealTime 8) ... Every set counts, parked
+         * or not: which cores are parked or idled by the power driver changes from moment to moment (the Lumia 950 XL's
+         * arm64 port idles one or two of its Cortex-A57s at times), the class does not. (Until 0.1.0.912 the flags were
+         * read for the class: there the parked cores were taken for the fastest.)
+         */
+        char said[600];
+        size_t used = 0;
+        said[0] = 0;
         for (at = 0; at + 24 <= size;) {
             DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
             if (!len) break;
             if (type == 0) {
-                BYTE cls = buf[at + 8 + 4 + 2 + 5];
+                BYTE cls = buf[at + 18], flags = buf[at + 19];
                 if (cls > best) best = cls;
                 if (cls < worst) worst = cls;
+                if (used + 40 < sizeof(said))
+                    used += (size_t)snprintf(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
+                                             (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
+                                             flags & 2 ? " allocated" : "");
             }
             at += len;
         }
+        mg_info("host: the cores' CPU sets (logical processor, efficiency class, parked now): %s", said);
         if (best > worst) {
             for (at = 0; at + 24 <= size && n < 64;) {
                 DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
                 if (!len) break;
-                if (type == 0 && buf[at + 8 + 4 + 2 + 5] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                if (type == 0 && buf[at + 18] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                 at += len;
             }
             mg_info("host: the fastest cores are the %lu of efficiency class %u (of classes %u to %u)", (unsigned long)n, (unsigned)best,
@@ -1603,7 +1617,7 @@ static void fast_cores_ask(void)
                     DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
                     BYTE logical;
                     if (!len) break;
-                    logical = buf[at + 8 + 4 + 2];
+                    logical = buf[at + 14];
                     if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                     at += len;
                 }
