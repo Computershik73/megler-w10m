@@ -1758,6 +1758,91 @@ int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, si
     }
     return found;
 }
+#elif defined(_M_X64) || defined(_M_ARM64)
+/*
+ * The same on x64 and ARM64 (trace-profile-stacks): RtlVirtualUnwind on the copy, sp and the frame pointer (rbp, x29) moved
+ * into it before each step and back after. A frame of code with no unwinding table (the core's ELF, an app's library) ends
+ * the walk, but for the one the thread was stopped in: a leaf, whose caller is at [rsp] on x64, in lr on ARM64.
+ */
+typedef PRUNTIME_FUNCTION(WINAPI *lookup_fn)(DWORD64, PDWORD64, void *);
+typedef PEXCEPTION_ROUTINE(WINAPI *unwind_fn)(DWORD, DWORD64, DWORD64, PRUNTIME_FUNCTION, PCONTEXT, PVOID *, PDWORD64, void *);
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    static lookup_fn lookup;
+    static unwind_fn unwind;
+    static volatile LONG asked;
+    CONTEXT c;
+    const DWORD64 lo = at, hi = at + (DWORD64)len, copy = (DWORD64)(mg_addr)stack;
+    int found = 0, step, i;
+    if (!InterlockedExchange(&asked, 1)) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        lookup = ntdll ? (lookup_fn)(void *)GetProcAddress(ntdll, "RtlLookupFunctionEntry") : NULL;
+        unwind = ntdll ? (unwind_fn)(void *)GetProcAddress(ntdll, "RtlVirtualUnwind") : NULL;
+    }
+    if (!lookup || !unwind || !regs || !stack || regs->sp < lo || regs->sp >= hi) return 0;
+    memset(&c, 0, sizeof(c));
+#if defined(_M_X64)
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    c.Rax = regs->r[0], c.Rcx = regs->r[1], c.Rdx = regs->r[2], c.Rbx = regs->r[3], c.Rbp = regs->r[4], c.Rsi = regs->r[5];
+    c.Rdi = regs->r[6], c.R8 = regs->r[7], c.R9 = regs->r[8], c.R10 = regs->r[9], c.R11 = regs->r[10], c.R12 = regs->r[11];
+    c.R13 = regs->r[12], c.R14 = regs->r[13], c.R15 = regs->r[14];
+    c.Rsp = regs->sp;
+    c.Rip = regs->pc;
+    c.EFlags = regs->flags;
+#define UW_SP c.Rsp
+#define UW_FP c.Rbp
+#define UW_PC c.Rip
+#else
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    for (i = 0; i < 29; i++) c.X[i] = regs->r[i];
+    c.Fp = regs->r[29];
+    c.Lr = regs->r[30];
+    c.Sp = regs->sp;
+    c.Pc = regs->pc;
+    c.Cpsr = regs->flags;
+#define UW_SP c.Sp
+#define UW_FP c.Fp
+#define UW_PC c.Pc
+#endif
+    (void)i;
+    for (step = 0; step <= max && found < max; step++) {
+        DWORD64 base = 0, pc = UW_PC, frame = 0;
+        PVOID handler_data = NULL;
+        PRUNTIME_FUNCTION f;
+        /* (A caller's return address is just after its call: looked up a byte -- an instruction on ARM64 -- before.) */
+#if defined(_M_X64)
+        f = lookup(step ? pc - 1 : pc, &base, NULL);
+#else
+        f = lookup(step ? pc - 4 : pc, &base, NULL);
+#endif
+        if (!f) {
+            if (step) break;
+#if defined(_M_X64)
+            if (c.Rsp < lo || c.Rsp + 8 > hi) break;
+            c.Rip = *(const DWORD64 *)(copy + (c.Rsp - lo));
+            c.Rsp += 8;
+#else
+            c.Pc = c.Lr;
+#endif
+        } else {
+            DWORD64 sp = UW_SP, fp = UW_FP;
+            if (sp < lo || sp >= hi) break;
+            UW_SP = copy + (sp - lo);
+            if (fp >= lo && fp < hi) UW_FP = copy + (fp - lo);
+            unwind(0 /* UNW_FLAG_NHANDLER */, base, pc, f, &c, &handler_data, &frame, NULL);
+            if (UW_SP < copy || UW_SP > copy + len) break;
+            UW_SP = lo + (UW_SP - copy);
+            if (UW_FP >= copy && UW_FP < copy + len) UW_FP = lo + (UW_FP - copy);
+        }
+        if (!UW_PC || UW_PC == pc) break;
+        out[found++] = (mg_addr)UW_PC;
+    }
+#undef UW_SP
+#undef UW_FP
+#undef UW_PC
+    return found;
+}
 #else
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {

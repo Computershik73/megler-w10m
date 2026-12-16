@@ -511,6 +511,17 @@ static void *angle(const char *name)
                 if (!g_mesa_loaded) mg_warn("egl: Mesa's freedreno was asked for, ANGLE instead: %s", why);
             }
             if (!g_mesa_loaded) {
+                /*
+                 * Two ways of Megler's ANGLE chosen by flags, to compare a phone's driver with and without them, or
+                 * should an app draw wrong with one: angle-no-buffers-alone (angle/0010 off: a change of the vertex
+                 * attributes' buffers alone taken as any change of them, the input layout and the shaders synced
+                 * again) and angle-uniforms-mapped (angle/0011: the uniforms' constant buffers dynamic, written with
+                 * Map(WRITE_DISCARD) and not UpdateSubresource). ANGLE reads each once, from the environment.
+                 */
+                if (mg_flag("angle-no-buffers-alone") && mg_host_setenv("MEGLER_ANGLE_NO_BUFFERS_ALONE", "1"))
+                    mg_info("egl: the flag angle-no-buffers-alone: ANGLE syncs its input layout and shaders at any change of the vertex attributes");
+                if (mg_flag("angle-uniforms-mapped") && mg_host_setenv("MEGLER_ANGLE_UNIFORMS_MAPPED", "1"))
+                    mg_info("egl: the flag angle-uniforms-mapped: ANGLE writes the uniforms' constant buffers with Map(WRITE_DISCARD)");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
                 if (!g_lib_egl || !g_lib_gles)
@@ -3186,9 +3197,12 @@ static void turn_lock(gl_turn *g, turn_thread *t)
     }
 }
 
-static void turn_begin(void)
+/*
+ * (Of the thread `t`, the calling thread's own: the thunks find it once for each call -- each reach of a thread-local
+ * variable of the core's is a call into the host, ndk/mg_crt_bridge.c's -- and give it on.)
+ */
+static void turn_begin_of(turn_thread *t)
 {
-    turn_thread *t = &t_turn;
     gl_turn *g;
     if (t->depth++) return;
     g = turn_of(t->dpy);
@@ -3210,9 +3224,8 @@ static void turn_begin(void)
     if (t->ctx && g->last != t->ctx) turn_refresh(t, g);
 }
 
-static void turn_end(void)
+static void turn_end_of(turn_thread *t)
 {
-    turn_thread *t = &t_turn;
     if (--t->depth) return;
     if (t->loose) {
         mg_atomic_add(&t->loose->loose, -1);
@@ -3224,6 +3237,9 @@ static void turn_end(void)
         mg_lock_release(&g->lock);
     }
 }
+
+static void turn_begin(void) { turn_begin_of(&t_turn); }
+static void turn_end(void) { turn_end_of(&t_turn); }
 
 /*
  * Before a make-current of `ctx` on `d` (inside turn_begin): a second thread with a context of the display current turns
@@ -3362,19 +3378,305 @@ static u8 *g_turn_code;
 static bool g_turn_tried;
 static mg_lock g_turn_slots_lock = MG_LOCK_INIT;
 
+/*
+ * The flag gl-census: what an app asks of OpenGL ES for a frame, counted -- what a game whose GL thread is busy on ANGLE
+ * makes ANGLE's Direct3D 11 back end do. Every function of EGL's and OpenGL ES's the app calls, by the thunks' slots
+ * (turn_enter: with the turns' thunks only, not on Mesa or with no-gl-turns); and, through wrappers of their own, of its draws
+ * and vertex formats what ANGLE does work of its own on the processor for -- indices of bytes (made 16-bit), triangle fans
+ * and line loops (made lists), indices and vertices in the app's memory (copied for each draw), vertex formats Direct3D has
+ * not (converted), and the uploads of buffers. Every ten seconds, at a swap, each as a number a frame (docs/PERFORMANCE.md,
+ * "A game on ANGLE"). Counted without locks: the counts of two threads that call at once may lose one now and then.
+ */
+#define CENSUS_SLOTS 2560              /* TURN_GUEST + TURN_HOST */
+#define CENSUS_FORMATS 24
+static int g_census = -1;
+static const char *g_census_name[CENSUS_SLOTS];
+static u32 g_census_calls[CENSUS_SLOTS];
+static struct {
+    u64 since;
+    u32 frames;
+    u32 elements, arrays, instanced, ranges;
+    u32 idx_ubyte, idx_ushort, idx_uint, idx_client;
+    u64 indices, vertices;
+    u32 modes[8];                      /* GL_POINTS .. GL_TRIANGLE_FAN */
+    u32 attribs, attrib_client;
+    struct {
+        u32 key, n;
+    } formats[CENSUS_FORMATS];
+    u32 formats_other;
+    u32 data, sub, maps;
+    u64 data_bytes, sub_bytes, map_bytes;
+} CN;
+
+static bool census_wanted(void)
+{
+    if (g_census < 0) g_census = mg_flag("gl-census") ? 1 : 0;
+    return g_census > 0;
+}
+
+typedef void (*fn_cn_get_integer)(u32, i32 *);
+static fn_cn_get_integer h_cn_get_integer;
+
+/* The buffer bound to `binding` now (GL_ARRAY_BUFFER_BINDING, GL_ELEMENT_ARRAY_BUFFER_BINDING); -1 when it cannot be asked. */
+static i32 census_bound(u32 binding)
+{
+    i32 v = -1;
+    if (!h_cn_get_integer) h_cn_get_integer = (fn_cn_get_integer)angle("glGetIntegerv");
+    if (h_cn_get_integer) h_cn_get_integer(binding, &v);
+    return v;
+}
+
+static void census_mode(u32 mode)
+{
+    if (mode < 8) CN.modes[mode]++;
+}
+
+static void census_indices(u32 type, i32 count, const void *indices)
+{
+    if (type == 0x1401) CN.idx_ubyte++;
+    else if (type == 0x1403) CN.idx_ushort++;
+    else if (type == 0x1405) CN.idx_uint++;
+    if (count > 0) CN.indices += (u64)count;
+    if (census_bound(0x8895) == 0 && indices) CN.idx_client++;
+}
+
+typedef void (*fn_cn_arrays)(u32, i32, i32);
+typedef void (*fn_cn_elements)(u32, i32, u32, const void *);
+typedef void (*fn_cn_arrays_inst)(u32, i32, i32, i32);
+typedef void (*fn_cn_elements_inst)(u32, i32, u32, const void *, i32);
+typedef void (*fn_cn_range)(u32, u32, u32, i32, u32, const void *);
+typedef void (*fn_cn_attrib)(u32, i32, u32, u8, i32, const void *);
+typedef void (*fn_cn_attrib_i)(u32, i32, u32, i32, const void *);
+typedef void (*fn_cn_buffer_data)(u32, intptr_t, const void *, u32);
+typedef void (*fn_cn_buffer_sub)(u32, intptr_t, intptr_t, const void *);
+typedef void *(*fn_cn_map)(u32, intptr_t, intptr_t, u32);
+static fn_cn_arrays h_cn_arrays;
+static fn_cn_elements h_cn_elements;
+static fn_cn_arrays_inst h_cn_arrays_inst;
+static fn_cn_elements_inst h_cn_elements_inst;
+static fn_cn_range h_cn_range;
+static fn_cn_attrib h_cn_attrib;
+static fn_cn_attrib_i h_cn_attrib_i;
+static fn_cn_buffer_data h_cn_buffer_data;
+static fn_cn_buffer_sub h_cn_buffer_sub;
+static fn_cn_map h_cn_map;
+
+static void w_cn_arrays(u32 mode, i32 first, i32 count)
+{
+    CN.arrays++;
+    census_mode(mode);
+    if (count > 0) CN.vertices += (u64)count;
+    h_cn_arrays(mode, first, count);
+}
+
+static void w_cn_elements(u32 mode, i32 count, u32 type, const void *indices)
+{
+    CN.elements++;
+    census_mode(mode);
+    census_indices(type, count, indices);
+    h_cn_elements(mode, count, type, indices);
+}
+
+static void w_cn_arrays_inst(u32 mode, i32 first, i32 count, i32 instances)
+{
+    CN.arrays++;
+    CN.instanced++;
+    census_mode(mode);
+    if (count > 0) CN.vertices += (u64)count;
+    h_cn_arrays_inst(mode, first, count, instances);
+}
+
+static void w_cn_elements_inst(u32 mode, i32 count, u32 type, const void *indices, i32 instances)
+{
+    CN.elements++;
+    CN.instanced++;
+    census_mode(mode);
+    census_indices(type, count, indices);
+    h_cn_elements_inst(mode, count, type, indices, instances);
+}
+
+static void w_cn_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
+{
+    CN.elements++;
+    CN.ranges++;
+    census_mode(mode);
+    census_indices(type, count, indices);
+    h_cn_range(mode, start, end, count, type, indices);
+}
+
+/* A vertex format, as type, size, normalized or integer, the stride and the offset modulo 4, and whether in the app's memory. */
+static void census_format(u32 type, i32 size, int kind, i32 stride, const void *ptr)
+{
+    const bool client = census_bound(0x8894) == 0 && ptr;
+    const u32 key = (type & 0xFFFFu) << 16 | ((u32)size & 7u) << 12 | (u32)kind << 10 | ((u32)stride & 3u) << 8 | ((u32)(mg_addr)ptr & 3u) << 6
+                    | (client ? 1u : 0u) << 5;
+    int i;
+    CN.attribs++;
+    if (client) CN.attrib_client++;
+    for (i = 0; i < CENSUS_FORMATS && CN.formats[i].n && CN.formats[i].key != key; i++) {}
+    if (i == CENSUS_FORMATS) {
+        CN.formats_other++;
+        return;
+    }
+    CN.formats[i].key = key;
+    CN.formats[i].n++;
+}
+
+static void w_cn_attrib(u32 index, i32 size, u32 type, u8 normalized, i32 stride, const void *ptr)
+{
+    census_format(type, size, normalized ? 1 : 0, stride, ptr);
+    h_cn_attrib(index, size, type, normalized, stride, ptr);
+}
+
+static void w_cn_attrib_i(u32 index, i32 size, u32 type, i32 stride, const void *ptr)
+{
+    census_format(type, size, 2, stride, ptr);
+    h_cn_attrib_i(index, size, type, stride, ptr);
+}
+
+static void w_cn_buffer_data(u32 target, intptr_t size, const void *data, u32 usage)
+{
+    CN.data++;
+    if (size > 0) CN.data_bytes += (u64)size;
+    h_cn_buffer_data(target, size, data, usage);
+}
+
+static void w_cn_buffer_sub(u32 target, intptr_t offset, intptr_t size, const void *data)
+{
+    CN.sub++;
+    if (size > 0) CN.sub_bytes += (u64)size;
+    h_cn_buffer_sub(target, offset, size, data);
+}
+
+static void *w_cn_map(u32 target, intptr_t offset, intptr_t length, u32 access)
+{
+    CN.maps++;
+    if (length > 0) CN.map_bytes += (u64)length;
+    return h_cn_map(target, offset, length, access);
+}
+
+/* The function named, wrapped for gl-census; NULL for another name (or one ANGLE has not). */
+static void *census_wrap(const char *name)
+{
+#define CN_WRAP(fname, h, type, w)              \
+    if (!strcmp(name, fname)) {                 \
+        if (!h) h = (type)angle(name);          \
+        return h ? (void *)w : NULL;            \
+    }
+    CN_WRAP("glDrawArrays", h_cn_arrays, fn_cn_arrays, w_cn_arrays)
+    CN_WRAP("glDrawElements", h_cn_elements, fn_cn_elements, w_cn_elements)
+    CN_WRAP("glDrawArraysInstanced", h_cn_arrays_inst, fn_cn_arrays_inst, w_cn_arrays_inst)
+    CN_WRAP("glDrawElementsInstanced", h_cn_elements_inst, fn_cn_elements_inst, w_cn_elements_inst)
+    CN_WRAP("glDrawRangeElements", h_cn_range, fn_cn_range, w_cn_range)
+    CN_WRAP("glVertexAttribPointer", h_cn_attrib, fn_cn_attrib, w_cn_attrib)
+    CN_WRAP("glVertexAttribIPointer", h_cn_attrib_i, fn_cn_attrib_i, w_cn_attrib_i)
+    CN_WRAP("glBufferData", h_cn_buffer_data, fn_cn_buffer_data, w_cn_buffer_data)
+    CN_WRAP("glBufferSubData", h_cn_buffer_sub, fn_cn_buffer_sub, w_cn_buffer_sub)
+    CN_WRAP("glMapBufferRange", h_cn_map, fn_cn_map, w_cn_map)
+#undef CN_WRAP
+    return NULL;
+}
+
+static const char *census_type(u32 type)
+{
+    switch (type) {
+    case 0x1400: return "byte";
+    case 0x1401: return "ubyte";
+    case 0x1402: return "short";
+    case 0x1403: return "ushort";
+    case 0x1404: return "int";
+    case 0x1405: return "uint";
+    case 0x1406: return "float";
+    case 0x140B: return "half";
+    case 0x8D61: return "half-oes";
+    case 0x140C: return "fixed";
+    case 0x8368: return "uint-2-10-10-10";
+    case 0x8D9F: return "int-2-10-10-10";
+    default: return "other";
+    }
+}
+
+/* At a swap: once ten seconds have gone by, the window's counts said, a frame's each, and started again. */
+static void census_frame(void)
+{
+    const u64 now = mg_time_monotonic_ns();
+    char line[1000];
+    size_t at;
+    double f;
+    u32 all = 0, i, k;
+    bool said[CENSUS_SLOTS];
+    CN.frames++;
+    if (!CN.since) {
+        memset(g_census_calls, 0, sizeof(g_census_calls));
+        memset(&CN, 0, sizeof(CN));
+        CN.since = now;
+        return;
+    }
+    if (now - CN.since < 10000000000ull) return;
+    f = CN.frames ? (double)CN.frames : 1.0;
+    for (i = 0; i < CENSUS_SLOTS; i++) all += g_census_calls[i];
+    memset(said, 0, sizeof(said));
+    at = (size_t)snprintf(line, sizeof(line), "gl census: %.1f s, %u frames (%.1f a second); a frame: %.0f calls of EGL and OpenGL ES, the most:",
+                          (double)(now - CN.since) / 1e9, (unsigned)CN.frames, (double)CN.frames * 1e9 / (double)(now - CN.since), (double)all / f);
+    for (k = 0; k < 40 && at + 60 < sizeof(line); k++) {
+        int b = -1;
+        for (i = 0; i < CENSUS_SLOTS; i++)
+            if (!said[i] && g_census_calls[i] && (b < 0 || g_census_calls[i] > g_census_calls[b])) b = (int)i;
+        if (b < 0 || (double)g_census_calls[b] / f < 0.5) break;
+        said[b] = true;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s%s %.1f", k ? "," : "", g_census_name[b] ? g_census_name[b] : "?",
+                               b >= TURN_GUEST ? " (the layer's)" : "", (double)g_census_calls[b] / f);
+    }
+    mg_info("%s", line);
+    mg_info("gl census: a frame's draws: %.1f of elements (%.1f of 16-bit indices, %.1f of bytes, %.1f of 32-bit; %.1f with the indices in the app's "
+            "memory; %.0f indices), %.1f of arrays (%.0f vertices), %.1f instanced, %.1f of ranges; points %.1f, lines %.1f, line loops %.1f, line strips "
+            "%.1f, triangles %.1f, triangle strips %.1f, triangle fans %.1f; buffers' data %.1f (%.1f KB), sub data %.1f (%.1f KB), maps %.1f (%.1f KB)",
+            (double)CN.elements / f, (double)CN.idx_ushort / f, (double)CN.idx_ubyte / f, (double)CN.idx_uint / f, (double)CN.idx_client / f,
+            (double)CN.indices / f, (double)CN.arrays / f, (double)CN.vertices / f, (double)CN.instanced / f, (double)CN.ranges / f,
+            (double)CN.modes[0] / f, (double)CN.modes[1] / f, (double)CN.modes[2] / f, (double)CN.modes[3] / f, (double)CN.modes[4] / f,
+            (double)CN.modes[5] / f, (double)CN.modes[6] / f, (double)CN.data / f, (double)CN.data_bytes / 1024.0 / f, (double)CN.sub / f,
+            (double)CN.sub_bytes / 1024.0 / f, (double)CN.maps / f, (double)CN.map_bytes / 1024.0 / f);
+    at = (size_t)snprintf(line, sizeof(line), "gl census: a frame's vertex formats set: %.1f (%.1f in the app's memory), as type x size, stride and offset "
+                                              "modulo 4:", (double)CN.attribs / f, (double)CN.attrib_client / f);
+    for (k = 0; k < CENSUS_FORMATS && at + 90 < sizeof(line); k++) {
+        int b = -1;
+        for (i = 0; i < CENSUS_FORMATS; i++)
+            if (CN.formats[i].n && (b < 0 || CN.formats[i].n > CN.formats[b].n)) b = (int)i;
+        if (b < 0) break;
+        {
+            const u32 key = CN.formats[b].key, kind = (key >> 10) & 3;
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s x%u%s s%u o%u%s %.1f", k ? "," : "", census_type(key >> 16), (key >> 12) & 7,
+                                   kind == 1 ? " normalized" : kind == 2 ? " integer" : "", (key >> 8) & 3, (key >> 6) & 3, (key & 32) ? " app's memory" : "",
+                                   (double)CN.formats[b].n / f);
+        }
+        CN.formats[b].n = 0;
+    }
+    if (CN.formats_other) at += (size_t)snprintf(line + at, sizeof(line) - at, ", others %.1f", (double)CN.formats_other / f);
+    mg_info("%s", line);
+    memset(g_census_calls, 0, sizeof(g_census_calls));
+    memset(&CN, 0, sizeof(CN));
+    CN.since = now;
+}
+
+static u32 g_census_swap = 0xFFFFFFFFu;     /* the slot of the app's eglSwapBuffers */
+
 static void *turn_enter(mg_addr lr, u32 slot)
 {
     turn_thread *t = &t_turn;
+    if (g_census > 0) {
+        g_census_calls[slot]++;
+        if (slot == g_census_swap) census_frame();
+    }
     if (t->depth < TURN_DEPTH) t->lr[t->depth] = lr;
     else mg_err("egl: calls of EGL and OpenGL ES %d deep, one inside another, on one thread: the deepest cannot return", t->depth);
-    turn_begin();
+    turn_begin_of(t);
     return g_turn_target[slot];
 }
 
 static mg_addr turn_leave(void)
 {
     turn_thread *t = &t_turn;
-    turn_end();
+    turn_end_of(t);
     return t->depth < TURN_DEPTH ? t->lr[t->depth] : 0;
 }
 
@@ -3543,6 +3845,7 @@ static const u32 k_turn_body[] = {
 enum { TURN_AT_ENTER = 0x88, TURN_AT_LEAVE = 0x90, TURN_AT_AFTER = 0, TURN_AFTER = 0 };
 #endif
 _Static_assert(sizeof(k_turn_body) <= TURN_ENTRIES_AT, "the thunks' body fits before their entries");
+_Static_assert(CENSUS_SLOTS == TURN_GUEST + TURN_HOST, "a census count for each thunk");
 
 static bool turn_code(void)
 {
@@ -3600,8 +3903,8 @@ static bool turn_code(void)
 }
 #endif
 
-/* The thunk that calls `target` in its display's turn: for a guest's calls, or the layer's own (`host`). */
-static void *turn_thunk(void *target, bool host)
+/* The thunk that calls `target` (the function `name`) in its display's turn: for a guest's calls, or the layer's own (`host`). */
+static void *turn_thunk(const char *name, void *target, bool host)
 {
     static int off = -1;
     int base = host ? TURN_GUEST : 0, n = host ? TURN_HOST : TURN_GUEST, i;
@@ -3626,6 +3929,11 @@ static void *turn_thunk(void *target, bool host)
         if (i == g_turn_used[host] && i < n) {
             g_turn_target[base + i] = target;
             g_turn_used[host]++;
+            /* (gl-census: the slot's name, and which is the app's swap.) */
+            if (census_wanted() && name) {
+                g_census_name[base + i] = mg_strdup(name);
+                if (!host && !strcmp(name, "eglSwapBuffers")) g_census_swap = (u32)(base + i);
+            }
         }
         if (i < n) out = (void *)((mg_addr)(g_turn_code + TURN_ENTRIES_AT + (size_t)(base + i) * TURN_ENTRY) | TURN_THUMB);
         else mg_note_once("egl: more functions of EGL and OpenGL ES than the thunks that have them take turns; the next ones do not");
@@ -3634,8 +3942,9 @@ static void *turn_thunk(void *target, bool host)
     return out;
 }
 #else
-static void *turn_thunk(void *target, bool host)
+static void *turn_thunk(const char *name, void *target, bool host)
 {
+    (void)name;
     (void)host;
     return target;
 }
@@ -6924,6 +7233,13 @@ static void *resolve(const char *name)
         void *wrapped = td_wrap(name);
         if (wrapped) return wrapped;
     }
+#if MG_GUEST_CODE
+    /* (The flag gl-census: draws, vertex formats and buffers' uploads counted, census_wrap.) */
+    if (census_wanted()) {
+        void *wrapped = census_wrap(name);
+        if (wrapped) return wrapped;
+    }
+#endif
     if (trace_params_wanted() && !strcmp(name, "glSamplerParameteri")) {
         if (!h_sampler_parameteri) h_sampler_parameteri = (fn_param_i)angle(name);
         return h_sampler_parameteri ? (void *)w_sampler_parameteri : NULL;
@@ -7182,16 +7498,16 @@ void *mg_egl_resolve(const char *name)
     static int tracing = -1;
     void *fn = resolve(name);
     if (tracing < 0) tracing = mg_flag("trace-gl") ? 1 : 0;
-    return turn_thunk(tracing && fn ? traced(name, fn) : fn, false);
+    return turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false);
 }
 
 void *mg_egl_host(const char *name)
 {
     if (!mg_egl_is_gl_name(name)) return NULL;
     /* The EGL functions above take no floats: the same ones guests get. */
-    if (name[0] == 'e') return turn_thunk(resolve(name), true);
+    if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
-    return turn_thunk(mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
+    return turn_thunk(name, mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
 }
 
 static u32 g_removed_set;   /* tests: a device removed for this reason (mg_egl_set_device_removed) */

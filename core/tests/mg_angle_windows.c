@@ -3546,6 +3546,188 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------------ meshes of buffers of their own, one format */
+
+/*
+ * Many meshes, each from buffers of its own in the same vertex formats, as Minecraft draws its chunks (three thousand draws a
+ * frame): for each, glVertexAttribPointer names the mesh's position buffer (ushort x2 normalized) and colour buffer (ubyte x4
+ * normalized) again, its index buffer is bound, and two uniforms change -- the mesh's offset in the vertex shader, a tint in
+ * the fragment shader. A change of the attributes' buffers alone keeps ANGLE's input layout and shaders and sets the vertex
+ * buffers that changed (angle/0010-vertex-buffers-alone-keep-the-input-layout.patch), and the uniforms' constant buffers are
+ * written for each draw (with Map(WRITE_DISCARD) where the environment has MEGLER_ANGLE_UNIFORMS_MAPPED, the win suite's
+ * run of it so: angle/0011-uniforms-mapped-flag.patch): each column must be its own mesh's colour
+ * times its own tint -- after a scissored clear between two meshes (ANGLE's own draw, its own vertex buffer and input
+ * layout), after a mesh whose positions are floats (the layout changed) and after a mesh drawn with its colour attribute
+ * off (the current value). OpenGL ES 2 (ESSL 1.00), so that it runs at feature level 9_3 too.
+ */
+static u32 mb_program(gl1_run *r, const sa_gl *g, const char *vs, const char *fs)
+{
+    u32 v = g->CreateShader(0x8B31), f = g->CreateShader(0x8B30), p;
+    i32 linked = 0;
+    char log[400] = "";
+    g->ShaderSource(v, 1, &vs, NULL);
+    g->ShaderSource(f, 1, &fs, NULL);
+    g->CompileShader(v);
+    g->CompileShader(f);
+    p = g->CreateProgram();
+    g->AttachShader(p, v);
+    g->AttachShader(p, f);
+    g->BindAttribLocation(p, 0, "p");
+    g->BindAttribLocation(p, 1, "c");
+    g->LinkProgram(p);
+    g->GetProgramiv(p, 0x8B82, &linked);
+    g->DeleteShader(v);
+    g->DeleteShader(f);
+    if (linked) return p;
+    g->GetProgramInfoLog(p, (i32)sizeof(log), NULL, log);
+    gl1_say(r, "  a program did not link: %s", log);
+    g->DeleteProgram(p);
+    return 0;
+}
+
+static void gl3_mesh_buffers(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_uniform4f)(i32, float, float, float, float);
+    typedef void (*fn_draw_elements)(u32, i32, u32, const void *);
+    typedef void (*fn_scissor)(i32, i32, i32, i32);
+    typedef void (*fn_attrib4f)(u32, float, float, float, float);
+    typedef void (*fn_disable_attrib)(u32);
+    enum { MESHES = 8, W = MESHES * 8, H = 8 };
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const char *const vs = "attribute vec2 p; attribute vec4 c; uniform vec4 off; varying vec4 vc;\n"
+                                  "void main() { vc = c; gl_Position = vec4(p.x * 0.25 - 1.0 + off.x, p.y * 2.0 - 1.0, 0.0, 1.0); }";
+    static const char *const fs = "precision mediump float; uniform vec4 tint; varying vec4 vc; void main() { gl_FragColor = vc * tint; }";
+    /* Each mesh's colour and tint; mesh 3 is preceded by a scissored clear, mesh 4's positions are floats, mesh 6's colour is
+       the attribute's current value (its array off), mesh 7 is in ushort and ubyte again. */
+    static const u8 k_colour[MESHES][4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 255, 255, 0, 255 },
+                                            { 0, 255, 255, 255 }, { 255, 0, 255, 255 }, { 0, 0, 0, 255 }, { 255, 255, 255, 255 } };
+    static const float k_tint[MESHES] = { 1.0f, 0.5f, 1.0f, 0.75f, 1.0f, 0.5f, 1.0f, 0.25f };
+    static const float k_current[4] = { 0.5f, 0.25f, 1.0f, 1.0f };
+    static const u16 k_quad[8] = { 0, 0, 65535, 0, 65535, 65535, 0, 65535 };
+    static const float k_quad_f[8] = { 0, 0, 1, 0, 1, 1, 0, 1 };
+    static const u16 k_index[6] = { 0, 1, 2, 0, 2, 3 };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_uniform4f uniform4f = (fn_uniform4f)mg_egl_resolve("glUniform4f");
+    fn_draw_elements draw_elements = (fn_draw_elements)mg_egl_resolve("glDrawElements");
+    fn_scissor scissor = (fn_scissor)mg_egl_resolve("glScissor");
+    fn_attrib4f attrib4f = (fn_attrib4f)mg_egl_resolve("glVertexAttrib4f");
+    fn_disable_attrib disable_attrib = (fn_disable_attrib)mg_egl_resolve("glDisableVertexAttribArray");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program = 0, target = 0, fbo = 0, pos[MESHES], col[MESHES], idx[MESHES], e;
+    u8 px[W * H * 4];
+    i32 off_at, tint_at;
+    size_t i;
+    int k, wrong = 0, c, round;
+    bool all;
+    snprintf(r->scene, sizeof(r->scene), "meshes of buffers of their own");
+    all = create && make_current && destroy_context && uniform4f && draw_elements && scissor && attrib4f && disable_attrib;
+    memset(&g, 0, sizeof(g));
+    memset(pos, 0, sizeof(pos));
+    memset(col, 0, sizeof(col));
+    memset(idx, 0, sizeof(idx));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es2);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 2 made current on the app's display");
+    if (!ctx) goto back;
+    program = mb_program(r, &g, vs, fs);
+    gl1_check(r, program != 0, "the meshes' program did not link");
+    if (!program) goto done;
+    off_at = g.GetUniformLocation(program, "off");
+    tint_at = g.GetUniformLocation(program, "tint");
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x1908, W, H, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, W, H);
+    g.UseProgram(program);
+    g.GenBuffers(MESHES, pos);
+    g.GenBuffers(MESHES, col);
+    g.GenBuffers(MESHES, idx);
+    for (k = 0; k < MESHES; k++) {
+        u8 colours[16];
+        for (c = 0; c < 4; c++) memcpy(colours + c * 4, k_colour[k], 4);
+        g.BindBuffer(0x8892, pos[k]);
+        if (k == 4) g.BufferData(0x8892, (intptr_t)sizeof(k_quad_f), k_quad_f, 0x88E4);
+        else g.BufferData(0x8892, (intptr_t)sizeof(k_quad), k_quad, 0x88E4);
+        g.BindBuffer(0x8892, col[k]);
+        g.BufferData(0x8892, (intptr_t)sizeof(colours), colours, 0x88E4);
+        g.BindBuffer(0x8893, idx[k]);
+        g.BufferData(0x8893, (intptr_t)sizeof(k_index), k_index, 0x88E4);
+    }
+    /* Twice: the second round's draws find the first round's state, as a game's next frame does. */
+    for (round = 0; round < 2; round++) {
+        g.ClearColor(0, 0, 0, 1);
+        g.Clear(0x4000);
+        g.EnableVertexAttribArray(0);
+        g.EnableVertexAttribArray(1);
+        for (k = 0; k < MESHES; k++) {
+            if (k == 3) {
+                /* ANGLE's own draw of a scissored clear, over the next mesh's column. */
+                g.Enable(0x0C11);
+                scissor(k * 8, 0, 8, H);
+                g.ClearColor(0.2f, 0.2f, 0.2f, 1);
+                g.Clear(0x4000);
+                g.Disable(0x0C11);
+            }
+            g.BindBuffer(0x8892, pos[k]);
+            if (k == 4) g.VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+            else g.VertexAttribPointer(0, 2, 0x1403, 1, 0, NULL);
+            if (k == 6) {
+                disable_attrib(1);
+                attrib4f(1, k_current[0], k_current[1], k_current[2], k_current[3]);
+            } else {
+                g.EnableVertexAttribArray(1);
+                g.BindBuffer(0x8892, col[k]);
+                g.VertexAttribPointer(1, 4, 0x1401, 1, 0, NULL);
+            }
+            g.BindBuffer(0x8893, idx[k]);
+            uniform4f(off_at, 0.25f * (float)k, 0, 0, 0);
+            uniform4f(tint_at, k_tint[k], k_tint[k], k_tint[k], 1.0f);
+            draw_elements(0x0004, 6, 0x1403, NULL);
+        }
+    }
+    g.ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+    e = g.GetError();
+    for (k = 0; k < MESHES; k++) {
+        const u8 *got = px + ((H / 2) * W + k * 8 + 4) * 4;
+        u8 want[3];
+        for (c = 0; c < 3; c++) want[c] = (u8)((k == 6 ? k_current[c] * 255.0f : (float)k_colour[k][c]) * k_tint[k] + 0.5f);
+        for (c = 0; c < 3; c++)
+            if (got[c] + 3 < want[c] || got[c] > want[c] + 3) {
+                wrong++;
+                gl1_say(r, "  mesh %d: %02x%02x%02x where %02x%02x%02x", k, got[0], got[1], got[2], want[0], want[1], want[2]);
+                break;
+            }
+    }
+    gl1_say(r, "  %d meshes from buffers of their own, twice: %d wrong; glGetError 0x%x", MESHES, wrong, (unsigned)e);
+    gl1_check(r, !wrong && !e, "a mesh drawn from buffers of its own in the same formats is not its own colour and tint");
+done:
+    g.DeleteBuffers(MESHES, pos);
+    g.DeleteBuffers(MESHES, col);
+    g.DeleteBuffers(MESHES, idx);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (program) g.DeleteProgram(program);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+    (void)level_9_3;
+}
+
 /* ------------------------------------------------ textures of shared contexts */
 
 /*
@@ -4377,6 +4559,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_program_binary(&r, d, ctx, pb, level_9_3);
     gl3_cube_given(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
+    gl3_mesh_buffers(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)

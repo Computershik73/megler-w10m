@@ -8,8 +8,12 @@ files they change, compiles again the objects of `libGLESv2.dll` that have
 those files in them, with gecko-w10m's compiler and flags, and links
 `libGLESv2.dll` into `build/angle/dist`; gecko-w10m's sources and its object
 directory are left as they are. `tools/build-appx.sh` takes that ANGLE where it
-is there. A change to a header is not followed into the objects that include
-it: these patches change `.cpp` files only.
+is there. A patched header is found before the tree's by every object compiled,
+and every object of gecko-w10m's whose dependencies name it (its
+`.deps/<object>.pp`) is compiled again. A patch is a plain unified diff of
+paths relative to ANGLE's tree (`--- a/src/...`, `+++ b/src/...`), without
+git's `diff --git` and `index` lines: with them `git apply` takes the paths as
+the repository's the copies are in, and skips every file.
 
 - `0002-buffer11-constant-buffer-ranges-reused.patch` -- `Buffer11.cpp`. Where
   the driver has no constant buffer offsets (Direct3D 11.1's
@@ -177,3 +181,49 @@ same, and it is gone.)
   without this patch (`blob_unloadable`: their identifier), and empties the
   app's cache when another `libGLESv2.dll` filled it (`blob_stamp_check`), as a
   patch that changes a translation would otherwise find the old ones there.
+
+- `0010-vertex-buffers-alone-keep-the-input-layout.patch` -- `VertexArray11.cpp`,
+  `VertexArray11.h`, `StateManager11.cpp`, `StateManager11.h`. Minecraft draws
+  its world as some three thousand meshes a frame, each from buffers of its
+  own in the same vertex formats: four `glVertexAttribPointer` calls naming the
+  next mesh's buffers, its index buffer bound, a `glUniform4fv`, a
+  `glDrawElements` (the flag `gl-census`). ANGLE took each draw's new buffers as
+  any change of the attributes: it sorted them, looked the input layout up
+  again (a hash of them), synced the program (the cached input layout's
+  signature computed again, the shaders' executables looked up), synced the
+  current values and set all sixteen vertex buffer slots -- a fifth of the
+  game's GL thread on this PC. The input layout and the shaders depend on the
+  attributes' formats, divisors, enabled state and storage, and on the program:
+  a change of an attribute's buffer alone (`DIRTY_ATTRIB_POINTER_BUFFER`; of a
+  binding's buffer, stride or offset), its storage type the same, now applies
+  the vertex buffers that differ and keeps the rest (`StateManager11::
+  invalidateVertexBuffersOnly`); any other change invalidates as before.
+  Minecraft 1.14.60 in a world on this PC's x64 (the desktop tests' Java runner
+  with ANGLE itself, unpaced, the same saved world each run): 103 frames a
+  second before, 128 with it (9.7 and 7.8 ms a frame). `core/tests/
+  mg_angle_windows.c` (`gl3_mesh_buffers`) draws eight meshes so -- a scissored
+  clear (ANGLE's own draw), a mesh of float positions and one whose colour is
+  the attribute's current value among them -- twice, and checks each one's
+  colour. The flag `angle-no-buffers-alone` (`ndk/mg_egl.c`, the environment
+  variable `MEGLER_ANGLE_NO_BUFFERS_ALONE` set before ANGLE loads) takes every
+  change as before: to compare, or should an app draw wrong with it.
+
+- `0011-uniforms-mapped-flag.patch` -- `ShaderExecutable11.cpp`,
+  `StateManager11.cpp`. A shader's default uniform block is written whole at
+  each draw after a uniform changed -- for each of Minecraft's meshes -- with
+  `UpdateSubresource` of a default buffer. With the flag `angle-uniforms-mapped`
+  (`MEGLER_ANGLE_UNIFORMS_MAPPED`) it is a dynamic buffer written with
+  `Map(WRITE_DISCARD)`, Direct3D 11's way for constants that change every draw.
+  On this PC's NVIDIA driver that made 3% fewer frames (124 against 128), so it
+  is not the default; the phones' Qualcomm drivers are to be compared with it.
+  The win suite runs `--angle-windows` with it too.
+
+- `0012-context-mutex-srw-lock.patch` -- `ContextMutex.h`. Every call of
+  OpenGL ES takes the context's lock and lets go of it (the share context
+  lock, `ANGLE_ENABLE_SHARE_CONTEXT_LOCK`): a `std::mutex`, which the static C
+  runtime's `_Mtx_lock` and `_Mtx_unlock` keep over a slim reader/writer lock a
+  few calls deep, the owner's thread id and a count with it -- 4.6% of
+  Minecraft's GL thread on this PC at 25 000 calls a frame. On Windows it is
+  the slim reader/writer lock itself now, taken and let go of where the
+  context's lock is (neither was recursive). Minecraft on x64: 129.6 frames a second, from 127.6. A header:
+  every object that includes it is compiled again (`tools/build-angle.py`).
