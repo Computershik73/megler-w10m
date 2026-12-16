@@ -741,7 +741,9 @@ threads run below normal otherwise, and a busy thread in a service's library, of
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
 `bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`) -- on by itself since LV's third batch wherever some cores are
 faster than others (`mg_host_has_fast_cores`: CPU sets of several classes, or cores of several highest clocks), so the
-flag only starts it where they are not, and `no-fast-cores` keeps it off; and `no-starved-watch` (the watch of starved
+flag only starts it where they are not, and `no-fast-cores` keeps it off; `fast-cores-hard` keeps those threads on
+the fastest cores alone with an affinity mask, where CPU sets are only Windows' wish (the Lumia 950 XL's arm64 port ran
+them on its Cortex-A53s); and `no-starved-watch` (the watch of starved
 threads left off: every 25 ms an app's thread at normal priority or below that has not run for 100 ms, though in none of
 the layer's waits, is lifted above normal until it has run -- Windows runs only the highest ready threads and lifts a starved
 one after about four seconds, where Linux gives each a share; `host/mg_host_win32.c`, `mg_thread_watch_starved`, Windows
