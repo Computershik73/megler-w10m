@@ -1730,8 +1730,17 @@ bool mg_host_core_clocks(char *out, size_t size)
         if (affinity && cores[i].number < sizeof(DWORD_PTR) * 8) {
             DWORD_PTR was = affinity(GetCurrentThread(), (DWORD_PTR)1 << cores[i].number);
             if (was) {
+                /*
+                 * A cluster's cores share one clock, which the phone raises some tens of milliseconds after one of them
+                 * gets busy (the Lumia 950 XL's Cortex-A57s: 959 MHz after 5 ms, 1246 after longer): the first core of each
+                 * highest clock (a cluster, as near as Windows says) is kept busy 100 ms first, the others 5 ms.
+                 */
+                ULONG k;
+                bool first = true;
+                for (k = 0; k < i; k++)
+                    if (cores[k].max_mhz == cores[i].max_mhz) first = false;
                 Sleep(0); /* onto that core */
-                mhz = measured_mhz(0.005);
+                mhz = measured_mhz(first ? 0.1 : 0.005);
                 affinity(GetCurrentThread(), was);
             }
         }

@@ -528,7 +528,7 @@ many (W^X flips of a JIT's pages, svc traps), whether the cores are held back (t
 a collection still has to stop.
 
 The clocks' line measures each core (since 0.1.0.912): the sampling thread moved onto each in turn times a chain of
-one-cycle operations there, 5 ms of it and then the fastest of 8 short runs, so a core is said at the clock a running
+one-cycle operations there, 100 ms of it on the first core of each cluster (5 ms on the rest) and then the fastest of 8 short runs, so a core is said at the clock a running
 thread gets. Windows' own figures stand beside it, and they are not the clock everywhere: on the Lumia 950 XL's arm64
 port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
 (Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
