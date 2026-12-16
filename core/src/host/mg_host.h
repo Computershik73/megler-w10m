@@ -1118,9 +1118,12 @@ MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg
 enum { MG_EXC_ACCESS, MG_EXC_ILLEGAL, MG_EXC_BREAKPOINT, MG_EXC_ALIGN, MG_EXC_CPP, MG_EXC_RESUME, MG_EXC_TRAFFIC, MG_EXC_OTHER, MG_EXC_KINDS };
 MG_HOSTAPI void mg_host_exception_counts(u32 out[MG_EXC_KINDS]);
 /*
- * Each core's clock now, its limit and its highest, and its idle state, as Windows' power manager says them (Windows:
- * NtPowerInformation's ProcessorInformation): "cores 0-3 at 1036/1593/1593 MHz (idle state 1), ..." into `out`. A limit
- * under the highest is the phone holding a core back -- heat, or the battery. False where the host does not say.
+ * Each core's clock as a thread running on it gets it, measured (Windows: the calling thread moved onto each core in turn
+ * and a chain of one-cycle operations timed there, a few milliseconds a core), and beside it Windows' power manager's
+ * figures now/limit/highest and the idle state (NtPowerInformation's ProcessorInformation): "core 4 1958 MHz (Windows:
+ * 960/959/1958, idle 3), ..." into `out`. Windows' "now" is not always the clock: on the Lumia 950 XL's arm64 port it is
+ * the power scheme's lowest allowed (49% of 1958) while its Cortex-A57s run at up to 1958 MHz. False where the host does
+ * not say.
  */
 MG_HOSTAPI bool mg_host_core_clocks(char *out, size_t size);
 /*

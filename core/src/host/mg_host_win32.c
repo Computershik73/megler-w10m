@@ -1632,10 +1632,59 @@ static void fast_cores_ask(void)
 typedef DWORD_PTR(WINAPI *thread_affinity_fn)(HANDLE, DWORD_PTR);
 typedef LONG(NTAPI *power_information_fn)(int, void *, ULONG, void *, ULONG);
 
+/*
+ * A chain of 16 dependent integer operations (an exclusive or and an add, 8 times), each of one cycle on every core this
+ * runs on (Cortex-A53/A57/Kryo, x86-64): iterations a second times 16 are the core's clock while the chain runs. The
+ * loop's own count and branch go beside the chain, not in it. The constant comes through a volatile so that nothing
+ * folds the chain.
+ */
+static volatile ULONG64 g_clock_chain_key = 0x9e3779b97f4a7c15ull;
+
+static MG_NOINLINE ULONG64 clock_chain(ULONG64 x, ULONG64 key, ULONG iterations)
+{
+    ULONG i;
+    for (i = 0; i < iterations; i++) {
+        x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1;
+        x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1;
+    }
+    return x;
+}
+
+/*
+ * The clock a thread running on the calling thread's core gets, in MHz: the fastest of 8 runs of the chain of 64 000
+ * operations each (32 us at 2 GHz), after 5 ms of it, so that a core woken from idle has been asked to go faster
+ * and a run Windows cut into for another thread does not count. 0 where the counter says nothing.
+ */
+static ULONG measured_mhz(void)
+{
+    static volatile ULONG64 sink;
+    LARGE_INTEGER freq, a, b;
+    ULONG64 key = g_clock_chain_key, x = (ULONG64)(uintptr_t)&freq;
+    double best = 0;
+    int run;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
+    QueryPerformanceCounter(&a);
+    do { /* the warm-up */
+        x = clock_chain(x, key, 2000);
+        QueryPerformanceCounter(&b);
+    } while ((double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart < 0.005);
+    for (run = 0; run < 8; run++) {
+        double seconds;
+        QueryPerformanceCounter(&a);
+        x = clock_chain(x, key, 4000);
+        QueryPerformanceCounter(&b);
+        seconds = (double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart;
+        if (seconds > 0 && 64000.0 / seconds > best) best = 64000.0 / seconds;
+    }
+    sink = x;
+    return (ULONG)(best / 1e6 + 0.5);
+}
+
 bool mg_host_core_clocks(char *out, size_t size)
 {
     struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[32];
     static power_information_fn power;
+    static thread_affinity_fn affinity;
     static volatile LONG looked;
     SYSTEM_INFO si;
     ULONG n, i;
@@ -1643,20 +1692,39 @@ bool mg_host_core_clocks(char *out, size_t size)
     if (!size) return false;
     out[0] = 0;
     if (!looked) {
-        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll"), kernel = GetModuleHandleW(L"kernel32.dll");
         power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+        affinity = kernel ? (thread_affinity_fn)(void *)GetProcAddress(kernel, "SetThreadAffinityMask") : NULL;
         InterlockedExchange(&looked, 1);
     }
     if (!power) return false;
     GetNativeSystemInfo(&si);
     n = si.dwNumberOfProcessors < MG_COUNT(cores) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(cores);
+    if (n > sizeof(DWORD_PTR) * 8) n = sizeof(DWORD_PTR) * 8;
     memset(cores, 0, sizeof(cores));
     /* POWER_INFORMATION_LEVEL ProcessorInformation (11): a PROCESSOR_POWER_INFORMATION for each processor. */
     if (!n || power(11, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) return false;
-    for (i = 0; i < n && at + 64 < size; i++)
-        at += (size_t)snprintf(out + at, size - at, "%score %lu %lu/%lu/%lu MHz idle %lu", i ? ", " : "", (unsigned long)cores[i].number,
-                               (unsigned long)cores[i].current_mhz, (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                               (unsigned long)cores[i].current_idle_state);
+    for (i = 0; i < n && at + 80 < size; i++) {
+        ULONG mhz = 0;
+        if (affinity && cores[i].number < sizeof(DWORD_PTR) * 8) {
+            DWORD_PTR was = affinity(GetCurrentThread(), (DWORD_PTR)1 << cores[i].number);
+            if (was) {
+                Sleep(0); /* onto that core */
+                mhz = measured_mhz();
+                affinity(GetCurrentThread(), was);
+            }
+        }
+        if (mhz)
+            at += (size_t)snprintf(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                                   (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
+                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                                   (unsigned long)cores[i].current_idle_state);
+        else
+            at += (size_t)snprintf(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                                   (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
+                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                                   (unsigned long)cores[i].current_idle_state);
+    }
     return true;
 }
 static thread_affinity_fn g_set_affinity;

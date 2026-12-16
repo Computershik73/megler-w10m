@@ -518,7 +518,7 @@ cpu: the busiest threads of 212, by their time in 20.0 s: "Chrome_InProcRenderer
 cpu: wakes, 5200 a second on all threads; the threads that woke most: "Foo" 900/s (2.1% of a core), now in a futex (the app's pthread condition) from Megler.exe+0x... | ...
 cpu: the places in the host's code the stops found most, of 900 stops there (16 bytes each, by the module's exports): ntdll.dll!NtWaitForAlertByThreadId 40%, ...
 cpu: exceptions, 12.0 a second: access violations 3.0 (pages flipped between writable and executable 2.5), illegal instructions 0.0, breakpoints 9.0 (svc made traps 9.0, ...), ...
-cpu: the cores' clocks now (now/limit/highest): core 0 1036/1593/1593 MHz idle 1, ...
+cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): core 0 1593 MHz (Windows: 1036/1593/1593, idle 1), ...
 gc: alongside the app: ... 215 threads stopped (180 of them held where they wait, not woken) ...
 ```
 
@@ -526,6 +526,12 @@ What to look at next, from them: which threads keep an idle app at one core (Via
 threads besides DroidGuard), which system calls the kernel's 20 to 40% are (the places' line), whether exceptions are
 many (W^X flips of a JIT's pages, svc traps), whether the cores are held back (the clocks' line), and how many threads
 a collection still has to stop.
+
+The clocks' line measures each core (since 0.1.0.912): the sampling thread moved onto each in turn times a chain of
+one-cycle operations there, 5 ms of it and then the fastest of 8 short runs, so a core is said at the clock a running
+thread gets. Windows' own figures stand beside it, and they are not the clock everywhere: on the Lumia 950 XL's arm64
+port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
+(Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
 
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 

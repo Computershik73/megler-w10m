@@ -1174,9 +1174,14 @@ static void close_window(void)
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
         {
-            /* The cores' clocks as the window ends: a limit under the highest is the phone holding them back (heat, the battery). */
-            char clocks[400];
-            if (mg_host_core_clocks(clocks, sizeof(clocks))) mg_info("cpu: the cores' clocks now (now/limit/highest): %s", clocks);
+            /*
+             * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
+             * figures beside them: a limit under the highest may be the phone holding them back (heat, the battery), or
+             * only the power scheme's lowest allowed, which some phones give as the clock now.
+             */
+            char clocks[1600];
+            if (mg_host_core_clocks(clocks, sizeof(clocks)))
+                mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
         }
         say_main();
     } else {
