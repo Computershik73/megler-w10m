@@ -28,11 +28,14 @@
  *     same way, as its box (exact for a rectangle's path, which is what an
  *     inverse path clipped to arrives as: the core turns that into cutting
  *     the path out).
- *   - A layer is not a picture of its own: save_layer is a save, and its
- *     alpha multiplies what is drawn until the restore. That is the same
- *     only while what is drawn in the layer does not overlap itself, and the
- *     layer's blend mode is not done. A blurred layer (save_layer_blur) is
- *     one: drawn into memory of its own, blurred at the restore by a
+ *   - A layer is a picture of its own, the size of its box (its bounds
+ *     within the clip), transparent to begin with: what follows is drawn into
+ *     it, and at the restore it is put onto what is under it by its alpha and
+ *     its blend mode, as far as the clip and the cut-outs outside it let it --
+ *     an animation's mattes and masks (Lottie's: DST_IN, DST_OUT layers within
+ *     a layer) need that. Without memory for it, it is a save whose alpha
+ *     multiplies what is drawn until the restore. A blurred layer
+ *     (save_layer_blur) is drawn into memory of its own too, blurred at the restore by a
  *     Gaussian of the standard deviation megler.h gives (to three of them,
  *     in two passes) and laid over the picture by its alpha.
  *   - OVERLAY is drawn as SRC_OVER. Shadows are not drawn.
@@ -75,6 +78,9 @@ typedef struct sstate {
     double sigma;                      /* ... its blur's standard deviation in pixels, */
     bool clamp;                        /* ... whether its edge is carried on beyond it, */
     u32 layer_alpha;                   /* ... and its own alpha */
+    u8 *own;                           /* a layer's own pixels as allocated (NULL: none) */
+    int layer_blend;                   /* how it is put on (not blurred) */
+    bool blurred;
 } sstate;
 
 typedef struct scanvas {
@@ -266,7 +272,7 @@ static MEGLER_CB void s_canvas_free(void *user, void *canvas)
     /* (A blurred layer left open: its own pixels go.) */
     for (; v->depth > 0; v->depth--)
         if (state(v)->under) {
-            free(v->px);
+            free(state(v)->own);
             v->px = state(v)->under;
         }
     free(v->mask);
@@ -291,19 +297,71 @@ static MEGLER_CB void s_save(void *user, void *canvas)
     v->st[v->depth + 1] = v->st[v->depth];
     v->depth++;
     v->st[v->depth].under = NULL;
+    v->st[v->depth].own = NULL;
+    v->st[v->depth].blurred = false;
 }
 
+/*
+ * A layer: pixels of its own for its box (the clip, within its bounds), rows of the canvas's stride, addressed as the
+ * canvas's are (v->px is as far before them as the box's first row), only the box's columns of them cleared and used.
+ * What is drawn from here on is drawn into them, and the layer's alpha is the outer alphas' and its own, put on at its
+ * restore (layer_put). An empty box: nothing is drawn, nothing put.
+ */
 static MEGLER_CB void s_save_layer(void *user, void *canvas, const float *bounds, int alpha, int blend)
 {
     scanvas *v = (scanvas *)canvas;
-    i32 box[4];
-    (void)blend;
+    sstate *s;
+    i32 box[4], y, h, w;
+    u8 *own = NULL;
     s_save(user, canvas);
+    s = state(v);
     if (bounds) {
-        pixel_box(state(v)->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
-        clip_to(state(v), box);
+        pixel_box(s->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
+        clip_to(s, box);
     }
-    state(v)->alpha = mul255(state(v)->alpha, (u32)(alpha < 0 ? 0 : alpha > 255 ? 255 : alpha));
+    if (alpha < 0) alpha = 0;
+    if (alpha > 255) alpha = 255;
+    h = s->clip[3] - s->clip[1];
+    w = s->clip[2] - s->clip[0];
+    if (h > 0 && w > 0) own = (u8 *)malloc((size_t)v->stride * (size_t)h);
+    if (!own) {
+        s->alpha = mul255(s->alpha, (u32)alpha);
+        return;
+    }
+    for (y = 0; y < h; y++) memset(own + (size_t)y * (size_t)v->stride + 4 * (size_t)s->clip[0], 0, 4 * (size_t)w);
+    s->own = own;
+    s->under = v->px;
+    s->layer_alpha = mul255(s->alpha, (u32)alpha);
+    s->layer_blend = blend;
+    s->alpha = 255;
+    v->px = own - (size_t)s->clip[1] * (size_t)v->stride;
+}
+
+/* A layer's restore: its pixels put onto those under it, faded by its alpha, by its blend mode, within its box. */
+static void layer_put(scanvas *v, sstate *s)
+{
+    const sstate *outer = &v->st[v->depth - 1];
+    i32 x0 = s->clip[0], y0 = s->clip[1], x1 = s->clip[2], y1 = s->clip[3], x, y;
+    const u8 *own = v->px;
+    const int blend = s->layer_blend;
+    v->px = s->under;
+    s->under = NULL;
+    if (x0 < outer->clip[0]) x0 = outer->clip[0];
+    if (y0 < outer->clip[1]) y0 = outer->clip[1];
+    if (x1 > outer->clip[2]) x1 = outer->clip[2];
+    if (y1 > outer->clip[3]) y1 = outer->clip[3];
+    for (y = y0; y < y1; y++) {
+        const u8 *from = own + (size_t)y * (size_t)v->stride;
+        u8 *row = v->px + (size_t)y * (size_t)v->stride;
+        for (x = x0; x < x1; x++) {
+            u32 p = faded(mg_rd32(from + 4 * (size_t)x), s->layer_alpha);
+            if (blend == MEGLER_GFX_BLEND_SRC_OVER && !p) continue;
+            if (outer->cuts && cut_out(outer, x, y)) continue;
+            mg_wr32(row + 4 * (size_t)x, blended(blend, p, mg_rd32(row + 4 * (size_t)x)));
+        }
+    }
+    free(s->own);
+    s->own = NULL;
 }
 
 /*
@@ -336,6 +394,8 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
     s->clamp = clamp;
     s->layer_alpha = (u32)alpha;
     s->under = v->px;
+    s->own = own;
+    s->blurred = true;
     v->px = own;
 }
 
@@ -413,6 +473,7 @@ static void blur_put(scanvas *v, sstate *s)
         free(box);
     }
     free(own);
+    s->own = NULL;
 }
 
 static MEGLER_CB void s_restore(void *user, void *canvas)
@@ -421,7 +482,10 @@ static MEGLER_CB void s_restore(void *user, void *canvas)
     float m[6];
     (void)user;
     if (v->depth <= 0) return;
-    if (state(v)->under) blur_put(v, state(v));
+    if (state(v)->under) {
+        if (state(v)->blurred) blur_put(v, state(v));
+        else layer_put(v, state(v));
+    }
     /* The matrix is not the save's to keep (megler.h): the one in force stays. */
     memcpy(m, state(v)->m, sizeof(m));
     v->depth--;
