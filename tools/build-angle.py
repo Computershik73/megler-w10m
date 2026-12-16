@@ -399,8 +399,13 @@ def desktop_link(arch, autoconf, name, objs, deffile, res, extra):
     # The libraries' folders of the toolset and the SDK gecko-w10m built with, for this processor.
     lib = ";".join(re.sub(r"[/\\]arm[/\\]?$", "/" + vcarch, p) for p in autoconf["LIB"].split(";"))
     rsp = os.path.join(OUT, arch, "obj", name + ".rsp")
+    # (Its map beside the others', build/angle/<arch>/maps/<name>_gn/<name>.map: what tools/profile-names.py names a profile's
+    # addresses in it by, as the phone's is.)
+    maps = os.path.join(OUT, arch, "maps", name + "_gn")
+    os.makedirs(maps, exist_ok=True)
     args = ["-NOLOGO", "-DLL", "-OUT:" + os.path.join(dist, name + ".dll"), "-IMPLIB:" + os.path.join(OUT, arch, "obj", name + ".lib"),
-            "-MACHINE:" + machine, "-SUBSYSTEM:WINDOWS,10.0", "-APPCONTAINER", "-OPT:REF,ICF", "-DEF:" + deffile]
+            "-MACHINE:" + machine, "-SUBSYSTEM:WINDOWS,10.0", "-APPCONTAINER", "-OPT:REF,ICF", "-DEF:" + deffile,
+            "-MAP:" + os.path.join(maps, name + ".map")]
     args += objs + extra + [res] + WINDOWS_LIBS + ["-NODEFAULTLIB:" + l for l in DESKTOP_LIBS]
     with open(rsp, "w", encoding="utf-8") as f:
         f.write("\n".join('"%s"' % a if " " in a else a for a in args) + "\n")
