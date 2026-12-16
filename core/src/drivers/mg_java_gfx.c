@@ -118,6 +118,14 @@
 #include "mg_agsl.h"
 #include "mg_java_gfx.h"
 
+/* NEON where the compiler has it, as in mg_java_camera.c. */
+#if (MG_ARCH_ARM32 && defined(_MSC_VER)) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+#define MG_GFX_NEON 1
+#include <arm_neon.h>
+#else
+#define MG_GFX_NEON 0
+#endif
+
 #define N(name) static void name(mg_jcall *c)
 
 #define BM_MAGIC 0x31504d42u
@@ -140,6 +148,7 @@ typedef struct gbitmap {
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
+    u32 opaque_version;                /* the version whose every alpha is known to be 255 (G_bmRaw); 0: none */
 } gbitmap;
 
 typedef struct gstate {
@@ -588,18 +597,44 @@ static void image_of(const gbitmap *b, megler_gfx_image *out)
     out->version = b->version;
 }
 
-/* Red and blue change places: between this file's order and Android's, either way. */
-static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels)
+/*
+ * Red and blue change places: between this file's order and Android's, either way; dst may be src. `opaque`: every alpha
+ * becomes 255 on the way. A video an app decodes itself goes through here whole, picture by picture (TikTok Lite's 576x722
+ * and 720x1280 on a Lumia 830), so eight pixels at a time where there is NEON.
+ */
+static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels, bool opaque)
 {
-    size_t i;
-    for (i = 0; i < pixels; i++) {
+    size_t i = 0;
+#if MG_GFX_NEON
+    /* (Not vld4 and vst4: MSVC puts the four registers of each on the stack and takes them back.) */
+    const uint32x4_t colours = vdupq_n_u32(0x00FF00FFu), alpha = vdupq_n_u32(opaque ? 0xFF000000u : 0u);
+    for (; i + 8 <= pixels; i += 8) {
+        const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(src + 4 * i)), b = vreinterpretq_u32_u8(vld1q_u8(src + 4 * i + 16));
+        const uint32x4_t c = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(a)));
+        const uint32x4_t d = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(b)));
+#if defined(_MSC_VER)
+        __prefetch(src + 4 * i + 256);
+#else
+        __builtin_prefetch(src + 4 * i + 256);
+#endif
+        vst1q_u8(dst + 4 * i, vreinterpretq_u8_u32(vorrq_u32(vbslq_u32(colours, c, a), alpha)));
+        vst1q_u8(dst + 4 * i + 16, vreinterpretq_u8_u32(vorrq_u32(vbslq_u32(colours, d, b), alpha)));
+    }
+#endif
+    for (; i < pixels; i++) {
         u8 b = src[4 * i], r = src[4 * i + 2];
         dst[4 * i] = r;
         dst[4 * i + 1] = src[4 * i + 1];
         dst[4 * i + 2] = b;
-        dst[4 * i + 3] = src[4 * i + 3];
+        dst[4 * i + 3] = opaque ? 255 : src[4 * i + 3];
     }
 }
+
+void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, true); }
+
+/* What the calling thread's next pixels from R, G, B, A (G_bmRaw) have for alpha: true, anything, and 255 is meant. */
+static MG_THREAD_LOCAL bool t_raw_opaque;
+void mg_java_gfx_raw_opaque(bool on) { t_raw_opaque = on; }
 
 /* ---- scaling a bitmap without the shell: createScaledBitmap, and every picture a resource scales to the screen's density */
 
@@ -2021,10 +2056,14 @@ N(G_bmRaw)
     if (!b || !at) return;
     bm_settle(b);
     if (c->args[2].z) {
-        swap_red_blue(b->px, at, (size_t)b->w * (size_t)b->h);
+        /* (Taken once: what the app's code fills on this thread while the picture is handed on has an alpha of its own.) */
+        const bool opaque = t_raw_opaque;
+        t_raw_opaque = false;
+        swap_red_blue(b->px, at, (size_t)b->w * (size_t)b->h, opaque);
         bm_changed(b);
+        b->opaque_version = opaque ? b->version : 0;
     } else {
-        swap_red_blue(at, b->px, (size_t)b->w * (size_t)b->h);
+        swap_red_blue(at, b->px, (size_t)b->w * (size_t)b->h, false);
     }
 }
 
@@ -2035,10 +2074,16 @@ N(G_bmOpaque)
     gbitmap *b = bm_of(c->args[0].j);
     i32 x, y;
     if (!b) return;
+    /* (G_bmRaw made it so a moment ago, and nothing has been written or drawn since.) */
+    if (b->opaque_version && b->opaque_version == b->version && !b->canvases) return;
     bm_settle(b);
     for (y = 0; y < b->h; y++) {
         u32 *row = bm_row(b, y);
-        for (x = 0; x < b->w; x++) row[x] |= 0xFF000000u;
+        x = 0;
+#if MG_GFX_NEON
+        for (; x + 4 <= b->w; x += 4) vst1q_u32(row + x, vorrq_u32(vld1q_u32(row + x), vdupq_n_u32(0xFF000000u)));
+#endif
+        for (; x < b->w; x++) row[x] |= 0xFF000000u;
     }
     bm_changed(b);
 }
@@ -5812,7 +5857,7 @@ bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out)
     mg_lock_acquire(&g_lock);
     first = b->rgba_locks++ == 0;
     mg_lock_release(&g_lock);
-    if (first) swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h);
+    if (first) swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h, false);
     info_of(b, out);
     return true;
 }
@@ -5860,6 +5905,6 @@ void mg_java_gfx_unlock_rgba(i64 bm)
     last = b->rgba_locks > 0 && --b->rgba_locks == 0;
     mg_lock_release(&g_lock);
     if (!last) return;
-    swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h);
+    swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h, false);
     bm_changed(b);
 }

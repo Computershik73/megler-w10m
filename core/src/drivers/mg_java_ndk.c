@@ -512,7 +512,9 @@ static void post_texture(view_window *w)
 {
     size_t n = (size_t)w->bw * (size_t)w->bh, i;
     const u8 *rgba = w->pixels;
-    if (w->bformat != FORMAT_RGBA_8888) {
+    const bool rgbx = w->bformat == FORMAT_RGBX_8888;
+    /* (RGBX as it lies: the bitmap it goes into takes 255 for its alpha in the pass that takes the colours.) */
+    if (w->bformat != FORMAT_RGBA_8888 && !rgbx) {
         if (w->rgba_size < n * 4) {
             free(w->rgba);
             w->rgba = (u8 *)mg_alloc(n * 4);
@@ -524,22 +526,20 @@ static void post_texture(view_window *w)
         }
         for (i = 0; i < n; i++) {
             u8 *d = w->rgba + i * 4;
-            if (w->bformat == FORMAT_RGB_565) {
-                u32 v = ((const u16 *)(const void *)w->pixels)[i], r = (v >> 11) & 31, g = (v >> 5) & 63, bl = v & 31;
-                d[0] = (u8)((r << 3) | (r >> 2));
-                d[1] = (u8)((g << 2) | (g >> 4));
-                d[2] = (u8)((bl << 3) | (bl >> 2));
-            } else {
-                memcpy(d, w->pixels + i * 4, 3);
-            }
+            u32 v = ((const u16 *)(const void *)w->pixels)[i], r = (v >> 11) & 31, g = (v >> 5) & 63, bl = v & 31;
+            d[0] = (u8)((r << 3) | (r >> 2));
+            d[1] = (u8)((g << 2) | (g >> 4));
+            d[2] = (u8)((bl << 3) | (bl >> 2));
             d[3] = 255;
         }
         rgba = w->rgba;
     }
+    mg_java_gfx_raw_opaque(rgbx);
     if (post_rgba(w->texture, rgba, w->bw, w->bh, false, &w->failed_said)) {
         w->posts++;
         w->posted++;
     }
+    mg_java_gfx_raw_opaque(false);
 }
 
 /*
@@ -597,13 +597,7 @@ static void post(view_window *w)
                 d[3] = 255;
             }
         } else {
-            const u8 *s = w->pixels + (size_t)y * (size_t)w->bw * 4;
-            for (x = 0; x < w->bw; x++, d += 4, s += 4) {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-                d[3] = 255;
-            }
+            mg_java_gfx_swap_opaque(d, w->pixels + (size_t)y * (size_t)w->bw * 4, (size_t)w->bw);
         }
     }
     mg_java_gfx_bitmap_changed(bm);
