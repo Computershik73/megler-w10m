@@ -1091,6 +1091,10 @@ PY
       step "rm -rf $(q "$OUT/scratch-angle")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")" 9_3)"
+      # And with the uniforms' constant buffers mapped (angle/0011-uniforms-mapped-flag.patch, the flag angle-uniforms-mapped):
+      # the same checks of every picture.
+      step "rm -rf $(q "$OUT/scratch-angle-mapped")"
+      step "MEGLER_ANGLE_UNIFORMS_MAPPED=1 $(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-mapped")")"
       # ANGLE's translated shaders kept with its programs (cacheCompiledShader, angle/0009-d3d-shader-cache.patch): compiled
       # in one context and loaded in the next, then at a start after, then with every entry of the cache damaged -- a process
       # each, one folder for each level.

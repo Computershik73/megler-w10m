@@ -207,3 +207,13 @@ same, and it is gone.)
   colour. The flag `angle-no-buffers-alone` (`ndk/mg_egl.c`, the environment
   variable `MEGLER_ANGLE_NO_BUFFERS_ALONE` set before ANGLE loads) takes every
   change as before: to compare, or should an app draw wrong with it.
+
+- `0011-uniforms-mapped-flag.patch` -- `ShaderExecutable11.cpp`,
+  `StateManager11.cpp`. A shader's default uniform block is written whole at
+  each draw after a uniform changed -- for each of Minecraft's meshes -- with
+  `UpdateSubresource` of a default buffer. With the flag `angle-uniforms-mapped`
+  (`MEGLER_ANGLE_UNIFORMS_MAPPED`) it is a dynamic buffer written with
+  `Map(WRITE_DISCARD)`, Direct3D 11's way for constants that change every draw.
+  On this PC's NVIDIA driver that made 3% fewer frames (124 against 128), so it
+  is not the default; the phones' Qualcomm drivers are to be compared with it.
+  The win suite runs `--angle-windows` with it too.
