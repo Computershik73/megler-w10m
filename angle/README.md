@@ -237,11 +237,12 @@ same, and it is gone.)
   frame, 11.6 us each: some 10 ms of every frame); 0011's
   `Map(WRITE_DISCARD)` of dynamic buffers took the locks away (12 frames a
   second to 15) but the driver took fresh memory for many of its writes.
-  Now, where the device binds constant buffers at an offset and maps a dynamic
-  constant buffer with `WRITE_NO_OVERWRITE` (`D3D11_FEATURE_D3D11_OPTIONS`'
-  `ConstantBufferOffsetting` and `MapNoOverwriteOnDynamicConstantBuffer`, the
-  second a new member of `Renderer11DeviceCaps`; feature level 10_0 or above),
-  the vertex and pixel shaders' default uniforms are written one after the
+  Now, on a Qualcomm driver that binds constant buffers at an offset and maps
+  a dynamic constant buffer with `WRITE_NO_OVERWRITE`
+  (`D3D11_FEATURE_D3D11_OPTIONS`' `ConstantBufferOffsetting` and
+  `MapNoOverwriteOnDynamicConstantBuffer`, the second a new member of
+  `Renderer11DeviceCaps`; feature level 10_0 or above), the vertex and pixel
+  shaders' default uniforms are written one after the
   other into one dynamic buffer of 4 MB used as a ring: each write at the next
   256 bytes, mapped with `WRITE_NO_OVERWRITE` (the draws already made read
   what is before it), `WRITE_DISCARD` only when the ring is full, which gives
@@ -257,10 +258,17 @@ same, and it is gone.)
   offsets kept on a re-bind of the same buffer is of the command lists the
   runtime emulates on a deferred context). The driver's own constants
   (`ShaderConstants11`) were already a dynamic buffer written only when they
-  change, and stay so. A program whose blocks do not fit (more than 4096
-  constants) keeps a buffer of its own, as does every program where the ring
-  is not used: the flag `angle-no-uniform-ring` (`MEGLER_ANGLE_NO_UNIFORM_RING`),
-  the phones of feature level 9_3, a device without the two capabilities.
+  change, and stay so. The ring is for Qualcomm's drivers (the phones, and
+  Windows on ARM's PCs): on this PC's NVIDIA driver it cost more than it saved
+  -- the `Unmap` at each draw, the runtime's lock let go of in it --, the
+  uniforms 9.7% of Minecraft's GL thread where `UpdateSubresource` took 3.8%,
+  some 2.5% fewer frames; on another vendor's driver it is used where the flag
+  `angle-uniform-ring` (`MEGLER_ANGLE_UNIFORM_RING`) asks for it. A program
+  whose blocks do not fit (more than 4096 constants) keeps a buffer of its
+  own, as does every program where the ring is not used: the flag
+  `angle-no-uniform-ring` (`MEGLER_ANGLE_NO_UNIFORM_RING`), the phones of
+  feature level 9_3, a device without the two capabilities, another vendor's
+  driver.
   Such buffers are now dynamic ones written with `Map(WRITE_DISCARD)` on a
   Qualcomm driver of feature level 10_0 or above (as 0011's flag made them,
   which on the 950 XL was the faster), default ones written with
@@ -268,12 +276,14 @@ same, and it is gone.)
   them dynamic anywhere. ANGLE says the way it took, with the two capabilities,
   the feature level and the vendor, in the environment variable
   `MEGLER_ANGLE_UNIFORMS_WAY` at its first draw, and `ndk/mg_egl.c` puts it in
-  the log at a swap (`egl: ANGLE's uniforms: a ring of 4096 KB,
-  WRITE_NO_OVERWRITE; ConstantBufferOffsetting 1,
-  MapNoOverwriteOnDynamicConstantBuffer 1, feature level 12_1, vendor 0x10de`
-  on this PC). `MEGLER_ANGLE_UNIFORM_RING_KB` sets the ring's size, for the
-  tests. `core/tests/mg_angle_windows.c` (`gl3_uniform_ring`) draws columns of
+  the log at a swap (`egl: ANGLE's uniforms: a buffer for each program,
+  UpdateSubresource (the ring is for Qualcomm's drivers);
+  ConstantBufferOffsetting 1, MapNoOverwriteOnDynamicConstantBuffer 1, feature
+  level 12_1, vendor 0x10de` on this PC; `a ring of 4096 KB,
+  WRITE_NO_OVERWRITE; ...` where it is used). `MEGLER_ANGLE_UNIFORM_RING_KB`
+  sets the ring's size, for the tests. `core/tests/mg_angle_windows.c` (`gl3_uniform_ring`) draws columns of
   three programs whose pixel shaders' colours are set once, with nine
   thousand draws of uniforms between (more than the ring holds), and checks
-  each column; the win suite runs `--angle-windows` with the ring of 1 KB (a
-  new ring every draw or two) and without the ring too.
+  each column; the win suite runs `--angle-windows` with the ring asked for,
+  of 4 MB and of 1 KB (a new ring every draw or two), and without the ring
+  too.
