@@ -908,6 +908,54 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
     if (box[1] < s->clip[1]) box[1] = s->clip[1];
     if (box[2] > s->clip[2]) box[2] = s->clip[2];
     if (box[3] > s->clip[3]) box[3] = s->clip[3];
+    /*
+     * No turn (what views draw): the source's column of each pixel's column and its row of each row worked out once, by
+     * the same sums the general way below does for every pixel (m[1] and m[3] zero, theirs reduce to these), so the
+     * picture is the same to the bit; and an opaque pixel of a plain paint written as it is. 12 ms a bitmap on the Leap
+     * the general way, Play Store's lists' pictures most of their drawing.
+     */
+    if (m[1] == 0 && m[3] == 0 && box[0] < box[2] && box[1] < box[3]) {
+        i32 stack_cols[1024], *cols = box[2] - box[0] <= 1024 ? stack_cols : (i32 *)malloc(sizeof(i32) * (size_t)(box[2] - box[0]));
+        const bool plain = alpha == 255 && paint->filter_mode < 0 && s->alpha >= 255 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER;
+        if (cols) {
+            for (x = box[0]; x < box[2]; x++) {
+                dx = (double)x + 0.5 - m[2];
+                lx = (m[4] * dx - m[1] * 0.0) / det;
+                if (!(lx >= dst[0] && lx < dst[2])) {
+                    cols[x - box[0]] = -1;
+                    continue;
+                }
+                sx = pixel_at(floor(src[0] + (lx - dst[0]) * ((double)src[2] - src[0]) / ((double)dst[2] - dst[0])));
+                cols[x - box[0]] = sx < sx0 ? sx0 : sx > sx1 ? sx1 : sx;
+            }
+            for (y = box[1]; y < box[3]; y++) {
+                u8 *row = v->px + (size_t)y * (size_t)v->stride;
+                const u8 *from;
+                dy = (double)y + 0.5 - m[5];
+                ly = (m[0] * dy - m[3] * 0.0) / det;
+                if (!(ly >= dst[1] && ly < dst[3])) continue;
+                sy = pixel_at(floor(src[1] + (ly - dst[1]) * ((double)src[3] - src[1]) / ((double)dst[3] - dst[1])));
+                if (sy < sy0) sy = sy0;
+                if (sy > sy1) sy = sy1;
+                from = (const u8 *)image->pixels + (size_t)sy * (size_t)image->stride;
+                for (x = box[0]; x < box[2]; x++) {
+                    const i32 cx = cols[x - box[0]];
+                    if (cx < 0 || (s->cuts && cut_out(s, x, y))) continue;
+                    c = mg_rd32(from + 4 * (size_t)cx);
+                    if (plain) {
+                        if ((c >> 24) == 255) mg_wr32(row + 4 * (size_t)x, c);
+                        else if (c) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
+                        continue;
+                    }
+                    c = faded(c, alpha);
+                    if (paint->filter_mode >= 0) c = blended(paint->filter_mode, filter, c);
+                    mg_wr32(row + 4 * (size_t)x, blended(paint->blend, faded(c, s->alpha), mg_rd32(row + 4 * (size_t)x)));
+                }
+            }
+            if (cols != stack_cols) free(cols);
+            return;
+        }
+    }
     for (y = box[1]; y < box[3]; y++) {
         u8 *row = v->px + (size_t)y * (size_t)v->stride;
         for (x = box[0]; x < box[2]; x++) {
