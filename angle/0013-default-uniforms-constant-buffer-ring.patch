@@ -223,7 +223,7 @@
  
      if (shaderUniformStorage->size() > 0 && mExecutableD3D->areShaderUniformsDirty(shaderType))
      {
-@@ -3073,10 +3111,220 @@
+@@ -3073,10 +3111,229 @@
      return angle::Result::Continue;
  }
  
@@ -248,8 +248,12 @@
 +// takes a new offset of the same buffer as it is: Microsoft's note of offsets kept on a re-bind of
 +// the same buffer is of command lists it emulates on a deferred context.
 +//
-+// MEGLER_ANGLE_NO_UNIFORM_RING (Megler's flag angle-no-uniform-ring) keeps a buffer for each program
-+// as before; MEGLER_ANGLE_UNIFORM_RING_KB the ring's size (4096 KB, at least 1). Where the ring is
++// The ring is for Qualcomm's drivers (the phones, and Windows on ARM's PCs): on a desktop PC's NVIDIA
++// driver it cost more than UpdateSubresource did -- the Unmap at each draw (the runtime's lock let go
++// of) -- the uniforms 9.7% of Minecraft's GL thread against 3.8%, some 2.5% fewer frames. Elsewhere it
++// is used where MEGLER_ANGLE_UNIFORM_RING (Megler's flag angle-uniform-ring) asks for it, as the
++// tests do. MEGLER_ANGLE_NO_UNIFORM_RING (the flag angle-no-uniform-ring) keeps a buffer for each
++// program on any; MEGLER_ANGLE_UNIFORM_RING_KB the ring's size (4096 KB, at least 1). Where the ring is
 +// not used, the buffers are dynamic ones written with Map(WRITE_DISCARD) on a Qualcomm driver of
 +// feature level 10_0 or above (on the Lumia 950 XL, 12 frames a second of Minecraft's world went to
 +// 15 with it), or with the flag angle-uniforms-mapped; default ones written with UpdateSubresource
@@ -262,13 +266,15 @@
 +    const Renderer11DeviceCaps &caps = mRenderer->getRenderer11DeviceCaps();
 +    const DeviceIdentifier adapter   = mRenderer->getAdapterIdentifier();
 +    const bool level10               = caps.featureLevel >= D3D_FEATURE_LEVEL_10_0;
++    const bool qualcomm              = IsQualcomm(adapter.VendorId);
 +    const bool killed                = MeglerEnvSet("MEGLER_ANGLE_NO_UNIFORM_RING");
++    const bool asked                 = MeglerEnvSet("MEGLER_ANGLE_UNIFORM_RING");
++    const bool able = level10 && caps.supportsConstantBufferOffsets &&
++                      caps.supportsMapNoOverwriteOnDynamicConstantBuffer &&
++                      mRenderer->getDeviceContext1IfSupported() != nullptr;
 +
-+    mUniformsMapped =
-+        MeglerEnvSet("MEGLER_ANGLE_UNIFORMS_MAPPED") || (IsQualcomm(adapter.VendorId) && level10);
-+    mUniformRingOn = !killed && level10 && caps.supportsConstantBufferOffsets &&
-+                     caps.supportsMapNoOverwriteOnDynamicConstantBuffer &&
-+                     mRenderer->getDeviceContext1IfSupported() != nullptr;
++    mUniformsMapped = MeglerEnvSet("MEGLER_ANGLE_UNIFORMS_MAPPED") || (qualcomm && level10);
++    mUniformRingOn  = able && !killed && (qualcomm || asked);
 +    UINT kilobytes   = MeglerEnvUInt("MEGLER_ANGLE_UNIFORM_RING_KB", 4096);
 +    kilobytes        = std::min<UINT>(std::max<UINT>(kilobytes, 1), 65536);
 +    mUniformRingSize = kilobytes * 1024;
@@ -283,7 +289,10 @@
 +    {
 +        snprintf(way, sizeof(way), "a buffer for each program, %s%s",
 +                 mUniformsMapped ? "Map(WRITE_DISCARD)" : "UpdateSubresource",
-+                 killed ? " (angle-no-uniform-ring)" : "");
++                 killed                   ? " (angle-no-uniform-ring)"
++                 : !able                  ? " (no ring on this device)"
++                 : !(qualcomm || asked)   ? " (the ring is for Qualcomm's drivers)"
++                                          : "");
 +    }
 +    char said[256];
 +    snprintf(said, sizeof(said),

@@ -3731,15 +3731,16 @@ back:
 /* ------------------------------------------------ programs' uniforms in a ring of constants */
 
 /*
- * Where the device binds constant buffers at offsets, ANGLE writes the programs' default uniforms into one ring of
- * constants, each write after the last, and begins it again when it is full (angle/0013-default-uniforms-constant-buffer-
- * ring.patch); a program whose uniforms did not change keeps its place while the ring has it. Three programs, each
+ * On a Qualcomm driver that binds constant buffers at offsets (or any such where MEGLER_ANGLE_UNIFORM_RING asks for it),
+ * ANGLE writes the programs' default uniforms into one ring of constants, each write after the last, and begins it again
+ * when it is full (angle/0013-default-uniforms-constant-buffer-ring.patch); a program whose uniforms did not change keeps
+ * its place while the ring has it. Three programs, each
  * setting its pixel shader's colour once at the start: columns of A and B by turns, each column's offset (a vertex
  * shader's uniform) set before its draw, then nine thousand draws of B out of the picture (some 4.5 MB of uniforms, more
  * than the ring's 4 MB), then A again with only its offset set (its colour must be written again in the ring's new
  * contents), then C with nothing set since the start. Each column must be its program's colour. The win suite runs it
- * with the ring of 1 KB too (MEGLER_ANGLE_UNIFORM_RING_KB=1: a new ring every draw or two), and without the ring
- * (MEGLER_ANGLE_NO_UNIFORM_RING).
+ * with the ring asked for, of 4 MB and of 1 KB (MEGLER_ANGLE_UNIFORM_RING_KB=1: a new ring every draw or two), and
+ * without the ring (MEGLER_ANGLE_NO_UNIFORM_RING); the line after says which way ANGLE took.
  */
 static void gl3_uniform_ring(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
 {

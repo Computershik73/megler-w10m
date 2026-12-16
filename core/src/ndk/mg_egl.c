@@ -517,10 +517,12 @@ static void *angle(const char *name)
                  * attributes' buffers alone taken as any change of them, the input layout and the shaders synced
                  * again), angle-uniforms-mapped (angle/0011: the uniforms' constant buffers dynamic, written with
                  * Map(WRITE_DISCARD) and not UpdateSubresource, where the ring of angle/0013 is not used; a Qualcomm
-                 * driver has it so anyway) and angle-no-uniform-ring (angle/0013 off: a constant buffer for each
+                 * driver has it so anyway), angle-no-uniform-ring (angle/0013 off: a constant buffer for each
                  * program's uniforms, not one ring of them written with Map(WRITE_NO_OVERWRITE) and bound at
-                 * offsets). ANGLE reads each once, from the environment, and says the way it took for the uniforms
-                 * in MEGLER_ANGLE_UNIFORMS_WAY (angle_uniforms_way_said, at a swap).
+                 * offsets, which a Qualcomm driver has where it can) and angle-uniform-ring (the ring on another
+                 * vendor's driver too: on a PC's NVIDIA one it cost more than it saved). ANGLE reads each once, from
+                 * the environment, and says the way it took for the uniforms in MEGLER_ANGLE_UNIFORMS_WAY
+                 * (angle_uniforms_way_said, at a swap).
                  */
                 if (mg_flag("angle-no-buffers-alone") && mg_host_setenv("MEGLER_ANGLE_NO_BUFFERS_ALONE", "1"))
                     mg_info("egl: the flag angle-no-buffers-alone: ANGLE syncs its input layout and shaders at any change of the vertex attributes");
@@ -528,6 +530,8 @@ static void *angle(const char *name)
                     mg_info("egl: the flag angle-uniforms-mapped: ANGLE writes the uniforms' constant buffers with Map(WRITE_DISCARD)");
                 if (mg_flag("angle-no-uniform-ring") && mg_host_setenv("MEGLER_ANGLE_NO_UNIFORM_RING", "1"))
                     mg_info("egl: the flag angle-no-uniform-ring: ANGLE keeps a constant buffer for each program's uniforms, not one ring of them");
+                if (mg_flag("angle-uniform-ring") && mg_host_setenv("MEGLER_ANGLE_UNIFORM_RING", "1"))
+                    mg_info("egl: the flag angle-uniform-ring: ANGLE writes the programs' uniforms into one ring of constants on any driver that can");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
                 if (!g_lib_egl || !g_lib_gles)
