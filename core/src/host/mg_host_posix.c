@@ -539,12 +539,28 @@ static pthread_mutex_t g_watch_mx = PTHREAD_MUTEX_INITIALIZER;
 #define WSET(a, i) ((a)[(i) >> 5] |= 1u << ((i) & 31))
 #define WCLR(a, i) ((a)[(i) >> 5] &= ~(1u << ((i) & 31)))
 
+/*
+ * Signals blocked only once the lock is had: a thread that waits for it stays open to the collector's stop meanwhile (with
+ * them blocked while it waited, a stop of Play Store's waited 445 ms for one). Tried with them blocked, and if it is held,
+ * let go and waited for a little.
+ */
 static void watch_lock(sigset_t *old)
 {
     sigset_t all;
+    int tries = 0;
     sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, old);
-    pthread_mutex_lock(&g_watch_mx);
+    for (;;) {
+        pthread_sigmask(SIG_BLOCK, &all, old);
+        if (pthread_mutex_trylock(&g_watch_mx) == 0) return;
+        pthread_sigmask(SIG_SETMASK, old, NULL);
+        /* (Never the lock itself with signals open: a thread stopped holding it would stop the collector.) */
+        if (++tries < 20) {
+            sched_yield();
+        } else {
+            struct timespec ts = { 0, 100000 };
+            nanosleep(&ts, NULL);
+        }
+    }
 }
 
 static void watch_unlock(const sigset_t *old)
@@ -1456,6 +1472,45 @@ static void suspend_setup(void)
     sigaction(RESUME_SIGNAL, &sa, NULL);
 }
 
+/*
+ * Until thread t's flag `stopped` is `want`: it has to run for that, its signal's handler. On QNX the scheduler goes by
+ * priority alone, and sched_yield lets only a thread of this one's priority or higher run: a thread of a lower one, the
+ * collector and its helper spinning on both of the Leap's processors, waited -- a stop of Play Store's 445 and 662 ms. So,
+ * after a few turns, t is given this thread's priority while it is waited for, and this one sleeps a little between looks.
+ */
+static void flag_wait(mg_thread *t, int want)
+{
+    int spins = 0;
+#if defined(__QNXNTO__)
+    struct sched_param was, mine;
+    int policy = 0, mine_policy;
+    bool boosted = false;
+#endif
+    while (mg_atomic_cas(&t->stopped, want, want) != want) {
+        if (++spins < 64) {
+            sched_yield();
+            continue;
+        }
+#if defined(__QNXNTO__)
+        if (spins == 64 && pthread_getschedparam(t->t, &policy, &was) == 0 && pthread_getschedparam(pthread_self(), &mine_policy, &mine) == 0 &&
+            was.sched_priority < mine.sched_priority) {
+            struct sched_param up = was;
+            up.sched_priority = mine.sched_priority;
+            boosted = pthread_setschedparam(t->t, policy, &up) == 0;
+        }
+        {
+            struct timespec ts = { 0, 50000 };
+            nanosleep(&ts, NULL);
+        }
+#else
+        sched_yield();
+#endif
+    }
+#if defined(__QNXNTO__)
+    if (boosted) pthread_setschedparam(t->t, policy, &was);
+#endif
+}
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));
@@ -1466,7 +1521,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     t->go_on = 0;
     if (pthread_kill(t->t, SUSPEND_SIGNAL) != 0) return false;
     /* (An interlocked read: the registers were saved before the flag was set.) */
-    while (mg_atomic_cas(&t->stopped, 1, 1) != 1) sched_yield();
+    flag_wait(t, 1);
     *out = t->regs;
     out->kernel = -1;
     t->stop_from = from;
@@ -1480,7 +1535,7 @@ void mg_thread_resume(mg_thread *t)
     if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
     mg_atomic_xchg(&t->go_on, 1);
     if (pthread_kill(t->t, RESUME_SIGNAL) != 0) return;
-    while (mg_atomic_cas(&t->stopped, 0, 0) != 0) sched_yield();
+    flag_wait(t, 0);
 }
 
 void mg_thread_suspend_report(char *out, size_t size) { snprintf(out, size, "registers as the signal's handler found them"); }
