@@ -1091,10 +1091,16 @@ PY
       step "rm -rf $(q "$OUT/scratch-angle")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")")"
       step "$(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle")" 9_3)"
-      # And with the uniforms' constant buffers mapped (angle/0011-uniforms-mapped-flag.patch, the flag angle-uniforms-mapped):
-      # the same checks of every picture.
+      # And with the uniforms' constant buffers mapped (angle/0011-uniforms-mapped-flag.patch, the flag angle-uniforms-mapped),
+      # which is for a device without angle/0013's ring (so without it here): the same checks of every picture.
       step "rm -rf $(q "$OUT/scratch-angle-mapped")"
-      step "MEGLER_ANGLE_UNIFORMS_MAPPED=1 $(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-mapped")")"
+      step "MEGLER_ANGLE_NO_UNIFORM_RING=1 MEGLER_ANGLE_UNIFORMS_MAPPED=1 $(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-mapped")")"
+      # The programs' uniforms in one ring of constants (angle/0013-default-uniforms-constant-buffer-ring.patch; the
+      # default above where this PC's device binds constant buffers at offsets): with a ring of 1 KB, begun again every
+      # draw or two, and without the ring (the flag angle-no-uniform-ring), with every picture checked.
+      step "rm -rf $(q "$OUT/scratch-angle-ring1k") $(q "$OUT/scratch-angle-noring")"
+      step "MEGLER_ANGLE_UNIFORM_RING_KB=1 $(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-ring1k")")"
+      step "MEGLER_ANGLE_NO_UNIFORM_RING=1 $(q "$T" --angle-windows "$(w "$ANGLE_X64")" "$(w "$OUT/scratch-angle-noring")")"
       # ANGLE's translated shaders kept with its programs (cacheCompiledShader, angle/0009-d3d-shader-cache.patch): compiled
       # in one context and loaded in the next, then at a start after, then with every entry of the cache damaged -- a process
       # each, one folder for each level.

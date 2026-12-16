@@ -3728,6 +3728,131 @@ back:
     (void)level_9_3;
 }
 
+/* ------------------------------------------------ programs' uniforms in a ring of constants */
+
+/*
+ * Where the device binds constant buffers at offsets, ANGLE writes the programs' default uniforms into one ring of
+ * constants, each write after the last, and begins it again when it is full (angle/0013-default-uniforms-constant-buffer-
+ * ring.patch); a program whose uniforms did not change keeps its place while the ring has it. Three programs, each
+ * setting its pixel shader's colour once at the start: columns of A and B by turns, each column's offset (a vertex
+ * shader's uniform) set before its draw, then nine thousand draws of B out of the picture (some 4.5 MB of uniforms, more
+ * than the ring's 4 MB), then A again with only its offset set (its colour must be written again in the ring's new
+ * contents), then C with nothing set since the start. Each column must be its program's colour. The win suite runs it
+ * with the ring of 1 KB too (MEGLER_ANGLE_UNIFORM_RING_KB=1: a new ring every draw or two), and without the ring
+ * (MEGLER_ANGLE_NO_UNIFORM_RING).
+ */
+static void gl3_uniform_ring(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_uniform4f)(i32, float, float, float, float);
+    enum { COLUMNS = 8, W = COLUMNS * 8, H = 8, FILLERS = 9000 };
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const char *const vs = "attribute vec2 p; uniform vec4 off;\n"
+                                  "void main() { gl_Position = vec4((p.x + off.x) * 0.25 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0); }";
+    static const char *const fs = "precision mediump float; uniform vec4 tint; void main() { gl_FragColor = tint; }";
+    static const float k_quad[12] = { 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1 };
+    static const float k_tint[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    /* Each column's program: A and B by turns, A after the fillers, C last. */
+    static const int k_of[COLUMNS] = { 0, 1, 0, 1, 0, 1, 0, 2 };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_uniform4f uniform4f = (fn_uniform4f)mg_egl_resolve("glUniform4f");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program[3] = { 0, 0, 0 }, target = 0, fbo = 0, vbo = 0, e;
+    u8 px[W * H * 4];
+    i32 off_at[3], tint_at[3];
+    size_t i;
+    int k, c, wrong = 0;
+    bool all;
+    snprintf(r->scene, sizeof(r->scene), "programs' uniforms in a ring of constants");
+    all = create && make_current && destroy_context && uniform4f;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es2);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 2 made current on the app's display");
+    if (!ctx) goto back;
+    for (k = 0; k < 3; k++) {
+        program[k] = mb_program(r, &g, vs, fs);
+        gl1_check(r, program[k] != 0, "a program of the ring's did not link");
+        if (!program[k]) goto done;
+        off_at[k] = g.GetUniformLocation(program[k], "off");
+        tint_at[k] = g.GetUniformLocation(program[k], "tint");
+    }
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x1908, W, H, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, W, H);
+    g.GenBuffers(1, &vbo);
+    g.BindBuffer(0x8892, vbo);
+    g.BufferData(0x8892, (intptr_t)sizeof(k_quad), k_quad, 0x88E4);
+    g.VertexAttribPointer(0, 2, 0x1406, 0, 0, NULL);
+    g.EnableVertexAttribArray(0);
+    g.ClearColor(0, 0, 0, 1);
+    g.Clear(0x4000);
+    /* Each program's colour, once; C's offset too (its column is the last). */
+    for (k = 0; k < 3; k++) {
+        g.UseProgram(program[k]);
+        uniform4f(tint_at[k], k_tint[k][0], k_tint[k][1], k_tint[k][2], 1.0f);
+        uniform4f(off_at[k], k == 2 ? (float)(COLUMNS - 1) : 0.0f, 0, 0, 0);
+    }
+    for (k = 0; k < COLUMNS - 2; k++) {
+        g.UseProgram(program[k_of[k]]);
+        uniform4f(off_at[k_of[k]], (float)k, 0, 0, 0);
+        g.DrawArrays(0x0004, 0, 6);
+    }
+    g.UseProgram(program[1]);
+    for (k = 0; k < FILLERS; k++) {
+        uniform4f(off_at[1], 100.0f + (float)(k & 7), 0, 0, 0);
+        g.DrawArrays(0x0004, 0, 6);
+    }
+    g.UseProgram(program[0]);
+    uniform4f(off_at[0], (float)(COLUMNS - 2), 0, 0, 0);
+    g.DrawArrays(0x0004, 0, 6);
+    g.UseProgram(program[2]);
+    g.DrawArrays(0x0004, 0, 6);
+    g.ReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
+    e = g.GetError();
+    for (k = 0; k < COLUMNS; k++) {
+        const u8 *got = px + ((H / 2) * W + k * 8 + 4) * 4;
+        for (c = 0; c < 3; c++)
+            if (got[c] != (u8)(k_tint[k_of[k]][c] * 255.0f)) {
+                wrong++;
+                gl1_say(r, "  column %d (program %c): %02x%02x%02x", k, 'A' + k_of[k], got[0], got[1], got[2]);
+                break;
+            }
+    }
+    gl1_say(r, "  %d columns of three programs, %d draws between: %d wrong; glGetError 0x%x", COLUMNS, FILLERS, wrong, (unsigned)e);
+    {
+        char way[300];
+        if (mg_host_getenv("MEGLER_ANGLE_UNIFORMS_WAY", way, sizeof(way))) gl1_say(r, "  ANGLE's uniforms: %s", way);
+        else gl1_say(r, "  ANGLE did not say how it writes the uniforms (no MEGLER_ANGLE_UNIFORMS_WAY)");
+    }
+    gl1_check(r, !wrong && !e, "a program's draw is not of its own uniforms after others' were written");
+done:
+    if (vbo) g.DeleteBuffers(1, &vbo);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    for (k = 0; k < 3; k++)
+        if (program[k]) g.DeleteProgram(program[k]);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+    (void)level_9_3;
+}
+
 /* ------------------------------------------------ textures of shared contexts */
 
 /*
@@ -4560,6 +4685,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_cube_given(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
     gl3_mesh_buffers(&r, d, ctx, pb, level_9_3);
+    gl3_uniform_ring(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     if (level_9_3)
