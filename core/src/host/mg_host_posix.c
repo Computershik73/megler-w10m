@@ -1723,10 +1723,28 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
         mg_addr pc = (mg_addr)(uc->uc_mcontext.cpu.gpr[ARM_REG_PC] & ~(mg_addr)1);
         f.regs = (mg_addr *)&uc->uc_mcontext.cpu.gpr[0];
         f.cpsr = (u32 *)&uc->uc_mcontext.cpu.spsr;
-        f.exec = sig == SIGSEGV && f.address == pc;
-        /* No glibc-style fault status register (FSR) in the QNX mcontext: approximate a write as any non-exec access. A
-           precise FSR source (si_code or the instruction) can refine this later -- flagged for device verification. */
-        f.write = !f.exec;
+        /*
+         * An instruction fetch: at the pc, or a 32-bit Thumb instruction across the end of a page, its second halfword at
+         * the next page's first byte, the pc 2 bytes before it (libcrypto.so's at +0x91ffe on the Leap, its next page a
+         * text's not filled yet: taken for a write, it ended Play Store).
+         */
+        f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.cpu.spsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
+        /*
+         * QNX's mcontext has no fault status register to say a write. A fault that is no fetch at an address that can be
+         * read is a write (write_unknown: the page could be read, so it was not for want of reading); where it cannot be
+         * read, a read -- what a text filled as touched is repaired for first; should it have been a write, the access
+         * faults again, the page readable then, and is taken for one. Readable is as the kernel finds it for write(2) out
+         * of it (async-signal-safe).
+         */
+        f.write = false;
+        if (sig == SIGSEGV && !f.exec) {
+            int fds[2];
+            if (pipe(fds) == 0) {
+                f.write_unknown = write(fds[1], (const void *)f.address, 1) == 1;
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
     }
     if (g_fault_handler && g_fault_handler(&f)) return;
 #elif defined(__arm__)
