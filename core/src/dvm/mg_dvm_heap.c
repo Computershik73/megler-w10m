@@ -217,6 +217,12 @@ static bool add_arena(bool fixed)
      * took the watch from every arena before, for good: each second stop of WhatsApp's after it looked at every marked
      * object of a heap of 400 MB again, 1.4 to 1.6 s with the app stopped (0.1.0.671).
      */
+    /* (The flag no-write-watch: none, every collection stopping the app while it marks, as before a host had one.) */
+    if (!g_watch_tried && mg_flag("no-write-watch")) {
+        g_watch_tried = true;
+        g_watch = false;
+        mg_info("heap: the arenas' pages are not watched for writes (the flag no-write-watch): every collection stops the app while it marks");
+    }
     if (!g_watch_tried || g_watch) {
         a = arena_fitted(true);
         fitted = a != NULL;

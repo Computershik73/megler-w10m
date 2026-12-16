@@ -512,9 +512,176 @@ void *mg_mem_reserve_at(void *p, size_t size)
     return got;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * A write watch of QNX's (mg_mem_alloc_watched): QNX has none of its own, as Windows' MEM_WRITE_WATCH is; it is made of page
+ * protection. A watched page is read-only until it is written: the write faults, and the fault handler (on_signal) notes
+ * the page written and makes it writable, and the store is done again (QNX resumes a fault whose page was made accessible
+ * in its handler: probe/segvprobe.c). Starting the watch again (mg_mem_written_pages' reset) makes the written pages
+ * read-only once more. A page is so in one of three states: read-only and not written, writable and written, or neither
+ * (decommitted) -- never writable and not written, so no store is missed; the state is changed under one lock, signals
+ * blocked meanwhile (a thread stopped holding it would stop the collector that asks). What the system itself writes into a
+ * watched page (a read(2) into a buffer there) cannot fault into the handler: the host opens those pages first
+ * (BEFORE_SYSTEM_WRITE). Without it every collection of the Java heap stopped the app while it marked, 0.6 to 0.9 s each
+ * in Play Store on the Leap.
+ */
+#define WATCH_REGIONS 1024
+typedef struct watch_region {
+    u8 *volatile base;                 /* NULL: a free entry */
+    size_t size;
+    u32 *written, *ro;                 /* a bit a page */
+} watch_region;
+static watch_region g_watched[WATCH_REGIONS];
+static volatile i32 g_nwatched;        /* entries in use or once used */
+static pthread_mutex_t g_watch_mx = PTHREAD_MUTEX_INITIALIZER;
+
+#define WBIT(a, i) (((a)[(i) >> 5] >> ((i) & 31)) & 1u)
+#define WSET(a, i) ((a)[(i) >> 5] |= 1u << ((i) & 31))
+#define WCLR(a, i) ((a)[(i) >> 5] &= ~(1u << ((i) & 31)))
+
+static void watch_lock(sigset_t *old)
+{
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, old);
+    pthread_mutex_lock(&g_watch_mx);
+}
+
+static void watch_unlock(const sigset_t *old)
+{
+    pthread_mutex_unlock(&g_watch_mx);
+    pthread_sigmask(SIG_SETMASK, old, NULL);
+}
+
+/* The region holding p (unlocked: looked at again under the lock before use). */
+static watch_region *watch_find(const void *p)
+{
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++) {
+        u8 *b = g_watched[i].base;
+        if (b && (const u8 *)p >= b && (const u8 *)p < b + g_watched[i].size) return &g_watched[i];
+    }
+    return NULL;
+}
+
+/* Under the lock: the pages of [p, p + size) in watched regions made writable and written (open) or left so and not written, decommitted (!open). */
+static void watch_mark_locked(const void *p, size_t size, bool open)
+{
+    i32 i, n = g_nwatched;
+    const u8 *a = (const u8 *)p, *e = a + size;
+    for (i = 0; i < n; i++) {
+        watch_region *r = &g_watched[i];
+        size_t k, k0, k1;
+        if (!r->base || e <= r->base || a >= r->base + r->size) continue;
+        k0 = (size_t)((a > r->base ? a : r->base) - r->base) / MG_PAGE;
+        k1 = ((size_t)((e < r->base + r->size ? e : r->base + r->size) - r->base) + MG_PAGE - 1) / MG_PAGE;
+        for (k = k0; k < k1; k++) {
+            WCLR(r->ro, k);
+            if (open) WSET(r->written, k);
+            else WCLR(r->written, k);
+        }
+    }
+}
+
+static bool watch_overlaps(const void *p, size_t size)
+{
+    i32 i, n = g_nwatched;
+    const u8 *a = (const u8 *)p, *e = a + size;
+    for (i = 0; i < n; i++) {
+        u8 *b = g_watched[i].base;
+        if (b && e > b && a < b + g_watched[i].size) return true;
+    }
+    return false;
+}
+
+/* What the system is about to write into: its watched pages not yet written opened, as a store there would. */
+static void watch_system_write(void *p, size_t size)
+{
+    sigset_t old;
+    i32 i, n;
+    const u8 *a = (const u8 *)p, *e = a + size;
+    if (!g_nwatched || !size || !watch_overlaps(p, size)) return;
+    watch_lock(&old);
+    n = g_nwatched;
+    for (i = 0; i < n; i++) {
+        watch_region *r = &g_watched[i];
+        size_t k, k0, k1, run;
+        if (!r->base || e <= r->base || a >= r->base + r->size) continue;
+        k0 = (size_t)((a > r->base ? a : r->base) - r->base) / MG_PAGE;
+        k1 = ((size_t)((e < r->base + r->size ? e : r->base + r->size) - r->base) + MG_PAGE - 1) / MG_PAGE;
+        for (k = k0; k < k1;) {
+            if (!WBIT(r->ro, k)) {
+                k++;
+                continue;
+            }
+            for (run = k; k < k1 && WBIT(r->ro, k); k++) {}
+            if (mprotect(r->base + run * MG_PAGE, (k - run) * MG_PAGE, PROT_READ | PROT_WRITE) == 0)
+                for (; run < k; run++) {
+                    WCLR(r->ro, run);
+                    WSET(r->written, run);
+                }
+        }
+    }
+    watch_unlock(&old);
+}
+
+/* A fault at `a`: a store into a watched page not yet written -- noted, the page made writable, the store done again. */
+static bool watch_fault(mg_addr a)
+{
+    watch_region *r = watch_find((const void *)a);
+    sigset_t old;
+    bool done = false;
+    if (!r) return false;
+    watch_lock(&old);
+    if (r->base && (u8 *)a >= r->base && (u8 *)a < r->base + r->size) {
+        size_t k = (size_t)((u8 *)a - r->base) / MG_PAGE;
+        if (WBIT(r->ro, k)) {
+            if (mprotect(r->base + k * MG_PAGE, MG_PAGE, PROT_READ | PROT_WRITE) == 0) {
+                WCLR(r->ro, k);
+                WSET(r->written, k);
+                done = true;
+            }
+        } else {
+            /* (Opened by another thread meanwhile: writable now.) */
+            done = WBIT(r->written, k) != 0;
+        }
+    }
+    watch_unlock(&old);
+    return done;
+}
+
+static void watch_forget(void *p)
+{
+    sigset_t old;
+    i32 i;
+    if (!g_nwatched) return;
+    watch_lock(&old);
+    for (i = 0; i < g_nwatched; i++)
+        if (g_watched[i].base == (u8 *)p) {
+            g_watched[i].base = NULL;
+            free(g_watched[i].written);
+            free(g_watched[i].ro);
+            g_watched[i].written = g_watched[i].ro = NULL;
+            break;
+        }
+    watch_unlock(&old);
+}
+#endif
+
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
     exec_abilities_once();
+#if defined(__QNXNTO__)
+    if (g_nwatched && watch_overlaps(p, size)) {
+        sigset_t old;
+        bool ok;
+        watch_lock(&old);
+        ok = mprotect(p, size, prot_of(prot)) == 0;
+        if (ok) watch_mark_locked(p, size, true);
+        watch_unlock(&old);
+        return ok;
+    }
+#endif
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
@@ -527,7 +694,18 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size)
 {
-    void *q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
+    void *q;
+#if defined(__QNXNTO__)
+    if (g_nwatched && watch_overlaps(p, size)) {
+        sigset_t old;
+        watch_lock(&old);
+        q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
+        if (q != MAP_FAILED) watch_mark_locked(p, size, false);
+        watch_unlock(&old);
+        return q != MAP_FAILED;
+    }
+#endif
+    q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
     return q != MAP_FAILED;
 }
 
@@ -565,12 +743,22 @@ int mg_mem_writable(const void *p)
     close(fds[1]);
     return w;
 }
+#if defined(__QNXNTO__)
+#define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); watch_system_write((p), (n)); } while (0)
+#else
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
+#endif
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
 #define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
 
-void mg_mem_release(void *p, size_t size) { munmap(p, size); }
+void mg_mem_release(void *p, size_t size)
+{
+#if defined(__QNXNTO__)
+    watch_forget(p);
+#endif
+    munmap(p, size);
+}
 
 void mg_icache_flush(void *p, size_t size)
 {
@@ -590,11 +778,48 @@ void *mg_mem_alloc(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
-/* (No write watch here: a caller takes every page for written.) */
+/* (QNX's write watch is made of page protection, above; elsewhere none: a caller takes every page for written.) */
 void *mg_mem_alloc_watched(size_t size)
 {
+#if defined(__QNXNTO__)
+    size_t pages = size / MG_PAGE, words = (pages + 31) / 32;
+    u32 *written, *ro;
+    sigset_t old;
+    i32 i;
+    void *p;
+    if (!size || size % MG_PAGE) return NULL;
+    written = (u32 *)malloc(words * 4);
+    ro = (u32 *)calloc(words, 4);
+    p = written && ro ? mg_mem_alloc(size) : NULL;
+    if (!p) {
+        free(written);
+        free(ro);
+        return NULL;
+    }
+    /* (Written since it was made, every page, until the watch is first started again.) */
+    memset(written, 0xff, words * 4);
+    watch_lock(&old);
+    for (i = 0; i < g_nwatched && g_watched[i].base; i++) {}
+    if (i < WATCH_REGIONS) {
+        g_watched[i].size = size;
+        g_watched[i].written = written;
+        g_watched[i].ro = ro;
+        __sync_synchronize();
+        g_watched[i].base = (u8 *)p;
+        if (i == g_nwatched) g_nwatched = i + 1;
+    }
+    watch_unlock(&old);
+    if (i >= WATCH_REGIONS) {
+        free(written);
+        free(ro);
+        munmap(p, size);
+        return NULL;
+    }
+    return p;
+#else
     (void)size;
     return NULL;
+#endif
 }
 
 /* (The space is not walked here: the caller makes it as before, mg_host.h.) */
@@ -615,12 +840,48 @@ u32 mg_host_last_error(void) { return (u32)errno; }
 
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
+#if defined(__QNXNTO__)
+    watch_region *r = g_nwatched ? watch_find(p) : NULL;
+    sigset_t old;
+    size_t k, k0, k1, run;
+    int n = 0;
+    if (!r) return -1;
+    watch_lock(&old);
+    if (!r->base || (u8 *)p < r->base || (u8 *)p + size > r->base + r->size) {
+        watch_unlock(&old);
+        return -1;
+    }
+    k0 = (size_t)((u8 *)p - r->base) / MG_PAGE;
+    k1 = k0 + (size + MG_PAGE - 1) / MG_PAGE;
+    for (k = k0; k < k1; k++)
+        if (WBIT(r->written, k)) {
+            if (n < max) out[n] = (u32)(k - k0);
+            n++;
+        }
+    /* The watch started again: the written pages made read-only and not written (one that cannot be stays as it is). */
+    if (reset)
+        for (k = k0; k < k1;) {
+            if (!WBIT(r->written, k)) {
+                k++;
+                continue;
+            }
+            for (run = k; k < k1 && WBIT(r->written, k); k++) {}
+            if (mprotect(r->base + run * MG_PAGE, (k - run) * MG_PAGE, PROT_READ) == 0)
+                for (; run < k; run++) {
+                    WCLR(r->written, run);
+                    WSET(r->ro, run);
+                }
+        }
+    watch_unlock(&old);
+    return n > max ? -1 : n;
+#else
     (void)p;
     (void)size;
     (void)out;
     (void)max;
     (void)reset;
     return -1;
+#endif
 }
 
 /* (Nothing is watched here: no store is ever to be found by a watch.) */
@@ -1729,6 +1990,8 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
          * text's not filled yet: taken for a write, it ended Play Store).
          */
         f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.cpu.spsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
+        /* A store into a watched page not written yet (the write watch above): noted, and done again. */
+        if (sig == SIGSEGV && !f.exec && g_nwatched && watch_fault(f.address)) return;
         /*
          * QNX's mcontext has no fault status register to say a write. A fault that is no fetch at an address that can be
          * read is a write (write_unknown: the page could be read, so it was not for want of reading); where it cannot be
