@@ -43,6 +43,8 @@ void mg_core_count_svc(bool on_block);
 int mg_core_arm_state(void);
 /* A switch set by a file's presence in <data_dir>/flags (mg_api.c): for trying things on a device. Says so in the log when on. */
 bool mg_flag(const char *name);
+/* The same, its answer kept a second (megler/Native.flag, which the framework asks at every turn). */
+bool mg_flag_kept(const char *name);
 /* Every flag whose name starts with `prefix`, the rest of its name given to `fn` (mg_api.c). */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
 /* The memory the app is told the phone has (/proc/meminfo, sysinfo, sysconf, ActivityManager): the flag memory-<MB>'s, else

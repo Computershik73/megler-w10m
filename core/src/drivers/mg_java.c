@@ -784,7 +784,7 @@ N(Native_displayRotation)
 }
 N(Native_uptimeNanos) { c->ret.j = (i64)mg_time_monotonic_ns(); }
 /* flag(name): a switch for trying something on the phone (mg_flag): a file of that name in the data folder's flags. */
-N(Native_flag) { c->ret.z = mg_flag(text_of(c->args[0].l)); }
+N(Native_flag) { c->ret.z = mg_flag_kept(text_of(c->args[0].l)); }
 N(Native_systemProperty)
 {
     const char *name = c->args[0].l ? text_of(c->args[0].l) : NULL;
