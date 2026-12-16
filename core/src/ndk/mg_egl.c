@@ -381,6 +381,17 @@ static void *angle(const char *name)
                 if (!g_mesa_loaded) mg_warn("egl: Mesa's freedreno was asked for, ANGLE instead: %s", why);
             }
             if (!g_mesa_loaded) {
+                /*
+                 * Two ways of Megler's ANGLE chosen by flags, to compare a phone's driver with and without them, or
+                 * should an app draw wrong with one: angle-no-buffers-alone (angle/0010 off: a change of the vertex
+                 * attributes' buffers alone taken as any change of them, the input layout and the shaders synced
+                 * again) and angle-uniforms-mapped (angle/0011: the uniforms' constant buffers dynamic, written with
+                 * Map(WRITE_DISCARD) and not UpdateSubresource). ANGLE reads each once, from the environment.
+                 */
+                if (mg_flag("angle-no-buffers-alone") && mg_host_setenv("MEGLER_ANGLE_NO_BUFFERS_ALONE", "1"))
+                    mg_info("egl: the flag angle-no-buffers-alone: ANGLE syncs its input layout and shaders at any change of the vertex attributes");
+                if (mg_flag("angle-uniforms-mapped") && mg_host_setenv("MEGLER_ANGLE_UNIFORMS_MAPPED", "1"))
+                    mg_info("egl: the flag angle-uniforms-mapped: ANGLE writes the uniforms' constant buffers with Map(WRITE_DISCARD)");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
                 if (!g_lib_egl || !g_lib_gles)
