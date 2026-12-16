@@ -217,3 +217,13 @@ same, and it is gone.)
   On this PC's NVIDIA driver that made 3% fewer frames (124 against 128), so it
   is not the default; the phones' Qualcomm drivers are to be compared with it.
   The win suite runs `--angle-windows` with it too.
+
+- `0012-context-mutex-srw-lock.patch` -- `ContextMutex.h`. Every call of
+  OpenGL ES takes the context's lock and lets go of it (the share context
+  lock, `ANGLE_ENABLE_SHARE_CONTEXT_LOCK`): a `std::mutex`, which the static C
+  runtime's `_Mtx_lock` and `_Mtx_unlock` keep over a slim reader/writer lock a
+  few calls deep, the owner's thread id and a count with it -- 4.6% of
+  Minecraft's GL thread on this PC at 25 000 calls a frame. On Windows it is
+  the slim reader/writer lock itself now, taken and let go of where the
+  context's lock is (neither was recursive). Minecraft on x64: 129.6 frames a second, from 127.6. A header:
+  every object that includes it is compiled again (`tools/build-angle.py`).
