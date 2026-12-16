@@ -512,16 +512,22 @@ static void *angle(const char *name)
             }
             if (!g_mesa_loaded) {
                 /*
-                 * Two ways of Megler's ANGLE chosen by flags, to compare a phone's driver with and without them, or
+                 * Ways of Megler's ANGLE chosen by flags, to compare a phone's driver with and without them, or
                  * should an app draw wrong with one: angle-no-buffers-alone (angle/0010 off: a change of the vertex
                  * attributes' buffers alone taken as any change of them, the input layout and the shaders synced
-                 * again) and angle-uniforms-mapped (angle/0011: the uniforms' constant buffers dynamic, written with
-                 * Map(WRITE_DISCARD) and not UpdateSubresource). ANGLE reads each once, from the environment.
+                 * again), angle-uniforms-mapped (angle/0011: the uniforms' constant buffers dynamic, written with
+                 * Map(WRITE_DISCARD) and not UpdateSubresource, where the ring of angle/0013 is not used; a Qualcomm
+                 * driver has it so anyway) and angle-no-uniform-ring (angle/0013 off: a constant buffer for each
+                 * program's uniforms, not one ring of them written with Map(WRITE_NO_OVERWRITE) and bound at
+                 * offsets). ANGLE reads each once, from the environment, and says the way it took for the uniforms
+                 * in MEGLER_ANGLE_UNIFORMS_WAY (angle_uniforms_way_said, at a swap).
                  */
                 if (mg_flag("angle-no-buffers-alone") && mg_host_setenv("MEGLER_ANGLE_NO_BUFFERS_ALONE", "1"))
                     mg_info("egl: the flag angle-no-buffers-alone: ANGLE syncs its input layout and shaders at any change of the vertex attributes");
                 if (mg_flag("angle-uniforms-mapped") && mg_host_setenv("MEGLER_ANGLE_UNIFORMS_MAPPED", "1"))
                     mg_info("egl: the flag angle-uniforms-mapped: ANGLE writes the uniforms' constant buffers with Map(WRITE_DISCARD)");
+                if (mg_flag("angle-no-uniform-ring") && mg_host_setenv("MEGLER_ANGLE_NO_UNIFORM_RING", "1"))
+                    mg_info("egl: the flag angle-no-uniform-ring: ANGLE keeps a constant buffer for each program's uniforms, not one ring of them");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
                 if (!g_lib_egl || !g_lib_gles)
@@ -4175,10 +4181,27 @@ static EGLBoolean g_eglSurfaceAttrib(EGLDisplay d, EGLSurface handle, EGLint att
  * Android's GLSurfaceView expects then). A swap that found the window resized leaves the app's handle standing for a new
  * surface of EGL's, which is made current here where the old one was.
  */
+/*
+ * How ANGLE writes the programs' default uniforms (angle/0013): a ring of constants or a buffer for each program, the
+ * device's two capabilities the ring needs, its feature level and vendor -- which ANGLE puts in the environment variable
+ * MEGLER_ANGLE_UNIFORMS_WAY at its first draw, said in the log once a process, at a swap. Looked for at the first 600
+ * swaps (an ANGLE without the patch never says it).
+ */
+static void angle_uniforms_way_said(void)
+{
+    static volatile i32 swaps;
+    char way[300];
+    if (g_mesa_loaded || swaps > 600 || mg_atomic_add(&swaps, 1) > 600) return;
+    if (!mg_host_getenv("MEGLER_ANGLE_UNIFORMS_WAY", way, sizeof(way))) return;
+    if (mg_atomic_xchg(&swaps, 10000) > 600) return;
+    mg_info("egl: ANGLE's uniforms: %s", way);
+}
+
 static EGLBoolean window_swap(EGLDisplay d, surface *w)
 {
     EGLSurface before, after;
     bool shown;
+    angle_uniforms_way_said();
     if (mg_egl_angle_lost()) {
         g_error = EGL_CONTEXT_LOST;
         return 0;
