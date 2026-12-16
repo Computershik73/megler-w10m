@@ -657,6 +657,19 @@ void mg_bionic_native_stacks_start(void)
 #define PROF_TOP 6
 #define PROF_CHAINS 4096u
 #define PROF_CALLERS 3
+/*
+ * The flag trace-profile-stacks, beside trace-profile: each sample's pc and its callers as far as Windows unwinds them from
+ * the copy of the thread's stack (mg_host_unwind: the frames of modules with unwinding tables -- ANGLE, Direct3D, the
+ * driver, Windows' own -- up to the first without, the core's or an app's library), PROF_DEPTH at most, into
+ * LocalState\profile-stacks.txt, a line each ("<thread id> <module> 0x<offset> <module> 0x<offset> ...", innermost first),
+ * rewritten every ten seconds: what each of ANGLE's functions costs with everything below it (tools/profile-names.py
+ * --stacks). At most PROF_STACK_WORDS words of them, then no more.
+ */
+#define PROF_DEPTH 32
+#define PROF_STACK_WORDS (2u << 20)
+static int g_pstack_on = -1;
+static mg_addr *g_pstack;              /* each sample: its thread's id, how many addresses, the addresses */
+static u32 g_pstack_used;
 
 enum { PROF_OTHER, PROF_SYSTEM, PROF_LAYER };
 
@@ -887,6 +900,17 @@ static void prof_sample(prof_slot *s, mg_addr *words)
     pc = MG_CODE_ADDR(regs.pc);
     s->samples++;
     s->w_samples++;
+    if (g_pstack_on < 0) g_pstack_on = mg_flag("trace-profile-stacks") ? 1 : 0;
+    if (g_pstack_on && !g_pstack) g_pstack = (mg_addr *)mg_alloc(PROF_STACK_WORDS * sizeof(mg_addr));
+    if (g_pstack_on && g_pstack && n > 0 && g_pstack_used + 3 + PROF_DEPTH <= PROF_STACK_WORDS) {
+        mg_addr *e = g_pstack + g_pstack_used;
+        int found = mg_host_unwind(&regs, words, stack_at, (size_t)n * sizeof(mg_addr), e + 3, PROF_DEPTH);
+        e[0] = (mg_addr)s->tid;
+        e[1] = (mg_addr)(found + 1);
+        e[2] = pc;
+        for (k = 0; k < found; k++) e[3 + k] = MG_CODE_ADDR(e[3 + k]);
+        g_pstack_used += 3 + (u32)found;
+    }
     m = pc >= 0x10000 ? prof_module_of(pc, NULL) : -1;
     if (m >= 0 && g_pmod[m].mesa && n > 0) {
         /* Who called what ran in Mesa (its memcmp and memcpy are called from everywhere): unwound on the copy, the thread running again. */
@@ -1075,6 +1099,29 @@ static void prof_report(prof_slot *slots, double seconds, double since)
         if (!mg_file_write_all(path, file, at) && prof_line_left()) mg_info("profile: %s could not be written", path);
     }
     free(file);
+    /* trace-profile-stacks: every sample's stack so far. */
+    if (g_pstack && g_pstack_used) {
+        size_t cap2 = (size_t)g_pstack_used * 40 + 4096, at2 = 0;
+        char *file2 = (char *)mg_alloc(cap2), path[700];
+        u32 w = 0, c;
+        at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "# Megler trace-profile-stacks, %.0f s after it began: a sample a line, its thread's id, then "
+                                                         "its pc and the callers unwound (module, offset in it), innermost first\n", since);
+        while (w < g_pstack_used && at2 + 64 * (PROF_DEPTH + 2) < cap2) {
+            const u32 cnt = (u32)g_pstack[w + 1];
+            at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "%u", (unsigned)g_pstack[w]);
+            for (c = 0; c < cnt; c++) {
+                mg_addr off = 0;
+                const int cm = prof_module_of(g_pstack[w + 2 + c], &off);
+                at2 += (size_t)snprintf(file2 + at2, cap2 - at2, " %s 0x%llx", cm >= 0 ? g_pmod[cm].name : "?",
+                                        (unsigned long long)(cm >= 0 ? off : g_pstack[w + 2 + c]));
+            }
+            at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "\n");
+            w += 2 + cnt;
+        }
+        snprintf(path, sizeof(path), "%s/profile-stacks.txt", megler_data_dir());
+        if (!mg_file_write_all(path, file2, at2) && prof_line_left()) mg_info("profile: %s could not be written", path);
+        free(file2);
+    }
     /* Addresses that were in no module are looked at again: a library may have been loaded there since. */
     for (k = 0; k < 65536u; k++)
         if (g_ppage[k] == 0xFFFF) g_ppage[k] = 0;
