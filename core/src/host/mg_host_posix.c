@@ -4138,7 +4138,7 @@ int mg_net_dns_servers(char (*out)[48], int max)
     return n;
 }
 
-int mg_net_interfaces(mg_netif *out, int max)
+static int interfaces_now(mg_netif *out, int max)
 {
     struct ifaddrs *list = NULL, *ifa;
     char names[64][IF_NAMESIZE];
@@ -4204,6 +4204,37 @@ int mg_net_interfaces(mg_netif *out, int max)
     }
     if (probe >= 0) close(probe);
     freeifaddrs(list);
+    return n;
+}
+
+/*
+ * The interfaces as they were at most a second ago, as on Windows (mg_host_win32.c): each listing is getifaddrs, an
+ * if_nametoindex and an ioctl an interface, and what an app asks of them asks for the whole list (if_nametoindex,
+ * NetworkInterface) -- Play Store's main thread spent up to a third of its native time in if_nametoindex and ioctlFlags
+ * on the Leap while it started. An interface that comes or goes is seen a second later at most.
+ */
+#define IFS_KEPT 64
+static pthread_mutex_t g_ifs_lock = PTHREAD_MUTEX_INITIALIZER;
+static mg_netif g_ifs[IFS_KEPT];
+static int g_nifs = -1;
+static u64 g_ifs_at;
+
+int mg_net_interfaces(mg_netif *out, int max)
+{
+    u64 now = mg_time_monotonic_ns();
+    int n;
+    pthread_mutex_lock(&g_ifs_lock);
+    if (g_nifs < 0 || now - g_ifs_at >= 1000000000ull) {
+        g_nifs = interfaces_now(g_ifs, IFS_KEPT);
+        g_ifs_at = now;
+    }
+    n = g_nifs;
+    if (n > 0 && max > 0) memcpy(out, g_ifs, sizeof(mg_netif) * (size_t)(n < max ? (n < IFS_KEPT ? n : IFS_KEPT) : (max < IFS_KEPT ? max : IFS_KEPT)));
+    /* (A failure is asked about again the next time.) */
+    if (n < 0) g_nifs = -1;
+    pthread_mutex_unlock(&g_ifs_lock);
+    /* (More than are kept, for a caller that has room for more: listed for it.) */
+    if (n > IFS_KEPT && max > IFS_KEPT) n = interfaces_now(out, max);
     return n;
 }
 
