@@ -2264,7 +2264,88 @@ i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
 
 /* ------------------------------------------------------------------ files */
 
-struct mg_file { int fd; };
+struct mg_file {
+    int fd;
+    char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
+};
+
+#if defined(__QNXNTO__)
+/*
+ * A path's stat kept half a second (mg_path_stat), its answer or its error: on the Leap a stat or an access of a path in
+ * /accounts costs 0.55 to 0.75 ms (6 ms in /var/rootdata; probe/statbench.c), and an app asks the same ones again and
+ * again -- Play Store's start, its own folders' and the services' current_config.fb hundreds of times in a minute. What
+ * this process changes is forgotten at once: a write, a truncation or the close of a file opened for writing forgets its
+ * path; making, removing, renaming a path, its times or its mode, or opening a file to create or truncate it, forget
+ * everything. What another process changes (the services' shared folder) is seen half a second later at most.
+ */
+#define STAT_KEPT 512
+#define STAT_KEPT_NS 500000000ull
+typedef struct stat_kept {
+    u32 hash, gen;
+    u64 at_ns;
+    bool ok;
+    int err;
+    mg_stat st;
+    char path[180];
+} stat_kept;
+static stat_kept g_stat_kept[STAT_KEPT];
+static pthread_mutex_t g_stat_kept_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile u32 g_stat_gen = 1;
+
+static u32 path_hash(const char *p)
+{
+    u32 h = 2166136261u;
+    while (*p) h = (h ^ (u8)*p++) * 16777619u;
+    return h;
+}
+
+static void stat_forget_all(void) { __sync_fetch_and_add(&g_stat_gen, 1); }
+
+static void stat_forget(const char *path)
+{
+    stat_kept *e;
+    u32 h;
+    if (!path) return;
+    h = path_hash(path);
+    e = &g_stat_kept[h % STAT_KEPT];
+    pthread_mutex_lock(&g_stat_kept_lock);
+    if (e->hash == h && !strcmp(e->path, path)) e->at_ns = 0;
+    pthread_mutex_unlock(&g_stat_kept_lock);
+}
+
+/* 1: kept and copied out (its answer in *ok); 0: not kept. */
+static int stat_look(const char *path, u32 h, mg_stat *st, int *err, bool *ok)
+{
+    stat_kept *e = &g_stat_kept[h % STAT_KEPT];
+    int r = 0;
+    pthread_mutex_lock(&g_stat_kept_lock);
+    if (e->at_ns && e->hash == h && e->gen == g_stat_gen && mg_time_monotonic_ns() - e->at_ns < STAT_KEPT_NS && !strcmp(e->path, path)) {
+        *ok = e->ok;
+        if (e->ok && st) *st = e->st;
+        if (!e->ok && err) *err = e->err;
+        r = 1;
+    }
+    pthread_mutex_unlock(&g_stat_kept_lock);
+    return r;
+}
+
+static void stat_keep(const char *path, u32 h, u32 gen, u64 at, bool ok, const mg_stat *st, int err)
+{
+    stat_kept *e = &g_stat_kept[h % STAT_KEPT];
+    pthread_mutex_lock(&g_stat_kept_lock);
+    e->hash = h;
+    e->gen = gen;
+    e->at_ns = at;
+    e->ok = ok;
+    e->err = err;
+    if (ok) e->st = *st;
+    strcpy(e->path, path);
+    pthread_mutex_unlock(&g_stat_kept_lock);
+}
+#else
+static void stat_forget_all(void) {}
+static void stat_forget(const char *path) { (void)path; }
+#endif
 
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
@@ -2390,6 +2471,14 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     }
     f = (mg_file *)mg_alloc(sizeof(*f));
     f->fd = fd;
+    f->written = NULL;
+#if defined(__QNXNTO__)
+    if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_forget_all();
+    if (flags & MG_O_WRITE) {
+        f->written = strdup(path);
+        stat_forget(path);
+    }
+#endif
     if (err) *err = MG_E_OK;
     return f;
 }
@@ -2398,6 +2487,10 @@ void mg_file_close(mg_file *f)
 {
     if (!f) return;
     close(f->fd);
+    if (f->written) {
+        stat_forget(f->written);
+        free(f->written);
+    }
     free(f);
 }
 
@@ -2416,6 +2509,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     BEFORE_SYSTEM_READ(buf, n);
     do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
+    if (f->written) stat_forget(f->written);
     return r;
 }
 
@@ -2434,6 +2528,7 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     BEFORE_SYSTEM_READ(buf, n);
     do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
+    if (f->written) stat_forget(f->written);
     return r;
 }
 
@@ -2446,8 +2541,11 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
 
 bool mg_file_truncate(mg_file *f, u64 size, int *err)
 {
-    if (ftruncate(f->fd, (off_t)size) != 0) { SET_ERR(); return false; }
-    return true;
+    bool ok = ftruncate(f->fd, (off_t)size) == 0;
+    if (!ok) SET_ERR();
+    if (f->written) stat_forget(f->written);
+    else stat_forget_all();
+    return ok;
 }
 
 bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
@@ -2546,6 +2644,32 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
 bool mg_path_stat(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
+#if defined(__QNXNTO__)
+    u32 h = 0, gen = 0;
+    u64 at = 0;
+    bool kept_ok = false;
+    const bool keep = path && strlen(path) < sizeof(g_stat_kept[0].path) && !mg_path_is_foreign(path);
+    if (keep) {
+        int kerr = 0;
+        h = path_hash(path);
+        if (stat_look(path, h, st, &kerr, &kept_ok)) {
+            if (!kept_ok && err) *err = kerr;
+            return kept_ok;
+        }
+        /* (The generation and time before the stat: a change made meanwhile leaves this answer already old.) */
+        gen = g_stat_gen;
+        at = mg_time_monotonic_ns();
+        if (stat(path, &s) != 0) {
+            int e = err_of(errno);
+            if (err) *err = e;
+            stat_keep(path, h, gen, at, false, NULL, e);
+            return false;
+        }
+        fill_stat(&s, st);
+        stat_keep(path, h, gen, at, true, st, 0);
+        return true;
+    }
+#endif
     if (mg_path_is_foreign(path)) {
         int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_ANY, err), r;
         if (fd < 0) return false;
@@ -2561,7 +2685,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
     return true;
 }
 
-bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
+static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
 #if defined(__QNXNTO__)
     /*
@@ -2645,14 +2769,28 @@ bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 #endif
 }
 
-bool mg_path_mkdir(const char *path, int *err)
+bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
+{
+    bool ok = path_set_times_now(path, atime_ns, mtime_ns, err);
+    stat_forget_all();
+    return ok;
+}
+
+static bool path_mkdir_now(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_mkdir(path, err);
     if (mkdir(path, 0777) != 0) { SET_ERR(); return false; }
     return true;
 }
 
-bool mg_path_remove(const char *path, int *err)
+bool mg_path_mkdir(const char *path, int *err)
+{
+    bool ok = path_mkdir_now(path, err);
+    stat_forget_all();
+    return ok;
+}
+
+static bool path_remove_now(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, false, err);
 #if defined(__QNXNTO__)
@@ -2672,17 +2810,31 @@ bool mg_path_remove(const char *path, int *err)
     return true;
 }
 
+bool mg_path_remove(const char *path, int *err)
+{
+    bool ok = path_remove_now(path, err);
+    stat_forget_all();
+    return ok;
+}
+
 /* (unlink takes a name away at once here, whoever has the file open.) */
 void mg_path_add_trash(const char *dir) { (void)dir; }
 
-bool mg_path_rmdir(const char *path, int *err)
+static bool path_rmdir_now(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, true, err);
     if (rmdir(path) != 0) { SET_ERR(); return false; }
     return true;
 }
 
-bool mg_path_rename(const char *from, const char *to, int *err)
+bool mg_path_rmdir(const char *path, int *err)
+{
+    bool ok = path_rmdir_now(path, err);
+    stat_forget_all();
+    return ok;
+}
+
+static bool path_rename_now(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
 #if defined(__QNXNTO__)
@@ -2711,8 +2863,15 @@ bool mg_path_rename(const char *from, const char *to, int *err)
     return true;
 }
 
+bool mg_path_rename(const char *from, const char *to, int *err)
+{
+    bool ok = path_rename_now(from, to, err);
+    stat_forget_all();
+    return ok;
+}
+
 /* chmod's write bits as the owner's write bit (the other bits as they were). A foreign file keeps whatever its owner gives it. */
-bool mg_path_set_writable(const char *path, bool writable, int *err)
+static bool path_set_writable_now(const char *path, bool writable, int *err)
 {
     struct stat s;
     if (mg_path_is_foreign(path)) return true;
@@ -2723,6 +2882,13 @@ bool mg_path_set_writable(const char *path, bool writable, int *err)
         return false;
     }
     return true;
+}
+
+bool mg_path_set_writable(const char *path, bool writable, int *err)
+{
+    bool ok = path_set_writable_now(path, writable, err);
+    stat_forget_all();
+    return ok;
 }
 
 #if defined(__QNXNTO__)
