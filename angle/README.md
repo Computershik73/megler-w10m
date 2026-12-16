@@ -8,8 +8,12 @@ files they change, compiles again the objects of `libGLESv2.dll` that have
 those files in them, with gecko-w10m's compiler and flags, and links
 `libGLESv2.dll` into `build/angle/dist`; gecko-w10m's sources and its object
 directory are left as they are. `tools/build-appx.sh` takes that ANGLE where it
-is there. A change to a header is not followed into the objects that include
-it: these patches change `.cpp` files only.
+is there. A patched header is found before the tree's by every object compiled,
+and every object of gecko-w10m's whose dependencies name it (its
+`.deps/<object>.pp`) is compiled again. A patch is a plain unified diff of
+paths relative to ANGLE's tree (`--- a/src/...`, `+++ b/src/...`), without
+git's `diff --git` and `index` lines: with them `git apply` takes the paths as
+the repository's the copies are in, and skips every file.
 
 - `0002-buffer11-constant-buffer-ranges-reused.patch` -- `Buffer11.cpp`. Where
   the driver has no constant buffer offsets (Direct3D 11.1's
