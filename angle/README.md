@@ -181,3 +181,29 @@ same, and it is gone.)
   without this patch (`blob_unloadable`: their identifier), and empties the
   app's cache when another `libGLESv2.dll` filled it (`blob_stamp_check`), as a
   patch that changes a translation would otherwise find the old ones there.
+
+- `0010-vertex-buffers-alone-keep-the-input-layout.patch` -- `VertexArray11.cpp`,
+  `VertexArray11.h`, `StateManager11.cpp`, `StateManager11.h`. Minecraft draws
+  its world as some three thousand meshes a frame, each from buffers of its
+  own in the same vertex formats: four `glVertexAttribPointer` calls naming the
+  next mesh's buffers, its index buffer bound, a `glUniform4fv`, a
+  `glDrawElements` (the flag `gl-census`). ANGLE took each draw's new buffers as
+  any change of the attributes: it sorted them, looked the input layout up
+  again (a hash of them), synced the program (the cached input layout's
+  signature computed again, the shaders' executables looked up), synced the
+  current values and set all sixteen vertex buffer slots -- a fifth of the
+  game's GL thread on this PC. The input layout and the shaders depend on the
+  attributes' formats, divisors, enabled state and storage, and on the program:
+  a change of an attribute's buffer alone (`DIRTY_ATTRIB_POINTER_BUFFER`; of a
+  binding's buffer, stride or offset), its storage type the same, now applies
+  the vertex buffers that differ and keeps the rest (`StateManager11::
+  invalidateVertexBuffersOnly`); any other change invalidates as before.
+  Minecraft 1.14.60 in a world on this PC's x64 (the desktop tests' Java runner
+  with ANGLE itself, unpaced, the same saved world each run): 103 frames a
+  second before, 128 with it (9.7 and 7.8 ms a frame). `core/tests/
+  mg_angle_windows.c` (`gl3_mesh_buffers`) draws eight meshes so -- a scissored
+  clear (ANGLE's own draw), a mesh of float positions and one whose colour is
+  the attribute's current value among them -- twice, and checks each one's
+  colour. The flag `angle-no-buffers-alone` (`ndk/mg_egl.c`, the environment
+  variable `MEGLER_ANGLE_NO_BUFFERS_ALONE` set before ANGLE loads) takes every
+  change as before: to compare, or should an app draw wrong with it.
