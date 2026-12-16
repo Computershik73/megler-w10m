@@ -582,6 +582,6 @@ again 4%, the uniforms 5%, the index buffer 4% with its index range 2% --, `glVe
 four vertex buffer slots a draw where it set sixteen. What a phone's log must show: `java: OpenGL frames` a second in a
 world, the `cpu:` lines' GL thread (its graphics and kernel shares), and with `gl-census` (it costs a query of two
 bindings a draw) what that world asks a frame. The flags to compare with: `angle-no-buffers-alone` (0010 off),
-`angle-uniforms-mapped` (0011 on). On the 950 XL Minecraft's display had its calls take turns from its start (a second
+`angle-uniforms-mapped` (0011 on). On the 950 XL Minecraft's display had its calls take turns from its loading on (0.1.0.908, 909: a second
 thread had a context of it current at once: `egl: two threads have contexts ... take turns`), a lock taken and let go of
 around each of the 25 000 calls; whose that thread is, and whether its context is let go of, is for the phone to say.
