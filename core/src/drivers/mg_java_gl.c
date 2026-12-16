@@ -1511,7 +1511,13 @@ u64 mg_java_gl_pace(u64 *due, u64 now)
  */
 static void pace(gl_surf *s)
 {
-    u64 wait = mg_java_gl_pace(&s->due, mg_time_monotonic_ns());
+    /* (The flag gl-unpaced: no pacing, a game's frames as fast as its thread makes them -- what a frame costs the processor,
+       measured as frames a second: docs/PERFORMANCE.md, "A game on ANGLE".) */
+    static int unpaced = -1;
+    u64 wait;
+    if (unpaced < 0) unpaced = mg_flag("gl-unpaced") ? 1 : 0;
+    if (unpaced) return;
+    wait = mg_java_gl_pace(&s->due, mg_time_monotonic_ns());
     if (wait) {
         void *paused = mg_egl_turn_pause();
         mg_sleep_ns(wait);
