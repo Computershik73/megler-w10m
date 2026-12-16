@@ -70,6 +70,13 @@ typedef struct mg_java_gfx_bitmap {
 bool mg_java_gfx_bitmap_info(i64 bm, mg_java_gfx_bitmap *out);
 /* After writing through that address in the core's own order. */
 void mg_java_gfx_bitmap_changed(i64 bm);
+/* Pixels from Android's order into the core's, every alpha 255 whatever it was. */
+void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels);
+/*
+ * The next R, G, B, A the calling thread hands to a bitmap (Gfx.bmRaw), and no other, has no alpha of its own (a buffer of
+ * format RGBX_8888), and 255 is meant. One pass over the picture then does what took one here and two there. False: none has.
+ */
+void mg_java_gfx_raw_opaque(bool on);
 bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out);
 void mg_java_gfx_unlock_rgba(i64 bm);
 
