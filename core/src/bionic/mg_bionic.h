@@ -183,8 +183,15 @@ int mg_errno_of(int host_err);
 #define MG_PTHREAD_KEYS 160
 
 typedef struct mg_gthread {
-    void **tp;                         /* the guest thread pointer block */
+    /*
+     * As bionic's pthread_internal_t begins: the next and the previous of the process's threads, then the thread's id. Crash
+     * reporters read them through pthread_self(): TikTok's libnpth.so (its pthreads.txt) goes from thread to thread by the
+     * first word until it is NULL, then back by the second. The thread pointer block was here, whose own first word is its
+     * own address: "npth-dumper-thread" went round in it for good, half a core of a Lumia 830. NULL, both: the one thread.
+     */
+    void *bionic_next, *bionic_prev;
     i32 tid;                           /* small and unique among live threads: what gettid() returns */
+    void **tp;                         /* the guest thread pointer block */
     int gerrno;
     void *keys[MG_PTHREAD_KEYS];
     u32 key_seq[MG_PTHREAD_KEYS];
