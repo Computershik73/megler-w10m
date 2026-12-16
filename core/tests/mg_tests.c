@@ -9928,10 +9928,15 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
     CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
+#if !defined(__QNXNTO__)
+    /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
+       registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
     CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 0);
     CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 0);
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
     CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 0);
+#endif
+    mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
 #endif
     mg_patch_set_written_svc(-1);
     CHECK_INT(FN(lib, int (*)(const char *), "t_go_calls")(buf), 0);
