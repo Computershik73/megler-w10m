@@ -452,11 +452,16 @@ static void gl_compose(void)
     mg_atomic_add(&GL.composed, 1);
 }
 
+static bool g_angle_on;                /* MG_JAVA_ANGLE: AT.on, below */
+static bool angle_gl_frame(int layer, void *share_handle, int width, int height);
+
 static MEGLER_CB bool gl_frame(void *user, int layer, void *share_handle, int width, int height)
 {
     const u8 *rgba;
     int w, h;
     (void)user;
+    /* With ANGLE itself the handle is Direct3D's: its frames are taken as the shell takes them (angle_gl_frame). */
+    if (g_angle_on && !GL.refuse && layer >= 0 && layer < GL_LAYERS) return angle_gl_frame(layer, share_handle, width, height);
     if (GL.refuse || layer < 0 || layer >= GL_LAYERS || !mg_gl_standin_shared(share_handle, &rgba, &w, &h) || w != width || h != height) return false;
     /* (While natives_stack asks: another thread's call of OpenGL ES meanwhile.) */
     if (GL.probe_turns > 0 && mg_atomic_add(&GL.probe_turns, -1) >= 0) {
@@ -527,7 +532,12 @@ static struct {
     volatile i32 frames, refused, drawn;
 } AT = { MG_LOCK_INIT };
 
-static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle, int width, int height)
+/*
+ * A frame of ANGLE's read back by its shared handle, rows bottom first as OpenGL reads them (R, G, B, A), through ANGLE's own
+ * EGL: a pbuffer of that texture (EGL_ANGLE_d3d_share_handle_client_buffer) on a context of the test's own, under the
+ * texture's keyed mutex; the calling thread's context and surfaces current again after it. With AT.lock held.
+ */
+static bool angle_read_shared(void *share_handle, int width, int height, u8 *rgba)
 {
     enum {
         EGL_NONE_ = 0x3038, EGL_WIDTH_ = 0x3057, EGL_HEIGHT_ = 0x3056, EGL_SURFACE_TYPE_ = 0x3033, EGL_PBUFFER_BIT_ = 1, EGL_RED_SIZE_ = 0x3024,
@@ -542,7 +552,6 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     typedef unsigned (*fn_destroy)(void *, void *);
     typedef void *(*fn_current)(void);
     typedef void *(*fn_current_surface)(int);
-    typedef int (*fn_error)(void);
     typedef void (*fn_read)(int, int, int, int, unsigned, unsigned, void *);
     static const int want[] = { EGL_SURFACE_TYPE_, EGL_PBUFFER_BIT_, EGL_RED_SIZE_, 8, EGL_GREEN_SIZE_, 8, EGL_BLUE_SIZE_, 8, EGL_ALPHA_SIZE_, 8, EGL_NONE_ };
     static const int es2[] = { EGL_CONTEXT_CLIENT_VERSION_, 2, EGL_NONE_ };
@@ -551,32 +560,18 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     fn_destroy destroy_surface = (fn_destroy)mg_egl_host("eglDestroySurface");
     fn_current current_display = (fn_current)mg_egl_host("eglGetCurrentDisplay"), current_context = (fn_current)mg_egl_host("eglGetCurrentContext");
     fn_current_surface current_surface = (fn_current_surface)mg_egl_host("eglGetCurrentSurface");
-    fn_error egl_error = (fn_error)mg_egl_host("eglGetError");
     fn_read read_pixels = (fn_read)mg_egl_host("glReadPixels");
     void *was_display, *was_draw, *was_read, *was_context, *pb = NULL, *mutex;
     int attribs[] = { EGL_WIDTH_, width, EGL_HEIGHT_, height, EGL_NONE_ };
-    u8 *rgba;
     bool ok = false;
-    int slot = -1, i, r;
-    (void)user;
-    if (!share_handle) {
-        mg_lock_acquire(&AT.lock);
-        for (i = 0; i < (int)MG_COUNT(AT.kept); i++)
-            if (AT.kept[i].id == id) {
-                free(AT.kept[i].bgra);
-                memset(&AT.kept[i], 0, sizeof(AT.kept[i]));
-            }
-        mg_lock_release(&AT.lock);
-        return true;
-    }
-    if (id <= 0 || width <= 0 || height <= 0 || !client_buffer || !make_current || !destroy_surface || !current_display || !current_context
-        || !current_surface || !read_pixels || !egl_error)
+    int i;
+    if (!share_handle || width <= 0 || height <= 0 || !rgba || !client_buffer || !make_current || !destroy_surface || !current_display
+        || !current_context || !current_surface || !read_pixels)
         return false;
     was_display = current_display();
     was_draw = current_surface(EGL_DRAW_);
     was_read = current_surface(EGL_READ_);
     was_context = current_context();
-    mg_lock_acquire(&AT.lock);
     if (!AT.display) {
         fn_get_display get_display = (fn_get_display)mg_egl_host("eglGetDisplay");
         fn_choose choose = (fn_choose)mg_egl_host("eglChooseConfig");
@@ -599,8 +594,7 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
             AT.context ? "made" : "NOT made");
     }
     if (AT.context) pb = client_buffer(AT.display, EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, share_handle, AT.config, attribs);
-    rgba = pb ? (u8 *)malloc((size_t)width * (size_t)height * 4) : NULL;
-    if (rgba && make_current(AT.display, pb, pb, AT.context)) {
+    if (pb && make_current(AT.display, pb, pb, AT.context)) {
         mutex = mg_egl_surface_mutex(AT.display, pb);
         if (!mutex || mg_egl_keyed_mutex(mutex, true)) {
             read_pixels(0, 0, width, height, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
@@ -611,6 +605,31 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     if (was_context) make_current(was_display, was_draw, was_read, was_context);
     else make_current(AT.display, NULL, NULL, NULL);
     if (pb) destroy_surface(AT.display, pb);
+    return ok;
+}
+
+static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle, int width, int height)
+{
+    typedef int (*fn_error)(void);
+    fn_error egl_error = (fn_error)mg_egl_host("eglGetError");
+    u8 *rgba;
+    bool ok = false;
+    int slot = -1, i, r;
+    (void)user;
+    if (!share_handle) {
+        mg_lock_acquire(&AT.lock);
+        for (i = 0; i < (int)MG_COUNT(AT.kept); i++)
+            if (AT.kept[i].id == id) {
+                free(AT.kept[i].bgra);
+                memset(&AT.kept[i], 0, sizeof(AT.kept[i]));
+            }
+        mg_lock_release(&AT.lock);
+        return true;
+    }
+    if (id <= 0 || width <= 0 || height <= 0 || !egl_error) return false;
+    rgba = (u8 *)malloc((size_t)width * (size_t)height * 4);
+    mg_lock_acquire(&AT.lock);
+    ok = rgba && angle_read_shared(share_handle, width, height, rgba);
     if (ok) {
         for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
             if (AT.kept[i].id == id) slot = i;
@@ -639,6 +658,45 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     if (ok) mg_atomic_add(&AT.frames, 1);
     else if (mg_atomic_add(&AT.refused, 1) < 3)
         say("  (a picture by its shared handle could not be taken: EGL error 0x%x)", (unsigned)egl_error());
+    return ok;
+}
+
+/*
+ * megler_gfx_host.gl_frame with ANGLE itself (a game's window surface): the frame taken as a shell takes it, the core having
+ * let go of its keyed mutex meanwhile, and read back for the window's picture (gl_compose) at a layer's first frame and then
+ * every two seconds -- MG_JAVA_ANGLE_READBACK=every: each frame -- so that what the game's thread does for a frame, which
+ * the processor's profile measures here (a game's speed on ANGLE, docs/PERFORMANCE.md), is the game's, ANGLE's and the
+ * core's, as on a phone whose shell copies the frame on its own device, and not a whole frame read back each time.
+ */
+static bool angle_gl_frame(int layer, void *share_handle, int width, int height)
+{
+    static u64 read_at[GL_LAYERS];
+    static int every = -1;
+    const u64 now = mg_time_monotonic_ns();
+    u8 *rgba;
+    bool ok = true;
+    if (every < 0) every = getenv("MG_JAVA_ANGLE_READBACK") && !strcmp(getenv("MG_JAVA_ANGLE_READBACK"), "every") ? 1 : 0;
+    if (!share_handle || width <= 0 || height <= 0) return false;
+    if (every || !read_at[layer] || now - read_at[layer] >= 2000000000ull || GL.layers[layer].fw != width || GL.layers[layer].fh != height) {
+        read_at[layer] = now;
+        rgba = (u8 *)mg_alloc((size_t)width * (size_t)height * 4);
+        mg_lock_acquire(&AT.lock);
+        ok = rgba && angle_read_shared(share_handle, width, height, rgba);
+        mg_lock_release(&AT.lock);
+        if (ok) {
+            mg_lock_acquire(&GL.lock);
+            GL.used = true;
+            free(GL.layers[layer].frame);
+            GL.layers[layer].frame = rgba;
+            rgba = NULL;
+            GL.layers[layer].fw = width;
+            GL.layers[layer].fh = height;
+            if (GL.layers[layer].w > 0) gl_compose();
+            mg_lock_release(&GL.lock);
+        }
+        free(rgba);
+    }
+    if (ok) mg_atomic_add(&GL.frames, 1);
     return ok;
 }
 
@@ -8451,6 +8509,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         /* ANGLE itself, loaded from that folder; EGL then finds it loaded by its name (ndk/mg_egl.c, angle). */
         char *gles = mg_sprintf("%s/libGLESv2.dll", getenv("MG_JAVA_ANGLE")), *egl = mg_sprintf("%s/libEGL.dll", getenv("MG_JAVA_ANGLE"));
         AT.on = mg_dl_open(gles) != NULL && mg_dl_open(egl) != NULL;
+        g_angle_on = AT.on;
         say("OpenGL ES is %s (MG_JAVA_ANGLE)", AT.on ? "ANGLE itself, from that folder" : "nothing: ANGLE did not load from that folder");
         free(gles);
         free(egl);
