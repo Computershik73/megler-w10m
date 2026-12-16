@@ -884,8 +884,59 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 #endif
 }
 
+#if defined(__QNXNTO__)
+/*
+ * Every processor's stores under way finished (Windows' FlushProcessWriteBuffers), on QNX, which has no such call: the
+ * calling thread is made to run on each processor in turn (its run mask, ThreadCtl), at a high priority meanwhile so
+ * that it is not kept waiting there. For it to run on one, that processor has switched from whatever ran there through
+ * the kernel's scheduler, whose locks are barriers: what that thread stored before is seen by what this one reads after
+ * -- Linux's membarrier rests on the same. Then the mask and the priority as they were. False where it cannot be sure
+ * it ran on every one (the collector then takes every page for written). With it the collector looks at the pages
+ * written while it marked before its second stop, the app running (precleaning: mg_dvm_gc.c).
+ */
+bool mg_mem_flush_writes(void)
+{
+    struct sched_param was, high;
+    int policy, i, n = _syspage_ptr ? _syspage_ptr->num_cpu : 1, tries;
+    unsigned mask, all = 0;
+    bool ok = true, raised = false, masked = false;
+    if (n <= 1) {
+        __sync_synchronize();
+        return true;
+    }
+    if (n > 32) return false;
+    if (pthread_getschedparam(pthread_self(), &policy, &was) == 0) {
+        static const int prios[] = { 63, 40, 30, 21 };
+        for (i = 0; i < (int)MG_COUNT(prios) && !raised; i++) {
+            if (prios[i] <= was.sched_priority) break;
+            high = was;
+            high.sched_priority = prios[i];
+            raised = pthread_setschedparam(pthread_self(), policy, &high) == 0;
+        }
+    }
+    mask = 1u;
+    if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &mask) == -1) ok = false;
+    else {
+        masked = true;
+        all = mask ? mask : ~0u;
+    }
+    for (i = 0; ok && i < n; i++) {
+        if (ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)(1u << i)) == -1) {
+            ok = false;
+            break;
+        }
+        for (tries = 0; (int)_cpupage_ptr->cpu != i && tries < 100; tries++) sched_yield();
+        if ((int)_cpupage_ptr->cpu != i) ok = false;
+        __sync_synchronize();
+    }
+    if (masked) ThreadCtl(_NTO_TCTL_RUNMASK, (void *)(uintptr_t)all);
+    if (raised) pthread_setschedparam(pthread_self(), policy, &was);
+    return ok;
+}
+#else
 /* (Nothing is watched here: no store is ever to be found by a watch.) */
 bool mg_mem_flush_writes(void) { return false; }
+#endif
 
 static u64 (*g_limit)(void), (*g_usage)(void);
 void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit; g_usage = usage; }
