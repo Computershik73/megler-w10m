@@ -650,6 +650,11 @@ to hang first: `given-nocube` (the cube's read taken out), `given-lod0` (read by
 `angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
 `emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
 Direct3D 11 at all; at most eight); and
+`angle-no-uniform-ring` and `angle-uniform-ring` (angle/0013: on a Qualcomm driver of feature level 10_0 or above that
+binds constant buffers at offsets, ANGLE writes the programs' default uniforms into one ring of constants mapped with
+`WRITE_NO_OVERWRITE`; the first keeps a buffer for each program, mapped with `WRITE_DISCARD` on Qualcomm's drivers as the
+flag `angle-uniforms-mapped` makes it anywhere, the second asks for the ring on any driver that can; the log's
+`egl: ANGLE's uniforms:` line says the way taken and the device's two capabilities for it; `ndk/mg_egl.c`); and
 `no-program-binary` (every program binary an app gives back refused, as a driver refuses another's after an update:
 the link fails, and the app links the program from its sources, which `dump-shaders` then catches; a line counts them;
 `ndk/mg_egl.c`, `program_binary`. Without the flag, a binary an app is given by `glGetProgramBinary` is marked as its

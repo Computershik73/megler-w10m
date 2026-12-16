@@ -591,3 +591,37 @@ bindings a draw) what that world asks a frame. The flags to compare with: `angle
 `angle-uniforms-mapped` (0011 on). On the 950 XL Minecraft's display had its calls take turns from its loading on (0.1.0.908, 909: a second
 thread had a context of it current at once: `egl: two threads have contexts ... take turns`), a lock taken and let go of
 around each of the 25 000 calls; whose that thread is, and whether its context is let go of, is for the phone to say.
+
+**The uniforms on Qualcomm's driver (angle/0013).** On the 950 XL (0.1.0.913, ETW of DxgKrnl in a world) the GL thread
+spent some 10 ms a frame in the kernel on about 505 lock and unlock pairs, one a draw, each of a new allocation: the
+driver renamed ANGLE's default uniform buffer of the program at each `UpdateSubresource` (Minecraft sets a uniform for
+each chunk). With `angle-uniforms-mapped` (0011: dynamic buffers, `Map(WRITE_DISCARD)`) the locks fell to 13-64 a frame
+and the world went from ~11.7 frames a second to ~15 (20 in its last minute; the GL thread's kernel share 20-27% to 8-15%,
+1280x720, the A57s at 863 MHz), though the driver still took fresh memory for 2-62 writes a frame. angle/0013 writes the
+vertex and pixel shaders' default uniforms into one dynamic buffer of 4 MB used as a ring, `WRITE_NO_OVERWRITE` at the
+next 256 bytes and `WRITE_DISCARD` only when it is full, bound at their offsets with `*SSetConstantBuffers1` -- on a
+Qualcomm driver of feature level 10_0 or above that reports `ConstantBufferOffsetting` and
+`MapNoOverwriteOnDynamicConstantBuffer`; elsewhere a Qualcomm driver's buffers are mapped as 0011's flag made them.
+On this PC's NVIDIA driver the ring cost more than it saved: the uniforms were 9.7% of the GL thread with it and 3.8%
+with `UpdateSubresource` (the stacks' profile; half of the ring's in `Unmap`, the runtime's lock let go of), and so it is
+not used there unless the flag `angle-uniform-ring` asks for it. Minecraft's world on x64, frames a second, each run's
+median (the order of the runs turned each round; runs of the same build differ by up to 5% tonight):
+
+| | runs | mean |
+|---|---|---|
+| ANGLE 0002-0012 | 131.6, 147.2, 141.4, 143.2, 152.4, 147.2 | 143.8 |
+| 0013 as it is on this PC (`UpdateSubresource`) | 148.0, 147.6 | 147.8 |
+| 0013 with the ring asked for (`angle-uniform-ring`) | 135.0, 137.0, 146.4, 140.0, 142.0, 143.0 | 140.6 |
+| 0013 with `angle-no-uniform-ring` | 137.4, 140.8, 140.0, 147.8 | 141.5 |
+
+(The first four rounds had the ring on by default on any driver, so "with the ring asked for" there is the default,
+and `angle-no-uniform-ring` is `UpdateSubresource`.) The pictures are the same: the last frame of each run against the
+first base run's, 129 to 254 of 3.7 M pixels differ by more than 32, as two runs of the same ANGLE do (clouds move).
+
+What the phone must show (an ARM64 package with these commits and `build/angle/arm64/dist` of 0002-0013): the log's
+`egl: ANGLE's uniforms: a ring of 4096 KB, WRITE_NO_OVERWRITE; ConstantBufferOffsetting 1,
+MapNoOverwriteOnDynamicConstantBuffer 1, feature level 11_1, vendor 0x4d4f4351` (qcdx's level and Qualcomm's id, as they are) -- if it
+says `a buffer for each program, Map(WRITE_DISCARD) (no ring on this device)` the driver lacks a capability and the
+phone runs 0011's way; then `java: OpenGL frames` a second in a world and the `cpu:` lines' GL thread (its kernel share)
+against the same with the flag `angle-no-uniform-ring` (0011's way, the one to beat: ~15 frames a second, kernel
+8-15%), and ETW's DxgKrnl lock/unlock and allocation counts a frame where the chimera session can take them.

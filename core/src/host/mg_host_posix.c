@@ -2591,6 +2591,13 @@ void *mg_dl_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL);
 void *mg_dl_sym(void *lib, const char *name) { return dlsym(lib, name); }
 void *mg_dl_open_file(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 bool mg_host_setenv(const char *name, const char *value) { return setenv(name, value, 1) == 0; }
+bool mg_host_getenv(const char *name, char *out, size_t size)
+{
+    const char *value = getenv(name);
+    if (!value || !size) return false;
+    mg_strlcpy(out, value, size);
+    return true;
+}
 /* (No DLL of the host's own here has a C runtime of its own to give a standard error to.) */
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
