@@ -32,6 +32,13 @@ const char *megler_data_dir(void) { return g_data_dir; }
  * it can be seen.) The folder is made at start-up so that there is somewhere
  * to put one.
  */
+/*
+ * The flags folder is made once for each data folder, not at every flag asked: that was a folder made and a file looked
+ * for each time, and the framework asks some at every turn.
+ */
+static mg_lock g_flags_lock = MG_LOCK_INIT;
+static char g_flags_made_for[700];
+
 bool mg_flag(const char *name)
 {
     char path[700];
@@ -39,10 +46,54 @@ bool mg_flag(const char *name)
     bool on;
     if (!g_data_dir[0]) return false;
     snprintf(path, sizeof(path), "%s/flags", g_data_dir);
-    mg_path_mkdirs(path);
+    mg_lock_acquire(&g_flags_lock);
+    if (strcmp(g_flags_made_for, path)) {
+        mg_path_mkdirs(path);
+        mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
+    }
+    mg_lock_release(&g_flags_lock);
     snprintf(path, sizeof(path), "%s/flags/%s", g_data_dir, name);
     on = mg_path_stat(path, &st, NULL);
     if (on) mg_warn("flag: %s is on (a file of that name is in the data folder's flags)", name);
+    return on;
+}
+
+/*
+ * A flag the app's Java side asks (megler/Native.flag), its answer kept a second: the framework's own code asks some at
+ * every turn, and Play Store's main thread spent up to 12% of its first minute in megler/Native.flag on BlackBerry 10,
+ * whose shared folder answers slowly. One put there or taken away counts within a second; the core's own (mg_flag) are
+ * looked for each time, as the tests that put one there and go on at once need.
+ */
+#define FLAGS_KEPT 64
+static struct {
+    char name[64];
+    u64 at_ns;
+    bool on;
+} g_flags_kept[FLAGS_KEPT];
+static u32 g_flags_kept_next;
+
+bool mg_flag_kept(const char *name)
+{
+    u64 now = mg_time_monotonic_ns();
+    u32 i;
+    bool on;
+    if (!name || strlen(name) >= sizeof(g_flags_kept[0].name)) return mg_flag(name);
+    mg_lock_acquire(&g_flags_lock);
+    for (i = 0; i < FLAGS_KEPT; i++)
+        if (g_flags_kept[i].at_ns && !strcmp(g_flags_kept[i].name, name) && now - g_flags_kept[i].at_ns < 1000000000ull) {
+            on = g_flags_kept[i].on;
+            mg_lock_release(&g_flags_lock);
+            return on;
+        }
+    mg_lock_release(&g_flags_lock);
+    on = mg_flag(name);
+    mg_lock_acquire(&g_flags_lock);
+    for (i = 0; i < FLAGS_KEPT && strcmp(g_flags_kept[i].name, name); i++) {}
+    if (i == FLAGS_KEPT) i = g_flags_kept_next++ % FLAGS_KEPT;
+    mg_strlcpy(g_flags_kept[i].name, name, sizeof(g_flags_kept[i].name));
+    g_flags_kept[i].on = on;
+    g_flags_kept[i].at_ns = now;
+    mg_lock_release(&g_flags_lock);
     return on;
 }
 
