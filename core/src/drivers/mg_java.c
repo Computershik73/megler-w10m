@@ -488,7 +488,7 @@ static mg_jobj *apk_view(int apk, const char *path)
     if (!e || !e->usize || e->usize > 0x7FFFFFFFu || !mg_zip_stored_at(&J.apk[apk], e, &offset)) return NULL;
     f = mg_file_open(J.apk_path[apk], MG_O_READ, &err);
     if (!f) return NULL;
-    b = (const u8 *)mg_file_map(f, offset, (size_t)e->usize, &base, &mapped);
+    b = (const u8 *)mg_file_read_view(f, offset, (size_t)e->usize, &base, &mapped);
     mg_file_close(f);
     if (!b) {
         mg_warn("java: %s of %s could not be viewed where it is (error %d): it is read instead", path, J.apk_path[apk], err);

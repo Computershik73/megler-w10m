@@ -770,6 +770,16 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  */
 MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
 /*
+ * The same two, for what is read through and through once it is viewed -- a DEX file, whose checksum is taken over all of
+ * it, an APK's resource table -- where a view's page faults cost more than reading: on QNX (BlackBerry 10) a page of a file's
+ * view comes in at 0.4 to 0.9 ms, cache or no cache, and reading runs at 35 MB/s (the Leap, 2026-12-18: the Play Store's
+ * 61 MB of DEX files took 6 to 13 s of faults, under the runtime's lock). There the bytes are read into memory of the
+ * process's, mapped as a view would be and given back by mg_section_unmap as one; elsewhere these are mg_file_map and
+ * mg_file_map_holed.
+ */
+MG_HOSTAPI void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the

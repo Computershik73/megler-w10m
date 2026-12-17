@@ -2392,6 +2392,77 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     return r + delta;
 }
 
+#if defined(__QNXNTO__)
+/* [offset, offset + len) of the file read into `to`. */
+static bool read_into(mg_file *f, u64 offset, u8 *to, size_t len)
+{
+    size_t done = 0;
+    while (done < len) {
+        ssize_t r = pread(f->fd, to + done, len - done > ((size_t)4 << 20) ? ((size_t)4 << 20) : len - done, (off_t)(offset + done));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return false;
+        done += (size_t)r;
+    }
+    return true;
+}
+
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    const u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);
+    const size_t delta = (size_t)(offset - aligned);
+    u8 *v;
+    if (!f || !size) return NULL;
+    v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (v == (u8 *)MAP_FAILED) return NULL;
+    if (!read_into(f, aligned, v, size + delta)) {
+        munmap(v, size + delta);
+        return mg_file_map(f, offset, size, base, mapped);
+    }
+    mprotect(v, size + delta, PROT_READ);
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return v + delta;
+}
+
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const u64 aligned = offset & ~(u64)(page - 1);
+    const size_t delta = (size_t)(offset - aligned), whole = size + delta;
+    size_t head, tail_at;
+    u8 *r;
+    if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    head = (delta + *hole_lo + page - 1) & ~(page - 1);
+    tail_at = (delta + *hole_hi) & ~(page - 1);
+    if (tail_at <= head || tail_at >= whole) return NULL;
+    r = (u8 *)mmap(NULL, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (r == (u8 *)MAP_FAILED) return NULL;
+    if (!read_into(f, aligned, r, head) || !read_into(f, aligned + tail_at, r + tail_at, whole - tail_at)) {
+        munmap(r, whole);
+        return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+    }
+    munmap(r + head, tail_at - head);
+    mprotect(r, head, PROT_READ);
+    mprotect(r + tail_at, whole - tail_at, PROT_READ);
+    views_count(head, 1);
+    views_count(whole - tail_at, 1);
+    bases[0] = r;
+    sizes[0] = head;
+    bases[1] = r + tail_at;
+    sizes[1] = whole - tail_at;
+    *hole_lo = head - delta;
+    *hole_hi = tail_at - delta;
+    return r + delta;
+}
+#else
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped) { return mg_file_map(f, offset, size, base, mapped); }
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+}
+#endif
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
     struct stat st;

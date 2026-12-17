@@ -295,9 +295,20 @@ static bool code_out_wanted(u32 bytes)
     int on = g_code_out;
     if (on < 0) {
         if (by_host < 0) {
+#if !defined(__QNXNTO__)
             const u64 limit = mg_mem_limit();
+#endif
             by_host = mg_flag("dex-whole-views") ? 0 : mg_flag("dex-code-out") ? 1
+#if defined(__QNXNTO__)
+                      /* On QNX a file is read whole as it is viewed (mg_file_read_view), and its code is read for its checksum
+                         anyway: its code left out would be read again a window at a time as each class is linked, under the
+                         runtime's lock -- the Play Store's first frame at 32 s on the Leap, 24 s with every file whole and
+                         its class loading 17 s of the runtime's threads where it was 70 to 100 (2026-12-18). The addresses
+                         are there: 1.7 GB for a process. */
+                      : 0;
+#else
                       : sizeof(void *) == 4 && (!limit || limit >= ((u64)1536 << 20)) ? 2 : 0;
+#endif
         }
         on = by_host;
     }
@@ -423,7 +434,14 @@ typedef struct code_window {
     size_t mapped;
     u32 used;
 } code_window;
+#if defined(__QNXNTO__)
+/* On QNX a window is read, not viewed (mg_file_read_view: a view's pages fault in at 0.4 to 0.9 ms each, and a class's link
+   copies its methods' code under the runtime's lock): many small ones, 64 KB a read, as a class's code lies together. */
+#define CODE_READ_WINDOW ((u32)64 << 10)
+static code_window g_windows[32];
+#else
 static code_window g_windows[4];
+#endif
 static u32 g_window_tick;
 
 /* Bytes [off, off + len) of d's file, where a window has them, else in one made now: NULL where the file cannot be viewed. */
@@ -451,9 +469,15 @@ static const u8 *code_bytes(mg_dvm_dex *d, u32 off, u32 len)
     if (w->p) mg_section_unmap(w->base, w->mapped);
     w->p = NULL;
     lo = off & ~(u32)0xFFFF;
+#if defined(__QNXNTO__)
+    hi = off + len - lo < CODE_READ_WINDOW ? lo + CODE_READ_WINDOW : off + len;
+    if (hi > d->size || hi < lo) hi = (u32)d->size;
+    w->p = (const u8 *)mg_file_read_view(d->code_file, d->map_at + lo, hi - lo, &w->base, &w->mapped);
+#else
     hi = off + len - lo < CODE_WINDOW ? lo + CODE_WINDOW : off + len;
     if (hi > d->size || hi < lo) hi = (u32)d->size;
     w->p = (const u8 *)mg_file_map(d->code_file, d->map_at + lo, hi - lo, &w->base, &w->mapped);
+#endif
     if (!w->p) return NULL;
     w->d = d;
     w->lo = lo;
@@ -623,7 +647,7 @@ static const u8 *view_without_code(mg_dvm_dex *d, mg_file *f, void *bases[2], si
         return NULL;
     hole_lo = lo;
     hole_hi = hi;
-    b = (const u8 *)mg_file_map_holed(f, d->map_at, d->size, &hole_lo, &hole_hi, bases, sizes);
+    b = (const u8 *)mg_file_read_view_holed(f, d->map_at, d->size, &hole_lo, &hole_hi, bases, sizes);
     if (!b) return NULL;
     d->hole_lo = (u32)hole_lo;
     d->hole_hi = (u32)hole_hi;
@@ -636,6 +660,25 @@ static bool hole_checksum(mg_dvm_dex *d, const u8 *b, u32 *sum)
 {
     u32 s = adler32_more(1, b + 12, d->hole_lo - 12), at = d->hole_lo;
     bool ok = true;
+#if defined(__QNXNTO__)
+    /* (Read straight through, a megabyte at a time: on QNX a window's page faults cost 0.4 to 0.9 ms a page, where reading
+       the code whole runs at 35 MB/s -- mg_file_read_view says more.) */
+    {
+        u8 *buf = (u8 *)malloc(CODE_WINDOW);
+        int err = 0;
+        if (buf) {
+            while (at < d->hole_hi && ok) {
+                const u32 n = d->hole_hi - at < CODE_WINDOW ? d->hole_hi - at : CODE_WINDOW;
+                ok = mg_file_pread(d->code_file, buf, n, d->map_at + at, &err) == (i64)n;
+                if (ok) s = adler32_more(s, buf, n);
+                at += n;
+            }
+            free(buf);
+            *sum = adler32_more(s, b + d->hole_hi, d->size - d->hole_hi);
+            return ok;
+        }
+    }
+#endif
     mg_lock_acquire(&g_code_lock);
     while (at < d->hole_hi && ok) {
         const u32 n = d->hole_hi - at < CODE_WINDOW / 2 ? d->hole_hi - at : CODE_WINDOW / 2;
@@ -710,7 +753,7 @@ static bool dex_ready_here(mg_dvm_dex *d)
         if (b) {
             mapped = sizes[0] + sizes[1];
         } else if (f) {
-            b = (const u8 *)mg_file_map(f, d->map_at, d->map_size, &base, &mapped);
+            b = (const u8 *)mg_file_read_view(f, d->map_at, d->map_size, &base, &mapped);
             mg_file_close(f);
         }
     }

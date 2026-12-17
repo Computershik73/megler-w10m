@@ -4393,6 +4393,13 @@ static HANDLE by_handle(const char *path)
  * WhatsApp; dvm/mg_dvm_jit_cache.c). With a handle open the rename over it is refused, mg_path_rename puts the file aside
  * instead, and it stays whole until the handle closes, as POSIX keeps an unlinked file for whoever has it.
  */
+/* (Windows' views fault cheaply: what is read whole is viewed, as before.) */
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped) { return mg_file_map(f, offset, size, base, mapped); }
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
     wchar_t *w;
