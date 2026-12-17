@@ -92,16 +92,16 @@ int wmain(int argc, wchar_t** argv) {
     std::string big;
     for (int i = 0; big.size() < logMirror::capBytes + 1024 * 1024; i++) big += format("02:10:00.000 I app: line %d of a long run\r\n", i);
     files::write(local + L"\\megler.prev2.log", big);
-    files::write(local + L"\\install-refusal.txt", "2026-11-08 02:10:11, Megler 0.1.0.999: MeglerApp.a.appx was not installed. refused\r\n");
+    files::write(local + L"\\install-refusal.txt", "2026-11-08 02:10:11, Megler 0.1.0.999: AnuwpApps.a.appx was not installed. refused\r\n");
     files::write(local + L"\\flags\\keep-screen-on", "x");
-    for (const wchar_t* app : {L"MeglerApp.one.app", L"MeglerApp.two.app"}) {
+    for (const wchar_t* app : {L"AnuwpApps.one.app", L"AnuwpApps.two.app"}) {
         const std::wstring dir = shared + L"\\logs\\" + app;
         files::makeDirectories(dir);
         files::write(dir + L"\\megler.log", narrow(app) + " running\r\n");
         files::write(dir + L"\\megler.prev.log", narrow(app) + " the run before\r\n");
         files::write(dir + L"\\package.txt", narrow(app) + "_0.1.0.999_x64__7p434m16tbgc6\r\n");
     }
-    files::write(shared + L"\\logs\\MeglerApp.two.app\\megler.log.part", "half written");
+    files::write(shared + L"\\logs\\AnuwpApps.two.app\\megler.log.part", "half written");
     // (Megler's own copies, which the ZIP leaves out: its LocalState has the newer.)
     files::makeDirectories(shared + L"\\logs\\Megler");
     files::write(shared + L"\\logs\\Megler\\megler.log", "an older copy of Megler's\r\n");

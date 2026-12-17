@@ -90,6 +90,13 @@ void *mg_bionic_find(const char *name);
 void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *user);
 bool mg_bionic_is_system_lib(const char *soname);
 /*
+ * Which Java runtime the process runs (docs/ART-PLAN.md): false, the default, Megler's own (dvm/), whose layer answers
+ * libopenjdkjvm.so's names; true, Android's ART (libart.so, loaded as guest code), whose libopenjdkjvm.so is a library of
+ * its own that the linker loads -- it is then not one of the system's names. Set before anything loads libopenjdk.so.
+ */
+void mg_bionic_set_art_runtime(bool art);
+bool mg_bionic_art_runtime(void);
+/*
  * A library asked for by its path (System.load, dlopen) that is to be loaded from that file: one with something in it, in the
  * app's own data folder, that is not the copy the Java driver put in the library folder (ApplicationInfo.nativeLibraryDir) --
  * nor, where the APK stores a large library of that name as it is, a copy of its bytes (mg_libdl.c). On Android System.load

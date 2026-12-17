@@ -79,7 +79,7 @@ bool installsRefused();
 /// sure, as the last listing found them: moved from another phone with the shared folder (WP Migrate), or installed while
 /// Megler had another library (Megler installed afresh). The Library offers to add them.
 unsigned strayCount();
-/// The library rescanned: the APKs a PC put in Pictures\Megler\apks taken, and each installed app the library has no entry
+/// The library rescanned: the APKs a PC put in Pictures\Anuwp\apks taken, and each installed app the library has no entry
 /// of added to it, its entry reading the APK its package reads, as Megler's own install leaves one -- so that its page,
 /// Update All and Uninstall have it again. The list is asked for first. `tell`: an alert says what came of it. UI thread.
 void rescanLibrary(AppShell& shell, bool tell = true);

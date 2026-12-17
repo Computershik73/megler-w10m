@@ -265,7 +265,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         if (arguments.rfind(L"megler-restart", 0) == 0) shellLog::write("app: restarted by Windows for the app that ended to be started again");
         if (arguments.rfind(L"megler-restart:", 0) == 0 && shell_ && !appPackage::isSingleApp())
             shell_->openLink(winrt::Windows::Foundation::Uri(appPackage::linkScheme() + L":run?package=" + arguments.substr(15)));
-        // A newer Megler copied to the phone's Pictures\Megler: installed by Windows's deployment engine.
+        // A newer Megler copied to the phone's Pictures\Anuwp: installed by Windows's deployment engine.
         appPackage::installCopiedUpdate();
     }
 

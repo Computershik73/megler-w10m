@@ -99,7 +99,7 @@
 #   --no-pack  stop after staging (no makeappx, no signing)
 #
 # The output: app/Megler/AppPackages/Megler_<version>_<ARCH>.appx (_RT_ARM
-# with --rt), the certificate to trust (Megler.cer) beside it, the staged
+# with --rt), the certificate to trust (Anuwp.cer) beside it, the staged
 # folder under build/appx-<arch>/stage (build/appx-arm for --rt too: the
 # same objects), and the linker map kept as build/maps/Megler_<version>_<ARCH>.map
 # (one for each package of a version, named as the package is).
@@ -1115,11 +1115,11 @@ rm -rf "$PRITMP"
 # a placeholder name of 50 characters (every app package's name has that length), and another for a name one character
 # apart, which tells where in the schema checksum's data the name sits (tools/pri-tails.py); the phone puts the name in
 # and corrects the checksum. appx-template\resources.txt says the placeholder and the two tails.
-PRI_PLACEHOLDER="MeglerApp.00000000000000000000000000000000000000Xy"
-PRI_PROBE="MeglerApp.10000000000000000000000000000000000000Xy"
+PRI_PLACEHOLDER="AnuwpApps.00000000000000000000000000000000000000Xy"
+PRI_PROBE="AnuwpApps.10000000000000000000000000000000000000Xy"
 make_pri() {  # <folder> <identity name> <out>
   rm -rf "$1" && mkdir -p "$1/Assets"
-  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "0,/Name=\"Megler\"/s//Name=\"$2\"/" > "$1/AppxManifest.xml"
+  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "0,/Name=\"Anuwp\"/s//Name=\"$2\"/" > "$1/AppxManifest.xml"
   cp "$STAGE/Assets/"* "$1/Assets/"
   "$SDKBIN/makepri.exe" createconfig /cf "$(w "$1/priconfig.xml")" /dq en-US /pv 10.0.0 /o > /dev/null
   "$SDKBIN/makepri.exe" new /pr "$(w "$1")" /cf "$(w "$1/priconfig.xml")" /mn "$(w "$1/AppxManifest.xml")" /of "$(w "$3")" /o > /dev/null
@@ -1136,39 +1136,45 @@ echo "    staged $(find "$STAGE" -type f | wc -l) files, $(du -sk "$STAGE" | cut
 
 if [ "$PACK" = 1 ]; then
   # (ARCHNAME: the stage's, above.)
-  PKG="$OUT/Megler_${VERSION}_${ARCHNAME}.appx"
+  PKG="$OUT/Anuwp_${VERSION}_${ARCHNAME}.appx"
+  # MEGLER_FROM_RELEASE=<a released Megler or Anuwp ARM .appx>: what this build could not make here, taken finished
+  # from that package -- ANGLE (libEGL.dll, libGLESv2.dll and mozglue.dll as the phone needs them, already through the
+  # steps of "ANGLE" above), the app-local C runtime, the api-set forwarders, Google's apps (bitgapps/) and the
+  # platform's apps (platform-apps/) -- each only where the stage has no file of that name. For a PC without
+  # gecko-w10m's object directory (tools/build-angle.py needs it) or the Google apps' ZIP.
+  if [ -n "${MEGLER_FROM_RELEASE:-}" ]; then
+    [ -f "$MEGLER_FROM_RELEASE" ] || { echo "MEGLER_FROM_RELEASE: no such package: $MEGLER_FROM_RELEASE" >&2; exit 1; }
+    echo "=== from $(basename "$MEGLER_FROM_RELEASE") ==="
+    taken=0
+    while IFS= read -r f; do
+      case "$f" in
+        libEGL.dll|libGLESv2.dll|mozglue.dll|msvcp140.dll|vcruntime140.dll|api-ms-win-*.dll|bitgapps/*.apk|platform-apps/*.apk) ;;
+        *) continue ;;
+      esac
+      [ -e "$STAGE/$f" ] && continue
+      mkdir -p "$STAGE/$(dirname "$f")"
+      unzip -p "$MEGLER_FROM_RELEASE" "$f" > "$STAGE/$f" && taken=$((taken + 1))
+    done < <(unzip -Z1 "$MEGLER_FROM_RELEASE" | tr -d '\r')
+    echo "    $taken files taken"
+  fi
   echo "=== pack ==="
   rm -f "$PKG"
   "$SDKBIN/makeappx.exe" pack /d "$(w "$STAGE")" /p "$(w "$PKG")" /o /nv > /dev/null
   echo "=== sign ==="
-  # The signer's subject must be the manifest's Publisher (CN=Computershik, as
-  # podium-w10m's and gecko-w10m's packages), and a phone installs only what a
-  # certificate it trusts signed. So a certificate the user's phones already
-  # trust is preferred to a new one: Megler's own if there is one, then
-  # Podium's, then Gecko's; only without any of them is a new self-signed one
-  # made (tools/sign-appx.ps1), as app/Megler/Megler.pfx.
-  SIBLINGS="$(dirname "$ROOT")"
-  CERT="${MEGLER_PFX:-}"
-  PASSWORD="${MEGLER_PFX_PASSWORD:-}"
-  if [ -z "$CERT" ]; then
-    if [ -f "$APP/Megler.pfx" ]; then
-      CERT="$APP/Megler.pfx"; : "${PASSWORD:=megler}"
-    elif [ -f "$SIBLINGS/podium-w10m/app/PodiumW10m/Podium.pfx" ]; then
-      CERT="$SIBLINGS/podium-w10m/app/PodiumW10m/Podium.pfx"; : "${PASSWORD:=podium_w10m}"
-    elif [ -f "$SIBLINGS/gecko-w10m/app/GeckoW10m/Gecko.pfx" ]; then
-      CERT="$SIBLINGS/gecko-w10m/app/GeckoW10m/Gecko.pfx"; : "${PASSWORD:=gecko_w10m}"
-    else
-      CERT="$APP/Megler.pfx"
-    fi
-  fi
-  : "${PASSWORD:=megler}"
+  # The signer's subject must be the manifest's Publisher (CN=Anuwp), and a
+  # phone installs only what a certificate it trusts signed: Anuwp's own,
+  # app/Megler/Anuwp.pfx, made the first time (tools/sign-appx.ps1, self-signed;
+  # install its Anuwp.cer on the phone once). Not Megler's, Podium's or Gecko's
+  # (CN=Computershik): Anuwp is a publisher of its own, beside Megler.
+  CERT="${MEGLER_PFX:-$APP/Anuwp.pfx}"
+  PASSWORD="${MEGLER_PFX_PASSWORD:-anuwp}"
   echo "    certificate: $CERT"
   PUBLISHER="$(tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -n '/<Identity/,/\/>/ s/.*Publisher="\([^"]*\)".*/\1/p' | head -1)"
   # Through PowerShell: msys2 hands its children an empty TEMP, and signtool
   # needs one to repack an appx (tools/sign-appx.ps1 explains).
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(w "$ROOT/tools/sign-appx.ps1")" \
     -Package "$(w "$PKG")" -Certificate "$(w "$CERT")" -Password "$PASSWORD" -Subject "$PUBLISHER" \
-    -CerOut "$(w "$OUT/Megler.cer")" -SdkBin "$(w "$SDKBIN")"
+    -CerOut "$(w "$OUT/Anuwp.cer")" -SdkBin "$(w "$SDKBIN")"
   echo
   echo "PACKAGE: $PKG ($(( $(stat -c%s "$PKG") / 1024 )) KB)"
 fi

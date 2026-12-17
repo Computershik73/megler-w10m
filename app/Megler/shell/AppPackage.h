@@ -208,7 +208,7 @@ bool untrustedCertificate(const std::string& said);
 
 /// An app's own package installed on the phone.
 struct InstalledApp {
-    std::string identity;        // its identity name, "MeglerApp...." (megler_appx_app_identity)
+    std::string identity;        // its identity name, "AnuwpApps...." (megler_appx_app_identity)
     std::string version;         // the version of the Megler that made it: "0.1.0.358" (madeByVersion of packageVersion)
     std::string fullName;        // its full name, which it is uninstalled by
     std::string packageVersion;  // the package's own version: "0.1.682.1" since 0.1.0.682 (appPackageVersion), else as version
@@ -281,7 +281,7 @@ bool olderVersion(const std::string& a, const std::string& b);
 /// The part of a package's name that says which Windows and processor it is for, as this Megler needs: "ARM" on a phone,
 /// "ARM64", "x64" or "x86" on desktop Windows, "Xbox_x64" on an Xbox, "RT_ARM" on desktop Windows on 32-bit ARM; empty
 /// where there is none for it. Its releases' packages on GitHub are named by it (ui/Ota.h), and so are those taken from
-/// Pictures\Megler (installCopiedUpdate).
+/// Pictures\Anuwp (installCopiedUpdate).
 std::string ownPackageSuffix();
 
 /// A newer package of Megler's own at `appx`, its certificate at `certificate`, installed by Windows's deployment engine,
@@ -293,23 +293,23 @@ InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& cer
 /// Why Megler's own update to `version` is not to be installed now (ownUpdate::powerWaitText): the battery under
 /// ownUpdate::minimumChargePercent and the phone not charging, or the flag test-low-battery. Empty when it may be.
 std::string ownUpdateWaitsForPower(const std::string& version);
-/// Whether Megler's own update to `version` waits in Pictures\Megler for power this run (installCopiedUpdate found the battery
+/// Whether Megler's own update to `version` waits in Pictures\Anuwp for power this run (installCopiedUpdate found the battery
 /// low, or GitHub's download was kept there for it): GitHub's package of it is not downloaded again by itself (ui/Ota.cpp).
 bool updateWaitsForPower(const std::string& version);
 
-/// Megler's own update put into Pictures\Megler -- copied to the phone over USB (MTP), or downloaded with the browser and
+/// Megler's own update put into Pictures\Anuwp -- copied to the phone over USB (MTP), or downloaded with the browser and
 /// moved there (ui/Ota.h) --: the newest Megler_<version>_<ownPackageSuffix>.appx there (in the folder Megler of any of the
 /// Pictures library's folders: a phone's own and its memory card's), when it is newer than this Megler, installed by
-/// Windows's deployment engine (installOwnUpdate), which closes this Megler to replace it. Megler.cer beside it is needed on
+/// Windows's deployment engine (installOwnUpdate), which closes this Megler to replace it. Anuwp.cer beside it is needed on
 /// an Xbox alone, whose Device Portal is sent it. A file that does not end as a whole package does -- still being copied, or
 /// cut short -- is not tried, and the Library says so (selfUpdateFailure). Tried once for each file
 /// (LocalState\update-tried-<version>): a file put there again is tried anew. Megler's own package only, not an app's. Off
 /// the UI thread: started on a thread of its own; one look at a time, and none while an update is being installed -- false
 /// then, and in an app's own package: no look was begun.
 bool installCopiedUpdate();
-/// Megler's own package of `version` in Pictures\Megler, as installCopiedUpdate would find it: its name, the folder it is
+/// Megler's own package of `version` in Pictures\Anuwp, as installCopiedUpdate would find it: its name, the folder it is
 /// in, its size, when it was changed last (0 not known), and whether it ends as a whole package does. Of several files of
-/// that version (a browser's second download, "Megler_0.1.0.700_ARM (1).appx") a whole one, then the one changed last.
+/// that version (a browser's second download, "Anuwp_0.1.0.700_ARM (1).appx") a whole one, then the one changed last.
 /// Nothing where none is there. Off the UI thread.
 struct CopiedUpdate {
     std::string name;
@@ -321,29 +321,29 @@ std::optional<CopiedUpdate> copiedUpdate(const std::string& version);
 /// Where Megler's own updates are put: the folder Megler in Pictures, made where there is none yet (in the folder the
 /// Pictures library saves to: a phone's own, or its memory card's). Empty where it could not be made. Off the UI thread.
 std::wstring copiedUpdateFolder();
-/// Megler's own packages of `version` removed from Pictures\Megler, once that Megler is installed (some 370 MB a phone has
-/// better use for): how many. Megler.cer stays. Off the UI thread.
+/// Megler's own packages of `version` removed from Pictures\Anuwp, once that Megler is installed (some 370 MB a phone has
+/// better use for): how many. Anuwp.cer stays. Off the UI thread.
 int removeCopiedUpdates(const std::string& version);
 /// Whether installCopiedUpdate is installing the newer Megler now (the screen is kept on meanwhile: ui/AppShell).
 bool selfUpdating();
 /// The version installCopiedUpdate is installing ("0.1.0.610"), empty when it is not: the Library says so.
 std::string selfUpdateVersion();
-/// Why the newer Megler in Pictures\Megler was not installed, as the Library says it: that the file is not whole, that it
+/// Why the newer Megler in Pictures\Anuwp was not installed, as the Library says it: that the file is not whole, that it
 /// is damaged and is to be put there again, that Windows does not let Megler install it (ownUpdateRefusedText), or
 /// Windows's reason. Empty when nothing failed.
 std::string selfUpdateFailure();
 /// What is said of Megler's own update `file` (Megler_<version>_ARM.appx) that Windows refused for access: accessDeniedText,
-/// with the file to open meanwhile from Pictures\Megler in the file manager, which hands it to Windows's own installer
+/// with the file to open meanwhile from Pictures\Anuwp in the file manager, which hands it to Windows's own installer
 /// (where `inPictures`; else to download it from GitHub's releases).
 std::string ownUpdateRefusedText(const std::string& version, const std::string& file, bool inPictures);
 /// Megler's own update downloaded from GitHub (ui/Ota.cpp) that Windows refused for access: moved, with its certificate, from
-/// LocalState\update to Pictures\Megler, where the file manager opens it and where Megler tries it again at each start
+/// LocalState\update to Pictures\Anuwp, where the file manager opens it and where Megler tries it again at each start
 /// (installCopiedUpdate) -- by itself, once the phone's interop unlock is complete; and what the Library says
 /// (selfUpdateFailure) set to that. Whether it is there now. Off the UI thread. `why`, where it is not empty, is what the
 /// Library says instead: the update that waits for power is kept so too (InstallResult::waitsForPower).
 bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& why = {});
 /// Whether Megler's last try of its update to `version` was refused for access (LocalState\update-tried-<version>): GitHub's
-/// package of it is not offered again by itself (ui/Ota.cpp), for it waits in Pictures\Megler.
+/// package of it is not offered again by itself (ui/Ota.cpp), for it waits in Pictures\Anuwp.
 bool updateRefusedForAccess(const std::string& version);
 /// Megler: the Android files of older builds in the shared folder (<shared>\android\<version>, on desktop Windows
 /// <version>-<ABI>, some 170 MB each) that no
@@ -390,7 +390,7 @@ void shareMeglersStorage();
 /// Launcher refuses the file type, and Megler said "Windows didn't open it" -- see trustCommand.)
 void openWithSystem(const std::wstring& path, std::function<void(bool)> done);
 
-/// The certificate the apps' packages are signed with (LocalState\signing\MeglerApps.cer, made with the first package).
+/// The certificate the apps' packages are signed with (LocalState\signing\AnuwpApps.cer, made with the first package).
 std::wstring signingCertificate();
 /// What makes this machine trust it, which only an administrator may: PowerShell's Import-Certificate of it into the
 /// machine's Trusted People. Desktop Windows refuses an app's packages until then (0x800b0109); a phone in Developer mode

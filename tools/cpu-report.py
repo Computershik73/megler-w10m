@@ -257,7 +257,7 @@ def collect(paths):
     apps = collections.OrderedDict()
     for where, text in read_logs(paths):
         folder = os.path.basename(os.path.dirname(where.split("!")[-1] if "!" in where else where))
-        name = app_of(text, folder.replace("MeglerApp.", "").rsplit(".", 1)[0] if folder.startswith("MeglerApp.") else os.path.basename(where))
+        name = app_of(text, folder.replace("AnuwpApps.", "").rsplit(".", 1)[0] if folder.startswith("AnuwpApps.") else os.path.basename(where))
         app = apps.setdefault(name, App(name))
         app.logs.append(where)
         for line in text.splitlines():

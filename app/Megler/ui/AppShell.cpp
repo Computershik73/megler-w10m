@@ -616,7 +616,7 @@ void AppShell::updateDisplayRequest() {
     // suspends us.
     const session::State state = session::snapshot().state;
     // And while packages are installed: an app's own package made and installed (or updated, or uninstalled), each of
-    // Update All's, and Megler's own update from Pictures\Megler or GitHub, its download too (ui/Ota.h). A phone that locks
+    // Update All's, and Megler's own update from Pictures\Anuwp or GitHub, its download too (ui/Ota.h). A phone that locks
     // meanwhile suspends Megler, and an install ends with no result (the owner asked for it, 2026-11-02, when the Device
     // Portal's upload took minutes), and the download stops.
     const bool installing = !separateApps::working().empty() || appPackage::selfUpdating() || ota::busy();

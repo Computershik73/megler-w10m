@@ -103,3 +103,10 @@ elif [ "$PARTS" -gt 2 ]; then
   MORE=" and $((PARTS - 1)) more DEX files of it (megler-framework-classes2.dex to classes$PARTS.dex, $(( $(cat "$OUT"/megler-framework-classes*.dex | wc -c) / 1024 )) KB)"
 fi
 echo "built build/framework/megler-framework.dex ($(( $(stat -c%s "$DEX") / 1024 )) KB)$MORE"
+# Nothing final that Android leaves open: ART refuses an app's class that overrides it (tools/framework-finals.py).
+DEXDUMP="$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}/dexdump.exe"; [ -x "$DEXDUMP" ] || DEXDUMP="${DEXDUMP%.exe}"
+SDKJAR="$SDK/platforms/android-35/android.jar"; [ -f "$SDKJAR" ] || SDKJAR="$SDK/platforms/android-29/android.jar"
+if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
+  "${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-finals.py" "$DEXDUMP" "$SDKJAR" "$OUT"/megler-framework*.dex > "$OUT/finals.txt" ||
+    { cat "$OUT/finals.txt"; echo "the framework makes final what Android leaves open (tools/framework-finals.py)"; exit 1; }
+fi

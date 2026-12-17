@@ -11,7 +11,7 @@
 //      request, 206, also after the redirect to its CDN; "bytes=-N" and several ranges in one request are refused), then
 //      its AppxBlockMap.xml's entry.
 //   2. The base -- the package this Megler was installed from, kept for it (ui/Ota.cpp: LocalState\update\base, or the one
-//      copied to Pictures\Megler) -- is read the same way from the disk.
+//      copied to Pictures\Anuwp) -- is read the same way from the disk.
 //   3. Each entry of the new package is laid against the base: an entry of the same CRC-32, sizes and compression has the
 //      same compressed bytes, which are copied from the base; of a file that changed, each block whose hash, compressed
 //      size and place (the file's last block or not) a block of the base has is copied, and the rest downloaded. Its local

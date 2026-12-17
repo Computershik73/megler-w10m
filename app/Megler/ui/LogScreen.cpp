@@ -168,7 +168,7 @@ private:
             setSaveText(s.error, true);
         } else if (s.saved) {
             // (Where, as the phone's file manager names it: Pictures is the folder's name in the phone's language.)
-            const std::string where = s.where == "Pictures\\Megler\\logs" ? t("log.where.pictures") : s.where;
+            const std::string where = s.where == "Pictures\\Anuwp\\logs" ? t("log.where.pictures") : s.where;
             std::string said = plural("log.saved", s.files, {{"where", where}, {"name", s.name}, {"size", formattedByteCount(s.size)}});
             if (!s.note.empty())
                 said += " " + s.note;

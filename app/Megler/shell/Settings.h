@@ -106,7 +106,7 @@ constexpr const char* foldersNotNow = "megler.folders.notNow";
 constexpr const char* otaAtStart = "megler.ota";
 
 /// Which apps Megler updates by itself at the first start of a new Megler (shell/AfterUpdate.h): "all", Update All; "listed",
-/// only those the testers' list Pictures\Megler\diag\update-after.txt names, the rest waiting for Update All. Empty: "listed"
+/// only those the testers' list Pictures\Anuwp\diag\update-after.txt names, the rest waiting for Update All. Empty: "listed"
 /// where the list is there, else "all".
 constexpr const char* afterUpdate = "megler.afterUpdate";
 

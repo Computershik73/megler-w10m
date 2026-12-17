@@ -87,7 +87,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     entries.push_back({"Megler/megler.log", log, 0});
     entries.push_back({"Megler/empty.txt", "", 0});
-    entries.push_back({utf8(L"MeglerApp.test/имя-ñ.txt"), utf8(L"Текст in UTF-8\r\n"), 0});
+    entries.push_back({utf8(L"AnuwpApps.test/имя-ñ.txt"), utf8(L"Текст in UTF-8\r\n"), 0});
     // 20 MB that deflate cannot make smaller (xorshift), which it keeps in stored blocks of its own: the ZIP passes 16 MB.
     std::string noise(20u * 1024 * 1024, '\0');
     uint32_t x = 2463534242u;
@@ -97,8 +97,8 @@ int wmain(int argc, wchar_t** argv) {
         x ^= x << 5;
         c = char(x & 0xff);
     }
-    entries.push_back({"MeglerApp.test/noise.bin", noise, 0});
-    entries.push_back({"MeglerApp.test/dated.txt", "A file of 2026-11-08 02:15:30, local time.\r\n", fixedTime()});
+    entries.push_back({"AnuwpApps.test/noise.bin", noise, 0});
+    entries.push_back({"AnuwpApps.test/dated.txt", "A file of 2026-11-08 02:15:30, local time.\r\n", fixedTime()});
 
     const uint64_t started = now();
     ZipWriter zip(folder + L"\\test.zip");

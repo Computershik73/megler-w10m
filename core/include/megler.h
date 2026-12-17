@@ -2914,7 +2914,7 @@ MEGLER_API bool megler_appx_add_file(megler_appx *a, const char *name, const cha
 MEGLER_API bool megler_appx_add_data(megler_appx *a, const char *name, const void *data, size_t size);
 MEGLER_API bool megler_appx_finish(megler_appx *a, const megler_appx_key *key, char *err, size_t errlen);
 
-/* The identity name of the package of the Android app `android_package` ("MeglerApp." and the package), into out (at least
+/* The identity name of the package of the Android app `android_package` ("AnuwpApps." and the package), into out (at least
    51 bytes); false for a name that is not an Android package's. */
 MEGLER_API bool megler_appx_app_identity(const char *android_package, char *out, size_t outlen);
 /*
@@ -2922,7 +2922,7 @@ MEGLER_API bool megler_appx_app_identity(const char *android_package, char *out,
  * "permissions") and whether it uses Google Play services' SMS Retriever ("smsRetriever"): a mask of these, each
  * the capabilities named after it, Megler's own needs in every package added:
  *   NETWORK       internetClient, internetClientServer, privateNetworkClientServer: INTERNET
- *   PICTURES      picturesLibrary: every package (Megler's diagnosis folder Pictures\Megler\diag; an app's own pictures)
+ *   PICTURES      picturesLibrary: every package (Megler's diagnosis folder Pictures\Anuwp\diag; an app's own pictures)
  *   VIDEOS        videosLibrary: the storage permissions, READ_MEDIA_VIDEO (and its visual ones)
  *   MUSIC         musicLibrary: the storage permissions, READ_MEDIA_AUDIO
  *   WEBCAM        webcam: CAMERA

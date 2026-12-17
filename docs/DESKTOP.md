@@ -770,7 +770,7 @@ What differs:
   phone's Android root has no WebView package").
 - **The certificate of the apps' packages**: desktop Windows installs Google
   Play services' and Play Store's packages only once `LocalState\signing\
-  MeglerApps.cer` is trusted for the machine (0x800b0109 until then), which an
+  AnuwpApps.cer` is trusted for the machine (0x800b0109 until then), which an
   administrator does once (`Import-Certificate ... Cert:\LocalMachine\
   TrustedPeople`). Windows opens no certificate an app hands it, so an app's
   page offers **Copy the Command** (that command, for PowerShell run as

@@ -12,7 +12,7 @@
 //   shared/settings.ini, shared/apps/<package>/settings.ini
 //                        the settings every package reads (shell/Settings.h)
 // A file over logMirror::capBytes is taken as its last part, a line first saying what was left out. Made in
-// LocalState\logs, then copied to Pictures\Megler\logs, which a phone's file manager and a PC over USB both reach (on a PC,
+// LocalState\logs, then copied to Pictures\Anuwp\logs, which a phone's file manager and a PC over USB both reach (on a PC,
 // the user's Pictures), and taken out of LocalState. Where the Pictures folder cannot be had -- an Xbox, an app's own
 // package that does not declare it -- it stays in LocalState\logs (the newest three are kept there), and the Log screen
 // says so; Share sends it from either place.
@@ -30,11 +30,11 @@ struct State {
     std::string step;              // what is being done, while it runs
     uint64_t done = 0, total = 0;  // bytes of the files read, and to be read
     bool saved = false;            // the last saving made its ZIP
-    std::string where;             // the folder it is in, as the user finds it: "Pictures\Megler\logs"
+    std::string where;             // the folder it is in, as the user finds it: "Pictures\Anuwp\logs"
     std::string name;              // its file's name
     uint64_t size = 0;             // its size
     unsigned files = 0;            // the files in it
-    std::string note;              // why it is not in Pictures\Megler\logs, when it is not
+    std::string note;              // why it is not in Pictures\Anuwp\logs, when it is not
     std::string error;             // why the last saving made none
     unsigned generation = 0;       // goes up with every change but the bytes read
 };

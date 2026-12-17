@@ -141,12 +141,6 @@ static i32 jio_fprintf(void *file, const char *fmt, ...)
     return r;
 }
 
-/* Where an app's own libraries are looked for by name, as the linker's own search path would say. */
-static void android_get_LD_LIBRARY_PATH(char *buf, size_t n)
-{
-    if (n) mg_strlcpy(buf, "/system/lib", n);
-}
-
 static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size);
 /* The class scope of the loader a library is being loaded for (JVM_NativeLoad), whose classes its JNI_OnLoad finds: -1 for none. */
 static MG_THREAD_LOCAL int g_loading_for_scope = -1;
@@ -203,7 +197,6 @@ static const mg_sym k_jvm[] = {
     MG_WRAP("JVM_RawMonitorCreate", JVM_RawMonitorCreate), MG_WRAP("JVM_RawMonitorDestroy", JVM_RawMonitorDestroy),
     MG_WRAP("JVM_RawMonitorEnter", JVM_RawMonitorEnter), MG_WRAP("JVM_RawMonitorExit", JVM_RawMonitorExit),
     MG_WRAP("jio_snprintf", jio_snprintf), MG_WRAP("jio_fprintf", jio_fprintf),
-    MG_WRAP("android_get_LD_LIBRARY_PATH", android_get_LD_LIBRARY_PATH),
     MG_END
 };
 

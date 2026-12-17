@@ -181,7 +181,7 @@ public:
     /// The other way: the installed app's APK and splits copied back here
     /// (before the package is uninstalled). Empty, or why not.
     std::string restore(const std::string& id);
-    /// The APKs a PC put in Pictures\Megler\apks taken into the library now, on a
+    /// The APKs a PC put in Pictures\Anuwp\apks taken into the library now, on a
     /// thread of their own, as at each start (takeUsbApks): the library rescanned.
     void takeUsbApksNow();
     /// The APK `id`, waiting to be read, read next: a job that waits for it (Update All's, after a new build has every
@@ -196,7 +196,7 @@ private:
     void bundledCopied(const std::string& id);
     /// Under mutex_: the entry at `it` goes, its copy, splits and cache with it.
     void eraseLocked(std::vector<ApkEntry>::iterator it);
-    /// APKs a PC put in Pictures\Megler\apks over USB taken into the library (Library.cpp). Off the UI thread.
+    /// APKs a PC put in Pictures\Anuwp\apks over USB taken into the library (Library.cpp). Off the UI thread.
     void takeUsbApks();
     void work();
     void analyse(const std::string& id);

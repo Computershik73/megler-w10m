@@ -2,7 +2,7 @@
 // core/tests/mg_shell_windows.cpp).
 //
 // An app's package carries the Megler that made it, so an update of Megler -- from GitHub, from a package put in
-// Pictures\Megler, through the Device Portal -- leaves every app's package as it was, outdated in the Library until Update
+// Pictures\Anuwp, through the Device Portal -- leaves every app's package as it was, outdated in the Library until Update
 // All makes it again with the new Megler. The owner saw the apps not updated during the tests until they pressed it
 // themselves (2026-11-22). Now Megler starts it at the first start of a new version that finds apps to update, as the
 // Library's button does, its progress shown there: once for that version (written down as begun, then done), and again at
@@ -16,7 +16,7 @@
 //
 // Which apps it updates (2026-12-14, the owner: "not all the dozens of packages, only the ones we test; the rest I'll update
 // myself with the button"): Megler's Settings, After a Megler Update, say "all apps" -- Update All, as above -- or "only the
-// listed ones": the apps named in the testers' list, Pictures\Megler\diag\update-after.txt (one Android package per line,
+// listed ones": the apps named in the testers' list, Pictures\Anuwp\diag\update-after.txt (one Android package per line,
 // put on the phone over USB: tools/phone-update-list.ps1; shell/PicturesDiag.h reads it), and no other. Every other
 // outdated app stays as it is, outdated in the Library, until Update All or its own Update; it runs meanwhile with the
 // Megler its package carries. Not chosen in Settings (megler.afterUpdate empty), it is "all" -- a release's way -- unless
@@ -42,9 +42,9 @@ enum class Scope { all, listed };
 constexpr const char* settingAll = "all";
 constexpr const char* settingListed = "listed";
 
-/// The testers' list, where a PC puts it over USB (Pictures\Megler\diag), and its name.
+/// The testers' list, where a PC puts it over USB (Pictures\Anuwp\diag), and its name.
 constexpr const char* listFile = "update-after.txt";
-constexpr const char* listPlace = "Pictures\\Megler\\diag\\update-after.txt";
+constexpr const char* listPlace = "Pictures\\Anuwp\\diag\\update-after.txt";
 
 /// What the setting comes to: as chosen; not chosen, "listed" where the list is there, else "all".
 inline Scope scopeOf(const std::string& setting, bool listThere) {

@@ -264,7 +264,7 @@ public class ContentResolver {
      * ratios, as Android's), and an IOException where there is none. The whole file decoded at its full size was what it was: a gallery of thumbnails of
      * 13-megapixel photos, each 52 MB.
      */
-    public final android.graphics.Bitmap loadThumbnail(Uri u, android.util.Size s, android.os.CancellationSignal c) throws java.io.IOException {
+    public android.graphics.Bitmap loadThumbnail(Uri u, android.util.Size s, android.os.CancellationSignal c) throws java.io.IOException {
         java.util.Objects.requireNonNull(u);
         java.util.Objects.requireNonNull(s);
         Bundle opts = new Bundle();

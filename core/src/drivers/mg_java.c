@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../dvm/mg_dvm_internal.h"
@@ -589,6 +590,16 @@ N(Native_apkFileLength) { c->ret.j = apk_length(c->args[0].i, text_of(c->args[1]
  */
 N(Native_apkPath) { c->ret.l = mg_dvm_new_string(J.guest_apk); }
 
+/* appLibraryPaths(): the app's shared libraries for its class loader ahead of its APK, under ART (artvm/mg_artvm.c); null under
+   Megler's runtime, which has them in its one namespace. */
+N(Native_appLibraryPaths)
+{
+    const char *libs = mg_artvm_routed() ? mg_artvm_app_libraries() : NULL;
+    c->ret.l = libs ? mg_dvm_new_string(libs) : NULL;
+}
+
+N(Native_art) { c->ret.z = mg_artvm_routed(); }
+
 /* setAppClassLoader(loader): the PathClassLoader the framework made for the app; the app's classes name it as theirs from now on. */
 N(Native_setAppClassLoader) { mg_dvm_set_app_loader(c->args[0].l); }
 
@@ -665,7 +676,7 @@ static void process_exited(int ld_scope, int status)
     args[1].i = status;
     if (!mg_dvm_call_static("megler/Processes", "exited", "(II)V", args, NULL)) {
         mg_warn("java: the end of the process of scope %d was not reported: %s", ld_scope,
-                mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Processes.exited did not run");
+                mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Processes.exited did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -840,7 +851,7 @@ static void battery_news(void)
     power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? 1 : 2;
     J.battery = now;
     if (!mg_dvm_call_static("megler/Broadcasts", "batteryChanged", "(I)V", &power, NULL)) {
-        mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Broadcasts.batteryChanged did not run");
+        mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Broadcasts.batteryChanged did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -868,7 +879,7 @@ static void network_news(void)
     before.j = 0;
     before.l = a;
     if (!mg_dvm_call_static("megler/Connectivity", "changed", "([I)V", &before, NULL)) {
-        mg_note_once("java: the network changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Connectivity.changed did not run");
+        mg_note_once("java: the network changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Connectivity.changed did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -891,7 +902,7 @@ static void audio_output_news(void)
     mg_audio_output_read(&J.audio_output);
     if (!mg_dvm_call_static("megler/AudioOutput", "changed", "(IILjava/lang/String;)V", args, NULL)) {
         mg_note_once("java: the sound's output changed and the app was not told: %s",
-                     mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AudioOutput.changed did not run");
+                     mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.AudioOutput.changed did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -926,7 +937,7 @@ static void requested_activity(void)
     arg.l = mg_dvm_new_string(name);
     if (!mg_dvm_call_static("megler/AppRunner", "startRequested", "(Ljava/lang/String;)V", &arg, NULL)) {
         mg_warn("java: the activity %s another app asked for was not started: %s", name,
-                mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AppRunner.startRequested did not run");
+                mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.AppRunner.startRequested did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -2001,6 +2012,11 @@ N(Native_thrownInService)
     mg_jobj *e = c->args[0].l, *trace;
     const i64 *v;
     i32 n, i;
+    if (mg_artvm_routed()) {
+        /* Under ART: the outermost frame of an app's or a service's code in ART's backtrace (MeglerThrowableLoader). */
+        c->ret.i = e ? mg_dvm_art_scope_of_loader(mg_artvm_throwable_loader(e)) : 0;
+        return;
+    }
     c->ret.i = mg_dvm_self()->owner_scope;
     if (!e || !g_dvm.f_backtrace || !mg_dvm_is_instance(e, g_dvm.c_throwable)) return;
     trace = mg_dvm_slots(e)[g_dvm.f_backtrace->slot].l;
@@ -2122,6 +2138,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "apkFileFd", NULL, Native_apkFileFd },
     { "megler/Native", "apkFileLength", NULL, Native_apkFileLength },
     { "megler/Native", "apkPath", NULL, Native_apkPath },
+    { "megler/Native", "appLibraryPaths", NULL, Native_appLibraryPaths },
+    { "megler/Native", "art", NULL, Native_art },
     { "megler/Native", "splitPaths", NULL, Native_splitPaths },
     { "megler/Native", "gmsSplitPaths", NULL, Native_gmsSplitPaths },
     { "megler/Native", "setAppClassLoader", NULL, Native_setAppClassLoader },
@@ -4088,7 +4106,8 @@ static void add_shared_libraries(void)
     }
     if (!J.apache_http) return;
     path = mg_sprintf("%s/framework/org.apache.http.legacy.dex", J.root);
-    if (mg_dvm_add_dex_file(path)) mg_info("java: the app's class path has Android's legacy Apache HTTP client (org.apache.http.legacy) before its own code");
+    if (mg_artvm_routed() ? mg_artvm_add_app_library(path) : mg_dvm_add_dex_file(path))
+        mg_info("java: the app's class path has Android's legacy Apache HTTP client (org.apache.http.legacy) before its own code");
     else mg_warn("java: the app asks for Android's legacy Apache HTTP client (org.apache.http.legacy), and it is not in the Android root (%s)", path);
     free(path);
 }
@@ -4165,6 +4184,54 @@ static void jit_cache_dirs(void)
     free(app);
 }
 
+/*
+ * The natives in C of the framework (and the drivers' hosts they report to). With the flag art they come before the first
+ * Java runs (main_thread): ART binds a native when it is first called, and a class whose static initialiser calls one not
+ * registered yet fails for good, where Megler's runtime looks again at the next call.
+ */
+static bool natives_registered;
+
+static void register_natives(void)
+{
+    natives_registered = true;
+    if (mg_artvm_routed()) mg_dvm_art_register_on_art();
+    mg_dvm_register(k_native);
+    mg_dvm_register(k_absent);
+    mg_dvm_register(mg_java_sqlite_natives());
+    mg_dvm_register(mg_java_webview_natives());
+    mg_dvm_register(mg_java_audio_natives());
+    mg_java_media_set_host(&J.config->codec);
+    mg_dvm_register(mg_java_media_natives());
+    mg_java_camera_set_host(&J.config->camera);
+    mg_dvm_register(mg_java_camera_natives());
+    mg_java_location_set_host(&J.config->location);
+    mg_dvm_register(mg_java_location_natives());
+    mg_dvm_register(mg_java_sensors_natives());
+    mg_dvm_register(mg_java_bluetooth_natives());
+    mg_dvm_register(mg_java_nfc_natives());
+    mg_java_wifi_set_host(&J.config->wifi);
+    mg_dvm_register(mg_java_wifi_natives());
+    mg_java_gfx_set_host(&J.config->gfx);
+    mg_java_gfx_set_present(present, NULL);
+    mg_java_gfx_set_present_canvas(present_canvas, NULL);
+    mg_java_gfx_set_present_probe(mg_java_gl_views_probe_due, mg_java_gl_views_probe);
+    mg_java_gfx_set_present_part(present_part);
+    /* What C keeps of the app's objects across calls: the collector keeps it too. */
+    mg_dvm_add_root(&J.clipboard);
+    mg_dvm_register(mg_java_gfx_natives());
+    mg_dvm_register(mg_java_ndk_natives());
+    /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
+       size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
+    {
+        mg_surface sf;
+        mg_run_surface(&sf);
+        mg_java_gl_start(sf.width, sf.height, show);
+    }
+    mg_java_gl_set_shell(&J.config->gfx);
+    mg_dvm_register(mg_java_gles_natives());
+    mg_dvm_register(mg_java_gl_natives());
+}
+
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
@@ -4189,6 +4256,7 @@ static MG_HOSTCB void main_thread(void *arg)
     else if (add_framework_parts(), add_platform_framework(), mg_dvm_app_follows(), add_shared_libraries(), mg_dvm_add_apk(J.config->apk_path) < 1)
         snprintf(why, sizeof(why), "the APK has no classes.dex that can be read");
     if (!why[0]) mg_cpu_mark(MG_CPU_DEX);
+    if (!why[0] && mg_artvm_routed()) register_natives();
     if (!why[0]) {
         mg_jvalue sdk;
         static const struct { const char *cls, *field, *prop; } build_props[] = {
@@ -4248,41 +4316,7 @@ static MG_HOSTCB void main_thread(void *arg)
         open_apk(1, res);
         for (i = 0; i < J.nsplits; i++) open_apk(FIRST_SPLIT_APK + i, J.config->split_apks[i]);
         if (!J.apk_open[1]) mg_info("java: no framework-res.apk in the Android root: the platform's own resources (themes, widgets' pictures) are not there");
-        mg_dvm_register(k_native);
-        mg_dvm_register(k_absent);
-        mg_dvm_register(mg_java_sqlite_natives());
-        mg_dvm_register(mg_java_webview_natives());
-        mg_dvm_register(mg_java_audio_natives());
-        mg_java_media_set_host(&J.config->codec);
-        mg_dvm_register(mg_java_media_natives());
-        mg_java_camera_set_host(&J.config->camera);
-        mg_dvm_register(mg_java_camera_natives());
-        mg_java_location_set_host(&J.config->location);
-        mg_dvm_register(mg_java_location_natives());
-        mg_dvm_register(mg_java_sensors_natives());
-        mg_dvm_register(mg_java_bluetooth_natives());
-        mg_dvm_register(mg_java_nfc_natives());
-        mg_java_wifi_set_host(&J.config->wifi);
-        mg_dvm_register(mg_java_wifi_natives());
-        mg_java_gfx_set_host(&J.config->gfx);
-        mg_java_gfx_set_present(present, NULL);
-        mg_java_gfx_set_present_canvas(present_canvas, NULL);
-        mg_java_gfx_set_present_probe(mg_java_gl_views_probe_due, mg_java_gl_views_probe);
-        mg_java_gfx_set_present_part(present_part);
-        /* What C keeps of the app's objects across calls: the collector keeps it too. */
-        mg_dvm_add_root(&J.clipboard);
-        mg_dvm_register(mg_java_gfx_natives());
-        mg_dvm_register(mg_java_ndk_natives());
-        /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
-           size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
-        {
-            mg_surface sf;
-            mg_run_surface(&sf);
-            mg_java_gl_start(sf.width, sf.height, show);
-        }
-        mg_java_gl_set_shell(&J.config->gfx);
-        mg_dvm_register(mg_java_gles_natives());
-        mg_dvm_register(mg_java_gl_natives());
+        if (!natives_registered) register_natives();
         memset(args, 0, sizeof(args));
         args[0].l = mg_dvm_new_string(J.activity);
         args[1].l = J.application[0] ? mg_dvm_new_string(J.application) : NULL;

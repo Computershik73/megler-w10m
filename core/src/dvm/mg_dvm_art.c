@@ -20,6 +20,7 @@
  * uses, annotations, class loaders, proxies. Nothing is collected, so the
  * natives that are about the collector (most of VMRuntime) do nothing.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 
 #include <math.h>
@@ -614,7 +615,9 @@ static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)
 
 mg_thread *mg_dvm_host_of_peer(mg_jobj *peer)
 {
-    mg_dvm_thread *t = thread_of(peer);
+    mg_dvm_thread *t;
+    MG_ART_ROUTE(mg_artvm_host_of_peer(peer));
+    t = thread_of(peer);
     /* (1 while it starts: nativeCreate's mark before the thread puts its own record there.) */
     return (mg_addr)t > 1 ? t->host : NULL;
 }
@@ -639,7 +642,9 @@ static void end_peer(mg_jobj *peer)
 
 bool mg_dvm_thread_attach(const char *name, mg_jobj *group, bool daemon)
 {
-    mg_dvm_thread *t = mg_dvm_self_attached();
+    mg_dvm_thread *t;
+    MG_ART_ROUTE(((void)group, mg_artvm_attach(name, daemon)));
+    t = mg_dvm_self_attached();
     if (!g_dvm.running || !g_dvm.libcore || t->peer) return true;
     if (make_peer(name, group, daemon)) return true;
     mg_dvm_clear_pending();
@@ -648,7 +653,9 @@ bool mg_dvm_thread_attach(const char *name, mg_jobj *group, bool daemon)
 
 void mg_dvm_thread_detach(void)
 {
-    mg_dvm_thread *t = mg_dvm_self();
+    mg_dvm_thread *t;
+    MG_ART_ROUTE_VOID(mg_artvm_detach());
+    t = mg_dvm_self();
     mg_jobj *peer = t->peer, *e;
     mg_jvalue v;
     if (!g_dvm.running || !g_dvm.libcore || !peer) return;
@@ -1631,6 +1638,7 @@ static volatile i32 g_nsources;
 
 void mg_dvm_dex_source_added(const char *guest_path)
 {
+    MG_ART_ROUTE_VOID((void)guest_path);
     i32 slot = mg_atomic_add(&g_nsources, 1) - 1;
     if (slot < MAX_SOURCES) g_sources[slot] = mg_strdup(guest_path);
     else mg_atomic_add(&g_nsources, -1);
@@ -2524,6 +2532,149 @@ N(Unsafe_allocateInstance)
     { "sun/misc/Unsafe", "put" #Name, "(J" letter ")V", Unsafe_put##Name##At }
 
 /* Whole classes of methods that do nothing here: registered first, so that the table after it has the last word on any one of them. */
+/*
+ * What of k_art an app's process needs under ART as well (artvm/mg_artvm.c): libcore's own forkAndExec would try to
+ * fork, and say "error=38, Function not implemented", which no Android phone says (UNIXProcess_forkAndExec above).
+ */
+/*
+ * A scope loader under ART (megler.ServiceClassLoader, the flag art): its classes are its own already, ART's DexPathList
+ * over the APK in a loader of its own, statics and all; what is the runtime's to do is the scope's number and its native
+ * libraries, the linker's copies for that scope (mg_ld_add_service_apk; ART's library opening asks the scope of the loader:
+ * artvm/mg_artvm.c, library_scope_enter). Android's optional Apache HTTP library goes on its path, as the dvm puts it in
+ * every scope. The scope, or 0 with an exception thrown.
+ */
+N(ServiceClassLoader_openApk_art) {
+    const char *path = mg_dvm_string_utf8(c->args[0].l);
+    mg_jvalue a[1];
+    char *host;
+    int scope;
+    if (!path) { npe("apk"); return; }
+    mg_dvm_lock();
+    for (scope = 1; scope < SERVICE_SCOPES && g_service_loaders[scope] && g_service_loaders[scope] != c->self; scope++);
+    if (scope < SERVICE_SCOPES && g_service_loaders[scope] == c->self && g_service_apks[scope]) {
+        mg_dvm_unlock();
+        c->ret.i = scope;
+        return;
+    }
+    if (scope < SERVICE_SCOPES) g_service_loaders[scope] = c->self;
+    mg_dvm_unlock();
+    if (scope == SERVICE_SCOPES) {
+        mg_err("art: no class scope left for another service loader or process of the app's (%d in all): %s", SERVICE_SCOPES - 1, path);
+        mg_dvm_throw("java/lang/IllegalStateException", "Too many service loaders");
+        return;
+    }
+    host = mg_fs_host_path(path);
+    if (!host || !mg_ld_add_service_apk(host, scope)) {
+        free(host);
+        mg_dvm_lock();
+        g_service_loaders[scope] = NULL;
+        mg_dvm_unlock();
+        mg_dvm_throw("java/io/IOException", "Cannot load service APK %s", path);
+        return;
+    }
+    free(host);
+    g_service_apks[scope] = mg_strdup(path);
+    mg_artvm_note_scope_loader(c->self, scope);
+    a[0].l = mg_dvm_new_string("/system/framework/org.apache.http.legacy.dex");
+    if (!mg_dvm_call_virtual(c->self, "addDexPath", "(Ljava/lang/String;)V", a, NULL)) mg_dvm_clear_pending();
+    c->ret.i = scope;
+}
+/* The app's shared libraries (android.test.base) on a scope loader's path under ART, as its own loader has them: how many. */
+N(ServiceClassLoader_addAppLibraries_art) {
+    const char *libs = mg_artvm_app_libraries();
+    char *list, *p, *next;
+    int added = 0;
+    if (!libs || !*libs) return;
+    list = mg_strdup(libs);
+    for (p = list; p && *p; p = next) {
+        mg_jvalue a[1];
+        next = strchr(p, ':');
+        if (next) *next++ = 0;
+        a[0].l = mg_dvm_new_string(p);
+        if (mg_dvm_call_virtual(c->self, "addDexPath", "(Ljava/lang/String;)V", a, NULL)) added++;
+        else mg_dvm_clear_pending();
+    }
+    free(list);
+    c->ret.i = added;
+}
+
+/* Under ART: the process (its scope's root) of a loader or of one it is under; 0 for the app's own. */
+int mg_dvm_art_scope_of_loader(mg_jobj *loader)
+{
+    mg_jvalue p;
+    mg_jobj *l;
+    int depth, s;
+    for (l = loader, depth = 0; l && depth < 16; depth++) {
+        if ((s = mg_dvm_loader_scope(l)) > 0) return mg_dvm_scope_root(s);
+        p.l = NULL;
+        if (!mg_dvm_call_virtual(l, "getParent", "()Ljava/lang/ClassLoader;", NULL, &p)) {
+            mg_dvm_clear_pending();
+            break;
+        }
+        l = p.l;
+    }
+    return 0;
+}
+
+/*
+ * code_scope under ART: there are no frames of Megler's to read, so the innermost loader of an app's code or a service's on
+ * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under.
+ */
+N(code_scope_art)
+{
+    mg_jvalue r;
+    r.l = NULL;
+    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
+        mg_dvm_clear_pending();
+        r.l = NULL;
+    }
+    c->ret.i = mg_dvm_art_scope_of_loader(r.l);
+}
+
+/*
+ * Runtime.nativeExit under ART, as JVM_Exit is on Megler's runtime (mg_dvm_jvm.c): code of one of the app's other processes
+ * ends that process alone (megler.Processes.exiting throws Processes$Exited, left pending to unwind the calling thread); the
+ * app's own process ends.
+ */
+N(Runtime_nativeExit_art)
+{
+    i32 status = c->args[0].i;
+    mg_warn("java: Runtime.exit(%d) under ART", (int)status);
+    {   /* (Not mg_dvm_class_exists: from a native of the boot class path it sees no class of the framework.) */
+        mg_jvalue arg;
+        mg_jobj *e;
+        arg.j = 0;
+        arg.i = status;
+        char said[200];
+        const char *what;
+        if (mg_dvm_call_static("megler/Processes", "exiting", "(I)V", &arg, NULL) && !mg_dvm_pending()) {
+            /* the app's own process: it ends */
+        } else if ((e = mg_dvm_pending()) != NULL && (what = mg_dvm_describe_pending(said, sizeof(said))) != NULL
+                   && !strncmp(what, "megler.Processes$Exited", 23)) {
+            /* (By its name: under ART the bridge has no class of Megler's runtime to test the exception against.) */
+            return;
+        } else {
+            what = mg_dvm_pending() ? mg_dvm_describe_pending(said, sizeof(said)) : NULL;
+            if (what) mg_warn("java: exit: the app's process ends; Processes.exiting threw %s", what);
+            mg_dvm_clear_pending();
+        }
+    }
+    ((void (*)(i32))mg_bionic_find("exit"))(status);  /* the layer's exit, as the app's own would be */
+}
+
+static const mg_jhle k_art_on_art[] = {
+    { "megler/ServiceClassLoader", "openApk", NULL, ServiceClassLoader_openApk_art },
+    { "megler/ServiceClassLoader", "addAppLibraries", NULL, ServiceClassLoader_addAppLibraries_art },
+    { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope_art },
+    { "sun/security/jca/Providers", "meglerScope", NULL, code_scope_art },
+    { "java/lang/Runtime", "nativeExit", NULL, Runtime_nativeExit_art },
+    { "java/lang/UNIXProcess", "forkAndExec", NULL, UNIXProcess_forkAndExec },
+    { "java/lang/UNIXProcess", "initIDs", NULL, UNIXProcess_initIDs },
+    { NULL, NULL, NULL, NULL },
+};
+
+void mg_dvm_art_register_on_art(void) { mg_dvm_register(k_art_on_art); }
+
 static const mg_jhle k_art_nothing[] = {
     { "dalvik/system/VMRuntime", NULL, NULL, nothing },
     { "dalvik/system/VMDebug", NULL, NULL, nothing },

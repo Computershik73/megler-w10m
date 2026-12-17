@@ -1175,7 +1175,7 @@ unsigned strayCount() {
 void rescanLibrary(AppShell& shell, bool tell) {
     if (appPackage::isSingleApp()) return;
     shellLog::write("separate apps: the library rescanned");
-    // The APKs a PC has put in Pictures\Megler\apks since the start.
+    // The APKs a PC has put in Pictures\Anuwp\apks since the start.
     Library::instance().takeUsbApksNow();
     // The list asked for again, which settles the shared folder's APK folders and finds the installed apps the library has
     // no entry of (gStray); each added; then the list once more, which takes them as Megler's own installs.

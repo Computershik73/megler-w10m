@@ -29,7 +29,7 @@
 //     of an app (Aurora Store's update of an app made its package again with the same version, 0x80073CFB), Windows' order;
 //   - Megler's own update as its screens tell of it (shell/OwnUpdate.h): how fast its download comes -- not known at
 //     first, the mean of its last five seconds, nothing coming, anew after a pause --, how long it has left, and the line
-//     that says how far it is; and of the file fetched with the browser instead, the names in Pictures\Megler that are
+//     that says how far it is; and of the file fetched with the browser instead, the names in Pictures\Anuwp that are
 //     Megler's packages for one Windows and processor, a whole package's end, the folder as its owner finds it, the text;
 //   - its download going on from where it stopped (shell/HttpRange.cpp, issue #105): Content-Range read, the Range asked, and
 //     downloads from a server of the tests' own on 127.0.0.1 -- cut off and asked again from there, going on from an earlier
@@ -402,7 +402,7 @@ void testPlacement(const std::wstring& root) {
 void testMissing(const std::wstring& root) {
     printf("an app's own package's files in the shared folder\n");
     using placement::Missing;
-    const std::wstring shared = root + L"\\missing\\shared", folder = shared + L"\\apks\\MeglerApp.x\\0123", apk = folder + L"\\app.apk",
+    const std::wstring shared = root + L"\\missing\\shared", folder = shared + L"\\apks\\AnuwpApps.x\\0123", apk = folder + L"\\app.apk",
                        android = shared + L"\\android\\0.1.0.0";
     check(files::makeDirectories(folder) && files::makeDirectories(android) && files::write(apk, std::string("PK\3\4", 4) + "the rest") &&
               files::write(android + L"\\complete", "0.1.0.0"),
@@ -420,7 +420,7 @@ void testMissing(const std::wstring& root) {
     check(placement::missingFor(shared, apk, android) == Missing::apk, "an APK that is not there");
     const std::wstring card = root + L"\\missing\\card-shared";
     files::makeDirectories(card);
-    check(placement::missingFor(card, card + L"\\apks\\MeglerApp.x\\0123\\app.apk", card + L"\\android\\0.1.0.0") == Missing::apk,
+    check(placement::missingFor(card, card + L"\\apks\\AnuwpApps.x\\0123\\app.apk", card + L"\\android\\0.1.0.0") == Missing::apk,
           "a shared folder with nothing of Megler's in it");
     for (const Missing missing : {Missing::sharedFolder, Missing::apk, Missing::androidFiles}) {
         const std::string text = placement::missingText(missing, "Telegram", shared, true);
@@ -639,7 +639,7 @@ constexpr uint64_t kMinute = 600000000ull, kHour = 60 * kMinute, kDay = 24 * kHo
 // A time of 2026's, as GetSystemTimeAsFileTime gives one.
 constexpr uint64_t kNow = 0x01dd50e000000000ull;
 
-const std::wstring kCandy = L"MeglerApp.com.king.candycrushsaga.2a041e0408f22f6b";
+const std::wstring kCandy = L"AnuwpApps.com.king.candycrushsaga.2a041e0408f22f6b";
 std::string full(const std::wstring& identity, const char* version) { return narrow(identity) + "_" + version + "_arm__7p434m16tbgc6"; }
 
 /// A folder's name as keepInShared makes it: the time its copy was begun at, then a process's id.
@@ -781,7 +781,7 @@ void testSharedApks(const std::wstring& root) {
     // Google Play services' package made from Megler's newer APK (a folder of its own), refused, then installed by Windows's
     // installer: its folder is the installed package's; the one of before stays while the library reads it, and goes after.
     {
-        const std::wstring gms = L"MeglerApp.com.google.android.gms.d1e2f3a4b5c6d7e8";
+        const std::wstring gms = L"AnuwpApps.com.google.android.gms.d1e2f3a4b5c6d7e8";
         const std::string oldGms = full(gms, "0.1.0.676"), newGms = full(gms, "0.1.0.677");
         App app;
         app.identity = gms;
@@ -889,7 +889,7 @@ void testSharedApks(const std::wstring& root) {
         FILETIME ft;
         GetSystemTimeAsFileTime(&ft);
         const uint64_t now = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-        const std::wstring other = L"MeglerApp.com.example.gone.0123456789abcdef";
+        const std::wstring other = L"AnuwpApps.com.example.gone.0123456789abcdef";
         const std::wstring opened = tokenAt(now - 8 * kHour), older = tokenAt(now - 9 * kHour), open = tokenAt(now - 7 * kHour),
                            gone = tokenAt(now - 2 * kDay), left = tokenAt(now - 3 * kHour) + L".part";
         // (A folder of Candy Crush's, and one of the other app's.)
@@ -1046,8 +1046,8 @@ void testBundled() {
 
     // An app installed from the library's copy whose package is gone, and one whose package is there.
     files::remove(library + L"\\bitgapps-PrebuiltGmsCore.apk");
-    files::write(library + L"\\bitgapps-PrebuiltGmsCore.apk.installed", "MeglerApp.com.google.android.gms_1.0.0.0_arm__x\r\n");
-    tasks = bundledApks::plan(library, gShared, [](const std::string& marker) { return marker.find("MeglerApp.com.google.android.gms") == 0; });
+    files::write(library + L"\\bitgapps-PrebuiltGmsCore.apk.installed", "AnuwpApps.com.google.android.gms_1.0.0.0_arm__x\r\n");
+    tasks = bundledApks::plan(library, gShared, [](const std::string& marker) { return marker.find("AnuwpApps.com.google.android.gms") == 0; });
     check(describe(tasks) == "again bitgapps-Phonesky.apk, recover bitgapps-PrebuiltGmsCore.apk, service GmsCore.apk",
           "plan with an installed app's package gone: " + describe(tasks));
     tasks = bundledApks::plan(library, gShared, never);
@@ -1156,28 +1156,28 @@ void testOwnUpdate() {
           "... of a size not known: " + ou::progressLine(uint64_t(2) << 20, 0, 524288));
     check(ou::progressLine(0, 0, -1) == "0 bytes", "... of nothing yet: " + ou::progressLine(0, 0, -1));
 
-    // The names in Pictures\Megler that are Megler's packages for one Windows and processor.
-    check(ou::versionInName("Megler_0.1.0.700_ARM.appx", "ARM") == "0.1.0.700" && ou::versionInName("Megler_0.1.0.700_ARM.msix", "ARM") == "0.1.0.700",
-          "Megler_0.1.0.700_ARM.appx (and .msix) is the phone's 0.1.0.700");
-    check(ou::versionInName("Megler_0.1.0.700_ARM (1).appx", "ARM") == "0.1.0.700" && ou::versionInName("Megler_0.1.0.700_ARM(12).appx", "ARM") == "0.1.0.700",
-          "... and so is a browser's second download of it, \"Megler_0.1.0.700_ARM (1).appx\"");
-    check(ou::versionInName("Megler_0.1.0.700_RT_ARM.appx", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM64.appx", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "x64").empty(),
+    // The names in Pictures\Anuwp that are Megler's packages for one Windows and processor.
+    check(ou::versionInName("Anuwp_0.1.0.700_ARM.appx", "ARM") == "0.1.0.700" && ou::versionInName("Anuwp_0.1.0.700_ARM.msix", "ARM") == "0.1.0.700",
+          "Anuwp_0.1.0.700_ARM.appx (and .msix) is the phone's 0.1.0.700");
+    check(ou::versionInName("Anuwp_0.1.0.700_ARM (1).appx", "ARM") == "0.1.0.700" && ou::versionInName("Anuwp_0.1.0.700_ARM(12).appx", "ARM") == "0.1.0.700",
+          "... and so is a browser's second download of it, \"Anuwp_0.1.0.700_ARM (1).appx\"");
+    check(ou::versionInName("Anuwp_0.1.0.700_RT_ARM.appx", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700_ARM64.appx", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.700_Xbox_x64.appx", "x64").empty(),
           "RT_ARM's and ARM64's are not the phone's, nor an Xbox's a computer's");
-    check(ou::versionInName("Megler_0.1.0.700_RT_ARM.appx", "RT_ARM") == "0.1.0.700" && ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "Xbox_x64") == "0.1.0.700" &&
-              ou::versionInName("Megler_12.3.45.6789_x64.appx", "x64") == "12.3.45.6789",
+    check(ou::versionInName("Anuwp_0.1.0.700_RT_ARM.appx", "RT_ARM") == "0.1.0.700" && ou::versionInName("Anuwp_0.1.0.700_Xbox_x64.appx", "Xbox_x64") == "0.1.0.700" &&
+              ou::versionInName("Anuwp_12.3.45.6789_x64.appx", "x64") == "12.3.45.6789",
           "each Windows and processor takes its own");
-    check(ou::versionInName("Megler_0.1.0.700_ARM.appx.part", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM.appx.crdownload", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.700_ARM.zip", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM", "ARM").empty(),
+    check(ou::versionInName("Anuwp_0.1.0.700_ARM.appx.part", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700_ARM.appx.crdownload", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.700_ARM.zip", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700_ARM", "ARM").empty(),
           "a download that is not over, a .zip, a name without its ending: not packages");
-    check(ou::versionInName("Megler_0.1.700_ARM.appx", "ARM").empty() && ou::versionInName("Megler_0.1.0.x_ARM.appx", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.700.1_ARM.appx", "ARM").empty() && ou::versionInName("Megler_0.1.0._ARM.appx", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.7000000000_ARM.appx", "ARM").empty(),
+    check(ou::versionInName("Anuwp_0.1.700_ARM.appx", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.x_ARM.appx", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.700.1_ARM.appx", "ARM").empty() && ou::versionInName("Anuwp_0.1.0._ARM.appx", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.7000000000_ARM.appx", "ARM").empty(),
           "a version that is not four numbers: not a package");
-    check(ou::versionInName("megler_0.1.0.700_ARM.appx", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM.appx", "").empty() &&
-              ou::versionInName("", "ARM").empty() && ou::versionInName("Megler_0.1.0.700", "ARM").empty() && ou::versionInName("Megler.cer", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.700_ARM (1.appx", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM ().appx", "ARM").empty() &&
-              ou::versionInName("Megler_0.1.0.700_ARM (1) (2).appx", "ARM").empty(),
+    check(ou::versionInName("megler_0.1.0.700_ARM.appx", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700_ARM.appx", "").empty() &&
+              ou::versionInName("", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700", "ARM").empty() && ou::versionInName("Anuwp.cer", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.700_ARM (1.appx", "ARM").empty() && ou::versionInName("Anuwp_0.1.0.700_ARM ().appx", "ARM").empty() &&
+              ou::versionInName("Anuwp_0.1.0.700_ARM (1) (2).appx", "ARM").empty(),
           "another name, no suffix, a mark that is not a browser's: not packages");
     {
         // A whole package ends with the archive's end record; a copy whose size was set first ends with zeros meanwhile.
@@ -1195,21 +1195,21 @@ void testOwnUpdate() {
         tail[73 + 20] = 4;
         check(!ou::endsAsZip(tail.data(), tail.size()), "... with a comment that does not reach the end: not one");
     }
-    check(ou::folderPlace("C:\\Data\\Users\\Public\\Pictures\\Megler", true) == "This device › Pictures › Megler" && ou::folderPlace("", true) == "This device › Pictures › Megler",
-          "the phone's own Pictures\\Megler: " + ou::folderPlace("C:\\Data\\Users\\Public\\Pictures\\Megler", true));
-    check(ou::folderPlace("D:\\Pictures\\Megler", true) == "SD card › Pictures › Megler", "the memory card's: " + ou::folderPlace("D:\\Pictures\\Megler", true));
-    check(ou::folderPlace("C:\\Users\\me\\Pictures\\Megler", false) == "C:\\Users\\me\\Pictures\\Megler" && ou::folderPlace("", false) == "the folder Megler in Pictures",
+    check(ou::folderPlace("C:\\Data\\Users\\Public\\Pictures\\Anuwp", true) == "This device › Pictures › Megler" && ou::folderPlace("", true) == "This device › Pictures › Megler",
+          "the phone's own Pictures\\Anuwp: " + ou::folderPlace("C:\\Data\\Users\\Public\\Pictures\\Anuwp", true));
+    check(ou::folderPlace("D:\\Pictures\\Anuwp", true) == "SD card › Pictures › Megler", "the memory card's: " + ou::folderPlace("D:\\Pictures\\Anuwp", true));
+    check(ou::folderPlace("C:\\Users\\me\\Pictures\\Anuwp", false) == "C:\\Users\\me\\Pictures\\Anuwp" && ou::folderPlace("", false) == "the folder Megler in Pictures",
           "a computer's: its path");
     {
         const std::string url = "https://github.com/Computershik73/megler-w10m/releases/download/v0.1.0.700/Megler_0.1.0.700_ARM.appx";
-        const std::string phone = ou::browserText("Megler_0.1.0.700_ARM.appx", url, uint64_t(371) << 20, "SD card › Pictures › Megler", true);
-        const std::string computer = ou::browserText("Megler_0.1.0.700_x64.appx", url, 0, "C:\\Users\\me\\Pictures\\Megler", false);
-        check(phone.rfind("Megler_0.1.0.700_ARM.appx (371 MB) by its direct link:\n" + url + "\n\n1. ", 0) == 0, "the browser's way: the file, its size, its link on a line of its own");
+        const std::string phone = ou::browserText("Anuwp_0.1.0.700_ARM.appx", url, uint64_t(371) << 20, "SD card › Pictures › Megler", true);
+        const std::string computer = ou::browserText("Anuwp_0.1.0.700_x64.appx", url, 0, "C:\\Users\\me\\Pictures\\Anuwp", false);
+        check(phone.rfind("Anuwp_0.1.0.700_ARM.appx (371 MB) by its direct link:\n" + url + "\n\n1. ", 0) == 0, "the browser's way: the file, its size, its link on a line of its own");
         check(phone.find("move the file from Downloads to SD card › Pictures › Megler: hold it, then Move to.\n3. ") != std::string::npos &&
                   phone.find("over USB") != std::string::npos,
               "... on a phone: File Explorer's Move to, and the way from a computer");
-        check(computer.rfind("Megler_0.1.0.700_x64.appx by its direct link:\n", 0) == 0 &&
-                  computer.find("2. Move the file from Downloads to C:\\Users\\me\\Pictures\\Megler, or save it there at once.\n3. ") != std::string::npos &&
+        check(computer.rfind("Anuwp_0.1.0.700_x64.appx by its direct link:\n", 0) == 0 &&
+                  computer.find("2. Move the file from Downloads to C:\\Users\\me\\Pictures\\Anuwp, or save it there at once.\n3. ") != std::string::npos &&
                   computer.find("over USB") == std::string::npos && computer.find("phone") == std::string::npos,
               "... on a computer: the folder's path, and nothing of a phone");
     }
@@ -2267,7 +2267,7 @@ void testGraphics() {
     start = graphics::atStart("angle", true, "", true);
     check(start.gles == "angle" && start.why.empty(), "ANGLE in a package with Mesa: ANGLE, nothing to say");
     // The record of the packages made, by full name.
-    const std::string identity = "MeglerApp.org.megler.test.graphics.0123456789ab", a = identity + "_0.1.740.0_arm__7p434m16tbgc6",
+    const std::string identity = "AnuwpApps.org.megler.test.graphics.0123456789ab", a = identity + "_0.1.740.0_arm__7p434m16tbgc6",
                       b = identity + "_0.1.740.1_arm__7p434m16tbgc6";
     const std::wstring record = gShared + L"\\apks\\" + widen(identity) + L"\\graphics.txt";
     files::remove(record);

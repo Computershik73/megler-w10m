@@ -6,7 +6,7 @@
 // which Megler cannot read on a phone. What Megler knows is what it wrote down itself:
 //
 //   apks\<identity>\<token>\made.txt         the full name of each package made with that folder, one a line
-//                                            ("MeglerApp.<...>_<Megler's version>_arm__7p434m16tbgc6"), written by make
+//                                            ("AnuwpApps.<...>_<Megler's version>_arm__7p434m16tbgc6"), written by make
 //                                            before the package exists (since 2026-11-09)
 //   apks\<identity>\installed.txt            the folder of the package Megler itself last installed (since 0.1.0.645)
 //   LocalState\packages\<identity>.appx.txt  the folder and full name of the package made and not installed by Megler
@@ -38,8 +38,8 @@ namespace megler::app::sharedApks {
 
 /// An app's own package installed, as Windows's package manager lists it (appPackage::installedApps).
 struct Installed {
-    std::string identity;  // "MeglerApp.com.king.candycrushsaga.2a041e0408f22f6b"
-    std::string fullName;  // "MeglerApp.com.king.candycrushsaga.2a041e0408f22f6b_0.1.0.673_arm__7p434m16tbgc6"
+    std::string identity;  // "AnuwpApps.com.king.candycrushsaga.2a041e0408f22f6b"
+    std::string fullName;  // "AnuwpApps.com.king.candycrushsaga.2a041e0408f22f6b_0.1.0.673_arm__7p434m16tbgc6"
 };
 
 /// A folder of apks\<identity>, as it is on the disk.

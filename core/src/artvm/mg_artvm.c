@@ -1,0 +1,1801 @@
+/*
+ * Megler's Java API over Android's ART: handles for ART's objects, and ART's calls of Megler's C natives (mg_artvm.h).
+ */
+#include "../run/mg_run.h"
+#include "mg_artvm.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <stdio.h>
+
+#include "../bionic/mg_bionic.h"
+#include "../bionic/mg_fd.h"
+#include "../mg_core.h"
+#include "../host/mg_host.h"
+#include "../ld/mg_ld.h"
+
+#if MG_ARCH_ARM32
+
+/* ---------------------------------------------------------------- JNI, by index (libnativehelper/include_jni/jni.h) */
+
+typedef void *jref;
+
+enum {
+    J_FindClass = 6, J_GetSuperclass = 10, J_Throw = 13, J_ThrowNew = 14, J_ExceptionOccurred = 15, J_ExceptionDescribe = 16,
+    J_ExceptionClear = 17, J_PushLocalFrame = 19, J_PopLocalFrame = 20, J_NewGlobalRef = 21, J_DeleteGlobalRef = 22,
+    J_DeleteLocalRef = 23, J_IsSameObject = 24, J_NewLocalRef = 25, J_AllocObject = 27, J_NewObjectA = 30, J_GetObjectClass = 31,
+    J_IsInstanceOf = 32, J_GetMethodID = 33, J_CallMethodA0 = 36, J_GetFieldID = 94, J_GetField0 = 95, J_SetField0 = 104,
+    J_GetStaticMethodID = 113, J_CallStaticMethodA0 = 116, J_GetStaticFieldID = 144, J_GetStaticField0 = 145,
+    J_SetStaticField0 = 154, J_NewString = 163, J_GetStringLength = 164, J_NewStringUTF = 167,
+    J_GetStringUTFLength = 168, J_GetArrayLength = 171, J_NewObjectArray = 172, J_GetObjectArrayElement = 173,
+    J_SetObjectArrayElement = 174, J_NewPrimArray0 = 175, J_GetPrimArrayRegion0 = 199, J_SetPrimArrayRegion0 = 207,
+    J_RegisterNatives = 215, J_GetStringRegion = 220, J_GetStringUTFRegion = 221,
+    J_GetPrimitiveArrayCritical = 222, J_ReleasePrimitiveArrayCritical = 223, J_NewWeakGlobalRef = 226, J_DeleteWeakGlobalRef = 227, J_ExceptionCheck = 228,
+    J_NewDirectByteBuffer = 229, J_GetDirectBufferAddress = 230, J_GetDirectBufferCapacity = 231,
+};
+/* JNIInvokeInterface: the JavaVM's. */
+enum { V_AttachCurrentThread = 4, V_DetachCurrentThread = 5, V_GetEnv = 6, V_AttachCurrentThreadAsDaemon = 7 };
+
+/* The order JNI's typed families follow: Object, Boolean, Byte, Char, Short, Int, Long, Float, Double, Void. */
+static int type_index(char t)
+{
+    switch (t) {
+    case 'L': case '[': return 0;
+    case 'Z': return 1; case 'B': return 2; case 'C': return 3; case 'S': return 4; case 'I': return 5;
+    case 'J': return 6; case 'F': return 7; case 'D': return 8; default: return 9;
+    }
+}
+static const char k_prims[] = "ZBCSIJFD";                 /* a primitive's index in the array families */
+static int prim_index(char t) { const char *p = strchr(k_prims, t); return p && t ? (int)(p - k_prims) : -1; }
+static int prim_size(char t)
+{
+    switch (t) { case 'Z': case 'B': return 1; case 'C': case 'S': return 2; case 'J': case 'D': return 8; default: return 4; }
+}
+
+#define FN(env, i) (((mg_addr *)*(mg_addr *)(env))[i])
+#define VMFN(vm, i) (((mg_addr *)*(mg_addr *)(vm))[i])
+/* Floats and doubles cross as their bits (softfp): every function below takes and returns words. */
+typedef u32 (*f_w_e)(void *);
+typedef jref (*f_r_es)(void *, const char *);
+typedef jref (*f_r_er)(void *, jref);
+typedef void (*f_v_pp)(void *, void *);
+typedef void (*f_v_ii)(int, int);
+typedef void (*f_v_er)(void *, jref);
+typedef u32 (*f_w_err)(void *, jref, jref);
+typedef jref (*f_r_errs)(void *, jref, const char *, const char *);
+typedef u32 (*f_w_errs)(void *, jref, const char *);
+typedef u32 (*f_w_erra)(void *, jref, jref, const void *);
+typedef u64 (*f_d_erra)(void *, jref, jref, const void *);
+typedef void (*f_v_erra)(void *, jref, jref, const void *);
+typedef u32 (*f_w_err0)(void *, jref, jref);
+typedef u64 (*f_d_err0)(void *, jref, jref);
+typedef void (*f_v_errw)(void *, jref, jref, u32);
+typedef void (*f_v_errd)(void *, jref, jref, u64);
+typedef jref (*f_r_ew)(void *, u32);
+typedef jref (*f_r_ewrr)(void *, u32, jref, jref);
+typedef jref (*f_r_erra)(void *, jref, jref, const void *);
+typedef jref (*f_r_erw)(void *, jref, u32);
+typedef void (*f_v_erwr)(void *, jref, u32, jref);
+typedef void (*f_v_erwwp)(void *, jref, u32, u32, void *);
+typedef jref (*f_r_epw)(void *, const u16 *, u32);
+typedef u32 (*f_w_erpw)(void *, jref, const void *, u32);
+typedef u32 (*f_w_vpp)(void *, void **, void *);
+typedef u32 (*f_w_vpw)(void *, void **, u32);
+typedef jref (*f_r_epd)(void *, void *, u64);
+typedef void *(*f_p_er)(void *, jref);
+typedef u64 (*f_d_er)(void *, jref);
+typedef void *(*f_p_erp)(void *, jref, u8 *);
+typedef void (*f_v_erpw)(void *, jref, void *, u32);
+
+/* ---------------------------------------------------------------- the layer's state */
+
+/*
+ * A handle's life: made with a global reference (strong), it keeps its object while it is used. A sweep (sweep(), when
+ * many are strong) lets go of the strong reference of each not used for two sweeps and not in a root C keeps
+ * (mg_artvm_add_root), keeping a weak one; used again, it is strong again; when ART has collected the object (the weak
+ * reference cleared), the handle is freed. As the dvm collected what C held without a root, so does this.
+ */
+typedef struct art_obj {
+    mg_jobj o;                     /* first: an mg_jobj * is an art_obj * */
+    jref ref;                      /* the reference JNI calls are given: `strong` or `weak` */
+    jref strong, weak;             /* a global reference while used; a weak global one once let go of */
+    u32 used;                      /* the sweep count when last used */
+    i32 hash;                      /* System.identityHashCode */
+    struct art_obj *next;          /* in its bucket */
+    char etype;                    /* an array's element type ('L' for objects), 0 otherwise */
+    bool dirty;                    /* in the thread's list of arrays to write back */
+    volatile i32 pins;             /* native calls running that used it (each thread's outermost call, once) */
+} art_obj;
+
+typedef struct art_native {
+    mg_jhle_fn fn;
+    char *cls, *name, *sig;
+    char shorty[64];               /* return type first, then each parameter's ('L' for any reference) */
+    bool is_static;
+    mg_jclass *jc;
+} art_native;
+
+#define MG_ART_SLOTS 2048
+#define BUCKETS 4096
+
+static struct {
+    bool on;
+    void *vm;
+    mg_lock lock;
+    art_obj *buckets[BUCKETS];
+    const mg_jhle **tables;
+    int ntables;
+    art_native natives[MG_ART_SLOTS];
+    int nnatives;
+    jref c_system, c_class, c_object;
+    u32 sweeps;                              /* how many sweeps so far: a handle's `used` */
+    int nstrong, nhandles;                   /* handles holding a strong reference; all */
+    int sweep_handles;                       /* all handles past which the next sweep is made */
+    bool sweeping;
+    mg_jobj ***roots;                        /* slots C keeps objects in (mg_artvm_add_root) */
+    int nroots;
+    jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
+    mg_addr set_app_loader;                  /* libart's MeglerSetAppLoader (tools/android9-art/patch-art.py), or 0 */
+    mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
+    mg_addr object_address;                  /* and its MeglerObjectAddress, or 0 */
+    mg_addr throwable_loader;                /* and its MeglerThrowableLoader, or 0 */
+    jref m_identity, m_get_name, m_get_declared_field, m_field_get_type, m_get_superclass_reflect;
+    jref m_get_declared_methods, m_method_name, m_method_modifiers, m_method_params, m_method_return, m_is_static_field;
+} A = { .lock = MG_LOCK_NAMED("ART's handles lock") };
+
+/* The driver's start, put off until ART is needed (mg_artvm_prepare). */
+static struct {
+    bool routed, starting, failed, app;
+    char *root;
+    char **paths;                  /* guest paths of the class path, in order */
+    int npaths;
+} P;
+
+static bool create_vm(void);
+
+static MG_THREAD_LOCAL void *t_env;
+static MG_THREAD_LOCAL art_obj **t_dirty;
+static MG_THREAD_LOCAL int t_ndirty, t_dirty_cap;
+/*
+ * The handles the thread's native calls have used, pinned (strong) until its outermost call returns, when each no other
+ * call has pinned and no root holds is let go of (weak): what C holds of an object is the call's, as the dvm's natives
+ * held theirs, and an object only Java keeps is collected as Java lets go of it. A thread not in a native call (a
+ * driver's) pins nothing: what it uses is let go of by a sweep, two sweeps after its last use.
+ */
+static MG_THREAD_LOCAL art_obj **t_pins;
+static MG_THREAD_LOCAL int t_npins, t_pins_cap, t_depth;
+static void pin(art_obj *a);
+
+bool mg_artvm_on(void) { return A.on; }
+
+/*
+ * The thread's JNIEnv as ART has it now, NULL when ART has no thread here. t_env is only a hint:
+ * native code may detach a thread from ART itself (DetachCurrentThread, or a Java thread's end)
+ * and attach it again later, and ART then frees the old env, its local reference table with it.
+ * TikTok Lite's native thread pools do just that; a t_env kept past it wrote into freed memory
+ * (IndirectReferenceTable::Add). ART's GetEnv is a read of the thread's slot, cheap enough to ask
+ * each time.
+ */
+static void *live_env(void)
+{
+    void *env = NULL;
+    if (!A.vm) return t_env;
+    if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0) env = NULL;
+    t_env = env;
+    return env;
+}
+
+void *mg_artvm_env(void)
+{
+    void *env = NULL;
+    if (live_env()) return t_env;
+    if (!A.vm && P.routed && !P.starting && !P.failed) create_vm();
+    if (live_env()) return t_env;
+    if (!A.vm) return NULL;
+    if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0 || !env) {
+        env = NULL;
+        if (MG_GFN(f_w_vpp, VMFN(A.vm, V_AttachCurrentThread))(A.vm, &env, NULL) != 0) return NULL;
+    }
+    t_env = env;
+    return env;
+}
+
+/* ---------------------------------------------------------------- small JNI helpers */
+
+static bool exc(void *env) { return (MG_GFN(f_w_e, FN(env, J_ExceptionCheck))(env) & 0xFF) != 0; }
+static void exc_clear(void *env) { MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env); }
+static void del_local(void *env, jref r) { if (r) MG_GFN(f_v_er, FN(env, J_DeleteLocalRef))(env, r); }
+static jref new_global(void *env, jref r) { return r ? MG_GFN(f_r_er, FN(env, J_NewGlobalRef))(env, r) : NULL; }
+static jref new_local(void *env, jref r) { return r ? MG_GFN(f_r_er, FN(env, J_NewLocalRef))(env, r) : NULL; }
+static bool same(void *env, jref a, jref b) { return (MG_GFN(f_w_err, FN(env, J_IsSameObject))(env, a, b) & 0xFF) != 0; }
+
+/* A class by its JNI name ("java/lang/String"), a local reference; NULL (nothing pending) when there is none. */
+static u64 call_a(void *env, jref self, jref method, char ret, const void *args, bool is_static);
+
+/*
+ * A class by its name (a/b/C): FindClass, which from C finds the boot and system class loaders' (libcore, the framework),
+ * then the app's loader (mg_artvm_set_app_loader), as Megler's runtime has one namespace for all.
+ */
+static jref find_class(void *env, const char *name)
+{
+    jref c = MG_GFN(f_r_es, FN(env, J_FindClass))(env, name);
+    if (exc(env)) exc_clear(env);
+    if (c || !A.app_loader || !A.m_load_class || name[0] == '[') return c;
+    {
+        char *dots = mg_strdup(name), *d;
+        jref s;
+        u64 arg;
+        for (d = dots; *d; d++) if (*d == '/') *d = '.';
+        s = MG_GFN(f_r_es, FN(env, J_NewStringUTF))(env, dots);
+        free(dots);
+        arg = (u64)(mg_addr)s;
+        c = (jref)(mg_addr)call_a(env, A.app_loader, A.m_load_class, 'L', &arg, false);
+        del_local(env, s);
+        if (exc(env)) { exc_clear(env); c = NULL; }
+    }
+    return c;
+}
+
+static u64 call_a(void *env, jref self, jref method, char ret, const void *args, bool is_static)
+{
+    int base = is_static ? J_CallStaticMethodA0 : J_CallMethodA0, i = base + 3 * type_index(ret);
+    switch (ret) {
+    case 'V': MG_GFN(f_v_erra, FN(env, i))(env, self, method, args); return 0;
+    case 'J': case 'D': return MG_GFN(f_d_erra, FN(env, i))(env, self, method, args);
+    default: return MG_GFN(f_w_erra, FN(env, i))(env, self, method, args);
+    }
+}
+
+/* A Java string's modified UTF-8, malloc'd. */
+static char *string_chars(void *env, jref s)
+{
+    u32 len = MG_GFN(f_w_err0, FN(env, J_GetStringLength))(env, s, NULL);
+    u32 bytes = MG_GFN(f_w_err0, FN(env, J_GetStringUTFLength))(env, s, NULL);
+    char *out = (char *)malloc(bytes + 1);
+    MG_GFN(f_v_erwwp, FN(env, J_GetStringUTFRegion))(env, s, 0, len, out);
+    out[bytes] = 0;
+    return out;
+}
+
+/* A class's JNI name ("java/lang/String", "[I", "[Ljava/lang/String;"), malloc'd. */
+static char *class_name_of(void *env, jref cls)
+{
+    jref s = (jref)(mg_addr)call_a(env, cls, A.m_get_name, 'L', NULL, false);
+    char *n, *p;
+    if (!s) { exc_clear(env); return mg_strdup("?"); }
+    n = string_chars(env, s);
+    del_local(env, s);
+    for (p = n; *p; p++) if (*p == '.') *p = '/';
+    return n;
+}
+
+/* A java.lang.Class's descriptor ("I", "Ljava/lang/String;", "[I"), malloc'd. */
+static char *descriptor_of(void *env, jref cls)
+{
+    char *n = class_name_of(env, cls), *d;
+    static const char *const prims[][2] = { { "int", "I" }, { "long", "J" }, { "boolean", "Z" }, { "byte", "B" }, { "char", "C" },
+                                            { "short", "S" }, { "float", "F" }, { "double", "D" }, { "void", "V" } };
+    size_t i;
+    for (i = 0; i < MG_COUNT(prims); i++) if (!strcmp(n, prims[i][0])) { free(n); return mg_strdup(prims[i][1]); }
+    if (n[0] == '[') return n;
+    d = mg_sprintf("L%s;", n);
+    free(n);
+    return d;
+}
+
+/* ---------------------------------------------------------------- handles */
+
+static void dirty(art_obj *a)
+{
+    if (a->dirty) return;
+    if (t_ndirty == t_dirty_cap) {
+        t_dirty_cap = t_dirty_cap ? t_dirty_cap * 2 : 64;
+        t_dirty = (art_obj **)realloc(t_dirty, sizeof(*t_dirty) * (size_t)t_dirty_cap);
+    }
+    a->dirty = true;
+    t_dirty[t_ndirty++] = a;
+}
+
+/* The array's elements read into its handle's copy, and the handle marked to be written back. */
+static void array_read(void *env, art_obj *a)
+{
+    u32 len = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, a->ref, NULL), i;
+    if (a->etype == 'L') {
+        if (a->o.u.oarr.len != len) {
+            a->o.u.oarr.v = (mg_jobj **)realloc(a->o.u.oarr.v, sizeof(mg_jobj *) * (len ? len : 1));
+            a->o.u.oarr.len = len;
+        }
+        for (i = 0; i < len; i++) {
+            jref e = MG_GFN(f_r_erw, FN(env, J_GetObjectArrayElement))(env, a->ref, i);
+            a->o.u.oarr.v[i] = mg_artvm_handle(e);
+            del_local(env, e);
+        }
+    } else {
+        int esz = prim_size(a->etype);
+        if (a->o.u.arr.len != len || !a->o.u.arr.data) {
+            free(a->o.u.arr.data);
+            a->o.u.arr.data = calloc(len ? len : 1, (size_t)esz);
+            a->o.u.arr.len = len;
+        }
+        a->o.u.arr.esz = (u8)esz;
+        a->o.u.arr.etype = a->etype;
+        if (len) MG_GFN(f_v_erwwp, FN(env, J_GetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, len, a->o.u.arr.data);
+    }
+    dirty(a);
+}
+
+static void array_write(void *env, art_obj *a)
+{
+    u32 i;
+    if (a->etype == 'L') {
+        for (i = 0; i < a->o.u.oarr.len; i++)
+            MG_GFN(f_v_erwr, FN(env, J_SetObjectArrayElement))(env, a->ref, i, a->o.u.oarr.v[i] ? ((art_obj *)a->o.u.oarr.v[i])->ref : NULL);
+    } else if (a->o.u.arr.len) {
+        MG_GFN(f_v_erwwp, FN(env, J_SetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, a->o.u.arr.len, a->o.u.arr.data);
+    }
+}
+
+/* Written back, and kept in the list: what C called may change them, and they are read again after (reread). */
+void mg_artvm_flush(void)
+{
+    void *env = mg_artvm_env();
+    int i;
+    if (!env) return;
+    for (i = 0; i < t_ndirty; i++) array_write(env, t_dirty[i]);
+}
+
+/* Written back and out of the list: a native's end. */
+static void flush_and_forget(void *env)
+{
+    int i;
+    for (i = 0; i < t_ndirty; i++) {
+        array_write(env, t_dirty[i]);
+        t_dirty[i]->dirty = false;
+    }
+    t_ndirty = 0;
+}
+
+/* After C called into Java, which may have changed them: the arrays C is looking at read again. */
+static void reread(void *env)
+{
+    int n = t_ndirty, i;
+    art_obj **list;
+    if (!n) return;
+    list = (art_obj **)malloc(sizeof(*list) * (size_t)n);
+    memcpy(list, t_dirty, sizeof(*list) * (size_t)n);
+    for (i = 0; i < n; i++) list[i]->dirty = false;
+    t_ndirty = 0;
+    for (i = 0; i < n; i++) array_read(env, list[i]);
+    free(list);
+}
+
+static i32 identity(void *env, jref r)
+{
+    const u64 arg = (u64)(mg_addr)r;
+    return (i32)call_a(env, A.c_system, A.m_identity, 'I', &arg, true);
+}
+
+#define SWEEP_AT 4096           /* strong handles past which a sweep is made (ART allows 51200 global references) */
+
+/* The handle used: strong again if it had been let go of (its object still there). */
+static void touch(void *env, art_obj *a)
+{
+    a->used = A.sweeps;
+    pin(a);
+    if (a->strong || !a->weak) return;
+    mg_lock_acquire(&A.lock);
+    if (!a->strong && a->weak) {
+        jref r = new_global(env, a->weak);       /* NULL where the object is gone */
+        if (r) {
+            a->strong = a->ref = r;
+            A.nstrong++;
+        }
+    }
+    mg_lock_release(&A.lock);
+}
+
+static void pin(art_obj *a)
+{
+    int i, from;
+    if (!t_depth) return;
+    /* (Once a call: the last few looked at, where a native's repeated uses of one object are.) */
+    from = t_npins > 8 ? t_npins - 8 : 0;
+    for (i = t_npins - 1; i >= from; i--) if (t_pins[i] == a) return;
+    if (t_npins == t_pins_cap) {
+        t_pins_cap = t_pins_cap ? t_pins_cap * 2 : 64;
+        t_pins = (art_obj **)realloc(t_pins, sizeof(*t_pins) * (size_t)t_pins_cap);
+    }
+    t_pins[t_npins++] = a;
+    mg_atomic_add(&a->pins, 1);
+}
+
+static bool in_root(const art_obj *a);
+
+/* The outermost native call's end: its handles let go of (weak), save those another call pinned or a root holds. */
+static void unpin_all(void *env)
+{
+    int i;
+    if (!t_npins) return;
+    mg_lock_acquire(&A.lock);
+    for (i = 0; i < t_npins; i++) {
+        art_obj *a = t_pins[i];
+        if (mg_atomic_add(&a->pins, -1) > 0 || !a->strong || a->dirty || in_root(a)) continue;
+        if (!a->weak) a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong);
+        MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
+        a->strong = NULL;
+        a->ref = a->weak;
+        A.nstrong--;
+    }
+    mg_lock_release(&A.lock);
+    t_npins = 0;
+}
+
+static void free_handle(art_obj *a)
+{
+    if (a->o.kind == MG_J_STRING) { free(a->o.u.str.utf8); free(a->o.u.str.u16); }
+    else if (a->etype == 'L') free(a->o.u.oarr.v);
+    else if (a->etype) free(a->o.u.arr.data);
+    free(a);
+}
+
+static bool in_root(const art_obj *a)
+{
+    int i;
+    for (i = 0; i < A.nroots; i++) if (*A.roots[i] == &a->o) return true;
+    return false;
+}
+
+/*
+ * Lets go of the strong references of the handles not used for two sweeps (each keeps a weak one) and frees those whose
+ * object ART has collected. On the thread that made a handle past SWEEP_AT; handles any thread is using now were used
+ * this sweep or the last, and are kept.
+ */
+static void sweep(void *env)
+{
+    int b, demoted = 0, freed = 0;
+    mg_lock_acquire(&A.lock);
+    if (A.sweeping) { mg_lock_release(&A.lock); return; }
+    A.sweeping = true;
+    A.sweeps++;
+    for (b = 0; b < BUCKETS; b++) {
+        art_obj **link = &A.buckets[b], *a;
+        while ((a = *link) != NULL) {
+            if (a->strong && !a->pins && A.sweeps - a->used >= 2 && !a->dirty && !in_root(a)) {
+                if (!a->weak) a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong);
+                MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
+                a->strong = NULL;
+                a->ref = a->weak;
+                A.nstrong--;
+                demoted++;
+            } else if (!a->strong && !a->pins && a->weak && same(env, a->weak, NULL)) {
+                MG_GFN(f_v_er, FN(env, J_DeleteWeakGlobalRef))(env, a->weak);
+                *link = a->next;
+                A.nhandles--;
+                free_handle(a);
+                freed++;
+                continue;
+            }
+            link = &a->next;
+        }
+    }
+    A.sweeping = false;
+    mg_lock_release(&A.lock);
+    mg_dbg("art: handles swept: %d let go of, %d freed; %d strong of %d", demoted, freed, A.nstrong, A.nhandles);
+}
+
+void mg_artvm_add_root(mg_jobj **slot)
+{
+    mg_lock_acquire(&A.lock);
+    A.roots = (mg_jobj ***)realloc(A.roots, sizeof(*A.roots) * (size_t)(A.nroots + 1));
+    A.roots[A.nroots++] = slot;
+    mg_lock_release(&A.lock);
+}
+
+mg_jobj *mg_artvm_handle(void *ref)
+{
+    void *env = mg_artvm_env();
+    art_obj *a;
+    jref cls;
+    char *name;
+    i32 h;
+    if (!ref || !env) return NULL;
+    h = identity(env, ref);
+    mg_lock_acquire(&A.lock);
+    for (a = A.buckets[(u32)h % BUCKETS]; a; a = a->next)
+        if (a->hash == h && same(env, a->ref, ref)) break;
+    mg_lock_release(&A.lock);
+    if (a) {
+        touch(env, a);
+        if (a->etype) array_read(env, a);
+        return &a->o;
+    }
+    a = (art_obj *)calloc(1, sizeof(*a));
+    a->ref = a->strong = new_global(env, ref);
+    a->used = A.sweeps;
+    a->hash = h;
+    pin(a);
+    a->o.refs = 1;
+    a->o.permanent = true;
+    cls = MG_GFN(f_r_er, FN(env, J_GetObjectClass))(env, ref);
+    name = class_name_of(env, cls);
+    del_local(env, cls);
+    if (!strcmp(name, "java/lang/Class")) {
+        char *own = class_name_of(env, ref);
+        a->o.kind = MG_J_CLASS;
+        a->o.u.klass.jc = mg_jni_class(own, NULL);
+        free(own);
+    } else if (!strcmp(name, "java/lang/String")) {
+        u32 len = MG_GFN(f_w_err0, FN(env, J_GetStringLength))(env, ref, NULL);
+        a->o.kind = MG_J_STRING;
+        a->o.u.str.utf8 = string_chars(env, ref);
+        a->o.u.str.u16 = (u16 *)malloc(sizeof(u16) * (len + 1));
+        MG_GFN(f_v_erwwp, FN(env, J_GetStringRegion))(env, ref, 0, len, a->o.u.str.u16);
+        a->o.u.str.u16[len] = 0;
+        a->o.u.str.len16 = (i32)len;
+    } else if (name[0] == '[') {
+        a->etype = name[1] == 'L' || name[1] == '[' ? 'L' : name[1];
+        a->o.kind = a->etype == 'L' ? MG_J_OBJ_ARRAY : MG_J_PRIM_ARRAY;
+    } else {
+        a->o.kind = MG_J_OBJECT;
+    }
+    a->o.cls = mg_jni_class(name, NULL);
+    free(name);
+    mg_lock_acquire(&A.lock);
+    a->next = A.buckets[(u32)h % BUCKETS];
+    A.buckets[(u32)h % BUCKETS] = a;
+    A.nstrong++;
+    A.nhandles++;
+    mg_lock_release(&A.lock);
+    if (a->etype) array_read(env, a);
+    if ((A.nstrong > SWEEP_AT || A.nhandles > A.sweep_handles) && !A.sweeping) {
+        sweep(env);
+        /* (Next when the handles have doubled, weak ones too: each holds a weak global reference, of which ART allows 51200.) */
+        A.sweep_handles = A.nhandles * 2 > SWEEP_AT ? A.nhandles * 2 : SWEEP_AT;
+    }
+    return &a->o;
+}
+
+void *mg_artvm_ref(const mg_jobj *o)
+{
+    art_obj *a = (art_obj *)o;
+    void *env;
+    if (!a) return NULL;
+    if (!a->strong && (env = mg_artvm_env()) != NULL) touch(env, a);
+    else a->used = A.sweeps;
+    return a->ref;
+}
+
+/* A local reference's handle, the local reference let go of. */
+static mg_jobj *handle_local(void *env, jref r)
+{
+    mg_jobj *o = mg_artvm_handle(r);
+    del_local(env, r);
+    return o;
+}
+
+/* ---------------------------------------------------------------- values */
+
+static u64 to_jvalue(char t, mg_jvalue v)
+{
+    switch (t) {
+    case 'Z': return v.z; case 'B': return (u64)(i64)v.b; case 'C': return v.c; case 'S': return (u64)(i64)v.s;
+    case 'I': return (u64)(i64)v.i; case 'J': return (u64)v.j;
+    case 'F': { u32 b; memcpy(&b, &v.f, 4); return b; }
+    case 'D': { u64 b; memcpy(&b, &v.d, 8); return b; }
+    default: return (u64)(mg_addr)mg_artvm_ref(v.l);
+    }
+}
+
+static mg_jvalue from_word(void *env, char t, u64 w, bool local)
+{
+    mg_jvalue v;
+    memset(&v, 0, sizeof(v));
+    switch (t) {
+    case 'Z': v.z = (u8)w; break; case 'B': v.b = (i8)w; break; case 'C': v.c = (u16)w; break; case 'S': v.s = (i16)w; break;
+    case 'I': v.i = (i32)w; break; case 'J': v.j = (i64)w; break;
+    case 'F': { u32 b = (u32)w; memcpy(&v.f, &b, 4); break; }
+    case 'D': memcpy(&v.d, &w, 8); break;
+    case 'V': break;
+    default: v.l = local ? handle_local(env, (jref)(mg_addr)w) : mg_artvm_handle((jref)(mg_addr)w); break;
+    }
+    return v;
+}
+
+/* A method signature's parameter types and return type, as shorty characters; false when it is not one. */
+static bool shorty_of(const char *sig, char *out, size_t n)
+{
+    const char *p = sig;
+    size_t k = 1;
+    if (!p || *p++ != '(') return false;
+    while (*p && *p != ')') {
+        char t = *p;
+        if (k + 1 >= n) return false;
+        while (*p == '[') p++;
+        if (*p == 'L') { p = strchr(p, ';'); if (!p) return false; }
+        p++;
+        out[k++] = t == '[' ? 'L' : t;
+    }
+    if (*p != ')') return false;
+    out[0] = p[1] == '[' ? 'L' : p[1];
+    out[k] = 0;
+    return true;
+}
+
+static u64 *args_of(const char *sig, const mg_jvalue *args, u64 *buf, int cap)
+{
+    char sh[64];
+    int i;
+    if (!shorty_of(sig, sh, sizeof(sh))) return buf;
+    for (i = 1; sh[i] && i - 1 < cap; i++) buf[i - 1] = to_jvalue(sh[i], args[i - 1]);
+    return buf;
+}
+
+/* ---------------------------------------------------------------- calls from C */
+
+static bool after_call(void *env)
+{
+    reread(env);
+    return !exc(env);
+}
+
+bool mg_artvm_call_static(const char *cls, const char *name, const char *sig, const mg_jvalue *args, mg_jvalue *ret)
+{
+    void *env = mg_artvm_env();
+    jref c, m;
+    u64 buf[32], w;
+    char sh[64];
+    if (!env || !shorty_of(sig, sh, sizeof(sh))) return false;
+    if (!(c = find_class(env, cls))) return mg_artvm_throw_msg("java/lang/NoClassDefFoundError", cls), false;
+    m = MG_GFN(f_r_errs, FN(env, J_GetStaticMethodID))(env, c, name, sig);
+    if (!m) { del_local(env, c); return false; }
+    mg_artvm_flush();
+    w = call_a(env, c, m, sh[0], args_of(sig, args, buf, 32), true);
+    del_local(env, c);
+    if (!after_call(env)) return false;
+    if (ret) *ret = from_word(env, sh[0], w, true);
+    return true;
+}
+
+bool mg_artvm_call_virtual(mg_jobj *self, const char *name, const char *sig, const mg_jvalue *args, mg_jvalue *ret)
+{
+    void *env = mg_artvm_env();
+    jref c, m;
+    u64 buf[32], w;
+    char sh[64];
+    if (!env || !self || !shorty_of(sig, sh, sizeof(sh))) return false;
+    c = MG_GFN(f_r_er, FN(env, J_GetObjectClass))(env, mg_artvm_ref(self));
+    m = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, name, sig);
+    del_local(env, c);
+    if (!m) return false;
+    mg_artvm_flush();
+    w = call_a(env, mg_artvm_ref(self), m, sh[0], args_of(sig, args, buf, 32), false);
+    if (!after_call(env)) return false;
+    if (ret) *ret = from_word(env, sh[0], w, true);
+    return true;
+}
+
+mg_jobj *mg_artvm_new(const char *cls, const char *ctor_sig, const mg_jvalue *args)
+{
+    void *env = mg_artvm_env();
+    jref c, m, o;
+    u64 buf[32];
+    if (!env || !(c = find_class(env, cls))) return NULL;
+    m = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, "<init>", ctor_sig ? ctor_sig : "()V");
+    if (!m) { del_local(env, c); return NULL; }
+    mg_artvm_flush();
+    o = MG_GFN(f_r_erra, FN(env, J_NewObjectA))(env, c, m, args_of(ctor_sig ? ctor_sig : "()V", args, buf, 32));
+    del_local(env, c);
+    if (!after_call(env)) return NULL;
+    return handle_local(env, o);
+}
+
+mg_jobj *mg_artvm_class_object(const char *cls)
+{
+    void *env = mg_artvm_env();
+    jref c;
+    if (!env || !(c = find_class(env, cls))) return NULL;
+    return handle_local(env, c);
+}
+
+const char *mg_artvm_class_name(const mg_jobj *o) { return mg_jni_class_name(o); }
+
+bool mg_artvm_instance_of(mg_jobj *o, const char *cls)
+{
+    void *env = mg_artvm_env();
+    jref c;
+    bool r;
+    if (!env || !o || !(c = find_class(env, cls))) return false;
+    r = (MG_GFN(f_w_err, FN(env, J_IsInstanceOf))(env, mg_artvm_ref(o), c) & 0xFF) != 0;
+    del_local(env, c);
+    return r;
+}
+
+mg_jobj *mg_artvm_new_string(const char *utf8)
+{
+    void *env = mg_artvm_env();
+    if (!env || !utf8) return NULL;
+    return handle_local(env, MG_GFN(f_r_es, FN(env, J_NewStringUTF))(env, utf8));
+}
+
+mg_jobj *mg_artvm_new_string_utf16(const u16 *chars, i32 len)
+{
+    void *env = mg_artvm_env();
+    if (!env) return NULL;
+    return handle_local(env, MG_GFN(f_r_epw, FN(env, J_NewString))(env, chars, (u32)len));
+}
+
+const u16 *mg_artvm_string_utf16(mg_jobj *s, i32 *len)
+{
+    if (!s || s->kind != MG_J_STRING) { if (len) *len = 0; return NULL; }
+    if (len) *len = s->u.str.len16;
+    return s->u.str.u16;
+}
+
+const char *mg_artvm_string_utf8(mg_jobj *s) { return s && s->kind == MG_J_STRING ? s->u.str.utf8 : NULL; }
+
+void *mg_artvm_vm(void) { return A.vm; }
+
+/* A thread of the host's (a driver's render thread) as one of the app's, named, a daemon or not (JavaVMAttachArgs). */
+bool mg_artvm_attach(const char *name, bool daemon)
+{
+    struct { i32 version; const char *name; jref group; } args;
+    void *env = NULL;
+    if (live_env()) return true;
+    if (!A.vm && P.routed && !P.starting && !P.failed) create_vm();
+    if (!A.vm) return false;
+    if (live_env()) return true;
+    args.version = 0x00010006;
+    args.name = name;
+    args.group = NULL;
+    if (MG_GFN(f_w_vpp, VMFN(A.vm, daemon ? V_AttachCurrentThreadAsDaemon : V_AttachCurrentThread))(A.vm, &env, &args) != 0 || !env) return false;
+    t_env = env;
+    return true;
+}
+
+/* The thread's end as one of the app's: what it threw and nothing caught said, as the dvm's detach does, then detached. */
+void mg_artvm_detach(void)
+{
+    void *env = live_env();
+    if (!env || !A.vm) return;
+    if (exc(env)) MG_GFN(f_w_e, FN(env, J_ExceptionDescribe))(env);
+    MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
+    unpin_all(env);
+    MG_GFN(u32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
+    t_env = NULL;
+}
+
+/* ART's own counts of its collections and the time they took (VMDebug.getRuntimeStat, milliseconds there). */
+/*
+ * Around ART's opening of a class loader's native library (OpenNativeLibrary, tools/android9-art/stubs.cc): the linker's
+ * scope of the process that loader is of (megler.Processes; a loader the scope's code made below its own is that
+ * scope's too), so that another of the app's processes has copies of its libraries of its own, as Megler's runtime has
+ * them (Runtime.nativeLoad, dvm/mg_dvm_jvm.c). Called by guest code: pointers and ints alone.
+ */
+int mg_dvm_loader_scope(mg_jobj *loader);
+int mg_dvm_library_scope(int scope);
+static int library_scope_enter(void *env, void *loader)
+{
+    mg_jobj *o = loader ? mg_artvm_handle(loader) : NULL;
+    int scope = 0, depth;
+    (void)env;
+    for (depth = 0; o && depth < 8; depth++) {
+        mg_jvalue r;
+        if ((scope = mg_dvm_library_scope(mg_dvm_loader_scope(o))) > 0) break;
+        r.l = NULL;
+        if (!mg_artvm_call_virtual(o, "getParent", "()Ljava/lang/ClassLoader;", NULL, &r)) {
+            mg_artvm_clear_pending();
+            break;
+        }
+        o = r.l;
+    }
+    return mg_ld_set_scope(scope > 0 ? scope : 0);
+}
+static void library_scope_leave(int previous) { mg_ld_set_scope(previous); }
+
+/*
+ * The linker's scope around every native method's call (ART's JniMethodStart and its end: tools/android9-art/patch-art.py,
+ * "jniscope"), by the loader of the method's class, as Megler's runtime sets it (dvm/mg_dvm_interp.c): a scope loader's
+ * object (its address; the collector never moves one) is known from openApk under ART (mg_artvm_note_scope_loader), any
+ * other is the app's own, scope 0. The scope before is kept on a stack of the thread's own for the call's end.
+ */
+#define SCOPED_LOADERS 32
+static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
+static MG_THREAD_LOCAL int t_scope_stack[64];
+static MG_THREAD_LOCAL int t_scope_depth;
+/* The loader of the outermost frame of an exception's backtrace that is an app's or a service's code (MeglerThrowableLoader),
+   or NULL: none such, or libcore has dropped the backtrace. */
+mg_jobj *mg_artvm_throwable_loader(mg_jobj *t)
+{
+    void *env = mg_artvm_env();
+    if (!env || !t || !A.throwable_loader) return NULL;
+    return mg_artvm_handle(MG_GFN(f_r_er, A.throwable_loader)(env, mg_artvm_ref(t)));
+}
+
+void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
+{
+    void *env = mg_artvm_env();
+    if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
+    g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
+}
+static void native_scope_enter(void *loader)
+{
+    int scope = 0, i, previous;
+    if (loader)
+        for (i = 1; i < SCOPED_LOADERS; i++)
+            if (g_scope_loader[i] == loader) { scope = i; break; }
+    previous = mg_ld_set_scope(scope);
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_stack[t_scope_depth] = previous;
+    t_scope_depth++;
+}
+static void native_scope_leave(void)
+{
+    if (t_scope_depth <= 0) return;
+    t_scope_depth--;
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) mg_ld_set_scope(t_scope_stack[t_scope_depth]);
+}
+
+void mg_artvm_gc_totals(u64 *collections, u64 *ns)
+{
+    /* Read from ART's heap by libart's MeglerGcTotals (tools/android9-art/patch-art.py): no Java runs for it, so a report
+       may ask from any thread, ART's or not, and as the process ends. */
+    /* Once the app has ended, ART's heap is going away with the process (its exit tears libart's objects down while a
+       report still runs): the last totals read stand for the rest. */
+    static u64 last_c, last_t;
+    u64 c = last_c, t = last_t;
+    if (A.gc_totals && !mg_run_over()) {
+        MG_GFN(f_v_pp, A.gc_totals)(&c, &t);
+        last_c = c, last_t = t;
+    }
+    if (collections) *collections = c;
+    if (ns) *ns = t;
+}
+
+/*
+ * The host thread of a java.lang.Thread: its nativePeer is ART's art::Thread, whose first member is tls32_, the fifth word
+ * of which is the thread's Linux id (art/runtime/thread.h: state_and_flags, suspend_count, debug_suspend_count,
+ * thin_lock_thread_id, tid), the one Megler's bionic gave it. NULL for a thread that has not started or has ended.
+ */
+mg_thread *mg_artvm_host_of_peer(mg_jobj *peer)
+{
+    mg_jvalue v;
+    v.j = 0;
+    if (!peer || !mg_artvm_get_field(peer, "nativePeer", &v)) {
+        mg_artvm_clear_pending();
+        return NULL;
+    }
+    if (!v.j) return NULL;
+    return mg_gthread_host_of_tid((i32)((const u32 *)(mg_addr)v.j)[4]);
+}
+
+void mg_artvm_throw_object(mg_jobj *e)
+{
+    void *env = mg_artvm_env();
+    if (env && e) MG_GFN(f_w_err0, FN(env, J_Throw))(env, mg_artvm_ref(e), NULL);
+}
+
+mg_jobj *mg_artvm_in(void *jobject) { return P.routed ? mg_artvm_handle(jobject) : (mg_jobj *)jobject; }
+
+void *mg_artvm_out(mg_jobj *o)
+{
+    void *env;
+    if (!P.routed) return mg_jni_local(o);
+    if (!o || !(env = mg_artvm_env())) return NULL;
+    return new_local(env, mg_artvm_ref(o));
+}
+
+void mg_artvm_set_app_loader(mg_jobj *loader)
+{
+    void *env = mg_artvm_env();
+    jref old = A.app_loader, c;
+    if (!env) return;
+    if (!A.m_load_class && (c = find_class(env, "java/lang/ClassLoader")) != NULL) {
+        A.m_load_class = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+        del_local(env, c);
+    }
+    A.app_loader = loader ? new_global(env, mg_artvm_ref(loader)) : NULL;
+    if (old) MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, old);
+    /* Class.forName from the framework finds the app's classes too, as in Megler's runtime (patch-art.py, "forname"). */
+    if (A.set_app_loader) MG_GFN(f_v_er, A.set_app_loader)(env, A.app_loader);
+}
+
+/* An object of the class, no constructor run (JNI's AllocObject): what Megler's jni layer's mg_jni_new_object makes. */
+mg_jobj *mg_artvm_alloc_object(const char *cls)
+{
+    void *env = mg_artvm_env();
+    jref c, o;
+    if (!env || !cls) return NULL;
+    if (!(c = find_class(env, cls))) return NULL;
+    o = MG_GFN(f_r_er, FN(env, J_AllocObject))(env, c);
+    del_local(env, c);
+    if (!o || exc(env)) { exc_clear(env); return NULL; }
+    return handle_local(env, o);
+}
+
+mg_jobj *mg_artvm_new_direct_buffer(void *address, i64 capacity)
+{
+    void *env = mg_artvm_env();
+    if (!env) return NULL;
+    return handle_local(env, MG_GFN(f_r_epd, FN(env, J_NewDirectByteBuffer))(env, address, (u64)capacity));
+}
+
+void *mg_artvm_array_address(mg_jobj *o)
+{
+    void *env = mg_artvm_env(), *at;
+    u8 copy = 0;
+    if (!env || !o || o->kind != MG_J_PRIM_ARRAY) return NULL;
+    mg_artvm_flush();
+    at = MG_GFN(f_p_erp, FN(env, J_GetPrimitiveArrayCritical))(env, mg_artvm_ref(o), &copy);
+    if (!at) return NULL;
+    /* (JNI_ABORT: a copy, had ART made one, dropped; the elements themselves stay where they are, CMS moving nothing.) */
+    MG_GFN(f_v_erpw, FN(env, J_ReleasePrimitiveArrayCritical))(env, mg_artvm_ref(o), at, copy ? 2 : 0);
+    return copy ? NULL : at;
+}
+
+void *mg_artvm_direct_buffer(mg_jobj *o, i64 *capacity)
+{
+    void *env = mg_artvm_env();
+    void *at;
+    if (capacity) *capacity = -1;
+    if (!env || !o) return NULL;
+    at = MG_GFN(f_p_er, FN(env, J_GetDirectBufferAddress))(env, mg_artvm_ref(o));
+    if (capacity) *capacity = (i64)MG_GFN(f_d_er, FN(env, J_GetDirectBufferCapacity))(env, mg_artvm_ref(o));
+    return at;
+}
+
+mg_jobj *mg_artvm_new_array(const char *array_class, i32 len)
+{
+    void *env = mg_artvm_env();
+    jref a = NULL;
+    if (!env || !array_class || array_class[0] != '[' || len < 0) return NULL;
+    if (prim_index(array_class[1]) >= 0 && !array_class[2]) {
+        a = MG_GFN(f_r_ew, FN(env, J_NewPrimArray0 + prim_index(array_class[1])))(env, (u32)len);
+    } else {
+        char *el = array_class[1] == 'L' ? mg_strdup(array_class + 2) : mg_strdup(array_class + 1);
+        jref c;
+        if (array_class[1] == 'L' && *el) el[strlen(el) - 1] = 0;
+        c = find_class(env, el);
+        free(el);
+        if (!c) return NULL;
+        a = MG_GFN(f_r_ewrr, FN(env, J_NewObjectArray))(env, (u32)len, c, NULL);
+        del_local(env, c);
+    }
+    if (exc(env)) return NULL;
+    return handle_local(env, a);
+}
+
+/* ---------------------------------------------------------------- fields, found by name */
+
+/* A field's type by name, looked for in the class and its superclasses: its descriptor (malloc'd) and whether it is static. */
+static char *field_type(void *env, jref cls, const char *name, bool *is_static)
+{
+    jref c = new_local(env, cls), n = MG_GFN(f_r_es, FN(env, J_NewStringUTF))(env, name);
+    char *d = NULL;
+    while (c && !d) {
+        u64 arg = (u64)(mg_addr)n;
+        jref f = (jref)(mg_addr)call_a(env, c, A.m_get_declared_field, 'L', &arg, false);
+        if (exc(env)) { exc_clear(env); f = NULL; }
+        if (f) {
+            jref t = (jref)(mg_addr)call_a(env, f, A.m_field_get_type, 'L', NULL, false);
+            u64 cls_arg = (u64)(mg_addr)f;
+            d = descriptor_of(env, t);
+            del_local(env, t);
+            (void)cls_arg;
+            if (is_static) *is_static = ((u32)call_a(env, f, A.m_is_static_field, 'I', NULL, false) & 0x8) != 0;   /* Modifier.STATIC */
+            del_local(env, f);
+        } else {
+            jref s = MG_GFN(f_r_er, FN(env, J_GetSuperclass))(env, c);
+            del_local(env, c);
+            c = s;
+        }
+    }
+    del_local(env, c);
+    del_local(env, n);
+    return d;
+}
+
+/*
+ * Fields by name, as the dvm's API takes them, found once for each class and name (reflection, up the superclasses, to
+ * know the field's type and whether it is static) and kept: JNI's field ID, its type, and for a static one its class.
+ * Megler's natives read some at every frame (a SurfaceView's size).
+ */
+typedef struct field_cache {
+    const void *cls;               /* the object's mg_jclass (its class by name), or the static's */
+    char *name;
+    jref id, static_cls;           /* JNI's field ID; a static one's class (a global reference) */
+    char kind;                     /* its descriptor's first character */
+    bool is_static;
+    struct field_cache *next;
+} field_cache;
+
+#define FIELD_BUCKETS 1024
+static field_cache *g_fields[FIELD_BUCKETS];
+
+static u32 field_hash(const void *cls, const char *name)
+{
+    u32 h = (u32)(mg_addr)cls * 2654435761u;
+    while (*name) h = h * 31 + (u8)*name++;
+    return h % FIELD_BUCKETS;
+}
+
+static const field_cache *field_of(void *env, jref obj, const void *key, const char *cls_name, const char *name)
+{
+    u32 h = field_hash(key, name);
+    field_cache *f;
+    jref c, id;
+    char *d;
+    bool st = false;
+    mg_lock_acquire(&A.lock);
+    for (f = g_fields[h]; f; f = f->next)
+        if (f->cls == key && !strcmp(f->name, name)) break;
+    mg_lock_release(&A.lock);
+    if (f) return f;
+    c = obj ? MG_GFN(f_r_er, FN(env, J_GetObjectClass))(env, obj) : find_class(env, cls_name);
+    if (!c) return NULL;
+    d = field_type(env, c, name, &st);
+    if (!d || st != (obj == NULL)) { free(d); del_local(env, c); return NULL; }
+    id = MG_GFN(f_r_errs, FN(env, obj ? J_GetFieldID : J_GetStaticFieldID))(env, c, name, d);
+    if (!id) { exc_clear(env); free(d); del_local(env, c); return NULL; }
+    f = (field_cache *)calloc(1, sizeof(*f));
+    f->cls = key;
+    f->name = mg_strdup(name);
+    f->id = id;
+    f->kind = d[0];
+    f->is_static = st;
+    if (st) f->static_cls = new_global(env, c);
+    free(d);
+    del_local(env, c);
+    mg_lock_acquire(&A.lock);
+    f->next = g_fields[h];
+    g_fields[h] = f;
+    mg_lock_release(&A.lock);
+    return f;
+}
+
+static bool field_access(mg_jobj *o, const char *cls_name, const char *name, mg_jvalue *out, const mg_jvalue *in)
+{
+    void *env = mg_artvm_env();
+    jref obj = o ? mg_artvm_ref(o) : NULL, target;
+    const field_cache *f;
+    int t;
+    if (!env || (o && !obj)) return false;
+    f = field_of(env, obj, o ? (const void *)o->cls : (const void *)mg_jni_class(cls_name, NULL), cls_name, name);
+    if (!f) return false;
+    target = obj ? obj : f->static_cls;
+    t = type_index(f->kind);
+    if (out) {
+        u64 w = f->kind == 'J' || f->kind == 'D'
+            ? MG_GFN(f_d_err0, FN(env, (obj ? J_GetField0 : J_GetStaticField0) + t))(env, target, f->id)
+            : MG_GFN(f_w_err0, FN(env, (obj ? J_GetField0 : J_GetStaticField0) + t))(env, target, f->id);
+        *out = from_word(env, f->kind, w, true);
+    } else {
+        u64 w = to_jvalue(f->kind, *in);
+        mg_artvm_flush();
+        if (f->kind == 'J' || f->kind == 'D') MG_GFN(f_v_errd, FN(env, (obj ? J_SetField0 : J_SetStaticField0) + t))(env, target, f->id, w);
+        else MG_GFN(f_v_errw, FN(env, (obj ? J_SetField0 : J_SetStaticField0) + t))(env, target, f->id, (u32)w);
+    }
+    return !exc(env);
+}
+
+bool mg_artvm_get_static(const char *cls, const char *name, mg_jvalue *out) { return field_access(NULL, cls, name, out, NULL); }
+bool mg_artvm_set_static(const char *cls, const char *name, mg_jvalue v) { return field_access(NULL, cls, name, NULL, &v); }
+bool mg_artvm_get_field(mg_jobj *o, const char *name, mg_jvalue *out) { return o && field_access(o, NULL, name, out, NULL); }
+bool mg_artvm_set_field(mg_jobj *o, const char *name, mg_jvalue v) { return o && field_access(o, NULL, name, NULL, &v); }
+
+/* ---------------------------------------------------------------- exceptions */
+
+bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap)
+{
+    char msg[1024];
+    vsnprintf(msg, sizeof(msg), fmt ? fmt : "", ap);
+    return mg_artvm_throw_msg(cls, msg);
+}
+
+bool mg_artvm_throw_msg(const char *cls, const char *msg)
+{
+    void *env = mg_artvm_env();
+    jref c;
+    if (!env) return false;
+    if (!(c = find_class(env, cls)) && !(c = find_class(env, "java/lang/RuntimeException"))) return false;
+    MG_GFN(f_w_errs, FN(env, J_ThrowNew))(env, c, msg ? msg : "");
+    del_local(env, c);
+    return true;
+}
+
+mg_jobj *mg_artvm_pending(void)
+{
+    void *env = mg_artvm_env();
+    jref e;
+    mg_jobj *o;
+    if (!env || !exc(env)) return NULL;
+    e = MG_GFN(f_r_er, FN(env, J_ExceptionOccurred))(env, NULL);
+    /* (Looking at it calls Java: let the exception go meanwhile, and throw it again.) */
+    exc_clear(env);
+    o = mg_artvm_handle(e);
+    MG_GFN(f_w_err0, FN(env, J_Throw))(env, e, NULL);
+    del_local(env, e);
+    return o;
+}
+
+void mg_artvm_clear_pending(void)
+{
+    void *env = mg_artvm_env();
+    if (env) exc_clear(env);
+}
+
+const char *mg_artvm_describe_pending(char *buf, size_t n)
+{
+    void *env = mg_artvm_env();
+    jref e, s;
+    jref m;
+    if (!n) return buf;
+    buf[0] = 0;
+    if (!env || !exc(env)) return buf;
+    e = MG_GFN(f_r_er, FN(env, J_ExceptionOccurred))(env, NULL);
+    exc_clear(env);
+    /* "A: text | caused by B: text | caused by C: text", as the dvm describes one (the driver shortens it for a dialog). */
+    {
+        jref c_throwable = find_class(env, "java/lang/Throwable"), t = new_local(env, e), next;
+        jref m_cause = c_throwable ? MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_throwable, "getCause", "()Ljava/lang/Throwable;") : NULL;
+        int depth;
+        m = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, A.c_object, "toString", "()Ljava/lang/String;");
+        for (depth = 0; t && depth < 16; depth++) {
+            size_t at = strlen(buf);
+            s = m ? (jref)(mg_addr)call_a(env, t, m, 'L', NULL, false) : NULL;
+            if (at && at + 13 < n) mg_strlcpy(buf + at, " | caused by ", n - at);
+            at = strlen(buf);
+            if (s && !exc(env)) {
+                char *text = string_chars(env, s);
+                mg_strlcpy(buf + at, text, n - at);
+                free(text);
+            } else {
+                exc_clear(env);
+                mg_strlcpy(buf + at, "(an exception that could not be described)", n - at);
+            }
+            del_local(env, s);
+            next = m_cause ? (jref)(mg_addr)call_a(env, t, m_cause, 'L', NULL, false) : NULL;
+            if (exc(env)) { exc_clear(env); next = NULL; }
+            if (next && same(env, next, t)) { del_local(env, next); next = NULL; }
+            del_local(env, t);
+            t = next;
+        }
+        del_local(env, t);
+        del_local(env, c_throwable);
+    }
+    MG_GFN(f_w_err0, FN(env, J_Throw))(env, e, NULL);
+    del_local(env, e);
+    return buf;
+}
+
+/* ---------------------------------------------------------------- ART calling C: the trampolines */
+
+/*
+ * ART calls a native as an armeabi-v7a function (softfp): JNIEnv and this (or the class) and the parameters as words in
+ * r0-r3 and then on the stack, a long or a double in an even pair of registers or 8-byte aligned on the stack, none split.
+ * Each slot's trampoline takes 32 words -- the four registers and 28 of the caller's stack, which it reads whether the
+ * native has them or not (they are the caller's frame) -- and gives them with its slot to bridge. A long, double or 32-bit
+ * result goes back in r0:r1, which is how a u64 is returned.
+ */
+#define W32 u32 w0, u32 w1, u32 w2, u32 w3, u32 w4, u32 w5, u32 w6, u32 w7, u32 w8, u32 w9, u32 w10, u32 w11, u32 w12, u32 w13, \
+            u32 w14, u32 w15, u32 w16, u32 w17, u32 w18, u32 w19, u32 w20, u32 w21, u32 w22, u32 w23, u32 w24, u32 w25, u32 w26,  \
+            u32 w27, u32 w28, u32 w29, u32 w30, u32 w31
+#define A32 w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, w16, w17, w18, w19, w20, w21, w22, w23, w24,    \
+            w25, w26, w27, w28, w29, w30, w31
+
+static u64 bridge(int slot, const u32 *w);
+
+static u64 bridge_words(int slot, W32)
+{
+    const u32 w[32] = { A32 };
+    return bridge(slot, w);
+}
+
+#define T1(n) static u64 tramp_##n(W32) { return bridge_words(n, A32); }
+#define T4(n) T1(n##0) T1(n##1) T1(n##2) T1(n##3)
+#define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)
+#define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)
+#define T256(n) T64(n##0) T64(n##1) T64(n##2) T64(n##3)
+#define T1024(n) T256(n##0) T256(n##1) T256(n##2) T256(n##3)
+/* Slot numbers in base 4 with a leading 1 (1xxxxx): turned back into an index below. */
+T1024(10) T1024(11)
+#define R1(n) (void *)tramp_##n,
+#define R4(n) R1(n##0) R1(n##1) R1(n##2) R1(n##3)
+#define R16(n) R4(n##0) R4(n##1) R4(n##2) R4(n##3)
+#define R64(n) R16(n##0) R16(n##1) R16(n##2) R16(n##3)
+#define R256(n) R64(n##0) R64(n##1) R64(n##2) R64(n##3)
+#define R1024(n) R256(n##0) R256(n##1) R256(n##2) R256(n##3)
+static void *const k_tramps[MG_ART_SLOTS] = { R1024(10) R1024(11) };
+
+/* The slot's index from the base-4 number its trampoline carries (1, then six base-4 digits as a decimal number). */
+static int slot_index(int n)
+{
+    int index = 0, place = 1;
+    while (n >= 10) {
+        index += (n % 10) * place;
+        place *= 4;
+        n /= 10;
+    }
+    return index;
+}
+
+static u64 bridge(int slot, const u32 *w)
+{
+    art_native *nat = &A.natives[slot_index(slot)];
+    void *env = (void *)(mg_addr)w[0];
+    void *saved_env = t_env;
+    art_obj **saved_dirty = t_dirty;
+    int saved_ndirty = t_ndirty, saved_cap = t_dirty_cap;
+    mg_jvalue args[64];
+    mg_jcall c;
+    int ncrn = 2, nsaa = 0, i;
+    u64 result = 0;
+    t_env = env;
+    t_dirty = NULL;
+    t_ndirty = t_dirty_cap = 0;
+    t_depth++;
+    memset(&c, 0, sizeof(c));
+    c.cls = nat->jc;
+    c.name = nat->name;
+    c.sig = nat->sig;
+    c.self = nat->is_static ? NULL : mg_artvm_handle((jref)(mg_addr)w[1]);
+    for (i = 1; nat->shorty[i] && i - 1 < (int)MG_COUNT(args); i++) {
+        char t = nat->shorty[i];
+        u64 v;
+        if (t == 'J' || t == 'D') {
+            if (ncrn & 1) ncrn++;
+            if (ncrn + 2 <= 4) { v = (u64)w[ncrn] | ((u64)w[ncrn + 1] << 32); ncrn += 2; }
+            else { ncrn = 4; if (nsaa & 1) nsaa++; v = (u64)w[4 + nsaa] | ((u64)w[5 + nsaa] << 32); nsaa += 2; }
+        } else if (ncrn < 4) {
+            v = w[ncrn++];
+        } else {
+            v = w[4 + nsaa++];
+        }
+        args[i - 1] = from_word(env, t, v, false);
+    }
+    c.args = args;
+    nat->fn(&c);
+    if (!exc(env)) {
+        char r = nat->shorty[0];
+        if (r == 'L') result = (u64)(mg_addr)new_local(env, mg_artvm_ref(c.ret.l));
+        else if (r != 'V') result = to_jvalue(r, c.ret);
+        /* (Sign- or zero-extended, as a 32-bit result's word is read.) */
+        if (r == 'Z' || r == 'B' || r == 'C' || r == 'S' || r == 'I' || r == 'F' || r == 'L') result &= 0xFFFFFFFFull;
+    }
+    flush_and_forget(env);
+    free(t_dirty);
+    if (--t_depth == 0) unpin_all(env);
+    t_env = saved_env;
+    t_dirty = saved_dirty;
+    t_ndirty = saved_ndirty;
+    t_dirty_cap = saved_cap;
+    return result;
+}
+
+/* ---------------------------------------------------------------- registering natives */
+
+typedef struct { const char *name, *sig; void *fn; } jni_native_method;
+static int bind_class(void *env, const char *cls_name, bool *full);
+
+void mg_artvm_register(const mg_jhle *table)
+{
+    if (!table) return;
+    mg_lock_acquire(&A.lock);
+    A.tables = (const mg_jhle **)realloc((void *)A.tables, sizeof(*A.tables) * (size_t)(A.ntables + 1));
+    A.tables[A.ntables++] = table;
+    mg_lock_release(&A.lock);
+    /* After the start: the classes this table names (each once). */
+    if (A.on) {
+        void *env = mg_artvm_env();
+        const mg_jhle *e, *f;
+        bool full = false;
+        for (e = table; env && e->cls && !full; e++) {
+            for (f = table; f < e; f++) if (!strcmp(f->cls, e->cls)) break;
+            if (f == e) bind_class(env, e->cls, &full);
+        }
+    }
+}
+
+
+
+/* A class's own native methods, as reflection has them (which, unlike JNI's method lookups, does not initialise it). */
+typedef struct { char *name, *sig; bool is_static; } class_native;
+
+static int class_natives(void *env, jref cls, class_native **out)
+{
+    jref ms = (jref)(mg_addr)call_a(env, cls, A.m_get_declared_methods, 'L', NULL, false);
+    u32 n, i;
+    int found = 0;
+    *out = NULL;
+    if (!ms || exc(env)) { exc_clear(env); return 0; }
+    n = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, ms, NULL);
+    for (i = 0; i < n; i++) {
+        jref m = MG_GFN(f_r_erw, FN(env, J_GetObjectArrayElement))(env, ms, i), s, ps, rt;
+        u32 mods = (u32)call_a(env, m, A.m_method_modifiers, 'I', NULL, false), np, k;
+        char *sig, *d;
+        size_t len;
+        if (!(mods & 0x100)) { del_local(env, m); continue; }              /* Modifier.NATIVE */
+        *out = (class_native *)realloc(*out, sizeof(**out) * (size_t)(found + 1));
+        s = (jref)(mg_addr)call_a(env, m, A.m_method_name, 'L', NULL, false);
+        (*out)[found].name = string_chars(env, s);
+        (*out)[found].is_static = (mods & 0x8) != 0;                      /* Modifier.STATIC */
+        del_local(env, s);
+        ps = (jref)(mg_addr)call_a(env, m, A.m_method_params, 'L', NULL, false);
+        np = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, ps, NULL);
+        sig = mg_strdup("(");
+        for (k = 0; k < np; k++) {
+            jref p = MG_GFN(f_r_erw, FN(env, J_GetObjectArrayElement))(env, ps, k);
+            d = descriptor_of(env, p);
+            len = strlen(sig);
+            sig = (char *)realloc(sig, len + strlen(d) + 1);
+            strcpy(sig + len, d);
+            free(d);
+            del_local(env, p);
+        }
+        rt = (jref)(mg_addr)call_a(env, m, A.m_method_return, 'L', NULL, false);
+        d = descriptor_of(env, rt);
+        del_local(env, rt);
+        len = strlen(sig);
+        sig = (char *)realloc(sig, len + strlen(d) + 2);
+        sig[len] = ')';
+        strcpy(sig + len + 1, d);
+        free(d);
+        (*out)[found++].sig = sig;
+        del_local(env, ps);
+        del_local(env, m);
+    }
+    del_local(env, ms);
+    return found;
+}
+
+/*
+ * The entry that answers a native of the class: the last table's that names it, with its signature or none; else the last
+ * that names no method (every native of the class: an absent feature's stand-in).
+ */
+static const mg_jhle *entry_for(const char *cls, const char *name, const char *sig)
+{
+    int t, pass;
+    for (pass = 0; pass < 2; pass++) {
+        for (t = A.ntables - 1; t >= 0; t--) {
+            const mg_jhle *e;
+            for (e = A.tables[t]; e->cls; e++) {
+                if (strcmp(e->cls, cls)) continue;
+                if (pass == 0 ? (e->name && !strcmp(e->name, name) && (!e->sig || !strcmp(e->sig, sig))) : !e->name) return e;
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool is_bound(const char *cls, const char *name, const char *sig)
+{
+    int i;
+    for (i = 0; i < A.nnatives; i++)
+        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) return true;
+    return false;
+}
+
+/* Every native of the class that a table answers and that is not registered yet, registered in one call. */
+static int bind_class(void *env, const char *cls_name, bool *full)
+{
+    jref cls = find_class(env, cls_name);
+    class_native *cn;
+    jni_native_method *ms;
+    int n, k, count = 0, first = A.nnatives;
+    if (!cls) return 0;
+    n = class_natives(env, cls, &cn);
+    ms = (jni_native_method *)calloc((size_t)(n ? n : 1), sizeof(*ms));
+    for (k = 0; k < n; k++) {
+        const mg_jhle *e = entry_for(cls_name, cn[k].name, cn[k].sig);
+        art_native *nat;
+        if (!e || is_bound(cls_name, cn[k].name, cn[k].sig)) continue;
+        if (A.nnatives >= MG_ART_SLOTS) { *full = true; break; }
+        nat = &A.natives[A.nnatives];
+        if (!shorty_of(cn[k].sig, nat->shorty, sizeof(nat->shorty))) continue;
+        nat->fn = e->fn;
+        nat->cls = mg_strdup(cls_name);
+        nat->name = mg_strdup(cn[k].name);
+        nat->sig = mg_strdup(cn[k].sig);
+        nat->is_static = cn[k].is_static;
+        nat->jc = mg_jni_class(cls_name, NULL);
+        ms[count].name = nat->name;
+        ms[count].sig = nat->sig;
+        ms[count].fn = k_tramps[A.nnatives];
+        count++;
+        A.nnatives++;
+    }
+    if (count && (MG_GFN(f_w_erpw, FN(env, J_RegisterNatives))(env, cls, ms, (u32)count) != 0 || exc(env))) {
+        exc_clear(env);
+        mg_warn("art: %s's natives were not registered", cls_name);
+        for (k = first; k < A.nnatives; k++) { free(A.natives[k].cls); free(A.natives[k].name); free(A.natives[k].sig); }
+        A.nnatives = first;
+        count = 0;
+    }
+    for (k = 0; k < n; k++) { free(cn[k].name); free(cn[k].sig); }
+    free(cn);
+    free(ms);
+    del_local(env, cls);
+    return count;
+}
+
+/*
+ * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method no library has: one of a class that
+ * bind_class could not find by name, being in a loader of its own (the WebView provider's). Its trampoline, from the
+ * tables; NULL for none. On ART's thread, its mutator lock held: Megler's own bookkeeping only, no JNI.
+ */
+static void *find_native(const char *cls, const char *name, const char *sig, int is_static)
+{
+    const mg_jhle *e;
+    art_native *nat;
+    void *fn = NULL;
+    int i;
+    if (!cls || !name || !sig) return NULL;
+    mg_lock_acquire(&A.lock);
+    for (i = 0; i < A.nnatives && !fn; i++)
+        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) fn = k_tramps[i];
+    if (!fn && (e = entry_for(cls, name, sig)) != NULL && A.nnatives < MG_ART_SLOTS) {
+        nat = &A.natives[A.nnatives];
+        if (shorty_of(sig, nat->shorty, sizeof(nat->shorty))) {
+            nat->fn = e->fn;
+            nat->cls = mg_strdup(cls);
+            nat->name = mg_strdup(name);
+            nat->sig = mg_strdup(sig);
+            nat->is_static = is_static != 0;
+            nat->jc = mg_jni_class(cls, NULL);
+            fn = k_tramps[A.nnatives++];
+        }
+    }
+    mg_lock_release(&A.lock);
+    if (fn) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
+    return fn;
+}
+
+int mg_artvm_bind(void)
+{
+    void *env = mg_artvm_env();
+    char **seen = NULL;
+    int nseen = 0, t, bound = 0, i;
+    bool full = false;
+    if (!env || !A.on) return 0;
+    /* Each class the tables name, once. */
+    for (t = 0; t < A.ntables && !full; t++) {
+        const mg_jhle *e;
+        for (e = A.tables[t]; e->cls && !full; e++) {
+            for (i = 0; i < nseen; i++) if (!strcmp(seen[i], e->cls)) break;
+            if (i < nseen) continue;
+            seen = (char **)realloc(seen, sizeof(*seen) * (size_t)(nseen + 1));
+            seen[nseen++] = (char *)e->cls;
+            bound += bind_class(env, e->cls, &full);
+        }
+    }
+    free(seen);
+    if (full) mg_warn("art: more natives than the %d trampolines: some are not registered", MG_ART_SLOTS);
+    return bound;
+}
+
+/* ---------------------------------------------------------------- start */
+
+static jref global_class(void *env, const char *name)
+{
+    jref c = find_class(env, name), g = new_global(env, c);
+    del_local(env, c);
+    return g;
+}
+
+bool mg_artvm_start(void *vm, void *env)
+{
+    jref c_field, c_method, c_modifier;
+    if (A.on) return true;
+    A.vm = vm;
+    t_env = env;
+    mg_jni_init();
+    A.c_system = global_class(env, "java/lang/System");
+    A.c_class = global_class(env, "java/lang/Class");
+    A.c_object = global_class(env, "java/lang/Object");
+    c_field = find_class(env, "java/lang/reflect/Field");
+    c_method = find_class(env, "java/lang/reflect/Method");
+    c_modifier = find_class(env, "java/lang/reflect/Modifier");
+    if (!A.c_system || !A.c_class || !A.c_object || !c_field || !c_method || !c_modifier) {
+        mg_err("art: libcore's classes for the handles were not found");
+        return false;
+    }
+    A.m_identity = MG_GFN(f_r_errs, FN(env, J_GetStaticMethodID))(env, A.c_system, "identityHashCode", "(Ljava/lang/Object;)I");
+    A.m_get_name = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, A.c_class, "getName", "()Ljava/lang/String;");
+    A.m_get_declared_field = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, A.c_class, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;");
+    A.m_get_declared_methods = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, A.c_class, "getDeclaredMethods", "()[Ljava/lang/reflect/Method;");
+    A.m_field_get_type = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_field, "getType", "()Ljava/lang/Class;");
+    A.m_method_name = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_method, "getName", "()Ljava/lang/String;");
+    A.m_method_modifiers = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_method, "getModifiers", "()I");
+    A.m_method_params = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_method, "getParameterTypes", "()[Ljava/lang/Class;");
+    A.m_method_return = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_method, "getReturnType", "()Ljava/lang/Class;");
+    /* (Field.getModifiers: whether a field is static.) */
+    A.m_is_static_field = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c_field, "getModifiers", "()I");
+    del_local(env, c_field);
+    del_local(env, c_method);
+    del_local(env, c_modifier);
+    if (exc(env)) {
+        exc_clear(env);
+        mg_err("art: libcore's methods for the handles were not found");
+        return false;
+    }
+    A.on = true;
+    return true;
+}
+
+/* ---------------------------------------------------------------- the driver's start */
+
+bool mg_artvm_routed(void) { return P.routed; }
+
+bool mg_artvm_flagged(void)
+{
+    static volatile i32 flagged = -1;
+    if (flagged < 0) flagged = mg_flag("art") ? 1 : 0;
+    return flagged == 1;
+}
+
+bool mg_artvm_prepare(const char *root)
+{
+    if (P.routed) return true;
+    P.routed = true;
+    P.root = mg_strdup(root);
+    /* libopenjdkjvm.so is ART's own then, not the system library whose JVM_* Megler's runtime answers. */
+    mg_bionic_set_art_runtime(true);
+    mg_info("art: Android's own runtime (ART) is to run the app's Java (the flag art), started when first needed");
+    return true;
+}
+
+bool mg_artvm_add_apk(const char *host_path)
+{
+    /* The app's APK and splits: loaded by the app's own PathClassLoader (AppRunner's), as on Android, not the system's. */
+    if (P.app) return true;
+    return mg_artvm_add_path(host_path);
+}
+
+bool mg_artvm_add_path(const char *host_path)
+{
+    mg_stat st;
+    const char *dot = strrchr(host_path, '.');
+    char *guest;
+    if (!mg_path_stat(host_path, &st, NULL) || st.is_dir) return false;
+    if (A.on) {
+        mg_warn("art: %s comes after ART started: not on its class path yet", host_path);
+        return false;
+    }
+    /*
+     * Each seen by ART under a path of its own (the driver's are host paths): /system/megler-art/<its file's name>, or
+     * <n>-<name> where the name is taken. And its code compiled ahead of time where the root has it beside the file, as
+     * Android has an odex (tools/android9-art-image.sh: <folder>/oat/arm/<name>.odex and .vdex, compiled for that same
+     * path): mounted where ART looks for it, /system/megler-art/oat/arm/.
+     */
+    {
+        const char *slash = strrchr(host_path, '/'), *base = slash ? slash + 1 : host_path;
+        const char *bslash = strrchr(base, '\\');
+        int i;
+        bool taken = false;
+        if (bslash) base = bslash + 1;
+        guest = mg_sprintf("/system/megler-art/%s", base);
+        for (i = 0; i < P.npaths && !taken; i++) taken = !strcmp(P.paths[i], guest);
+        if (taken || !dot || strlen(dot) > 5) {
+            free(guest);
+            guest = mg_sprintf("/system/megler-art/%d%s", P.npaths, dot && strlen(dot) <= 5 ? dot : ".apk");
+        } else {
+            char *stem = mg_strdup(base), *folder = mg_strdup(host_path), *e;
+            const char *kinds[] = {"odex", "vdex"};
+            stem[strlen(stem) - strlen(dot)] = 0;
+            folder[base - host_path] = 0;
+            for (i = 0; i < 2; i++) {
+                char *host = mg_sprintf("%soat/arm/%s.%s", folder, stem, kinds[i]);
+                if (mg_path_stat(host, &st, NULL) && !st.is_dir) {
+                    e = mg_sprintf("/system/megler-art/oat/arm/%s.%s", stem, kinds[i]);
+                    mg_fs_mount_host_file(e, host);
+                    if (i == 0) mg_info("art: %s compiled ahead of time (%s)", base, e);
+                    free(e);
+                }
+                free(host);
+            }
+            free(stem);
+            free(folder);
+        }
+    }
+    mg_fs_mount_host_file(guest, host_path);
+    P.paths = (char **)realloc(P.paths, sizeof(char *) * (size_t)(P.npaths + 1));
+    P.paths[P.npaths++] = guest;
+    return true;
+}
+
+void mg_artvm_app_follows(void) { P.app = true; }
+
+/*
+ * A shared library of the app's (org.apache.http.legacy, android.test.base): on the app's own class loader, ahead of its
+ * APK, as Android's package manager puts it (the framework's megler.AppRunner asks for them: Native.appLibraryPaths), not
+ * on the framework's class path -- the library's classes are the app's loader's.
+ */
+static char *g_app_libraries;
+
+bool mg_artvm_add_app_library(const char *host_path)
+{
+    static int n;
+    mg_stat st;
+    const char *dot = strrchr(host_path, '.');
+    char *guest, *joined;
+    if (!mg_path_stat(host_path, &st, NULL) || st.is_dir) return false;
+    guest = mg_sprintf("/system/megler-art/library-%d%s", n++, dot && strlen(dot) <= 5 ? dot : ".dex");
+    mg_fs_mount_host_file(guest, host_path);
+    joined = g_app_libraries ? mg_sprintf("%s:%s", g_app_libraries, guest) : mg_strdup(guest);
+    free(g_app_libraries);
+    free(guest);
+    g_app_libraries = joined;
+    return true;
+}
+
+const char *mg_artvm_app_libraries(void) { return g_app_libraries; }
+
+typedef struct { const char *option; void *extra; } jvm_option;
+typedef struct { i32 version, n; jvm_option *options; u8 ignore_unrecognized; } jvm_init_args;
+
+static bool create_vm(void)
+{
+    static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
+    char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
+    jvm_option options[24];
+    jvm_init_args args;
+    mg_lib *art;
+    void *create, *vm = NULL, *env = NULL;
+    mg_stat st;
+    size_t i, at;
+    int n = 0, rc;
+    P.starting = true;
+    mg_fs_mount("/system", P.root);
+    /* ART's own libraries in a folder of their own, ahead of the root's lib (which has Megler's stand-in libart.so for its
+       runtime): both are the runtime's, never an app's (ld/mg_ld.h) -- as Android's linker keeps the system's namespace,
+       /proc/self/maps naming them /system/lib/<name> -- and what they open by name is found there (libdl's open_from). */
+    lib_dir = mg_sprintf("%s/lib-art", P.root);
+    mg_ld_add_runtime_dir(lib_dir);
+    lib_dir[strlen(lib_dir) - 4] = 0;
+    mg_ld_add_runtime_dir(lib_dir);
+    free(lib_dir);
+    art = mg_ld_load_runtime("libart.so");
+    if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
+    if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");
+    if (art) A.throwable_loader = (mg_addr)mg_ld_sym(art, "MeglerThrowableLoader");
+    if (art) {
+        void **enter = (void **)mg_ld_sym(art, "MeglerLibraryScopeEnter"), **leave = (void **)mg_ld_sym(art, "MeglerLibraryScopeLeave");
+        if (enter && leave) {
+            *enter = (void *)library_scope_enter;
+            *leave = (void *)library_scope_leave;
+        }
+        enter = (void **)mg_ld_sym(art, "MeglerNativeScopeEnter");
+        leave = (void **)mg_ld_sym(art, "MeglerNativeScopeLeave");
+        {
+            void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
+            if (find) *find = (void *)find_native;
+        }
+        A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
+        if (enter && leave && A.object_address) {
+            *enter = (void *)native_scope_enter;
+            *leave = (void *)native_scope_leave;
+        }
+    }
+    if (!art || !mg_ld_init(art) || !(create = mg_ld_sym(art, "JNI_CreateJavaVM"))) {
+        mg_err("art: libart.so did not load from %s/lib-art (tools/android9-art.sh builds it)", P.root);
+        P.failed = true;
+        P.starting = false;
+        return false;
+    }
+    /* The boot class path: Megler's libcore overlay first (its classes win), then libcore's own -- as a jar with its
+       resources where the root has one (framework/art/<name>.jar, ICU's and Xalan's resources are read out of it). */
+    boot_path = mg_strdup("-Xbootclasspath:");
+    boot_locations = mg_strdup("-Xbootclasspath-locations:");
+    path = mg_sprintf("%s/framework/megler-libcore.dex", P.root);
+    if (mg_path_stat(path, &st, NULL)) {
+        char *b = mg_sprintf("%s/system/framework/megler-libcore.dex", boot_path), *l = mg_sprintf("%s/system/framework/megler-libcore.dex", boot_locations);
+        free(boot_path); free(boot_locations);
+        boot_path = b; boot_locations = l;
+    }
+    free(path);
+    /* And Megler's changes to boot classes made from their bytecode (Conscrypt's Platform with ALPN through SSLParameters:
+       tools/android9-art-conscrypt.sh), ahead of the files they come from. */
+    path = mg_sprintf("%s/framework/art/megler-art-boot.jar", P.root);
+    if (mg_path_stat(path, &st, NULL)) {
+        const char *jar = "/system/framework/art/megler-art-boot.jar";
+        char *b = mg_sprintf("%s%s%s", boot_path, boot_path[strlen(boot_path) - 1] == ':' ? "" : ":", jar);
+        char *l = mg_sprintf("%s%s%s", boot_locations, boot_locations[strlen(boot_locations) - 1] == ':' ? "" : ":", jar);
+        free(boot_path); free(boot_locations);
+        boot_path = b; boot_locations = l;
+    }
+    free(path);
+    for (i = 0; i < MG_COUNT(boot); i++) {
+        char *jar = mg_sprintf("%s/framework/art/%s.jar", P.root, boot[i]), *guest, *b, *l;
+        guest = mg_path_stat(jar, &st, NULL) ? mg_sprintf("/system/framework/art/%s.jar", boot[i]) : mg_sprintf("/system/framework/%s.dex", boot[i]);
+        free(jar);
+        at = strlen(boot_path);
+        b = mg_sprintf("%s%s%s", boot_path, boot_path[at - 1] == ':' ? "" : ":", guest);
+        l = mg_sprintf("%s%s%s", boot_locations, boot_locations[strlen(boot_locations) - 1] == ':' ? "" : ":", guest);
+        free(boot_path); free(boot_locations); free(guest);
+        boot_path = b; boot_locations = l;
+    }
+    class_path = mg_strdup("-Djava.class.path=");
+    for (i = 0; i < (size_t)P.npaths; i++) {
+        char *c = mg_sprintf("%s%s%s", class_path, i ? ":" : "", P.paths[i]);
+        free(class_path);
+        class_path = c;
+    }
+    options[n++].option = boot_path;
+    options[n++].option = boot_locations;
+    options[n++].option = class_path;
+    /* The boot image, where the root has one (framework/arm/boot.art: tools/android9-art-image.sh): the boot class path's
+       classes as the heap has them and their code compiled ahead of time, run as compiled code. The flag art-no-image:
+       without it, from the boot class path's DEX alone; the flag art-int: with it, but interpreted. */
+    {
+        char *image = mg_sprintf("%s/framework/arm/boot.art", P.root);
+        bool have_image = mg_path_stat(image, &st, NULL) && !mg_flag("art-no-image");
+        free(image);
+        if (have_image) {
+            options[n++].option = "-Ximage:/system/framework/boot.art";
+            options[n++].option = "-Xnorelocate";
+            mg_info("art: the boot image (framework/arm/boot.art)%s", mg_flag("art-int") ? ", interpreted (the flag art-int)" : "");
+        } else {
+            options[n++].option = "-Xnoimage-dex2oat";
+        }
+        if (!have_image || mg_flag("art-int")) options[n++].option = "-Xint";
+    }
+    options[n++].option = "-Xusejit:false";
+    /* A collector that never moves objects, in the foreground or the back (tools/android9-art.sh says why). */
+    options[n++].option = "-Xgc:CMS";
+    options[n++].option = "-XX:BackgroundGC=CMS";
+    options[n++].option = "-XX:DisableHSpaceCompactForOOM";
+    options[n++].option = "-Xms16m";
+    options[n++].option = "-Xmx256m";
+    /* A phone's heap settings, not ART's own defaults: ART alone leaves at most 2 MB free after a
+       collection, so a busy app (TikTok Lite: 63 collections in 70 s, a heap 4% free) collects
+       every second. Phones set more room than that through dalvik.vm.heap*; these are the 2 GB
+       phones' values, with more free room at the top, which costs little at Megler's heap sizes. */
+    options[n++].option = "-XX:HeapTargetUtilization=0.75";
+    options[n++].option = "-XX:HeapMinFree=2m";
+    options[n++].option = "-XX:HeapMaxFree=16m";
+    for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;
+    args.version = 0x00010006;
+    args.n = n;
+    args.options = options;
+    args.ignore_unrecognized = 1;
+    mg_info("art: starting ART: %s; %s", boot_path, class_path);
+    rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
+    free(boot_path); free(boot_locations); free(class_path);
+    if (rc != 0 || !env || !mg_artvm_start(vm, env)) {
+        mg_err("art: ART did not start (JNI_CreateJavaVM %d)", (int)rc);
+        P.failed = true;
+        P.starting = false;
+        return false;
+    }
+    mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
+    if (mg_flag("trace-stacks")) {
+        mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
+        if (dumper) {
+            MG_GFN(f_v_ii, dumper)(10, 60);
+            mg_info("art: every Java thread's stack in the log every 10 s (the flag trace-stacks)");
+        }
+    }
+    /* The phone's time zone as libcore's default (the dvm gives TimeZone a getter before its initialiser runs). */
+    if (mg_timezone_id()[0]) {
+        mg_jvalue name, zone;
+        name.j = zone.j = 0;
+        name.l = mg_artvm_new_string(mg_timezone_id());
+        if (mg_artvm_call_static("java/util/TimeZone", "getTimeZone", "(Ljava/lang/String;)Ljava/util/TimeZone;", &name, &zone) && zone.l)
+            mg_artvm_call_static("java/util/TimeZone", "setDefault", "(Ljava/util/TimeZone;)V", &zone, NULL);
+        if (mg_artvm_pending()) mg_artvm_clear_pending();
+    }
+    P.starting = false;
+    return true;
+}
+
+#else /* not 32-bit ARM */
+
+bool mg_artvm_start(void *vm, void *env) { (void)vm; (void)env; return false; }
+bool mg_artvm_on(void) { return false; }
+bool mg_artvm_routed(void) { return false; }
+bool mg_artvm_flagged(void) { return false; }
+mg_jobj *mg_artvm_in(void *jobject) { return (mg_jobj *)jobject; }
+void *mg_artvm_out(mg_jobj *o) { return mg_jni_local(o); }
+bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs only on 32-bit ARM"); return false; }
+
+#endif

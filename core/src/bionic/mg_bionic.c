@@ -84,6 +84,10 @@ void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *
         if (g_reg[i].name && g_reg[i].addr) cb(g_reg[i].name, g_reg[i].addr, user);
 }
 
+static bool g_art_runtime;
+void mg_bionic_set_art_runtime(bool art) { g_art_runtime = art; }
+bool mg_bionic_art_runtime(void) { return g_art_runtime; }
+
 bool mg_bionic_is_system_lib(const char *soname)
 {
     static const char *const libs[] = {
@@ -96,6 +100,8 @@ bool mg_bionic_is_system_lib(const char *soname)
         "libopenjdkjvm.so",
     };
     size_t i;
+    /* Under ART, its own libopenjdkjvm.so is loaded (mg_bionic_set_art_runtime). */
+    if (g_art_runtime && !strcmp(soname, "libopenjdkjvm.so")) return false;
     for (i = 0; i < MG_COUNT(libs); i++)
         if (!strcmp(soname, libs[i])) return true;
     return false;

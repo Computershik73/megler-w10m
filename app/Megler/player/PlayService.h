@@ -35,7 +35,7 @@ struct IBackgroundTaskInstance;
 namespace megler::app::playService {
 
 /// The name of the app service every package of Megler's declares (Package.appxmanifest).
-constexpr const wchar_t* serviceName = L"megler.play";
+constexpr const wchar_t* serviceName = L"anuwp.play";
 
 /// The waits, in one place (docs/PLAY-LICENSING.md, "The waits"). The package asked: from its activation to the request
 /// (the request is the connection's first message: this is for a connection that never says it), and the longest a

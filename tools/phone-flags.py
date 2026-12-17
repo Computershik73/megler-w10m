@@ -11,7 +11,7 @@ r"""Set, list or clear Megler's flag files on the phone (LocalState\flags).
 A flag is a file whose name is all that matters (core: mg_flag; shell:
 auto/AutoRun.cpp for shots, tap-S-X-Y, key-S-C, play-N). Each package reads
 its own LocalState\flags: with --app, the package Megler made of that Android
-app (docs/PER-APP-PACKAGES.md), found by its identity name, "MeglerApp." and
+app (docs/PER-APP-PACKAGES.md), found by its identity name, "AnuwpApps." and
 the Android package. This goes through Python end to end: a shell that eats
 backslashes cannot mangle the paths.
 """

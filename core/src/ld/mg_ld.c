@@ -1,3 +1,4 @@
+#include "../artvm/mg_artvm.h"
 #include "mg_ld_internal.h"
 
 #include <stdio.h>
@@ -281,6 +282,21 @@ bool mg_ld_has_lib(const char *name)
         bool ok = mg_path_stat(p, &st, NULL) && !st.is_dir;
         free(p);
         if (ok) { found = true; break; }
+    }
+    load_unlock();
+    return found;
+}
+
+bool mg_ld_has_runtime_lib(const char *name)
+{
+    int i;
+    bool found = false;
+    load_lock();
+    for (i = 0; i < g_nruntime_dirs && !found; i++) {
+        char *p = mg_sprintf("%s/%s", g_runtime_dirs[i], name);
+        mg_stat st;
+        found = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
     }
     load_unlock();
     return found;
@@ -1964,7 +1980,8 @@ static mg_lib *system_libc(void)
              * those among its dynamic symbols in the file's mapping and aborts where one is missing. The JNI tables move to it
              * (jni/mg_jni.c, mg_jni_runtime_tables), the runtime opens the app's DEX files through it (dvm/mg_dvm_artdex.c).
              */
-            {
+            /* (Not with the flag art: Android's own libart.so is the runtime then, artvm/mg_artvm.c.) */
+            if (!mg_artvm_flagged()) {
                 char *art_guest = mg_fs_lib_path("libart.so", true);
                 g_art = beside_libc(path, "libart.so", art_guest, &g_art_file);
                 free(art_guest);

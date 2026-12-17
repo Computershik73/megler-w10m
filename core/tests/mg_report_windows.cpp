@@ -501,7 +501,7 @@ void testSeal(const std::wstring& root, const std::wstring& fixtures, const std:
     std::string text;
     for (int i = 0; i < 2000; i++) text += format("10:01:%02d.%03d I shell: line %d of the run, user=walterwhite99 the account\r\n", i % 60, i % 1000, i);
     files::write(log, text);
-    std::vector<LogInput> inputs = {{"package.txt", {}, "MeglerApp.x_0.1.825.1_arm__7p434m16tbgc6\nthe app: com.example.chat, Chat\n", true},
+    std::vector<LogInput> inputs = {{"package.txt", {}, "AnuwpApps.x_0.1.825.1_arm__7p434m16tbgc6\nthe app: com.example.chat, Chat\n", true},
                                     {"megler.log", log, {}, false}};
     std::vector<ScrubbedFile> scrubbed;
     const bool scrubbedTwo = scrubLogs(inputs, dir + L"\\files", scrubbed, error);
@@ -639,7 +639,7 @@ void testSeal(const std::wstring& root, const std::wstring& fixtures, const std:
     check(!fit(refused, testPublic, dir + L"\\refused.zip", false, tooBig, error) && tooBig.tooBig,
           "all logs (no trimming) that cannot fit: refused, \"" + error + "\"");
     check(maxBlobBytes() == 30u * 44000u, format("30 parts carry %llu bytes", (unsigned long long)maxBlobBytes()));
-    check(zipName("megler.log", false) == "megler.log" && zipName("MeglerApp.com.x.ab12/megler.prev.log", true) == "MeglerApp.com.x.ab12/megler.prev.log" &&
+    check(zipName("megler.log", false) == "megler.log" && zipName("AnuwpApps.com.x.ab12/megler.prev.log", true) == "AnuwpApps.com.x.ab12/megler.prev.log" &&
               zipName("shared/settings.ini", true) == "shared/settings.ini.txt" &&
               zipName("shared/apps/com.x/settings.ini", true) == "shared.apps.com.x/settings.ini.txt" &&
               zipName("Megler/flags.txt", false) == "Megler.flags.txt" && zipName("odd name!.LOG", false) == "odd_name_.log" &&
@@ -734,7 +734,7 @@ void testEndToEnd(const std::wstring& root, const std::wstring& fixtures, const 
         if (!all) {
             inputs = {{"package.txt", package, {}, true}, {"megler.log", log, {}, false}};
         } else {
-            const std::string app = "MeglerApp.com.example.notes.4d2a6c8e0b1f3a5c7e9d1b3f5a7";
+            const std::string app = "AnuwpApps.com.example.notes.4d2a6c8e0b1f3a5c7e9d1b3f5a7";
             inputs = {{"summary.txt", {}, "Megler's logs\r\n\r\nMegler: 0.1.0.844\r\n", true},
                       {zipName("Megler/megler.log", true), log, {}, false},
                       {zipName(app + "/megler.log", true), log, {}, false},
@@ -836,7 +836,7 @@ void testLogCheck(const std::wstring& fixtures, const std::vector<std::wstring>&
     for (int i = 0; i < 20; i++) late += "10:00:07.000 I shell: more\n";
     check(!meglerLogProblem(late + header).empty(), "the header after the first 20 lines: refused");
     check(!meglerLogProblem("25:00:00.000 I x\n" + header + lines).empty(), "hour 25: no time of day");
-    check(isMeglerLog("megler.log") && isMeglerLog("megler.prev.log") && isMeglerLog("megler.prev2.log") && isMeglerLog("MeglerApp.x/megler.prev.log") &&
+    check(isMeglerLog("megler.log") && isMeglerLog("megler.prev.log") && isMeglerLog("megler.prev2.log") && isMeglerLog("AnuwpApps.x/megler.prev.log") &&
               !isMeglerLog("megler-boot.txt") && !isMeglerLog("package.txt") && !isMeglerLog("megler.prev.x.log"),
           "which files are Megler's logs");
     // Real logs: their verdicts, for the worker's own (tools/report-check.py).

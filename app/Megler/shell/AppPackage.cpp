@@ -390,7 +390,7 @@ const std::wstring& linkScheme() {
             const size_t at = manifest.find(tag), end = at == std::string::npos ? at : manifest.find('"', at + tag.size());
             if (end != std::string::npos && end > at + tag.size()) return widen(manifest.substr(at + tag.size(), end - at - tag.size()));
         }
-        return std::wstring(L"megler");
+        return std::wstring(L"anuwp");
     }();
     return scheme;
 }
@@ -400,7 +400,7 @@ std::wstring meglerFamilyName() {
     if (!isSingleApp()) return std::wstring(id.FamilyName());
     // (A test identity's app was handed to megler: as Megler_<publisher id>, which was not there: Windows asked which of the
     // release's Megler and its apps should open it, and the one picked looked for the APK in its own shared folder.)
-    return !single().megler.empty() ? single().megler : L"Megler_" + std::wstring(id.PublisherId());
+    return !single().megler.empty() ? single().megler : L"Anuwp_" + std::wstring(id.PublisherId());
 }
 
 void takeHandover() {
@@ -687,7 +687,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     files::makeDirectory(signing);
     char err[400] = {};
     const std::string publisher = narrow(Package::Current().Id().Publisher());
-    megler_appx_key* key = megler_appx_key_open(narrow(signing + L"\\key.bin").c_str(), narrow(signing + L"\\MeglerApps.cer").c_str(),
+    megler_appx_key* key = megler_appx_key_open(narrow(signing + L"\\key.bin").c_str(), narrow(signing + L"\\AnuwpApps.cer").c_str(),
                                             publisher.c_str(), err, sizeof(err));
     if (!key) return fail(std::string("The signing key could not be made or read: ") + err);
     struct KeyCloser {
@@ -761,8 +761,8 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     const std::wstring outDir = local + L"\\packages";
     files::makeDirectory(outDir);
     made.appx = outDir + L"\\" + widen(identity) + L".appx";
-    made.certificate = outDir + L"\\MeglerApps.cer";
-    files::copy(signing + L"\\MeglerApps.cer", made.certificate);
+    made.certificate = outDir + L"\\AnuwpApps.cer";
+    files::copy(signing + L"\\AnuwpApps.cer", made.certificate);
 
     // Mesa's freedreno, some 20 MB of DLLs (shell/Graphics.h), goes in only for an app that goes by it now, its own setting
     // Graphics or Megler's: 58 apps' packages with it were 1.2 GB of a phone's. Changing it later makes the app's package to be
@@ -1752,7 +1752,7 @@ std::string portalHelp() {
     try {
         family = narrow(std::wstring(Package::Current().Id().FamilyName()));
     } catch (hresult_error const&) {
-        family = "Megler_7p434m16tbgc6";
+        family = "Anuwp_kdjthdfhmbztp";
     }
     return i18n::t("portal.xbox.help", {{"family", family}});
 }
@@ -2039,12 +2039,12 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
     }
     gPortalWantsSignIn = false;
     // Each package's full name is "<name>_<version>_<processor>_<resource>_<publisher id>": an app's own package's name is
-    // "MeglerApp." and more (mg_appx_manifest.c), its publisher Megler's.
+    // "AnuwpApps." and more (mg_appx_manifest.c), its publisher Megler's.
     const std::string publisherId = narrow(Package::Current().Id().PublisherId());
     for (const devicePortal::Package& p : packages) {
         const std::string& full = p.fullName;
         const size_t first = full.find('_'), second = first == std::string::npos ? std::string::npos : full.find('_', first + 1);
-        if (second == std::string::npos || full.compare(0, 10, "MeglerApp.") != 0) continue;
+        if (second == std::string::npos || full.compare(0, 10, "AnuwpApps.") != 0) continue;
         if (full.size() < publisherId.size() || full.compare(full.size() - publisherId.size(), publisherId.size(), publisherId) != 0) continue;
         const std::string version = full.substr(first + 1, second - first - 1);
         out.push_back({full.substr(0, first), madeByVersion(version), full, version});
@@ -2075,10 +2075,10 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
                 if (tell) {
                     all++;
                     if (developerPackage(package)) developers++;
-                    if ((name == L"Megler" || name.compare(0, 10, L"MeglerApp.") == 0) && std::wstring(id.PublisherId()) == publisherId)
+                    if ((name == L"Anuwp" || name.compare(0, 10, L"AnuwpApps.") == 0) && std::wstring(id.PublisherId()) == publisherId)
                         own += "; " + narrow(name) + " " + howInstalled(package);
                 }
-                if (name.compare(0, 10, L"MeglerApp.") != 0 || std::wstring(id.PublisherId()) != publisherId) continue;
+                if (name.compare(0, 10, L"AnuwpApps.") != 0 || std::wstring(id.PublisherId()) != publisherId) continue;
                 const auto v = id.Version();
                 const std::string version = format("%u.%u.%u.%u", v.Major, v.Minor, v.Build, v.Revision);
                 found.push_back({narrow(name), madeByVersion(version), narrow(std::wstring(id.FullName())), version});
@@ -2105,8 +2105,8 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
         for (auto const& package : mine) {
             const auto id = package.Id();
             const std::wstring name(id.Name());
-            if (name.compare(0, 10, L"MeglerApp.") != 0 || std::wstring(id.PublisherId()) != publisherId) {
-                if (tell && name == L"Megler") own += "; Megler " + howInstalled(package);
+            if (name.compare(0, 10, L"AnuwpApps.") != 0 || std::wstring(id.PublisherId()) != publisherId) {
+                if (tell && name == L"Anuwp") own += "; Anuwp " + howInstalled(package);
                 continue;
             }
             const auto v = id.Version();
@@ -2251,7 +2251,7 @@ AppsStorage appsStorage(std::vector<InstalledApp>& apps) {
         const std::wstring publisherId(Package::Current().Id().PublisherId());
         const auto ours = [&publisherId](const Package& package) {
             const auto id = package.Id();
-            return std::wstring(id.Name()).compare(0, 10, L"MeglerApp.") == 0 && std::wstring(id.PublisherId()) == publisherId;
+            return std::wstring(id.Name()).compare(0, 10, L"AnuwpApps.") == 0 && std::wstring(id.PublisherId()) == publisherId;
         };
         std::string refused;
         for (size_t i = 0; i < all.volumes.size(); i++) {
@@ -2638,7 +2638,7 @@ static winrt::fire_and_forget openWithSystemAsync(std::wstring path, std::functi
 
 void openWithSystem(const std::wstring& path, std::function<void(bool)> done) { openWithSystemAsync(path, std::move(done)); }
 
-std::wstring signingCertificate() { return platform::localStateDirectory() + L"\\signing\\MeglerApps.cer"; }
+std::wstring signingCertificate() { return platform::localStateDirectory() + L"\\signing\\AnuwpApps.cer"; }
 
 std::string trustCommand() {
     return "Import-Certificate -FilePath \"" + narrow(signingCertificate()) + "\" -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople";
@@ -2650,7 +2650,7 @@ static winrt::fire_and_forget showSigningCertificateAsync(std::function<void(boo
         try {
             auto folder = co_await StorageFolder::GetFolderFromPathAsync(certificate.substr(0, certificate.find_last_of(L'\\')));
             winrt::Windows::System::FolderLauncherOptions options;
-            options.ItemsToSelect().Append(co_await folder.GetFileAsync(L"MeglerApps.cer"));
+            options.ItemsToSelect().Append(co_await folder.GetFileAsync(L"AnuwpApps.cer"));
             ok = co_await winrt::Windows::System::Launcher::LaunchFolderAsync(folder, options);
         } catch (hresult_error const& e) {
             shellLog::write("app package: the folder of " + narrow(certificate) + " could not be shown: " + narrow(e.message()));
@@ -2664,7 +2664,7 @@ void showSigningCertificate(std::function<void(bool)> done) { showSigningCertifi
 static std::atomic<bool> gSelfUpdating{false};
 static std::mutex gSelfUpdateMutex;
 static std::string gSelfUpdateTo, gSelfUpdateFailure;
-// The version of Megler's own update that waits in Pictures\Megler for power this run (ownUpdateWaitsForPower).
+// The version of Megler's own update that waits in Pictures\Anuwp for power this run (ownUpdateWaitsForPower).
 static std::string gWaitsForPower;
 
 bool selfUpdating() { return gSelfUpdating; }
@@ -2697,7 +2697,7 @@ bool damagedCopy(std::string said) {
     return false;
 }
 
-/// The newer Megler in Pictures\Megler as `file` not installed for `said` (`denied`: refused for access, InstallResult::
+/// The newer Megler in Pictures\Anuwp as `file` not installed for `said` (`denied`: refused for access, InstallResult::
 /// accessDenied): what the Library says (selfUpdateFailure).
 void rememberFailure(const std::string& file, const std::string& version, const std::string& said, bool denied = false) {
     const std::string text = denied              ? ownUpdateRefusedText(version, file, true)
@@ -2719,16 +2719,16 @@ bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate
     const std::string file = narrow(appx.substr(appx.find_last_of(L'\\') + 1));
     bool moved = false;
     try {
-        // LocalState is out of the file manager's reach; Pictures\Megler is where a phone's owner copies Megler's updates to.
-        auto folder = KnownFolders::PicturesLibrary().CreateFolderAsync(L"Megler", CreationCollisionOption::OpenIfExists).get();
+        // LocalState is out of the file manager's reach; Pictures\Anuwp is where a phone's owner copies Megler's updates to.
+        auto folder = KnownFolders::PicturesLibrary().CreateFolderAsync(L"Anuwp", CreationCollisionOption::OpenIfExists).get();
         StorageFile::GetFileFromPathAsync(appx).get().MoveAsync(folder, widen(file), NameCollisionOption::ReplaceExisting).get();
         moved = true;
         // (Its certificate with it, for whoever installs it by hand; installCopiedUpdate needs it on an Xbox alone.)
         if (files::exists(certificate))
-            StorageFile::GetFileFromPathAsync(certificate).get().MoveAsync(folder, L"Megler.cer", NameCollisionOption::ReplaceExisting).get();
-        shellLog::write("update: " + file + " moved to Pictures\\Megler, where the file manager opens it and Megler tries it again at its next start");
+            StorageFile::GetFileFromPathAsync(certificate).get().MoveAsync(folder, L"Anuwp.cer", NameCollisionOption::ReplaceExisting).get();
+        shellLog::write("update: " + file + " moved to Pictures\\Anuwp, where the file manager opens it and Megler tries it again at its next start");
     } catch (hresult_error const& e) {
-        shellLog::write(format("update: %s could not be moved to Pictures\\Megler: 0x%08x ", file.c_str(), unsigned(e.code())) + narrow(e.message()));
+        shellLog::write(format("update: %s could not be moved to Pictures\\Anuwp: 0x%08x ", file.c_str(), unsigned(e.code())) + narrow(e.message()));
     }
     std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
     gSelfUpdateFailure = why.empty() ? ownUpdateRefusedText(version, file, moved) : why;
@@ -2823,11 +2823,11 @@ namespace {
 /// and that of each folder the library is made of -- a phone's own Pictures and its memory card's --, each once.
 std::vector<StorageFolder> updateFolders() {
     std::vector<StorageFolder> folders;
-    if (auto item = KnownFolders::PicturesLibrary().TryGetItemAsync(L"Megler").get())
+    if (auto item = KnownFolders::PicturesLibrary().TryGetItemAsync(L"Anuwp").get())
         if (auto folder = item.try_as<StorageFolder>()) folders.push_back(folder);
     try {
         for (auto const& part : StorageLibrary::GetLibraryAsync(KnownLibraryId::Pictures).get().Folders()) {
-            auto item = part.TryGetItemAsync(L"Megler").get();
+            auto item = part.TryGetItemAsync(L"Anuwp").get();
             auto folder = item ? item.try_as<StorageFolder>() : nullptr;
             if (!folder) continue;
             const std::wstring path(folder.Path());
@@ -2862,7 +2862,7 @@ bool endsWhole(StorageFile const& file, bool& read) {
     }
 }
 
-/// A package of Megler's own in Pictures\Megler.
+/// A package of Megler's own in Pictures\Anuwp.
 struct Copied {
     StorageFile file{nullptr};
     StorageFolder folder{nullptr};
@@ -2871,9 +2871,9 @@ struct Copied {
     bool whole = false, read = false; // endsWhole
 };
 
-/// Megler's own package for this Windows and processor in Pictures\Megler ("Megler_0.1.0.476_ARM.appx" on a phone): of
+/// Megler's own package for this Windows and processor in Pictures\Anuwp ("Anuwp_0.1.0.476_ARM.appx" on a phone): of
 /// `version`, or (empty) the newest there that is newer than this Megler. Of one version's files -- a browser's second
-/// download beside the first, "Megler_0.1.0.700_ARM (1).appx" -- a whole one before one that is not, then the one changed
+/// download beside the first, "Anuwp_0.1.0.700_ARM (1).appx" -- a whole one before one that is not, then the one changed
 /// last. Throws where the folder cannot be read.
 std::optional<Copied> copiedPackage(const std::string& version) {
     const std::string suffix = ownPackageSuffix();
@@ -2935,7 +2935,7 @@ bool installCopiedUpdate() {
             // (Windows would refuse it, and that be written down as its try), and said in the Library. One whose end cannot
             // be read is tried, as every file was.
             if (!found->whole && found->read) {
-                shellLog::write("update: " + name + " in Pictures\\Megler does not end as a package does (" + file +
+                shellLog::write("update: " + name + " in Pictures\\Anuwp does not end as a package does (" + file +
                                 "): still being copied, or cut short; not tried");
                 std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
                 gSelfUpdateFailure = i18n::t("selfUpdate.notWhole", {{"version", best}, {"file", name}});
@@ -2944,7 +2944,7 @@ bool installCopiedUpdate() {
             // Not with the battery low and the phone not charging (installOwnUpdate): said in the Library, and tried at a start
             // with power enough, no try counted.
             if (const std::string power = ownUpdateWaitsForPower(best); !power.empty()) {
-                shellLog::write("update: " + name + " in Pictures\\Megler: not installed now: " + power);
+                shellLog::write("update: " + name + " in Pictures\\Anuwp: not installed now: " + power);
                 std::lock_guard<std::mutex> lock(gSelfUpdateMutex);
                 gSelfUpdateFailure = power;
                 gWaitsForPower = best;
@@ -2970,17 +2970,17 @@ bool installCopiedUpdate() {
                 const size_t damaged = record.rfind("\ndamaged: ");
                 const size_t denied = record.rfind("\ndenied: ");
                 if (damaged != std::string::npos && record.find(" installs ", damaged) == std::string::npos) {
-                    shellLog::write("update: " + name + " in Pictures\\Megler was damaged when tried: tried again, in case it was copied again");
+                    shellLog::write("update: " + name + " in Pictures\\Anuwp was damaged when tried: tried again, in case it was copied again");
                     files::remove(tried);
                     record.clear();
                 } else if (denied != std::string::npos && record.find(" installs ", denied) == std::string::npos) {
                     // (Refused for access: Megler had not got packageManagement. The phone's interop unlock may be complete now.)
-                    shellLog::write("update: " + name + " in Pictures\\Megler was refused for access when tried: tried again, in case "
+                    shellLog::write("update: " + name + " in Pictures\\Anuwp was refused for access when tried: tried again, in case "
                                     "Megler may install packages now");
                     files::remove(tried);
                     record.clear();
                 } else if (!file.empty() && triedFile != file) {
-                    shellLog::write("update: " + name + " in Pictures\\Megler is not the file tried before (" +
+                    shellLog::write("update: " + name + " in Pictures\\Anuwp is not the file tried before (" +
                                     (triedFile.empty() ? std::string("that one's not written down") : triedFile) + "): tried anew");
                     files::remove(tried);
                     record.clear();
@@ -2991,7 +2991,7 @@ bool installCopiedUpdate() {
                 for (size_t at = record.find(" installs "); at != std::string::npos; at = record.find(" installs ", at + 1)) tries++;
                 const size_t result = record.rfind("\nresult: ");
                 if (result != std::string::npos || tries >= 3) {
-                    shellLog::write(format("update: Megler %s in Pictures\\Megler was tried %d time%s already (%s)", best.c_str(), tries,
+                    shellLog::write(format("update: Megler %s in Pictures\\Anuwp was tried %d time%s already (%s)", best.c_str(), tries,
                                            tries == 1 ? "" : "s", narrow(tried).c_str()));
                     // Said in the Library too, at every start: the owner saw an update begin "for a second", and nothing more.
                     const size_t from = result == std::string::npos ? result : result + 9;
@@ -3005,21 +3005,21 @@ bool installCopiedUpdate() {
                 shellLog::write(format("update: the try %d of Megler %s did not end (this Megler was closed or suspended while it sent it): tried again",
                                        tries, best.c_str()));
             }
-            // Megler.cer beside it is what an Xbox's Device Portal is sent with the package. Windows's deployment engine is
+            // Anuwp.cer beside it is what an Xbox's Device Portal is sent with the package. Windows's deployment engine is
             // handed none (installOwnUpdate): a package fetched with the browser needs none beside it.
             std::wstring certificate;
-            if (auto item = found->folder.TryGetItemAsync(L"Megler.cer").get()) certificate = std::wstring(item.Path());
+            if (auto item = found->folder.TryGetItemAsync(L"Anuwp.cer").get()) certificate = std::wstring(item.Path());
 #if defined(MEGLER_XBOX)
             if (certificate.empty()) {
-                shellLog::write("update: Megler " + best + " is in Pictures\\Megler without Megler.cer beside it: not installed");
+                shellLog::write("update: Megler " + best + " is in Pictures\\Anuwp without Anuwp.cer beside it: not installed");
                 return;
             }
 #endif
             if (!file.empty()) files::append(tried, "file: " + file + "\r\n");
-            const InstallResult result = installOwnUpdate(std::wstring(bestFile.Path()), certificate, best, "found in Pictures\\Megler");
+            const InstallResult result = installOwnUpdate(std::wstring(bestFile.Path()), certificate, best, "found in Pictures\\Anuwp");
             if (!result.ok) rememberFailure(name, best, result.said, result.accessDenied);
         } catch (hresult_error const& e) {
-            shellLog::write(format("update: Pictures\\Megler could not be read: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
+            shellLog::write(format("update: Pictures\\Anuwp could not be read: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
         }
     }).detach();
     return true;
@@ -3041,7 +3041,7 @@ std::optional<CopiedUpdate> copiedUpdate(const std::string& version) {
         // (Asked every ten seconds while a file is waited for: said once.)
         static std::atomic<bool> told{false};
         if (!told.exchange(true))
-            shellLog::write(format("update: Pictures\\Megler could not be looked in: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
+            shellLog::write(format("update: Pictures\\Anuwp could not be looked in: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
         return std::nullopt;
     }
 }
@@ -3052,9 +3052,9 @@ std::wstring copiedUpdateFolder() {
             const std::wstring path(folder.Path());
             if (!path.empty()) return path;
         }
-        return std::wstring(KnownFolders::PicturesLibrary().CreateFolderAsync(L"Megler", CreationCollisionOption::OpenIfExists).get().Path());
+        return std::wstring(KnownFolders::PicturesLibrary().CreateFolderAsync(L"Anuwp", CreationCollisionOption::OpenIfExists).get().Path());
     } catch (hresult_error const& e) {
-        shellLog::write(format("update: Pictures\\Megler could not be made: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
+        shellLog::write(format("update: Pictures\\Anuwp could not be made: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
         return {};
     }
 }
@@ -3071,15 +3071,15 @@ int removeCopiedUpdates(const std::string& version) {
                 try {
                     file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
                     removed++;
-                    shellLog::write("update: " + name + " removed from Pictures\\Megler: its Megler is installed");
+                    shellLog::write("update: " + name + " removed from Pictures\\Anuwp: its Megler is installed");
                 } catch (hresult_error const& e) {
-                    shellLog::write(format("update: %s could not be removed from Pictures\\Megler: 0x%08x ", name.c_str(), unsigned(e.code())) +
+                    shellLog::write(format("update: %s could not be removed from Pictures\\Anuwp: 0x%08x ", name.c_str(), unsigned(e.code())) +
                                     narrow(e.message()));
                 }
             }
         }
     } catch (hresult_error const& e) {
-        shellLog::write(format("update: Pictures\\Megler could not be read: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
+        shellLog::write(format("update: Pictures\\Anuwp could not be read: 0x%08x ", unsigned(e.code())) + narrow(e.message()));
     }
     return removed;
 }

@@ -31,7 +31,7 @@ MG_HOSTAPI bool mg_appx_add_data(mg_appx *a, const char *name, const void *data,
 /* Finishes and closes the package (and frees `a`, whatever the outcome). */
 MG_HOSTAPI bool mg_appx_finish(mg_appx *a, const mg_appx_key *k, char *err, size_t errlen);
 
-/* The identity name of the package of the Android app `android_package` ("MeglerApp." and the package; mg_appx_manifest.c),
+/* The identity name of the package of the Android app `android_package` ("AnuwpApps." and the package; mg_appx_manifest.c),
    into out (at least 51 bytes); false for a name that is not an Android package's. */
 MG_HOSTAPI bool mg_appx_app_identity(const char *android_package, char *out, size_t outlen);
 /* What such a package declares to Windows, megler.h's MEGLER_APPX_CAP_* by these names, made from the permissions the

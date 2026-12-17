@@ -7,7 +7,7 @@
 // lead to it -- if Windows lets an app container make one, and lets the publisher's other packages through it. Nothing of
 // that can be known on a PC: this is a probe, not the feature, and it changes nothing of how Megler keeps anything.
 //
-// In Megler's own package, with the flag in its LocalState\flags (Pictures\Megler\diag\megler\flags\probe-card, or
+// In Megler's own package, with the flag in its LocalState\flags (Pictures\Anuwp\diag\megler\flags\probe-card, or
 // tools/phone-flags.py), once a start, on a thread of its own:
 //   1. the drives -- GetLogicalDriveStrings (else every letter GetDriveType knows), each one's type, file system, serial
 //      number and free space -- and Windows's package volumes (FindPackageVolumes) and KnownFolders.RemovableDevices;

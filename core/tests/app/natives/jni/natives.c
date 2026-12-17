@@ -655,6 +655,7 @@ JNIEXPORT jobject JNICALL Java_megler_test_natives_Lib_hardwareBuffer(JNIEnv *en
     uint32_t i;
     (void)cls;
     if (!android) return NULL;
+    (void)dlerror();                   /* (an earlier failed lookup on this thread cleared: ART finds native methods with dlsym) */
     allocate = (int (*)(const nat_ahb_desc *, void **))dlsym(android, "AHardwareBuffer_allocate");
     lock = (int (*)(void *, uint64_t, int32_t, const void *, void **))dlsym(android, "AHardwareBuffer_lock");
     unlock = (int (*)(void *, int32_t *))dlsym(android, "AHardwareBuffer_unlock");

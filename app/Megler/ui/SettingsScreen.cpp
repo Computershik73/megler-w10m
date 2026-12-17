@@ -395,7 +395,7 @@ private:
         }, ButtonKind::plain, t("settings.updates.checkNow")));
         const std::string suffix = ota::packageSuffix();
         return listSection(t("settings.updates"), rows,
-                           (suffix.empty() ? t("settings.updates.footer.none") : t("settings.updates.footer", {{"file", "Megler_<version>_" + suffix + ".appx"}})) +
+                           (suffix.empty() ? t("settings.updates.footer.none") : t("settings.updates.footer", {{"file", "Anuwp_<version>_" + suffix + ".appx"}})) +
                                " " + t("settings.updates.footer.checked") +
                                (platform::isXbox() ? std::string() : " " + t("settings.updates.footer.browser")));
     }
@@ -494,7 +494,7 @@ private:
                                       ButtonKind::plain, t("settings.storage.moveHere.name")));
         }
         // The library made whole again with what is installed: apps moved from another phone with Megler's shared folder (WP
-        // Migrate), or installed while Megler had another library, and the APKs put in Pictures\Megler\apks.
+        // Migrate), or installed while Megler had another library, and the APKs put in Pictures\Anuwp\apks.
         rows.push_back(button(listItem(t("settings.storage.rescan"), t("settings.storage.rescan.detail"), glyphs::refresh),
                               [this] { separateApps::rescanLibrary(shell_); }, ButtonKind::plain, t("settings.storage.rescan")));
         // What is being moved or installed now (refresh keeps it).
@@ -795,7 +795,8 @@ private:
         return listSection(t("settings.saver"), rows, t("settings.saver.footer"));
     }
 
-    /// The section "Developer": who makes Megler, the profile, the channel and the donation link (as in gecko-w10m's Settings).
+    /// The section "About": Anuwp and where its source is, and the project it is built on, Megler, with its source. (No
+    /// donation link: Anuwp asks for no money.)
     StackPanel developerSection() {
         const auto& p = palette();
         std::vector<UIElement> rows;
@@ -809,10 +810,9 @@ private:
                                   ButtonKind::plain, title));
         };
         lines(t("settings.developer.by"), t("settings.developer.by.detail"), glyphs::contact);
-        link(t("settings.developer.profile"), glyphs::contact, L"https://4pda.to/forum/index.php?showuser=4458524");
-        link(t("settings.developer.channel"), glyphs::send, L"https://t.me/cmplog");
-        link(t("settings.developer.donate"), glyphs::heart, L"https://pay.cloudtips.ru/p/83821e32");
-        lines(t("settings.developer.outside"), t("settings.developer.outside.detail"), glyphs::language);
+        link(t("settings.developer.source"), glyphs::language, L"https://github.com/Starkka15/anuwp");
+        lines(t("settings.developer.base"), t("settings.developer.base.detail"), glyphs::contact);
+        link(t("settings.developer.base.source"), glyphs::language, L"https://github.com/Computershik73/megler-w10m");
         return listSection(t("settings.developer"), rows);
     }
 

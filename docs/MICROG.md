@@ -1469,7 +1469,7 @@ including persisted-chain verification; its harness reports 470 and 485 checks,
 each with 0 failed. No phone has been updated with this draft and no
 successful Google device-key or Play Integrity result is established.
 
-**Following it on a phone** (flags in `Pictures\Megler\diag\<package>\flags`):
+**Following it on a phone** (flags in `Pictures\Anuwp\diag\<package>\flags`):
 `trace-syscalls` (a library's calls by number with the path each names:
 "/sys/fs/selinux/enforce" = -2 from `libdB21738DAE92C.so+0x2e18`, its own
 `syscall()`), `trace-files-libdB` (the files that library opens or looks at

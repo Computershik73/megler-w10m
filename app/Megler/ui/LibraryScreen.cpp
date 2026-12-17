@@ -94,7 +94,7 @@ public:
         column_.Padding(ThicknessHelper::FromLengths(16, 8, 16, 96));
         if (auto warnings = platformWarnings()) add(column_, warnings);
 
-        // Megler's own update (from Pictures\Megler, or downloaded from GitHub: ui/Ota.h), while it is installed: Megler closes
+        // Megler's own update (from Pictures\Anuwp, or downloaded from GitHub: ui/Ota.h), while it is installed: Megler closes
         // once Windows takes it, and it went with nothing said, the phone's screen then going off as Windows installed it for
         // minutes (a Lumia 650's, from 574 to 610).
         updateText_ = text("", font::bodyMedium, weightNormal(), p.onSurface);
@@ -114,7 +114,7 @@ public:
 
         // A newer Megler downloaded from GitHub (ui/Ota.h), while it comes: how far, how fast, how long yet. Tapped, its
         // dialog again (which Hide closed), with its Stop. And one fetched with the browser, while its file is waited for in
-        // Pictures\Megler: where the file stands, and tapped, how to get it.
+        // Pictures\Anuwp: where the file stands, and tapped, how to get it.
         otaTitle_ = text("", font::titleMedium, weightMedium(), p.onSurface);
         otaBar_ = ProgressBar();
         otaBar_.Minimum(0);
@@ -232,7 +232,7 @@ public:
         }
         const std::string updating = appPackage::selfUpdateVersion();
         // And why it was not installed, which went with nothing said: a Lumia 650's owner saw the card "for a second", and
-        // nothing more (its copy of 650 in Pictures\Megler was damaged).
+        // nothing more (its copy of 650 in Pictures\Anuwp was damaged).
         const std::string failed = updating.empty() ? appPackage::selfUpdateFailure() : std::string();
         setVisible(updateCard_, !updating.empty() || !failed.empty());
         setVisible(updateBar_, !updating.empty());

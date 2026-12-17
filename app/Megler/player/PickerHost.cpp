@@ -337,7 +337,7 @@ void answerFromFlags(const Request& r, const FlagAnswer& flags) {
     std::wstring source = flagSourcePath(library);
     std::vector<StorageFile> picked;
     try {
-        StorageFolder folder = library ? KnownFolders::PicturesLibrary().GetFolderAsync(L"Megler").get() : StorageFolder::GetFolderFromPathAsync(windowsPath(source)).get();
+        StorageFolder folder = library ? KnownFolders::PicturesLibrary().GetFolderAsync(L"Anuwp").get() : StorageFolder::GetFolderFromPathAsync(windowsPath(source)).get();
         for (const std::wstring& n : flags.names) picked.push_back(folder.GetFileAsync(n).get());
     } catch (const hresult_error& e) {
         shellLog::write(format("picker: request %u answered by the flags pick-file-: %s not found in %s (0x%08X)", r.id, extensionsOf({narrow(flags.names.empty() ? L"" : flags.names[0])}).c_str(),

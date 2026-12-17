@@ -230,6 +230,28 @@ if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
 else
   echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
 fi
+# Android 9's own ART, for the apps that run on it (Anuwp: an app's data folder's flag `art`, core/src/artvm/mg_artvm.c;
+# docs/ART-PLAN.md), where tools/android9-art.sh and tools/android9-art-run.sh made it: its libraries in lib-art (the
+# root's lib keeps Megler's stand-in libart.so), libcore's jars ART runs and Megler's boot additions in framework/art.
+if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-art/framework/core-oj.jar" ]; then
+  mkdir -p "$OUT/lib-art" "$OUT/framework/art"
+  for f in "$A9/lib-art/"*.so; do cmp -s "$f" "$OUT/lib-art/$(basename "$f")" || cp "$f" "$OUT/lib-art/"; done
+  for f in "$A9/root-art/framework/"*.jar; do cmp -s "$f" "$OUT/framework/art/$(basename "$f")" || cp "$f" "$OUT/framework/art/"; done
+  # Its boot image, where tools/android9-art-image.sh made one: framework/arm/boot.{art,oat,vdex}.
+  if [ -f "$A9/image/arm/boot.oat" ]; then
+    mkdir -p "$OUT/framework/arm"
+    for f in "$A9/image/arm/"boot.*; do cmp -s "$f" "$OUT/framework/arm/$(basename "$f")" || cp "$f" "$OUT/framework/arm/"; done
+  fi
+  # And Megler's framework compiled against it, beside its DEX files: framework/oat/arm/<name>.{odex,vdex}, which ART takes
+  # with each (mg_artvm_add_path). One made for another build of the framework ART does not take: the vdex holds the
+  # checksums of the DEX files it was made from, and ART runs a DEX file whose checksum differs without it.
+  rm -rf "$OUT/framework/oat"
+  if ls "$A9/image/oat/arm/"*.odex > /dev/null 2>&1; then
+    mkdir -p "$OUT/framework/oat/arm"
+    cp "$A9/image/oat/arm/"* "$OUT/framework/oat/arm/"
+  fi
+  echo "  ART: lib-art ($(ls "$OUT/lib-art" | wc -l) libraries), framework/art ($(ls "$OUT/framework/art" | wc -l) jars)$([ -f "$OUT/framework/arm/boot.oat" ] && echo ", its boot image")$(ls "$OUT/framework/oat/arm/"*.odex 2>/dev/null | wc -l | sed 's/^0$//; s/^[1-9].*/, & framework odex/')"
+fi
 # The system's libraries whose functions the core answers itself, each named in lib by a file that says so, as Android has
 # them as files in /system/lib: Facebook's SoLoader looks for an app library's system dependencies there before it loads
 # it, and Instagram stopped at "couldn't find DSO to load: libz.so". The names are the core's own list (mg_bionic.c,
