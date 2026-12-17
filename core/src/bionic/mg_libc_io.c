@@ -499,6 +499,32 @@ void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void 
     mg_lock_release(&g_apk_lock);
 }
 
+/*
+ * The other apps' files looked for and not there, not looked for again for ten seconds (with g_apk_lock held): the Play
+ * Store asks for its apps' files -- base.apk, split_<name>.apk -- over and over, and each look read the app's source.txt
+ * and took a stat on the host, half a millisecond and more each on QNX.
+ */
+#define APK_MISSES 64
+static struct { char path[200]; u64 at_ns; } g_apk_misses[APK_MISSES];
+static int g_apk_miss_next;
+
+static bool apk_missed(const char *guest)
+{
+    const u64 now = mg_time_monotonic_ns();
+    int i;
+    for (i = 0; i < APK_MISSES; i++)
+        if (g_apk_misses[i].at_ns && now - g_apk_misses[i].at_ns < 10000000000ull && !strcmp(g_apk_misses[i].path, guest)) return true;
+    return false;
+}
+
+static void apk_miss(const char *guest)
+{
+    if (strlen(guest) >= sizeof(g_apk_misses[0].path)) return;
+    strcpy(g_apk_misses[g_apk_miss_next].path, guest);
+    g_apk_misses[g_apk_miss_next].at_ns = mg_time_monotonic_ns();
+    g_apk_miss_next = (g_apk_miss_next + 1) % APK_MISSES;
+}
+
 /* The APK of the app whose folder a normalized path in /data/app names -- or the split the path names in it --, mounted if
    it is another app's that has one and was not mounted yet: true when it was mounted now. */
 static bool other_apk_mount(const char *g)
@@ -514,10 +540,14 @@ static bool other_apk_mount(const char *g)
     if (end && !strncmp(end + 1, "split_", 6) && !strchr(end + 1, '/')) file = end + 1;
     guest = mg_sprintf(APPS_DIR "%s-1/%s", package, file);
     mg_lock_acquire(&g_apk_lock);
-    if (g_apk_find && !mount_find(guest) && (host = g_apk_find(package, file, g_apk_user)) != NULL) {
-        mount_put(guest, host, MOUNT_READ_ONLY);
-        free(host);
-        mounted = true;
+    if (g_apk_find && !mount_find(guest) && !apk_missed(guest)) {
+        if ((host = g_apk_find(package, file, g_apk_user)) != NULL) {
+            mount_put(guest, host, MOUNT_READ_ONLY);
+            free(host);
+            mounted = true;
+        } else {
+            apk_miss(guest);
+        }
     }
     mg_lock_release(&g_apk_lock);
     free(guest);
