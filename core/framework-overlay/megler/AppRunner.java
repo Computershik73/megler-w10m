@@ -212,6 +212,8 @@ public final class AppRunner {
         dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        // (the locale's formats made beside the start, as the zygote has them made on Android: megler.Preload)
+        Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
         Screen.started();
