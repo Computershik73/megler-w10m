@@ -661,3 +661,78 @@ patch('runtime/oat_file_assistant.cc', [
 ''', '''      break;  // MEGLER: noimagegrudge
 ''', 'replace'),
 ])
+
+# ------------------------------------------------------------------ the JIT (milestone 6)
+# The JIT's compiler is the one libdex2oat.so already holds (libart-compiler's objects are in it, jit_load and the rest
+# exported): Megler ships no libart-compiler.so of its own.
+patch('runtime/jit/jit.cc', [
+    ('jitlibrary', '''      kIsDebugBuild ? "libartd-compiler.so" : "libart-compiler.so", RTLD_NOW);''',
+     '''      "libdex2oat.so", RTLD_NOW);  // MEGLER: jitlibrary''', 'replace'),
+])
+# What the JIT compiles for ARM checks null and the stack's end in its code, as the boot image's does (explicitchecks):
+# until Megler hands ART its faults, an implicit check's fault would end the app.
+patch('compiler/driver/compiler_options.h', [
+    ('explicitsetter', '''  void SetNonPic() {''', '''  void MeglerExplicitChecks() {  // MEGLER: explicitsetter
+    implicit_null_checks_ = false;
+    implicit_so_checks_ = false;
+    implicit_suspend_checks_ = false;
+  }
+
+  void SetNonPic() {''', 'replace'),
+])
+patch('compiler/jit/jit_compiler.cc', [
+    ('jitexplicit', '''  compiler_options_->SetNonPic();
+''', '''  compiler_options_->SetNonPic();
+  compiler_options_->MeglerExplicitChecks();  // MEGLER: jitexplicit
+''', 'replace'),
+])
+
+# ART 9's ARM code generator checks the stack only the implicit way: a load 8 KB below sp, whose fault on the guard pages
+# ART's handler turns into StackOverflowError. Megler does not hand ART its faults (yet), so a recursion too deep in compiled
+# code ended the app (core/tests/app/jit, the step "stack"). Where the compiler options ask for explicit checks
+# ("explicitchecks", "jitexplicit"), the frame's entry compares sp against the thread's stack end instead, before it pushes
+# anything, and jumps (lr untouched) to art_quick_throw_stack_overflow: the error is thrown as from the caller's call, the
+# way ART's Quick compiler did it.
+patch('compiler/optimizing/code_generator_arm_vixl.cc', [
+    ('nosodcheck', '''  DCHECK(GetCompilerOptions().GetImplicitStackOverflowChecks());
+  __ Bind(&frame_entry_label_);''', '''  __ Bind(&frame_entry_label_);  // MEGLER: nosodcheck''', 'replace'),
+    ('explicitso', '''  if (!skip_overflow_check) {
+    // Using r4 instead of IP saves 2 bytes.''', '''  if (!skip_overflow_check && !GetCompilerOptions().GetImplicitStackOverflowChecks()) {  // MEGLER: explicitso
+    UseScratchRegisterScope temps(GetVIXLAssembler());
+    vixl32::Register temp = temps.Acquire();
+    vixl32::Label enough;
+    __ Ldr(temp, MemOperand(tr, Thread::StackEndOffset<kArmPointerSize>().Int32Value()));
+    __ Add(temp, temp, Operand::From(GetStackOverflowReservedBytes(InstructionSet::kArm)));
+    __ Cmp(sp, temp);
+    __ B(hs, &enough, /* far_target */ false);
+    {
+      ExactAssemblyScope aas(GetVIXLAssembler(),
+                             vixl32::kMaxInstructionSizeInBytes,
+                             CodeBufferCheckScope::kMaximumSize);
+      __ ldr(pc, MemOperand(tr, QUICK_ENTRY_POINT(pThrowStackOverflow)));
+    }
+    __ Bind(&enough);
+  } else if (!skip_overflow_check) {
+    // Using r4 instead of IP saves 2 bytes.''', 'replace'),
+])
+
+# dex2oat run by Anuwp inside the app's own process, at its first launch, before the app's runtime starts
+# (core/src/artvm/mg_artvm.c, compile_app): its runtime is brought down in order, as ART's own tests do, not left for
+# _exit, so that the app's runtime can be made after it. MeglerDex2oatInProcess is MeglerDex2oat so.
+patch('dex2oat/dex2oat.cc', [
+    ('orderlyflag', 'class Dex2Oat FINAL {', '''static bool g_megler_dex2oat_orderly = false;  // MEGLER: orderlyflag
+
+class Dex2Oat FINAL {''', 'replace'),
+    ('orderlydtor', '''    if (!kIsDebugBuild && !(RUNNING_ON_MEMORY_TOOL && kMemoryToolDetectsLeaks)) {
+      // We want to just exit on non-debug builds, not bringing the runtime down''', '''    if (!kIsDebugBuild && !g_megler_dex2oat_orderly && !(RUNNING_ON_MEMORY_TOOL && kMemoryToolDetectsLeaks)) {  // MEGLER: orderlydtor
+      // We want to just exit on non-debug builds, not bringing the runtime down''', 'replace'),
+    ('inprocess', '''extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, char** argv) {''',
+     '''extern "C" __attribute__((visibility("default"))) int MeglerDex2oatInProcess(int argc, char** argv) {  // MEGLER: inprocess
+  art::g_megler_dex2oat_orderly = true;
+  int result = static_cast<int>(art::Dex2oat(argc, argv));
+  art::g_megler_dex2oat_orderly = false;
+  return result;
+}
+
+extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, char** argv) {''', 'replace'),
+])

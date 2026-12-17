@@ -30,7 +30,7 @@ for 32-bit ARM by `tools/android9-natives.sh`, and libcore and ART are made to g
 | libcore (`core-oj`, `core-libart`, its natives) | Android 9's | **unchanged** |
 | the framework an app runs on (`core/framework`, Husk-based) | Megler's | **unchanged** at first (milestone 5 asks about Android's own) |
 | the Java runtime: interpreter, JIT, collector, objects, JNI | `core/src/dvm`, `core/src/jni` | **Android 9's ART** (`libart.so`), loaded as a guest library |
-| how an app's Java is chosen | always the dvm | a flag (`art` in LocalState\flags) picks ART; the dvm stays the default until ART is better everywhere |
+| how an app's Java is chosen | always the dvm | ART, always, since 2026-12-17; the flag `dvm` (in LocalState\flags) puts an app back on Megler's VM to compare |
 
 ART is ordinary Android native code, so it becomes **a guest**: built with the NDK for `armeabi-v7a` like libcore's
 natives, loaded by Megler's linker (`core/src/ld`), calling Megler's bionic for its C library. Megler's host natives
@@ -403,6 +403,28 @@ Result, TikTok Lite scrolling (logs in `build/tiktok-lite-*.log`, local): Megler
 of Java a frame, its worst pause 188 ms; ART, interpreting all the app's code, about 139 frames at 39 ms, pauses 8 ms
 on average and 29 at most, and 16 minutes without a crash. ART's first frame is later (22.7 s against 15.8 s) and the
 process larger (0.9 to 1.15 GB of the 1.5 GB Windows allows, against about 0.9): the JIT (milestone 6) is next.
+
+**Milestone 6, the JIT, and apps compiled ahead of time (0.1.0.248 to 0.1.0.250).** ART is the default: every app runs on it
+unless its package has the flag `dvm`.
+- The JIT is on (`-Xusejit:true`, a 32 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
+  `libdex2oat.so` (patch `jitlibrary`). ART 9's ARM code generator knew implicit stack-overflow checks alone, a probe that
+  needs a fault delivered to ART, which Megler does not do yet: compiled code checks the stack explicitly
+  (`explicitsetter`, `jitexplicit`, `explicitso`, `nosodcheck`), the boot image's too. The test app `jit` checks compiled
+  code against the interpreter (13 steps; its hot loop 36x faster compiled, under qemu).
+- On TikTok Lite the JIT alone changed little: startup is code run once, never hot, and scrolling is mostly the framework's
+  (compiled in the boot image) and native code. So an app is compiled ahead of time, as Android does at install: at the first
+  start after an update `compile_app` (mg_artvm.c) runs dex2oat in the process (`MeglerDex2oatInProcess`, patches
+  `orderlyflag`, `orderlydtor`, `inprocess`) into `/data/dalvik-cache/arm` (the package's `dalvik-cache` folder), filter
+  `speed`, the DEX kept standard (`--compact-dex-level=none`: native code reads an app's DEX in memory). A stamp file beside
+  the oat keeps it from running again until the APK or the boot image changes; the flag `art-noaot` turns it off. On the 950
+  Reddit took 4 min to compile once, then came to its first frame in 10.9 s instead of 27.8 s.
+- Fixed on the way: Megler's `/dev/random` took any pointer to write from (TikTok's `libart_sym.so` probes pointers so,
+  expecting EFAULT); native code is told API 28 under ART, ART 9's own; the WebP decoder had never been built in
+  (`tools/webp-fetch.sh`: Messenger and Reddit ended on their pictures); Google Play services' libraries, deflated in its
+  APK, were not found by libcore (`isEntryStored`, overlay `libcore/io/ClassPathURLStreamHandler.java`) and then not in the
+  right linker scope (`mg_libdl.c`, a service APK's path): Authenticator saw no network.
+- Left: faults delivered to ART (then implicit checks back on); full TikTok's window is hidden about 5 s after its
+  `libmetasec_ov.so` loads.
 
 ## How to tell it worked
 

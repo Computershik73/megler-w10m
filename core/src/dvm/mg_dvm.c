@@ -296,8 +296,9 @@ void mg_dvm_set_app_loader(mg_jobj *loader)
 bool mg_dvm_start_android(const char *root)
 {
 #if MG_ARCH_ARM32
-    /* Android's own runtime in its place, with the flag art (docs/ART-PLAN.md): started when first needed (mg_artvm.h). */
-    if (mg_flag("art")) return mg_artvm_prepare(root);
+    /* Android's own runtime in its place unless the flag dvm says otherwise (docs/ART-PLAN.md): started when first
+     * needed (mg_artvm.h). */
+    if (mg_artvm_flagged()) return mg_artvm_prepare(root);
 #endif
     static const char *const names[] = { "megler-libcore", "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     const char *paths[MG_COUNT(names)];

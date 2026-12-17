@@ -201,6 +201,9 @@ static int service_apk_scope(const char *source)
     return 0;
 }
 
+/* The same, for others: the scope whose service loader opened the APK of this guest path, or 0 (bionic/mg_libdl.c). */
+int mg_dvm_service_apk_scope(const char *apk) { return apk ? service_apk_scope(apk) : 0; }
+
 /* Whether a loader puts dex files of its own on the app's path: the app's, or a plug-in loader of the app's. */
 static bool loader_on_app_path(mg_jobj *l)
 {

@@ -1367,12 +1367,12 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jcla
         slots = (*env)->GetLongArrayElements(env, cookie, NULL);
         obj = (const uintptr_t *)(uintptr_t)slots[1];
         why[0] = 0;
-        if (slots[0] != 0) snprintf(why, sizeof(why), "an oat file %llx", (unsigned long long)slots[0]);
-        else if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
+        /* ([0], the oat file, is one where Anuwp compiled the app ahead of time, as on a phone, and none before.) */
+        if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
         (*env)->ReleaseLongArrayElements(env, cookie, slots, JNI_ABORT);
         if (why[0]) break;
         begin = (const uint8_t *)obj[1];
-        if (!begin || memcmp(begin, "dex\n", 4)) snprintf(why, sizeof(why), "begin_ %p is no DEX file", (const void *)begin);
+        if (!begin || memcmp(begin, "dex\n", 4)) snprintf(why, sizeof(why), "begin_ %p is no DEX file (%02x %02x %02x %02x)", (const void *)begin, begin ? begin[0] : 0, begin ? begin[1] : 0, begin ? begin[2] : 0, begin ? begin[3] : 0);
         else if (obj[2] != *(const uint32_t *)(begin + 32) || obj[3] != (uintptr_t)begin || obj[4] != obj[2])
             snprintf(why, sizeof(why), "size_ %lu, header's %u", (unsigned long)obj[2], *(const uint32_t *)(begin + 32));
         else if ((obj[5] & 1) == 0 || obj[6] != strlen(want) || memcmp((const char *)obj[7], want, obj[6]))

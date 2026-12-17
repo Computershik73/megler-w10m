@@ -4286,6 +4286,18 @@ static MG_HOSTCB void main_thread(void *arg)
         if (mg_dvm_get_static("android/os/Build$VERSION", "SDK_INT", &sdk) && sdk.i > 0) {
             char level[16];
             snprintf(level, sizeof(level), "%d", (int)sdk.i);
+#if MG_ARCH_ARM32
+            /*
+             * Under ART, native code is told the Android whose runtime it is: ART 9's, API 28. Libraries that read ART's
+             * own structures pick their layout by this level (TikTok's libart_sym.so, ArtRuntime::GetClassLinkerIndex),
+             * and Android 14's layout read in ART 9's Runtime was an access violation. Java's SDK_INT stays the
+             * framework's, whose API it is.
+             */
+            if (mg_artvm_flagged() && sdk.i > 28) {
+                mg_info("java: native code is told API 28, ART 9's, though the framework's Java says %d", (int)sdk.i);
+                snprintf(level, sizeof(level), "28");
+            }
+#endif
             mg_sysprop_set("ro.build.version.sdk", level);
         } else {
             mg_dvm_clear_pending();

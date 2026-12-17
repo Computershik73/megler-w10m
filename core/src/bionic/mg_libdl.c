@@ -116,6 +116,7 @@ char *mg_dl_own_library(const char *path, bool *other)
  * opens by its path, stays the app's).
  */
 static void *open_from(const char *name, int flags, const void *caller);
+int mg_dvm_service_apk_scope(const char *apk);
 
 static void *g_dlopen(const char *name, int flags) { return open_from(name, flags, DL_CALLER()); }
 
@@ -155,6 +156,30 @@ static void *open_from(const char *name, int flags, const void *caller)
             if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
             mg_ld_init(lib);
             return lib;
+        }
+    }
+    /*
+     * A path into a service APK, "<apk>!/lib/<abi>/<name>", from a loader the linker's scope does not know: that APK's
+     * scope's library. Under ART a module's DelegateLastClassLoader over Google Play services' APK (Cronet's,
+     * cronet_dynamite) is no scope of its own, so its System.loadLibrary came here in the app's scope, which has no
+     * libcronet: "not found", and Authenticator saw no network (Anuwp 0.1.0.249).
+     */
+    {
+        const char *bang = strstr(name, "!/");
+        int scope = 0, previous;
+        if (bang && bang > name && (size_t)(bang - name) < 512) {
+            char apk[512];
+            memcpy(apk, name, (size_t)(bang - name));
+            apk[bang - name] = 0;
+            scope = mg_dvm_service_apk_scope(apk);
+        }
+        if (scope > 0 && scope != mg_ld_scope()) {
+            previous = mg_ld_set_scope(scope);
+            lib = open_from(bang + 2, flags, caller);
+            mg_ld_set_scope(previous);
+            if (lib) return lib;
+            set_error("dlopen failed: library \"%s\" not found", name);
+            return NULL;
         }
     }
     lib = mg_ld_find_lib(base);

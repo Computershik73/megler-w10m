@@ -2380,6 +2380,24 @@ void mg_mmap_hold_for_art(void *base)
             base, held, ART_HOLD_PIECES);
 }
 
+/* The pieces free again held again (dex2oat's runtime, run before the app's, gave the image's addresses back: mg_artvm.c). */
+void mg_mmap_hold_for_art_again(void)
+{
+    int i, held = 0;
+    if (!g_art_hold_base) return;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < ART_HOLD_PIECES; i++) {
+        if (g_art_hold[i]) continue;
+        g_art_hold[i] = (u8 *)mg_mem_reserve_at(g_art_hold_base + (size_t)i * ART_HOLD_PIECE, ART_HOLD_PIECE);
+        if (g_art_hold[i]) {
+            held++;
+            g_art_hold_left++;
+        }
+    }
+    mg_lock_release(&g_region_lock);
+    mg_info("art: %d MB of the boot image's addresses held again", held);
+}
+
 static void art_hold_give(const u8 *addr, size_t len)
 {
     size_t i, first, last;
@@ -3651,6 +3669,26 @@ bool mg_mmap_writable(void *p, size_t n)
     for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < end; page += MG_PAGE)
         if (mg_mem_writable(page < (u8 *)p ? p : page) == 0 && !(mg_mem_page_state(page, &committed, &prot) && fix_fault((mg_addr)page, true, false, 0)))
             return false;
+    return true;
+}
+
+/*
+ * Whether the app may read [p, p + n), as the kernel finds out before it copies a system call's argument from there
+ * (copy_from_user): EFAULT where the app's own load would fault. Pages this layer took the access from are repaired first,
+ * as mg_mmap_writable does. TikTok's libart_sym.so tells good pointers from bad so (art::IsValidPtr writes them to
+ * /dev/random); where every write there came back whole, it took 0x400 for a pointer and ended (Anuwp 0.1.0.246).
+ */
+bool mg_mmap_readable(const void *p, size_t n)
+{
+    const u8 *page, *end = (const u8 *)p + (n ? n : 1);
+    bool committed;
+    int prot;
+    if (end < (const u8 *)p) return false;
+    for (page = (const u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < end; page += MG_PAGE) {
+        if (!mg_mem_page_state(page, &committed, &prot)) return true;   /* the host cannot say (POSIX) */
+        if (committed && (prot < 0 || (prot & MG_PROT_R))) continue;   /* (-1: copy-on-write or a guard page) */
+        if (!fix_fault((mg_addr)page, false, false, 0)) return false;
+    }
     return true;
 }
 

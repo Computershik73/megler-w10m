@@ -15,6 +15,9 @@
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
 
+/* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
+void mg_mmap_hold_for_art_again(void);
+
 #if MG_ARCH_ARM32
 
 /* ---------------------------------------------------------------- JNI, by index (libnativehelper/include_jni/jni.h) */
@@ -147,6 +150,7 @@ static struct {
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
     char **paths;                  /* guest paths of the class path, in order */
     int npaths;
@@ -1525,11 +1529,124 @@ bool mg_artvm_start(void *vm, void *env)
 
 bool mg_artvm_routed(void) { return P.routed; }
 
+/* Anuwp runs apps on ART: Megler's own VM only with the flag dvm, to tell the two apart when an app misbehaves. */
 bool mg_artvm_flagged(void)
 {
     static volatile i32 flagged = -1;
-    if (flagged < 0) flagged = mg_flag("art") ? 1 : 0;
+    if (flagged < 0) flagged = mg_flag("dvm") ? 0 : 1;
     return flagged == 1;
+}
+
+/*
+ * The app's own code compiled ahead of time (docs/ART-PLAN.md, milestone 6), as Android's installd has dex2oat do it when
+ * an app is installed: the JIT compiles only what runs often, and an app's start is code that runs once, all of it
+ * interpreted (TikTok Lite's first frame 24.7 s with the JIT, 22.7 s without). Done at the app's first start, before its
+ * runtime is made, by dex2oat inside this process (libdex2oat.so, MeglerDex2oatInProcess, which brings its own runtime down
+ * in order: tools/android9-art/patch-art.py, "inprocess"), into ART's dalvik cache for the APK's path (mg_libc_io.c mounts
+ * it beside the app's data), against the boot image and with Megler's framework as the class loader's parent. A file
+ * beside the code (.megler) says for which APK and boot image it was made and whether dex2oat did it: the same again is
+ * not tried again. The flag art-noaot: none of it.
+ */
+static void compile_app(const char *boot_option, const char *locations_option)
+{
+    static const char filter[] = "--compiler-filter=speed";
+    const char *pkg = mg_fs_package();
+    char *loc = NULL, *host_apk = NULL, *oat = NULL, *host_oat = NULL, *stamp_path = NULL, *stamp = NULL, *ctx = NULL;
+    char *boot_oat = NULL, *oat_arg = NULL, *apk_arg = NULL, *loc_arg = NULL;
+    u8 *before = NULL;
+    size_t before_size = 0, i;
+    mg_stat apk_st, boot_st;
+    mg_lib *lib;
+    mg_addr entry;
+    u64 t0;
+    i32 rc;
+    if (mg_flag("art-noaot") || !pkg || !pkg[0] || !P.app) return;
+    loc = mg_sprintf("/data/app/%s-1/base.apk", pkg);
+    host_apk = P.apk ? mg_strdup(P.apk) : mg_fs_host_path(loc);
+    boot_oat = mg_sprintf("%s/framework/arm/boot.oat", P.root);
+    if (!host_apk || !mg_path_stat(host_apk, &apk_st, NULL) || !mg_path_stat(boot_oat, &boot_st, NULL)) {
+        mg_info("art: the app's code is not compiled ahead of time: %s or the boot image is not found", loc);
+        goto out;
+    }
+    oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@base.apk@classes.dex", pkg);
+    host_oat = mg_fs_host_path(oat);
+    if (!host_oat) {
+        mg_info("art: the app's code is not compiled ahead of time: the dalvik cache has no place");
+        goto out;
+    }
+    stamp_path = mg_sprintf("%s.megler", host_oat);
+    stamp = mg_sprintf("apk %llu %lld boot %llu %lld filter %s dex", (unsigned long long)apk_st.size, (long long)apk_st.mtime_ns,
+                       (unsigned long long)boot_st.size, (long long)boot_st.mtime_ns, filter + 18);
+    before = mg_file_read_all(stamp_path, &before_size);
+    if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
+        mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+        goto out;
+    }
+    if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) {
+        mg_warn("art: the app's code is not compiled ahead of time: libdex2oat.so did not load");
+        goto out;
+    }
+    ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
+    for (i = 0; i < (size_t)P.npaths; i++) {
+        char *c = mg_sprintf("%s%s%s", ctx, i ? ":" : "", P.paths[i]);
+        free(ctx);
+        ctx = c;
+    }
+    {
+        char *c = mg_sprintf("%s]", ctx);
+        free(ctx);
+        ctx = c;
+    }
+    /* dex2oat reads the APK from its folder, mounted for it (/data/app/<package>-1 is not a path yet this early), and
+       records it under the path the app's class loader opens it by. */
+    {
+        const char *slash = strrchr(host_apk, '/'), *back = strrchr(host_apk, '\\');
+        if (back > slash) slash = back;
+        if (!slash) {
+            mg_warn("art: the app's code is not compiled ahead of time: its APK's path %s has no folder", host_apk);
+            goto out;
+        }
+        {
+            char *dir = mg_sprintf("%.*s", (int)(slash - host_apk), host_apk);
+            mg_fs_mount("/data/megler-aot", dir);
+            free(dir);
+        }
+        apk_arg = mg_sprintf("--dex-file=/data/megler-aot/%s", slash + 1);
+    }
+    loc_arg = mg_sprintf("--dex-location=%s", loc);
+    oat_arg = mg_sprintf("--oat-file=%s", oat);
+    {
+        char *argv[] = { (char *)"/system/bin/dex2oat", apk_arg, loc_arg, oat_arg, (char *)"--boot-image=/system/framework/boot.art",
+                         ctx, (char *)"--instruction-set=arm", (char *)"--instruction-set-variant=cortex-a7",
+                         (char *)"--instruction-set-features=default", (char *)filter, (char *)"-j4",
+                         /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard,
+                            Ark ReCode's protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
+                         (char *)"--compact-dex-level=none",
+                         (char *)"--no-generate-debug-info", (char *)"--no-generate-mini-debug-info", (char *)"--avoid-storing-invocation",
+                         (char *)"--runtime-arg", (char *)boot_option, (char *)"--runtime-arg", (char *)locations_option,
+                         (char *)"--runtime-arg", (char *)"-Xnorelocate", (char *)"--runtime-arg", (char *)"-Xms64m",
+                         (char *)"--runtime-arg", (char *)"-Xmx512m", NULL };
+        int argc = (int)MG_COUNT(argv) - 1;
+        mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
+        t0 = mg_time_monotonic_ns();
+        rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    }
+    {
+        mg_stat oat_st;
+        bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
+        char *line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
+                                made ? "" : ", run interpreted and by the JIT");
+        if (made) mg_info("art: the app's code compiled ahead of time in %.1f s: %llu KB (%s)", (double)(mg_time_monotonic_ns() - t0) / 1e9,
+                          (unsigned long long)(oat_st.size >> 10), oat);
+        else mg_warn("art: dex2oat did not compile the app's code (%d): it runs interpreted and by the JIT; not tried again for this APK", (int)rc);
+        mg_file_write_all(stamp_path, line, strlen(line));
+        free(line);
+    }
+    /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
+    mg_mmap_hold_for_art_again();
+out:
+    free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
+    free(oat_arg); free(apk_arg); free(loc_arg); free(before);
 }
 
 bool mg_artvm_prepare(const char *root)
@@ -1546,7 +1663,10 @@ bool mg_artvm_prepare(const char *root)
 bool mg_artvm_add_apk(const char *host_path)
 {
     /* The app's APK and splits: loaded by the app's own PathClassLoader (AppRunner's), as on Android, not the system's. */
-    if (P.app) return true;
+    if (P.app) {
+        if (!P.apk) P.apk = mg_strdup(host_path);
+        return true;
+    }
     return mg_artvm_add_path(host_path);
 }
 
@@ -1636,7 +1756,7 @@ static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
-    jvm_option options[24];
+    jvm_option options[28];
     jvm_init_args args;
     mg_lib *art;
     void *create, *vm = NULL, *env = NULL;
@@ -1736,9 +1856,23 @@ static bool create_vm(void)
         } else {
             options[n++].option = "-Xnoimage-dex2oat";
         }
-        if (!have_image || mg_flag("art-int")) options[n++].option = "-Xint";
+        if (!have_image || mg_flag("art-int")) {
+            options[n++].option = "-Xint";
+            options[n++].option = "-Xusejit:false";
+        } else if (mg_flag("art-nojit")) {
+            /* The flag art-nojit: the boot image's code compiled, the app's interpreted, as before the JIT (0.1.0.247). */
+            options[n++].option = "-Xusejit:false";
+            mg_info("art: no JIT (the flag art-nojit)");
+        } else {
+            /* ART's JIT (milestone 6): the app's methods that run often compiled as they run, by the compiler libdex2oat.so
+               holds (patch-art.py, "jitlibrary"), with explicit null and stack checks ("jitexplicit"). Its code cache grows
+               to 32 MB at most, half ART's default: the whole range is reserved up front, and the 950's apps are short of
+               addresses before they are short of memory. */
+            options[n++].option = "-Xusejit:true";
+            options[n++].option = "-Xjitmaxsize:32m";
+            mg_info("art: the JIT on");
+        }
     }
-    options[n++].option = "-Xusejit:false";
     /* A collector that never moves objects, in the foreground or the back (tools/android9-art.sh says why). */
     options[n++].option = "-Xgc:CMS";
     options[n++].option = "-XX:BackgroundGC=CMS";
@@ -1757,6 +1891,8 @@ static bool create_vm(void)
     args.n = n;
     args.options = options;
     args.ignore_unrecognized = 1;
+    /* The app's own code compiled ahead of time where it is not yet, with the JIT on only (the boot image's runtime). */
+    if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compile_app(boot_path, boot_locations);
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
     free(boot_path); free(boot_locations); free(class_path);

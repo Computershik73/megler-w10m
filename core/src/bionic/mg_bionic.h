@@ -316,6 +316,8 @@ int mg_signal_mask(int how, const gulong *set, gulong *old); /* pthread_sigmask:
 MG_HOSTCB void mg_signals_check(void);
 /* Whether the app may write [p, p + n), as a system call finds out before it writes its answer there: false for EFAULT. */
 bool mg_mmap_writable(void *p, size_t n);
+/* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
+bool mg_mmap_readable(const void *p, size_t n);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now

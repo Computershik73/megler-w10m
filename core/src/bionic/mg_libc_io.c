@@ -368,6 +368,23 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
         free(p);
         free(h);
     }
+    /*
+     * ART's dalvik cache (/data/dalvik-cache/arm, where it looks for an app's code compiled ahead of time, by its APK's path:
+     * data@app@<package>-1@base.apk@classes.dex and .vdex): a folder beside the app's data, not in it, so that clearing the
+     * app's data keeps its compiled code and the app sees none of it (docs/ART-PLAN.md, milestone 6).
+     */
+    {
+        const char *slash = strrchr(internal_dir, '/'), *back = strrchr(internal_dir, '\\');
+        if (back > slash) slash = back;
+        if (slash) {
+            h = mg_sprintf("%.*s/dalvik-cache", (int)(slash - internal_dir), internal_dir);
+            p = mg_sprintf("%s/arm", h);
+            mg_path_mkdirs(p);
+            free(p);
+            mg_fs_mount("/data/dalvik-cache", h);
+            free(h);
+        }
+    }
     p = mg_sprintf("%s/tmp", internal_dir);
     mg_path_mkdirs(p);
     mg_fs_mount("/data/local/tmp", p);
@@ -2961,7 +2978,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
     case OBJ_NULL:
+        return (i32)n;
     case OBJ_RANDOM:
+        /* The kernel reads what is written to the pool (copy_from_user): EFAULT from memory the app may not read. */
+        if (n && !mg_mmap_readable(buf, n)) {
+            mg_set_errno(GE_FAULT);
+            return -1;
+        }
         return (i32)n;
     case OBJ_LOG: {
         /* A line at a time: what the app prints arrives in pieces. */
