@@ -631,6 +631,30 @@ bool mg_android_slot_where(int slot, unsigned *opc2, unsigned *offset)
 
 intptr_t mg_android_slot_offset(int slot) { return slot >= 0 && slot < MG_ANDROID_SLOTS ? g_offsets[slot] : 0; }
 
+bool mg_android_has_netd(void)
+{
+    static volatile int known = -1;
+    if (known < 0) known = access("/dev/socket/dnsproxyd", F_OK) == 0 ? 1 : 0;
+    return known == 1;
+}
+
+int mg_android_dns_servers(char (*out)[48], int max)
+{
+    int n = 0, i, k;
+    for (k = 1; k <= 4 && n < max; k++) {
+        char name[16], v[PROP_VALUE_MAX];
+        bool seen = false;
+        snprintf(name, sizeof(name), "net.dns%d", k);
+        if (__system_property_get(name, v) <= 0 || !v[0]) continue;
+        for (i = 0; i < n && !seen; i++) seen = !strcmp(out[i], v);
+        if (seen) continue;
+        strncpy(out[n], v, sizeof(out[0]) - 1);
+        out[n][sizeof(out[0]) - 1] = 0;
+        n++;
+    }
+    return n;
+}
+
 const char *mg_android_slots_kind(void)
 {
     return g_slots_state <= 0 ? "none" : g_slots_mode == SLOTS_RW ? "a block of each thread's at TPIDRURW" : "pthread keys' values by the thread pointer";

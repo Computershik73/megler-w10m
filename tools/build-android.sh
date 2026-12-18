@@ -4,7 +4,7 @@
 #
 #   tools/build-android.sh lib   <abi> [--api <level>]     the native library of the Android shell
 #   tools/build-android.sh tests <abi> [--api <level>] [--no-run] [-- arguments for mg_tests]
-#   tools/build-android.sh apk   [<abi>...] [--api <level>] [--release]
+#   tools/build-android.sh apk   [<abi>...] [--api <level>] [--release] [the options of tools/build-android-apk.sh]
 #
 #   <abi>  armeabi-v7a | arm64-v8a | x86 | x86_64
 #
@@ -19,13 +19,16 @@
 #          same API level's headers), linked statically against the NDK's bionic and run in WSL -- under qemu-arm
 #          (armeabi-v7a) or qemu-aarch64 (arm64-v8a), as they are on x86_64 -- on the guest test libraries of the ABI
 #          (build/guest/<abi>, tools/build-guest.sh <abi>; MEGLER_GUEST for another folder).
-#   apk    the libraries of each ABI (all four when none is named) and the shell's Java half, packed into
-#          build/android/MeglerDroid.apk by tools/build-android-apk.sh.
+#   apk    the library of each ABI named (else armeabi-v7a and arm64-v8a, the ABIs whose Android roots are made), packed
+#          with the shell's Java half and the ABI's Android root into build/android/MeglerDroid-<abi>.apk, one package
+#          an ABI with everything in it -- Google's apps and Android's Settings as Megler's Windows package has them
+#          too -- by tools/build-android-apk.sh (--no-webview, --no-root, --no-google, --bitgapps... : see there).
 #
 # Environment:
 #   MEGLER_NDK     the NDK (C:\Users\User\Documents\android-ndk-r21e): its sysroot's headers, API stubs, static bionic
 #   MEGLER_LLVM    LLVM's bin: clang, ld.lld, llvm-nm (C:\Program Files\LLVM\bin)
 #   MEGLER_JOBS    compilers at once (12)
+#   MEGLER_CFLAGS  more flags for the compiler (their objects are kept apart)
 #   MEGLER_SQLITE  a folder with sqlite3.c (build/sqlite, tools/sqlite-fetch.sh); MEGLER_WEBP the same for libwebp
 #   MEGLER_GUEST   the guest test libraries' folder for `tests` (build/guest/<abi>)
 #   MEGLER_ANDROID_SYSTEM  for `tests`: a folder in WSL with an Android's own system/bin/linker[64] and system/lib[64]
@@ -42,12 +45,15 @@ ABIS=()
 API=""
 RUN=1
 RELEASE=0
+APK_ARGS=()
 EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --api) API="$2"; shift ;;
     --no-run) RUN=0 ;;
     --release) RELEASE=1 ;;
+    --no-webview|--no-root|--no-google|--no-settings|--no-demo|--debuggable) APK_ARGS+=("$1") ;;
+    --bitgapps|--gms|--play-store|--microg) APK_ARGS+=("$1" "$2"); shift ;;
     --) shift; EXTRA=("$@"); break ;;
     armeabi-v7a|arm64-v8a|x86|x86_64) ABIS+=("$1") ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -56,7 +62,7 @@ while [ $# -gt 0 ]; do
 done
 case "$WHAT" in
   lib|tests) [ ${#ABIS[@]} = 1 ] || { echo "usage: tools/build-android.sh $WHAT <abi> [--api N]" >&2; exit 2; } ;;
-  apk) [ ${#ABIS[@]} -gt 0 ] || ABIS=(armeabi-v7a arm64-v8a x86 x86_64) ;;
+  apk) [ ${#ABIS[@]} -gt 0 ] || ABIS=(armeabi-v7a arm64-v8a) ;;
   *) echo "usage: tools/build-android.sh lib|tests|apk ... (see the head of this file)" >&2; exit 2 ;;
 esac
 
@@ -64,7 +70,7 @@ if [ "$WHAT" = apk ]; then
   for abi in "${ABIS[@]}"; do
     bash "$0" lib "$abi" ${API:+--api "$API"}
   done
-  args=("${ABIS[@]}")
+  args=("${ABIS[@]}" ${APK_ARGS[@]+"${APK_ARGS[@]}"})
   [ "$RELEASE" = 1 ] && args+=(--release)
   exec bash "$ROOT/tools/build-android-apk.sh" "${args[@]}"
 fi
@@ -108,7 +114,9 @@ BUILTINS="$(ls "$NDK"/toolchains/llvm/prebuilt/windows-x86_64/lib64/clang/*/lib/
 [ -f "$BUILTINS" ] || { echo "no compiler-rt builtins for $RT in $NDK" >&2; exit 1; }
 
 OUT="$ROOT/build/android/$ABI"
-OBJ="$OUT/obj-$WHAT-$API"
+# (MEGLER_CFLAGS, more flags for the compiler -- such as -DMG_TEST_PROCESS_LOCKS, the file locks of a kernel before
+# 3.15 on any kernel -- build in a folder of their own.)
+OBJ="$OUT/obj-$WHAT-$API${MEGLER_CFLAGS:+-$(printf %s "$MEGLER_CFLAGS" | md5sum | cut -c1-8)}"
 mkdir -p "$OBJ"
 cd "$ROOT"
 unset MSYS2_ARG_CONV_EXCL
@@ -134,6 +142,8 @@ FLAGS=(--target=$TRIPLE$API "--sysroot=$SYSROOT" "${ARCH_FLAGS[@]}" -std=gnu11 -
 # (clang turns a strcpy whose end is then used into stpcpy, which bionic has from API 21.)
 [ "$API" -lt 21 ] && FLAGS+=(-fno-builtin-stpcpy)
 [ "$WHAT" = lib ] && FLAGS+=(-fvisibility=hidden)
+# shellcheck disable=SC2206
+[ -n "${MEGLER_CFLAGS:-}" ] && FLAGS+=($MEGLER_CFLAGS)
 
 mapfile -t SRCS < <(find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' ! -path 'core/src/host/win32/*' \
                      ! -name 'mg_tests_main.c' | sort)

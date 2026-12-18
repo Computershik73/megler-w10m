@@ -43,6 +43,8 @@ void mg_core_count_svc(bool on_block);
 int mg_core_arm_state(void);
 /* A switch set by a file's presence in <data_dir>/flags (mg_api.c): for trying things on a device. Says so in the log when on. */
 bool mg_flag(const char *name);
+/* S put on D by a MEGLER_GFX_BLEND_* number (any, Android's BlendModes too): alpha, red, green, blue, premultiplied, 0..1. */
+void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o);
 /* Every flag whose name starts with `prefix`, the rest of its name given to `fn` (mg_api.c). */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
 /*

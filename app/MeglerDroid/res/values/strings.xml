@@ -4,18 +4,20 @@
 
     <!-- The library -->
     <string name="add_app">Add app</string>
-    <string name="install_root">Install Android root</string>
     <string name="global_profile">Settings for all apps</string>
     <string name="selftest">Self-test</string>
     <string name="about">About</string>
-    <string name="no_root">No Android root is installed yet: apps written in Java and Kotlin need it. Build a root pack with tools/build-android-root.sh, copy it to the phone and choose Install Android root.</string>
+    <string name="no_root">The Android root is not in place: apps written in Java and Kotlin need it. Megler unpacks it from its own APK when it starts; this build of Megler carries none (tools/build-android-apk.sh --no-root).</string>
     <string name="no_apps">No apps yet. Choose Add app and pick an APK, or a bundle (.apks, .xapk, .apkm).</string>
     <string name="no_picker">This phone has no app to pick files with.</string>
     <string name="wait">Please wait…</string>
     <string name="failed">Failed: %1$s</string>
     <string name="installed">%1$s is installed</string>
     <string name="installed_not_runnable">%1$s is installed, but cannot run on this phone: %2$s</string>
-    <string name="root_installed">The Android root is installed (%1$d files)</string>
+    <string name="root_unpacking">Android root</string>
+    <string name="bundled_installing">Megler\'s apps</string>
+    <string name="bundled_installing_text">Installing what Megler brings: Google Play services, Google Play Store, Android Settings… Now: %1$s</string>
+    <string name="root_unpacking_text">Unpacking the Android root Java apps run on. Once, after Megler is installed or updated…</string>
     <string name="not_runnable">This app may not run here: %1$s</string>
     <string name="not_runnable_short">may not run</string>
     <string name="run_anyway">Run anyway</string>
@@ -32,7 +34,7 @@
 
     <!-- The player -->
     <string name="error_core">Megler\'s core did not load on this phone.</string>
-    <string name="error_no_root">This app is written in Java or Kotlin and needs the Android root, which is not installed yet (Megler › Install Android root).</string>
+    <string name="error_no_root">This app is written in Java or Kotlin and needs the Android root, which is not installed yet (Megler unpacks it from its APK when it starts).</string>
     <string name="error_no_code">This process cannot run Android code.</string>
     <string name="error_start">The app could not start.</string>
     <string name="error_install_session">Installing an app in several APKs from inside an app is not supported yet: add it from Megler\'s library.</string>
@@ -102,7 +104,8 @@
     <string name="field_fastCores">Fast cores only</string>
     <string name="hint_fastCores">The app\'s busiest threads kept on the big cores.</string>
     <string name="field_gms">Google services</string>
-    <string name="hint_gms">microG: when it is added to Megler as an app (com.google.android.gms).</string>
+    <string name="hint_gms">Google\'s own: Google Play services as Megler brings them (an app of the library; Google Play Store always has them). microG: the free ones. None: no Google Play services.</string>
+    <string name="choice_gms_google">Google\'s own</string>
     <string name="choice_gms_none">None</string>
     <string name="choice_gms_microg">microG</string>
     <string name="field_permissions">Permissions</string>

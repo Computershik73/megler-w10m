@@ -34,22 +34,190 @@ import java.util.Map;
  *
  * Where the contract and Android differ, the contract is kept here: restore leaves the matrix as it was set (Android's
  * brings back the saved one), a layer's blend is its paint's, a paint arrives as its fields.
+ *
+ * Android's BlendModes past PorterDuff's (megler.h's 19 COLOR_DODGE to 28 LUMINOSITY: VK's frosted fields and buttons) are
+ * the device's own from Android 10 (Paint.setBlendMode). Before it android.graphics has no such mode, so they are done
+ * here: what such a call draws is drawn into a bitmap of its own, put on what is under it by the core's formulas
+ * (mg_gfx_blend_pixel, blendPixels in droid_gfx.c) and written back through the clip. That needs what is under it in
+ * pixels, so there a layer is a bitmap of its own too (Layer) rather than Canvas.saveLayer's, which cannot be read.
  */
 final class HostGfx {
     private HostGfx() {}
 
+    /** Whether the BlendModes past PorterDuff's are done here (before Android 10) rather than by the device's Skia. */
+    private static final boolean SOFT = Build.VERSION.SDK_INT < 29;
+
+    static boolean advanced(int blend) { return blend >= 19 && blend <= 28; }
+
+    /**
+     * A layer done as a bitmap of its own -- every layer before Android 10 (SOFT), and a blurred one always -- as the core's
+     * saves nest; a plain save is null in Surface.saves, a layer of Canvas.saveLayer's NATIVE.
+     */
+    static final class Layer {
+        Bitmap bitmap;
+        Canvas canvas;
+        int ox, oy;                     // where its bitmap lies on the surface's
+        int alpha, blend;
+        Layer outer;                    // the layer it is drawn in, null for the surface's own bitmap
+        boolean blur, clamp;            // blurred as it is put on what is under it (save_layer_blur)
+        float sigmaX, sigmaY;           // ... by these standard deviations, in pixels
+    }
+    private static final Layer NATIVE = new Layer();
+
     /** A canvas of the core's. */
     static final class Surface {
         final Bitmap bitmap;
-        final Canvas canvas;
+        final Canvas base;
+        /** Where drawing goes now: the base's, or the innermost layer's (SOFT). */
+        Canvas canvas;
+        Layer top;
+        final java.util.ArrayList<Layer> saves = new java.util.ArrayList<Layer>();
         final Matrix matrix = new Matrix();
+        final Matrix placed = new Matrix();
         final float[] values = new float[9];
 
         Surface(int width, int height) {
             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            canvas = new Canvas(bitmap);
+            base = new Canvas(bitmap);
+            canvas = base;
+        }
+
+        Bitmap target() { return top != null ? top.bitmap : bitmap; }
+        int tx() { return top != null ? top.ox : 0; }
+        int ty() { return top != null ? top.oy : 0; }
+
+        /** The matrix set, on the canvas drawn into now (a layer's is moved by where its bitmap lies). */
+        void place() {
+            if (top == null) {
+                canvas.setMatrix(matrix);
+                return;
+            }
+            placed.set(matrix);
+            placed.postTranslate(-top.ox, -top.oy);
+            canvas.setMatrix(placed);
         }
     }
+
+    // ------------------------------------------------- BlendModes (API 29)
+
+    /** Android 10's BlendModes, apart, so that an older Android never loads their classes. */
+    @android.annotation.TargetApi(29)
+    static final class Api29 {
+        private static final android.graphics.BlendMode[] MODES = {
+            android.graphics.BlendMode.MULTIPLY, android.graphics.BlendMode.COLOR_DODGE, android.graphics.BlendMode.COLOR_BURN,
+            android.graphics.BlendMode.HARD_LIGHT, android.graphics.BlendMode.SOFT_LIGHT, android.graphics.BlendMode.DIFFERENCE,
+            android.graphics.BlendMode.EXCLUSION, android.graphics.BlendMode.HUE, android.graphics.BlendMode.SATURATION,
+            android.graphics.BlendMode.COLOR, android.graphics.BlendMode.LUMINOSITY,
+        };
+        static android.graphics.BlendMode of(int blend) { return MODES[blend - 18]; }
+        static void blend(Paint p, int blend) { p.setBlendMode(of(blend)); }
+        static void filter(Paint p, int color, int blend) { p.setColorFilter(new android.graphics.BlendModeColorFilter(color, of(blend))); }
+        static void drawColor(Canvas c, int color, int blend) { c.drawColor(color, of(blend)); }
+    }
+
+    // ------------------------------------------------ blending (before 29)
+
+    /** A Gaussian blur of a bitmap's pixels (three box blurs an axis), what lies outside them transparent or, with clamp, its edge (droid_gfx.c). */
+    static native void blurPixels(Bitmap bitmap, float sigmaX, float sigmaY, boolean clamp);
+    /** S (a bitmap's pixels, times alpha / 255) put on D (dst's at dx, dy) by `mode`, the result written into S (droid_gfx.c). */
+    static native void blendPixels(Bitmap src, Bitmap dst, int dx, int dy, int mode, int alpha);
+    /** A colour filter of a BlendMode on a bitmap's pixels: the colour put on each by `mode` (droid_gfx.c). */
+    static native void filterPixels(Bitmap bitmap, int color, int mode);
+
+    /** Bitmaps for layers and for what one call draws, kept for the next of the same size. */
+    private static final java.util.ArrayList<Bitmap> POOL = new java.util.ArrayList<Bitmap>();
+
+    static Bitmap obtain(int w, int h) {
+        synchronized (POOL) {
+            for (int i = POOL.size() - 1; i >= 0; i--) {
+                Bitmap b = POOL.get(i);
+                if (b.getWidth() == w && b.getHeight() == h) {
+                    POOL.remove(i);
+                    b.eraseColor(0);
+                    return b;
+                }
+            }
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+    }
+
+    static void release(Bitmap b) {
+        if (b == null) return;
+        synchronized (POOL) {
+            POOL.add(b);
+            while (POOL.size() > 8) POOL.remove(0).recycle();
+        }
+    }
+
+    private static final Paint COPY = new Paint();
+    static {
+        COPY.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
+        COPY.setFilterBitmap(false);
+    }
+
+    /** The clip's box on the bitmap drawn into now, in its pixels. */
+    private static boolean clipBox(Surface s, Rect out) {
+        s.canvas.save();
+        s.canvas.setMatrix(null);
+        boolean any = s.canvas.getClipBounds(out);
+        s.canvas.restore();
+        return any && !out.isEmpty();
+    }
+
+    /** What one call draws, drawn again into a bitmap of its own. */
+    interface Draw {
+        void on(Canvas c, Paint p);
+    }
+
+    /**
+     * A drawing call whose blend or colour filter is a BlendMode this Android lacks: drawn with neither into a bitmap of the
+     * box it can touch (`local`, in the matrix of now, or the whole clip), filtered and blended here, and written back
+     * through the clip -- what is outside the shape comes out as it was.
+     */
+    private static void soft(Surface s, RectF local, float outset, Paint p, int blend, int filterMode, int filterColor, Draw draw) {
+        Rect box = IRECTS.get();
+        if (!clipBox(s, box)) return;
+        if (local != null) {
+            RectF r = RECTS2.get();
+            r.set(local);
+            r.inset(-outset, -outset);
+            s.canvas.getMatrix(TMP.get());
+            TMP.get().mapRect(r);
+            Rect shape = new Rect((int) Math.floor(r.left) - 1, (int) Math.floor(r.top) - 1, (int) Math.ceil(r.right) + 1, (int) Math.ceil(r.bottom) + 1);
+            if (!box.intersect(shape)) return;
+        }
+        Bitmap out = obtain(box.width(), box.height());
+        Canvas c = new Canvas(out);
+        Matrix m = TMP.get();
+        s.canvas.getMatrix(m);
+        m.postTranslate(-box.left, -box.top);
+        c.setMatrix(m);
+        boolean filterHere = advanced(filterMode);
+        if (filterHere) p.setColorFilter(null);
+        if (advanced(blend)) p.setXfermode(null);
+        draw.on(c, p);
+        if (filterHere) filterPixels(out, filterColor, filterMode);
+        s.canvas.save();
+        s.canvas.setMatrix(null);
+        if (advanced(blend)) {
+            blendPixels(out, s.target(), box.left, box.top, blend, 255);
+            s.canvas.drawBitmap(out, box.left, box.top, COPY);
+        } else {
+            Paint q = PLAIN.get();
+            q.reset();
+            if (blend != 3) q.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
+            s.canvas.drawBitmap(out, box.left, box.top, q);
+        }
+        s.canvas.restore();
+        release(out);
+    }
+
+    private static final ThreadLocal<RectF> RECTS2 = new ThreadLocal<RectF>() {
+        @Override protected RectF initialValue() { return new RectF(); }
+    };
+    private static final ThreadLocal<Matrix> TMP = new ThreadLocal<Matrix>() {
+        @Override protected Matrix initialValue() { return new Matrix(); }
+    };
 
     // ------------------------------------------------------------ paints
 
@@ -120,8 +288,13 @@ final class HostGfx {
         p.setTextSkewX(skewX);
         // (Letter spacing has a setter from Android 5.0; before it the runs are drawn without it.)
         if (spacing != 0 && Build.VERSION.SDK_INT >= 21) p.setLetterSpacing(spacing);
-        if (blend != 3) p.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
-        if (filterMode >= 0) p.setColorFilter(filter(filterColor, filterMode));
+        if (blend >= 18 && blend <= 28 && !SOFT) Api29.blend(p, blend);
+        else if (blend != 3 && !advanced(blend)) p.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
+        if (advanced(filterMode)) {
+            if (!SOFT) Api29.filter(p, filterColor, filterMode);
+        } else if (filterMode >= 0) {
+            p.setColorFilter(filter(filterColor, filterMode));
+        }
         if (shadowRadius > 0) p.setShadowLayer(shadowRadius, shadowDx, shadowDy, shadowColor);
         if (typeface != null) p.setTypeface(typeface);
         if (shader != null) p.setShader(shader);
@@ -140,21 +313,102 @@ final class HostGfx {
         }
     }
 
-    static void save(Surface s) { s.canvas.save(); }
+    static void save(Surface s) {
+        s.canvas.save();
+        s.saves.add(null);
+    }
 
     @SuppressWarnings("deprecation")
     static void saveLayer(Surface s, boolean bounded, float l, float t, float r, float b, int alpha, int blend) {
-        Paint p = PLAIN.get();
-        p.reset();
-        p.setAlpha(alpha);
-        if (blend != 3) p.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
-        s.canvas.saveLayer(bounded ? new RectF(l, t, r, b) : null, p, Canvas.ALL_SAVE_FLAG);
+        if (!SOFT) {
+            Paint p = PLAIN.get();
+            p.reset();
+            p.setAlpha(alpha);
+            if (blend >= 18 && blend <= 28) Api29.blend(p, blend);
+            else if (blend != 3) p.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
+            s.canvas.saveLayer(bounded ? new RectF(l, t, r, b) : null, p, Canvas.ALL_SAVE_FLAG);
+            s.saves.add(NATIVE);
+            return;
+        }
+        pushLayer(s, bounded, l, t, r, b, alpha, blend);
+    }
+
+    /**
+     * save_layer_blur: a layer blurred as it is put on what is under it -- a view with RenderEffect.createBlurEffect, VK's
+     * soft light over its buttons (without it a sharp white half). A bitmap of its own on every Android: a software canvas
+     * has no blur of its own. The radii are Android's, in the matrix's units: a standard deviation of 0.57735 r + 0.5.
+     */
+    static void saveLayerBlur(Surface s, boolean bounded, float l, float t, float r, float b, int alpha, float radiusX, float radiusY, boolean clamp) {
+        // (The matrix's own values: a canvas the core never set one on is identity, its values array still zeros.)
+        float[] v = new float[9];
+        s.matrix.getValues(v);
+        float scaleX = (float) Math.hypot(v[0], v[3]), scaleY = (float) Math.hypot(v[1], v[4]);
+        Layer layer = pushLayer(s, bounded, l, t, r, b, alpha, 3);
+        layer.blur = radiusX > 0 || radiusY > 0;
+        layer.clamp = clamp;
+        layer.sigmaX = radiusX > 0 ? (0.57735f * radiusX + 0.5f) * scaleX : 0;
+        layer.sigmaY = radiusY > 0 ? (0.57735f * radiusY + 0.5f) * scaleY : 0;
+    }
+
+    /** A layer as a bitmap of its own, over what it can cover: its bounds in the matrix of now, within the clip. */
+    @SuppressWarnings("deprecation")
+    private static Layer pushLayer(Surface s, boolean bounded, float l, float t, float r, float b, int alpha, int blend) {
+        Rect box = new Rect();
+        boolean any = clipBox(s, box);
+        if (any && bounded) {
+            RectF r2 = new RectF(l, t, r, b);
+            Matrix m = TMP.get();
+            s.canvas.getMatrix(m);
+            m.mapRect(r2);
+            any = box.intersect((int) Math.floor(r2.left), (int) Math.floor(r2.top), (int) Math.ceil(r2.right), (int) Math.ceil(r2.bottom));
+        }
+        Layer layer = new Layer();
+        layer.alpha = alpha;
+        layer.blend = blend;
+        layer.outer = s.top;
+        layer.ox = s.tx() + (any ? box.left : 0);
+        layer.oy = s.ty() + (any ? box.top : 0);
+        layer.bitmap = obtain(any ? box.width() : 1, any ? box.height() : 1);
+        layer.canvas = new Canvas(layer.bitmap);
+        if (!any) layer.canvas.clipRect(0, 0, 0, 0);
+        s.canvas.save();
+        s.saves.add(layer);
+        s.top = layer;
+        s.canvas = layer.canvas;
+        s.place();
+        return layer;
     }
 
     static void restore(Surface s) {
+        if (!s.saves.isEmpty()) {
+            Layer layer = s.saves.remove(s.saves.size() - 1);
+            if (layer != null && layer != NATIVE) {
+                // The layer put on what it was drawn in, by its alpha and blend, through that one's clip.
+                s.top = layer.outer;
+                s.canvas = layer.outer != null ? layer.outer.canvas : s.base;
+                Canvas c = s.canvas;
+                int x = layer.ox - s.tx(), y = layer.oy - s.ty();
+                c.setMatrix(null);
+                if (layer.blur) blurPixels(layer.bitmap, layer.sigmaX, layer.sigmaY, layer.clamp);
+                if (layer.blend == 2) {
+                    // (DST: the layer is thrown away.)
+                } else if (advanced(layer.blend)) {
+                    blendPixels(layer.bitmap, s.target(), x, y, layer.blend, layer.alpha);
+                    c.drawBitmap(layer.bitmap, x, y, COPY);
+                } else {
+                    Paint p = PLAIN.get();
+                    p.reset();
+                    p.setAlpha(layer.alpha);
+                    if (layer.blend != 3) p.setXfermode(XFERMODES[layer.blend >= 0 && layer.blend < XFERMODES.length ? layer.blend : 3]);
+                    c.drawBitmap(layer.bitmap, x, y, p);
+                }
+                release(layer.bitmap);
+                layer.bitmap = null;
+            }
+        }
         s.canvas.restore();
         // (The contract's restore brings back the clip alone: the matrix stays the one last set.)
-        s.canvas.setMatrix(s.matrix);
+        s.place();
     }
 
     static void setMatrix(Surface s, float a, float b, float c, float d, float e, float f) {
@@ -163,7 +417,7 @@ final class HostGfx {
         v[3] = d; v[4] = e; v[5] = f;
         v[6] = 0; v[7] = 0; v[8] = 1;
         s.matrix.setValues(v);
-        s.canvas.setMatrix(s.matrix);
+        s.place();
     }
 
     @SuppressWarnings("deprecation")
@@ -176,7 +430,25 @@ final class HostGfx {
         s.canvas.clipPath(path(stream, count, fill), op == 0 ? Region.Op.DIFFERENCE : Region.Op.INTERSECT);
     }
 
-    static void drawColor(Surface s, int color, int blend) { s.canvas.drawColor(color, mode(blend)); }
+    static void drawColor(Surface s, final int color, int blend) {
+        if (advanced(blend) || blend == 18) {
+            if (!SOFT) {
+                Api29.drawColor(s.canvas, color, blend);
+                return;
+            }
+            if (blend == 18) {
+                s.canvas.drawColor(color, PorterDuff.Mode.MULTIPLY);
+                return;
+            }
+            Paint p = PLAIN.get();
+            p.reset();
+            soft(s, null, 0, p, blend, -1, 0, new Draw() {
+                @Override public void on(Canvas c, Paint q) { c.drawColor(color); }
+            });
+            return;
+        }
+        s.canvas.drawColor(color, mode(blend));
+    }
 
     /** A path out of the contract's stream: verbs and absolute points, as floats. */
     private static Path path(float[] v, int count, int fill) {
@@ -210,8 +482,19 @@ final class HostGfx {
                           Shader shader) {
         Paint p = paint(color, style, strokeWidth, flags, cap, join, miter, textSize, align, scaleX, skewX, spacing, blend, filterMode, filterColor,
                         shadowRadius, shadowDx, shadowDy, shadowColor, null, shader);
-        RectF rect = RECTS.get();
+        final RectF rect = RECTS.get();
         rect.set(l, t, r, b);
+        if (SOFT && (advanced(blend) || advanced(filterMode))) {
+            final int k = kind;
+            final float frx = rx, fry = ry;
+            synchronized (shader != null ? shader : rect) {
+                soft(s, rect, (style != 0 ? strokeWidth : 0) + shadowRadius * 2 + Math.abs(shadowDx) + Math.abs(shadowDy), p, blend, filterMode,
+                     filterColor, new Draw() {
+                         @Override public void on(Canvas c, Paint q) { shape(c, k, rect, frx, fry, q); }
+                     });
+            }
+            return;
+        }
         if (shader != null) {
             synchronized (shader) { shape(s.canvas, kind, rect, rx, ry, p); }
         } else {
@@ -230,7 +513,18 @@ final class HostGfx {
                          int filterColor, float shadowRadius, float shadowDx, float shadowDy, int shadowColor, Shader shader) {
         Paint p = paint(color, style, strokeWidth, flags, cap, join, miter, textSize, align, scaleX, skewX, spacing, blend, filterMode, filterColor,
                         shadowRadius, shadowDx, shadowDy, shadowColor, null, shader);
-        Path path = path(stream, count, fill);
+        final Path path = path(stream, count, fill);
+        if (SOFT && (advanced(blend) || advanced(filterMode))) {
+            RectF bounds = new RectF();
+            path.computeBounds(bounds, true);
+            synchronized (shader != null ? shader : path) {
+                soft(s, bounds, (style != 0 ? strokeWidth * miter : 0) + shadowRadius * 2 + Math.abs(shadowDx) + Math.abs(shadowDy), p, blend,
+                     filterMode, filterColor, new Draw() {
+                         @Override public void on(Canvas c, Paint q) { c.drawPath(path, q); }
+                     });
+            }
+            return;
+        }
         if (shader != null) {
             synchronized (shader) { s.canvas.drawPath(path, p); }
         } else {
@@ -243,10 +537,15 @@ final class HostGfx {
                            float skewX, float spacing, int blend, int filterMode, int filterColor, float shadowRadius, float shadowDx,
                            float shadowDy, int shadowColor) {
         Paint p = paint(color, 0, 0, flags, 0, 0, 4, 12, 0, 1, 0, 0, blend, filterMode, filterColor, 0, 0, 0, 0, null, null);
-        Rect src = IRECTS.get();
-        src.set(Math.round(sl), Math.round(st), Math.round(sr), Math.round(sb));
-        RectF dst = RECTS.get();
-        dst.set(dl, dt, dr, db);
+        final Rect src = new Rect(Math.round(sl), Math.round(st), Math.round(sr), Math.round(sb));
+        final RectF dst = new RectF(dl, dt, dr, db);
+        if (SOFT && (advanced(blend) || advanced(filterMode))) {
+            final Bitmap img = image;
+            soft(s, dst, 0, p, blend, filterMode, filterColor, new Draw() {
+                @Override public void on(Canvas c, Paint q) { c.drawBitmap(img, src, dst, q); }
+            });
+            return;
+        }
         s.canvas.drawBitmap(image, src, dst, p);
     }
 
@@ -256,6 +555,21 @@ final class HostGfx {
                          Shader shader) {
         Paint p = paint(color, style, strokeWidth, flags, cap, join, miter, textSize, align, scaleX, skewX, spacing, blend, filterMode, filterColor,
                         shadowRadius, shadowDx, shadowDy, shadowColor, typeface, shader);
+        if (SOFT && (advanced(blend) || advanced(filterMode))) {
+            final char[] t = text;
+            final int n = count;
+            final float fx = x, fy = y;
+            float w = p.measureText(text, 0, count);
+            float left = align == 1 ? x - w / 2 : align == 2 ? x - w : x;
+            RectF bounds = new RectF(left, y - textSize * 1.5f, left + w, y + textSize * 0.6f);
+            synchronized (shader != null ? shader : bounds) {
+                soft(s, bounds, (style != 0 ? strokeWidth : 0) + shadowRadius * 2 + Math.abs(shadowDx) + Math.abs(shadowDy) + textSize * 0.25f, p, blend,
+                     filterMode, filterColor, new Draw() {
+                         @Override public void on(Canvas c, Paint q) { c.drawText(t, 0, n, fx, fy, q); }
+                     });
+            }
+            return;
+        }
         if (shader != null) {
             synchronized (shader) { s.canvas.drawText(text, 0, count, x, y, p); }
         } else {

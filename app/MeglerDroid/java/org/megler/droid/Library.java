@@ -17,8 +17,10 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
@@ -29,8 +31,8 @@ import java.util.zip.ZipFile;
  *   apps/<package>/data/        the core's data folder for it: the app's own files, flags/, props.txt
  *   apps/<package>/profile.json its own settings (Profile); profiles/default.json everyone's
  *   apps/<package>/megler.log   the last run's log
- *   root/                       the Android root Java apps run on (libcore, the framework, fonts, ICU), installed from a
- *                               root pack (tools/build-android-root.sh)
+ *   root/                       the Android root Java apps run on (libcore, the framework, fonts, ICU, WebView),
+ *                               unpacked from Megler's own APK (unpackRoot)
  *   launcher/                   apps.txt and the icons, for an app that lists the others (megler_run_config.apps_dir)
  *
  * Each app runs in a process of its own, one of {@link #SLOTS} (PlayerActivity's :app0 ...), chosen when it starts.
@@ -154,9 +156,7 @@ final class Library {
         if (!core()) throw new IOException("Megler's core did not load: " + Native.loadError());
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         boolean bundle = lower.endsWith(".apks") || lower.endsWith(".xapk") || lower.endsWith(".apkm") || isBundle(file);
-        File staging = new File(files, "apps/.staging");
-        Files.deleteTree(staging);
-        staging.mkdirs();
+        File staging = newStaging();
         File apk = new File(staging, "base.apk");
         File splits = new File(staging, "splits");
         if (bundle) {
@@ -172,6 +172,28 @@ final class Library {
                 in.close();
             }
         }
+        return finishInstall(staging);
+    }
+
+    /** An APK read from a stream -- one that Megler's own APK brings (installBundled) -- added to the library as installFile adds one. */
+    String installApk(InputStream in) throws IOException {
+        if (!core()) throw new IOException("Megler's core did not load: " + Native.loadError());
+        File staging = newStaging();
+        Files.copyTo(in, new File(staging, "base.apk"));
+        return finishInstall(staging);
+    }
+
+    private File newStaging() {
+        File staging = new File(files, "apps/.staging");
+        Files.deleteTree(staging);
+        staging.mkdirs();
+        return staging;
+    }
+
+    /** The APK in `staging` (base.apk, splits/) read by the core and moved into its app's folder. */
+    private String finishInstall(File staging) throws IOException {
+        File apk = new File(staging, "base.apk");
+        File splits = new File(staging, "splits");
         JSONObject report = json(Native.apkReport(apk.getPath(), splits.isDirectory() ? splits.getPath() : null));
         if (!report.optBoolean("ok")) throw new IOException(report.optString("error", "this is not an APK Megler can read"));
         String pkg = report.optString("package");
@@ -239,32 +261,211 @@ final class Library {
         }
     }
 
-    /** Installs the Android root out of a root pack (a ZIP of root/: tools/build-android-root.sh). Long. */
-    int installRoot(Uri uri) throws IOException {
-        InputStream in = context.getContentResolver().openInputStream(uri);
-        if (in == null) throw new IOException("the file cannot be opened");
+    // ------------------------------------------------------------- root
+
+    /*
+     * The Android root comes in Megler's own APK, as assets/root/ (tools/build-android-apk.sh), and is unpacked from it into
+     * files/root at the first start and after an update that brings another root: the core opens its files by their paths.
+     * assets/root/megler-root.txt says which root it is (its ABI and a digest of its files); the unpacked root keeps a copy.
+     */
+    private static final String ROOT_ASSETS = "assets/root/";
+    private static final String ROOT_STAMP = "megler-root.txt";
+
+    /** What unpackRoot and installBundled have done so far, for a dialog: what (null: the root), and how far of how much. */
+    interface Progress {
+        void at(String what, int done, int total);
+    }
+
+    private File apkFile() { return new File(context.getApplicationInfo().sourceDir); }
+
+    /** The stamp of the root this APK carries; null where it carries none. */
+    String bundledRootStamp() {
+        ZipFile z = null;
+        try {
+            z = new ZipFile(apkFile());
+            ZipEntry e = z.getEntry(ROOT_ASSETS + ROOT_STAMP);
+            if (e == null) return null;
+            InputStream in = z.getInputStream(e);
+            try {
+                return new String(Files.readAll(in), "UTF-8");
+            } finally {
+                in.close();
+            }
+        } catch (IOException e) {
+            return null;
+        } finally {
+            if (z != null) try { z.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /** Whether the root in files/root is the one this APK carries (or, where it carries none, whether there is one). */
+    boolean rootCurrent() {
+        String want = bundledRootStamp();
+        if (want == null) return hasRoot();
+        return hasRoot() && want.equals(Files.readText(new File(rootDir(), ROOT_STAMP)));
+    }
+
+    /** Unpacks the APK's root into files/root, in place of what was there. Long: some thousands of files. */
+    int unpackRoot(Progress progress) throws IOException {
         File staging = new File(files, "root.new");
         Files.deleteTree(staging);
-        int n;
+        staging.mkdirs();
+        String base = staging.getCanonicalPath() + File.separator;
+        ZipFile z = new ZipFile(apkFile());
+        int n = 0;
         try {
-            n = Files.unzip(in, staging);
+            List<ZipEntry> entries = new ArrayList<ZipEntry>();
+            for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements();) {
+                ZipEntry e = en.nextElement();
+                if (!e.isDirectory() && e.getName().startsWith(ROOT_ASSETS)) entries.add(e);
+            }
+            if (entries.isEmpty()) throw new IOException("this APK carries no Android root");
+            for (ZipEntry e : entries) {
+                File f = new File(staging, e.getName().substring(ROOT_ASSETS.length()));
+                if (!f.getCanonicalPath().startsWith(base)) continue;
+                InputStream in = z.getInputStream(e);
+                try {
+                    Files.copyTo(in, f);
+                } finally {
+                    in.close();
+                }
+                n++;
+                if (progress != null && (n % 25 == 0 || n == entries.size())) progress.at(null, n, entries.size());
+            }
         } finally {
-            in.close();
+            z.close();
         }
-        // A pack may hold the root itself or a folder with it.
-        File top = staging;
-        if (!new File(top, "framework").isDirectory()) {
-            File[] kids = staging.listFiles();
-            if (kids != null && kids.length == 1 && new File(kids[0], "framework").isDirectory()) top = kids[0];
-        }
-        if (!new File(top, "framework").isDirectory()) {
+        if (!new File(staging, "framework").isDirectory()) {
             Files.deleteTree(staging);
-            throw new IOException("this is not a root pack: it has no framework/");
+            throw new IOException("the APK's root has no framework/");
         }
         Files.deleteTree(rootDir());
-        if (!top.renameTo(rootDir())) throw new IOException("cannot move the root into place");
-        Files.deleteTree(staging);
+        if (!staging.renameTo(rootDir())) throw new IOException("cannot move the root into place");
         return n;
+    }
+
+    // ------------------------------------------------- what Megler's APK brings
+
+    /*
+     * Google's apps and Android's own Settings come in Megler's APK as they come in Megler's Windows package
+     * (tools/build-android-apk.sh, assets/bundled/; app/Megler/shell/BundledApks.cpp, ui/AndroidSettings.cpp there):
+     *
+     *   services/gsf/GoogleServicesFramework.apk  Google Services Framework, for every app (megler_run_config.gsf_apk_path):
+     *                                             files/services/gsf, not an app of the library (it has no activity)
+     *   services/microg/GmsCore.apk               microG's Google Play services, for the apps set to them (Profile "gms"):
+     *                                             files/services/microg
+     *   apps/*.apk                                Google Play services, Google Play Store, Android's Settings and the demos:
+     *                                             added to the library, once each
+     *
+     * bundled.txt keeps what was done, an entry and its CRC-32 a line: an app the user removes is not put back, until a
+     * Megler brings another version of it; a service is copied again where Megler brings another.
+     */
+    private static final String BUNDLED = "assets/bundled/";
+
+    File gsfApk() {
+        File f = new File(files, "services/gsf/GoogleServicesFramework.apk");
+        return f.isFile() ? f : null;
+    }
+
+    File microgApk() {
+        File f = new File(files, "services/microg/GmsCore.apk");
+        return f.isFile() ? f : null;
+    }
+
+    private File bundledStamp() { return new File(files, "bundled.txt"); }
+
+    private java.util.Map<String, String> bundledDone() {
+        java.util.Map<String, String> done = new java.util.HashMap<String, String>();
+        for (String line : Files.readText(bundledStamp()).split("\n")) {
+            int sp = line.lastIndexOf(' ');
+            if (sp > 0) done.put(line.substring(0, sp), line.substring(sp + 1).trim());
+        }
+        return done;
+    }
+
+    /** The APKs Megler's APK brings that are not done here yet (their entries in it). */
+    List<ZipEntry> bundledPending(ZipFile z) {
+        java.util.Map<String, String> done = bundledDone();
+        List<ZipEntry> out = new ArrayList<ZipEntry>();
+        for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements();) {
+            ZipEntry e = en.nextElement();
+            String name = e.getName();
+            if (e.isDirectory() || !name.startsWith(BUNDLED) || !name.endsWith(".apk")) continue;
+            String rel = name.substring(BUNDLED.length());
+            String crc = Long.toHexString(e.getCrc());
+            if (crc.equals(done.get(rel)) && (!rel.startsWith("services/") || new File(files, rel).isFile())) continue;
+            out.add(e);
+        }
+        // (Google Play services before the apps that want them, the services first of all.)
+        Collections.sort(out, new Comparator<ZipEntry>() {
+            @Override public int compare(ZipEntry a, ZipEntry b) { return rank(a.getName()) - rank(b.getName()); }
+        });
+        return out;
+    }
+
+    private static int rank(String entry) {
+        if (entry.contains("/services/")) return 0;
+        if (entry.endsWith("/PrebuiltGmsCore.apk")) return 1;
+        if (entry.endsWith("/Phonesky.apk")) return 2;
+        if (entry.endsWith("/AndroidSettings.apk")) return 3;
+        return 4;
+    }
+
+    /** Whether Megler's APK brings anything not done here yet. */
+    boolean bundledWanted() {
+        ZipFile z = null;
+        try {
+            z = new ZipFile(apkFile());
+            return !bundledPending(z).isEmpty();
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (z != null) try { z.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /** What Megler's APK brings, put in place: the services copied, the apps added to the library. The names of what failed. */
+    List<String> installBundled(Progress progress) throws IOException {
+        List<String> failed = new ArrayList<String>();
+        ZipFile z = new ZipFile(apkFile());
+        try {
+            List<ZipEntry> pending = bundledPending(z);
+            int i = 0;
+            for (ZipEntry e : pending) {
+                String rel = e.getName().substring(BUNDLED.length());
+                String crc = Long.toHexString(e.getCrc());
+                String name = rel.substring(rel.lastIndexOf('/') + 1);
+                if (progress != null) progress.at(name, ++i, pending.size());
+                InputStream in = z.getInputStream(e);
+                try {
+                    if (rel.startsWith("services/")) {
+                        File target = new File(files, rel), part = new File(files, rel + ".part");
+                        Files.copyTo(in, part);
+                        target.delete();
+                        if (!part.renameTo(target)) throw new IOException("cannot move " + rel + " into place");
+                    } else {
+                        installApk(in);
+                    }
+                    bundledMark(rel, crc);
+                } catch (IOException x) {
+                    failed.add(name + ": " + x.getMessage());
+                    android.util.Log.w("Megler", "bundled " + rel + ": " + x);
+                } finally {
+                    in.close();
+                }
+            }
+        } finally {
+            z.close();
+        }
+        return failed;
+    }
+
+    private void bundledMark(String rel, String crc) throws IOException {
+        java.util.Map<String, String> done = bundledDone();
+        done.put(rel, crc);
+        StringBuilder b = new StringBuilder();
+        for (java.util.Map.Entry<String, String> d : done.entrySet()) b.append(d.getKey()).append(' ').append(d.getValue()).append('\n');
+        Files.writeText(bundledStamp(), b.toString());
     }
 
     // ------------------------------------------------------------ slots

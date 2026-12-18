@@ -5,7 +5,9 @@ a framework that answers as Android 14 (API 34) ([ARCHITECTURE.md](ARCHITECTURE.
 that needs the system under it to be Windows. On an Android phone it needs nothing of the phone's Android either but its
 Linux kernel, its screen, its sound and its keyboard -- so an app made for Android 14 can run on a phone of Android
 4.4, with the framework, the C library and the ELF features of Android 14 that the phone's own Android does not have.
-(The core is tested on Android's bionic here; the shell has not run on a phone yet: "Proven" below.)
+(It has run on a phone: an Xperia Z Ultra of Android 5.1.1, 32-bit ARM, Linux 3.4, where the core's own tests pass whole,
+a Java app draws and takes touches, and Google Play Store 53.7 -- an app for Android 14 alone -- comes to its sign-in:
+"Proven" below.)
 
 This document says how, and what of it is **proven** (built, tested here) and what is only **expected** until it has run
 on a phone.
@@ -42,7 +44,7 @@ shell.
 │   droid_jni.c     input, keyboard, links, permissions, lifecycle          │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ app/MeglerDroid/java: an ordinary Android app (minSdk 19, target 23)       │
-│   LibraryActivity  the apps; Add app; Install Android root; Self-test     │
+│   LibraryActivity  the apps; Add app; Self-test; unpacks the root         │
 │   PlayerActivity   one app in one process (:app0..:app3)                  │
 │   ProfileActivity  how each app is run (Profile)                          │
 │   HostGfx          android.graphics behind megler_gfx_host                │
@@ -71,7 +73,12 @@ The host layer is the POSIX one the tests already run on (`host/mg_host_posix.c`
   `strcpy` whose end was used into `stpcpy`, which 4.4 lacks.
 - **Shared memory.** `memfd_create` is Linux 3.17's; most phones of Android 4.4 to 6 have 3.4 or 3.10. There the
   core's sections are ashmem (`ASharedMemory_create` from 8.0, `/dev/ashmem` before), whose private views are not
-  copies of the region: `mg_section_map_private` copies it into anonymous memory instead.
+  copies of the region but anonymous memory: `mg_section_map_private` copies the region into it, taking its address
+  first (the view it copies from had gone to that very address, just given back). Such a copy is the region as it was
+  when mapped, so the loader's libraries' code shared between copies and filled as it is touched (`ld/mg_ld_text.c`)
+  cannot be views there: `mg_section_code_views` says no, and each copy of a library keeps its code of its own, as the
+  flag `ld-private-copies` has it (the Xperia Z Ultra's self-test called a library's constructor at the file's address
+  before that).
 - **The words the patched guest code reads.** The linker rewrites a library's reads of its thread pointer
   (`mrc p15, 0, rX, c13, c0, 3`; `mrs Xt, TPIDR_EL0`; `%fs:`/`%gs:`) into loads from a fixed offset of the host's
   thread pointer ([ARCHITECTURE.md](ARCHITECTURE.md), "The thread pointer"). On Linux the three words there are
@@ -92,6 +99,19 @@ The host layer is the POSIX one the tests already run on (`host/mg_host_posix.c`
   not change it before API 21, and the kernel's OFD locks take a `flock64` alone through `fcntl64`: they were refused,
   and two connections of one process to a database did not see each other's locks. The 64-bit structure is named
   there (`mg_flock`).
+- **File locks on a kernel before 3.15.** OFD locks are Linux 3.15's. Without them the per-process kind binds other
+  processes alone, and closing any descriptor of a file lets go of all the process's locks on it: two connections of
+  one process to a database did not see each other's locks, and one's close dropped the other's -- a database spoilt
+  waiting to happen. There the host keeps a book of its own holders, by file and by `mg_file`: the book decides between
+  them, the kernel gets their union for the other processes, and a close gives back to the kernel what the others hold
+  (`held_lock`). `-DMG_TEST_PROCESS_LOCKS` (`MEGLER_CFLAGS`) makes a test build use it on any kernel: the core's tests
+  pass whole so under qemu-arm (11956 checks), and on the Xperia Z Ultra's 3.4 itself.
+- **Names.** The host's resolver on bionic was the core's own, /etc/hosts and /etc/resolv.conf's name servers, as the
+  tests under qemu need on plain Linux; a phone has neither file, its name servers are netd's, and every name was
+  `EAI_AGAIN` there (VK said it had no network). Where netd is (`/dev/socket/dnsproxyd`), bionic's own `getaddrinfo`
+  answers; the name servers an app is told of (`LinkProperties.getDnsServers`, Chromium's DnsConfig) are `net.dns1`..
+- **`SO_REUSEPORT` on a kernel before 3.9**: refused there (`ENOPROTOOPT`). It is kept as asked, and a datagram socket
+  shares its port by `SO_REUSEADDR`, as Linux's UDP does with it and as the Windows host does (issue #90).
 - **Stopping a thread on 32-bit bionic.** The collector stops a thread by a real-time signal and lets it go on by
   another (`mg_thread_suspend`); its handler waits with every other signal held back. 32-bit bionic's `sigset_t` is 32
   bits before API 28 and its `SIGRTMIN` is 35: `sigfillset` held back neither, the signal that lets the thread go on
@@ -139,6 +159,20 @@ app asks (MEGLER_ORIENTATION_* are Android's numbers); the bars; the screen kept
 browser, text shared through its chooser; another app started -- one of Megler's in its slot, one of the phone's as
 the phone starts it; an APK an app installs added to Megler's library; permissions by the profile.
 
+**Android's BlendModes past PorterDuff's** -- COLOR_DODGE, COLOR_BURN, HARD_LIGHT, SOFT_LIGHT, DIFFERENCE, EXCLUSION, HUE,
+SATURATION, COLOR, LUMINOSITY, megler.h's 19 to 28 -- were SRC_OVER to every shell (the framework gave them all 3): VK's
+frosted text field, white with two of them over it, was a dark grey slab. They have their numbers now, and a shell says
+which it draws (`megler_gfx_host.blend_max`; the Windows shell, which leaves it 0, is given SRC_OVER for them as before).
+From Android 10 they are the phone's own (`Paint.setBlendMode`); before it android.graphics has none, so HostGfx draws
+such a call into a bitmap of its own, puts it on what is under it by the core's formulas (`mg_gfx_blend_pixel`, the W3C's)
+and writes it back through the clip -- and to read what is under a layer, every layer there is a bitmap of its own.
+**Blurred layers** (`save_layer_blur`: a view's `RenderEffect.createBlurEffect`) are a bitmap of their own on every
+Android, blurred at their restore (three box blurs an axis): VK's soft light over its buttons was a sharp white half.
+
+The flag `trace-gfx-host` (in an app's flags) says every call of the drawing contract in logcat, tag MeglerGfx, with what
+it is given; `--debuggable` builds an APK whose files `adb shell run-as org.megler.droid` reads and writes (an app's
+megler.log, its flags), for looking into an app on a phone.
+
 **OpenGL ES** (`droid_jni.c`, `host_gl`): the phone's own `libEGL.so` and `libGLESv2.so` are the app's, given to the
 core through the hook its tests use for their stand-in (`mg_egl_set_provider`). They are of the app's ABI, so the core's
 wrappers call them as they are. The core takes an EGL that is not ANGLE's the way it takes Mesa's on a Windows phone
@@ -147,9 +181,34 @@ turns, and -- no Direct3D texture to share here -- each frame read back and comp
 `present_pixels`. Slower than a SurfaceView of its own would be (below, "What is left"), and a profile's lower resolution
 makes it cheaper. The profile's `gles` "none" leaves it out for a phone whose driver ends the app.
 
-**The Android root** Java apps run on is not in the APK (it is some 100 MB, 180 with Chromium's WebView): it is a
-pack, `tools/build-android-root.sh <abi> [--no-webview]`, which Megler installs from the phone's storage
-(Install Android root). An app of native code alone (a NativeActivity) needs none.
+**One APK holds everything**: the shell, the core of its ABI, the self-test's code and **the Android root** Java apps
+run on (libcore, the framework, fonts, ICU, Chromium's WebView: some 185 MB, 100 without the WebView), as
+`assets/root/`. Megler unpacks the root into `files/root` at its first start, with a dialog (some thousands of files,
+a minute or two on an old phone), and again after an update that brings another root: `assets/root/megler-root.txt`
+says which root it is (its ABI and a digest of its files' names, sizes and times), and the unpacked root keeps a copy
+(`Library.rootCurrent`, `unpackRoot`). So there is one APK for each ABI, `MeglerDroid-<abi>.apk`: the root's
+libraries are the ABI's, and an APK of all four would carry four roots. The core opens the root's files by their
+paths, so they are unpacked rather than read from the APK: the phone keeps both (the APK and its unpacked root).
+
+**And the apps Megler's Windows package brings** (`tools/build-appx.sh`: `bitgapps`, `platform-apps`, `demo`), in
+`assets/bundled/`, put in place after the root at the first start (`Library.installBundled`), each once:
+
+| In the APK | On the phone | What it is for |
+|---|---|---|
+| `apps/PrebuiltGmsCore.apk` | an app of the library | Google Play services, Google's own, of the ABI's variant (`tools/bitgapps-check.py`) |
+| `apps/Phonesky.apk` | an app of the library | Google Play Store |
+| `apps/AndroidSettings.apk` | an app of the library | Android's own Settings (AOSP 9's: `tools/android9-unpack.sh settings`), a platform app the framework answers |
+| `apps/megler-demo.apk`, `apps/demo-*.apk` | apps of the library | the demos: the native one, and the Java test apps (hello, demos, gl, data, network, webview) |
+| `services/gsf/GoogleServicesFramework.apk` | `files/services/gsf` | Google Services Framework, given to every app (`megler_run_config.gsf_apk_path`); no activity, so no app of the library |
+| `services/microg/GmsCore.apk` | `files/services/microg` | microG's Google Play services, for the apps set to them |
+
+`files/bundled.txt` keeps what was done, an entry and its CRC-32 a line: an app the user removes is not put back until a
+Megler brings another version of it, as on Windows. Which Google Play services an app is given is the Windows player's
+choice (`player/Session.cpp`, here `PlayerActivity`): Google's own (the library's app, with its splits) where the profile
+says Google's own, the default, and they are in the library; else microG's; none where the profile says none. Google
+Play Store always has Google's own: with microG's its front page has no Android ID. The APK is then some 700 MB for
+`armeabi-v7a` (the root 185, Google Play services 260, Play Store 110, microG 110, Settings 45): `--no-google`,
+`--no-settings`, `--no-demo` and `--no-webview` leave parts out.
 
 ### Profiles
 
@@ -170,7 +229,7 @@ setting, "own setting for this app", and a setting without it follows the global
 | `jit` | compile hot Java code | the flag `no-jit` |
 | `memory` | the memory it is told the phone has | the flag `memory-<MB>` |
 | `fastCores` | its busy threads on the big cores | the flag `fast-cores` |
-| `gms` | microG, where it is one of Megler's apps (`com.google.android.gms`) | `megler_run_config.gms_apk_path` |
+| `gms` | Google Play services: Google's own (the default; the library's app Megler brings), microG's, or none | `megler_run_config.gms_apk_path`, `gms_splits_dir`; Google Services Framework always (`gsf_apk_path`) |
 | `permissions` | grant every group, ask (remembered per app), deny | `megler_system_host.permission` |
 | `flags` | any of the core's flags, one a line | files in the data folder's `flags/` |
 
@@ -181,11 +240,14 @@ put there by hand.
 
 ```bash
 bash tools/build-android.sh lib armeabi-v7a        # build/android/armeabi-v7a/libmegler.so, for Android 4.4 and later
-bash tools/build-android.sh apk                    # every ABI's library, then build/android/MeglerDroid.apk
+bash tools/build-android.sh apk armeabi-v7a        # its library, then build/android/MeglerDroid-armeabi-v7a.apk
+bash tools/build-android.sh apk                    # the same for armeabi-v7a and arm64-v8a
+bash tools/build-android.sh apk x86 --no-webview   # without Chromium's WebView (--no-root: without the root)
+bash tools/build-android.sh apk armeabi-v7a --bitgapps BiTGApps.zip --gms gms-armeabi-v7a.apk \
+  --play-store vending.apk --microg microg.apk      # Google's APKs named (else MEGLER_GOOGLE_APKS, MEGLER_BITGAPPS)
 bash tools/build-android.sh tests armeabi-v7a      # the core's tests on the same build, under qemu-arm in WSL
 MEGLER_ANDROID_SYSTEM=~/android9img/root \
   bash tools/build-android.sh tests arm64-v8a      # the same on a real Android's own linker and bionic (see below)
-bash tools/build-android-root.sh armeabi-v7a       # build/android/megler-root-armeabi-v7a.zip
 ```
 
 A real Android's bionic for the tests is in the SDK's emulator images: in WSL,
@@ -200,10 +262,12 @@ on the phone itself.
 What they need: NDK r21e (`MEGLER_NDK`), LLVM (`MEGLER_LLVM`), an Android SDK with build-tools 29.0.3 and
 platforms/android-30 (`MEGLER_ANDROID_SDK`), a JDK 8 (`MEGLER_JDK`), and for the tests WSL with qemu-user. SQLite and
 libwebp go in where their sources are, as in the other builds (`MEGLER_SQLITE`, `MEGLER_WEBP`). The APK is signed with
-a debug key made in `build/android` unless `MEGLER_ANDROID_KEYSTORE` names another.
+a debug key made in `build/android` unless `MEGLER_ANDROID_KEYSTORE` names another. The roots are
+`tools/dvm-android-root.sh [--abi <abi>]`'s, in `build/android9` (`root` for `armeabi-v7a`, `root-<abi>`), or that of the
+repository's main checkout for a worktree, or `MEGLER_ANDROID_ROOTS`.
 
-On the phone: install `MeglerDroid.apk`, copy the root pack of its ABI to it, Megler › Install Android root, then Add
-app.
+On the phone: install `MeglerDroid-<abi>.apk` of its ABI (`adb shell getprop ro.product.cpu.abi`), start Megler and let
+it unpack its root and install what it brings; Google Play Store is then in its library, and Add app takes any other.
 
 ## Proven
 
@@ -214,7 +278,12 @@ app.
 | The same tests on `armeabi-v7a` (API 19's headers, the NDK's static libc of Android 10's layout) under qemu-arm | **11916 of 11916 checks pass**, the words in TPIDRURW's block. Getting there found the three 32-bit bionic fixes above: the SQLite lock tests (`flock64`), the thread-pointer words (TPIDRURW, after the keys' values were out of reach), and the thread stopped for ever (`sigset_t`) |
 | The APK: aapt2, d8 for API 19, zipalign, apksigner | **builds and verifies** (`apksigner verify --min-sdk-version 19`) |
 | The thread-pointer words found through pthread keys, on a real Android's bionic | **proven on Android 9's own** linker and libc (arm64, out of the SDK's emulator image, run under qemu-aarch64 with `-L`): +112, +128, +144 from the thread pointer, the same on a new thread; its `getifaddrs`, `pthread_condattr_setclock` and `memfd_create` taken. On the NDK's static libc (Android 10's layout) the keys are out of reach on 32-bit ARM, and TPIDRURW's block is used |
-| Anything on a phone: drawing through Skia, the window, sound, input, the keyboard | **not run yet**: no phone or emulator of an old Android was at hand. The first things to look at: the Self-test (Library › Self-test, which runs the core's own checks in a slot's process), then a small Java app |
+| **The core's tests on a phone**: an Xperia Z Ultra (C6833), Android 5.1.1 (API 22), 32-bit ARM, Linux 3.4: Library › Self-test, in a slot's process, out of the APK | **11873 of 11873 checks pass** (2 groups left out: the shared code of libraries, which ashmem cannot have). Getting there found what qemu on a later kernel could not: file locks without OFD (3.15), `SO_REUSEPORT` (3.9), ashmem's private views and the loader's texts (no memfd, 3.17), the linker missing from the APK's self-test files; and the self-test crashed the process before the texts were left out |
+| The shell on that phone: the library, its menu, the profile editor, the root unpacked from the APK (213 files in some 5 s), Google's apps, Settings and the demos put in the library from it (12 APKs, some 50 s), the self-test's screen | **runs** |
+| A Java app through it on that phone (the demo Hello): its views drawn by the phone's Skia, its SurfaceView, the window, a touch on its button | **runs**: its first frame 1.49 s after its start, the JIT at work. A fresh slot's process ended at once before: a native method called before the core was loaded (`PlayerActivity` loads it first now) |
+| Google Play Store 53.7 (`minSdk` 34) on that phone, with Google's own Google Play services 26.41 and Google Services Framework | **comes to its sign-in page**, in the phone's language; signing in not tried |
+| VK 10.3 (`minSdk` 28), added from its APK: its sign-in screen | **as on Android**: its frosted field (COLOR_DODGE), its buttons' light (a blurred layer), the field's hint and text, the network. It found five things: the resolver, the BlendModes, the blur, and two of the framework's own -- its layouts read their paddings through getters an app may override (`LinearLayout`, `FrameLayout`, `RelativeLayout`...: VK's field row hands its padding to its field, which was then squeezed to 48 px) and TextView clipped its text to the box inside its paddings, where Android clips from its top. Signing in not tried |
+| Sound, the keyboard's own languages, OpenGL ES, other apps | **not tried yet** |
 
 ## What is left
 
@@ -228,4 +297,9 @@ app.
 - **The file picker** (`megler_system_host.pick`): the phone's `ACTION_GET_CONTENT`, its files copied into the app's
   storage.
 - **Installs from inside an app in several APKs** (a session's folder): only a single APK is taken now.
-- **A phone of each kind**: 4.4 on 32-bit ARM (the oldest), 5.x and 6.x with ashmem, 7.x..9 on 64-bit.
+- **A phone of each kind**: 4.4 on 32-bit ARM (the oldest), 6.x, 7.x..9 on 64-bit (5.1 on 32-bit ARM: above).
+- **Google Play services' own databases** (`/data/megler-services/com.google.android.gms/databases`) could not be opened
+  on the phone ("Cannot open database"): not looked into yet.
+- **Addresses on a 32-bit phone**: an app's process is cut up by ART's spaces and the zygote's libraries before the core
+  maps anything, and mappings at random addresses lie 1 to 1.3 GB apart there (the self-test says it, not checks it):
+  a reservation of the core's own at the start would keep them together.

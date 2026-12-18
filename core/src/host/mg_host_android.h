@@ -71,6 +71,15 @@ intptr_t mg_android_slot_offset(int slot);
 /* How the words were placed, for the log. */
 const char *mg_android_slots_kind(void);
 
+/*
+ * Names, where this is a phone: bionic's getaddrinfo asks Android's netd (its socket /dev/socket/dnsproxyd), which knows the
+ * phone's networks and their name servers; a bionic program on plain Linux (the tests under qemu) has no netd, nor do
+ * Android's files of /etc. Whether netd is there; and the phone's name servers, net.dns1.. (until Android 8, which keeps
+ * them to netd), in their order, each once.
+ */
+bool mg_android_has_netd(void);
+int mg_android_dns_servers(char (*out)[48], int max);
+
 #if __ANDROID_API__ < 21
 #ifndef EPOLL_CLOEXEC
 #define EPOLL_CLOEXEC 02000000

@@ -9849,8 +9849,12 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             "taken for how to line up %u", sc[0], sc[1], sc[2], followed - followed0, lined - lined0);
         CHECK_INT(sc[2], 0);
         /* (Within half the gigabyte, where its random addresses spread over all of it, 1001 MB under qemu: the host's own
-           placement decides the rest, 141 MB to 259 there.) */
+           placement decides the rest, 141 MB to 259 there. Not on an Android phone, where the process is an app's, its
+           addresses cut up by ART's spaces and the zygote's libraries before the core's first mapping: the kernel puts
+           each in the highest hole it fits, 1003 MB to 1275 apart on an Xperia Z Ultra -- said, not checked.) */
+#if !defined(MG_HOST_ANDROID)
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
+#endif
     }
     {
         /*
@@ -11242,6 +11246,11 @@ static void test_shared_text(const char *libdir, const char *scratch)
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
         goto out;
     }
+    if (!mg_section_code_views()) {
+        /* (ashmem's, on an Android phone's kernel without memfd: its views are copies, and each copy keeps its code.) */
+        say("  (left out: a section's views do not run code here, or do not show what is filled in later -- mg_section_code_views)");
+        goto out;
+    }
     data[0] = file;
     sizes[0] = (u32)size;
     CHECK(stored_apk(apk, names, data, sizes, 1));
@@ -11481,6 +11490,11 @@ static void test_text_gap(const char *libdir, const char *scratch)
     if (!file) {
         say("  (no libt_text16k.so in %s: tools/build-guest.sh makes it)", libdir);
         CHECK(file != NULL);
+        goto out;
+    }
+    if (!mg_section_code_views()) {
+        /* (ashmem's, on an Android phone's kernel without memfd: its views are copies, and each copy keeps its code.) */
+        say("  (left out: a section's views do not run code here, or do not show what is filled in later -- mg_section_code_views)");
         goto out;
     }
     for (k = 0; k < 2; k++) {

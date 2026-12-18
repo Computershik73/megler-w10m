@@ -15,8 +15,55 @@
 #include "droid_shell.h"
 
 #include <android/bitmap.h>
+#include <android/log.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* ------------------------------------------------------------ tracing */
+
+/*
+ * The flag trace-gfx-host (a file of that name in the app's data folder's flags, the profile's "flags"): every call the
+ * core makes here said in logcat (tag MeglerGfx), with what it is given -- canvases, matrices, clips, paints, shaders,
+ * images -- up to 20000 lines, to compare a picture that comes out wrong with what the app asked for.
+ */
+bool mg_flag(const char *name); /* (the core's) */
+static int g_trace = -1;
+static volatile int g_trace_left = 20000;
+
+static bool tracing(void)
+{
+    if (g_trace < 0) g_trace = mg_flag("trace-gfx-host") ? 1 : 0;
+    return g_trace > 0 && g_trace_left > 0;
+}
+
+static void trace(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, "MeglerGfx", fmt, ap);
+    va_end(ap);
+    __sync_fetch_and_sub(&g_trace_left, 1);
+}
+
+#define T(...) \
+    do { \
+        if (tracing()) trace(__VA_ARGS__); \
+    } while (0)
+/* A paint, said: colour, style and stroke, flags, blend, colour filter, shadow. */
+#define TP_FMT "paint{#%08x st%d w%.1f f%d bl%d cf%d:#%08x sh%.1f:#%08x ts%.1f}"
+#define TP(p) (unsigned)(p)->color, (p)->style, (p)->stroke_width, (p)->flags, (p)->blend, (p)->filter_mode, (unsigned)(p)->filter_color, \
+    (p)->shadow_radius, (unsigned)(p)->shadow_color, (p)->text_size
+
+static void trace_stops(const char *what, const uint32_t *colors, const float *positions, int count)
+{
+    char line[512];
+    int n = 0, i;
+    for (i = 0; i < count && n < (int)sizeof(line) - 32; i++)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " #%08x@%.3f", (unsigned)colors[i], positions ? positions[i] : -1.0f);
+    trace("%s stops%s", what, line);
+}
 
 typedef struct dcanvas {
     jobject surface; /* HostGfx.Surface */
@@ -27,7 +74,7 @@ typedef struct dcanvas {
 
 static jclass g_gfx, g_surface_class;
 static jfieldID f_bitmap;
-static jmethodID m_canvas_new, m_save, m_save_layer, m_restore, m_set_matrix, m_clip_rect, m_clip_path, m_draw_color, m_draw_shape,
+static jmethodID m_canvas_new, m_save, m_save_layer, m_save_layer_blur, m_restore, m_set_matrix, m_clip_rect, m_clip_path, m_draw_color, m_draw_shape,
     m_draw_path, m_draw_bitmap, m_draw_text, m_text_measure, m_text_metrics, m_text_bounds, m_text_break, m_text_widths,
     m_typeface_create, m_typeface_derive, m_typeface_from_data, m_shader_linear, m_shader_radial, m_shader_sweep, m_shader_bitmap,
     m_shader_matrix, m_image_size, m_image_decode, m_image_encode, m_new_bitmap;
@@ -264,6 +311,7 @@ static void *MEGLER_CB canvas_new(void *user, void *pixels, int width, int heigh
     (*env)->DeleteLocalRef(env, bitmap);
     /* What the memory holds is the canvas's picture to start with. */
     bitmap_copy(env, c->bitmap, c->memory, width, height, stride, true);
+    T("canvas_new %p %dx%d stride %d", (void *)c, width, height, stride);
     return c;
 }
 
@@ -286,6 +334,7 @@ static void canvas_end(dcanvas *c)
 static void MEGLER_CB canvas_free(void *user, void *canvas)
 {
     (void)user;
+    T("canvas_free %p", canvas);
     if (canvas) canvas_end((dcanvas *)canvas);
 }
 
@@ -294,6 +343,7 @@ static void MEGLER_CB flush(void *user, void *canvas)
     dcanvas *c = (dcanvas *)canvas;
     JNIEnv *env = droid_env();
     (void)user;
+    T("flush %p", canvas);
     if (c && env) bitmap_copy(env, c->bitmap, c->memory, c->width, c->height, c->stride, false);
 }
 
@@ -302,6 +352,7 @@ static void MEGLER_CB touched(void *user, void *canvas)
     dcanvas *c = (dcanvas *)canvas;
     JNIEnv *env = droid_env();
     (void)user;
+    T("touched %p", canvas);
     if (c && env) bitmap_copy(env, c->bitmap, c->memory, c->width, c->height, c->stride, true);
 }
 
@@ -311,6 +362,7 @@ static void MEGLER_CB save(void *user, void *canvas)
 {
     JNIEnv *env = droid_env();
     (void)user;
+    T("save %p", canvas);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_save, C(canvas));
     droid_check(env, "save");
 }
@@ -319,16 +371,30 @@ static void MEGLER_CB save_layer(void *user, void *canvas, const float *bounds, 
 {
     JNIEnv *env = droid_env();
     (void)user;
+    if (bounds) T("save_layer %p [%.1f %.1f %.1f %.1f] alpha %d blend %d", canvas, bounds[0], bounds[1], bounds[2], bounds[3], alpha, blend);
+    else T("save_layer %p unbounded alpha %d blend %d", canvas, alpha, blend);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_save_layer, C(canvas), (jboolean)(bounds != NULL), (jfloat)(bounds ? bounds[0] : 0),
                                  (jfloat)(bounds ? bounds[1] : 0), (jfloat)(bounds ? bounds[2] : 0), (jfloat)(bounds ? bounds[3] : 0), (jint)alpha,
                                  (jint)blend);
     droid_check(env, "saveLayer");
 }
 
+static void MEGLER_CB save_layer_blur(void *user, void *canvas, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
+{
+    JNIEnv *env = droid_env();
+    (void)user;
+    T("save_layer_blur %p %s alpha %d radii %.1f,%.1f%s", canvas, bounds ? "bounded" : "unbounded", alpha, radius_x, radius_y, clamp ? " clamp" : "");
+    (*env)->CallStaticVoidMethod(env, g_gfx, m_save_layer_blur, C(canvas), (jboolean)(bounds != NULL), (jfloat)(bounds ? bounds[0] : 0),
+                                 (jfloat)(bounds ? bounds[1] : 0), (jfloat)(bounds ? bounds[2] : 0), (jfloat)(bounds ? bounds[3] : 0), (jint)alpha,
+                                 (jfloat)radius_x, (jfloat)radius_y, (jboolean)clamp);
+    droid_check(env, "saveLayerBlur");
+}
+
 static void MEGLER_CB restore(void *user, void *canvas)
 {
     JNIEnv *env = droid_env();
     (void)user;
+    T("restore %p", canvas);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_restore, C(canvas));
     droid_check(env, "restore");
 }
@@ -337,6 +403,7 @@ static void MEGLER_CB set_matrix(void *user, void *canvas, const float *m)
 {
     JNIEnv *env = droid_env();
     (void)user;
+    T("set_matrix %p [%.3f %.3f %.3f %.3f %.1f %.1f]", canvas, m[0], m[1], m[2], m[3], m[4], m[5]);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_set_matrix, C(canvas), (jfloat)m[0], (jfloat)m[1], (jfloat)m[2], (jfloat)m[3], (jfloat)m[4],
                                  (jfloat)m[5]);
     droid_check(env, "setMatrix");
@@ -346,6 +413,7 @@ static void MEGLER_CB clip_rect(void *user, void *canvas, float l, float t, floa
 {
     JNIEnv *env = droid_env();
     (void)user;
+    T("clip_rect %p [%.1f %.1f %.1f %.1f] op %d", canvas, l, t, r, b, op);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_clip_rect, C(canvas), (jfloat)l, (jfloat)t, (jfloat)r, (jfloat)b, (jint)op);
     droid_check(env, "clipRect");
 }
@@ -355,6 +423,7 @@ static void MEGLER_CB clip_path(void *user, void *canvas, const float *path, int
     JNIEnv *env = droid_env();
     jfloatArray a = float_array(env, path, count);
     (void)user;
+    T("clip_path %p %d numbers fill %d op %d", canvas, count, fill, op);
     if (!a) return;
     (*env)->CallStaticVoidMethod(env, g_gfx, m_clip_path, C(canvas), a, (jint)count, (jint)fill, (jint)op);
     droid_check(env, "clipPath");
@@ -364,6 +433,7 @@ static void MEGLER_CB draw_color(void *user, void *canvas, uint32_t color, int b
 {
     JNIEnv *env = droid_env();
     (void)user;
+    T("draw_color %p #%08x blend %d", canvas, (unsigned)color, blend);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_color, C(canvas), (jint)color, (jint)blend);
     droid_check(env, "drawColor");
 }
@@ -371,6 +441,8 @@ static void MEGLER_CB draw_color(void *user, void *canvas, uint32_t color, int b
 static void shape(void *canvas, int kind, float l, float t, float r, float b, float rx, float ry, const megler_gfx_paint *p, void *shader)
 {
     JNIEnv *env = droid_env();
+    T("draw_%s %p [%.1f %.1f %.1f %.1f] r %.1f,%.1f " TP_FMT " shader %p", kind == 0 ? "rect" : kind == 1 ? "round_rect" : "oval", canvas, l, t, r,
+      b, rx, ry, TP(p), shader);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_shape, C(canvas), (jint)kind, (jfloat)l, (jfloat)t, (jfloat)r, (jfloat)b, (jfloat)rx,
                                  (jfloat)ry, PAINT_ARGS(p), (jobject)shader);
     droid_check(env, "drawShape");
@@ -400,6 +472,7 @@ static void MEGLER_CB draw_path(void *user, void *canvas, const float *path, int
     JNIEnv *env = droid_env();
     jfloatArray a = float_array(env, path, count);
     (void)user;
+    T("draw_path %p %d numbers fill %d " TP_FMT " shader %p", canvas, count, fill, TP(p), shader);
     if (!a) return;
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_path, C(canvas), a, (jint)count, (jint)fill, PAINT_ARGS(p), (jobject)shader);
     droid_check(env, "drawPath");
@@ -412,6 +485,8 @@ static void MEGLER_CB draw_bitmap(void *user, void *canvas, const megler_gfx_ima
     jobject bitmap;
     (void)user;
     if (!env || !image || !image->pixels) return;
+    T("draw_bitmap %p image %u v%u %dx%d [%.1f %.1f %.1f %.1f] -> [%.1f %.1f %.1f %.1f] " TP_FMT, canvas, (unsigned)image->id, (unsigned)image->version,
+      image->width, image->height, src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], TP(p));
     bitmap = image_bitmap(env, image, true);
     if (!bitmap) return;
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_bitmap, C(canvas), bitmap, (jfloat)src[0], (jfloat)src[1], (jfloat)src[2], (jfloat)src[3],
@@ -425,6 +500,8 @@ static bool MEGLER_CB draw_canvas(void *user, void *canvas, void *source, const 
     JNIEnv *env = droid_env();
     (void)user;
     if (!env || !source) return false;
+    T("draw_canvas %p from %p [%.1f %.1f %.1f %.1f] -> [%.1f %.1f %.1f %.1f] " TP_FMT, canvas, source, src[0], src[1], src[2], src[3], dst[0], dst[1],
+      dst[2], dst[3], TP(p));
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_bitmap, C(canvas), ((dcanvas *)source)->bitmap, (jfloat)src[0], (jfloat)src[1],
                                  (jfloat)src[2], (jfloat)src[3], (jfloat)dst[0], (jfloat)dst[1], (jfloat)dst[2], (jfloat)dst[3], PAINT_ARGS(p));
     return !droid_check(env, "drawCanvas");
@@ -437,6 +514,13 @@ static void MEGLER_CB draw_text(void *user, void *canvas, const uint16_t *text, 
     jcharArray a;
     (void)user;
     if (count <= 0) return;
+    if (tracing()) {
+        char t8[48];
+        int i;
+        for (i = 0; i < count && i < (int)sizeof(t8) - 1; i++) t8[i] = text[i] < 128 && text[i] >= 32 ? (char)text[i] : '?';
+        t8[i] = 0;
+        trace("draw_text %p \"%s\" (%d) at %.1f,%.1f " TP_FMT " typeface %p shader %p", canvas, t8, count, x, y, TP(p), typeface, shader);
+    }
     a = text_array(env, text, count);
     if (!a) return;
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_text, C(canvas), a, (jint)count, (jfloat)x, (jfloat)y, PAINT_ARGS(p), (jobject)typeface,
@@ -595,10 +679,17 @@ static void *MEGLER_CB shader_linear(void *user, float x0, float y0, float x1, f
     jfloatArray p = new_floats(env, positions, count);
     jobject s;
     (void)user;
+    void *made;
     s = (*env)->CallStaticObjectMethod(env, g_gfx, m_shader_linear, (jfloat)x0, (jfloat)y0, (jfloat)x1, (jfloat)y1, c, p, (jint)tile);
     (*env)->DeleteLocalRef(env, c);
     (*env)->DeleteLocalRef(env, p);
-    return droid_check(env, "shaderLinear") ? NULL : global(env, s);
+    made = droid_check(env, "shaderLinear") ? NULL : global(env, s);
+    if (tracing()) {
+        char what[96];
+        snprintf(what, sizeof(what), "shader_linear %p (%.1f,%.1f)-(%.1f,%.1f) tile %d", made, x0, y0, x1, y1, tile);
+        trace_stops(what, colors, positions, count);
+    }
+    return made;
 }
 
 static void *MEGLER_CB shader_radial(void *user, float cx, float cy, float radius, const uint32_t *colors, const float *positions, int count, int tile)
@@ -608,10 +699,17 @@ static void *MEGLER_CB shader_radial(void *user, float cx, float cy, float radiu
     jfloatArray p = new_floats(env, positions, count);
     jobject s;
     (void)user;
+    void *made;
     s = (*env)->CallStaticObjectMethod(env, g_gfx, m_shader_radial, (jfloat)cx, (jfloat)cy, (jfloat)radius, c, p, (jint)tile);
     (*env)->DeleteLocalRef(env, c);
     (*env)->DeleteLocalRef(env, p);
-    return droid_check(env, "shaderRadial") ? NULL : global(env, s);
+    made = droid_check(env, "shaderRadial") ? NULL : global(env, s);
+    if (tracing()) {
+        char what[96];
+        snprintf(what, sizeof(what), "shader_radial %p (%.1f,%.1f) r %.1f tile %d", made, cx, cy, radius, tile);
+        trace_stops(what, colors, positions, count);
+    }
+    return made;
 }
 
 static void *MEGLER_CB shader_sweep(void *user, float cx, float cy, const uint32_t *colors, const float *positions, int count)
@@ -637,7 +735,9 @@ static void *MEGLER_CB shader_bitmap(void *user, const megler_gfx_image *image, 
     if (!bitmap) return NULL;
     s = (*env)->CallStaticObjectMethod(env, g_gfx, m_shader_bitmap, bitmap, (jint)tile);
     (*env)->DeleteLocalRef(env, bitmap);
-    return droid_check(env, "shaderBitmap") ? NULL : global(env, s);
+    s = droid_check(env, "shaderBitmap") ? NULL : global(env, s);
+    T("shader_bitmap %p image %u %dx%d tile %d", (void *)s, (unsigned)image->id, image->width, image->height, tile);
+    return s;
 }
 
 static void MEGLER_CB shader_matrix(void *user, void *shader, const float *m)
@@ -645,6 +745,8 @@ static void MEGLER_CB shader_matrix(void *user, void *shader, const float *m)
     JNIEnv *env = droid_env();
     (void)user;
     if (!shader) return;
+    if (m) T("shader_matrix %p [%.3f %.3f %.3f %.3f %.1f %.1f]", shader, m[0], m[1], m[2], m[3], m[4], m[5]);
+    else T("shader_matrix %p none", shader);
     (*env)->CallStaticVoidMethod(env, g_gfx, m_shader_matrix, (jobject)shader, (jboolean)(m != NULL), (jfloat)(m ? m[0] : 1), (jfloat)(m ? m[1] : 0),
                                  (jfloat)(m ? m[2] : 0), (jfloat)(m ? m[3] : 0), (jfloat)(m ? m[4] : 1), (jfloat)(m ? m[5] : 0));
     droid_check(env, "shaderMatrix");
@@ -720,6 +822,155 @@ static bool MEGLER_CB image_encode(void *user, const void *pixels, int width, in
     return ok;
 }
 
+/* ------------------------------------------ BlendModes before Android 10 */
+
+/*
+ * Android's BlendModes past PorterDuff's (megler.h's 19..28) on an Android before 10, which has none of them: HostGfx draws
+ * what such a call draws into a bitmap of its own, and these put it on what is under it, by the core's formulas. Pixels
+ * are Android's ARGB_8888, R G B A in memory, premultiplied.
+ */
+void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o); /* (the core's) */
+
+static void store_pixel(uint8_t *p, const float *o)
+{
+    float a = o[0] > 0 ? (o[0] < 1 ? o[0] : 1) : 0;
+    int i;
+    for (i = 0; i < 3; i++) {
+        float c = o[i + 1] > 0 ? (o[i + 1] < a ? o[i + 1] : a) : 0;
+        p[i] = (uint8_t)(c * 255.0f + 0.5f);
+    }
+    p[3] = (uint8_t)(a * 255.0f + 0.5f);
+}
+
+/* HostGfx.blendPixels: src's pixels, times alpha / 255, put on dst's at (dx, dy) by `mode`; the result into src. */
+static void JNICALL n_blend_pixels(JNIEnv *env, jclass c, jobject src, jobject dst, jint dx, jint dy, jint mode, jint alpha)
+{
+    AndroidBitmapInfo si, di;
+    uint8_t *sp = NULL, *dp = NULL;
+    float k = (float)alpha / 255.0f;
+    uint32_t x, y;
+    (void)c;
+    if (AndroidBitmap_getInfo(env, src, &si) != ANDROID_BITMAP_RESULT_SUCCESS || AndroidBitmap_getInfo(env, dst, &di) != ANDROID_BITMAP_RESULT_SUCCESS)
+        return;
+    if (si.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || di.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return;
+    if (AndroidBitmap_lockPixels(env, src, (void **)&sp) != ANDROID_BITMAP_RESULT_SUCCESS || !sp) return;
+    if (AndroidBitmap_lockPixels(env, dst, (void **)&dp) != ANDROID_BITMAP_RESULT_SUCCESS || !dp) {
+        AndroidBitmap_unlockPixels(env, src);
+        return;
+    }
+    for (y = 0; y < si.height; y++) {
+        uint8_t *row = sp + (size_t)y * si.stride;
+        int Y = dy + (int)y;
+        for (x = 0; x < si.width; x++) {
+            uint8_t *p = row + x * 4;
+            int X = dx + (int)x;
+            float S[4], D[4] = { 0, 0, 0, 0 }, O[4];
+            if (X >= 0 && Y >= 0 && X < (int)di.width && Y < (int)di.height) {
+                const uint8_t *q = dp + (size_t)Y * di.stride + (size_t)X * 4;
+                D[0] = q[3] / 255.0f, D[1] = q[0] / 255.0f, D[2] = q[1] / 255.0f, D[3] = q[2] / 255.0f;
+            }
+            if (!p[3]) {
+                /* (Nothing drawn here: what was under it stays, as every one of these modes leaves it.) */
+                store_pixel(p, D);
+                continue;
+            }
+            S[0] = p[3] / 255.0f * k, S[1] = p[0] / 255.0f * k, S[2] = p[1] / 255.0f * k, S[3] = p[2] / 255.0f * k;
+            mg_gfx_blend_pixel(mode, S, D, O);
+            store_pixel(p, O);
+        }
+    }
+    AndroidBitmap_unlockPixels(env, dst);
+    AndroidBitmap_unlockPixels(env, src);
+}
+
+/*
+ * One pass of a box blur along a line of n pixels `step` apart (RGBA, premultiplied), its window 2r + 1 wide: what lies
+ * outside the line transparent, or with clamp its end pixel carried on. `tmp` holds n pixels.
+ */
+static void box_line(uint8_t *p, int n, int step, int r, bool clamp, uint8_t *tmp)
+{
+    uint32_t sum[4] = { 0, 0, 0, 0 }, w = (uint32_t)(2 * r + 1);
+    int i, k;
+    for (i = 0; i < n; i++) memcpy(tmp + i * 4, p + (size_t)i * step, 4);
+    for (k = -r; k <= r; k++) {
+        int j = k < 0 ? (clamp ? 0 : -1) : k >= n ? (clamp ? n - 1 : -1) : k;
+        if (j >= 0)
+            for (i = 0; i < 4; i++) sum[i] += tmp[j * 4 + i];
+    }
+    for (i = 0; i < n; i++) {
+        int in = i + r + 1, out = i - r;
+        int c;
+        uint8_t *d = p + (size_t)i * step;
+        for (c = 0; c < 4; c++) d[c] = (uint8_t)((sum[c] + w / 2) / w);
+        in = in >= n ? (clamp ? n - 1 : -1) : in;
+        out = out < 0 ? (clamp ? 0 : -1) : out;
+        for (c = 0; c < 4; c++) {
+            if (in >= 0) sum[c] += tmp[in * 4 + c];
+            if (out >= 0) sum[c] -= tmp[out * 4 + c];
+        }
+    }
+}
+
+/* The box's half width of each of three passes that come close to a Gaussian of `sigma` (W3C's filter effects). */
+static int box_radius(float sigma)
+{
+    float w = sqrtf(12.0f * sigma * sigma / 3.0f + 1.0f);
+    int r = (int)((w - 1.0f) / 2.0f + 0.5f);
+    return r < 0 ? 0 : r;
+}
+
+/* HostGfx.blurPixels: a Gaussian blur of the bitmap, three box blurs along each axis. */
+static void JNICALL n_blur_pixels(JNIEnv *env, jclass c, jobject bitmap, jfloat sigma_x, jfloat sigma_y, jboolean clamp)
+{
+    AndroidBitmapInfo bi;
+    uint8_t *bp = NULL, *tmp;
+    int rx = box_radius(sigma_x), ry = box_radius(sigma_y), pass;
+    uint32_t i;
+    (void)c;
+    if (AndroidBitmap_getInfo(env, bitmap, &bi) != ANDROID_BITMAP_RESULT_SUCCESS || bi.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return;
+    if ((!rx && !ry) || AndroidBitmap_lockPixels(env, bitmap, (void **)&bp) != ANDROID_BITMAP_RESULT_SUCCESS || !bp) return;
+    tmp = (uint8_t *)malloc((size_t)(bi.width > bi.height ? bi.width : bi.height) * 4);
+    if (tmp) {
+        for (pass = 0; pass < 3; pass++) {
+            if (rx)
+                for (i = 0; i < bi.height; i++) box_line(bp + (size_t)i * bi.stride, (int)bi.width, 4, rx, clamp != 0, tmp);
+            if (ry)
+                for (i = 0; i < bi.width; i++) box_line(bp + (size_t)i * 4, (int)bi.height, (int)bi.stride, ry, clamp != 0, tmp);
+        }
+        free(tmp);
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+}
+
+/* HostGfx.filterPixels: a colour filter of a BlendMode -- its colour (0xAARRGGBB, not premultiplied) put on each pixel drawn. */
+static void JNICALL n_filter_pixels(JNIEnv *env, jclass c, jobject bitmap, jint color, jint mode)
+{
+    AndroidBitmapInfo bi;
+    uint8_t *bp = NULL;
+    float S[4];
+    uint32_t x, y;
+    (void)c;
+    if (AndroidBitmap_getInfo(env, bitmap, &bi) != ANDROID_BITMAP_RESULT_SUCCESS || bi.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return;
+    if (AndroidBitmap_lockPixels(env, bitmap, (void **)&bp) != ANDROID_BITMAP_RESULT_SUCCESS || !bp) return;
+    S[0] = (float)(((uint32_t)color >> 24) & 255) / 255.0f;
+    S[1] = (float)(((uint32_t)color >> 16) & 255) / 255.0f * S[0];
+    S[2] = (float)(((uint32_t)color >> 8) & 255) / 255.0f * S[0];
+    S[3] = (float)((uint32_t)color & 255) / 255.0f * S[0];
+    for (y = 0; y < bi.height; y++) {
+        uint8_t *row = bp + (size_t)y * bi.stride;
+        for (x = 0; x < bi.width; x++) {
+            uint8_t *p = row + x * 4;
+            float D[4], O[4];
+            /* (Only what was drawn: the bitmap's empty pixels are outside the shape, where nothing is.) */
+            if (!p[3]) continue;
+            D[0] = p[3] / 255.0f, D[1] = p[0] / 255.0f, D[2] = p[1] / 255.0f, D[3] = p[2] / 255.0f;
+            mg_gfx_blend_pixel(mode, S, D, O);
+            store_pixel(p, O);
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+}
+
 /* ------------------------------------------------------ to the screen */
 
 /* With g_present_lock held: the canvas's Bitmap, or the part of it, on the screen. */
@@ -741,6 +992,7 @@ static bool MEGLER_CB present(void *user, void *canvas, int x, int y, int width,
     bool ok;
     (void)user;
     if (!env || !c) return false;
+    T("present %p %d,%d %dx%d", canvas, x, y, width, height);
     pthread_mutex_lock(&g_present_lock);
     if (g_shown != c) {
         /* (A canvas shown for the first time is shown whole.) */
@@ -794,6 +1046,7 @@ bool droid_gfx_init(JNIEnv *env)
     m_canvas_new = method(env, "canvasNew", "(II)" SURFACE);
     m_save = method(env, "save", "(" SURFACE ")V");
     m_save_layer = method(env, "saveLayer", "(" SURFACE "ZFFFFII)V");
+    m_save_layer_blur = method(env, "saveLayerBlur", "(" SURFACE "ZFFFFIFFZ)V");
     m_restore = method(env, "restore", "(" SURFACE ")V");
     m_set_matrix = method(env, "setMatrix", "(" SURFACE "FFFFFF)V");
     m_clip_rect = method(env, "clipRect", "(" SURFACE "FFFFI)V");
@@ -820,7 +1073,19 @@ bool droid_gfx_init(JNIEnv *env)
     m_image_decode = method(env, "imageDecode", "([BII)" BITMAP);
     m_image_encode = method(env, "imageEncode", "(" BITMAP "II)[B");
     m_new_bitmap = method(env, "newBitmap", "(II)" BITMAP);
-    return f_bitmap && m_canvas_new && m_save && m_save_layer && m_restore && m_set_matrix && m_clip_rect && m_clip_path && m_draw_color &&
+    {
+        static const JNINativeMethod natives[] = {
+            { "blendPixels", "(" BITMAP BITMAP "IIII)V", (void *)n_blend_pixels },
+            { "filterPixels", "(" BITMAP "II)V", (void *)n_filter_pixels },
+            { "blurPixels", "(" BITMAP "FFZ)V", (void *)n_blur_pixels },
+        };
+        if ((*env)->RegisterNatives(env, c, natives, 3) != 0) {
+            (*env)->ExceptionClear(env);
+            droid_err("HostGfx: its natives could not be registered");
+            return false;
+        }
+    }
+    return f_bitmap && m_canvas_new && m_save && m_save_layer && m_save_layer_blur && m_restore && m_set_matrix && m_clip_rect && m_clip_path && m_draw_color &&
            m_draw_shape && m_draw_path && m_draw_bitmap && m_draw_text && m_text_measure && m_text_metrics && m_text_bounds && m_text_break &&
            m_text_widths && m_typeface_create && m_typeface_derive && m_typeface_from_data && m_shader_linear && m_shader_radial &&
            m_shader_sweep && m_shader_bitmap && m_shader_matrix && m_image_size && m_image_decode && m_image_encode && m_new_bitmap;
@@ -836,6 +1101,7 @@ megler_gfx_host droid_gfx_host(void)
     h.touched = touched;
     h.save = save;
     h.save_layer = save_layer;
+    h.save_layer_blur = save_layer_blur;
     h.restore = restore;
     h.set_matrix = set_matrix;
     h.clip_rect = clip_rect;
@@ -870,5 +1136,7 @@ megler_gfx_host droid_gfx_host(void)
     /* (Not here, each optional: a blurred layer is drawn sharp; OpenGL ES frames and TextureViews are composed by the core
        and read back; Paint.getTextPath falls back on the run's box. canvas_discard is canvas_free: nothing is batched.) */
     h.canvas_discard = canvas_free;
+    /* (Android's BlendModes all: the device's own from Android 10, HostGfx's own blending before it.) */
+    h.blend_max = MEGLER_GFX_BLEND_LUMINOSITY;
     return h;
 }

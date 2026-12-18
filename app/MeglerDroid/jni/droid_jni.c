@@ -319,8 +319,9 @@ static jstring JNICALL n_bundle_unpack(JNIEnv *env, jclass c, jstring bundle, js
     return r;
 }
 
-static jboolean JNICALL n_run(JNIEnv *env, jclass c, jstring apk, jstring splits, jstring root, jstring apps, jstring gms_apk, jint width,
-                              jint height, jint dpi, jint rotation, jobjectArray fonts, jboolean host_gles)
+static jboolean JNICALL n_run(JNIEnv *env, jclass c, jstring apk, jstring splits, jstring root, jstring apps, jstring gms_apk,
+                              jstring gms_splits, jstring gsf_apk, jint width, jint height, jint dpi, jint rotation, jobjectArray fonts,
+                              jboolean host_gles)
 {
     static megler_run_config cfg; /* (kept: the core reads it while the app runs) */
     static megler_host_font font_list[16];
@@ -331,7 +332,11 @@ static jboolean JNICALL n_run(JNIEnv *env, jclass c, jstring apk, jstring splits
     cfg.splits_dir = utf(env, splits);
     cfg.android_root = utf(env, root);
     cfg.apps_dir = utf(env, apps);
+    /* Google Play services (Google's own as an app of Megler's, or microG's published service) and their splits, and Google
+       Services Framework: the shell's choice (PlayerActivity.services), as the Windows player makes it. */
     cfg.gms_apk_path = utf(env, gms_apk);
+    cfg.gms_splits_dir = utf(env, gms_splits);
+    cfg.gsf_apk_path = utf(env, gsf_apk);
     cfg.width = width;
     cfg.height = height;
     cfg.density_dpi = dpi;
@@ -555,7 +560,8 @@ static const JNINativeMethod g_methods[] = {
     { "apkReport", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", (void *)n_apk_report },
     { "apkIcon", "(Ljava/lang/String;Ljava/lang/String;)[B", (void *)n_apk_icon },
     { "bundleUnpack", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)Ljava/lang/String;", (void *)n_bundle_unpack },
-    { "run", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII[Ljava/lang/String;Z)Z", (void *)n_run },
+    { "run", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII[Ljava/lang/String;Z)Z",
+      (void *)n_run },
     { "lastError", "()Ljava/lang/String;", (void *)n_last_error },
     { "surfaceCreated", "(Landroid/view/Surface;)V", (void *)n_surface_created },
     { "surfaceDestroyed", "()V", (void *)n_surface_destroyed },

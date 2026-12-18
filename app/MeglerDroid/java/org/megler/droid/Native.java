@@ -66,8 +66,8 @@ final class Native {
     static native String apkReport(String apk, String splitsDir);
     static native byte[] apkIcon(String apk, String splitsDir);
     static native String bundleUnpack(String bundle, String apk, String splitsDir, int densityDpi, String languages);
-    static native boolean run(String apk, String splitsDir, String root, String appsDir, String gmsApk, int width, int height, int densityDpi,
-                              int rotation, String[] fonts, boolean hostGles);
+    static native boolean run(String apk, String splitsDir, String root, String appsDir, String gmsApk, String gmsSplitsDir, String gsfApk,
+                              int width, int height, int densityDpi, int rotation, String[] fonts, boolean hostGles);
     static native String lastError();
     static native void surfaceCreated(android.view.Surface surface);
     static native void surfaceDestroyed();

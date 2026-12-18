@@ -83,6 +83,12 @@ public class PlayerActivity extends Activity implements Native.Host, SurfaceHold
             finish();
             return;
         }
+        // The core loaded before anything here can call it -- a touch, a key, Back, the check below -- each a native
+        // method that is no method until JNI_OnLoad has registered it (a fresh slot's process ended at Native.running()).
+        if (!Native.load(this)) {
+            fail(getString(R.string.error_core) + "\n" + Native.loadError());
+            return;
+        }
         if (runningPackage != null && !runningPackage.equals(pkg) && Native.loaded()) {
             // This slot's process runs another app: it is ended, and the app started again in a fresh one.
             Native.stop();
@@ -168,15 +174,29 @@ public class PlayerActivity extends Activity implements Native.Host, SurfaceHold
         Native.setLocale(locale.length() > 0 ? locale : java.util.Locale.getDefault().toString().replace('_', '-'));
         Native.setTimezone(java.util.TimeZone.getDefault().getID());
         library.writeLauncher();
-        // microG, where the profile asks for it and Megler has it as an app of its own (com.google.android.gms).
-        String gms = null;
-        if ("microg".equals(profile.str("gms")) && !"com.google.android.gms".equals(app.pkg)) {
-            Library.App g = library.app("com.google.android.gms");
-            if (g != null) gms = g.apk().getPath();
+        /*
+         * Google Play services, as the Windows player chooses them (player/Session.cpp): Google's own -- the app of the
+         * library Megler's APK brings (Library.installBundled), with its splits -- else microG's published ones, where the
+         * profile asks for microG or Google's own are not in the library; none where it asks for none. Google Play Store
+         * always Google's own: with microG's its front page has no Android ID ("Server error"). And Google Services
+         * Framework for every app.
+         */
+        String gms = null, gmsSplits = null;
+        boolean playStore = "com.android.vending".equals(app.pkg);
+        String want = playStore ? "google" : profile.str("gms");
+        Library.App google = library.app("com.google.android.gms");
+        File microg = library.microgApk(), gsf = library.gsfApk();
+        if ("google".equals(want) && google != null && google.apk().isFile()) {
+            gms = google.apk().getPath();
+            if (google.hasSplits()) gmsSplits = google.splits().getPath();
+        } else if (!"none".equals(want) && microg != null) {
+            gms = microg.getPath();
         }
+        android.util.Log.i("Megler", "player: Google Play services for " + app.pkg + ": " + (gms == null ? "none" : gms) +
+                                         (gsf == null ? "; no Google Services Framework" : ""));
         if (!Native.run(app.apk().getPath(), app.hasSplits() ? app.splits().getPath() : null, library.rootDir().getPath(),
-                        library.launcherDir().getPath(), gms, bufferWidth, bufferHeight, dpi, rotation(), Fonts.host(),
-                        !"none".equals(profile.str("gles")))) {
+                        library.launcherDir().getPath(), gms, gmsSplits, gsf != null ? gsf.getPath() : null, bufferWidth, bufferHeight,
+                        dpi, rotation(), Fonts.host(), !"none".equals(profile.str("gles")))) {
             fail(getString(R.string.error_start) + "\n" + Native.lastError());
         }
     }
@@ -689,7 +709,11 @@ public class PlayerActivity extends Activity implements Native.Host, SurfaceHold
                 File data = new File(getFilesDir(), "selftest");
                 Files.deleteTree(data);
                 data.mkdirs();
-                final File log = new File(data, "megler.log");
+                // (Its log where the phone's owner and adb can take it, Android/data/org.megler.droid/files, even when
+                // the self-test ends the process: else in its own folder.)
+                File ext = getExternalFilesDir(null);
+                final File log = ext != null && (ext.isDirectory() || ext.mkdirs()) ? new File(ext, "selftest.log") : new File(data, "megler.log");
+                log.delete();
                 String result;
                 if (!Native.load(PlayerActivity.this)) {
                     result = Native.loadError();

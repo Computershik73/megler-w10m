@@ -57,7 +57,7 @@ final class Profile {
         new Field("jit", BOOL, null, true),
         new Field("memory", INT, null, 0),
         new Field("fastCores", BOOL, null, false),
-        new Field("gms", LIST, new String[] { "none", "microg" }, "none"),
+        new Field("gms", LIST, new String[] { "google", "microg", "none" }, "google"),
         new Field("permissions", LIST, new String[] { "grant", "ask", "deny" }, "grant"),
         new Field("flags", LINES, null, ""),
     };

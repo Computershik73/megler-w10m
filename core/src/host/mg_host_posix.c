@@ -136,20 +136,27 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     void *v;
     if (!s || !size || !at) return NULL;
     if (s->ashmem) {
-        /* ashmem's private view is anonymous memory, not a copy of the region: a copy is made, by a view of the region. */
-        void *from = mmap(NULL, size, PROT_READ, MAP_SHARED, s->fd, (off_t)offset);
-        if (from == MAP_FAILED) return NULL;
+        /*
+         * ashmem's private view is anonymous memory, not a copy of the region: a copy is made, by a view of the region.
+         * `at` is taken first: the view read from, placed where the kernel likes, went to `at` itself when it had just
+         * been given back (a library's image, ld/mg_ld_text.c), and the copy could not be put there (an Xperia Z Ultra,
+         * Android 5.1, kernel 3.4).
+         */
+        void *from;
         v = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (v != MAP_FAILED && v == at) {
-            memcpy(v, from, size);
-            mprotect(v, size, PROT_NONE);
-        }
-        munmap(from, size);
         if (v == MAP_FAILED) return NULL;
         if (v != at) {
             munmap(v, size);
             return NULL;
         }
+        from = mmap(NULL, size, PROT_READ, MAP_SHARED, s->fd, (off_t)offset);
+        if (from == MAP_FAILED) {
+            munmap(v, size);
+            return NULL;
+        }
+        memcpy(v, from, size);
+        munmap(from, size);
+        mprotect(v, size, PROT_NONE);
         views_count(size, 1);
         return v;
     }
@@ -163,7 +170,29 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     return v;
 }
 
-bool mg_section_code_views(void) { return true; }
+/*
+ * Whether libraries' code can be one section's views (ld/mg_ld_text.c): a view must show what is written into the section
+ * after it was made, as the loader fills its texts as they are touched. memfd's private views do; ashmem's are copies made
+ * when they are mapped (above), so a kernel without memfd (before 3.17: the phones of Android 4.4 to 7) keeps each copy
+ * of a library's code private -- else a library's code was the zeros of a page not yet filled, and its constructors were
+ * called at addresses of the file not moved to the copy's (an Xperia Z Ultra, Android 5.1: the self-test's libt_basic.so).
+ */
+bool mg_section_code_views(void)
+{
+#if defined(MG_HOST_ANDROID)
+    static volatile i32 known = -1;
+    if (known < 0) {
+        mg_section *s = mg_section_create(4096);
+        i32 k = s && !s->ashmem ? 1 : 0;
+        mg_section_close(s);
+        if (!k) mg_info("host: no memfd in this kernel, and ashmem's private views are copies: each copy of a library keeps its code of its own");
+        known = k;
+    }
+    return known == 1;
+#else
+    return true;
+#endif
+}
 
 /* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
 bool mg_view_holds_file(const void *base) { return base != NULL; }
@@ -1502,10 +1531,12 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     return f;
 }
 
+static void locks_close(mg_file *f);
+
 void mg_file_close(mg_file *f)
 {
     if (!f) return;
-    close(f->fd);
+    locks_close(f);
     free(f);
 }
 
@@ -1563,13 +1594,18 @@ bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 /*
  * Linux's locks of an open file description (F_OFD_SETLK): each open's own and binding every other, of this process too,
  * as Windows' handles' locks are -- and not let go when another descriptor of the file is closed, as POSIX's per-process
- * locks are. A kernel or emulator without them gets the per-process kind (F_SETLK), which binds other processes only.
+ * locks are. A kernel or emulator without them gets the per-process kind (F_SETLK), with the process's own book of its
+ * holders (below).
  */
 #ifndef F_OFD_SETLK
 #define F_OFD_GETLK 36
 #define F_OFD_SETLK 37
 #endif
+#if defined(MG_TEST_PROCESS_LOCKS)
+static int g_ofd = 0;                  /* (A test build: the per-process kind and the book below, as an old kernel has.) */
+#else
 static int g_ofd = 1;                  /* 1 the OFD kind, 0 the per-process kind once the first was refused */
+#endif
 /*
  * 32-bit bionic's struct flock has 32-bit offsets, and _FILE_OFFSET_BITS does not change it before API 21. Its fcntl is the
  * kernel's fcntl64, whose OFD locks take a flock64 alone: given the 32-bit structure they were refused (EINVAL), and two
@@ -1586,26 +1622,118 @@ typedef struct flock mg_flock;
 #define MG_F_GETLK F_GETLK
 #endif
 
-static int range_lock(int fd, int cmd_ofd, int cmd_process, mg_flock *l)
-{
-    if (g_ofd) {
-        l->l_pid = 0;
-        if (fcntl(fd, cmd_ofd, l) == 0) return 0;
-        if (errno != EINVAL) return -1;
-        g_ofd = 0;
-    }
-    return fcntl(fd, cmd_process, l);
-}
+/*
+ * Where the kernel has no OFD locks (before Linux 3.15: the phones of Android 4.4 to 6, docs/ANDROID.md), the per-process
+ * kind binds other processes only, and closing any descriptor of a file lets go of every lock of the process on it. Two
+ * connections of one process to a database then did not see each other's locks, and one connection's close dropped the
+ * other's (an Xperia Z Ultra, Android 5.1, kernel 3.4: the tests' SQLite locks). So the process keeps its own book of who
+ * holds what, by file (device and inode) and by mg_file: the book decides between this process's holders, and the kernel
+ * is given the union of their locks, for the other processes; a close gives back to the kernel what the others hold.
+ */
+typedef struct held_lock {
+    struct held_lock *next;
+    const mg_file *owner;
+    dev_t dev;
+    ino_t ino;
+    u64 start, end; /* [start, end); end UINT64_MAX: to the end of the file and past it */
+    bool exclusive;
+} held_lock;
 
-bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
+static held_lock *g_held;
+static pthread_mutex_t g_held_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int kernel_lock(int fd, int cmd, short type, u64 start, u64 end)
 {
     mg_flock l;
     memset(&l, 0, sizeof(l));
-    l.l_type = exclusive ? F_WRLCK : F_RDLCK;
+    l.l_type = type;
     l.l_whence = SEEK_SET;
-    l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_SETLK, MG_F_SETLK, &l) == 0) return true;
+    l.l_start = (off_t)start;
+    l.l_len = end == UINT64_MAX ? 0 : (off_t)(end - start);
+    return fcntl(fd, cmd, &l);
+}
+
+/* Takes away an owner's locks over [start, end) of its file, cutting the ones that reach past it. */
+static void held_cut(const mg_file *owner, dev_t dev, ino_t ino, u64 start, u64 end)
+{
+    held_lock **pp = &g_held;
+    while (*pp) {
+        held_lock *h = *pp;
+        if (h->owner != owner || h->dev != dev || h->ino != ino || h->end <= start || h->start >= end) {
+            pp = &h->next;
+            continue;
+        }
+        if (h->start < start && h->end > end) {
+            /* (Split: the part after the range is a lock of its own.) */
+            held_lock *after = (held_lock *)malloc(sizeof(*after));
+            if (after) {
+                *after = *h;
+                after->start = end;
+                after->next = h->next;
+                h->next = after;
+            }
+            h->end = start;
+            pp = &h->next;
+        } else if (h->start < start) {
+            h->end = start;
+            pp = &h->next;
+        } else if (h->end > end) {
+            h->start = end;
+            pp = &h->next;
+        } else {
+            *pp = h->next;
+            free(h);
+        }
+    }
+}
+
+/* Whether a holder other than `owner` has a lock over [start, end) of the file that one `exclusive` or not would meet. */
+static bool held_by_other(const mg_file *owner, dev_t dev, ino_t ino, u64 start, u64 end, bool exclusive)
+{
+    const held_lock *h;
+    for (h = g_held; h; h = h->next)
+        if (h->owner != owner && h->dev == dev && h->ino == ino && h->start < end && h->end > start && (exclusive || h->exclusive))
+            return true;
+    return false;
+}
+
+/* Gives back to the kernel the parts of [start, end) no other holder has: what they hold stays, as they hold it. */
+static void kernel_unlock_free_parts(int fd, const mg_file *owner, dev_t dev, ino_t ino, u64 start, u64 end)
+{
+    while (start < end) {
+        u64 next_held = end, held_end;
+        const held_lock *h;
+        /* The first other lock reaching into [start, end), and how far the locks from there on hold it without a gap. */
+        for (h = g_held; h; h = h->next)
+            if (h->owner != owner && h->dev == dev && h->ino == ino && h->end > start && h->start < next_held) next_held = h->start > start ? h->start : start;
+        if (next_held > start) {
+            kernel_lock(fd, MG_F_SETLK, F_UNLCK, start, next_held);
+            start = next_held;
+            continue;
+        }
+        held_end = start;
+        for (;;) {
+            u64 reach = held_end;
+            for (h = g_held; h; h = h->next)
+                if (h->owner != owner && h->dev == dev && h->ino == ino && h->start <= held_end && h->end > reach) reach = h->end;
+            if (reach == held_end) break;
+            held_end = reach;
+        }
+        start = held_end;
+    }
+}
+
+static bool file_id(int fd, dev_t *dev, ino_t *ino)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0) return false;
+    *dev = st.st_dev;
+    *ino = st.st_ino;
+    return true;
+}
+
+static bool lock_failed(int *err)
+{
     if (errno == EAGAIN || errno == EACCES) {
         if (err) *err = MG_E_BUSY;
         return false;
@@ -1616,27 +1744,116 @@ bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
     return false;
 }
 
+bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
+{
+    const u64 end = length == 0 || offset + length < offset ? UINT64_MAX : offset + length;
+    dev_t dev;
+    ino_t ino;
+    held_lock *h;
+    bool ok;
+    if (g_ofd) {
+        if (kernel_lock(f->fd, F_OFD_SETLK, exclusive ? F_WRLCK : F_RDLCK, offset, end) == 0) return true;
+        if (errno != EINVAL) return lock_failed(err);
+        g_ofd = 0;
+    }
+    if (!file_id(f->fd, &dev, &ino)) {
+        if (err) *err = MG_E_IO;
+        return false;
+    }
+    pthread_mutex_lock(&g_held_lock);
+    if (held_by_other(f, dev, ino, offset, end, exclusive)) {
+        pthread_mutex_unlock(&g_held_lock);
+        if (err) *err = MG_E_BUSY;
+        return false;
+    }
+    if (kernel_lock(f->fd, MG_F_SETLK, exclusive ? F_WRLCK : F_RDLCK, offset, end) != 0) {
+        ok = lock_failed(err);
+        pthread_mutex_unlock(&g_held_lock);
+        return ok;
+    }
+    /* (As a process's lock does, the new one replaces what this holder had there.) */
+    held_cut(f, dev, ino, offset, end);
+    h = (held_lock *)malloc(sizeof(*h));
+    if (h) {
+        h->owner = f;
+        h->dev = dev;
+        h->ino = ino;
+        h->start = offset;
+        h->end = end;
+        h->exclusive = exclusive;
+        h->next = g_held;
+        g_held = h;
+    }
+    pthread_mutex_unlock(&g_held_lock);
+    return true;
+}
+
 void mg_file_unlock(mg_file *f, u64 offset, u64 length)
 {
-    mg_flock l;
-    memset(&l, 0, sizeof(l));
-    l.l_type = F_UNLCK;
-    l.l_whence = SEEK_SET;
-    l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    range_lock(f->fd, F_OFD_SETLK, MG_F_SETLK, &l);
+    const u64 end = length == 0 || offset + length < offset ? UINT64_MAX : offset + length;
+    dev_t dev;
+    ino_t ino;
+    if (g_ofd) {
+        if (kernel_lock(f->fd, F_OFD_SETLK, F_UNLCK, offset, end) == 0 || errno != EINVAL) return;
+        g_ofd = 0;
+    }
+    if (!file_id(f->fd, &dev, &ino)) return;
+    pthread_mutex_lock(&g_held_lock);
+    held_cut(f, dev, ino, offset, end);
+    kernel_unlock_free_parts(f->fd, f, dev, ino, offset, end);
+    pthread_mutex_unlock(&g_held_lock);
 }
 
 bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 {
+    const u64 end = length == 0 || offset + length < offset ? UINT64_MAX : offset + length;
     mg_flock l;
+    dev_t dev;
+    ino_t ino;
+    bool held;
     memset(&l, 0, sizeof(l));
     l.l_type = F_WRLCK;
     l.l_whence = SEEK_SET;
     l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_GETLK, MG_F_GETLK, &l) != 0) return false;
+    l.l_len = end == UINT64_MAX ? 0 : (off_t)length;
+    if (g_ofd) {
+        if (fcntl(f->fd, F_OFD_GETLK, &l) == 0) return l.l_type != F_UNLCK;
+        if (errno != EINVAL) return false;
+        g_ofd = 0;
+        l.l_type = F_WRLCK;
+        l.l_pid = 0;
+    }
+    /* Another holder of this process, by the book; another process, by the kernel (which leaves this one's out). */
+    if (file_id(f->fd, &dev, &ino)) {
+        pthread_mutex_lock(&g_held_lock);
+        held = held_by_other(f, dev, ino, offset, end, true);
+        pthread_mutex_unlock(&g_held_lock);
+        if (held) return true;
+    }
+    if (fcntl(f->fd, MG_F_GETLK, &l) != 0) return false;
     return l.l_type != F_UNLCK;
+}
+
+/*
+ * A file's close, where the locks are the process's: the kernel lets go of all of them on the file, so the other holders'
+ * are given to it again (through a descriptor of theirs that stays open).
+ */
+static void locks_close(mg_file *f)
+{
+    dev_t dev;
+    ino_t ino;
+    const held_lock *h;
+    if (g_ofd || !file_id(f->fd, &dev, &ino)) {
+        close(f->fd);
+        return;
+    }
+    pthread_mutex_lock(&g_held_lock);
+    held_cut(f, dev, ino, 0, UINT64_MAX);
+    close(f->fd);
+    for (h = g_held; h; h = h->next) {
+        if (h->dev == dev && h->ino == ino) kernel_lock(h->owner->fd, MG_F_SETLK, h->exclusive ? F_WRLCK : F_RDLCK, h->start, h->end);
+    }
+    pthread_mutex_unlock(&g_held_lock);
 }
 
 static void fill_stat(const struct stat *s, mg_stat *st)
@@ -1894,7 +2111,15 @@ void mg_map_close(mg_map *m)
 struct mg_sock {
     int fd;
     int family, type;
+    /*
+     * SO_REUSEPORT where the kernel has none (before Linux 3.9: the phones of Android 4.4 and some of 5): asked for, kept
+     * here, and a datagram socket shares its port by SO_REUSEADDR, as Linux's UDP does with it and Windows' host does
+     * (issue #90); reuseaddr is what the app asked of that one.
+     */
+    bool reuseport, reuseaddr;
 };
+
+static volatile int g_no_reuseport;    /* 1 once the kernel refused SO_REUSEPORT */
 
 static int g_watch_fd = -1;
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
@@ -2023,6 +2248,7 @@ static mg_sock *sock_wrap(int fd, int family, int type)
     k->fd = fd;
     k->family = family;
     k->type = type;
+    k->reuseport = k->reuseaddr = false;
     return k;
 }
 
@@ -2264,11 +2490,30 @@ static int option_of(int option, int *level)
 
 bool mg_sock_set(mg_sock *k, int option, int value, int *err)
 {
-    int level, name = option_of(option, &level), r;
+    int level, name = option_of(option, &level), r, shared;
     if (name < 0) {
         *err = MG_NE_NOPROTOOPT;
         return false;
     }
+    if (option == MG_SO_REUSEPORT && !g_no_reuseport) {
+        if (setsockopt(k->fd, level, name, &value, sizeof(value)) == 0) return true;
+        if (errno != ENOPROTOOPT) {
+            *err = net_err(errno);
+            return false;
+        }
+        g_no_reuseport = 1;
+    }
+    if (option == MG_SO_REUSEPORT || (option == MG_SO_REUSEADDR && g_no_reuseport)) {
+        if (option == MG_SO_REUSEPORT) k->reuseport = value != 0;
+        else k->reuseaddr = value != 0;
+        shared = k->reuseaddr || (k->reuseport && k->type == MG_SOCK_DGRAM);
+        if (setsockopt(k->fd, SOL_SOCKET, SO_REUSEADDR, &shared, sizeof(shared)) != 0) {
+            *err = net_err(errno);
+            return false;
+        }
+        return true;
+    }
+    if (option == MG_SO_REUSEADDR) k->reuseaddr = value != 0;
     if (option == MG_SO_LINGER) {
         struct linger lg;
         lg.l_onoff = value >= 0;
@@ -2295,6 +2540,11 @@ bool mg_sock_get(mg_sock *k, int option, int *value, int *err)
     if (name < 0) {
         *err = MG_NE_NOPROTOOPT;
         return false;
+    }
+    if (g_no_reuseport && (option == MG_SO_REUSEPORT || option == MG_SO_REUSEADDR)) {
+        /* (As asked: the kernel's SO_REUSEADDR may stand for SO_REUSEPORT, above.) */
+        *value = option == MG_SO_REUSEPORT ? k->reuseport : k->reuseaddr;
+        return true;
     }
     if (option == MG_SO_LINGER) {
         struct linger lg;
@@ -2610,6 +2860,14 @@ int mg_net_resolve(const char *name, int family, int flags, mg_sockaddr **addrs,
     *count = 0;
     if (canonical) *canonical = NULL;
 #ifdef __BIONIC__
+#if defined(MG_HOST_ANDROID)
+    /*
+     * A phone: bionic's own resolver, through netd, which has the phone's networks' name servers. Without it every name
+     * was EAI_AGAIN on a phone -- no /etc/resolv.conf there -- and an app said it had no network (VK on an Xperia Z Ultra).
+     * Below, a bionic program on plain Linux (the tests under qemu), which has no netd.
+     */
+    if (mg_android_has_netd()) return libc_resolve(name, family, flags, addrs, count, canonical);
+#endif
     (void)flags;
     (void)libc_resolve;
     return linux_resolve(name, family, addrs, count, canonical);
@@ -2653,6 +2911,10 @@ int mg_net_dns_servers(char (*out)[48], int max)
     char line[256];
     int n = 0, i;
     FILE *f = fopen("/etc/resolv.conf", "r");
+#if defined(MG_HOST_ANDROID)
+    /* (A phone has none: its properties name them.) */
+    if (!f) return mg_android_dns_servers(out, max);
+#endif
     if (!f) return 0;
     while (n < max && fgets(line, sizeof(line), f)) {
         char addr[64];

@@ -28,12 +28,26 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Megler's apps on this phone: add one (an APK or a bundle of split APKs), start one, set how one runs (its profile),
- * install the Android root Java apps run on, run the core's self-test.
+ * Megler's apps on this phone: add one (an APK or a bundle of split APKs), start one, set how one runs (its profile), run
+ * the core's self-test. The Android root Java apps run on comes in Megler's APK and is unpacked here at the first start
+ * and after an update that brings another one.
  */
 public class LibraryActivity extends Activity {
-    private static final int PICK_APK = 1, PICK_ROOT = 2;
-    private static final int MENU_ADD = 1, MENU_ROOT = 2, MENU_PROFILE = 3, MENU_SELFTEST = 4, MENU_ABOUT = 5;
+    private static final int PICK_APK = 1;
+    private static final int MENU_ADD = 1, MENU_PROFILE = 3, MENU_SELFTEST = 4, MENU_ABOUT = 5;
+
+    /*
+     * What Megler's APK brings put in place -- the root unpacked, Google's apps and Android's Settings installed -- one job a
+     * process: it outlives an activity turned with the phone, whose next one shows it again. (Its state is read by the UI
+     * thread's polls; unpackWhat is the APK being installed, null while the root is unpacked.)
+     */
+    private static Thread unpacking;
+    private static volatile int unpackDone, unpackTotal;
+    private static volatile String unpackError, unpackWhat;
+    private static boolean unpackChecked;
+
+    private ProgressDialog unpackDialog;
+    private final android.os.Handler ui = new android.os.Handler();
 
     private Library library;
     private final List<Library.App> apps = new ArrayList<Library.App>();
@@ -71,7 +85,102 @@ public class LibraryActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        unpackRootIfNeeded();
         refresh();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (unpackDialog != null) unpackDialog.dismiss();
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    /**
+     * What Megler's APK brings, where it is not in place (the first start, an update that brings another): the Android root
+     * unpacked where files/root is not it, then Google's apps and Android's Settings (Library.installBundled).
+     */
+    private void unpackRootIfNeeded() {
+        synchronized (LibraryActivity.class) {
+            if (unpacking == null) {
+                if (unpackChecked) return;
+                unpackChecked = true; // (Once a process: what the APK brings is read from it.)
+                final boolean root = library.bundledRootStamp() != null && !library.rootCurrent();
+                final boolean bundled = library.bundledWanted();
+                if (!root && !bundled) return;
+                unpackDone = 0;
+                unpackTotal = 0;
+                unpackError = null;
+                unpackWhat = null;
+                final Library lib = new Library(getApplicationContext());
+                unpacking = new Thread(new Runnable() {
+                    @Override public void run() {
+                        Library.Progress progress = new Library.Progress() {
+                            @Override public void at(String what, int done, int total) {
+                                unpackWhat = what;
+                                unpackDone = done;
+                                unpackTotal = total;
+                            }
+                        };
+                        try {
+                            if (root) lib.unpackRoot(progress);
+                            if (bundled) {
+                                List<String> failed = lib.installBundled(progress);
+                                if (!failed.isEmpty()) unpackError = android.text.TextUtils.join("\n", failed);
+                            }
+                        } catch (Throwable t) {
+                            unpackError = t.getMessage() != null ? t.getMessage() : t.toString();
+                        }
+                        synchronized (LibraryActivity.class) {
+                            unpacking = null;
+                        }
+                    }
+                }, "megler-root");
+                unpacking.start();
+            }
+        }
+        showUnpacking();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showUnpacking() {
+        if (unpackDialog == null) {
+            unpackDialog = new ProgressDialog(this);
+            unpackDialog.setTitle(R.string.root_unpacking);
+            unpackDialog.setMessage(getString(R.string.root_unpacking_text));
+            unpackDialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+            unpackDialog.setIndeterminate(false);
+            unpackDialog.setCancelable(false);
+            unpackDialog.show();
+        }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                boolean running;
+                synchronized (LibraryActivity.class) {
+                    running = unpacking != null;
+                }
+                if (unpackTotal > 0) {
+                    String what = unpackWhat;
+                    unpackDialog.setTitle(what == null ? R.string.root_unpacking : R.string.bundled_installing);
+                    unpackDialog.setMessage(what == null ? getString(R.string.root_unpacking_text) : getString(R.string.bundled_installing_text, what));
+                    unpackDialog.setMax(unpackTotal);
+                    unpackDialog.setProgress(unpackDone);
+                }
+                if (running) {
+                    ui.postDelayed(this, 200);
+                    return;
+                }
+                unpackDialog.dismiss();
+                unpackDialog = null;
+                refresh();
+                String error = unpackError;
+                if (error != null) {
+                    unpackChecked = false; // (Tried again at the next return here.)
+                    new AlertDialog.Builder(LibraryActivity.this).setTitle(R.string.root_unpacking)
+                        .setMessage(getString(R.string.failed, error)).setPositiveButton(android.R.string.ok, null).show();
+                }
+            }
+        }, 200);
     }
 
     private void refresh() {
@@ -79,7 +188,12 @@ public class LibraryActivity extends Activity {
         apps.addAll(library.apps());
         adapter.notifyDataSetChanged();
         StringBuilder b = new StringBuilder();
-        if (!library.hasRoot()) b.append(getString(R.string.no_root)).append("\n\n");
+        boolean unpackingNow;
+        synchronized (LibraryActivity.class) {
+            unpackingNow = unpacking != null;
+        }
+        // (Not while the root is being unpacked, under its dialog.)
+        if (!unpackingNow && !library.hasRoot()) b.append(getString(R.string.no_root)).append("\n\n");
         if (apps.isEmpty()) b.append(getString(R.string.no_apps));
         empty.setText(b.toString().trim());
         empty.setVisibility(b.length() > 0 ? View.VISIBLE : View.GONE);
@@ -92,7 +206,6 @@ public class LibraryActivity extends Activity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_ADD, 0, R.string.add_app).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        menu.add(0, MENU_ROOT, 0, R.string.install_root);
         menu.add(0, MENU_PROFILE, 0, R.string.global_profile);
         menu.add(0, MENU_SELFTEST, 0, R.string.selftest);
         menu.add(0, MENU_ABOUT, 0, R.string.about);
@@ -103,7 +216,6 @@ public class LibraryActivity extends Activity {
     public boolean onOptionsItemSelected(MenuItem item) {
         switch (item.getItemId()) {
             case MENU_ADD: pick(PICK_APK); return true;
-            case MENU_ROOT: pick(PICK_ROOT); return true;
             case MENU_PROFILE: startActivity(new Intent(this, ProfileActivity.class)); return true;
             case MENU_SELFTEST: {
                 Intent i = new Intent(this, Library.slotActivity(library.slotFor("-selftest")));
@@ -118,10 +230,10 @@ public class LibraryActivity extends Activity {
 
     private void pick(int what) {
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-        i.setType(what == PICK_ROOT ? "application/zip" : "*/*");
+        i.setType("*/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
         try {
-            startActivityForResult(Intent.createChooser(i, getString(what == PICK_ROOT ? R.string.install_root : R.string.add_app)), what);
+            startActivityForResult(Intent.createChooser(i, getString(R.string.add_app)), what);
         } catch (Exception e) {
             Toast.makeText(this, R.string.no_picker, Toast.LENGTH_LONG).show();
         }
@@ -131,7 +243,6 @@ public class LibraryActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == PICK_APK) install(data.getData());
-        else if (request == PICK_ROOT) installRoot(data.getData());
     }
 
     private String nameOf(Uri uri) {
@@ -186,14 +297,6 @@ public class LibraryActivity extends Activity {
                 Library.App a = library.app(pkg);
                 if (a != null && !a.runnable) return getString(R.string.installed_not_runnable, a.label, a.reason);
                 return getString(R.string.installed, a != null ? a.label : pkg);
-            }
-        });
-    }
-
-    private void installRoot(final Uri uri) {
-        busy(R.string.install_root, new Job() {
-            @Override public String run() throws Exception {
-                return getString(R.string.root_installed, library.installRoot(uri));
             }
         });
     }

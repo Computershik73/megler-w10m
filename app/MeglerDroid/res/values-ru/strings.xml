@@ -4,18 +4,20 @@
 
     <!-- Библиотека -->
     <string name="add_app">Добавить приложение</string>
-    <string name="install_root">Установить Android-корень</string>
     <string name="global_profile">Настройки для всех приложений</string>
     <string name="selftest">Самопроверка</string>
     <string name="about">О программе</string>
-    <string name="no_root">Android-корень ещё не установлен, а приложениям на Java и Kotlin он нужен. Соберите пакет корня через tools/build-android-root.sh, скопируйте на телефон и выберите «Установить Android-корень».</string>
+    <string name="no_root">Android-корня нет на месте, а приложениям на Java и Kotlin он нужен. Megler распаковывает его из своего APK при запуске, но в этой сборке его нет (tools/build-android-apk.sh --no-root).</string>
     <string name="no_apps">Приложений пока нет. Выберите «Добавить приложение» и укажите APK или пакет (.apks, .xapk, .apkm).</string>
     <string name="no_picker">На телефоне нет приложения для выбора файлов.</string>
     <string name="wait">Подождите…</string>
     <string name="failed">Не удалось: %1$s</string>
     <string name="installed">%1$s установлено</string>
     <string name="installed_not_runnable">%1$s установлено, но на этом телефоне не запустится: %2$s</string>
-    <string name="root_installed">Android-корень установлен (файлов: %1$d)</string>
+    <string name="root_unpacking">Android-корень</string>
+    <string name="bundled_installing">Приложения Megler</string>
+    <string name="bundled_installing_text">Устанавливаю то, что Megler приносит с собой: сервисы Google Play, Google Play Маркет, настройки Android… Сейчас: %1$s</string>
+    <string name="root_unpacking_text">Распаковываю Android-корень, на котором работают Java-приложения. Это делается один раз после установки или обновления Megler…</string>
     <string name="not_runnable">Это приложение может здесь не запуститься: %1$s</string>
     <string name="not_runnable_short">может не запуститься</string>
     <string name="run_anyway">Всё равно запустить</string>
@@ -32,7 +34,7 @@
 
     <!-- Плеер -->
     <string name="error_core">Ядро Megler не загрузилось на этом телефоне.</string>
-    <string name="error_no_root">Приложение написано на Java или Kotlin, и ему нужен Android-корень, который ещё не установлен (Megler › Установить Android-корень).</string>
+    <string name="error_no_root">Приложение написано на Java или Kotlin, и ему нужен Android-корень, который ещё не установлен (Megler распаковывает его из своего APK при запуске).</string>
     <string name="error_no_code">Этот процесс не может выполнять код Android.</string>
     <string name="error_start">Приложение не удалось запустить.</string>
     <string name="error_install_session">Установка приложения из нескольких APK изнутри другого приложения пока не поддерживается: добавьте его из библиотеки Megler.</string>
@@ -102,7 +104,8 @@
     <string name="field_fastCores">Только быстрые ядра</string>
     <string name="hint_fastCores">Самые загруженные потоки приложения держатся на больших ядрах.</string>
     <string name="field_gms">Сервисы Google</string>
-    <string name="hint_gms">microG — если он добавлен в Megler как приложение (com.google.android.gms).</string>
+    <string name="hint_gms">Google: сервисы Google Play из пакета Megler (приложение библиотеки; у Google Play Маркета они всегда такие). microG: свободная замена. Нет: без сервисов Google Play.</string>
+    <string name="choice_gms_google">Google</string>
     <string name="choice_gms_none">Нет</string>
     <string name="choice_gms_microg">microG</string>
     <string name="field_permissions">Разрешения</string>
