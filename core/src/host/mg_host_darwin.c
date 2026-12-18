@@ -457,7 +457,7 @@ static MG_THREAD_LOCAL mg_thread *t_current;
         waiter_->wait_said = waiter_->wait_say != NULL;                         \
         waiter_->wait_say = NULL;                                               \
         waiter_->wait_on = (on);                                                \
-        waiter_->wait_caller = __builtin_return_address(0);                     \
+        waiter_->wait_caller = MG_HOST_CALLER();                                \
         waiter_->wait_holder = (holder);                                        \
         if (waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns(); \
     }
@@ -1272,6 +1272,19 @@ void *mg_host_entry_target(void *entry)
 }
 
 u32 mg_host_entries_used(void) { return g_nthunks; }
+
+/* (The pairs mg_thunk_common keeps: r9 and the guest's lr, the last pushed just below where the word at tp - 4 points.) */
+const void *mg_host_caller(const void *ra)
+{
+    extern const u8 mg_thunk_return[];
+    const u8 *tp;
+    const u32 *top;
+    if (((uintptr_t)ra & ~(uintptr_t)1) != ((uintptr_t)mg_thunk_return & ~(uintptr_t)1)) return ra;
+    tp = (const u8 *)mg_guest_tp_get();
+    if (!tp) return ra;
+    top = *(const u32 *const *)(tp - 4);
+    return top ? (const void *)(uintptr_t)top[-1] : ra;
+}
 
 /* (TPIDRURO is iOS's own here, the TSD base: the guest's thread pointer is a key's word read through it.) */
 bool mg_guest_tp_native(void) { return false; }

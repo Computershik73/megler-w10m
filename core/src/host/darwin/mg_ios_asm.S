@@ -119,6 +119,10 @@ Ltc0:
     str     r5, [r4, #-4]
     pop     {r4, r5}
     blx     ip
+    @ (Where the host function returns to: mg_host_caller knows a call that came
+    @ through here by it, and finds the guest's return address in the last pair.)
+    .globl _mg_thunk_return
+_mg_thunk_return:
     @ The result is in r0 and r1; r2, r3 and ip are free.
     movw    r3, :lower16:(_mg_thunk_tsd_off - (Ltc1 + 4))
     movt    r3, :upper16:(_mg_thunk_tsd_off - (Ltc1 + 4))

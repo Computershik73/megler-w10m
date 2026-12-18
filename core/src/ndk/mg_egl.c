@@ -19,7 +19,7 @@
 #pragma intrinsic(_ReturnAddress)
 #define CALLER() _ReturnAddress()
 #else
-#define CALLER() __builtin_return_address(0)
+#define CALLER() MG_HOST_CALLER()
 #endif
 
 /* ------------------------------------------------------------- the source */
@@ -3970,7 +3970,9 @@ static const void *guest_return(const void *pc)
     const turn_thread *t = &t_turn;
     const u8 *at = (const u8 *)((mg_addr)pc & ~(mg_addr)1);
     const size_t size = (TURN_ENTRIES_AT + (TURN_GUEST + TURN_HOST) * TURN_ENTRY + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1);
-    if (g_turn_code && at >= g_turn_code && at < g_turn_code + size && t->depth > 0 && t->depth <= TURN_DEPTH) return (const void *)t->lr[t->depth - 1];
+    /* (The turn's thunk was called through a host entry where there are such: its caller then the entry's.) */
+    if (g_turn_code && at >= g_turn_code && at < g_turn_code + size && t->depth > 0 && t->depth <= TURN_DEPTH)
+        return mg_host_caller((const void *)t->lr[t->depth - 1]);
 #endif
     return pc;
 }

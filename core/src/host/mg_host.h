@@ -666,10 +666,19 @@ void *mg_host_entry(void *fn);
 /* The host function an entry stands for, or the address itself (for reports). */
 void *mg_host_entry_target(void *entry);
 u32 mg_host_entries_used(void);
+/*
+ * The address a host function returns to as its caller's: where the call came through an entry, the guest code's that
+ * called the entry (the entry calls the function from a place of its own, and keeps the guest's return address), else
+ * `ra` itself. What the shims that say who called them take (whose a mapping is, where an abort came from).
+ */
+const void *mg_host_caller(const void *ra);
 #else
 static inline void *mg_host_entry(void *fn) { return fn; }
 static inline void *mg_host_entry_target(void *entry) { return entry; }
+static inline const void *mg_host_caller(const void *ra) { return ra; }
 #endif
+/* A host function's caller, as mg_host_caller says it (in the function itself: a macro, for its own return address). */
+#define MG_HOST_CALLER() mg_host_caller(__builtin_return_address(0))
 
 /* ----------------------------------------------------------------- faults
  *

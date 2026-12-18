@@ -2358,7 +2358,7 @@ static void file_said(const char *what, const char *path, long result, const voi
 #pragma intrinsic(_ReturnAddress)
 #define FILE_CALLER() _ReturnAddress()
 #else
-#define FILE_CALLER() __builtin_return_address(0)
+#define FILE_CALLER() MG_HOST_CALLER()
 #endif
 #define FILE_SAID(what, path, result) file_said(what, path, (long)(result), FILE_CALLER())
 

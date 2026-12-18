@@ -213,7 +213,7 @@ static void g__exit(int status) { exit_now(status, "_exit"); }
 #pragma intrinsic(_ReturnAddress)
 #define ABORT_CALLER() ((mg_addr)_ReturnAddress())
 #else
-#define ABORT_CALLER() ((mg_addr)__builtin_return_address(0))
+#define ABORT_CALLER() ((mg_addr)MG_HOST_CALLER())
 #endif
 
 static void g_abort(void)
@@ -888,7 +888,7 @@ static MG_THREAD_LOCAL mg_addr t_syscall_site;
 #pragma intrinsic(_ReturnAddress)
 #define SYSCALL_CALLER() _ReturnAddress()
 #else
-#define SYSCALL_CALLER() __builtin_return_address(0)
+#define SYSCALL_CALLER() MG_HOST_CALLER()
 #endif
 
 /*
