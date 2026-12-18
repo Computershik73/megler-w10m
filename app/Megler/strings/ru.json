@@ -648,6 +648,8 @@
   "settings.thanks.lv": "freedreno из Mesa на Adreno телефона через D3DKMT, исправления из pull request #34 и Asphalt 9 на Mesa с 30–50 кадрами в секунду",
   "settings.thanks.mayconus": "Видео- и стриминговые приложения на Lumia 950 XL",
   "settings.thanks.zemonkamin": "Установка приложений так, как это делает Магазин, в обход ограничения Windows в 20 пакетов разработчика",
+  "settings.thanks.a7ex": "TikTok Lite на Lumia 830: видео, которое приложение декодирует само, за один проход NEON, и его поток отчётов об ошибках больше не крутится вхолостую",
+  "settings.thanks.airisu": "Megler на ARM64-ПК: исключения C++ на процессорах с аутентификацией указателей",
   "settings.thanks.testers": "Тестировщики",
   "settings.thanks.testers.names": "{names} и все, кто присылает журналы",
   "settings.files.title": "Файлы",

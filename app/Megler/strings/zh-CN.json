@@ -604,6 +604,8 @@
   "settings.thanks.lv": "通过 D3DKMT 在手机的 Adreno 上运行 Mesa 的 freedreno，拉取请求 #34 中的修复，以及在 Mesa 上以每秒 30-50 帧运行 Asphalt 9",
   "settings.thanks.mayconus": "在 Lumia 950 XL 上运行视频和流媒体应用",
   "settings.thanks.zemonkamin": "以应用商店的方式安装应用，突破 Windows 对 20 个开发者安装包的限制",
+  "settings.thanks.a7ex": "Lumia 830 上的 TikTok Lite：应用自行解码的视频只需一次 NEON 处理，其崩溃报告线程不再空转",
+  "settings.thanks.airisu": "ARM64 电脑上的 Megler：带指针认证的 C++ 异常",
   "settings.thanks.testers": "测试人员",
   "settings.thanks.testers.names": "{names}，以及每一位发送日志的人",
   "settings.files.title": "文件",

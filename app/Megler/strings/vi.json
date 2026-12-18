@@ -604,6 +604,8 @@
   "settings.thanks.lv": "freedreno của Mesa trên Adreno của điện thoại qua D3DKMT, các bản sửa của pull request #34, và Asphalt 9 trên Mesa với 30-50 khung hình mỗi giây",
   "settings.thanks.mayconus": "Ứng dụng video và phát trực tuyến trên Lumia 950 XL",
   "settings.thanks.zemonkamin": "Cài ứng dụng theo cách của Store, vượt giới hạn 20 gói nhà phát triển của Windows",
+  "settings.thanks.a7ex": "TikTok Lite trên Lumia 830: video do ứng dụng tự giải mã chỉ qua một lượt NEON, và trình báo lỗi của nó không còn quay vòng",
+  "settings.thanks.airisu": "Megler trên PC ARM64: ngoại lệ C++ với xác thực con trỏ",
   "settings.thanks.testers": "Người thử nghiệm",
   "settings.thanks.testers.names": "{names}, và mọi người đã gửi nhật ký",
   "settings.files.title": "Tệp",

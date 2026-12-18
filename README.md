@@ -315,6 +315,11 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   ([docs/LUMIA-950XL.md](docs/LUMIA-950XL.md)).
 - **zemonkamin**, WinArchive's developer: installing apps the Store's way, so Windows 10 Mobile's limit of 20
   developer packages doesn't stop them.
+- **a7ex-turcan**: TikTok Lite on a Lumia 830 -- video an app decodes itself handed over in one NEON pass, and its
+  crash reporter's thread no longer spins ([#116](https://github.com/Computershik73/megler-w10m/pull/116),
+  [#117](https://github.com/Computershik73/megler-w10m/pull/117)).
+- **airisu-dev**: Megler on ARM64 PCs with pointer authentication, where a C++ exception ended it
+  ([#120](https://github.com/Computershik73/megler-w10m/pull/120)).
 - Everyone who reports what goes wrong on GitHub (wukenadela, DimaSWE, JOHN-decm, Jevil7452,
   Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x) and everyone who sends logs and compatibility reports from their devices.
 
