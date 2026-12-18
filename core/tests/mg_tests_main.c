@@ -2272,6 +2272,16 @@ int main(int argc, char **argv)
     /* (Run over SSH into a file under a watchdog: a line at a time, so the log ends where the run stopped.) */
     setvbuf(stdout, NULL, _IOLBF, 0);
 #endif
+#if defined(__APPLE__) && defined(__arm__)
+    /* (Android's floating point on the main thread, as the shell's calls have it: no flushing of denormals, NaNs as they
+       are -- iOS starts a thread with FPSCR's FZ and DN set. mg_ios_asm.S, mg_call_aligned.) */
+    {
+        unsigned fpscr;
+        __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+        fpscr &= ~0x03000000u;
+        __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+    }
+#endif
     /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone. Its function
        is among the guest code's tests, which a build without guest code -- the Windows tests' -- does not have.) */
 #if MG_GUEST_CODE

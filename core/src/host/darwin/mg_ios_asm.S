@@ -18,12 +18,21 @@
 @ wrong word (va_arg aligns the address it reads, the caller aligned its
 @ offset from sp), and Android code storing NEON registers with an alignment
 @ hint faults.
+@
+@ And with Android's floating point: iOS starts a thread flushing denormal
+@ numbers to zero and making every NaN the default one (FPSCR's FZ and DN,
+@ seen on an iPad 2 with iOS 6.1.3: floorf of the smallest negative denormal
+@ was -0, not -1), Linux with neither -- what Java's float arithmetic and
+@ bionic's libm count on. The caller's FPSCR comes back as it was.
     .globl _mg_call_aligned
     .p2align 2
     .thumb_func _mg_call_aligned
 _mg_call_aligned:
-    push    {r4, r5, r7, lr}
-    add     r7, sp, #8
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #12
+    vmrs    r6, fpscr
+    bic     r5, r6, #0x03000000             @ FZ (bit 24) and DN (bit 25) off
+    vmsr    fpscr, r5
     mov     r4, sp
     bic     r5, r4, #7
     mov     sp, r5
@@ -31,7 +40,40 @@ _mg_call_aligned:
     mov     r0, r1
     blx     r5
     mov     sp, r4
-    pop     {r4, r5, r7, pc}
+    vmsr    fpscr, r6
+    pop     {r4, r5, r6, r7, pc}
+
+@ u64 mg_call_signal(void *fn, void *arg)
+@
+@ mg_call_aligned for a signal handler of the host's: every VFP register and
+@ FPSCR kept as the interrupted code had them, and put back on the way out.
+@ iOS 6's sigreturn puts back neither (an iPad 2 with iOS 6.1.3: d0, d1, d16
+@ and FPSCR came back from a handler as it had left them), and the code a
+@ handler runs -- the core's C, iOS's memcpy, an Android app's own handler
+@ of a signal -- uses them freely: a loop of Android code that held a value
+@ in s0 across the interruption found another there and ended early.
+    .globl _mg_call_signal
+    .p2align 2
+    .thumb_func _mg_call_signal
+_mg_call_signal:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #12
+    mov     r4, sp
+    bic     r5, r4, #7
+    mov     sp, r5
+    vmrs    r6, fpscr
+    vpush   {d0-d15}
+    vpush   {d16-d31}
+    bic     r5, r6, #0x03000000             @ Android's FZ and DN, as mg_call_aligned
+    vmsr    fpscr, r5
+    mov     r5, r0
+    mov     r0, r1
+    blx     r5
+    vpop    {d16-d31}
+    vpop    {d0-d15}
+    vmsr    fpscr, r6
+    mov     sp, r4
+    pop     {r4, r5, r6, r7, pc}
 
 @ Entries to the core's functions for Android code.
 @

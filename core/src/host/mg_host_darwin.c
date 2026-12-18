@@ -58,6 +58,8 @@
 _Static_assert(sizeof(mg_sys_stat) == 80 && offsetof(mg_sys_stat, size) == 8 && offsetof(mg_sys_stat, blocks) == 48, "mg_sys_stat");
 
 u64 mg_call_aligned(void *fn, void *arg);
+/* mg_call_aligned for a signal handler: the VFP registers and FPSCR kept, which iOS 6's sigreturn does not put back. */
+u64 mg_call_signal(void *fn, void *arg);
 
 /* ---------------------------------------------------------------- memory */
 
@@ -713,7 +715,7 @@ static void on_interrupt(int sig, siginfo_t *si, void *ctx)
 {
     int saved = errno;
     sig_args a = { sig, si, ctx };
-    mg_call_aligned((void *)interrupt_body, &a);
+    mg_call_signal((void *)interrupt_body, &a);
     errno = saved;
 }
 
@@ -1327,7 +1329,7 @@ static void fault_body(void *p)
 static void on_signal(int sig, siginfo_t *si, void *ctx)
 {
     sig_args a = { sig, si, ctx };
-    mg_call_aligned((void *)fault_body, &a);
+    mg_call_signal((void *)fault_body, &a);
 }
 
 void mg_fault_resume_at(mg_fault *f, mg_addr target)
