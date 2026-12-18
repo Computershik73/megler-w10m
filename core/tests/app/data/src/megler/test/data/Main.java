@@ -8082,6 +8082,77 @@ public class Main extends Activity {
                     && before.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
                     && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
         });
+        /*
+         * A TextureView whose listener keeps its texture when it is detached (onSurfaceTextureDestroyed answers false), as
+         * TikTok Lite's TextureViewHolder does for the feed's players: the texture is the app's then, not the view's, and
+         * the app gives it back with setSurfaceTexture as the view is detached; attached again, the view shows it and the
+         * listener is not told it is available again (Android's getTextureLayer tells only of a texture it made). A view
+         * whose listener keeps its texture and is not given it back makes a new one, and tells of that. Megler told of the
+         * kept one again at every attach, and TikTok's feed ran its waiting commands out of turn at each swipe (0.1.0.917:
+         * the next clip never played). Said by "textureview-kept-done", once the views have been attached again.
+         */
+        step("textureview-kept", () -> {
+            final android.view.ViewGroup parent = (android.view.ViewGroup) text.getParent();
+            final int[] available = new int[2], destroyed = new int[2];
+            final android.graphics.SurfaceTexture[] first = new android.graphics.SurfaceTexture[2], last = new android.graphics.SurfaceTexture[2];
+            final android.view.TextureView[] views = new android.view.TextureView[2];
+            for (int k = 0; k < 2; k++) {
+                final int n = k;
+                views[k] = new android.view.TextureView(this);
+                views[k].setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+                    @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture t, int w, int h) {
+                        available[n]++;
+                        if (first[n] == null) first[n] = t;
+                        last[n] = t;
+                    }
+                    @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture t, int w, int h) {}
+                    @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) { destroyed[n]++; return false; }
+                    @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) {}
+                });
+            }
+            // The first view's texture given back as it is detached, as TikTok's holder gives it (its OnAttachStateChangeListener).
+            views[0].addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(android.view.View v) {}
+                @Override public void onViewDetachedFromWindow(android.view.View v) {
+                    if (first[0] != null && views[0].getSurfaceTexture() != first[0]) views[0].setSurfaceTexture(first[0]);
+                }
+            });
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            final StringBuilder said = new StringBuilder();
+            for (android.view.TextureView v : views) parent.addView(v, new android.widget.LinearLayout.LayoutParams(40, 40));
+            // (Each stage once what it waits for has come -- the views attached and drawn, after the steps before have run --
+            // and a further 300 ms for any callback that should not come; a minute at most: the steps after this one hold the
+            // main thread, and under the second run's traces for longer.)
+            final long until = android.os.SystemClock.uptimeMillis() + 60000;
+            final Runnable[] stages = new Runnable[3];
+            stages[2] = () -> {
+                said.append(" again: available=").append(available[0]).append(',').append(available[1]).append(" shown=").append(views[0].isAvailable())
+                    .append(" its own=").append(views[0].getSurfaceTexture() == first[0]).append(" the other's new=")
+                    .append(last[1] != null && last[1] != first[1] && views[1].getSurfaceTexture() == last[1]);
+                boolean good = available[0] == 1 && available[1] == 2 && destroyed[0] == 1 && destroyed[1] == 1 && views[0].isAvailable()
+                    && views[0].getSurfaceTexture() == first[0] && !first[0].isReleased() && !first[1].isReleased() && last[1] != first[1]
+                    && views[1].getSurfaceTexture() == last[1];
+                Log.i("DataTest", "textureview-kept-done " + (good ? "ok" : "FAILED") + " " + said);
+                for (android.view.TextureView v : views) parent.removeView(v);
+                if (first[1] != null) first[1].release();
+            };
+            stages[1] = () -> {
+                if (!(available[1] >= 2 && views[0].isAvailable()) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[1], 100); return; }
+                h.postDelayed(stages[2], 300);
+            };
+            stages[0] = () -> {
+                if (!(available[0] >= 1 && available[1] >= 1) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[0], 100); return; }
+                said.append("attached: available=").append(available[0]).append(',').append(available[1]);
+                for (android.view.TextureView v : views) parent.removeView(v);
+                said.append(" detached: destroyed=").append(destroyed[0]).append(',').append(destroyed[1]).append(" given back=")
+                    .append(views[0].getSurfaceTexture() == first[0]).append(" the other's=").append(views[1].getSurfaceTexture())
+                    .append(" released=").append(first[0] != null && first[0].isReleased()).append(',').append(first[1] != null && first[1].isReleased());
+                for (android.view.TextureView v : views) parent.addView(v, new android.widget.LinearLayout.LayoutParams(40, 40));
+                h.postDelayed(stages[1], 100);
+            };
+            h.postDelayed(stages[0], 100);
+            return true;
+        });
     }
 
     /**
