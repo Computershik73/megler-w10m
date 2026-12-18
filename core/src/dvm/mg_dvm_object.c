@@ -1322,7 +1322,7 @@ bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *
  * wait (package 619; trace-stacks had used up its 6000 lines on 190 threads first). This report, in 620, found it idle in its
  * looper: the window behind the app's translucent consent activity had been taken away (AppRunner.launch).
  */
-#define STUCK_THREADS 40
+#define STUCK_THREADS 120
 #define STUCK_FRAMES 16
 
 static void stuck_frames(const monitor_sample *s, int most)
