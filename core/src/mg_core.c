@@ -953,6 +953,8 @@ bool megler_probe_breakpoints(char *out, size_t size)
     return ok;
 }
 
+void megler_say_stacks(void) { mg_bionic_stacks_now(); }
+
 bool megler_thread_where(unsigned thread_id, char *out, size_t size)
 {
     enum { WORDS = 65536 / sizeof(mg_addr) };     /* 64 KB of its stack from sp up, as a fault's report looks */

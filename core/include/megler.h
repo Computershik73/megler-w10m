@@ -2525,6 +2525,13 @@ MEGLER_API bool megler_dump_module(const char *module, const char *path);
  * and on this one, Thumb and ARM: a probe, said in `out` and in the log. True when one stopped.
  */
 MEGLER_API bool megler_probe_breakpoints(char *out, size_t size);
+/*
+ * Where every thread of the app's is now, said in the log once: each Java thread's stack (its frames, the monitor it waits
+ * to enter, the object it waits on) and each guest thread's place (pc, lr, the ways back its stack holds). For an app that
+ * stands still, asked for while it does (the shell's flag ui-stacks-<n>): the flags trace-stacks and trace-native-stacks
+ * are read at the start. Said on a thread of the core's own; this returns at once.
+ */
+MEGLER_API void megler_say_stacks(void);
 
 /* Touch, in surface pixels with y down (after undoing the flip). phase: 0 down, 1 move, 2 up, 3 cancel. */
 MEGLER_API void megler_touch(int phase, int pointer_id, float x, float y);

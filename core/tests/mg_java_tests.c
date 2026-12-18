@@ -6405,6 +6405,22 @@ static int run_data(void)
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
+     * Every thread said at once when asked while the app runs (megler_say_stacks: the shell's flag ui-stacks-<n>), here while
+     * stuckHolder holds its monitor 6 s and the main thread waits to enter it: the main thread's wait with the holder's number,
+     * and the holder's stack, then the native round. TikTok Lite stood still at a swipe eight minutes in (0.1.0.916), when
+     * trace-stacks had said its lines long before and nothing said where its threads were.
+     */
+    mg_sleep_ns(1500000000ull);
+    megler_say_stacks();
+    {
+        int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
+        CHECK(head >= 0);
+        for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
+        CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
+        CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        CHECK(wait_line("stacks: native round now", head, 30) >= 0);
+    }
+    /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
      * of stuckMain's (looked for once the holder's step is over: said at the end of its 10 s), by the class of the object and
      * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing

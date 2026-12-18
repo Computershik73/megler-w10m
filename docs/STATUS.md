@@ -803,7 +803,16 @@ begins, an earlier run's `hang.txt` goes aside as `hang.prev.txt`, so that
 `hang.txt` is this run's or none: a Lumia 650's Spotify still had one of
 0.1.0.674's under 0.1.0.687 -- the old count, and the write-back thread asleep
 between two passes, as Viber's -- which was taken for 687's after a tap that
-seemed to stop the app, and named with 687's map it gave nonsense. `trace-net` also says, when the app closes a connection,
+seemed to stop the app, and named with 687's map it gave nonsense. For an app
+that stands still while its own threads go on (no lock held long), the shell's
+flag `ui-stacks-<n>`, set while it does, says where every thread of it is, once,
+at once (`megler_say_stacks`, `bionic/mg_bionic.c`, `dvm/mg_dvm_object.c`): every
+Java thread's frames, the monitor it waits to enter and its holder, the object it
+waits on, then a native round as `trace-native-stacks` has it -- those two flags
+are read at the start and say their lines in the first minutes (TikTok Lite stood
+still at a swipe eight minutes in, 0.1.0.916, and nothing said where its threads
+were). The data app's test asks for it while its main thread waits for a monitor.
+`trace-net` also says, when the app closes a connection,
 what went over it: the bytes and calls each way, the first sixteen bytes each
 way, when the first came in, the other end's close, errors and timeouts. Of a
 connection made it says which call the app learnt it by (`getsockopt SO_ERROR`,
