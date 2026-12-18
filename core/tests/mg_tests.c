@@ -1611,6 +1611,10 @@ static void test_host(const char *scratch)
             rest[0] = 0x22;
             CHECK(mg_mem_protect(rest, REST, MG_PROT_RX));
             CHECK(v[0] == 0x11 && v[VIEW - 1] == 0x11);
+            /* What is written to the section after the view was made, the view shows (the loader fills a text so): a
+               page the view has not written into is the section's. */
+            w[100] = 0x77;
+            CHECK(v[100] == 0x77);
             /* Writable, over both: every page of each, at once. */
             CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RW));
             CHECK(mg_mem_writable(v) == 1 && mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest + REST - 1) == 1);
@@ -1622,6 +1626,12 @@ static void test_host(const char *scratch)
             CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RX));
             CHECK(mg_mem_writable(v) == 0 && mg_mem_writable(rest) == 0);
             CHECK(v[VIEW - 1] == 0x33 && rest[0] == 0x44 && v[0] == 0x11 && w[VIEW - 1] == 0x11);
+#if defined(__APPLE__)
+            /* (iOS: made its own as it was given write access, every page of it, written or not -- what the section is
+               given later is not the view's. Linux and Windows go on showing the section in a page not written.) */
+            w[200] = 0x55;
+            CHECK(v[100] == 0x77 && v[200] == 0x11);
+#endif
         }
         if (rest) mg_mem_release(rest, REST);
         if (v) mg_section_unmap(v, VIEW);

@@ -185,15 +185,15 @@ void *mg_sys_mem_map(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t 
  * its bytes -- Linux's MAP_PRIVATE of a memfd. With no access until protected (the current protection none, the most the
  * entry allows), at the address asked or not at all.
  */
-void *mg_sys_mem_map_at(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t size, void *at)
+void *mg_sys_mem_map_at(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t size, void *at, int copy)
 {
     vm_address_t a = (vm_address_t)at;
     vm_offset_t off = (vm_offset_t)(((uint64_t)off_hi << 32) | off_lo);
-    kern_return_t kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, TRUE, VM_PROT_NONE, VM_PROT_ALL,
-                              VM_INHERIT_NONE);
+    kern_return_t kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, copy ? TRUE : FALSE, VM_PROT_NONE,
+                              VM_PROT_ALL, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) {
         a = (vm_address_t)at;
-        kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, TRUE, VM_PROT_NONE,
+        kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, copy ? TRUE : FALSE, VM_PROT_NONE,
                     VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
     }
     if (kr != KERN_SUCCESS) return NULL;
@@ -202,6 +202,40 @@ void *mg_sys_mem_map_at(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32
         return NULL;
     }
     return at;
+}
+
+int mg_sys_mem_privatize(uint32_t entry, uint32_t off_lo, uint32_t off_hi, void *at, uint32_t size)
+{
+    vm_address_t a = (vm_address_t)at, end = a + size;
+    vm_offset_t off = (vm_offset_t)(((uint64_t)off_hi << 32) | off_lo);
+    while (a < end) {
+        /* The part from `a` with one access (a region of the map, cut to the range), and the copy put over it with that access. */
+        vm_address_t r = a, to;
+        vm_size_t rsize = 0;
+        vm_region_basic_info_data_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        vm_prot_t prot = VM_PROT_NONE;
+        kern_return_t kr;
+        if (vm_region(mach_task_self(), &r, &rsize, VM_REGION_BASIC_INFO, (vm_region_info_t)&info, &count, &object) == KERN_SUCCESS && r <= a) {
+            prot = info.protection;
+            to = r + rsize < end ? r + rsize : end;
+        } else {
+            to = end;
+        }
+        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+        r = a;
+        kr = vm_map(mach_task_self(), &r, to - a, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, (mem_entry_name_port_t)entry, off + (a - (vm_address_t)at), TRUE,
+                    prot, VM_PROT_ALL, VM_INHERIT_NONE);
+        if (kr != KERN_SUCCESS) {
+            r = a;
+            kr = vm_map(mach_task_self(), &r, to - a, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, (mem_entry_name_port_t)entry, off + (a - (vm_address_t)at),
+                        TRUE, prot, prot | VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+        }
+        if (kr != KERN_SUCCESS || r != a) return -1;
+        a = to;
+    }
+    return 0;
 }
 
 void mg_sys_mem_free(uint32_t entry)

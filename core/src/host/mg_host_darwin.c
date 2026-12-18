@@ -144,27 +144,128 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
 
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base) { return section_view(s, offset, size, 5, base); }
 
-/* A copy-on-write view at exactly `at` (mg_darwin_sys.c: vm_map's copy of the memory entry): the section's bytes as they
-   are now, not what is written to it later (mg_section_code_views). */
+/*
+ * Copy-on-write views of a section, as Linux's MAP_PRIVATE of a memfd and Windows' FILE_MAP_COPY have them: a page shows
+ * the section's bytes -- what is written to the section after the view was made too (ld/mg_ld_text.c fills a text a page
+ * at a time, as it is first touched, through a writable view of its own) -- until the view's own page is written, and is
+ * the process's own from then on. Mach has no such view: vm_map's copy is the section as it was when the view was made
+ * (Mach's copy is a snapshot, and a text so viewed showed zeros), and a view with no copy is the section itself, which a
+ * write into would change for every copy. So a view here is the section itself (no copy), kept in g_private_views, and
+ * nothing may write into one but the core's own window: a part of it given write access (mprotect: an app's inline hook,
+ * an unpacker's pass over its code, the core's own patch of app code) is made the process's own first, in place and at
+ * once -- vm_map's copy of those bytes put over them with the access they had (mg_sys_mem_privatize), a thread running
+ * that code meanwhile never finding a hole -- and is no view of the section after. (Earlier than Linux by a little: a page
+ * made writable and never written stops showing what is written to the section later; a text is written only where no
+ * copy has a page yet.)
+ */
+typedef struct private_view {
+    u8 *at;
+    size_t size;
+    u32 entry;
+    u64 offset;
+} private_view;
+static private_view *g_private_views;
+static u32 g_nprivate_views, g_private_views_cap;
+static mg_lock g_private_views_lock = MG_LOCK_INIT;
+
+/* The views' parts in [p, p + size) taken out of the list (the parts outside kept); with `own`, each made the process's own first. */
+static void private_views_cut(u8 *p, size_t size, bool own)
+{
+    u32 i = 0;
+    u8 *end = p + size;
+    if (!g_nprivate_views) return;
+    mg_lock_acquire(&g_private_views_lock);
+    while (i < g_nprivate_views) {
+        private_view v = g_private_views[i];
+        u8 *a, *b;
+        if (v.at + v.size <= p || end <= v.at) {
+            i++;
+            continue;
+        }
+        a = v.at > p ? v.at : p;
+        b = v.at + v.size < end ? v.at + v.size : end;
+        if (own) {
+            u64 off = v.offset + (u64)(a - v.at);
+            /* (Counted a view still, as mg_section_unmap takes the whole view back.) */
+            if (mg_sys_mem_privatize(v.entry, (u32)off, (u32)(off >> 32), a, (u32)(b - a)) != 0)
+                mg_warn("host: part of a view of a section could not be made the process's own at %p (%u KB): a write there is every copy's",
+                        (void *)a, (unsigned)((b - a) >> 10));
+        }
+        /* What is left of the view: before the part, and after it. */
+        if (a > v.at && b < v.at + v.size) {
+            if (g_nprivate_views == g_private_views_cap) {
+                g_private_views_cap = g_private_views_cap ? g_private_views_cap * 2 : 64;
+                g_private_views = (private_view *)mg_realloc(g_private_views, sizeof(*g_private_views) * g_private_views_cap);
+            }
+            g_private_views[i].size = (size_t)(a - v.at);
+            g_private_views[g_nprivate_views].at = b;
+            g_private_views[g_nprivate_views].size = (size_t)(v.at + v.size - b);
+            g_private_views[g_nprivate_views].entry = v.entry;
+            g_private_views[g_nprivate_views].offset = v.offset + (u64)(b - v.at);
+            g_nprivate_views++;
+            i++;
+        } else if (a > v.at) {
+            g_private_views[i].size = (size_t)(a - v.at);
+            i++;
+        } else if (b < v.at + v.size) {
+            g_private_views[i].at = b;
+            g_private_views[i].size = (size_t)(v.at + v.size - b);
+            g_private_views[i].offset = v.offset + (u64)(b - v.at);
+            i++;
+        } else {
+            g_private_views[i] = g_private_views[--g_nprivate_views];
+        }
+    }
+    mg_lock_release(&g_private_views_lock);
+}
+
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     void *v;
     if (!s || !size || !at) return NULL;
     size = MG_ALIGN_UP(size, MG_PAGE);
-    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at);
+    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0);
     if (!v) return NULL;
     views_count(size, 1);
+    mg_lock_acquire(&g_private_views_lock);
+    if (g_nprivate_views == g_private_views_cap) {
+        g_private_views_cap = g_private_views_cap ? g_private_views_cap * 2 : 64;
+        g_private_views = (private_view *)mg_realloc(g_private_views, sizeof(*g_private_views) * g_private_views_cap);
+    }
+    g_private_views[g_nprivate_views].at = (u8 *)v;
+    g_private_views[g_nprivate_views].size = size;
+    g_private_views[g_nprivate_views].entry = s->entry;
+    g_private_views[g_nprivate_views].offset = offset;
+    g_nprivate_views++;
+    mg_lock_release(&g_private_views_lock);
     return v;
 }
 
 /*
- * No: a library's copies are copies of its code here (ld/mg_ld_text.c keeps each private). Its texts are filled after
- * their views are made -- a page as it is first touched, through a writable view of the section -- and a view of vm_map's
- * copy is the section as it was when the view was made, never what is written to it later (Mach's copy is a snapshot;
- * Linux's MAP_PRIVATE and Windows' FILE_MAP_COPY show the section's bytes until the page is written). A view with no
- * copy would show them, and an app's inline hook in its own copy would be every copy's.
+ * Whether such views may be run: the entry was made of memory that may be run where the jailbreak lets it
+ * (mg_sys_mem_entry), and a view of it then may be too. Asked once of a page's view, and said.
  */
-bool mg_section_code_views(void) { return false; }
+bool mg_section_code_views(void)
+{
+    static volatile i32 known = -1;
+    if (known < 0) {
+        bool ok = false;
+        mg_section *s = mg_section_create(MG_PAGE);
+        void *at = s ? mg_mem_reserve(MG_PAGE) : NULL;
+        if (at) {
+            mg_mem_release(at, MG_PAGE);
+            if (mg_section_map_private(s, 0, MG_PAGE, at) == at) {
+                ok = mg_mem_protect(at, MG_PAGE, MG_PROT_RX);
+                mg_section_unmap(at, MG_PAGE);
+            }
+        }
+        mg_section_close(s);
+        mg_info("host: copy-on-write views of a section %s be run here (a library's copies %s its code)", ok ? "may" : "may not",
+                ok ? "share" : "are copies of");
+        mg_atomic_xchg(&known, ok ? 1 : 0);
+    }
+    return known == 1;
+}
 
 /* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
 bool mg_view_holds_file(const void *base) { return base != NULL; }
@@ -173,6 +274,7 @@ void mg_section_unmap(void *base, size_t size)
 {
     if (!base || !size) return;
     size = MG_ALIGN_UP(size, MG_PAGE);
+    private_views_cut((u8 *)base, size, false);
     munmap(base, size);
     views_count(size, -1);
 }
@@ -196,8 +298,15 @@ void *mg_mem_reserve_at(void *p, size_t size)
     return got;
 }
 
+/* (Write access to a part of a copy-on-write view of a section: the part made the process's own first, mg_section_map_private.) */
+static void before_writable(void *p, size_t size, int prot)
+{
+    if (g_nprivate_views && (prot_of(prot) & PROT_WRITE)) private_views_cut((u8 *)p, size, true);
+}
+
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
+    before_writable(p, size, prot);
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
@@ -205,12 +314,15 @@ bool mg_mem_rwx(void) { return true; }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
+    before_writable(p, size, prot);
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
 bool mg_mem_decommit(void *p, size_t size)
 {
-    void *q = mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    void *q;
+    private_views_cut((u8 *)p, size, false);
+    q = mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
     return q != MAP_FAILED;
 }
 
@@ -264,7 +376,11 @@ static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
 #define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
 
-void mg_mem_release(void *p, size_t size) { munmap(p, size); }
+void mg_mem_release(void *p, size_t size)
+{
+    private_views_cut((u8 *)p, size, false);
+    munmap(p, size);
+}
 
 void mg_icache_flush(void *p, size_t size) { sys_icache_invalidate(p, size); }
 
