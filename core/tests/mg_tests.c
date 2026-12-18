@@ -10202,9 +10202,17 @@ static void test_go_stack(void)
     CHECK_INT(FN(go, long (*)(long), "t_go_nonzero")(1), 0);
     mg_mmap_given_back(&given, &again);
     CHECK(again == again0);
+#if defined(__APPLE__)
+    /* (Given back by other code, on iOS: fresh zero pages in their place, with their access -- no fault takes them back,
+       and a goroutine put on them runs. A fault there would end the process: host/mg_host_darwin.c, mg_mem_discard.) */
+    CHECK_INT(FN(go, long (*)(long), "t_go_give_back")(2), 0);
+    CHECK_INT(FN(go, long (*)(long), "t_go_nonzero")(0), 0);
+    CHECK_INT(FN(go, long (*)(long), "t_go_run")(5), 18);
+    mg_mmap_given_back(&given, &again0);
+    CHECK(again0 == again);
     /* (Not on QNX: its libc has no SA_ONSTACK, so there is no stack for faults to repair a goroutine's touch of its own
        decommitted stack on -- the signal's frame itself would go on that page. Go's own giving back is kept, above.) */
-#if !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__QNXNTO__)
+#elif !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__QNXNTO__)
     CHECK_INT(FN(go, long (*)(long), "t_go_give_back")(2), 0);
     mg_mmap_usage(&anon, NULL);
     CHECK(anon0 - anon == STACK);

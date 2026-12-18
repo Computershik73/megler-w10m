@@ -223,11 +223,21 @@ i64 mg_mem_committed(const void *p, size_t size)
     return -1;
 }
 
+/*
+ * Given back as Linux's MADV_DONTNEED gives anonymous memory back, not decommitted as on Windows: fresh pages of the
+ * system's in their place, readable and writable, zero when first touched. iOS 6 runs every signal's handler on the
+ * thread's own stack, whatever SA_ONSTACK asks (the fault stack below is never used: a probe of its own on the iPad 2,
+ * SIGILL and SIGBUS alike), and a thread whose stack pointer is on a page given back -- a goroutine's stack in Go's heap,
+ * freed by other code -- faulted with its frame due on that page, which the kernel cannot write: it ended the process with
+ * SIGILL at once. The layer is told (`fn`) as elsewhere, and counts them given back; no fault takes one back here, so a
+ * page the app writes into again is counted given back still (the census's figure is that much low).
+ */
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
-    /* Decommitted as on Windows (no access until committed again, zero then), which is what the layer above is tried by. */
+    void *q;
     if (fn) fn((u8 *)p, size, user);
-    return mg_mem_decommit(p, size) ? size : 0;
+    q = mm(p, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    return q == p ? size : 0;
 }
 
 static void (*g_before_system_write)(void *p, size_t size);
@@ -1031,7 +1041,8 @@ void mg_futex_wake(volatile i32 *addr, bool all)
  * pages Go's runtime gives back with madvise (bionic/mg_libc_mem.c) -- has the frame due on that same page, which the
  * kernel cannot write, and the process ended at once, with no word of the core's (exit 139: a Go library's 1000
  * goroutines with 64 KB frames, in 3 of 10 runs). Its lowest page is a guard; it goes with the thread (the key's
- * destructor), or stays with the first one.
+ * destructor), or stays with the first one. (iOS 6 never takes a handler there: SA_ONSTACK is ignored, mg_mem_discard.
+ * Kept for the iOS versions that honour it.)
  */
 enum { FAULT_STACK = 128 * 1024, FAULT_STACK_GUARD = 4096 };
 static pthread_key_t g_fault_stack_key;
