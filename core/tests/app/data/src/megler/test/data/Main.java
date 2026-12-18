@@ -7359,6 +7359,48 @@ public class Main extends Activity {
             detail = "marker " + m + ", periodic " + p + ", head at " + head + (on ? "" : ", told on another thread");
             return m == 1 && p >= 4 && p <= head / (rate / 10) + 1 && on;
         });
+        /*
+         * A blocking write waits for room only while the track plays, as Android's does (AudioTrack::obtainBuffer is
+         * non-blocking unless the track is active, and pause() interrupts a write that waits): a write that waits as another
+         * thread pauses the track returns with what it took; one into a paused, full track returns at once; one before
+         * play() takes what fits and returns. Here a writer waited for the play whatever the track's state: TikTok Lite's
+         * players paused for a swipe back kept a thread in AudioTrack.write for good, and the feed's next clip never
+         * played (0.1.0.919).
+         */
+        step("audio-track-paused", () -> {
+            int rate = 22050;
+            final android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate / 10 * 2, android.media.AudioTrack.MODE_STREAM);
+            final short[] pcm = new short[rate * 2];
+            final int[] written = { -1 };
+            t.play();
+            Thread writer = new Thread(() -> written[0] = t.write(pcm, 0, pcm.length), "audio-paused-writer");
+            writer.start();
+            Thread.sleep(300);
+            long p0 = System.nanoTime();
+            t.pause();
+            writer.join(2000);
+            long back = (System.nanoTime() - p0) / 1000000;
+            boolean returned = !writer.isAlive();
+            long w0 = System.nanoTime();
+            int more = t.write(pcm, 0, pcm.length);
+            long pausedMs = (System.nanoTime() - w0) / 1000000;
+            t.flush();
+            t.play();
+            t.stop();
+            t.release();
+            if (!returned) writer.interrupt();
+            android.media.AudioTrack u = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate / 10 * 2, android.media.AudioTrack.MODE_STREAM);
+            long q0 = System.nanoTime();
+            int primed = u.write(pcm, 0, pcm.length);
+            long primeMs = (System.nanoTime() - q0) / 1000000;
+            u.release();
+            detail = "the waiting writer " + (returned ? "returned " + back + " ms after the pause with " + written[0] : "still waits") + "; into the paused track "
+                + more + " in " + pausedMs + " ms; before play " + primed + " in " + primeMs + " ms";
+            return returned && back < 1000 && written[0] >= 0 && written[0] < pcm.length && more < pcm.length && pausedMs < 300 && primed > 0
+                && primed < pcm.length && primeMs < 300;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
