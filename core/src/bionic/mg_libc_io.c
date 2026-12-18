@@ -2834,6 +2834,18 @@ static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
 static i32 ino_read(gobj *o, void *buf, u32 n);
 static i32 signalfd_read(gobj *o, void *buf, u32 n);
 
+/*
+ * A read of a file the host refused with an error the layer has no name for (an I/O error to the app), said with the host's
+ * own number, the first 10: Play Store's counters read EIO on the BlackBerry Leap (RandomAccessFile.readLong).
+ */
+static void read_failed(const gobj *o, u32 n, u32 host_error)
+{
+    static volatile i32 said;
+    if (mg_atomic_add(&said, 1) > 10) return;
+    mg_warn("file: a read of %u bytes of %s failed: the host's error %u, an I/O error to the app (opened 0x%x)", (unsigned)n,
+            o->path ? o->path : "(no path)", (unsigned)host_error, (unsigned)o->flags);
+}
+
 static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
 {
     int err = 0;
@@ -2841,6 +2853,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     switch (o->type) {
     case OBJ_FILE:
         r = positioned ? mg_file_pread(o->file, buf, n, offset, &err) : mg_file_read(o->file, buf, n, &err);
+        if (r < 0 && err == MG_E_IO) read_failed(o, n, mg_host_last_error());
         if (r < 0) mg_set_errno(mg_errno_of(err));
         else if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_ACCESS, 0, false);
         return (i32)r;
