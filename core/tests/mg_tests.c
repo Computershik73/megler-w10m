@@ -11251,6 +11251,11 @@ static void test_shared_text(const char *libdir, const char *scratch)
     bool charged = mg_mem_commit_charge(&commit[0][0], &commit[0][1]);
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
     say("guest library: libt_text.so's code shared by its copies in two scopes");
+    if (!mg_section_code_views()) {
+        /* (iOS: a view of vm_map's copy is the section as it was when made, and a text is filled after its views are.) */
+        say("  (not here: the host has no copy-on-write views of a section that show what is written to it later)");
+        goto out;
+    }
     if (!file) {
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
         goto out;
@@ -11496,6 +11501,10 @@ static void test_text_gap(const char *libdir, const char *scratch)
     u8 *file = mg_file_read_all(path, &size);
     int k;
     say("guest library: libt_text16k.so, linked for 16 KB pages, pages of no segment's in the code its copies share");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code, test_shared_text)");
+        goto out;
+    }
     if (!file) {
         say("  (no libt_text16k.so in %s: tools/build-guest.sh makes it)", libdir);
         CHECK(file != NULL);

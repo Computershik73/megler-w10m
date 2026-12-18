@@ -67,6 +67,8 @@ void mg_sys_closedir(void *dir);
  */
 uint32_t mg_sys_mem_entry(uint32_t size_lo, uint32_t size_hi);
 void *mg_sys_mem_map(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t size, int prot);
+/* A copy-on-write view of an entry at exactly `at` (free), no access until protected; NULL when refused. */
+void *mg_sys_mem_map_at(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t size, void *at);
 void mg_sys_mem_free(uint32_t entry);
 /* Bytes of physical memory, and the bytes resident in this process now. */
 uint64_t mg_sys_physical_memory(void);

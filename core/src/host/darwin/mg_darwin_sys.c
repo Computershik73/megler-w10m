@@ -180,6 +180,30 @@ void *mg_sys_mem_map(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t 
     return kr == KERN_SUCCESS ? (void *)at : NULL;
 }
 
+/*
+ * vm_map's copy: the view's pages are the entry's until one is written, then a copy of the view's own, and the entry keeps
+ * its bytes -- Linux's MAP_PRIVATE of a memfd. With no access until protected (the current protection none, the most the
+ * entry allows), at the address asked or not at all.
+ */
+void *mg_sys_mem_map_at(uint32_t entry, uint32_t off_lo, uint32_t off_hi, uint32_t size, void *at)
+{
+    vm_address_t a = (vm_address_t)at;
+    vm_offset_t off = (vm_offset_t)(((uint64_t)off_hi << 32) | off_lo);
+    kern_return_t kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, TRUE, VM_PROT_NONE, VM_PROT_ALL,
+                              VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) {
+        a = (vm_address_t)at;
+        kr = vm_map(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED, (mem_entry_name_port_t)entry, off, TRUE, VM_PROT_NONE,
+                    VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+    }
+    if (kr != KERN_SUCCESS) return NULL;
+    if (a != (vm_address_t)at) {
+        vm_deallocate(mach_task_self(), a, size);
+        return NULL;
+    }
+    return at;
+}
+
 void mg_sys_mem_free(uint32_t entry)
 {
     if (entry) mach_port_deallocate(mach_task_self(), (mach_port_t)entry);

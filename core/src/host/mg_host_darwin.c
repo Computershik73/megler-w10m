@@ -142,19 +142,26 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
 
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base) { return section_view(s, offset, size, 5, base); }
 
-/*
- * (No copy-on-write view of a Mach memory entry at a chosen address here, and no view of one to be run: ld/mg_ld_text.c
- * makes a library's copies as plain copies.)
- */
+/* A copy-on-write view at exactly `at` (mg_darwin_sys.c: vm_map's copy of the memory entry): the section's bytes as they
+   are now, not what is written to it later (mg_section_code_views). */
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
-    (void)s;
-    (void)offset;
-    (void)size;
-    (void)at;
-    return NULL;
+    void *v;
+    if (!s || !size || !at) return NULL;
+    size = MG_ALIGN_UP(size, MG_PAGE);
+    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at);
+    if (!v) return NULL;
+    views_count(size, 1);
+    return v;
 }
 
+/*
+ * No: a library's copies are copies of its code here (ld/mg_ld_text.c keeps each private). Its texts are filled after
+ * their views are made -- a page as it is first touched, through a writable view of the section -- and a view of vm_map's
+ * copy is the section as it was when the view was made, never what is written to it later (Mach's copy is a snapshot;
+ * Linux's MAP_PRIVATE and Windows' FILE_MAP_COPY show the section's bytes until the page is written). A view with no
+ * copy would show them, and an app's inline hook in its own copy would be every copy's.
+ */
 bool mg_section_code_views(void) { return false; }
 
 /* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
