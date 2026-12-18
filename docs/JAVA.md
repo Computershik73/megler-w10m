@@ -11768,6 +11768,24 @@ The tests:
     `SurfaceTexture` in its grey;
   - "codec-avc-flush": seven units, a flush, then from the IDR at 12: only
     pictures 12 to 23 come out;
+  - "codec-avc-flush-stale": an input buffer and an output the app held from
+    before a flush, queued and released after it: both refused with a
+    `CodecException`, as Android refuses a buffer that is not the app's
+    (-EACCES), and pictures 12 to 23 all come out, none twice. The overlay's
+    `MediaCodec` keeps which buffers are the app's, as Android's does: an
+    input from `dequeueInputBuffer` or `onInputBufferAvailable` until it is
+    queued, an output from `dequeueOutputBuffer` or
+    `onOutputBufferAvailable` until it is released; a flush or a stop takes
+    them all back at once, waits for a sample being decoded on another
+    thread, and nothing queued before it reaches the decoder or the app after
+    it. TikTok Lite's player flushes its H.265 decoder on one thread to play
+    the next clip on it (the shell then makes the decoder anew, 0.1 to 1 s)
+    while its other threads still queue and release; at a swipe the next
+    clip never showed a picture (0.1.0.916);
+  - "codec-avc-async-flush": the asynchronous mode's flush from a thread of
+    the app's and `start()` posted to the callbacks' thread, as TikTok Lite's
+    `AJMediaCodec` makes them: nothing between, then all eight input buffers
+    again, pictures 12 to 23 and the end;
   - "codec-avc-inband": the parameter sets in a codec-config buffer;
   - "codec-avc-async": the callbacks on a `HandlerThread`, the 24 pictures in
     order on its thread ("codec-avc-async-done", which the runner waits for);
