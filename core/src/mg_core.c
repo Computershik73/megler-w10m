@@ -648,6 +648,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 snprintf(report + n, sizeof(report) - n, "\n  MOZ_CRASH: %.300s", *reason);
             }
         }
+        if (mg_flag("ld-demand-audit")) mg_ld_text_audit();
         if (f->kind == MG_FAULT_ACCESS) {
             /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
             size_t n = strlen(report);
