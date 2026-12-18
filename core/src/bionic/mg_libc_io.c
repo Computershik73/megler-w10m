@@ -2544,7 +2544,14 @@ static int g_open(const char *path, int flags, int mode)
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
             } else if (!asked && err == MG_E_ISDIR) is_dir = true;
-            else why = mg_errno_of(err);
+            else {
+                /* (An error the layer has no name for, an I/O error to the app: said with the host's number, the first 10.) */
+                static volatile i32 said;
+                if (err == MG_E_IO && mg_atomic_add(&said, 1) <= 10)
+                    mg_warn("file: an open of %s (0x%x) failed: the host's error %u, an I/O error to the app", g, (unsigned)flags,
+                            (unsigned)mg_host_last_error());
+                why = mg_errno_of(err);
+            }
         }
         if (!why && is_dir) {
             if (acc) why = GE_ISDIR;
