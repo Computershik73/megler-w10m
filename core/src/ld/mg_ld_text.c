@@ -693,6 +693,61 @@ static bool pages_in(const void *p, size_t size, bool app)
     return ok;
 }
 
+/*
+ * With the flag ld-demand-audit, at a fault the app did not survive: every page of every copy's span filled as touched that
+ * has its access, compared with what it is to hold -- the file's bytes, the patch's, the copy's own addresses -- and those
+ * that differ said (the first 40), with how many of their bytes are zero. Chromium's WebView read zeros in its own SkSL
+ * modules' text on the BlackBerry Leap ("Unable to load module sksl_shared"), and not with the flag ld-no-demand.
+ */
+void mg_ld_text_audit(void)
+{
+    i32 from = 0;
+    mg_lib *lib;
+    u8 *want = (u8 *)malloc(MG_PAGE);
+    int said = 0, libs = 0;
+    u32 looked = 0, differ = 0;
+    if (!want) return;
+    while ((lib = range_next(0, (mg_addr)-1, &from)) != NULL) {
+        mg_ld_text *t = lib->text;
+        mg_addr delta;
+        size_t pi;
+        u32 l_looked = 0, l_differ = 0;
+        if (!t || !t->demand || !lib->text_seen) continue;
+        libs++;
+        delta = (mg_addr)lib->base - t->base0;
+        for (pi = 0; pi < t->pages; pi++) {
+            mg_addr va = t->tlo + (mg_addr)pi * MG_PAGE;
+            const u8 *have = lib->base + va;
+            int i, err = 0;
+            size_t k, zeros = 0, first = MG_PAGE;
+            if (!t->prot[pi] || !bit(lib->text_seen, pi) || (lib->text_app && bit(lib->text_app, pi))) continue;
+            memset(want, 0, MG_PAGE);
+            for (i = 0; i < t->nsegs; i++) {
+                const text_seg *s = &t->segs[i];
+                mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + MG_PAGE ? s->vaddr + s->filesz : va + MG_PAGE;
+                if (b > a) mg_file_pread(t->file, want + (a - va), (size_t)(b - a), t->file_at + s->offset + (a - s->vaddr), &err);
+            }
+            apply_edits(t, va, want, MG_PAGE, own_page(t, pi) ? delta : 0);
+            l_looked++;
+            if (!memcmp(want, have, MG_PAGE)) continue;
+            for (k = 0; k < MG_PAGE; k++) {
+                if (have[k] != want[k] && first == MG_PAGE) first = k;
+                if (!have[k] && want[k]) zeros++;
+            }
+            l_differ++;
+            if (said++ < 40)
+                mg_warn("ld audit: %s+0x%x (page %u of the span, %s, filled %d, own %d): differs from byte %u on, %u bytes zero that are not",
+                        lib->name, (unsigned)va, (unsigned)pi, t->prot[pi] == MG_PROT_RX ? "code" : "read-only data",
+                        (int)bit(t->filled, pi), (int)own_page(t, pi), (unsigned)first, (unsigned)zeros);
+        }
+        looked += l_looked;
+        differ += l_differ;
+        mg_warn("ld audit: %s: %u pages with their access looked at, %u differ", lib->name, (unsigned)l_looked, (unsigned)l_differ);
+    }
+    mg_warn("ld audit: %d libraries filled as touched, %u pages looked at, %u differ", libs, (unsigned)looked, (unsigned)differ);
+    free(want);
+}
+
 /* A file's or a socket's write is about to read an app's buffer: what of it is in a span not filled yet is filled. */
 static MG_HOSTCB void before_system_read(const void *p, size_t size) { pages_in(p, size, false); }
 
