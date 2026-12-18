@@ -1393,8 +1393,13 @@ InstallResult installWithPackageManager(const std::wstring& path, const std::fun
                                         const std::string& identity) {
     using namespace winrt::Windows::Management::Deployment;
     const DeploymentOptions mobileDevelopment = static_cast<DeploymentOptions>(0x8000);
-    const DeploymentOptions tries[] = {DeploymentOptions::ForceApplicationShutdown, DeploymentOptions::None,
-                                       mobileDevelopment | DeploymentOptions::ForceApplicationShutdown, mobileDevelopment};
+    // (0x8000 is Windows 10 Mobile's own: desktop Windows answers it E_INVALIDARG, which C++/WinRT throws,
+    // so it is tried only there.)
+    std::vector<DeploymentOptions> tries = {DeploymentOptions::ForceApplicationShutdown, DeploymentOptions::None};
+    if (platform::isMobile()) {
+        tries.push_back(mobileDevelopment | DeploymentOptions::ForceApplicationShutdown);
+        tries.push_back(mobileDevelopment);
+    }
     std::wstring uri = L"file:///" + path;
     std::replace(uri.begin(), uri.end(), L'\\', L'/');
     std::string said, asTheStore;
