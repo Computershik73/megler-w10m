@@ -3537,6 +3537,9 @@ static void memory_look(u64 now)
 static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
+    /* (With the flag stuck-all, a wait is said again every 2 s, 8 reports in all: what the other threads do meanwhile.) */
+    int stuck_all = -1;
+    u64 stuck_said_at = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
@@ -3610,9 +3613,12 @@ static MG_HOSTCB void hot_main(void *arg)
                         wait_said = false;
                     }
                     wait_last = at;
-                    if (!wait_said && stuck_said < 3 && at - wait_since >= STUCK_AFTER_NS) {
+                    if (stuck_all < 0) stuck_all = mg_flag("stuck-all") ? 1 : 0;
+                    if (wait_said && stuck_all && stuck_said < 8 && at - stuck_said_at >= 2000000000ull) wait_said = false;
+                    if (!wait_said && stuck_said < (stuck_all ? 8u : 3u) && at - wait_since >= STUCK_AFTER_NS) {
                         const void *idle = NULL;
                         wait_said = true;
+                        stuck_said_at = at;
                         if (mg_dvm_stuck_say((mg_dvm_thread *)t, (double)(at - wait_since) / 1e9, &idle)) stuck_said++;
                         else if (idle) idle_on = idle;
                     }
