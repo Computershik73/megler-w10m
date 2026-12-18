@@ -11787,6 +11787,19 @@ The tests:
     `AJMediaCodec` makes them: nothing between, then all eight input buffers
     again, pictures 12 to 23 and the end;
   - "codec-avc-inband": the parameter sets in a codec-config buffer;
+  - "textureview-kept" (its result "textureview-kept-done", which the runner
+    waits for): two TextureViews whose listeners keep their textures when
+    they are detached (`onSurfaceTextureDestroyed` false), as TikTok Lite's
+    TextureViewHolder does. The overlay's TextureView lives as Android's
+    (`getTextureLayer`, `releaseSurfaceTexture`, `setSurfaceTexture`): a
+    detached view's texture is its no more either way; one the app gives back
+    with `setSurfaceTexture` is shown again with no
+    `onSurfaceTextureAvailable` (only a texture the view makes is told of),
+    one not given back is replaced by a new one, told; `setSurfaceTexture`
+    releases the texture the view had. Megler told of the kept texture again
+    at every attach, and TikTok's feed ran its waiting play and prerender
+    commands at every swipe out of turn (0.1.0.917: the next clip never
+    played);
   - "codec-avc-async": the callbacks on a `HandlerThread`, the 24 pictures in
     order on its thread ("codec-avc-async-done", which the runner waits for);
   - "codec-aac", "codec-aac-adts", "codec-mp3": a block of PCM for each

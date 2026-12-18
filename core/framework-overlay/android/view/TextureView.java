@@ -3,8 +3,12 @@
 // (SurfaceTexture.meglerGpuId), and draw() has the shell draw the newest there (Canvas.meglerDrawTexture), where every frame
 // was read back into the memory, drawn into a bitmap of the texture's and uploaded again to be drawn. Released with the view,
 // the texture's id is let go (Gfx.textureGone). getBitmap(Bitmap) draws such a frame into the bitmap there too, scaled.
-// And each hand-over of its texture is said in the log (meglerSay: available, destroyed, set by the app). Everything else
-// is the original's, unchanged.
+// And each hand-over of its texture is said in the log (meglerSay: available, destroyed, set by the app). Its texture's life
+// is Android's (TextureView.getTextureLayer, releaseSurfaceTexture, setSurfaceTexture): onSurfaceTextureAvailable is said
+// only of a texture the view made itself; one the listener keeps when the view is detached (onSurfaceTextureDestroyed
+// false) is the view's no more, and the view makes a new one when it is shown again unless the app gives it back with
+// setSurfaceTexture -- which says nothing, and releases the texture the view had. Everything else is the original's,
+// unchanged.
 package android.view;
 
 import android.graphics.Bitmap;
@@ -56,8 +60,13 @@ public class TextureView extends View {
         if (t == null) throw new NullPointerException("surfaceTexture must not be null");
         if (t == mTexture) return;
         if (t.isReleased()) throw new IllegalArgumentException("Cannot setSurfaceTexture to a released SurfaceTexture");
-        meglerSay("texture " + meglerName(t) + " set by the app, in place of " + meglerName(mTexture));
-        if (mTexture != null) mTexture.meglerView = null;
+        meglerSay("texture " + meglerName(t) + " set by the app, in place of " + meglerName(mTexture) + (mTexture != null ? ", which is released" : ""));
+        // (As Android's: the texture the view had is released -- the view's own, or one the app set before.)
+        if (mTexture != null) {
+            SurfaceTexture old = mTexture;
+            if (old.meglerView == this) old.meglerView = null;
+            old.release();
+        }
         mTexture = t; t.meglerView = this;
         if (getWidth() > 0 && getHeight() > 0) t.setDefaultBufferSize(getWidth(), getHeight());
         mAvailable = isAttachedToWindow() && getWidth() > 0;
@@ -85,9 +94,13 @@ public class TextureView extends View {
             mAvailable = true;
             int[] sz = mTexture.meglerSize();
             if (sz[0] <= 0 || sz[1] <= 0) mTexture.setDefaultBufferSize(w, h);
-            meglerSay("texture " + meglerName(mTexture) + (made ? " made" : " kept from before") + ", available to "
-                + (mListener != null ? "its listener, a " + mListener.getClass().getName() : "no listener"));
-            if (mListener != null) mListener.onSurfaceTextureAvailable(mTexture, w, h);
+            // Only a texture the view made now is told to the listener, as Android's getTextureLayer tells it: one the app set
+            // (setSurfaceTexture: a texture its listener kept when the view was detached, given back) is the app's already.
+            // Told again, TikTok Lite's TextureViewHolder ran its feed's waiting commands at every view the feed attached
+            // again -- a clip's play or prerender, at a swipe, out of turn (0.1.0.917: the next clip never played).
+            meglerSay("texture " + meglerName(mTexture) + (made ? " made, available to " + (mListener != null ? "its listener, a " + mListener.getClass().getName() : "no listener")
+                : " the app set shown again (its listener not told, as on Android)"));
+            if (made && mListener != null) mListener.onSurfaceTextureAvailable(mTexture, w, h);
         }
     }
     private long mShownGpu;
@@ -101,15 +114,21 @@ public class TextureView extends View {
     }
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        if (mTexture != null && mAvailable) {
+        if (mTexture != null) {
+            // As Android's releaseSurfaceTexture: the listener told, the texture released if it says so, and the view's no more
+            // either way -- a texture the listener keeps is the app's, to give back with setSurfaceTexture.
+            SurfaceTexture t = mTexture;
             mAvailable = false;
-            boolean release = mListener == null || mListener.onSurfaceTextureDestroyed(mTexture);
-            meglerSay("detached: texture " + meglerName(mTexture) + (release ? " destroyed and released" : " destroyed, kept as the listener asked"));
+            boolean release = mListener == null || mListener.onSurfaceTextureDestroyed(t);
+            meglerSay("detached: texture " + meglerName(t) + (release ? " destroyed and released" : " destroyed, kept by the app as its listener asked"));
+            if (mTexture == t) mTexture = null;
             if (release) {
                 // (The shell's copy of its frames on the graphics processor let go with it.)
-                int gpu = mTexture.meglerGpuIdGiven();
+                int gpu = t.meglerGpuIdGiven();
                 if (gpu != 0) megler.Gfx.textureGone(gpu);
-                mTexture.release(); mTexture.meglerView = null; mTexture = null;
+                t.release(); t.meglerView = null;
+            } else if (t.meglerView == this) {
+                t.meglerView = null;
             }
         }
         if (mCanvasSurface != null) { mCanvasSurface.release(); mCanvasSurface = null; }
