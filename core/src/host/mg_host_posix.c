@@ -2539,6 +2539,14 @@ void *mg_file_map_code(const char *path, size_t *size)
     return v;
 }
 
+/*
+ * A call of the host's made again while a signal broke into it (EINTR): the layer's own signals stop and go on threads
+ * (the collector's, the processor's profile), and on QNX an open, a stat, a rename... that one met failed with EINTR --
+ * an I/O error to the app, as err_of has no name for it. Play Store's value stores, Google Play services' databases and
+ * preferences found "open failed: EIO" a dozen times a minute on the BlackBerry Leap.
+ */
+#define AGAIN(call) ({ __typeof__(call) again_r_; do again_r_ = (call); while (again_r_ < 0 && errno == EINTR); again_r_; })
+
 static int err_of(int e)
 {
     switch (e) {
@@ -2587,7 +2595,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
         if (flags & MG_O_TRUNC) o |= O_TRUNC;
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
-        fd = open(path, o | O_CLOEXEC, 0666);
+        fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
         if (fd < 0) { SET_ERR(); return NULL; }
     }
     {
@@ -2825,7 +2833,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
         /* (The generation and time before the stat: a change made meanwhile leaves this answer already old.) */
         gen = g_stat_gen;
         at = mg_time_monotonic_ns();
-        if (stat(path, &s) != 0) {
+        if (AGAIN(stat(path, &s)) != 0) {
             int e = err_of(errno);
             if (err) *err = e;
             stat_keep(path, h, gen, at, false, NULL, e);
@@ -2843,7 +2851,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
         if (r != 0) SET_ERR();
         close(fd);
         if (r != 0) return false;
-    } else if (stat(path, &s) != 0) {
+    } else if (AGAIN(stat(path, &s)) != 0) {
         SET_ERR();
         return false;
     }
@@ -2945,7 +2953,7 @@ bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 static bool path_mkdir_now(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_mkdir(path, err);
-    if (mkdir(path, 0777) != 0) { SET_ERR(); return false; }
+    if (AGAIN(mkdir(path, 0777)) != 0) { SET_ERR(); return false; }
     return true;
 }
 
@@ -2972,7 +2980,7 @@ static bool path_remove_now(const char *path, int *err)
         }
     }
 #endif
-    if (unlink(path) != 0) { SET_ERR(); return false; }
+    if (AGAIN(unlink(path)) != 0) { SET_ERR(); return false; }
     return true;
 }
 
@@ -3004,7 +3012,7 @@ static bool path_rename_now(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
 #if defined(__QNXNTO__)
-    if (rename(from, to) != 0) {
+    if (AGAIN(rename(from, to)) != 0) {
         /*
          * POSIX's rename of a folder replaces one that is there and empty; QNX's refuses (EEXIST). The empty one is taken
          * away and the rename made again; one with something in it stays, and the rename fails as POSIX says (ENOTEMPTY).
@@ -3024,7 +3032,7 @@ static bool path_rename_now(const char *from, const char *to, int *err)
         return false;
     }
 #else
-    if (rename(from, to) != 0) { SET_ERR(); return false; }
+    if (AGAIN(rename(from, to)) != 0) { SET_ERR(); return false; }
 #endif
     return true;
 }
@@ -3041,7 +3049,7 @@ static bool path_set_writable_now(const char *path, bool writable, int *err)
 {
     struct stat s;
     if (mg_path_is_foreign(path)) return true;
-    if (stat(path, &s) != 0) { SET_ERR(); return false; }
+    if (AGAIN(stat(path, &s)) != 0) { SET_ERR(); return false; }
     if (S_ISDIR(s.st_mode)) return true;
     if (chmod(path, writable ? (s.st_mode & 07777) | S_IWUSR : (s.st_mode & 07777) & ~(mode_t)(S_IWUSR | S_IWGRP | S_IWOTH)) != 0) {
         SET_ERR();
@@ -4882,7 +4890,7 @@ void *mg_host_open_handle(const char *path, int flags, int kind, int *err)
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
     }
-    fd = open(path, o | O_CLOEXEC, 0666);
+    fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
     if (fd < 0) {
         switch (errno) {
         case ENOENT: *err = MG_E_NOENT; break;
