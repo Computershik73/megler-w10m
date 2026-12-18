@@ -28,6 +28,7 @@
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <time.h>
@@ -5523,6 +5524,22 @@ static int rounding_doubles(u64 *out)
     return n;
 }
 
+#if defined(__APPLE__)
+/*
+ * iOS 6's libm as the reference, but where it is wrong (an iPad 2 with iOS 6.1.3, FPSCR's FZ off): its floor and ceil make
+ * a denormal number zero first (floorf of the smallest negative one -0, not -1), and its rint and nearbyint lose the sign
+ * of a negative number that rounds to zero (rintf(-0.3) +0). The answers C asks for, where it is.
+ */
+static float ios_floorf(float x) { return x != 0 && fabsf(x) < FLT_MIN ? (x < 0 ? -1.0f : 0.0f) : floorf(x); }
+static float ios_ceilf(float x) { return x != 0 && fabsf(x) < FLT_MIN ? (x > 0 ? 1.0f : -0.0f) : ceilf(x); }
+static float ios_rintf(float x) { float r = rintf(x); return r == 0 ? copysignf(0.0f, x) : r; }
+static float ios_nearbyintf(float x) { float r = nearbyintf(x); return r == 0 ? copysignf(0.0f, x) : r; }
+static double ios_floor(double x) { return x != 0 && fabs(x) < DBL_MIN ? (x < 0 ? -1.0 : 0.0) : floor(x); }
+static double ios_ceil(double x) { return x != 0 && fabs(x) < DBL_MIN ? (x > 0 ? 1.0 : -0.0) : ceil(x); }
+static double ios_rint(double x) { double r = rint(x); return r == 0 ? copysign(0.0, x) : r; }
+static double ios_nearbyint(double x) { double r = nearbyint(x); return r == 0 ? copysign(0.0, x) : r; }
+#endif
+
 static void test_libm_rounding(void)
 {
     typedef gfloat (*ff_fn)(gfloat);
@@ -5533,8 +5550,13 @@ static void test_libm_rounding(void)
     typedef i64 (*lld_fn)(gdouble);
     static const char *const fnames[] = { "floorf", "ceilf", "truncf", "roundf", "rintf", "nearbyintf" };
     static const char *const dnames[] = { "floor", "ceil", "trunc", "round", "rint", "nearbyint" };
+#if defined(__APPLE__)
+    float (*const fref[])(float) = { ios_floorf, ios_ceilf, truncf, roundf, ios_rintf, ios_nearbyintf };
+    double (*const dref[])(double) = { ios_floor, ios_ceil, trunc, round, ios_rint, ios_nearbyint };
+#else
     float (*const fref[])(float) = { floorf, ceilf, truncf, roundf, rintf, nearbyintf };
     double (*const dref[])(double) = { floor, ceil, trunc, round, rint, nearbyint };
+#endif
     u32 *fv = (u32 *)mg_alloc(sizeof(u32) * 20000);
     u64 *dv = (u64 *)mg_alloc(sizeof(u64) * 70000);
     int nf = rounding_floats(fv), nd = rounding_doubles(dv), i, f;
