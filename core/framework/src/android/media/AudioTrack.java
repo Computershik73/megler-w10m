@@ -163,16 +163,29 @@ public class AudioTrack implements AudioRouting {
     public int setAuxEffectSendLevel(float l) { return SUCCESS; }
     public int attachAuxEffect(int id) { return SUCCESS; }
     public int setPresentation(AudioPresentation p) { return SUCCESS; }
+    /*
+     * A streaming track's changes of state said in the log (MeglerMedia): played, paused, stopped -- with the frames written and
+     * played so far. Its making and its release the core says ("audio: a Java track"). A player that stops at a swipe (TikTok
+     * Lite, 0.1.0.916) shows there which track was paused and whether the next one ever played. At most 2000 lines a run.
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger sMeglerSaid = new java.util.concurrent.atomic.AtomicInteger();
+    private void meglerSay(String what) {
+        if (mMode != MODE_STREAM || sMeglerSaid.incrementAndGet() > 2000) return;
+        android.util.Log.i("MeglerMedia", "audio track " + mId + " (" + mRate + " Hz, " + mChannels + " channels): " + what + ", at frame "
+            + (mId >= 0 ? getPlaybackHeadPosition() : 0) + "; on " + Thread.currentThread().getName());
+    }
     public void play() {
         if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("play() called on uninitialized AudioTrack.");
+        if (mPlayState != PLAYSTATE_PLAYING) meglerSay(mPlayState == PLAYSTATE_PAUSED ? "played again" : "played");
         mPlayState = PLAYSTATE_PLAYING;
         if (mMode == MODE_STATIC) startStatic();
         else megler.Audio.trackPlay(mId, true);
         positionWatch();
     }
-    public void pause() { if (mPlayState == PLAYSTATE_PLAYING) { mPlayState = PLAYSTATE_PAUSED; if (mId >= 0) megler.Audio.trackPlay(mId, false); } }
+    public void pause() { if (mPlayState == PLAYSTATE_PLAYING) { mPlayState = PLAYSTATE_PAUSED; if (mId >= 0) megler.Audio.trackPlay(mId, false); meglerSay("paused"); } }
     public void stop() {
         if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("stop() called on uninitialized AudioTrack.");
+        if (mPlayState != PLAYSTATE_STOPPED) meglerSay("stopped");
         mPlayState = PLAYSTATE_STOPPED;
         if (mStaticThread != null) { mStaticThread.interrupt(); mStaticThread = null; }
         if (mId >= 0) { megler.Audio.trackFlush(mId); megler.Audio.trackPlay(mId, false); mBase = megler.Audio.trackPosition(mId); }

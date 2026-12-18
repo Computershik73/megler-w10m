@@ -3,7 +3,8 @@
 // (SurfaceTexture.meglerGpuId), and draw() has the shell draw the newest there (Canvas.meglerDrawTexture), where every frame
 // was read back into the memory, drawn into a bitmap of the texture's and uploaded again to be drawn. Released with the view,
 // the texture's id is let go (Gfx.textureGone). getBitmap(Bitmap) draws such a frame into the bitmap there too, scaled.
-// Everything else is the original's, unchanged.
+// And each hand-over of its texture is said in the log (meglerSay: available, destroyed, set by the app). Everything else
+// is the original's, unchanged.
 package android.view;
 
 import android.graphics.Bitmap;
@@ -38,11 +39,24 @@ public class TextureView extends View {
     public TextureView(android.content.Context c, android.util.AttributeSet a, int s) { super(c, a, s); }
     public TextureView(android.content.Context c, android.util.AttributeSet a, int s, int r) { super(c, a, s, r); }
 
+    /*
+     * Each hand-over of the view's texture said in the log (MeglerMedia): available to the listener (made now or kept), destroyed
+     * (released, or kept as the listener asked), set by the app. A player that waits for a surface (TikTok Lite's feed plays
+     * a clip only once its TextureView's texture is there) shows there whether it was given one. At most 2000 lines a run.
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger sMeglerSaid = new java.util.concurrent.atomic.AtomicInteger();
+    private void meglerSay(String what) {
+        if (sMeglerSaid.incrementAndGet() > 2000) return;
+        android.util.Log.i("MeglerMedia", getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(this)) + " (" + getWidth() + "x" + getHeight()
+            + (isAttachedToWindow() ? ", attached" : ", not attached") + (getVisibility() == VISIBLE ? "" : ", not visible") + "): " + what);
+    }
+    private static String meglerName(SurfaceTexture t) { return t == null ? "none" : "@" + Integer.toHexString(System.identityHashCode(t)); }
     public SurfaceTexture getSurfaceTexture() { return mTexture; }
     public void setSurfaceTexture(SurfaceTexture t) {
         if (t == null) throw new NullPointerException("surfaceTexture must not be null");
         if (t == mTexture) return;
         if (t.isReleased()) throw new IllegalArgumentException("Cannot setSurfaceTexture to a released SurfaceTexture");
+        meglerSay("texture " + meglerName(t) + " set by the app, in place of " + meglerName(mTexture));
         if (mTexture != null) mTexture.meglerView = null;
         mTexture = t; t.meglerView = this;
         if (getWidth() > 0 && getHeight() > 0) t.setDefaultBufferSize(getWidth(), getHeight());
@@ -65,11 +79,14 @@ public class TextureView extends View {
     private void ensureTexture() {
         int w = getWidth(), h = getHeight();
         if (!isAttachedToWindow() || w <= 0 || h <= 0) return;
-        if (mTexture == null) { mTexture = new SurfaceTexture(false); mTexture.meglerView = this; }
+        boolean made = mTexture == null;
+        if (made) { mTexture = new SurfaceTexture(false); mTexture.meglerView = this; }
         if (!mAvailable) {
             mAvailable = true;
             int[] sz = mTexture.meglerSize();
             if (sz[0] <= 0 || sz[1] <= 0) mTexture.setDefaultBufferSize(w, h);
+            meglerSay("texture " + meglerName(mTexture) + (made ? " made" : " kept from before") + ", available to "
+                + (mListener != null ? "its listener, a " + mListener.getClass().getName() : "no listener"));
             if (mListener != null) mListener.onSurfaceTextureAvailable(mTexture, w, h);
         }
     }
@@ -87,6 +104,7 @@ public class TextureView extends View {
         if (mTexture != null && mAvailable) {
             mAvailable = false;
             boolean release = mListener == null || mListener.onSurfaceTextureDestroyed(mTexture);
+            meglerSay("detached: texture " + meglerName(mTexture) + (release ? " destroyed and released" : " destroyed, kept as the listener asked"));
             if (release) {
                 // (The shell's copy of its frames on the graphics processor let go with it.)
                 int gpu = mTexture.meglerGpuIdGiven();
