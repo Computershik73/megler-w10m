@@ -552,17 +552,20 @@ static bool code_at(mg_addr a, char *out, size_t size)
     return false;
 }
 
-static void stacks_round(native_stack *stacks, int *lines)
+/* One round: at most `most` threads (stacks has room for them), said while *lines is under `limit`. */
+static void stacks_round(native_stack *stacks, int most, int *lines, int limit)
 {
     int n = 0, i, k;
 #if !MG_HOST_WINDOWS
+    (void)most;
+    (void)limit;
     if (!*lines) mg_info("stacks: native threads are not looked at on this host (a thread is stopped by a signal here, which it may hold back)");
     ++*lines;
     return;
 #endif
     mg_dvm_lock();
     thread_lock("stacks_round");
-    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && n < 60; i++) {
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && n < most; i++) {
         mg_gthread *g = g_tid_thread[i];
         mg_thread *h = g ? g->sig_thread : NULL;
         mg_thread_regs regs;
@@ -583,7 +586,7 @@ static void stacks_round(native_stack *stacks, int *lines)
     }
     thread_unlock();
     mg_dvm_unlock();
-    for (i = 0; i < n && *lines < 1500; i++) {
+    for (i = 0; i < n && *lines < limit; i++) {
         native_stack *s = &stacks[i];
         char text[900], where[128];
         size_t at;
@@ -612,9 +615,40 @@ static MG_HOSTCB void stacks_observer(void *unused)
     while (lines < 1500) {
         mg_sleep_ns(10000000000ull);
         if (lines < 1500 && mg_atomic_add(&g_stacks_round, 1) >= 0) mg_info("stacks: native round, every thread that runs guest code (the flag trace-native-stacks)");
-        stacks_round(stacks, &lines);
+        stacks_round(stacks, 60, &lines, 1500);
     }
     free(stacks);
+}
+
+/*
+ * Where every thread is now, once (mg_core.c, megler_say_stacks: the shell's flag ui-stacks-<n>, set while the app runs):
+ * every Java thread's stack (mg_dvm_stacks_say), then a native round of every thread that runs guest code. Where an app that
+ * stands still waits, asked for when it does: trace-stacks and trace-native-stacks are read at the start and have said
+ * their lines in the first minutes -- TikTok Lite stood still at a swipe after eight (0.1.0.916), nothing of its threads
+ * said by then. On a thread of its own, the caller (the shell's UI thread) not held while threads are stopped and said.
+ */
+static MG_HOSTCB void stacks_now(void *unused)
+{
+    enum { MOST = 256 };
+    native_stack *stacks;
+    int lines = 0;
+    (void)unused;
+    mg_dvm_stacks_say();
+    stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
+    if (!stacks) {
+        mg_warn("stacks: no memory for the native threads' round");
+        return;
+    }
+    mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
+    stacks_round(stacks, MOST, &lines, MOST);
+    free(stacks);
+}
+
+void mg_bionic_stacks_now(void)
+{
+    mg_thread *t = mg_thread_start(stacks_now, NULL, 64u * 1024u, "stacks-now");
+    if (t) mg_thread_detach(t);
+    else mg_warn("stacks: the thread that says them could not start");
 }
 
 void mg_bionic_native_stacks_start(void)

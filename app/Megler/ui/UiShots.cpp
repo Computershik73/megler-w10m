@@ -155,7 +155,7 @@ void poll(AppShell& shell) {
         // is up goes first (ui-back's Back takes it away and does nothing more, as the phone's button). Those that only
         // look -- a picture of the window or of the app's, the saver itself, a probe -- leave it as it is.
         const bool looks = flag.rfind(L"ui-shot-", 0) == 0 || flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-saver", 0) == 0 ||
-                           flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints";
+                           flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints" || flag.rfind(L"ui-stacks-", 0) == 0;
         if (!looks) shell.flagActed(flag.rfind(L"ui-back-", 0) != 0, "the flag " + narrow(flag));
         if (flag == L"ui-saver" || flag.rfind(L"ui-saver-", 0) == 0) {
             shell.showScreenSaver("by the flag " + narrow(flag));
@@ -197,6 +197,10 @@ void poll(AppShell& shell) {
             // A DLL of the system's as it lies in memory (megler_dump_module), to read a fault in its code.
             const std::wstring module = flag.substr(15);
             megler_dump_module(narrow(module).c_str(), narrow(platform::localStateDirectory() + L"\\module-" + module + L".img").c_str());
+        } else if (flag.rfind(L"ui-stacks-", 0) == 0) {
+            // Where every thread of the running app is now (megler_say_stacks): said in the log by a thread of the core's.
+            if (session::snapshot().state == session::State::running) megler_say_stacks();
+            else shellLog::write("ui: no app running to say the threads of");
         } else if (flag == L"ui-probe-breakpoints") {
             // Whether the system stops a thread at a hardware breakpoint (megler_probe_breakpoints): said in the log.
             char out[2048];

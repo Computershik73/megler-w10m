@@ -1236,6 +1236,66 @@ static MG_HOSTCB void stacks_observer(void *unused)
     }
 }
 
+/*
+ * Every Java thread's stack now, once (megler_say_stacks: the shell's flag ui-stacks-<n>, set while the app runs). trace-stacks
+ * is read at the app's start and says its 6000 lines in the first minutes of an app with a hundred threads: TikTok Lite stood
+ * still at a swipe after eight (0.1.0.916), its threads by then said nowhere. All of them here, their top 32 frames, with the
+ * monitor one waits to enter (and who holds it) and the object one waits on. Each is stopped only while its frames are copied,
+ * under the VM lock, as for trace-stacks; the samples are made before and said after, nothing allocated while one is stopped.
+ */
+void mg_dvm_stacks_say(void)
+{
+    enum { MOST = 512 };
+    monitor_sample *s = (monitor_sample *)calloc(MOST, sizeof(*s));
+    mg_dvm_thread *t;
+    mg_thread_regs regs;
+    int count = 0, more = 0, nmissed = 0, i, j;
+    u32 missed[16];
+    if (!s) {
+        mg_warn("stacks: no memory for the Java threads' round");
+        return;
+    }
+    mg_dvm_lock();
+    for (t = g_threads; t; t = t->next) {
+        if (count == MOST) {
+            ++more;
+            continue;
+        }
+        if (t->host && t->host == mg_thread_current()) {
+            monitor_sample_copy(t, &s[count++]);
+            continue;
+        }
+        if (!t->host || !mg_thread_suspend(t->host, &regs)) {
+            if (nmissed < (int)MG_COUNT(missed)) missed[nmissed] = t->id;
+            ++nmissed;
+            continue;
+        }
+        monitor_sample_copy(t, &s[count++]);
+        mg_thread_resume(t->host);
+    }
+    mg_dvm_unlock();
+    mg_info("stacks: every Java thread now (asked for while the app runs): %d of them said, %d more not, %d not stopped", count, more, nmissed);
+    for (i = 0; i < nmissed && i < (int)MG_COUNT(missed); ++i) mg_info("stacks: thread %u could not be stopped", missed[i]);
+    for (i = 0; i < count; ++i) {
+        const monitor_sample *x = &s[i];
+        if (x->object)
+            mg_info("stacks: thread %u \"%s\", waiting %.1f s to enter the monitor of a %s (%08x) that thread %u holds:", x->thread, x->name,
+                    (double)x->waiting_ns / 1e9, x->object_class ? x->object_class : "?", x->object, x->owner);
+        else if (x->waits_on)
+            mg_info("stacks: thread %u \"%s\", in wait() of a %s (%08x):", x->thread, x->name, x->waits_on_class ? x->waits_on_class : "?", x->waits_on);
+        else
+            mg_info("stacks: thread %u \"%s\"%s", x->thread, x->name, x->frames ? ":" : ": no Java frames");
+        for (j = 0; j < x->frames; ++j) {
+            mg_dvm_method *m = x->methods[j];
+            int line = mg_dvm_dex_line(m, x->pcs[j]);
+            if (m->flags & DVM_ACC_NATIVE) mg_info("stacks:   %s.%s (native)", m->cls->name, m->name);
+            else if (line >= 0) mg_info("stacks:   %s.%s line %d", m->cls->name, m->name, line);
+            else mg_info("stacks:   %s.%s at %u", m->cls->name, m->name, x->pcs[j]);
+        }
+    }
+    free(s);
+}
+
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
 {
     mg_dvm_thread *t;
