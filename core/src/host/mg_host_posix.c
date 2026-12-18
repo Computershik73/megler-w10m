@@ -2623,11 +2623,39 @@ void mg_file_close(mg_file *f)
     free(f);
 }
 
+/*
+ * QNX: a read into watched memory (the collector's watch of written pages, mprotect'ed) that found a page shut again. The
+ * pages are opened before the read (BEFORE_SYSTEM_WRITE), but the collector, which runs alongside the app, shuts them anew
+ * when it starts looking for the pages written: a read waiting on the disk meanwhile then wrote into a page it could not,
+ * and QNX's kernel answers EFAULT where a store of the app's would have faulted and been let through. Play Store's
+ * RandomAccessFile.readLong of its counters' files failed so, "read failed: EIO", every few seconds on the BlackBerry Leap.
+ * The pages are opened again and the read made again, from where it began (a read's offset has moved by then), 8 times
+ * at most.
+ */
+#if defined(__QNXNTO__)
+static bool read_again(void *buf, size_t n, int *tries)
+{
+    if (errno != EFAULT || !g_nwatched || !watch_overlaps(buf, n) || ++*tries > 8) return false;
+    watch_system_write(buf, n);
+    return true;
+}
+#endif
+
 i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 {
     ssize_t r;
+#if defined(__QNXNTO__)
+    int tries = 0;
+    const off_t at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
+#endif
     BEFORE_SYSTEM_WRITE(buf, n);
-    do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    for (;;) {
+        do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
+#if defined(__QNXNTO__)
+        if (r < 0 && at >= 0 && read_again(buf, n, &tries) && lseek(f->fd, at, SEEK_SET) == at) continue;
+#endif
+        break;
+    }
     if (r < 0) SET_ERR();
     return r;
 }
@@ -2646,7 +2674,16 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
     BEFORE_SYSTEM_WRITE(buf, n);
-    do r = pread(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
+#if defined(__QNXNTO__)
+    int tries = 0;
+#endif
+    for (;;) {
+        do r = pread(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
+#if defined(__QNXNTO__)
+        if (r < 0 && read_again(buf, n, &tries)) continue;
+#endif
+        break;
+    }
     if (r < 0) SET_ERR();
     return r;
 }
