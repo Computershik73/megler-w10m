@@ -2096,6 +2096,8 @@ struct mg_sock {
      */
     bool ping;
     u16 ping_id;
+    /* SO_REUSEADDR and SO_REUSEPORT as the app set them, for a datagram socket's SO_REUSEPORT of Darwin's (mg_sock_set). */
+    bool reuse_addr, reuse_port;
 };
 
 static int g_watch_fd = -1;
@@ -2489,6 +2491,12 @@ int mg_sock_ready(mg_sock *k)
         if (getsockopt(k->fd, SOL_SOCKET, SO_ERROR, &e, &len) == 0 && e) mg_atomic_xchg(&k->pending, net_err(e));
     }
     if (k->pending) out |= MG_SOCK_ERR;
+    /*
+     * And writable, as Linux says of a stream whose sending side is done (tcp_poll: so that a writer finds the error) --
+     * a connection refused among them, which is how a non-blocking connect is seen to have ended. Darwin's poll never says
+     * POLLOUT with POLLHUP.
+     */
+    if (k->type == MG_SOCK_STREAM && (p.revents & (POLLHUP | POLLERR))) out |= MG_SOCK_OUT;
     /* iOS's poll has no POLLRDHUP: a stream that is readable with nothing to read has been closed by the other side. */
     if ((out & MG_SOCK_IN) && !(out & MG_SOCK_RDHUP) && k->type == MG_SOCK_STREAM) {
         char c;
@@ -2590,6 +2598,21 @@ bool mg_sock_set(mg_sock *k, int option, int value, int *err)
         /* A byte on BSD. */
         u8 b = (u8)value;
         r = setsockopt(k->fd, level, name, &b, sizeof(b));
+    } else if (k->type == MG_SOCK_DGRAM && (option == MG_SO_REUSEADDR || option == MG_SO_REUSEPORT)) {
+        /*
+         * Linux lets datagram sockets that all ask for SO_REUSEADDR share a port (mDNS receivers on 5353); BSD's
+         * SO_REUSEADDR does that for multicast addresses alone, its SO_REUSEPORT for any. So a datagram socket's port is
+         * shared, Darwin's way, while it asks for either: one that asked for neither still holds its port alone, and a later
+         * one finds it taken, as on Linux. Each reads back as the app set it.
+         */
+        int on;
+        r = setsockopt(k->fd, level, name, &value, sizeof(value));
+        if (r == 0) {
+            if (option == MG_SO_REUSEADDR) k->reuse_addr = value != 0;
+            else k->reuse_port = value != 0;
+            on = k->reuse_addr || k->reuse_port;
+            r = setsockopt(k->fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+        }
     } else {
         r = setsockopt(k->fd, level, name, &value, sizeof(value));
     }
@@ -2624,6 +2647,9 @@ bool mg_sock_get(mg_sock *k, int option, int *value, int *err)
         return false;
     }
     *value = len == 1 ? (v & 0xFF) : v;
+    /* (BSD reads a flag of SOL_SOCKET's back as its bit, SO_REUSEPORT 0x200; Linux as 1.) */
+    if (level == SOL_SOCKET && name != SO_RCVBUF && name != SO_SNDBUF) *value = *value != 0;
+    if (k->type == MG_SOCK_DGRAM && option == MG_SO_REUSEPORT) *value = k->reuse_port;
     return true;
 }
 
