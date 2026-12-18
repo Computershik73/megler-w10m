@@ -1945,7 +1945,13 @@ static void test_etc1_textures(void)
         memset(read, 0xEE, sizeof(read));
         read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
         for (i = 0, bad = 0; i < 8 * 8 * 4; i++)
+#if defined(__APPLE__)
+            /* (iOS: an opaque ETC level is given as RGB 565, to keep an iPad's memory -- ndk/mg_gltex.c, etc_as_pixels --
+               each colour to its 5 or 6 bits.) */
+            if (read[i] > expect[i] + 8 || expect[i] > read[i] + 8) bad++;
+#else
             if (read[i] != expect[i]) bad++;
+#endif
         say("  OpenGL ES %d: ETC1 %s, the format %s; 8x8 of ETC1 read back with %u bytes wrong", version, ext && strstr(ext, "ETC1") ? "named" : "NOT named",
             n >= 1 && n <= (i32)MG_COUNT(formats) && formats[n - 1] == 0x8D64 ? "listed" : "NOT listed", (unsigned)bad);
         CHECK_HEX(bad, 0);
