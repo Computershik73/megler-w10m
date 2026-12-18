@@ -1377,7 +1377,51 @@ void mg_thread_interrupt_report(char *out, size_t size)
     snprintf(out, size, "%d asked for, %d found the thread in guest code", (int)g_interrupts_asked, (int)g_interrupts_done);
 }
 
-static void on_interrupt(int sig, siginfo_t *si, void *ctx)
+/*
+ * QNX keeps neither the VFP/NEON registers (d0-d31) nor FPSCR of a thread across a signal handler: what the handler's own code
+ * leaves in them is what the interrupted code finds when it goes on (probe/neonprobe.c on the BlackBerry Leap: q0-q15 set to
+ * zero in a handler were zero after it). A memcpy that had loaded a few q registers and faulted on the next load -- a page of
+ * a library's text not filled yet (ld/mg_ld_text.c), filled by on_signal, whose code uses NEON (memset, memcpy, pread) --
+ * stored garbage: Chromium's WebView read zeros in the text of its own SkSL modules, "Unable to load module sksl_shared", at
+ * every page it drew, and Google's sign-in page ended Play Store. Every handler of the layer's on QNX keeps them, as Linux's
+ * and Windows' kernels do (the collector's stop and the interruptions come at any instruction too).
+ */
+#if defined(__QNXNTO__) && defined(__arm__)
+typedef struct vfp_regs {
+    u64 d[32];
+    u32 fpscr;
+} vfp_regs;
+#define VFP_KEEP(v)                                                                                       \
+    do {                                                                                                  \
+        u64 *p_ = (v)->d;                                                                                 \
+        u32 f_;                                                                                           \
+        __asm__ volatile(".fpu neon\n\tvstmia %0!, {d0-d15}\n\tvstmia %0!, {d16-d31}" : "+r"(p_) : : "memory");      \
+        __asm__ volatile("vmrs %0, fpscr" : "=r"(f_));                                                    \
+        (v)->fpscr = f_;                                                                                  \
+    } while (0)
+#define VFP_BACK(v)                                                                                       \
+    do {                                                                                                  \
+        const u64 *p_ = (v)->d;                                                                           \
+        __asm__ volatile("vmsr fpscr, %0" : : "r"((v)->fpscr));                                           \
+        __asm__ volatile(".fpu neon\n\tvldmia %0!, {d0-d15}\n\tvldmia %0!, {d16-d31}" : "+r"(p_) : : "memory");      \
+    } while (0)
+#define VFP_KEPT_HANDLER(name)                                                                            \
+    static void name##_body(int sig, siginfo_t *si, void *ctx);                                          \
+    static void name(int sig, siginfo_t *si, void *ctx)                                                   \
+    {                                                                                                     \
+        vfp_regs v_;                                                                                      \
+        VFP_KEEP(&v_);                                                                                    \
+        name##_body(sig, si, ctx);                                                                        \
+        VFP_BACK(&v_);                                                                                    \
+    }
+#define VFP_BODY(name) name##_body
+#else
+#define VFP_KEPT_HANDLER(name)
+#define VFP_BODY(name) name
+#endif
+
+VFP_KEPT_HANDLER(on_interrupt)
+static void VFP_BODY(on_interrupt)(int sig, siginfo_t *si, void *ctx)
 {
     int saved = errno;
     (void)sig; (void)si;
@@ -1433,7 +1477,8 @@ static pthread_once_t g_suspend_once = PTHREAD_ONCE_INIT;
 
 static void on_resume(int sig) { (void)sig; }
 
-static void on_suspend(int sig, siginfo_t *si, void *ctx)
+VFP_KEPT_HANDLER(on_suspend)
+static void VFP_BODY(on_suspend)(int sig, siginfo_t *si, void *ctx)
 {
     int saved = errno;
     mg_thread *t = t_current;
@@ -2132,7 +2177,8 @@ bool mg_guest_scratch_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest
 
 static mg_fault_handler g_fault_handler;
 
-static void on_signal(int sig, siginfo_t *si, void *ctx)
+VFP_KEPT_HANDLER(on_signal)
+static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
 {
     mg_fault f;
     memset(&f, 0, sizeof(f));
