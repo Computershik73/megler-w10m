@@ -744,21 +744,32 @@ public final class MicroG {
      * its providers; created (application) on the first thing of microG's that runs here. GmsCore's attachBaseContext sets up
      * its flags (PhenotypeFlag), which its providers read. One asked for while it is being attached (by what the attaching runs)
      * is that one.
+     *
+     * Under a lock of its own (attachLock), not this object's: GmsCore's attachBaseContext took 14 s on the BlackBerry Leap,
+     * on Play Store's GoogleApiHandler, and with this object's monitor held through it every lookup of a service (index,
+     * loader) waited -- an AccountManager call on a thread of Play Store's for 7.5 s. (Nothing that holds this object's
+     * monitor attaches it: attachLock is taken first where both are.)
      */
-    private synchronized Application attached() throws Exception {
-        if (attached != null) return attached;
-        if (attaching != null) return attaching;
-        Application a = info.applicationInfo.className == null ? new Application() :
-            (Application) loader().loadClass(info.applicationInfo.className).newInstance();
-        attaching = a;
-        attachingOn = Thread.currentThread();
-        try { a.meglerAttach(context); attached = a; }
-        finally {
-            attaching = null;
-            attachingOn = null;
-            synchronized (attachEnded) { attachEnded.notifyAll(); }
+    private final Object attachLock = new Object();
+    private Application attached() throws Exception {
+        synchronized (attachLock) {
+            if (attached != null) return attached;
+            if (attaching != null) return attaching;
+            /* (Said before its class is loaded, which takes a while: the main thread's attachOnMain then leaves it to this one.) */
+            attachingOn = Thread.currentThread();
+            try {
+                Application a = info.applicationInfo.className == null ? new Application() :
+                    (Application) loader().loadClass(info.applicationInfo.className).newInstance();
+                attaching = a;
+                a.meglerAttach(context);
+                attached = a;
+                return a;
+            } finally {
+                attaching = null;
+                attachingOn = null;
+                synchronized (attachEnded) { attachEnded.notifyAll(); }
+            }
         }
-        return a;
     }
     /* What attachOnMain's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
     private final Object attachEnded = new Object();
@@ -817,6 +828,13 @@ public final class MicroG {
         }
         final boolean[] done = new boolean[1];
         onMain(() -> {
+            /*
+             * (Not when another thread is attaching it by now -- the asking one, which stopped waiting for this: the main
+             * thread then waited for that thread's attaching to end, Play Store's for 14 s with its first frame behind it on
+             * the BlackBerry Leap, where nothing of the main thread's needed it. Whoever needs it waits in attached().)
+             */
+            Thread on = attachingOn;
+            if (attached == null && on != null && on != Thread.currentThread()) return;     // (its end notifies attachEnded)
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             finally { synchronized (attachEnded) { done[0] = true; attachEnded.notifyAll(); } }
         });
@@ -849,7 +867,7 @@ public final class MicroG {
             }
         }
         if (here == null) return;
-        /* (Outside attachEnded's monitor: attached() takes this object's and then that one.) */
+        /* (Outside attachEnded's monitor: attached() takes attachLock and then that one.) */
         if (!saidAttachedHere) {
             saidAttachedHere = true;
             android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + ") and " + here
