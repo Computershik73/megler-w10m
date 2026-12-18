@@ -79,6 +79,11 @@ public:
     /// For the tests: a decoder's call that does not return in time. Work that returns in time answers true; work that
     /// does not answers false after the limit, and so does the next run, at once. Whether all of that held.
     static bool checkCallLimit();
+    /// How much of a picture of `width` x `height` (a decoder's texture, where its output type said no size) is shown, the app
+    /// having configured `askedWidth` x `askedHeight`: the asked size where the texture is that size padded to the decoder's
+    /// blocks (less than 64 pixels more each way), else the whole picture. An app's format is a hint on Android, not a crop:
+    /// TikTok Lite configures every H.265 decoder for 720x1280, and a landscape clip's 1024x576 was cut to 720x576.
+    static void shownSize(int askedWidth, int askedHeight, int width, int height, int* shownWidth, int* shownHeight);
     /// How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), from what Windows says of the
     /// device: `adapter`'s name and `featureLevel` (D3D_FEATURE_LEVEL), whether a device was had at all (`known`), whether its
     /// graphics processor has a DXVA decoder for the kind (`profile`), and the largest picture that decoder took (0 x 0:

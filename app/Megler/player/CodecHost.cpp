@@ -1008,7 +1008,8 @@ struct CodecHost::Codec {
     }
 
     /// The pictures' size where the output type said none (0x0), from the first picture: its texture's size on the graphics
-    /// processor, else its rows and its length; shown whole, or as much of it as the app's format asks for. The H.265
+    /// processor, else its rows and its length; shown whole, or the app's format's size where the texture is that padded
+    /// (shownSize). The H.265
     /// decoder of the Elite x3's Windows offers its NV12 output with no size when it decodes on the graphics processor, and
     /// every picture was refused for it (0.1.0.680: "a picture of 884736 bytes is not 0x0 NV12"): TikTok Lite showed no
     /// video. In software the same decoder says 576x1024.
@@ -1044,8 +1045,7 @@ struct CodecHost::Codec {
         frameWidth = w;
         frameHeight = h;
         cropX = cropY = 0;
-        visibleWidth = askedWidth > 0 && askedWidth < w ? askedWidth : w;
-        visibleHeight = askedHeight > 0 && askedHeight < h ? askedHeight : h;
+        shownSize(askedWidth, askedHeight, w, h, &visibleWidth, &visibleHeight);
         if (stride <= 0) stride = w * (p010 ? 2 : 1);
         if (!sizeLearned)
             shellLog::write(format("codec: %s (%s): its output type says no size; the pictures are %dx%d (the first one's %s), %dx%d of them shown",
@@ -1399,6 +1399,14 @@ std::atomic<bool> gTenBitsFirst{false};
 }
 
 void CodecHost::preferTenBits(bool prefer) { gTenBitsFirst = prefer; }
+
+void CodecHost::shownSize(int askedWidth, int askedHeight, int width, int height, int* shownWidth, int* shownHeight) {
+    const int padding = 64; // H.265's largest coding block; H.264's textures are padded to 16
+    bool padded = askedWidth > 0 && askedHeight > 0 && askedWidth <= width && askedHeight <= height && width - askedWidth < padding &&
+                  height - askedHeight < padding;
+    *shownWidth = padded ? askedWidth : width;
+    *shownHeight = padded ? askedHeight : height;
+}
 
 bool CodecHost::checkCallLimit() {
     // Left as a stuck decoder's worker is: never destroyed.

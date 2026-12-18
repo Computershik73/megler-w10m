@@ -994,6 +994,7 @@ MG_HOSTAPI const megler_codec_host *mg_codec_windows_host(void);
 MG_HOSTAPI void mg_codec_windows_summary(char *out, size_t size);
 MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
+MG_HOSTAPI void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int *shown_width, int *shown_height);
 MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
 MG_HOSTAPI const megler_media_host *mg_media_windows_host(void);
 
@@ -1084,6 +1085,30 @@ static int codec_windows_mode(int argc, char **argv)
     } else {
         failed++;
         printf("  FAIL: a call that does not return in time was not given up on as it should be\n");
+    }
+    {
+        /* How much of a picture is shown where its decoder said no size (the Elite x3's H.265 on the graphics processor): the
+           app's configured size where the texture is that padded to the decoder's blocks, else all of it. TikTok Lite configures
+           720x1280 for every clip, and a landscape one's 1024x576 was cut to 720x576. */
+        static const int cases[][6] = {
+            {720, 1280, 1024, 576, 1024, 576}, /* landscape clip, portrait format: all of it */
+            {720, 1280, 1280, 720, 1280, 720}, /* the same size turned */
+            {540, 960, 544, 960, 540, 960},    /* a texture padded to the blocks: the asked size */
+            {720, 1280, 576, 1024, 576, 1024}, /* a smaller clip than asked */
+            {0, 0, 576, 1024, 576, 1024},      /* no size asked */
+            {720, 1280, 720, 1280, 720, 1280},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            const int *c = cases[i];
+            int w = 0, h = 0;
+            mg_codec_windows_shown_size(c[0], c[1], c[2], c[3], &w, &h);
+            checks++;
+            if (w != c[4] || h != c[5]) {
+                failed++;
+                printf("  FAIL: pictures of %dx%d, %dx%d asked: %dx%d shown, not %dx%d\n", c[2], c[3], c[0], c[1], w, h, c[4], c[5]);
+            }
+        }
+        printf("  pictures of a size their decoder does not say are shown whole unless the app's size is theirs padded\n");
     }
     {
         /* How large and how fast pictures may be: for classes of phone this PC is not, and this PC's own (CodecHost::decideLimits). */

@@ -36,6 +36,11 @@ void mg_codec_windows_ten_bits(int prefer) { megler::app::CodecHost::shared().pr
 /// A decoder's call that does not return in time is given up on (CodecHost::checkCallLimit): 1 when it is.
 int mg_codec_windows_call_limit(void) { return megler::app::CodecHost::checkCallLimit() ? 1 : 0; }
 
+/// How much of a picture whose decoder said no size is shown, the app having configured a size (CodecHost::shownSize).
+void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int* shown_width, int* shown_height) {
+    megler::app::CodecHost::shownSize(asked_width, asked_height, width, height, shown_width, shown_height);
+}
+
 /// The shell's reader of whole files (MediaHost), which a Java app's MediaPlayer and SoundPool hand MP3 and M4A files to.
 const megler_media_host* mg_media_windows_host(void) {
     static megler_media_host host;
