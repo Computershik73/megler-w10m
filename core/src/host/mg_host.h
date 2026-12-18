@@ -613,6 +613,16 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Whether the ARM thread register mg_guest_tp_where names keeps something else in its low two bits, cleared before the
+ * load (iOS: TPIDRURO is the TSD base with the processor's number in them, host/mg_host_darwin.c). The patched reads
+ * (arm/mg_patch.c) and the svc entry's (arm/mg_stubs.c) add a bic then.
+ */
+#if defined(__APPLE__)
+#define MG_GUEST_TP_MASKED 1
+#else
+#define MG_GUEST_TP_MASKED 0
+#endif
+/*
  * Where no coprocessor register leads to a thread block of the host's own (QNX: c13 is not kept per thread, and the C
  * library's TLS is emulated), a chain of loads that ends at the guest's thread pointer instead: the word at the fixed
  * address `start`, then the word `offsets[0]` bytes above what that gave, and so on for `count` offsets (at most 3, each

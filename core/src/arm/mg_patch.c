@@ -143,16 +143,8 @@ static void a32_far_jump(u8 *site, const u8 *piece)
 
 /* -------------------------------------------------- thread-pointer reads */
 
-/*
- * On iOS the register the host's thread block is read from (TPIDRURO, the TSD
- * base) carries the processor's number in its low two bits, which are cleared
- * before the load (host/mg_host_darwin.c).
- */
-#if defined(__APPLE__)
-#define TP_MASKED 1
-#else
-#define TP_MASKED 0
-#endif
+/* Whether the register the host's thread block is read from carries other bits to clear first (mg_host.h). */
+#define TP_MASKED MG_GUEST_TP_MASKED
 
 static bool is_t32_tp_read(const u8 *p, int *reg)
 {
