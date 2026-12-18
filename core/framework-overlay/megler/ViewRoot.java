@@ -801,6 +801,20 @@ public final class ViewRoot implements ViewParent {
         sScheduledAt = 0;
         sStallSaid = false;
         if (sHostHidden) return;      /* (what asked for the frame waits: hostHidden asks for one as the window comes back) */
+        /*
+         * The render thread still drawing the frame before: this one put off to the next vsync, the main thread left to its
+         * messages, not waiting in handOver. A spinner animating at the screen's rate, each frame 20 ms of the render thread's
+         * in software, kept the main thread waiting there 60% of the time, and Google's sign-in page in Play Store had its
+         * WebView's messages (loadUrl among them) handled 50 s after the page was opened, its 60 s run out before it loaded
+         * (the BlackBerry Leap). Not two frames running: one put off is drawn at the next vsync the render thread is free at.
+         */
+        if (sDeferred < 8 && Gfx.frameDrawing()) {
+            sDeferred++;
+            scheduleFrame();
+            sFrameRequests--;
+            return;
+        }
+        sDeferred = 0;
         Native.frameMark(1, 0);
         ArrayList<ViewRoot> roots = new ArrayList<>(sRoots);
         for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
@@ -914,6 +928,8 @@ public final class ViewRoot implements ViewParent {
     }
     /** Pixels of the screen the last drawAll drew: its dirty rectangle, or all of them when it drew the whole screen. */
     private static int sRedrawn;
+    /* Frames put off in a row while the render thread drew the one before (doFrame): eight at most, then waited for. */
+    private static int sDeferred;
     private static Boolean sDump;
     /** Whether trace-views is on (a file of that name in the data folder's flags): megler.DecorView says its content's changes then. */
     static boolean traceViews() {
