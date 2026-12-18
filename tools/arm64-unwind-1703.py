@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrites an ARM64 PE image's unwind data into what Windows 10 Mobile's ARM64 builds understand.
+"""Rewrites an ARM64 PE image's unwind data and return-address signing into what Windows 10 Mobile's ARM64 builds understand.
 
     python tools/arm64-unwind-1703.py FILE...
 
@@ -19,10 +19,12 @@ address is signed, and each such function unwinds as if it had a nop where its p
   Microsoft's documented packed form, as llvm-readobj prints it), pacibsp's a nop, into a section of its own (.unw1703),
   and its .pdata entry made to point there. A single epilog at the function's end (E = 1), from the codes after set_fp.
 
-Newer Windows unwind the result the same way on any ARM64 processor that has no pointer authentication or does not use
-it for user code; on one that does, a signed return address would not be authenticated by the unwinder: the image's
-code still signs and checks its own returns. Codes this rewriting does not know (save_any_reg, the reserved ones) and
-packed entries it cannot expand (CR == 2 with homed parameters, or a fragment) stop it with an error and leave the file
+On a processor that has pointer authentication (a Snapdragon X, on desktop Windows) pacibsp and autibsp are real
+instructions: they would sign a return address the rewritten unwind data says is not signed, and the unwinder, never told
+to strip it, finds no handler for any C++ exception (the process ends at the first throw). So every pacibsp and autibsp in
+the code becomes a nop too, and code and unwind data agree on every processor. An image with any other pointer
+authentication instruction (paciasp, autiasp, retaa, retab) stops the tool with an error: no rewriting here covers it.
+Codes this rewriting does not know (save_any_reg, the reserved ones) and packed entries it cannot expand (CR == 2 with homed parameters, or a fragment) stop it with an error and leave the file
 as it was. A file with nothing to change is left untouched.
 
 The same Windows ends a process that reads a system register user mode may not read; later ARM64 kernels emulate some
@@ -50,6 +52,8 @@ IMAGE_SCN_MEM_EXECUTE = 0x20000000
 MRS, MRS_MASK = 0xD5300000, 0xFFF00000
 CURRENT_EL, CURRENT_EL_MASK = 0xD5384240, 0xFFFFFFE0  # mrs Xt, CurrentEL (S3_0_C4_C2_2)
 MOVZ_0 = 0xD2800000  # movz Xt, #0
+PACIBSP, AUTIBSP, HINT_NOP = 0xD503237F, 0xD50323FF, 0xD503201F  # hints: pointer authentication of LR with SP, and nop
+OTHER_PAC = {0xD503233F: "paciasp", 0xD50323BF: "autiasp", 0xD65F0BFF: "retaa", 0xD65F0FFF: "retab"}  # not rewritten here
 
 
 class Unsupported(Exception):
@@ -381,17 +385,35 @@ def patch_system_reads(img, where):
     return len(reads)
 
 
+def patch_pac_hints(img):
+    """pacibsp and autibsp -> nop in the code (not in the words a literal load reads); returns how many."""
+    data = literal_words(img)
+    changed = 0
+    for _, va, raw, size in img.code:
+        for i in range(0, size, 4):
+            if va + i in data:
+                continue
+            w = struct.unpack_from("<I", img.data, raw + i)[0]
+            if w in (PACIBSP, AUTIBSP):
+                struct.pack_into("<I", img.data, raw + i, HINT_NOP)
+                changed += 1
+            elif w in OTHER_PAC:
+                raise Unsupported("%s at RVA 0x%x: a pointer authentication form this tool does not make a nop" % (OTHER_PAC[w], va + i))
+    return changed
+
+
 def rewrite(path):
     with open(path, "rb") as f:
         img = Image(f.read())
     reads = patch_system_reads(img, path)
+    hints = patch_pac_hints(img)
     if not img.pdata_size:
-        if not reads:
+        if not reads and not hints:
             return "no .pdata, no mrs CurrentEL"
         img.fix_checksum()
         with open(path, "wb") as f:
             f.write(img.data)
-        return "no .pdata; %d mrs CurrentEL made movz #0" % reads
+        return "no .pdata; %d mrs CurrentEL made movz #0, %d pacibsp/autibsp made nop" % (reads, hints)
     pdata = img.off(img.pdata_rva)
     seen, codes_changed, expanded = set(), 0, []
     for n in range(img.pdata_size // 8):
@@ -405,7 +427,7 @@ def rewrite(path):
         elif flag in (1, 2) and (unwind >> 21) & 3 == 2:
             codes, epilog = expand_packed(unwind, where)
             expanded.append((n, (unwind >> 2) & 0x7FF, codes, epilog))
-    if not codes_changed and not expanded and not reads:
+    if not codes_changed and not expanded and not reads and not hints:
         return "nothing to change"
     if expanded:
         blob = bytearray()
@@ -424,8 +446,8 @@ def rewrite(path):
     img.fix_checksum()
     with open(path, "wb") as f:
         f.write(img.data)
-    return "%d pac_sign_lr made nop, %d packed CR 2 entries written out in %s, %d mrs CurrentEL made movz #0" % (
-        codes_changed, len(expanded), SECTION.decode() if expanded else "none", reads)
+    return "%d pac_sign_lr made nop, %d packed CR 2 entries written out in %s, %d mrs CurrentEL made movz #0, " \
+           "%d pacibsp/autibsp made nop" % (codes_changed, len(expanded), SECTION.decode() if expanded else "none", reads, hints)
 
 
 def main(paths):
