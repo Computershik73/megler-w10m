@@ -1093,7 +1093,9 @@ fi
 # MSVC's C runtime and C++ library for ARM64 mark the functions that sign their return address (pac_sign_lr, packed CR 2),
 # which that Windows' unwinder refuses: no C++ exception there can be dispatched, and the first one Megler throws, caught
 # or not, ends it (0.1.0.813 on the Lumia 950 XL, while making its screens). tools/arm64-unwind-1703.py writes them as the
-# nops pacibsp and autibsp are on those processors; desktop ARM64 Windows unwinds the result the same. It also makes the C
+# nops pacibsp and autibsp are on those processors, and makes those two instructions nops in the code as well, so that code
+# and unwind data agree where the processor has pointer authentication (desktop ARM64, a Snapdragon X: 0.1.0.233 ended at
+# its first C++ exception without it). It also makes the C
 # runtime's `mrs Xt, CurrentEL` (its LSE atomics check) `movz Xt, #0`: that Windows does not emulate the read for user mode
 # and ends the process (0.1.0.814: AIDA64 in libGLESv2.dll), and user mode is EL0 everywhere; any other read of a register
 # user mode may not read stops the build.
