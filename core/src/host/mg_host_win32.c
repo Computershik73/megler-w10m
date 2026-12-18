@@ -609,6 +609,12 @@ void mg_section_unmap(void *base, size_t size)
     views_count(size, -1);
 }
 
+bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
+{
+    (void)s; (void)offset; (void)buf; (void)n;
+    return false;
+}
+
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
