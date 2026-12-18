@@ -40,6 +40,8 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include "mg_host_android.h"
+
 /* ---------------------------------------------------------------- memory */
 
 static int prot_of(int prot)
@@ -65,6 +67,8 @@ void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
 /* Sections: a memfd of that size, viewed with mmap(MAP_SHARED). */
 struct mg_section {
     int fd;
+    /* (On an Android device whose kernel has no memfd: ashmem's, whose private views are copies made here.) */
+    bool ashmem;
 };
 
 static volatile i32 g_views_kb;
@@ -81,19 +85,26 @@ mg_section *mg_section_create(u64 size)
 {
     mg_section *s;
     int fd;
+    bool ashmem = false;
     if (!size) return NULL;
+#if defined(MG_HOST_ANDROID)
+    fd = mg_android_shared_memory("megler-section", size, &ashmem);
+    if (fd < 0) return NULL;
+#else
     fd = (int)syscall(SYS_memfd_create, "megler-section", 1u /* MFD_CLOEXEC */);
     if (fd < 0) return NULL;
     if (ftruncate(fd, (off_t)size) != 0) {
         close(fd);
         return NULL;
     }
+#endif
     s = (mg_section *)calloc(1, sizeof(*s));
     if (!s) {
         close(fd);
         return NULL;
     }
     s->fd = fd;
+    s->ashmem = ashmem;
     return s;
 }
 
@@ -124,6 +135,24 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     void *v;
     if (!s || !size || !at) return NULL;
+    if (s->ashmem) {
+        /* ashmem's private view is anonymous memory, not a copy of the region: a copy is made, by a view of the region. */
+        void *from = mmap(NULL, size, PROT_READ, MAP_SHARED, s->fd, (off_t)offset);
+        if (from == MAP_FAILED) return NULL;
+        v = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (v != MAP_FAILED && v == at) {
+            memcpy(v, from, size);
+            mprotect(v, size, PROT_NONE);
+        }
+        munmap(from, size);
+        if (v == MAP_FAILED) return NULL;
+        if (v != at) {
+            munmap(v, size);
+            return NULL;
+        }
+        views_count(size, 1);
+        return v;
+    }
     v = mmap(at, size, PROT_NONE, MAP_PRIVATE, s->fd, (off_t)offset);
     if (v == MAP_FAILED) return NULL;
     if (v != at) {
@@ -564,7 +593,18 @@ static bool (*g_interrupt_in_guest)(mg_addr pc);
 
 static volatile i32 g_interrupts_asked, g_interrupts_done;
 /* The patcher's word for a register (mg_guest_scratch_where, below with the guest thread pointer), which on_interrupt keeps. */
+#if defined(MG_HOST_ANDROID)
+/* (On an Android device the three words are pthread keys' values, found by mg_android_slots_init: mg_host_android.h.) */
+static mg_addr g_no_word;
+static inline mg_addr *android_word(int slot)
+{
+    uintptr_t *w = mg_android_slot(slot);
+    return w ? (mg_addr *)w : &g_no_word;
+}
+#define g_guest_scratch (*android_word(MG_ANDROID_SLOT_SCRATCH))
+#else
 static __thread mg_addr g_guest_scratch __attribute__((tls_model("initial-exec")));
+#endif
 
 void mg_thread_interrupt_report(char *out, size_t size)
 {
@@ -674,11 +714,28 @@ static void on_suspend(int sig, siginfo_t *si, void *ctx)
     t->regs.n = 0;
     t->regs.sp = (mg_addr)&wait_for;
 #endif
+#if defined(__BIONIC__) && !defined(__LP64__)
+    /*
+     * 32-bit bionic (before API 28, which has sigset64_t): sigset_t is 32 bits, and these real-time signals are past it
+     * (bionic's SIGRTMIN is 35). sigfillset in the handler's mask does not hold RESUME_SIGNAL back, which can then come
+     * between the test of go_on and sigsuspend and be lost, the thread waiting for ever and its resumer with it (the
+     * ARM-state suspension test hung so under qemu-arm, MG_HOST_ANDROID). The wait is the flag's own instead: a futex on
+     * go_on, a millisecond at a time, which a resume's signal also ends (EINTR). (bionic's 32-bit timespec is the kernel's.)
+     */
+    (void)wait_for;
+    mg_atomic_xchg(&t->stopped, 1);
+    while (!t->go_on) {
+        struct timespec ts = { 0, 1000000 };
+        syscall(SYS_futex, &t->go_on, 0 /* FUTEX_WAIT */, 0, &ts, NULL, 0);
+    }
+    mg_atomic_xchg(&t->stopped, 0);
+#else
     sigfillset(&wait_for);
     sigdelset(&wait_for, RESUME_SIGNAL);
     mg_atomic_xchg(&t->stopped, 1);
     while (!t->go_on) sigsuspend(&wait_for);
     mg_atomic_xchg(&t->stopped, 0);
+#endif
     errno = saved;
 }
 
@@ -866,10 +923,14 @@ void mg_cond_init(mg_cond *c)
 {
     pthread_condattr_t a;
     pthread_condattr_init(&a);
+#if defined(MG_HOST_ANDROID)
+    c->monotonic = mg_android_condattr_monotonic(&a);
+#else
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    c->monotonic = true;
+#endif
     pthread_cond_init(&c->c, &a);
     pthread_condattr_destroy(&a);
-    c->monotonic = true;
 }
 
 void mg_cond_wait(mg_cond *c, mg_lock *l)
@@ -890,7 +951,11 @@ bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
     ts.tv_sec += (time_t)(ns / 1000000000ull);
     ts.tv_nsec += (long)(ns % 1000000000ull);
     if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
+#if defined(MG_HOST_ANDROID)
+    r = mg_android_cond_timedwait(&c->c, &l->m, &ts, c->monotonic);
+#else
     r = pthread_cond_timedwait(&c->c, &l->m, &ts);
+#endif
     WAIT_END();
     l->owner = t_current;
     return r == 0;
@@ -1026,12 +1091,30 @@ const char *mg_heap_kind(void) { return "the C library's own heap"; }
  * x86_64, ARM64 and x86 the stack guard has one too (mg_host.h): the patched reads of the guest's canary load it from
  * there, as they load the thread pointer from g_guest_tp.
  */
+#if defined(MG_HOST_ANDROID)
+#define g_guest_tp (*(void **)android_word(MG_ANDROID_SLOT_TP))
+#define g_guest_guard (*android_word(MG_ANDROID_SLOT_GUARD))
+#else
 static __thread void *g_guest_tp __attribute__((tls_model("initial-exec")));
 static __thread mg_addr g_guest_guard __attribute__((tls_model("initial-exec")));
+#endif
 
+#if defined(MG_HOST_ANDROID)
+void mg_guest_tp_set(void *tp)
+{
+    uintptr_t *w;
+    mg_android_slots_init(NULL, 0);
+    /* (The thread's block made here where the words are one: this thread runs guest code from now on.) */
+    w = mg_android_slot_make(MG_ANDROID_SLOT_TP);
+    if (w) *w = (uintptr_t)tp;
+    else g_no_word = (mg_addr)tp;
+}
+#else
 void mg_guest_tp_set(void *tp) { g_guest_tp = tp; }
+#endif
 void *mg_guest_tp_get(void) { return g_guest_tp; }
 
+#if !defined(MG_HOST_ANDROID)
 /* glibc's own thread pointer: where TLS of the initial-exec model is found from (below it on the x86s, above on ARM). */
 static char *glibc_tp(void)
 {
@@ -1047,8 +1130,10 @@ static char *glibc_tp(void)
     return (char *)__builtin_thread_pointer();
 #endif
 }
+#endif
 
 /* The place of one of the two, as mg_host.h says it: glibc's segment (x86) or TPIDR_EL0 (ARM64), and the offset from it. */
+#if !defined(MG_HOST_ANDROID)
 static bool slot_where(void *var, u32 *opc2, u32 *offset)
 {
     intptr_t off = (intptr_t)((char *)var - glibc_tp());
@@ -1071,8 +1156,33 @@ static bool slot_where(void *var, u32 *opc2, u32 *offset)
     *offset = (u32)off;
     return true;
 }
+#endif
 
+#if defined(MG_HOST_ANDROID)
+/* (The words' places are mg_host_android.c's to say: by the thread pointer, or TPIDRURW's block on 32-bit ARM.) */
+static bool android_where(int slot, u32 *opc2, u32 *offset)
+{
+    unsigned o = 0, off = 0;
+    char why[200];
+    if (!mg_android_slots_init(why, sizeof(why))) {
+        static int said;
+        if (!said++) mg_err("host: the words of the patched code have no place on this device: %s", why);
+        return false;
+    }
+    {
+        static int told;
+        if (!told++) mg_info("host: the words of the patched code: %s", mg_android_slots_kind());
+    }
+    if (!mg_android_slot_where(slot, &o, &off)) return false;
+    *opc2 = o;
+    *offset = off;
+    return true;
+}
+#define SLOT_WHERE(slot, word) android_where(slot, opc2, offset)
+bool mg_guest_tp_where(u32 *opc2, u32 *offset) { return SLOT_WHERE(MG_ANDROID_SLOT_TP, g_guest_tp); }
+#else
 bool mg_guest_tp_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest_tp, opc2, offset); }
+#endif
 /* (TPIDR_EL0 and the segments are glibc's own here: mg_host.h.) */
 bool mg_guest_tp_native(void) { return false; }
 
@@ -1082,13 +1192,29 @@ bool mg_guest_guard_where(u32 *opc2, u32 *offset)
     (void)opc2; (void)offset;
     return false;
 #else
+#if defined(MG_HOST_ANDROID)
+    return SLOT_WHERE(MG_ANDROID_SLOT_GUARD, g_guest_guard);
+#else
     return slot_where(&g_guest_guard, opc2, offset);
+#endif
 #endif
 }
 
+#if defined(MG_HOST_ANDROID)
+void mg_guest_guard_set(mg_addr guard)
+{
+    uintptr_t *w = mg_android_slot_make(MG_ANDROID_SLOT_GUARD);
+    if (w) *w = (uintptr_t)guard;
+}
+#else
 void mg_guest_guard_set(mg_addr guard) { g_guest_guard = guard; }
+#endif
 
+#if defined(MG_HOST_ANDROID)
+bool mg_guest_scratch_where(u32 *opc2, u32 *offset) { return SLOT_WHERE(MG_ANDROID_SLOT_SCRATCH, g_guest_scratch); }
+#else
 bool mg_guest_scratch_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest_scratch, opc2, offset); }
+#endif
 
 /* ----------------------------------------------------------------- faults */
 
@@ -1444,8 +1570,23 @@ bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 #define F_OFD_SETLK 37
 #endif
 static int g_ofd = 1;                  /* 1 the OFD kind, 0 the per-process kind once the first was refused */
+/*
+ * 32-bit bionic's struct flock has 32-bit offsets, and _FILE_OFFSET_BITS does not change it before API 21. Its fcntl is the
+ * kernel's fcntl64, whose OFD locks take a flock64 alone: given the 32-bit structure they were refused (EINVAL), and two
+ * connections of one process to a database did not see each other's locks (MG_HOST_ANDROID's tests, armeabi-v7a). The
+ * 64-bit structure and its commands are named there; everywhere else the structure is that already.
+ */
+#if defined(__BIONIC__) && !defined(__LP64__)
+typedef struct flock64 mg_flock;
+#define MG_F_SETLK F_SETLK64
+#define MG_F_GETLK F_GETLK64
+#else
+typedef struct flock mg_flock;
+#define MG_F_SETLK F_SETLK
+#define MG_F_GETLK F_GETLK
+#endif
 
-static int range_lock(int fd, int cmd_ofd, int cmd_process, struct flock *l)
+static int range_lock(int fd, int cmd_ofd, int cmd_process, mg_flock *l)
 {
     if (g_ofd) {
         l->l_pid = 0;
@@ -1458,13 +1599,13 @@ static int range_lock(int fd, int cmd_ofd, int cmd_process, struct flock *l)
 
 bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
 {
-    struct flock l;
+    mg_flock l;
     memset(&l, 0, sizeof(l));
     l.l_type = exclusive ? F_WRLCK : F_RDLCK;
     l.l_whence = SEEK_SET;
     l.l_start = (off_t)offset;
     l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_SETLK, F_SETLK, &l) == 0) return true;
+    if (range_lock(f->fd, F_OFD_SETLK, MG_F_SETLK, &l) == 0) return true;
     if (errno == EAGAIN || errno == EACCES) {
         if (err) *err = MG_E_BUSY;
         return false;
@@ -1477,24 +1618,24 @@ bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
 
 void mg_file_unlock(mg_file *f, u64 offset, u64 length)
 {
-    struct flock l;
+    mg_flock l;
     memset(&l, 0, sizeof(l));
     l.l_type = F_UNLCK;
     l.l_whence = SEEK_SET;
     l.l_start = (off_t)offset;
     l.l_len = (off_t)length;
-    range_lock(f->fd, F_OFD_SETLK, F_SETLK, &l);
+    range_lock(f->fd, F_OFD_SETLK, MG_F_SETLK, &l);
 }
 
 bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 {
-    struct flock l;
+    mg_flock l;
     memset(&l, 0, sizeof(l));
     l.l_type = F_WRLCK;
     l.l_whence = SEEK_SET;
     l.l_start = (off_t)offset;
     l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_GETLK, F_GETLK, &l) != 0) return false;
+    if (range_lock(f->fd, F_OFD_GETLK, MG_F_GETLK, &l) != 0) return false;
     return l.l_type != F_UNLCK;
 }
 

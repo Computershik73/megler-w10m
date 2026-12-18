@@ -663,22 +663,23 @@ static bool emit_fp_convert(emitter *e, u32 op, u32 va, u32 vb)
  * What has no instruction of its own -- a long's division and remainder, a float's and a double's remainder, a long's
  * conversions to and from them -- by a call of a small function of the runtime's, its arguments and result where the
  * hard-float procedure call standard has them (a long in r0:r1 and r2:r3, a float in s0 and s1, a double in d0 and d1),
- * with Java's answers where C's differ: MIN_VALUE / -1, a conversion of NaN or of what is out of range.
+ * with Java's answers where C's differ: MIN_VALUE / -1, a conversion of NaN or of what is out of range. MG_VFP_CC says so
+ * where the core itself is softfp (on an Android device).
  */
 static i64 jit_div_long(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? a : a / b; }
 static i64 jit_rem_long(i64 a, i64 b) { return a == INT64_MIN && b == -1 ? 0 : a % b; }
-static float jit_rem_float(float a, float b) { return fmodf(a, b); }
-static double jit_rem_double(double a, double b) { return fmod(a, b); }
-static float jit_long_to_float(i64 v) { return (float)v; }
-static double jit_long_to_double(i64 v) { return (double)v; }
-static i64 jit_double_to_long(double v)
+static MG_VFP_CC float jit_rem_float(float a, float b) { return fmodf(a, b); }
+static MG_VFP_CC double jit_rem_double(double a, double b) { return fmod(a, b); }
+static MG_VFP_CC float jit_long_to_float(i64 v) { return (float)v; }
+static MG_VFP_CC double jit_long_to_double(i64 v) { return (double)v; }
+static MG_VFP_CC i64 jit_double_to_long(double v)
 {
     if (v != v) return 0;
     if (v >= 9223372036854775808.0) return INT64_MAX;
     if (v <= -9223372036854775808.0) return INT64_MIN;
     return (i64)v;
 }
-static i64 jit_float_to_long(float v) { return jit_double_to_long((double)v); }
+static MG_VFP_CC i64 jit_float_to_long(float v) { return jit_double_to_long((double)v); }
 
 /* A call of the runtime's function FN_* through the table. */
 static void call_c(emitter *e, u32 fn)

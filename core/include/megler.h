@@ -43,6 +43,11 @@ extern "C" {
 #elif defined(MG_CORE_ELF)
 #define MEGLER_API __attribute__((visibility("default")))
 #define MEGLER_CB
+#elif defined(MG_HOST_ANDROID)
+/* (On an Android device the core and the shell's native half are one library, libmegler.so, its API what it exports
+   besides the shell's JNI: docs/ANDROID.md.) */
+#define MEGLER_API __attribute__((visibility("default")))
+#define MEGLER_CB
 #else
 #define MEGLER_API
 #define MEGLER_CB

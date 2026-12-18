@@ -121,6 +121,17 @@ typedef int64_t i64;
 #endif
 /* Floats cross the guest boundary as their bits in integer registers (Android's softfp, 32-bit ARM only). */
 #define MG_GUEST_SOFTFP MG_ARCH_ARM32
+/*
+ * A function that code the core writes itself calls with floats in VFP registers (the Thumb-2 JIT's helpers, which it
+ * calls under the hard-float convention), where the core itself is compiled softfp: on an Android device, whose own
+ * libraries the core then calls as they are (MG_HOST_ANDROID, docs/ANDROID.md). Nothing in every other build, which is
+ * hard-float already.
+ */
+#if defined(__arm__) && !defined(__ARM_PCS_VFP) && !defined(_MSC_VER)
+#define MG_VFP_CC __attribute__((pcs("aapcs-vfp")))
+#else
+#define MG_VFP_CC
+#endif
 
 /*
  * The operating system: Windows, whether the file is compiled by MSVC for it or
