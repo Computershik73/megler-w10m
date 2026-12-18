@@ -1280,7 +1280,7 @@ bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *
  * wait (package 619; trace-stacks had used up its 6000 lines on 190 threads first). This report, in 620, found it idle in its
  * looper: the window behind the app's translucent consent activity had been taken away (AppRunner.launch).
  */
-#define STUCK_THREADS 12
+#define STUCK_THREADS 40
 #define STUCK_FRAMES 16
 
 static void stuck_frames(const monitor_sample *s, int most)
@@ -1301,6 +1301,24 @@ static void stuck_frames(const monitor_sample *s, int most)
  * waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
  * said so at its start, idle.
  */
+static bool looper_idle(const monitor_sample *s);
+
+/*
+ * Whether a sample is of a thread with nothing to do: its looper's wait (looper_idle), or a pool's worker waiting for a task
+ * (ThreadPoolExecutor.getTask, ScheduledThreadPoolExecutor's queue). For the flag stuck-all.
+ */
+static bool sample_idle(const monitor_sample *s)
+{
+    int j;
+    if (looper_idle(s)) return true;
+    for (j = 0; j < s->frames; ++j) {
+        const mg_dvm_method *m = s->methods[j];
+        if (!strcmp(m->name, "getTask") && strstr(m->cls->name, "ThreadPoolExecutor")) return true;
+        if (!strcmp(m->name, "take") && strstr(m->cls->name, "Queue")) return true;
+    }
+    return false;
+}
+
 static bool looper_idle(const monitor_sample *s)
 {
     int j;
@@ -1360,6 +1378,22 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         mg_thread_resume(t->host);
         want = s[count++].owner;
         ++holders;
+    }
+    /*
+     * With the flag stuck-all, every other thread that has something to do as well: a main thread that waits on a future
+     * waits for a thread no monitor names (Play Store's, in its activity's lifecycle callbacks, for a LightweightExecutor's
+     * task).
+     */
+    if (mg_flag("stuck-all")) {
+        const bool idle_too = mg_flag("stuck-idle");
+        for (t = g_threads; t && count < STUCK_THREADS; t = t->next) {
+            if (t == main_thread || t->waiting_monitor || !t->host) continue;
+            for (i = 0; i < count && s[i].thread != t->id; ++i) {}
+            if (i < count || !mg_thread_suspend(t->host, &regs)) continue;
+            monitor_sample_copy(t, &s[count]);
+            mg_thread_resume(t->host);
+            if (s[count].frames && (idle_too || !sample_idle(&s[count]))) ++count;
+        }
     }
     mg_dvm_unlock();
     if (!main_copied) {
