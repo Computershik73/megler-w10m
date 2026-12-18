@@ -673,6 +673,11 @@ MG_HOSTAPI bool mg_guest_scratch_where(u32 *opc2, u32 *offset);
  */
 #if defined(__APPLE__)
 void *mg_host_entry(void *fn);
+/*
+ * mg_host_entry for code the core made at run time that goes on to host functions (EGL's turn thunks, its traced calls):
+ * not in the program's image, so mg_host_entry takes it for no host function's and gives it as it is.
+ */
+void *mg_host_entry_made(void *fn);
 /* The host function an entry stands for, or the address itself (for reports). */
 void *mg_host_entry_target(void *entry);
 u32 mg_host_entries_used(void);
@@ -684,6 +689,7 @@ u32 mg_host_entries_used(void);
 const void *mg_host_caller(const void *ra);
 #else
 static inline void *mg_host_entry(void *fn) { return fn; }
+static inline void *mg_host_entry_made(void *fn) { return fn; }
 static inline void *mg_host_entry_target(void *entry) { return entry; }
 static inline const void *mg_host_caller(const void *ra) { return ra; }
 #endif

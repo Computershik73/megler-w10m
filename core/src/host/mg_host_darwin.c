@@ -1236,10 +1236,19 @@ static bool is_host_code(const void *p)
     return false;
 }
 
+static void *entry_of(void *fn);
+
 void *mg_host_entry(void *fn)
 {
-    u32 slot, index;
     if (!fn || !is_host_code(fn)) return fn;
+    return entry_of(fn);
+}
+
+void *mg_host_entry_made(void *fn) { return fn ? entry_of(fn) : fn; }
+
+static void *entry_of(void *fn)
+{
+    u32 slot, index;
     /* One of the stubs already: as it is. */
     if ((const u8 *)((uintptr_t)fn & ~(uintptr_t)1) >= mg_thunk_stubs && (const u8 *)((uintptr_t)fn & ~(uintptr_t)1) < mg_thunk_stubs_end) return fn;
     mg_lock_acquire(&g_thunk_lock);

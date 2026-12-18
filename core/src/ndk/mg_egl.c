@@ -7527,8 +7527,14 @@ void *mg_egl_resolve(const char *name)
     static int tracing = -1;
     void *fn = resolve(name);
     if (tracing < 0) tracing = mg_flag("trace-gl") ? 1 : 0;
-    /* As the address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9 across the turn's thunk too). */
-    return mg_host_entry(turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false));
+    void *made = turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false);
+    /*
+     * As the address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9 across the turn's thunk too).
+     * The turn's thunk and the traced call are code made here, which mg_host_entry would take for no host function's and
+     * give as they are: then iOS's OpenGL ES changed r9 under the app (a native activity's glue found GL_INVALID_ENUM,
+     * 0x500, where it kept its condition variable's address, and broadcast it).
+     */
+    return made != fn ? mg_host_entry_made(made) : mg_host_entry(made);
 }
 
 void *mg_egl_host(const char *name)
