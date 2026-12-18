@@ -40,5 +40,33 @@ public final class Preload {
             // (a locale's data that cannot be made: the app's own first use says so as it would have)
         }
         android.util.Log.i("Megler", "preload: the locale's formats made in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+        trust();
+    }
+
+    /*
+     * The system's trusted certificates, read and parsed once, as Android's zygote has them read (its preloaded classes and
+     * Conscrypt's store): a TrustManagerFactory made over the system's KeyStore and the AndroidCAStore loaded, which the first
+     * certificate check of every HTTPS stack in the process does on the spot otherwise -- Chromium's WebView (X509Util) among
+     * them, whose first check of accounts.google.com's certificate took 10-16 s on the BlackBerry Leap, the TLS handshake
+     * stood that long, and Google's server closed it: Google's sign-in page never loaded. The flag no-preload-trust leaves
+     * this out.
+     */
+    private static void trust() {
+        if (Native.flag("no-preload-trust")) return;
+        long t0 = android.os.SystemClock.uptimeMillis();
+        int n = 0;
+        try {
+            javax.net.ssl.TrustManagerFactory f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            f.init((java.security.KeyStore) null);
+            for (javax.net.ssl.TrustManager m : f.getTrustManagers())
+                if (m instanceof javax.net.ssl.X509TrustManager) n += ((javax.net.ssl.X509TrustManager) m).getAcceptedIssuers().length;
+            java.security.KeyStore ca = java.security.KeyStore.getInstance("AndroidCAStore");
+            ca.load(null);
+            java.security.cert.CertificateFactory.getInstance("X.509");
+        } catch (Throwable e) {
+            android.util.Log.w("Megler", "preload: the system's trusted certificates could not be read: " + e);
+            return;
+        }
+        android.util.Log.i("Megler", "preload: the system's trusted certificates read (" + n + ") in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
     }
 }
