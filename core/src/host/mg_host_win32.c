@@ -1490,6 +1490,9 @@ void mg_thread_set_app(mg_thread *t)
     if (t) InterlockedExchange(&t->prio_app, 1);
 }
 
+/* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
+void mg_thread_priorities_off(void) { }
+
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     HANDLE h;

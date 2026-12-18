@@ -245,6 +245,8 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
+MG_HOSTAPI void mg_thread_priorities_off(void);
 /*
  * The watch of starved threads (Windows; nothing elsewhere): every 25 ms, an app's thread (mg_thread_runs_app_code) at
  * normal priority or below that has not run for `after_ns` though it is in none of the layer's waits -- ready, and every

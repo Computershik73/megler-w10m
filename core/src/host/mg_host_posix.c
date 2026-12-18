@@ -1098,6 +1098,8 @@ struct mg_thread {
     volatile i32 stops;
     volatile u64 stop_from, stopped_ns;
     volatile i32 users;
+    /* Its level as last asked (mg_thread_set_priority). */
+    volatile i32 level;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
@@ -1235,19 +1237,62 @@ static void *thread_main(void *p)
 }
 
 void mg_thread_runs_app_code(void) { }
+#if defined(__QNXNTO__)
+/*
+ * QNX's scheduler is strict, as Windows' is: a ready thread runs before every one of a lower priority, and threads of one
+ * priority take the processor in turn, 4 ms each. Every thread of an app ran at the process's priority (10), and nothing an
+ * app asked was done: the Play Store's main thread, among 150 threads at that priority, waited for a turn after each call
+ * that blocked -- a stat of one of its files took 4 to 50 ms where the host's own costs 0.6, 466 of them 17 s in 10 s on
+ * the BlackBerry Leap. So a level above normal is that many priorities above the process's (the app's UI thread, its render
+ * thread, its audio). One below normal is the process's still: below it, a thread is never run while those above it keep
+ * both processors busy -- not as Linux's nice values, which give each a share -- and the layer has spins (a Java object's
+ * thin lock, a guest's FILE) that wait for a thread to go on. A thread mg_thread_start starts runs at the process's
+ * priority, not its creator's (QNX's threads inherit it). The flag no-thread-priorities: none of it (mg_run.c).
+ */
+static int g_prio_base = 10;
+static bool g_prio_off;
+
+__attribute__((constructor)) static void prio_base_init(void)
+{
+    struct sched_param p;
+    int policy;
+    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) g_prio_base = p.sched_priority;
+}
+
+bool mg_thread_set_priority(mg_thread *t, int level)
+{
+    struct sched_param p;
+    int policy, want;
+    pthread_t pt = t ? t->t : pthread_self();
+    if (level < -2) level = -2;
+    if (level > 3) level = 3;
+    if (t) t->level = level;
+    else if (t_current) t_current->level = level;
+    if (g_prio_off) return false;
+    want = g_prio_base + (level > 0 ? level : 0);
+    if (pthread_getschedparam(pt, &policy, &p) != 0) return false;
+    if (p.sched_priority == want) return true;
+    p.sched_priority = want;
+    return pthread_setschedparam(pt, policy, &p) == 0;
+}
+
+void mg_thread_priorities_off(void) { g_prio_off = true; }
+#else
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     (void)t;
     (void)level;
     return false;
 }
+void mg_thread_priorities_off(void) { }
+#endif
 void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
 {
-    (void)t;
+    mg_thread *of = t ? t : t_current;
     if (lifts) *lifts = 0;
-    return 0;
+    return of ? of->level : 0;
 }
 bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
 {
@@ -1584,6 +1629,19 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
     t->arg = arg;
     pthread_attr_init(&a);
     if (stack_size) pthread_attr_setstacksize(&a, stack_size < 65536 ? 65536 : stack_size);
+#if defined(__QNXNTO__)
+    {
+        /* (At the process's priority, whatever its creator's is now: mg_thread_set_priority.) */
+        struct sched_param sp;
+        int policy;
+        if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 && sp.sched_priority != g_prio_base) {
+            sp.sched_priority = g_prio_base;
+            pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+            pthread_attr_setschedpolicy(&a, policy);
+            pthread_attr_setschedparam(&a, &sp);
+        }
+    }
+#endif
     if (pthread_create(&t->t, &a, thread_main, t) != 0) {
         pthread_attr_destroy(&a);
         free(t);
