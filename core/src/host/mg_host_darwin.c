@@ -1407,7 +1407,13 @@ i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
 
 /* ------------------------------------------------------------------ files */
 
-struct mg_file { int fd; };
+/* (`locks`: the handle has ranges in the table of locks (mg_file_lock); `dev`/`ino` its file's, once it has.) */
+struct mg_file {
+    int fd;
+    bool locks;
+    u32 dev;
+    u64 ino;
+};
 
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
@@ -1529,10 +1535,12 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     return f;
 }
 
+static void ranges_closing(mg_file *f);
+
 void mg_file_close(mg_file *f)
 {
     if (!f) return;
-    close(f->fd);
+    ranges_closing(f);
     free(f);
 }
 
@@ -1588,65 +1596,204 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
 bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 
 /*
- * Locks of a range of a file, as mg_host_posix.c has them: Darwin has no locks of an open file description (F_OFD_SETLK, whose
- * numbers are other commands here), so the per-process kind (F_SETLK), which binds other processes only. A struct flock is
- * laid out alike in both calling conventions (its 64-bit members at 0 and 8).
+ * Locks of a range of a file, each a handle's own, as Linux's locks of an open file description are (F_OFD_SETLK) and
+ * Windows' of a handle: one handle's lock binds every other handle, in this process too -- SQLite's connections to one
+ * database, Google Play services' among them, each with its own handle. Darwin has only the per-process kind (F_SETLK),
+ * which binds other processes alone, merges this process's locks of all its handles, and lets every one of them go when
+ * any descriptor of the file is closed. So the handles' locks are kept here (g_ranges), and the process holds, through
+ * F_SETLK, the union of them for the other processes: a range let go by one handle is taken again for the others that
+ * still hold it, as are all of a file's once one of its descriptors is closed. A struct flock is laid out alike in both
+ * calling conventions (its 64-bit members at 0 and 8).
  */
-#define F_OFD_GETLK F_GETLK
-#define F_OFD_SETLK F_SETLK
-static int g_ofd = 0;
+typedef struct file_range {
+    struct file_range *next;
+    const mg_file *owner;
+    u32 dev;
+    u64 ino;
+    u64 start, end; /* [start, end); end UINT64_MAX: to the end of the file, whatever it grows to */
+    bool exclusive;
+} file_range;
 
-static int range_lock(int fd, int cmd_ofd, int cmd_process, struct flock *l)
+static file_range *g_ranges;
+static mg_lock g_ranges_lock = MG_LOCK_INIT;
+
+/* F_SETLK or F_GETLK of [start, end): 0, or -1 with errno. */
+static int process_lock(int fd, int cmd, short type, u64 start, u64 end, struct flock *out)
 {
-    if (g_ofd) {
-        l->l_pid = 0;
-        if (fcntl(fd, cmd_ofd, l) == 0) return 0;
-        if (errno != EINVAL) return -1;
-        g_ofd = 0;
+    struct flock l;
+    memset(&l, 0, sizeof(l));
+    l.l_type = type;
+    l.l_whence = SEEK_SET;
+    l.l_start = (off_t)start;
+    l.l_len = end == UINT64_MAX ? 0 : (off_t)(end - start);
+    if (fcntl(fd, cmd, &l) != 0) return -1;
+    if (out) *out = l;
+    return 0;
+}
+
+static bool file_identity(mg_file *f)
+{
+    mg_sys_stat st;
+    if (f->locks) return true;
+    if (mg_sys_fstat(f->fd, &st) != 0) return false;
+    f->dev = st.dev;
+    f->ino = st.ino;
+    f->locks = true;
+    return true;
+}
+
+static bool same_file(const file_range *r, const mg_file *f) { return r->dev == f->dev && r->ino == f->ino; }
+
+/* Another handle's range of f's file over [start, end), exclusive or meeting `exclusive`: the first, or NULL. */
+static file_range *range_conflict(const mg_file *f, u64 start, u64 end, bool exclusive)
+{
+    file_range *r;
+    for (r = g_ranges; r; r = r->next)
+        if (r->owner != f && same_file(r, f) && r->start < end && start < r->end && (exclusive || r->exclusive)) return r;
+    return NULL;
+}
+
+/* f's own ranges of [start, end) taken out of the table (parts outside it kept). */
+static void ranges_cut(const mg_file *f, u64 start, u64 end)
+{
+    file_range **at = &g_ranges, *r;
+    while ((r = *at) != NULL) {
+        if (r->owner != f || r->end <= start || end <= r->start) {
+            at = &r->next;
+            continue;
+        }
+        if (r->start < start && end < r->end) {
+            /* The cut is inside it: the part after the cut a range of its own. */
+            file_range *after = (file_range *)mg_alloc(sizeof(*after));
+            *after = *r;
+            after->start = end;
+            r->end = start;
+            after->next = r->next;
+            r->next = after;
+            at = &after->next;
+        } else if (r->start < start) {
+            r->end = start;
+            at = &r->next;
+        } else if (end < r->end) {
+            r->start = end;
+            at = &r->next;
+        } else {
+            *at = r->next;
+            free(r);
+        }
     }
-    return fcntl(fd, cmd_process, l);
+}
+
+/* The other handles' ranges of [start, end) of f's file taken again by the process, after the process let them go. */
+static void ranges_retake(const mg_file *f, u64 start, u64 end)
+{
+    file_range *r;
+    for (r = g_ranges; r; r = r->next) {
+        u64 s0, e0;
+        if (!same_file(r, f) || r->owner == f || r->end <= start || end <= r->start) continue;
+        s0 = r->start > start ? r->start : start;
+        e0 = r->end < end ? r->end : end;
+        if (process_lock(r->owner->fd, F_SETLK, r->exclusive ? F_WRLCK : F_RDLCK, s0, e0, NULL) != 0)
+            mg_warn("files: a lock of another handle of the file could not be taken again (errno %d): another process has it", errno);
+    }
 }
 
 bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
 {
-    struct flock l;
-    memset(&l, 0, sizeof(l));
-    l.l_type = exclusive ? F_WRLCK : F_RDLCK;
-    l.l_whence = SEEK_SET;
-    l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_SETLK, F_SETLK, &l) == 0) return true;
-    if (errno == EAGAIN || errno == EACCES) {
+    u64 end = length ? offset + length : UINT64_MAX;
+    bool ok;
+    if (!file_identity(f)) {
+        if (err) *err = MG_E_IO;
+        return false;
+    }
+    mg_lock_acquire(&g_ranges_lock);
+    if (range_conflict(f, offset, end, exclusive)) {
+        mg_lock_release(&g_ranges_lock);
         if (err) *err = MG_E_BUSY;
         return false;
     }
-    /* (A file system without locks: as if granted.) */
-    if (errno == ENOLCK || errno == EOPNOTSUPP || errno == EINVAL) return true;
-    if (err) *err = errno == EBADF ? MG_E_ACCESS : MG_E_IO;
-    return false;
+    ok = process_lock(f->fd, F_SETLK, exclusive ? F_WRLCK : F_RDLCK, offset, end, NULL) == 0;
+    /* (A file system without locks: as if granted, here and for the other handles.) */
+    if (!ok && (errno == ENOLCK || errno == EOPNOTSUPP || errno == EINVAL)) ok = true;
+    else if (!ok) {
+        int e = errno;
+        mg_lock_release(&g_ranges_lock);
+        if (err) *err = e == EAGAIN || e == EACCES ? MG_E_BUSY : e == EBADF ? MG_E_ACCESS : MG_E_IO;
+        return false;
+    }
+    {
+        /* The handle's lock of the range is this one now, whatever it had of it. */
+        file_range *r = (file_range *)mg_alloc(sizeof(*r));
+        ranges_cut(f, offset, end);
+        r->owner = f;
+        r->dev = f->dev;
+        r->ino = f->ino;
+        r->start = offset;
+        r->end = end;
+        r->exclusive = exclusive;
+        r->next = g_ranges;
+        g_ranges = r;
+    }
+    mg_lock_release(&g_ranges_lock);
+    return true;
 }
 
 void mg_file_unlock(mg_file *f, u64 offset, u64 length)
 {
-    struct flock l;
-    memset(&l, 0, sizeof(l));
-    l.l_type = F_UNLCK;
-    l.l_whence = SEEK_SET;
-    l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    range_lock(f->fd, F_OFD_SETLK, F_SETLK, &l);
+    u64 end = length ? offset + length : UINT64_MAX;
+    if (!f->locks) {
+        /* (A handle that never locked: nothing of its own to let go.) */
+        return;
+    }
+    mg_lock_acquire(&g_ranges_lock);
+    ranges_cut(f, offset, end);
+    process_lock(f->fd, F_SETLK, F_UNLCK, offset, end, NULL);
+    ranges_retake(f, offset, end);
+    mg_lock_release(&g_ranges_lock);
 }
 
 bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 {
+    u64 end = length ? offset + length : UINT64_MAX;
     struct flock l;
-    memset(&l, 0, sizeof(l));
-    l.l_type = F_WRLCK;
-    l.l_whence = SEEK_SET;
-    l.l_start = (off_t)offset;
-    l.l_len = (off_t)length;
-    if (range_lock(f->fd, F_OFD_GETLK, F_GETLK, &l) != 0) return false;
+    bool here;
+    if (!file_identity(f)) return false;
+    mg_lock_acquire(&g_ranges_lock);
+    here = range_conflict(f, offset, end, true) != NULL;
+    mg_lock_release(&g_ranges_lock);
+    if (here) return true;
+    /* (F_GETLK says another process's lock: never this one's.) */
+    if (process_lock(f->fd, F_GETLK, F_WRLCK, offset, end, &l) != 0) return false;
     return l.l_type != F_UNLCK;
+}
+
+/* A handle closed: its ranges gone, and the other handles' of the file taken again (the close let all of them go). */
+static void ranges_closing(mg_file *f)
+{
+    bool others = false;
+    file_range *r;
+    /* (Under the table's lock, so that no other handle's lock is taken between the look and the close.) */
+    mg_lock_acquire(&g_ranges_lock);
+    if (!g_ranges) {
+        close(f->fd);
+        mg_lock_release(&g_ranges_lock);
+        return;
+    }
+    if (!f->locks) {
+        mg_sys_stat st;
+        if (mg_sys_fstat(f->fd, &st) == 0) {
+            f->dev = st.dev;
+            f->ino = st.ino;
+            f->locks = true;
+        }
+    }
+    if (f->locks) {
+        ranges_cut(f, 0, UINT64_MAX);
+        for (r = g_ranges; r && !others; r = r->next) others = same_file(r, f);
+    }
+    close(f->fd);
+    if (others) ranges_retake(f, 0, UINT64_MAX);
+    mg_lock_release(&g_ranges_lock);
 }
 
 static void fill_stat(const mg_sys_stat *s, mg_stat *st)
