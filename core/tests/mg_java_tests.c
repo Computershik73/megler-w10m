@@ -5701,10 +5701,13 @@ static int run_data(void)
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",
                                          /* And MediaCodec over the stand-in for the shell's decoders: H.264 shown on a Surface in display
-                                            order, a flush, parameter sets in a codec-config buffer, the asynchronous mode, AAC with an
-                                            AudioSpecificConfig and with ADTS headers, a decoder that fills while its pictures wait, MP3;
-                                            AAC's profiles, xHE-AAC's found the AAC decoder; xHE-AAC decoded by libxaac. */
-                                         "codec-avc", "codec-avc-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts", "codec-avc-full",
+                                            order, a flush, a flush with an input and an output the app held from before it (refused,
+                                            as on Android, and none of the pictures after it lost), the asynchronous mode's flush with
+                                            start() from the callbacks' thread as TikTok Lite's player makes it, parameter sets in a
+                                            codec-config buffer, the asynchronous mode, AAC with an AudioSpecificConfig and with ADTS
+                                            headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
+                                            the AAC decoder; xHE-AAC decoded by libxaac. */
+                                         "codec-avc", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts", "codec-avc-full",
                                          "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And protected media, of which Megler plays none and says so as an Android device without the
                                             scheme does: no scheme supported by MediaDrm or MediaCrypto, neither to be made

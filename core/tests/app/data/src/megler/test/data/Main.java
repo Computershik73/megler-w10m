@@ -7760,6 +7760,142 @@ public class Main extends Activity {
             detail = "before: " + before.pictures + " after: " + after + " idr at " + idr;
             return idr > 7 && after.inOrder(12, 12) && after.ended;
         });
+        /*
+         * A flush with buffers the app still held from before it, as TikTok Lite's player has them when it flushes its decoder
+         * on one thread to play the next clip while its other threads still queue and release: an input buffer dequeued
+         * before the flush and queued after it, and an output dequeued before it and released after it, once the next
+         * pictures are in the decoder. Android refuses both (CodecException, the buffer is not the app's), and the pictures
+         * after the flush all come out, none let go in the stale output's stead and no sample from before decoded again.
+         * Here both were taken: the stale output's place held the first picture after the flush, which went unseen, and the
+         * stale input was decoded into the decoder of what came next (0.1.0.916: the next clip never showed a picture).
+         */
+        step("codec-avc-flush-stale", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded before = new Decoded(), after = new Decoded();
+            feed(codec, s, 0, 7, false, before, false);
+            // An output kept (the first that comes now) and an input buffer kept, both the app's when the flush comes.
+            int staleOut = -1;
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            for (int k = 7; staleOut < 0 && k < 11; k++) {
+                int i = codec.dequeueInputBuffer(10000);
+                byte[] data = s.samples.get(k);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(k), 0);
+                for (int o; staleOut < 0 && (o = codec.dequeueOutputBuffer(info, 10000)) != android.media.MediaCodec.INFO_TRY_AGAIN_LATER;)
+                    if (o >= 0) staleOut = o;
+            }
+            int staleIn = codec.dequeueInputBuffer(10000);
+            codec.flush();
+            int idr = -1;
+            for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr = k;
+            // The stale input, queued with the IDR's sample: refused, nothing decoded.
+            String inRefused = "no";
+            try {
+                byte[] data = s.samples.get(idr);
+                codec.getInputBuffer(staleIn).put(data);
+                codec.queueInputBuffer(staleIn, 0, data.length, s.times.get(idr), 0);
+            } catch (android.media.MediaCodec.CodecException e) {
+                inRefused = "yes";
+            }
+            // Four samples from the IDR into the decoder, nothing taken out: its first pictures wait in the outputs' places.
+            for (int k = idr; k < idr + 4; k++) {
+                int i = codec.dequeueInputBuffer(10000);
+                byte[] data = s.samples.get(k);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(k), 0);
+            }
+            String outRefused = "no";
+            try {
+                codec.releaseOutputBuffer(staleOut, false);
+            } catch (android.media.MediaCodec.CodecException e) {
+                outRefused = "yes";
+            }
+            take(codec, after, false, false);
+            feed(codec, s, idr + 4, s.samples.size(), true, after, false);
+            codec.release();
+            detail = "stale output " + staleOut + " refused=" + outRefused + ", stale input " + staleIn + " refused=" + inRefused + "; after: " + after + " idr at " + idr;
+            return staleOut >= 0 && staleIn >= 0 && outRefused.equals("yes") && inRefused.equals("yes") && after.inOrder(12, 12) && after.ended;
+        });
+        /*
+         * The asynchronous mode's flush as TikTok Lite's player makes it (com.ss.ttm.player.AJMediaCodec): on its own
+         * thread, then start() posted to the callbacks' thread; seven units before it, then from the IDR at 12. After the
+         * flush nothing comes until start(), then every input buffer again, and pictures 12 to 23 with the end.
+         */
+        step("codec-avc-async-flush", () -> {
+            final Stream s = Stream.read(getAssets(), "avc.mgau");
+            final android.os.HandlerThread thread = new android.os.HandlerThread("codec-flush-callbacks");
+            thread.start();
+            final android.os.Handler handler = new android.os.Handler(thread.getLooper());
+            final android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            final Decoded out = new Decoded();
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final int[] idr = { -1 };
+            for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr[0] = k;
+            final int[] next = { 0 }, inputsAfter = { 0 };
+            final boolean[] afterFlush = { false };
+            final String[] early = { "" };
+            final java.util.concurrent.atomic.AtomicBoolean flushAsked = new java.util.concurrent.atomic.AtomicBoolean();
+            codec.setCallback(new android.media.MediaCodec.Callback() {
+                @Override public void onInputBufferAvailable(android.media.MediaCodec c, int index) {
+                    if (afterFlush[0]) inputsAfter[0]++;
+                    if (!afterFlush[0] && next[0] >= 7) {
+                        if (flushAsked.compareAndSet(false, true)) new Thread(() -> {
+                            c.flush();
+                            afterFlush[0] = true;
+                            next[0] = idr[0];
+                            handler.post(c::start);
+                        }, "codec-flusher").start();
+                        return;
+                    }
+                    if (next[0] >= s.samples.size()) return;
+                    byte[] data = s.samples.get(next[0]);
+                    c.getInputBuffer(index).put(data);
+                    try {
+                        c.queueInputBuffer(index, 0, data.length, s.times.get(next[0]), next[0] == s.samples.size() - 1 ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                    } catch (android.media.MediaCodec.CodecException e) {
+                        early[0] += " input " + index + " refused";
+                        return;
+                    }
+                    next[0]++;
+                }
+
+                @Override public void onOutputBufferAvailable(android.media.MediaCodec c, int index, android.media.MediaCodec.BufferInfo info) {
+                    int picture = (int) ((info.presentationTimeUs * 30 + 500000) / 1000000);
+                    boolean mine = afterFlush[0];
+                    if (mine && info.size > 0) out.pictures.add(picture);
+                    // (One told before the flush and released as it comes is refused, as on Android: the flush took it back.)
+                    try {
+                        c.releaseOutputBuffer(index, false);
+                    } catch (android.media.MediaCodec.CodecException e) {
+                        if (mine) early[0] += " picture " + picture + " refused";
+                    }
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) return;
+                    out.ended = true;
+                    done.countDown();
+                }
+
+                @Override public void onError(android.media.MediaCodec c, android.media.MediaCodec.CodecException e) {
+                    early[0] += " error " + e;
+                    done.countDown();
+                }
+
+                @Override public void onOutputFormatChanged(android.media.MediaCodec c, android.media.MediaFormat format) {
+                    out.formats++;
+                }
+            }, handler);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            boolean finished = done.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            handler.post(() -> {
+                codec.release();
+                thread.quitSafely();
+            });
+            detail = "finished=" + finished + " " + out + " inputs handed after the flush=" + inputsAfter[0] + early[0];
+            return finished && out.inOrder(12, 12) && out.ended && out.formats <= 1 && inputsAfter[0] >= 8 && early[0].isEmpty();
+        });
         step("codec-avc-inband", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
             android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
