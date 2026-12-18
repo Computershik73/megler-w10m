@@ -1390,7 +1390,8 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         mg_thread_resume(t->host);
         main_copied = true;
     }
-    if (main_copied && looper_idle(&s[0])) {
+    /* (seconds 0: asked every 10 s by the flag stuck-force, mg_java.c -- said whatever the main thread does.) */
+    if (main_copied && looper_idle(&s[0]) && seconds > 0) {
         mg_dvm_unlock();
         if (idle_on) *idle_on = on;
         return false;

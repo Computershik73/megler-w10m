@@ -3650,6 +3650,12 @@ static MG_HOSTCB void hot_main(void *arg)
         }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
+            /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
+            {
+                static int force = -1, forced;
+                if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
+                if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
+            }
             hot_waits_say(samples);
             hot_native_say(g_hot_main, samples, now);
             slot = -1;
