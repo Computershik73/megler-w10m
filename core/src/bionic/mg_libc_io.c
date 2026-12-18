@@ -2410,30 +2410,34 @@ static int db_obj(const gobj *o) { return o->sqlite ? 1 : db_file(o->path); }
  * A file opened over and over: the first 200 opens of one path within 10 s are said once, with the Java frames of the
  * thread that opened it last (mg_core_thread_detail), as an app's loop shows itself (Google Play services read its module
  * configuration and rewrote ChimeraConfigService.xml a hundred times a second, on several threads, in every app). A few
- * paths at most are said; the table is by a hash of the path, and a collision only starts a count again.
+ * paths at most are said; the table is by a hash of the path, and a collision only starts a count again. stat is counted
+ * the same way (stat_counted), in a table of its own: the Play Store's main thread spent a third to three quarters of its
+ * time in File.lastModified on the BlackBerry Leap, where a stat costs a millisecond or more.
  */
-static void open_counted(const char *path)
+static void path_counted(int kind, const char *path)
 {
     enum { SLOTS = 64, TIMES = 200, WINDOW_MS = 10000, SAID_MAX = 6 };
-    static struct { volatile u32 hash, count, from, said; } slots[SLOTS];
-    static volatile i32 said_total;
+    static struct { volatile u32 hash, count, from, said; } slots[2][SLOTS];
+    static volatile i32 said_total[2];
     u32 h = 2166136261u, now = (u32)(mg_time_monotonic_ns() / 1000000ull), i;
     const char *c;
     char frames[1500];
     for (c = path; *c; c++) h = (h ^ (u8)*c) * 16777619u;
     i = h % SLOTS;
-    if (slots[i].hash != h || now - slots[i].from > WINDOW_MS) {
-        slots[i].hash = h;
-        slots[i].from = now;
-        slots[i].count = 1;
+    if (slots[kind][i].hash != h || now - slots[kind][i].from > WINDOW_MS) {
+        slots[kind][i].hash = h;
+        slots[kind][i].from = now;
+        slots[kind][i].count = 1;
         return;
     }
-    if (++slots[i].count != TIMES || slots[i].said || mg_atomic_add(&said_total, 1) > SAID_MAX) return;
-    slots[i].said = 1;
+    if (++slots[kind][i].count != TIMES || slots[kind][i].said || mg_atomic_add(&said_total[kind], 1) > SAID_MAX) return;
+    slots[kind][i].said = 1;
     mg_core_thread_detail(frames, sizeof(frames));
-    mg_warn("open: %s opened %u times in %u ms%s", path, (unsigned)TIMES, (unsigned)(now - slots[i].from),
-            frames[0] ? frames : " (not from Java)");
+    mg_warn("%s: %s %s %u times in %u ms%s", kind ? "stat" : "open", path, kind ? "asked of" : "opened", (unsigned)TIMES,
+            (unsigned)(now - slots[kind][i].from), frames[0] ? frames : " (not from Java)");
 }
+static void open_counted(const char *path) { path_counted(0, path); }
+static void stat_counted(const char *path) { path_counted(1, path); }
 
 static bool fifo_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
@@ -3843,7 +3847,48 @@ static void fill_ashmem(g_stat *out, u64 size, const char *gpath)
 static int g_fstat(int fd, g_stat *out);
 static int fd_link_number(const char *path);
 
+static int g_stat_path_do(const char *path, g_stat *out);
+
+/*
+ * With the flag stat-times: a stat that took 2 ms or more is said (the first 60), and every 10 s how many there were and
+ * the time they took in all, the slowest's path. On the BlackBerry Leap a stat the host answers in 0.6 ms took 4 to 50 ms
+ * and more, every thread of Play Store's at one priority (mg_thread_set_priority in mg_host_posix.c).
+ */
 static int g_stat_path(const char *path, g_stat *out)
+{
+    static volatile i32 timed = -1, slow_said, calls, us_sum, sums_said;
+    static volatile u32 from_ms;
+    static char top[160];
+    static volatile u32 top_us;
+    u64 t0, us;
+    u32 now;
+    int r;
+    if (timed < 0) {
+        if (!megler_data_dir()[0]) return g_stat_path_do(path, out);
+        timed = mg_flag("stat-times") ? 1 : 0;
+    }
+    if (!timed) return g_stat_path_do(path, out);
+    t0 = mg_time_monotonic_ns();
+    r = g_stat_path_do(path, out);
+    us = (mg_time_monotonic_ns() - t0) / 1000ull;
+    now = (u32)(t0 / 1000000ull);
+    if (us >= 2000 && mg_atomic_add(&slow_said, 1) < 60) mg_info("stat: %s took %u us (%d)", path ? path : "(null)", (unsigned)us, r);
+    mg_atomic_add(&calls, 1);
+    mg_atomic_add(&us_sum, (i32)us);
+    if (us > top_us) { top_us = (u32)us; mg_strlcpy(top, path ? path : "", sizeof(top)); }
+    if (!from_ms) from_ms = now;
+    if (now - from_ms >= 10000) {
+        from_ms = now;
+        if (mg_atomic_add(&sums_said, 1) < 30)
+            mg_info("stat: %d calls in 10 s, %d ms in all; the slowest %u us, %s", (int)calls, (int)(us_sum / 1000), (unsigned)top_us, top);
+        calls = 0;
+        us_sum = 0;
+        top_us = 0;
+    }
+    return r;
+}
+
+static int g_stat_path_do(const char *path, g_stat *out)
 {
     char *g, *h;
     mg_stat st;
@@ -3854,6 +3899,7 @@ static int g_stat_path(const char *path, g_stat *out)
         mg_set_errno(GE_NOENT);
         return -1;
     }
+    stat_counted(path);
     /* A descriptor's link in /proc/self/fd, followed: what the descriptor is (fstat), as Linux follows it. */
     if (!strncmp(path, "/proc/", 6) && strstr(path, "/fd/")) {
         int fd = fd_link_number(path);
