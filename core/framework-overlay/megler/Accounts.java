@@ -162,6 +162,44 @@ public final class Accounts {
         return null;
     }
 
+    /*
+     * A change of the accounts made under a lock that every process takes (accounts.lock beside the file, made with
+     * O_CREAT | O_EXCL: the layer's file locks are granted whatever they ask), with the file read again whatever its time
+     * and length say, and only the change itself applied to what it holds. Each process kept the accounts as it had last
+     * read them and wrote them out whole; a change another process had made was read again only when the file's time or
+     * length differed, and on BlackBerry 10 a file's time is in seconds (and a stat is kept half a second): a process that
+     * had not seen it wrote the accounts back without it. A Google account lost its password -- Google Play services'
+     * long-lived credential -- that way, "Long live credential not available", BadAuthentication, and Play Store asked to
+     * sign in again (the BlackBerry Leap, 0.1.0.29). A lock left by a process that ended while it held it goes after 10 s.
+     */
+    private static boolean sLocked;
+    private static void begin() {
+        File l = new File(file().getParentFile(), "accounts.lock");
+        l.getParentFile().mkdirs();
+        long until = android.os.SystemClock.uptimeMillis() + 5000;
+        sLocked = false;
+        for (;;) {
+            try { if (l.createNewFile()) { sLocked = true; break; } } catch (java.io.IOException e) { break; }
+            long age = System.currentTimeMillis() - l.lastModified();
+            if (age > 10000 || age < -10000) {
+                android.util.Log.w("Megler", "accounts: a lock left by a process that ended is taken away (" + age / 1000 + " s old)");
+                l.delete();
+                continue;
+            }
+            if (android.os.SystemClock.uptimeMillis() > until) {
+                android.util.Log.w("Megler", "accounts: the accounts' lock was not had in 5 s; changed without it");
+                break;
+            }
+            try { Thread.sleep(15); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        sTime = -1;
+        refresh();
+    }
+    private static void end() {
+        if (sLocked) new File(file().getParentFile(), "accounts.lock").delete();
+        sLocked = false;
+    }
+
     // ---- the accounts
 
     public static synchronized Account[] accounts(String type) {
@@ -172,67 +210,93 @@ public final class Accounts {
     }
     public static synchronized boolean exists(Account a) { return find(a) != null; }
     public static synchronized boolean add(Account a, String password, Bundle userData) {
-        if (a == null || find(a) != null) return false;
-        Entry e = new Entry();
-        e.name = a.name;
-        e.type = a.type;
-        e.password = password;
-        if (userData != null) for (String k : userData.keySet()) e.data.put(k, userData.getString(k));
-        sEntries.add(e);
-        save();
-        android.util.Log.i("Megler", "accounts: added " + a.type + " account");
+        if (a == null) return false;
+        begin();
+        try {
+            if (find(a) != null) return false;
+            Entry e = new Entry();
+            e.name = a.name;
+            e.type = a.type;
+            e.password = password;
+            if (userData != null) for (String k : userData.keySet()) e.data.put(k, userData.getString(k));
+            sEntries.add(e);
+            save();
+        } finally { end(); }
+        android.util.Log.i("Megler", "accounts: added " + a.type + " account" + (password == null ? " (no password)" : ""));
         return true;
     }
     public static synchronized boolean remove(Account a) {
-        Entry e = find(a);
-        if (e == null) return false;
-        sEntries.remove(e);
-        save();
-        android.util.Log.i("Megler", "accounts: removed " + a.type + " account");
+        begin();
+        try {
+            Entry e = find(a);
+            if (e == null) return false;
+            sEntries.remove(e);
+            save();
+        } finally { end(); }
+        android.util.Log.i("Megler", "accounts: removed " + a.type + " account", new Throwable("removed by"));
         return true;
     }
     public static synchronized Account rename(Account a, String newName) {
-        Entry e = find(a);
-        if (e == null || newName == null || find(new Account(newName, a.type)) != null) return null;
-        e.previousName = e.name;
-        e.name = newName;
-        e.tokens.clear();
-        save();
+        begin();
+        try {
+            Entry e = find(a);
+            if (e == null || newName == null || find(new Account(newName, a.type)) != null) return null;
+            e.previousName = e.name;
+            e.name = newName;
+            e.tokens.clear();
+            save();
+        } finally { end(); }
         return new Account(newName, a.type);
     }
     public static synchronized String previousName(Account a) { Entry e = find(a); return e == null ? null : e.previousName; }
     public static synchronized String password(Account a) { Entry e = find(a); return e == null ? null : e.password; }
     public static synchronized void setPassword(Account a, String password) {
-        Entry e = find(a);
-        if (e == null) return;
-        e.password = password;
-        e.tokens.clear();
-        save();
+        begin();
+        try {
+            Entry e = find(a);
+            if (e == null) return;
+            /* (A password taken away is said with who took it: what made Play Store ask to sign in again, if it is not a lost write.) */
+            if (password == null && e.password != null)
+                android.util.Log.w("Megler", "accounts: the password of a " + a.type + " account is cleared", new Throwable("cleared by"));
+            e.password = password;
+            e.tokens.clear();
+            save();
+        } finally { end(); }
     }
     public static synchronized String userData(Account a, String key) { Entry e = find(a); return e == null ? null : e.data.get(key); }
     public static synchronized void setUserData(Account a, String key, String value) {
-        Entry e = find(a);
-        if (e == null || key == null) return;
-        if (value == null) e.data.remove(key); else e.data.put(key, value);
-        save();
+        if (key == null) return;
+        begin();
+        try {
+            Entry e = find(a);
+            if (e == null) return;
+            if (value == null) e.data.remove(key); else e.data.put(key, value);
+            save();
+        } finally { end(); }
     }
     public static synchronized String token(Account a, String type) { Entry e = find(a); return e == null ? null : e.tokens.get(type); }
     public static synchronized void setToken(Account a, String type, String token) {
-        Entry e = find(a);
-        if (e == null || type == null) return;
-        if (token == null) e.tokens.remove(type); else e.tokens.put(type, token);
-        save();
+        if (type == null) return;
+        begin();
+        try {
+            Entry e = find(a);
+            if (e == null) return;
+            if (token == null) e.tokens.remove(type); else e.tokens.put(type, token);
+            save();
+        } finally { end(); }
     }
     /** Forgets a token wherever accounts of the type keep it. */
     public static synchronized void invalidateToken(String accountType, String token) {
         if (token == null) return;
-        refresh();
-        boolean any = false;
-        for (Entry e : sEntries) {
-            if (accountType != null && !accountType.equals(e.type)) continue;
-            any |= e.tokens.values().removeIf(token::equals);
-        }
-        if (any) save();
+        begin();
+        try {
+            boolean any = false;
+            for (Entry e : sEntries) {
+                if (accountType != null && !accountType.equals(e.type)) continue;
+                any |= e.tokens.values().removeIf(token::equals);
+            }
+            if (any) save();
+        } finally { end(); }
     }
 
     // ---- who hears that they changed
