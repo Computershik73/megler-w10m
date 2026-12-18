@@ -97,6 +97,8 @@ struct mg_ld_text {
      * of the loader's), the writable view fills go through (a granule kept mapped), what could not be read.
      */
     bool demand;
+    bool no_section_write;      /* the host writes no section without a view (mg_section_write): fills go through the window */
+    u8 *page_buf;               /* a page made here before it is written into the section (fill_page) */
     mg_file *file;
     u64 file_at;
     u8 *filled;
@@ -292,6 +294,7 @@ static void text_free(mg_ld_text *t)
     if (t->file) mg_file_close(t->file);
     if (t->sec) mg_section_close(t->sec);
     free(t->filled);
+    free(t->page_buf);
     free(t->name);
     free(t->path);
     free(t->segs);
@@ -542,9 +545,22 @@ static u8 *window(mg_ld_text *t, u64 off)
 static bool fill_page(mg_ld_text *t, size_t pi)
 {
     mg_addr va = t->tlo + (mg_addr)pi * MG_PAGE;
-    u8 *dst = window(t, (u64)pi * MG_PAGE);
+    u8 *dst = t->page_buf, *win;
     int i;
-    if (!dst) return false;
+    /*
+     * The page made in a buffer of the text's and written into the section with no view of it where the host can (QNX:
+     * mg_section_write); else through the writable window. On the BlackBerry Leap each window, mapped, written and unmapped,
+     * cost 80 ms: Chromium's WebView, 5000 pages of its library filled as it ran, took a minute to show Google's sign-in
+     * page, which Google Play services gives 60 s.
+     */
+    if (!dst) {
+        if (t->no_section_write || !(dst = t->page_buf = (u8 *)malloc(MG_PAGE))) dst = NULL;
+    }
+    if (!dst) {
+        if (!(dst = window(t, (u64)pi * MG_PAGE))) return false;
+    } else {
+        memset(dst, 0, MG_PAGE);
+    }
     for (i = 0; i < t->nsegs; i++) {
         const text_seg *s = &t->segs[i];
         mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + MG_PAGE ? s->vaddr + s->filesz : va + MG_PAGE;
@@ -553,6 +569,12 @@ static bool fill_page(mg_ld_text *t, size_t pi)
             return false;
     }
     apply_edits(t, va, dst, MG_PAGE, 0);
+    if (dst == t->page_buf && !mg_section_write(t->sec, (u64)pi * MG_PAGE, dst, MG_PAGE)) {
+        /* (No such write here: through the window from now on.) */
+        t->no_section_write = true;
+        if (!(win = window(t, (u64)pi * MG_PAGE))) return false;
+        memcpy(win, dst, MG_PAGE);
+    }
     bit_set(t->filled, pi);
     t->nfilled++;
     return true;

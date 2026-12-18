@@ -171,6 +171,12 @@ MG_HOSTAPI bool mg_section_code_views(void);
 MG_HOSTAPI void mg_section_unmap(void *base, size_t size);
 MG_HOSTAPI void mg_section_close(mg_section *s);
 /*
+ * `n` bytes written into a section at `offset` without a view of it (pwrite); false where the host has no such way (Windows:
+ * a view is mapped instead). On QNX a writable view of a section's file, written and unmapped, cost 80 ms (its pages written
+ * to the flash at the unmap); a pwrite of a page 0.35 ms, and the section's other views see it (probe/secprobe2.c).
+ */
+MG_HOSTAPI bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n);
+/*
  * The address space that views hold now, in KB: those of sections and those of files (mg_file_map), mapped and not yet
  * given to mg_section_unmap (which unmaps both kinds). The crash report says it; the shared memory tests count by it.
  */

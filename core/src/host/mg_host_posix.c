@@ -490,6 +490,21 @@ void mg_section_unmap(void *base, size_t size)
     views_count(size, -1);
 }
 
+bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
+{
+    const u8 *p = (const u8 *)buf;
+    if (!s) return false;
+    while (n) {
+        ssize_t w = pwrite(s->fd, p, n, (off_t)offset);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return false;
+        p += w;
+        offset += (u64)w;
+        n -= (size_t)w;
+    }
+    return true;
+}
+
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
