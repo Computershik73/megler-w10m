@@ -18,8 +18,10 @@
  *     the next write to be heard.
  *
  * Java's AudioTrack, and the music MediaPlayer decodes, are written streams
- * too (mg_pcm_*, for drivers/mg_java_audio.c): a blocking write there also
- * waits while a paused stream is full, as AudioTrack's does.
+ * too (mg_pcm_*, for drivers/mg_java_audio.c): a blocking write there waits
+ * for room only while the stream plays, as AudioTrack's does (its
+ * obtainBuffer: "Non-blocking if track is stopped or paused"; pause() and
+ * stop() interrupt a write that waits).
  *
  * Output only: there is no microphone here, and an input stream is refused
  * as unavailable. Formats are those the mixer takes (16-bit, 32-bit, float);
@@ -487,11 +489,16 @@ static bool stream_full(const aa_stream *s)
 /*
  * Frames into the ring: as many as there is room for, waiting while every buffer waits to be played -- up to the
  * timeout, or with `forever` until there is room. A buffer goes to the mixer when it is full, and what is left in one
- * at the end goes as it is. Only a playing stream makes room: before the start (priming) or when paused, an AAudio
- * write takes what fits and returns; AudioTrack's (`any_state`) waits for the play. A flush or a stop ends the wait.
- * How many frames were taken.
+ * at the end goes as it is. Only a playing stream makes room: before the start (priming) or when paused, a write takes
+ * what fits and returns, and one that waits when the stream is paused, stopped or flushed returns with what it took --
+ * AAudio's, and AudioTrack's as Android's (AudioTrack::obtainBuffer is non-blocking unless the track is active, and
+ * pause() interrupts a write that waits). AudioTrack's writes waited for the play whatever the state: a player's thread
+ * that wrote into its paused track, or wrote as another paused it, stood there until the track played again --
+ * TikTok Lite's paused players kept for a swipe back, whose stuck writer held the feed's next clip up for good
+ * (0.1.0.919). (A static track's own thread waits for its play itself: AudioTrack.startStatic.) How many frames were
+ * taken.
  */
-static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_ns, bool forever, bool any_state)
+static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_ns, bool forever)
 {
     const u8 *from = (const u8 *)data;
     u64 end = mg_time_monotonic_ns() + (timeout_ns > 0 ? (u64)timeout_ns : 0);
@@ -504,11 +511,11 @@ static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_
         if (stream_full(s)) {
             u64 now = mg_time_monotonic_ns();
             if (forever) {
-                if (s->state != ST_STARTED && !any_state) break;
+                if (s->state != ST_STARTED) break;
                 mg_cond_wait_ns(&s->cond, &s->lock, 100000000ull);
                 continue;
             }
-            if ((s->state != ST_STARTED && !any_state) || now >= end) break;
+            if (s->state != ST_STARTED || now >= end) break;
             mg_cond_wait_ns(&s->cond, &s->lock, end - now);
             continue;
         }
@@ -529,7 +536,7 @@ static i32 AAudioStream_write(aa_stream *s, const void *data, i32 frames, i64 ti
     if (!s || !data) return AA_ERROR_NULL;
     if (frames < 0) return AA_ERROR_ILLEGAL_ARGUMENT;
     if (s->b.data_cb || s->closed || s->released) return AA_ERROR_INVALID_STATE;     /* a callback stream is not written to */
-    return stream_write(s, data, frames, timeout_ns, false, false);
+    return stream_write(s, data, frames, timeout_ns, false);
 }
 
 static i32 AAudioStream_read(aa_stream *s, void *data, i32 frames, i64 timeout_ns)
@@ -674,7 +681,7 @@ int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
         }
         p->peak_in = peak > 32767 ? 32767 : peak;
     }
-    return stream_write(p, frames, count, 0, wait, true);
+    return stream_write(p, frames, count, 0, wait);
 }
 
 void mg_pcm_play(mg_pcm *p, bool play)

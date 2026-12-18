@@ -205,7 +205,14 @@ public class AudioTrack implements AudioRouting {
             int left = loops;
             do {
                 int off = 0;
-                while (off < len && !Thread.currentThread().isInterrupted()) { int w = megler.Audio.trackWriteBytes(mId, data, off, len - off, mEncoding, true); if (w <= 0) break; off += w; }
+                while (off < len && !Thread.currentThread().isInterrupted()) {
+                    int w = megler.Audio.trackWriteBytes(mId, data, off, len - off, mEncoding, true);
+                    if (w > 0) { off += w; continue; }
+                    // (A blocking write returns at once while the track is paused, as Android's does: a static track's own
+                    // thread waits here for the play instead, its sound going on from where it was.)
+                    if (w < 0 || mPlayState != PLAYSTATE_PAUSED) break;
+                    try { Thread.sleep(10); } catch (InterruptedException e) { return; }
+                }
                 if (left > 0) left--;
             } while ((left != 0) && !Thread.currentThread().isInterrupted());
         }, "AudioTrack static");

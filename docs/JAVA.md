@@ -11594,8 +11594,15 @@ network security configuration for it).
 - a track (an `AudioTrack`; the music a `MediaPlayer` decodes and writes) is
   one of AAudio's written streams (`mg_pcm_*`, `ndk/mg_aaudio.c`): 16-bit PCM
   at the track's rate and channels, 100 ms of it waiting at most. A blocking
-  write waits for room, paused or not, as `AudioTrack.write` does, until a
-  flush, a stop or a close;
+  write waits for room only while the track plays, as Android's does
+  (`AudioTrack::obtainBuffer` is non-blocking unless the track is active, and
+  `pause()` and `stop()` interrupt a write that waits): one into a track that
+  is paused, stopped or not yet played takes what fits and returns, and one
+  that waits returns with what it took when the track is paused, stopped,
+  flushed or closed (data app "audio-track-paused"). It waited for the play
+  whatever the state, and TikTok Lite's players paused for a swipe back kept
+  a thread in `AudioTrack.write` for good: the feed's next clip never played
+  (0.1.0.919). A static track's own thread waits for its play itself;
 - a sound (`SoundPool`) is decoded whole when loaded, and each play of it is a
   voice of the mixer at the sound's rate times the play's, with its two
   volumes and its loops;
