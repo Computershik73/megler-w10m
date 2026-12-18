@@ -1979,11 +1979,13 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
 }
 
 /*
- * (iOS 6 has no fstatat, and its struct stat is not the core's to read: mg_darwin_sys.c. So the names as mg_path_list gives
- * them -- a foreign directory's through its owner -- each asked by its whole path; an entry gone between the two is left out.)
+ * (iOS 6 has no fstatat, and its struct stat is not the core's to read: mg_darwin_sys.c. A foreign folder is opened once,
+ * through its owner, and Darwin says the folder's own path of the descriptor (F_GETPATH): the names and each entry's stat
+ * by it, with no other call to the owner. An entry gone between the two is left out.)
  */
 typedef struct list_stat_ctx {
     const char *path;
+    bool foreign;
     mg_dir_stat_cb cb;
     void *user;
 } list_stat_ctx;
@@ -1992,30 +1994,59 @@ static void list_stat_one(const char *name, bool is_dir, void *user)
 {
     list_stat_ctx *c = (list_stat_ctx *)user;
     char *full = mg_sprintf("%s/%s", c->path, name);
+    mg_sys_stat s;
     mg_stat st;
-    int e = 0;
     (void)is_dir;
-    memset(&st, 0, sizeof(st));
-    if (full && mg_path_stat(full, &st, &e)) {
+    if (full && mg_sys_path_stat(full, &s, 1) == 0) {
+        memset(&st, 0, sizeof(st));
+        fill_stat(&s, &st);
         if (st.is_dir) st.size = 0;
-        c->cb(name, &st, c->user);
+        if (c->foreign) {
+            char *copy = mg_strdup(name);
+            mg_name_from_host(copy);
+            c->cb(copy, &st, c->user);
+            free(copy);
+        } else {
+            c->cb(name, &st, c->user);
+        }
     }
     free(full);
 }
 
 bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err)
 {
-    list_stat_ctx c = { path, cb, user };
+    list_stat_ctx c = { path, false, cb, user };
+    char real[1024];
+    mg_sys_stat s;
     mg_stat st;
-    int e = 0;
-    /* The directory itself first. */
-    memset(&st, 0, sizeof(st));
-    if (mg_path_stat(path, &st, &e)) {
-        st.size = 0;
-        if (!st.id) st.id = 1;
-        cb(".", &st, user);
+    if (mg_path_is_foreign(path)) {
+        int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err);
+        if (fd < 0) return false;
+        if (fcntl(fd, F_GETPATH, real) != 0) {
+            SET_ERR();
+            close(fd);
+            return false;
+        }
+        close(fd);
+        c.path = real;
+        c.foreign = true;
     }
-    return mg_path_list(path, list_stat_one, &c, err);
+    if (mg_sys_path_stat(c.path, &s, 1) != 0) {
+        SET_ERR();
+        return false;
+    }
+    if ((s.mode & S_IFMT_) != S_IFDIR_) {
+        if (err) *err = MG_E_NOTDIR;
+        return false;
+    }
+    /* The folder itself first. */
+    memset(&st, 0, sizeof(st));
+    fill_stat(&s, &st);
+    st.size = 0;
+    if (!st.id) st.id = 1;
+    cb(".", &st, user);
+    /* The names as the plain path's, without the owner (c.path is the host's own path now). */
+    return mg_path_list(c.path, list_stat_one, &c, err);
 }
 
 bool mg_map_open(mg_map *m, const char *path)
