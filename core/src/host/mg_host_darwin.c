@@ -75,8 +75,15 @@ static int prot_of(int prot)
     }
 }
 
+/*
+ * (Anonymous memory of the core's own carries a tag of its own, VM_MEMORY_APPLICATION_SPECIFIC_1, which Darwin's mmap takes
+ * where the descriptor would be: on the address map what the core made and has no name for is told apart from iOS's.)
+ */
+#define CORE_TAG VM_MEMORY_APPLICATION_SPECIFIC_1
+
 static void *mm(void *addr, size_t len, int prot, int flags, int fd, u64 off)
 {
+    if ((flags & MAP_ANON) && fd == -1) fd = VM_MAKE_TAG(CORE_TAG);
     return mg_sys_mmap(addr, (u32)len, prot, flags, fd, (u32)off, (u32)(off >> 32));
 }
 
@@ -3649,6 +3656,7 @@ static const char *tag_label(unsigned tag)
     case VM_MEMORY_LIBDISPATCH: return "libdispatch";
     case VM_MEMORY_OS_ALLOC_ONCE: return "the system's once-allocations";
     case 0: return NULL;
+    case CORE_TAG: return "the core's, no name";
     default: {
         /* (By its number: what iOS's own libraries tag their memory with is not all in the SDK's list.) */
         char n[16];
@@ -3700,10 +3708,21 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
         if (mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0 && (label = map_name(path, "(view)")) != NULL) return label;
         return "views of files";
     }
-    if ((label = tag_label(info->user_tag)) != NULL) return label;
+    if ((label = tag_label(info->user_tag)) != NULL) {
+        if (info->user_tag == CORE_TAG && info->protection == VM_PROT_NONE) return "the core's, no name, no access";
+        return label;
+    }
     /* (Memory shared by a Mach memory entry -- the core's ashmem and memfd, shared mappings of no file -- apart from private.) */
     if (info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED || info->share_mode == SM_SHARED_ALIASED)
         return info->protection == VM_PROT_NONE ? "shared memory, no access" : "shared memory";
+    if (info->share_mode != SM_PRIVATE && info->share_mode != SM_EMPTY) {
+        /* (By how it is shared, by number: copy-on-write 1, aliased 6.) */
+        char n[16];
+        const char *named;
+        snprintf(n, sizeof(n), "%u", (unsigned)info->share_mode);
+        named = map_name(n, "(others of that share mode)");
+        if (named) return named;
+    }
     return info->protection == VM_PROT_NONE ? "others, no access" : "others";
 }
 
