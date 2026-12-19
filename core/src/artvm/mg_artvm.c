@@ -2031,7 +2031,13 @@ out:
  * Compiled against Megler's framework as the class loader's parent, as an app's base is. Twice tried at most for one
  * <id> (a process ended during it, or dex2oat failed), then left; the folders of other ids go once one is compiled.
  */
-static char *g_gms_apk, *g_gms_splits_dir;
+static char *g_gms_apk, *g_gms_splits_dir, *g_gsf_apk;
+
+void mg_artvm_note_gsf(const char *host_apk)
+{
+    free(g_gsf_apk);
+    g_gsf_apk = host_apk && host_apk[0] ? mg_strdup(host_apk) : NULL;
+}
 
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir)
 {
@@ -2083,6 +2089,11 @@ static char *gms_oat_dir(void)
         h = fnv64(h, &one, sizeof(one));
     }
     mg_apk_free_list(paths, n);
+    if (g_gsf_apk) {
+        one = apk_dex_id(g_gsf_apk);
+        h = fnv64(h, "gsf", 3);
+        h = fnv64(h, &one, sizeof(one));
+    }
     dir = mg_sprintf("%s/gms-%016llx", aot, (unsigned long long)h);
     free(aot);
     return dir;
@@ -2096,8 +2107,11 @@ void mg_artvm_gms_mount(void)
     done = mg_sprintf("%s/done", dir);
     oat = mg_sprintf("%s/oat", dir);
     if (mg_path_stat(done, &st, NULL)) {
+        char *gsf = mg_sprintf("%s/gsf/oat", dir);
         mg_fs_mount("/system/priv-app/GmsCore/oat", oat);
+        if (g_gsf_apk && mg_path_stat(gsf, &st, NULL)) mg_fs_mount("/system/priv-app/GoogleServicesFramework/oat", gsf);
         mg_info("art: Google Play services' code compiled ahead of time is taken from %s", oat);
+        free(gsf);
     }
     free(done);
     free(oat);
@@ -2201,6 +2215,18 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         free(oat);
     }
     mg_apk_free_list(paths, n);
+    /* (And Google Services Framework's, beside its APK at /system/priv-app/GoogleServicesFramework.) */
+    if (g_gsf_apk && apk_has_dex(g_gsf_apk)) {
+        char *gsf = mg_sprintf("%s/gsf/oat/arm", dir);
+        if (mg_path_mkdirs(gsf)) {
+            mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
+            tried++;
+            if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, filter, boot_option, locations_option) == 0)
+                made++;
+        }
+        free(gsf);
+    }
     {
         char *line = mg_sprintf("%d of %d APKs of Google Play services compiled in %.1f s\n", made, tried, (double)(mg_time_monotonic_ns() - t0) / 1e9);
         mg_info("art: %.*s", (int)strlen(line) - 1, line);
@@ -2556,6 +2582,7 @@ void mg_artvm_app_follows(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }
+void mg_artvm_note_gsf(const char *host_apk) { (void)host_apk; }
 void mg_artvm_gms_mount(void) { }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }

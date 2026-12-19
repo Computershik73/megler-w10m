@@ -4610,6 +4610,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* (Under ART, Google Play services' APKs that run in this app's process, for their code compiled ahead of time once.) */
     if (config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package()))
         mg_artvm_note_gms(config->gms_apk_path, config->gms_splits_dir);
+    if (config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf")) mg_artvm_note_gsf(config->gsf_apk_path);
     /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);

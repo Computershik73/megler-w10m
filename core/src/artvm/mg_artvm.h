@@ -69,6 +69,8 @@ void mg_artvm_note_split(const char *host_path, const char *name);
  * compile out of sight (compile_gms), and that code mounted beside them as their odex (mg_artvm_gms_mount).
  */
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir);
+/* And Google Services Framework's APK (host path), compiled and mounted with them (/system/priv-app/GoogleServicesFramework/oat). */
+void mg_artvm_note_gsf(const char *host_apk);
 /* Google Play services' compiled code, where it is there for these APKs, boot image and framework: mounted as
    /system/priv-app/GmsCore/oat, where ART looks for their odex files. After /system/priv-app/GmsCore is mounted. */
 void mg_artvm_gms_mount(void);
