@@ -58,6 +58,10 @@ public final class Flat {
      * for its class (UNWRITTEN, the first 64 classes) -- an app marshalls its saved state, a Binder in it, again and again.
      */
     private static final ThreadLocal<Boolean> QUIET = new ThreadLocal<>();
+    /* What is being read, for the log: an intent another app sent (intent(byte[], ...)), or a parcel's table that another
+       process or run marshalled (objects(byte[], ...)). */
+    private static final ThreadLocal<String> FROM = new ThreadLocal<>();
+    private static String from() { String f = FROM.get(); return f != null ? f : "an intent from another app"; }
     private static final java.util.Set<String> UNWRITTEN = new java.util.HashSet<>();
     private static void unwritten(Object v, String why) {
         String cls = v == null ? "null" : v.getClass().getName();
@@ -142,6 +146,8 @@ public final class Flat {
      * bytes that are not a table's.
      */
     public static Object[] objects(byte[] b, int off, int len, ClassLoader l) {
+        String outer = FROM.get();
+        FROM.set("a value from another process or run");
         try {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(b, off, len));
             if (in.readInt() != TABLE || in.readInt() != VERSION) return null;
@@ -155,6 +161,8 @@ public final class Flat {
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "parcel: the objects of bytes marshalled by another run cannot be read: " + e);
             return null;
+        } finally {
+            if (outer == null) FROM.remove(); else FROM.set(outer);
         }
     }
 
@@ -451,7 +459,7 @@ public final class Flat {
             }) {
                 return o.readObject();
             } catch (Exception | LinkageError e) {
-                Log.w(TAG, "a value from another process or run: a Serializable of it cannot be read here (" + e + ")");
+                Log.w(TAG, from() + ": a Serializable of it cannot be read here (" + e + ")");
                 return DROPPED;
             }
         }
@@ -477,7 +485,7 @@ public final class Flat {
                 : ((Parcelable.Creator<?>) creator).createFromParcel(p);
         } catch (Throwable t) {
             // (as on Android, where the receiver's unparcelling of a class it lacks fails)
-            Log.w(TAG, "a value from another process or run: its " + cls + " cannot be read here (" + t + ") and is left out");
+            Log.w(TAG, from() + ": its " + cls + " cannot be read here (" + t + ") and is left out");
             return DROPPED;
         } finally {
             p.recycle();
