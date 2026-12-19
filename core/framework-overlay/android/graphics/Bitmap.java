@@ -52,6 +52,11 @@ public final class Bitmap implements android.os.Parcelable {
 
     public static Bitmap createBitmap(int w, int h, Config c) {
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("width and height must be > 0");
+        // Megler: Chromium's bitmap of a WebView's software frame, one of the WebView's used again (WebView.meglerAuxBitmap).
+        if (android.webkit.WebView.sMeglerAuxThread == Thread.currentThread()) {
+            Bitmap aux = android.webkit.WebView.meglerAuxBitmap(w, h, c);
+            if (aux != null) return aux;
+        }
         long n = megler.Gfx.bmNew(w, h);
         if (n == 0) throw new OutOfMemoryError("Bitmap " + w + "x" + h);
         return new Bitmap(n, w, h, c, true);

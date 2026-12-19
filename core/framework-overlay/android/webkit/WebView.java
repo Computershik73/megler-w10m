@@ -2915,11 +2915,45 @@ public class WebView extends AbsoluteLayout
                 // The bitmaps of software frames are not needed while the pages are drawn so.
                 if (mMeglerBitmap != null) { mMeglerBitmap.recycle(); mMeglerBitmap = null; mMeglerCanvas = null; }
                 if (mMeglerSpare != null) { mMeglerSpare.recycle(); mMeglerSpare = null; mMeglerSpareCanvas = null; }
+                if (mMeglerAux != null) { mMeglerAux.recycle(); mMeglerAux = null; }
                 return;
             }
             // Not drawn on the graphics processor: this frame in software, as before.
         }
         meglerDrawThroughBitmap(canvas);
+    }
+
+    // Megler: the bitmap Chromium draws a software frame into before it draws it into the canvas it is given (its "auxiliary
+    // bitmap", JavaBrowserViewRendererHelper.createBitmap: Chromium 128 draws so, and asks for no canvas's pixels through the
+    // platform's software table). It made a new one of the frame's size for every frame and left it to the collector: in
+    // Google's sign-in on the iPad 2 the caret's blinking made one of 1.6 MB twice a second, each wanting new addresses in one
+    // piece where few were left, and the collector ran each time to find room. One per WebView now, erased and given again
+    // to Bitmap.createBitmap of its size on this thread while Chromium draws a software frame (meglerDrawThroughBitmap).
+    private Bitmap mMeglerAux;
+    /** Megler: the thread a WebView's software frame is drawn on, while it is; Bitmap.createBitmap asks meglerAuxBitmap there. */
+    public static volatile Thread sMeglerAuxThread;
+    private static WebView sMeglerAuxFor;
+    /** Megler: the WebView's bitmap for Chromium's software frame of w by h, erased (null: not one of those, a bitmap of its own). */
+    public static Bitmap meglerAuxBitmap(int w, int h, Bitmap.Config c) {
+        WebView v = sMeglerAuxFor;
+        // (Only of the frame's size, the part of the view drawn: anything else Chromium makes meanwhile is a bitmap of its own,
+        // never recycled here under it.)
+        if (v == null || c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
+        Bitmap b = v.mMeglerAux;
+        if (b != null && !b.isRecycled() && b.getWidth() == w && b.getHeight() == h) {
+            megler.Gfx.bmEraseMemory(b.meglerNative(), 0);
+            return b;
+        }
+        if (b != null) b.recycle();
+        // (made as any other bitmap: not this question again meanwhile)
+        sMeglerAuxThread = null;
+        try {
+            b = Bitmap.createBitmap(w, h, c);
+        } finally {
+            sMeglerAuxThread = Thread.currentThread();
+        }
+        v.mMeglerAux = b;
+        return b;
     }
 
     // Megler: the bitmap the last software frame was drawn through (which a frame on the render thread may still be drawing),
@@ -3024,7 +3058,14 @@ public class WebView extends AbsoluteLayout
         // visible part's corner at the bitmap's.
         int save = c.save();
         c.translate(-area.left, -area.top);
-        mProvider.getViewDelegate().onDraw(c);
+        sMeglerAuxFor = this;
+        sMeglerAuxThread = Thread.currentThread();
+        try {
+            mProvider.getViewDelegate().onDraw(c);
+        } finally {
+            sMeglerAuxThread = null;
+            sMeglerAuxFor = null;
+        }
         c.restoreToCount(save);
         canvas.drawBitmap(b, area.left, area.top, null);
         mMeglerSpare = mMeglerBitmap;
