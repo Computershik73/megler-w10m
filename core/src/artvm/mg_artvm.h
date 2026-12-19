@@ -63,6 +63,15 @@ bool mg_artvm_add_apk(const char *host_path);
  * before ART starts, so that their code is compiled ahead of time with the base's (compile_app).
  */
 void mg_artvm_note_split(const char *host_path, const char *name);
+/*
+ * Google Play services' APK and its splits' folder (host paths), for an app whose process runs them (not Google Play
+ * services' own): their code compiled ahead of time once for every app, into the shared folder, by the first app's
+ * compile out of sight (compile_gms), and that code mounted beside them as their odex (mg_artvm_gms_mount).
+ */
+void mg_artvm_note_gms(const char *host_apk, const char *splits_dir);
+/* Google Play services' compiled code, where it is there for these APKs, boot image and framework: mounted as
+   /system/priv-app/GmsCore/oat, where ART looks for their odex files. After /system/priv-app/GmsCore is mounted. */
+void mg_artvm_gms_mount(void);
 /* The app's class loader: classes C asks for by name and the system's loaders have not are looked for there. */
 void mg_artvm_set_app_loader(mg_jobj *loader);
 /* A slot C keeps an object in (mg_dvm_add_root): its handle keeps its object for good. */

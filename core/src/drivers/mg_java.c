@@ -3964,6 +3964,8 @@ static void mount_apk(void)
     if (J.config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package())) {
         mg_fs_mount("/system/priv-app/GmsCore/GmsCore.apk", J.config->gms_apk_path);
         if (J.config->gms_splits_dir) mount_gms_splits();
+        /* (Their code compiled ahead of time, where an app's compile out of sight made it: artvm/mg_artvm.c, compile_gms.) */
+        if (mg_artvm_flagged()) mg_artvm_gms_mount();
     }
     if (J.config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf"))
         mg_fs_mount("/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", J.config->gsf_apk_path);
@@ -4605,6 +4607,9 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
         /* (Under ART, those on the app's class loader after its base, for their code compiled ahead of time with it.) */
         if (!J.split_isolated[i]) mg_artvm_note_split(config->split_apks[i], J.split_names[i]);
     }
+    /* (Under ART, Google Play services' APKs that run in this app's process, for their code compiled ahead of time once.) */
+    if (config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package()))
+        mg_artvm_note_gms(config->gms_apk_path, config->gms_splits_dir);
     /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);

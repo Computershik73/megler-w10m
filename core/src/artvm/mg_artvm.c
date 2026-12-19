@@ -16,6 +16,7 @@
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
 #include "../zip/mg_zip.h"
+#include "../apk/mg_apk.h"
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -2017,6 +2018,217 @@ out:
     return result;
 }
 
+
+/*
+ * Google Play services' code compiled ahead of time once for every app. In an app's process GmsCore runs from
+ * /system/priv-app/GmsCore (its APK and splits, the shared folder's copies: mg_java.c, mount_apk), and ART had no compiled
+ * code of it: every class of it the app's process used was verified as it was first used, every start -- TikTok Lite's
+ * log said 461 verifications of 100 ms or more in its first two and a half minutes, 281 s in all (0.1.0.929), on threads
+ * beside the app's. The first app compiled out of sight after an install or update (megler_compile_ahead_only) compiles
+ * them, quickened (verified, the DEX made faster to interpret; the JIT compiles what runs often), into
+ * <shared>/aot/gms-<id>/oat/arm, <id> naming the APKs' DEX files, the boot image and the framework (boot.id): every
+ * app's start mounts that as /system/priv-app/GmsCore/oat, where ART takes an APK's odex from (mg_artvm_gms_mount).
+ * Compiled against Megler's framework as the class loader's parent, as an app's base is. Twice tried at most for one
+ * <id> (a process ended during it, or dex2oat failed), then left; the folders of other ids go once one is compiled.
+ */
+static char *g_gms_apk, *g_gms_splits_dir;
+
+void mg_artvm_note_gms(const char *host_apk, const char *splits_dir)
+{
+    free(g_gms_apk);
+    free(g_gms_splits_dir);
+    g_gms_apk = host_apk && host_apk[0] ? mg_strdup(host_apk) : NULL;
+    g_gms_splits_dir = splits_dir && splits_dir[0] ? mg_strdup(splits_dir) : NULL;
+}
+
+/* A split's name as mount_gms_splits makes its guest path, /system/priv-app/GmsCore/split_<name>.apk: from its file's name. */
+static void gms_split_name(const char *path, char *name, size_t cap)
+{
+    const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
+    const char *file = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : path;
+    size_t len;
+    if (!strncmp(file, "split_", 6)) file += 6;
+    mg_strlcpy(name, file, cap);
+    len = strlen(name);
+    if (len > 4 && !strcmp(name + len - 4, ".apk")) name[len - 4] = 0;
+}
+
+/* The folder of Google Play services' compiled code for these APKs, boot image and framework; NULL where none is had. */
+static char *gms_oat_dir(void)
+{
+    char *aot, *id_path, **paths = NULL, *dir;
+    u8 *id;
+    size_t id_size = 0;
+    u64 h, one;
+    int n, i;
+    if (!g_gms_apk || !P.root || !(aot = aot_folder())) return NULL;
+    id_path = mg_sprintf("%s/framework/arm/boot.id", P.root);
+    id = mg_file_read_all(id_path, &id_size);
+    free(id_path);
+    one = id ? apk_dex_id(g_gms_apk) : 0;
+    if (!id || !one) {
+        free(id);
+        free(aot);
+        return NULL;
+    }
+    h = fnv64(0xcbf29ce484222325ull, id, id_size);
+    free(id);
+    h = fnv64(h, &one, sizeof(one));
+    n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
+    for (i = 0; i < n; i++) {
+        char name[96];
+        gms_split_name(paths[i], name, sizeof(name));
+        one = apk_dex_id(paths[i]);
+        h = fnv64(h, name, strlen(name));
+        h = fnv64(h, &one, sizeof(one));
+    }
+    mg_apk_free_list(paths, n);
+    dir = mg_sprintf("%s/gms-%016llx", aot, (unsigned long long)h);
+    free(aot);
+    return dir;
+}
+
+void mg_artvm_gms_mount(void)
+{
+    char *dir = gms_oat_dir(), *done, *oat;
+    mg_stat st;
+    if (!dir) return;
+    done = mg_sprintf("%s/done", dir);
+    oat = mg_sprintf("%s/oat", dir);
+    if (mg_path_stat(done, &st, NULL)) {
+        mg_fs_mount("/system/priv-app/GmsCore/oat", oat);
+        mg_info("art: Google Play services' code compiled ahead of time is taken from %s", oat);
+    }
+    free(done);
+    free(oat);
+    free(dir);
+}
+
+/* The other ids' folders, once one is compiled: older Google Play services, or another boot image or framework. */
+struct gms_old {
+    const char *aot, *keep;
+};
+
+/* A folder's files and folders taken away, and then the folder (the depth of a gms-<id> folder's: two). */
+static MG_HOSTCB void remove_one(const char *name, bool is_dir, void *user);
+
+static void remove_tree(const char *path)
+{
+    mg_path_list(path, remove_one, (void *)path, NULL);
+    mg_path_rmdir(path, NULL);
+}
+
+static MG_HOSTCB void remove_one(const char *name, bool is_dir, void *user)
+{
+    char *path = mg_sprintf("%s/%s", (const char *)user, name);
+    if (is_dir) remove_tree(path);
+    else mg_path_remove(path, NULL);
+    free(path);
+}
+
+static MG_HOSTCB void gms_old_one(const char *name, bool is_dir, void *user)
+{
+    struct gms_old *o = (struct gms_old *)user;
+    char *path;
+    if (!is_dir || strncmp(name, "gms-", 4) || !strcmp(name, o->keep)) return;
+    path = mg_sprintf("%s/%s", o->aot, name);
+    remove_tree(path);
+    mg_info("art: Google Play services' compiled code for other APKs, or another boot image or framework, removed (%s)", name);
+    free(path);
+}
+
+static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
+{
+    static const char filter[] = "--compiler-filter=quicken";
+    char *dir = gms_oat_dir(), *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL;
+    mg_lib *lib;
+    mg_addr entry;
+    u8 *tries_text = NULL;
+    size_t tries_size = 0, n_said;
+    int tries = 0, n = 0, i, made = 0, tried = 0;
+    mg_stat st;
+    u64 t0 = mg_time_monotonic_ns();
+    if (!dir) return;
+    done = mg_sprintf("%s/done", dir);
+    if (mg_path_stat(done, &st, NULL)) goto out;
+    tries_path = mg_sprintf("%s/tries", dir);
+    tries_text = mg_file_read_all(tries_path, &tries_size);
+    if (tries_text && tries_size) tries = atoi((const char *)tries_text);
+    if (tries >= 2) {
+        mg_warn("art: Google Play services' code was not compiled ahead of time in 2 tries for these APKs: left to run as it is");
+        goto out;
+    }
+    arm = mg_sprintf("%s/oat/arm", dir);
+    if (!mg_path_mkdirs(arm)) goto out;
+    if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) goto out;
+    /* (Megler's framework as the class loader's parent, as for an app's base: GmsCore's classes extend its.) */
+    ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
+    for (i = 0; i < P.npaths; i++) {
+        char *c = mg_sprintf("%s%s%s", ctx, i ? ":" : "", P.paths[i]);
+        free(ctx);
+        ctx = c;
+    }
+    {
+        char *c = mg_sprintf("%s]", ctx);
+        free(ctx);
+        ctx = c;
+    }
+    {
+        char line[16];
+        snprintf(line, sizeof(line), "%d", tries + 1);
+        mg_file_write_all(tries_path, line, strlen(line));
+    }
+    mg_fs_mount("/data/megler-aot-gms", dir);
+    mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
+    mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
+    tried++;
+    if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
+                    NULL, filter, boot_option, locations_option) == 0)
+        made++;
+    n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
+    for (i = 0; i < n; i++) {
+        char name[96], *guest, *location, *oat;
+        if (!apk_has_dex(paths[i])) continue;
+        gms_split_name(paths[i], name, sizeof(name));
+        guest = mg_sprintf("/data/megler-aot/gms_split_%s.apk", name);
+        location = mg_sprintf("/system/priv-app/GmsCore/split_%s.apk", name);
+        oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
+        mg_fs_mount(guest, paths[i]);
+        tried++;
+        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, filter, boot_option, locations_option) == 0) made++;
+        free(guest);
+        free(location);
+        free(oat);
+    }
+    mg_apk_free_list(paths, n);
+    {
+        char *line = mg_sprintf("%d of %d APKs of Google Play services compiled in %.1f s\n", made, tried, (double)(mg_time_monotonic_ns() - t0) / 1e9);
+        mg_info("art: %.*s", (int)strlen(line) - 1, line);
+        if (made) {
+            const char *slash = strrchr(dir, '/');
+            struct gms_old o;
+            char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir);
+            mg_file_write_all(done, line, strlen(line));
+            o.aot = aot;
+            o.keep = slash + 1;
+            mg_path_list(aot, gms_old_one, &o, NULL);
+            free(aot);
+        }
+        n_said = strlen(said);
+        if (n_said < said_size) snprintf(said + n_said, said_size - n_said, "; Google Play services: %d of %d APKs", made, tried);
+        free(line);
+    }
+    /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
+    mg_mmap_hold_for_art_again();
+out:
+    free(dir);
+    free(done);
+    free(tries_path);
+    free(tries_text);
+    free(arm);
+    free(ctx);
+}
+
 bool mg_artvm_prepare(const char *root)
 {
     if (P.routed) return true;
@@ -2283,8 +2495,13 @@ static bool create_vm(void)
         int compiled = MEGLER_COMPILE_NONE;
         snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
         if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compiled = compile_app(boot_path, boot_locations, said, sizeof(said));
-        /* Started for that alone (megler_compile_ahead_only): the app's runtime is not made; the process ends. */
-        if (mg_compile_only()) mg_compile_only_done(compiled, said);
+        /* Started for that alone (megler_compile_ahead_only): Google Play services' code too where no app compiled it yet
+           (compile_gms); the app's runtime is not made; the process ends. */
+        if (mg_compile_only()) {
+            if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
+                compile_gms(boot_path, boot_locations, said, sizeof(said));
+            mg_compile_only_done(compiled, said);
+        }
     }
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
@@ -2338,6 +2555,8 @@ bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_app_follows(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
+void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }
+void mg_artvm_gms_mount(void) { }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
 void *mg_artvm_env(void) { return NULL; }
