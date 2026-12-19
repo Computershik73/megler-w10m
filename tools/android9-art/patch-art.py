@@ -755,6 +755,53 @@ patch('dex2oat/dex2oat.cc', [
     // If we need to downgrade the compiler-filter for size reasons.''', 'replace'),
 ])
 
+# Memory ART gives back with madvise(MADV_DONTNEED) and uses again soon after. On Linux a page so given back costs a minor
+# fault when touched again; on Windows the layer decommits it (bionic/mg_libc_mem.c, g_madvise), and the touch is an access
+# violation, a commit of its 64 KB and the system's zero fill of each page: TikTok Lite, Facebook and Spotify on 934 gave
+# back 64 MB every 4-5 s and touched about 60 MB of it again, 110-300 such faults a second. Two of ART's own habits:
+#   - the JIT gives its compiler's arenas back after every method it compiles (JitCompiler::CompileMethod, TrimMaps, "TODO:
+#     move this to an idle phase"), and the next method takes them again: given back now only once the arenas it holds
+#     have more than 4 MB used (an arena taken again is zeroed as it is, Arena::Reset);
+#   - a collector's stack (the allocation and live stacks, a slot per object allocated, and the mark stack) is given back
+#     whole at each Reset and filled again by the next cycle: the part used (its slots up to the top) zeroed in place, the
+#     rest given back as before, so that what is read past the top is zero as madvise left it.
+patch('compiler/jit/jit_compiler.cc', [
+    ('jittrim', '''  {
+    TimingLogger::ScopedTiming t2("TrimMaps", &logger);
+    runtime->GetJitArenaPool()->TrimMaps();
+  }''', '''  {
+    TimingLogger::ScopedTiming t2("TrimMaps", &logger);
+    if (runtime->GetJitArenaPool()->GetBytesAllocated() > 4 * MB) {  // MEGLER: jittrim
+      runtime->GetJitArenaPool()->TrimMaps();
+    }
+  }''', 'replace'),
+])
+patch('runtime/gc/accounting/atomic_stack.h', [
+    ('stackreset', '''  void Reset() {
+    DCHECK(mem_map_.get() != nullptr);
+    DCHECK(begin_ != nullptr);
+    front_index_.StoreRelaxed(0);
+    back_index_.StoreRelaxed(0);
+    debug_is_sorted_ = true;
+    mem_map_->MadviseDontNeedAndZero();
+  }''', '''  void Reset() {
+    DCHECK(mem_map_.get() != nullptr);
+    DCHECK(begin_ != nullptr);
+    // MEGLER: stackreset (tools/android9-art/patch-art.py)
+    const size_t used =
+        std::min(static_cast<size_t>(back_index_.LoadRelaxed()), capacity_) * sizeof(StackReference<T>);
+    front_index_.StoreRelaxed(0);
+    back_index_.StoreRelaxed(0);
+    debug_is_sorted_ = true;
+    uint8_t* const begin = mem_map_->Begin();
+    const size_t size = mem_map_->Size();
+    std::fill(begin, begin + std::min(used, size), 0);
+    if (used < size) {
+      ZeroAndReleasePages(begin + used, size - used);
+    }
+  }''', 'replace'),
+])
+
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
 # Android 9 makes the whole cache (16 MB of -Xjitmaxsize:32m) writable for each method it commits and executable again
 # after, by mprotect: under Megler each such pair committed the cache's every page, set its access twice, walked it for
