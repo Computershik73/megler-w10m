@@ -1379,9 +1379,31 @@ contract, and keeps the software way for when there is no device for it.
   with BGRA support (the phone's Adreno 530 has feature level 11), an
   `ID2D1Device` over it, and from then on Direct2D 1.1 draws: shapes, text
   (DirectWrite's glyph runs, in grey levels), bitmaps, gradients and effects.
-  Where there is none, or it is lost, or the flag file `gfx-software` asks for
-  it, canvases are software render targets over memory as before, said once in
-  the log.
+  Where there is none, or the flag file `gfx-software` asks for it, canvases are
+  software render targets over memory as before, said once in the log.
+- **A lost device is made again.** A device the driver gives up on
+  (`DXGI_ERROR_DEVICE_HUNG`, removed, reset) is said once in the log, and
+  canvases draw in memory until a new one is made: at the next call of any
+  canvas, at once after a first loss (`GfxHost.h`, "A lost device"). Every
+  canvas comes back to the new device at its next call with no layer open, its
+  memory going up first; what was kept on the lost one (bitmaps, shadows, a
+  shader's brushes, the window's composition, the pictures kept for views) is
+  made again there as it is next drawn, and ANGLE's shared textures are opened
+  there again by their handles. The window host sees the device change
+  (`GfxHost::deviceGeneration`) and makes its swap chain on the new device (and
+  goes back to it from a device of its own it took meanwhile); the decoders
+  (`CodecHost.cpp`) take a device manager of the new device's, a decoder whose
+  device was lost is made again on the new one at its next sample, and one made
+  in software while the device was lost moves at its next flush. A device lost
+  again soon after it was made waits longer before the next (1, 4, 16 s);
+  after the fourth such loss in a row, or after eight devices made again in a
+  run, everything is drawn in memory for good, said in the log. Before this,
+  one loss left an app in memory for the rest of its run: TikTok Lite on an HP
+  Elite x3 (0.1.0.933, `DXGI_ERROR_DEVICE_HUNG`) was drawn in memory and its
+  videos decoded in software for half an hour. ANGLE's own device is not made
+  again: ANGLE keeps its display lost until it is terminated, which it puts off
+  while any context of it is current (`egl::Display`, `mState.deviceLost`), so
+  an app's contexts made again are refused.
 - **A canvas** is a device context of its own and a target bitmap of its size on
   the processor. What the memory holds is uploaded before the first drawing after
   `canvas_new` or `touched`, unless that drawing replaces every pixel (a window's
