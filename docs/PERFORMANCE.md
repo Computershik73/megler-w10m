@@ -430,7 +430,7 @@ The profile is in every package from this one on, nothing to turn on: an app's `
 lines. For each phone -- the Lumia 950 XL (ARM64, Windows 10 Mobile 15254) now, the HP Elite x3 and the Lumia 650 later:
 
 1. Install the package. For the denser profile set the flag in the app's own package (`python tools/phone-flags.py --app
-   <android package> set cpu-profile`, or over USB a file `cpu-profile` in `Pictures\Anuwp\diag\<android package>\flags`).
+   <android package> set cpu-profile`, or over USB a file `cpu-profile` in `Pictures\Megler\diag\<android package>\flags`).
    Leave it off for a first pass: the normal lines are the cheap ones, and their overhead is what users run with.
 2. Each app from a cold start (Megler's process ended), then used as a user would for **three minutes**: the startup line
    comes at the first frame, a `cpu:` line every 20 s (every 10 s with the flag), the whole run's when it ends -- end it

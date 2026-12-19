@@ -125,7 +125,7 @@ digest). On the phone such a package installs and runs (above).
 ## Installing: Windows's deployment engine
 
 Since 0.1.0.614 an app's package, and since 0.1.0.612 Megler's own update from
-`Pictures\Anuwp`, are installed by Windows's deployment engine
+`Pictures\Megler`, are installed by Windows's deployment engine
 (`PackageManager.AddPackageAsync`, the restricted capability `packageManagement`,
 `shell/AppPackage.cpp` installWithPackageManager), which reads the package where
 it lies; ForceApplicationShutdown closes the app being updated -- Megler itself,
@@ -161,7 +161,7 @@ package meanwhile); in the Library, once for all the apps, Update All's included
 for Google Play's installs at the first start, which then wait for Megler's next
 start instead of being made and refused again every minute; for an uninstall; and
 for Megler's own update, whose package is then left in (or, downloaded from
-GitHub, moved to) `Pictures\Anuwp`, where the phone's file manager opens it and
+GitHub, moved to) `Pictures\Megler`, where the phone's file manager opens it and
 Megler tries it again at each start, so that the start after the unlock installs
 it. Desktop Windows grants a sideloaded package its restricted capabilities as a
 rule; where it refuses this one, the shell says so, without Interop Tools. The
@@ -261,7 +261,7 @@ installed as an app of the phone's own, and Megler is where that is done
   dozens of packages, only the ones we test"): Megler's Settings, **After a
   Megler Update**, say **Update All Apps** (the above) or **Only the Listed
   Apps** (`megler.afterUpdate` = `all` / `listed`): only the outdated apps named
-  in the testers' list `Pictures\Anuwp\diag\update-after.txt` -- one Android
+  in the testers' list `Pictures\Megler\diag\update-after.txt` -- one Android
   package per line, `#` comments, put there over USB by
   `tools/phone-update-list.ps1` before the new Megler's appx is copied -- and no
   other. Not chosen in Settings, Megler goes by Update All Apps, a release's
@@ -440,7 +440,7 @@ Two things are asked for before anything else (the owner's wish, 2026-11-02):
      them. Until 0.1.0.459 none was removed, and each build that made a
      package left its 170 MB there.
   2. The signing key and certificate are made on the first use, in
-     `LocalState\signing` (`key.bin`, `AnuwpApps.cer`), the certificate's
+     `LocalState\signing` (`key.bin`, `MeglerApps.cer`), the certificate's
      subject Megler's own Publisher.
   3. The manifest is Megler's installed one with the identity name
      `MeglerApp.<Android package>` (`_` made `-`), always 50 characters: a
@@ -610,7 +610,7 @@ own, nothing else:
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `NEARBY_WIFI_DEVICES` | the device capability `wiFiControl` (the Wi-Fi networks a scan hears, `player/WifiHost.h`): Android gives an app a scan's results only with the location (or Android 13's `NEARBY_WIFI_DEVICES`), and Google Play services in the app finds the phone's location from them -- the app needs no Wi-Fi permission of its own for that (Transit names none). The Wi-Fi's own permissions and the background location alone give no scans |
 | `MODIFY_AUDIO_SETTINGS` | `voipCall`: where a call's sound goes (`player/AudioHost.cpp`). A phone's audio policy service answers `AudioRoutingManager.SetAudioEndpoint` with 0x80070005 to a package without it, the earpiece and the loudspeaker alike; Android lets an app say so (`setMode`, `setSpeakerphoneOn`) only with this permission |
 | `NFC`, `NFC_PREFERRED_PAYMENT_INFO` | the device capability `proximity`: Windows gives the NDEF messages of tags (`ProximityDevice`, `player/NfcHost.cpp`, docs/NFC.md) only to a package with it; the NFC smart card reader and the card emulator came to Mir Pay's package without it on the HP Elite x3 |
-| every package | `picturesLibrary` (Megler's diagnosis folder `Pictures\Anuwp\diag`, `shell/PicturesDiag.h`; the APKs a PC puts in `Pictures\Anuwp\apks` over USB, which Megler takes into its library at its start, `library/Library.cpp` takeUsbApks; and an app's own pictures, which Android 10 and later let it save without asking), `codeGeneration`, `packageQuery` (the shell checks the Google Play services package is still installed), `backgroundMediaPlayback` (no permission on Android) |
+| every package | `picturesLibrary` (Megler's diagnosis folder `Pictures\Megler\diag`, `shell/PicturesDiag.h`; the APKs a PC puts in `Pictures\Megler\apks` over USB, which Megler takes into its library at its start, `library/Library.cpp` takeUsbApks; and an app's own pictures, which Android 10 and later let it save without asking), `codeGeneration`, `packageQuery` (the shell checks the Google Play services package is still installed), `backgroundMediaPlayback` (no permission on Android) |
 | no package of an app's | `documentsLibrary` and `removableStorage`, reached only with file types declared, and an app's package declares none; `packageManagement`, Megler's alone |
 
 A capability Megler's manifest has that this does not know is kept. A report an
@@ -948,7 +948,7 @@ had no page of them, Update All and Uninstall none either.
 Since 0.1.0.738 the listing keeps those apps (`separateApps::strayCount`): the
 Library says how many there are, with **Add to Library**, and Settings › Apps'
 Storage has **Rescan the Library**, the flag `ui-rescan-library` the same. A
-rescan takes the APKs in `Pictures\Anuwp\apks`, lists the packages again, and
+rescan takes the APKs in `Pictures\Megler\apks`, lists the packages again, and
 gives each such app an entry that reads the APK its package reads, with the
 report and icon the package was made with (`addToLibrary`, `Library::adopt`), as
 Megler's own install leaves one; its id is its Android package's. The next
@@ -1226,9 +1226,9 @@ but a link in the shared folder, on C:'s NTFS, may lead to it. Whether Windows
 lets Megler make one, and lets an app's package through it, can be learned only
 on a phone, so this is a probe and changes nothing (`shell/CardProbe.h`).
 
-The flag goes in Megler's flags (`Pictures\Anuwp\diag\megler\flags\probe-card`,
+The flag goes in Megler's flags (`Pictures\Megler\diag\megler\flags\probe-card`,
 or `tools/phone-flags.py`) and, for the second half, in one app's
-(`Pictures\Anuwp\diag\<package>\flags\probe-card`). Start Megler, then the app,
+(`Pictures\Megler\diag\<package>\flags\probe-card`). Start Megler, then the app,
 then Megler again (it lists what the app wrote on the card). Each step is one
 line, `card probe: <step>: ok` or `card probe: <step>: failed (error N)`, N
 being GetLastError's number or the HRESULT:

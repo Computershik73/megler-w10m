@@ -230,7 +230,7 @@ if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
 else
   echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
 fi
-# Android 9's own ART, for the apps that run on it (Anuwp: an app's data folder's flag `art`, core/src/artvm/mg_artvm.c;
+# Android 9's own ART, for the apps that run on it (an app's data folder's flag `art`, core/src/artvm/mg_artvm.c;
 # docs/ART-PLAN.md), where tools/android9-art.sh and tools/android9-art-run.sh made it: its libraries in lib-art (the
 # root's lib keeps Megler's stand-in libart.so), libcore's jars ART runs and Megler's boot additions in framework/art.
 if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-art/framework/core-oj.jar" ]; then

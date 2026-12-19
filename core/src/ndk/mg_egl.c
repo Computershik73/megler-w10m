@@ -188,7 +188,7 @@ static bool mesa_load(char *why, size_t size)
     char *folder = NULL;
     /*
      * The flag mesa-local: Mesa's three DLLs from the data folder's mesa\ (the shell puts there what the newest
-     * Pictures\Anuwp\diag\<package>\mesa-<n> holds: shell/PicturesDiag.h), not the package's -- a build of Mesa tried on
+     * Pictures\Megler\diag\<package>\mesa-<n> holds: shell/PicturesDiag.h), not the package's -- a build of Mesa tried on
      * the phone without a package of Megler's made for it. Where they are not all there, the package's.
      */
     if (mg_flag("mesa-local")) {

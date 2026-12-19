@@ -40,7 +40,7 @@ constexpr uint64_t capBytes = 16ull << 20;
 const std::vector<std::wstring>& names();
 /// <shared>\logs, which has a folder for each package; empty where Windows gives no shared folder.
 std::wstring root();
-/// This package's identity name, its folder's: "Megler", "AnuwpApps.org.telegram.messenger.web".
+/// This package's identity name, its folder's: "Megler", "MeglerApp.org.telegram.messenger.web".
 std::wstring identity();
 /// The names of this package's flags (LocalState\flags), a line each; empty when it has none.
 std::string flagsText();

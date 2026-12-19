@@ -50,7 +50,7 @@ bool readAll(const std::string& path, std::string& out) {
 /// a file or two; its path, empty when it could not be made.
 std::string makePackage(const std::string& scratch, const std::string& file, const std::string& identity, const std::string& version) {
     char err[400] = {};
-    megler_appx_key* key = megler_appx_key_open((scratch + "\\key.bin").c_str(), (scratch + "\\AnuwpApps.cer").c_str(), "CN=Computershik", err,
+    megler_appx_key* key = megler_appx_key_open((scratch + "\\key.bin").c_str(), (scratch + "\\MeglerApps.cer").c_str(), "CN=Computershik", err,
                                                 sizeof(err));
     if (!key) {
         printf("  the signing key could not be made: %s\n", err);
@@ -177,8 +177,8 @@ extern "C" int mg_portal_windows_run(const char* address, const char* user, cons
 
     // A package of Megler's making, installed: the mock answers 204 to the first two questions of its state, as another
     // client's install would, and to two after the form, as an install that takes its time.
-    const std::string identity = "AnuwpApps.portal.test.00000000000000000000000000000Xy";
-    const std::string package = makePackage(scratch, "AnuwpApps.portal.test.appx", identity, "0.1.0.7");
+    const std::string identity = "MeglerApp.portal.test.00000000000000000000000000000Xy";
+    const std::string package = makePackage(scratch, "MeglerApp.portal.test.appx", identity, "0.1.0.7");
     check(!package.empty(), "a package is made to send");
     if (!package.empty()) {
         const Answer installed = portal.install(widen(package), {}, progress, 200, 60);
@@ -192,7 +192,7 @@ extern "C" int mg_portal_windows_run(const char* address, const char* user, cons
         check(waited, "an install another client's holds up is waited for");
         check(sending && installing, "the steps are told: sending, installing");
         std::string sent, got;
-        check(readAll(package, sent) && readAll(std::string(received) + "\\AnuwpApps.portal.test.appx", got) && sent == got,
+        check(readAll(package, sent) && readAll(std::string(received) + "\\MeglerApp.portal.test.appx", got) && sent == got,
               "the portal received the package byte for byte", format("%u sent, %u received", unsigned(sent.size()), unsigned(got.size())));
 
         const std::string full = identity + "_0.1.0.7_x64__7p434m16tbgc6";
@@ -203,13 +203,13 @@ extern "C" int mg_portal_windows_run(const char* address, const char* user, cons
                      p->version + " " + std::to_string(p->origin) + " " + p->familyName);
 
         // One the portal refuses: its reason, as the deployment engine gave it, is what the user is told.
-        const std::string refused = makePackage(scratch, "refuse-me.appx", "AnuwpApps.portal.refused", "0.1.0.7");
+        const std::string refused = makePackage(scratch, "refuse-me.appx", "MeglerApp.portal.refused", "0.1.0.7");
         said.clear();
-        const Answer no = portal.install(widen(refused), {widen(std::string(scratch) + "\\AnuwpApps.cer")}, progress, 200, 60);
+        const Answer no = portal.install(widen(refused), {widen(std::string(scratch) + "\\MeglerApps.cer")}, progress, 200, 60);
         check(!no.ok && contains(no.said, "the mock refuses it") && contains(no.said, "(0x80073cf9)"), "a refused install says the portal's reason and code",
               no.said);
         std::string certificate;
-        check(readAll(std::string(received) + "\\AnuwpApps.cer", certificate) && !certificate.empty(), "a file sent beside the package arrives too");
+        check(readAll(std::string(received) + "\\MeglerApps.cer", certificate) && !certificate.empty(), "a file sent beside the package arrives too");
 
         const Answer gone = portal.uninstall(full);
         check(gone.ok, "the package is uninstalled", gone.said);

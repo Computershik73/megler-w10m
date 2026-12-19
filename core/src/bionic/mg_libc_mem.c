@@ -3676,7 +3676,7 @@ bool mg_mmap_writable(void *p, size_t n)
  * Whether the app may read [p, p + n), as the kernel finds out before it copies a system call's argument from there
  * (copy_from_user): EFAULT where the app's own load would fault. Pages this layer took the access from are repaired first,
  * as mg_mmap_writable does. TikTok's libart_sym.so tells good pointers from bad so (art::IsValidPtr writes them to
- * /dev/random); where every write there came back whole, it took 0x400 for a pointer and ended (Anuwp 0.1.0.246).
+ * /dev/random); where every write there came back whole, it took 0x400 for a pointer and ended (Starkka15's Anuwp 0.1.0.246).
  */
 bool mg_mmap_readable(const void *p, size_t n)
 {

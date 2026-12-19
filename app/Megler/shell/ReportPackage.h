@@ -38,7 +38,7 @@ constexpr size_t maxAllPackages = 64;
 } // namespace v1
 
 /// A log to go: read from `path`, or the text given; `name` is its name in the ZIP ("megler.log",
-/// "AnuwpApps.x/megler.log": zipName makes one of any).
+/// "MeglerApp.x/megler.log": zipName makes one of any).
 struct LogInput {
     std::string name;
     std::wstring path;

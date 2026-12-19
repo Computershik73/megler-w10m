@@ -958,7 +958,7 @@ APKs Megler brings").
 
 **Save All Logs** (the Log screen, in Megler and in an app's own package,
 `shell/LogArchive.cpp`) writes one ZIP, `megler-logs-<yyyyMMdd-HHmmss>.zip`, to
-`Pictures\Anuwp\logs`, which the phone's file manager shows and a PC reaches over
+`Pictures\Megler\logs`, which the phone's file manager shows and a PC reaches over
 USB (on a PC, the user's Pictures); Share sends it from the phone itself. In it:
 
 - `summary.txt`: Megler's and the core's versions, the processor, the device

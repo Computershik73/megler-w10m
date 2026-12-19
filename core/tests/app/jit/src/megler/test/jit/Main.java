@@ -323,7 +323,7 @@ public class Main extends Activity {
             }
             Log.i(T, "speed: the first round " + first / 1000 + " us, the best later one " + best / 1000 + " us (" + (first / Math.max(1, best)) + "x) " + h);
             // Compiled by the JIT along the way (the first round interpreted, later ones much faster), or ahead of time
-            // (Anuwp's dex2oat at the app's first start: the first round as fast as the rest already).
+            // (Megler's dex2oat at the app's first start: the first round as fast as the rest already).
             return best * 2 < first || first < best * 3;
         });
         Log.i(T, "done ok=" + ok + " failed=" + failed);

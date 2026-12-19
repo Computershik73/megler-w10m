@@ -162,7 +162,7 @@ static void *open_from(const char *name, int flags, const void *caller)
      * A path into a service APK, "<apk>!/lib/<abi>/<name>", from a loader the linker's scope does not know: that APK's
      * scope's library. Under ART a module's DelegateLastClassLoader over Google Play services' APK (Cronet's,
      * cronet_dynamite) is no scope of its own, so its System.loadLibrary came here in the app's scope, which has no
-     * libcronet: "not found", and Authenticator saw no network (Anuwp 0.1.0.249).
+     * libcronet: "not found", and Authenticator saw no network (Starkka15's Anuwp 0.1.0.249).
      */
     {
         const char *bang = strstr(name, "!/");

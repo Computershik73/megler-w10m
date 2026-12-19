@@ -156,7 +156,7 @@ std::string packages() {
         std::vector<std::string> rows;
         for (auto const& package : winrt::Windows::Management::Deployment::PackageManager().FindPackagesForUser(L"")) {
             const auto id = package.Id();
-            if (std::wstring(id.PublisherId()) != publisher || std::wstring(id.Name()).rfind(L"Anuwp", 0) != 0) continue;
+            if (std::wstring(id.PublisherId()) != publisher || std::wstring(id.Name()).rfind(L"Megler", 0) != 0) continue;
             const auto v = id.Version();
             std::string row = format("  %s %u.%u.%u.%u %s", narrow(std::wstring(id.Name())).c_str(), v.Major, v.Minor, v.Build, v.Revision,
                                      processor(id.Architecture()));
@@ -235,7 +235,7 @@ std::string summary(const std::vector<Item>& items) {
     s += "\r\nMegler's packages, as Windows lists them:\r\n" + packages();
     s += "\r\nThe last install refused:\r\n" + lastRefusal();
     // What the ZIP holds, a folder a line, with when the newest of its files was written (whether a package's copies are of
-    // today): "AnuwpApps.x, newest 2026-11-08 02:14: megler.log 1.2 MB, megler.prev.log 300 KB".
+    // today): "MeglerApp.x, newest 2026-11-08 02:14: megler.log 1.2 MB, megler.prev.log 300 KB".
     s += "\r\nIn this ZIP (a file over " + formattedByteCount(logMirror::capBytes) + " as its last part):\r\n";
     std::map<std::string, std::pair<uint64_t, std::string>> folders;
     for (const Item& item : items) {
@@ -340,25 +340,25 @@ void save() {
     result.size = files::size(path);
     result.files = count;
 
-    // Where the user finds it: Pictures\Anuwp\logs, which the phone's file manager shows and a PC reaches over USB.
+    // Where the user finds it: Pictures\Megler\logs, which the phone's file manager shows and a PC reaches over USB.
     StorageFile saved{nullptr};
     if (platform::isXbox()) {
         result.note = i18n::t("logs.note.xbox");
     } else {
         try {
             setStep(i18n::t("logs.step.copying"));
-            auto megler = KnownFolders::PicturesLibrary().CreateFolderAsync(L"Anuwp", CreationCollisionOption::OpenIfExists).get();
+            auto megler = KnownFolders::PicturesLibrary().CreateFolderAsync(L"Megler", CreationCollisionOption::OpenIfExists).get();
             auto logs = megler.CreateFolderAsync(L"logs", CreationCollisionOption::OpenIfExists).get();
             saved = StorageFile::GetFileFromPathAsync(path).get().CopyAsync(logs, widen(name), NameCollisionOption::ReplaceExisting).get();
             files::remove(path);
-            result.where = "Pictures\\Anuwp\\logs";
+            result.where = "Pictures\\Megler\\logs";
         } catch (hresult_error const& e) {
             saved = nullptr;
             // (An app's own package declares the Pictures library only where its app's permissions want it.)
             result.note = appPackage::isSingleApp() && e.code() == E_ACCESSDENIED
                               ? i18n::t("logs.note.appPackage")
                               : i18n::t("logs.note.notCopied", {{"why", format("0x%08x ", unsigned(e.code())) + narrow(e.message())}});
-            shellLog::write("logs: the ZIP was not copied to Pictures\\Anuwp\\logs: " + format("0x%08x ", unsigned(e.code())) + narrow(e.message()));
+            shellLog::write("logs: the ZIP was not copied to Pictures\\Megler\\logs: " + format("0x%08x ", unsigned(e.code())) + narrow(e.message()));
         }
     }
     if (!saved) {

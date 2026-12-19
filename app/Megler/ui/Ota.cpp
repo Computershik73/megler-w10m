@@ -33,17 +33,17 @@ using namespace winrt::Windows::Web::Http;
 
 namespace {
 
-constexpr const wchar_t* releasesUrl = L"https://api.github.com/repos/Starkka15/anuwp/releases?per_page=30";
+constexpr const wchar_t* releasesUrl = L"https://api.github.com/repos/Computershik73/megler-w10m/releases?per_page=30";
 /// GitHub is asked at most this often, at start and while Megler is open (its API answers 60 asks an hour from one address
 /// without a sign-in). Six hours kept a release from most people for half a day.
 constexpr int64_t askEverySeconds = 3600;
 /// Room for Windows to install the package once it is here, besides the package itself.
 constexpr uint64_t installRoom = uint64_t(1200) << 20;
-/// A newer Megler fetched with the browser: Pictures\Anuwp is looked in for its file this long from Download or Copy
+/// A newer Megler fetched with the browser: Pictures\Megler is looked in for its file this long from Download or Copy
 /// Link, and this often.
 constexpr uint64_t awaitMs = uint64_t(2) * 3600 * 1000, lookEveryMs = 10 * 1000;
 /// What a release's assets' direct links begin with.
-constexpr const char* downloadsUrl = "https://github.com/Starkka15/anuwp/releases/download/";
+constexpr const char* downloadsUrl = "https://github.com/Computershik73/megler-w10m/releases/download/";
 
 /// The newest Megler for this one on GitHub, newer than it.
 struct Found {
@@ -78,10 +78,10 @@ struct Failure {
 std::optional<Failure> gFailure;
 
 /// A newer Megler fetched with the browser (In Browser): how is shown, and from Download or Copy Link on its file is
-/// looked for in Pictures\Anuwp (gMutex).
+/// looked for in Pictures\Megler (gMutex).
 struct Awaited {
     Found f;
-    std::wstring folder;          // Pictures\Anuwp, as the dialog names it
+    std::wstring folder;          // Pictures\Megler, as the dialog names it
     bool asked = false;           // Download or Copy Link was pressed: the file is looked for,
     uint64_t until = 0, next = 0; // ... until then, and next then (GetTickCount64)
     bool looking = false;         // a look is under way on a worker thread
@@ -143,8 +143,8 @@ std::string versionOf(const std::string& tag) {
     return sscanf_s(v.c_str(), "%u.%u.%u.%u%c", &n[0], &n[1], &n[2], &n[3], &extra, 1) == 4 ? v : std::string();
 }
 
-/// Whether a newer Megler can be fetched with the browser: not on an Xbox, where no file gets to Pictures\Anuwp by hand
-/// and the console's Device Portal wants Anuwp.cer with the package.
+/// Whether a newer Megler can be fetched with the browser: not on an Xbox, where no file gets to Pictures\Megler by hand
+/// and the console's Device Portal wants Megler.cer with the package.
 bool browserRoute() { return !platform::isXbox(); }
 
 /// Settings' line while a file fetched with the browser is waited for.
@@ -152,7 +152,7 @@ std::string waitingLine(const std::string& version) { return t("ota.waiting", {{
 
 /// LocalState\update-browser.txt: the Megler fetched with the browser -- its version, its package's name, size and direct
 /// link, a line each --, and when Download or Copy Link was pressed (seconds since 1970; 0 not yet). It outlives this
-/// start: the next takes the look up, and removes the file from Pictures\Anuwp once that Megler is installed.
+/// start: the next takes the look up, and removes the file from Pictures\Megler once that Megler is installed.
 struct Note {
     Found f;
     int64_t asked = 0;
@@ -189,7 +189,7 @@ void writeNote(const Found& f, int64_t asked) {
 }
 
 /// The newest release (not a draft, not a pre-release) with a package for this Megler, from GitHub's list of them: its
-/// asset named Anuwp_<version>_<suffix>.appx (or .msix), and Anuwp.cer beside it. Nothing where none has one.
+/// asset named Megler_<version>_<suffix>.appx (or .msix), and Megler.cer beside it. Nothing where none has one.
 std::optional<Found> newestFor(const std::string& json, const std::string& suffix, std::string& error) {
     JsonArray releases{nullptr};
     if (!JsonArray::TryParse(widen(json), releases)) {
@@ -206,12 +206,12 @@ std::optional<Found> newestFor(const std::string& json, const std::string& suffi
         f.version = versionOf(f.tag);
         if (f.version.empty() || (best && !appPackage::olderVersion(best->version, f.version))) continue;
         f.notes = narrow(release.GetNamedString(L"body", L""));
-        const std::string appx = "Anuwp_" + f.version + "_" + suffix + ".appx", msix = "Anuwp_" + f.version + "_" + suffix + ".msix";
+        const std::string appx = "Megler_" + f.version + "_" + suffix + ".appx", msix = "Megler_" + f.version + "_" + suffix + ".msix";
         for (const IJsonValue& item : release.GetNamedArray(L"assets", JsonArray())) {
             if (item.ValueType() != JsonValueType::Object) continue;
             const JsonObject asset = item.GetObject();
             const std::string name = narrow(asset.GetNamedString(L"name", L"")), url = narrow(asset.GetNamedString(L"browser_download_url", L""));
-            if (name == "Anuwp.cer") f.certificateUrl = url;
+            if (name == "Megler.cer") f.certificateUrl = url;
             if (name != appx && name != msix) continue;
             f.file = name;
             f.url = url;
@@ -363,7 +363,7 @@ bool getRange(const std::string& url, uint64_t from, uint64_t last, const std::f
 }
 
 /// A file downloaded into `path` (a worker thread), as it comes: its size and SHA-256 checked against GitHub's. `counted`:
-/// the package itself, whose bytes the screens count (not Anuwp.cer after it, which set the count back to its 800 bytes).
+/// the package itself, whose bytes the screens count (not Megler.cer after it, which set the count back to its 800 bytes).
 /// False with no `error` where Stop was said. What had come is kept in `path`.part, and the download goes on from there with
 /// a Range (shell/HttpRange.h): after a connection that broke off (asked again five times in a row where nothing comes), and
 /// at a later start or check (tidy keeps the .part of a Megler newer than this one), instead of all of it again (issue #105).
@@ -426,7 +426,7 @@ std::wstring baseFolder() { return updateFolder() + L"\\base"; }
 constexpr uint64_t baseRoom = uint64_t(1024) << 20;
 
 /// A package of Megler to download the newer one in part from (a worker thread): of LocalState\update\base, or the one in
-/// Pictures\Anuwp this Megler was installed from (copied there over USB, or fetched with the browser), this Megler's own
+/// Pictures\Megler this Megler was installed from (copied there over USB, or fetched with the browser), this Megler's own
 /// version first, else the newest (one newer than the release serves as well: flags\ota-again offers an older release). Empty
 /// where there is none.
 struct Base {
@@ -452,7 +452,7 @@ std::optional<Base> findBase() {
     return best;
 }
 
-/// The base's bytes, read as the file it is: through Windows's storage for Pictures\Anuwp, which the plain file functions
+/// The base's bytes, read as the file it is: through Windows's storage for Pictures\Megler, which the plain file functions
 /// may not reach from an app.
 class BaseReader {
 public:
@@ -570,7 +570,7 @@ bool fetchInPart(const Found& f, const std::wstring& path) {
 }
 
 /// Where Megler has been installed from the package downloaded into LocalState\update, or fetched with the browser into
-/// Pictures\Anuwp: that package kept as the base of the next update's partial download, in LocalState\update\base, in place
+/// Pictures\Megler: that package kept as the base of the next update's partial download, in LocalState\update\base, in place
 /// of the one there -- not where less than baseRoom would be left of the disk. Whether it was kept.
 bool keepBase(const std::wstring& path, const std::string& name, uint64_t size) {
     const std::wstring folder = baseFolder();
@@ -613,7 +613,7 @@ bool fetchWhole(const Found& f, const std::wstring& path, std::string& error) {
 
 /// The newer Megler downloaded, checked and installed (a worker thread). Windows's deployment engine closes this Megler.
 void downloadAndInstall(Found f) {
-    const std::wstring folder = updateFolder(), appx = folder + L"\\" + widen(f.file), certificate = folder + L"\\Anuwp.cer";
+    const std::wstring folder = updateFolder(), appx = folder + L"\\" + widen(f.file), certificate = folder + L"\\Megler.cer";
     // (What went wrong is made by `failed`, in the language for the screens and in English for the log; the download's own
     // reasons are as fetch says them.)
     std::string error;
@@ -659,11 +659,11 @@ void downloadAndInstall(Found f) {
         gSummary = t("ota.summary.installing", {{"version", f.version}});
     }
     const appPackage::InstallResult result = appPackage::installOwnUpdate(appx, certificate, f.version, "downloaded from GitHub (" + f.tag + ")");
-    // Refused for access (Megler has not got packageManagement): the package goes to Pictures\Anuwp, where the file manager
+    // Refused for access (Megler has not got packageManagement): the package goes to Pictures\Megler, where the file manager
     // opens it with Windows's own installer and Megler tries it again at each start, and the Library says why and what to do.
     // Left in LocalState\update, it was out of the user's reach, and the next offer would have downloaded it again.
     if (!result.ok && result.accessDenied) appPackage::keepRefusedUpdate(appx, certificate, f.version);
-    // Not begun, the battery low and the phone not charging (appPackage::ownUpdateWaitsForPower): kept in Pictures\Anuwp as
+    // Not begun, the battery low and the phone not charging (appPackage::ownUpdateWaitsForPower): kept in Pictures\Megler as
     // well, where the next start with power enough installs it, not downloaded again.
     if (!result.ok && result.waitsForPower) appPackage::keepRefusedUpdate(appx, certificate, f.version, result.said);
     std::lock_guard<std::mutex> lock(gMutex);
@@ -708,8 +708,8 @@ void tidy() {
     const std::string current = appPackage::meglerVersion();
     for (const auto& name : files::list(folder, L"*")) {
         const std::string n = narrow(name);
-        const size_t under = n.find('_', 6);
-        const std::string version = n.rfind("Anuwp_", 0) == 0 && under != std::string::npos ? n.substr(6, under - 6) : std::string();
+        const size_t under = n.find('_', 7);
+        const std::string version = n.rfind("Megler_", 0) == 0 && under != std::string::npos ? n.substr(7, under - 7) : std::string();
         // (A .part of a Megler newer than this one stays: its download goes on from it, fetch. Others go.)
         if (n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0 && version.empty()) {
             files::remove(folder + L"\\" + name);
@@ -739,7 +739,7 @@ bool metered() {
     }
 }
 
-/// Download or Copy Link was pressed: the file is looked for in Pictures\Anuwp from now on, for two hours, and Megler's
+/// Download or Copy Link was pressed: the file is looked for in Pictures\Megler from now on, for two hours, and Megler's
 /// own download of it gives way -- two of them at once would share a phone's connection, and its memory.
 void awaitFile(AppShell& shell, const Found& f) {
     {
@@ -889,7 +889,7 @@ void inBrowser(AppShell& shell, const Found& f) {
         });
 }
 
-/// Pictures\Anuwp looked in for the file awaited, on a worker thread: once it is there, whole and of GitHub's size,
+/// Pictures\Megler looked in for the file awaited, on a worker thread: once it is there, whole and of GitHub's size,
 /// Windows is asked to install it (once for each file: `handedBefore` is the one it was asked for).
 void look(AppShell& shell, const Found& f, const std::string& handedBefore) {
     auto state = std::make_shared<std::string>();
@@ -918,7 +918,7 @@ void look(AppShell& shell, const Found& f, const std::string& handedBefore) {
             } else if (appPackage::installCopiedUpdate()) {
                 *state = t("ota.look.asking", {{"file", at->name}});
                 *handed = identity;
-                shellLog::write("ota: " + at->name + " has come to Pictures\\Anuwp (" + formattedByteCount(at->size) +
+                shellLog::write("ota: " + at->name + " has come to Pictures\\Megler (" + formattedByteCount(at->size) +
                                 "): Windows is asked to install it");
             } else {
                 // (A look there, or an install, is under way: asked at the next look.)
@@ -936,14 +936,14 @@ void look(AppShell& shell, const Found& f, const std::string& handedBefore) {
             // Two hours on: not looked for any more by this start (the next finds it there all the same).
             const bool was = !gAwaited->handed.empty();
             gAwaited.reset();
-            shellLog::write("ota: Megler " + f.version + ": its file is not looked for in Pictures\\Anuwp any more, two hours on");
+            shellLog::write("ota: Megler " + f.version + ": its file is not looked for in Pictures\\Megler any more, two hours on");
             if (gStep == Step::idle && !was)
                 gSummary = t("ota.summary.didNotCome", {{"version", f.version}});
         });
 }
 
 /// At start (a worker thread), by LocalState\update-browser.txt: once the Megler fetched with the browser is installed, its
-/// file is removed from Pictures\Anuwp; while it is not, the look for it is taken up for what is left of its two hours.
+/// file is removed from Pictures\Megler; while it is not, the look for it is taken up for what is left of its two hours.
 void restoreAwaited() {
     const std::optional<Note> note = readNote();
     if (!note) {
@@ -958,7 +958,7 @@ void restoreAwaited() {
                 keepBase(copied->folder + L"\\" + widen(copied->name), copied->name, copied->size);
         const int removed = appPackage::removeCopiedUpdates(version);
         files::remove(noteFile());
-        shellLog::write(format("ota: Megler %s was fetched with the browser, and this is %s: %d of its files removed from Pictures\\Anuwp",
+        shellLog::write(format("ota: Megler %s was fetched with the browser, and this is %s: %d of its files removed from Pictures\\Megler",
                                version.c_str(), current.c_str(), removed));
         return;
     }
@@ -977,7 +977,7 @@ void restoreAwaited() {
     // (Not offered by itself meanwhile.)
     gDeclined = version;
     if (gStep == Step::idle && gSummary.empty()) gSummary = waitingLine(version);
-    shellLog::write(format("ota: Megler %s is fetched with the browser, asked for %lld minutes ago: its file is looked for in Pictures\\Anuwp",
+    shellLog::write(format("ota: Megler %s is fetched with the browser, asked for %lld minutes ago: its file is looked for in Pictures\\Megler",
                            version.c_str(), static_cast<long long>(since / 60)));
 }
 
@@ -1098,7 +1098,7 @@ std::string summary() {
     std::lock_guard<std::mutex> lock(gMutex);
     if (!gSummary.empty()) return gSummary;
     return packageSuffix().empty() ? t("ota.summary.none")
-                                   : t("ota.summary.takes", {{"version", appPackage::meglerVersion()}, {"file", "Anuwp_<version>_" + packageSuffix() + ".appx"}});
+                                   : t("ota.summary.takes", {{"version", appPackage::meglerVersion()}, {"file", "Megler_<version>_" + packageSuffix() + ".appx"}});
 }
 
 Progress progress() {
@@ -1222,7 +1222,7 @@ void tick(AppShell& shell) {
         showBrowser(shell);
         return;
     }
-    // A file fetched with the browser: Pictures\Anuwp looked in every ten seconds -- not while Megler's own download of it
+    // A file fetched with the browser: Pictures\Megler looked in every ten seconds -- not while Megler's own download of it
     // goes on, nor while Windows installs one.
     if (gAwaited && gAwaited->asked && !gAwaited->looking && gStep != Step::downloading && gStep != Step::installing &&
         !appPackage::selfUpdating() && GetTickCount64() >= gAwaited->next) {
@@ -1238,7 +1238,7 @@ void tick(AppShell& shell) {
     case Step::idle: {
         const bool now = gAskNow;
         if (!now && (!atStart() || std::time(nullptr) - lastAsked() < askEverySeconds)) return;
-        // (Not while Megler's own update from Pictures\Anuwp is being installed.)
+        // (Not while Megler's own update from Pictures\Megler is being installed.)
         if (appPackage::selfUpdating()) return;
         gAskNow = false;
         gForced = now;
@@ -1253,11 +1253,11 @@ void tick(AppShell& shell) {
             gStep = Step::idle;
             return;
         }
-        // Not downloaded again by itself where Windows refused its last try for access: its package waits in Pictures\Anuwp,
+        // Not downloaded again by itself where Windows refused its last try for access: its package waits in Pictures\Megler,
         // tried at each start (appPackage::keepRefusedUpdate). Check Now offers it all the same.
         // Nor where it waits there for power (appPackage::ownUpdateWaitsForPower).
         if ((appPackage::updateRefusedForAccess(gFound->version) || appPackage::updateWaitsForPower(gFound->version)) && !gForced) {
-            // (What the Library says, where this start's try from Pictures\Anuwp said it; else the way round without it.)
+            // (What the Library says, where this start's try from Pictures\Megler said it; else the way round without it.)
             const std::string failed = appPackage::selfUpdateFailure();
             gSummary = !failed.empty() ? failed : appPackage::ownUpdateRefusedText(gFound->version, gFound->file, false);
             gStep = Step::idle;

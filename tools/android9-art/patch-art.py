@@ -716,7 +716,7 @@ patch('compiler/optimizing/code_generator_arm_vixl.cc', [
     // Using r4 instead of IP saves 2 bytes.''', 'replace'),
 ])
 
-# dex2oat run by Anuwp inside the app's own process, at its first launch, before the app's runtime starts
+# dex2oat run by Megler inside the app's own process, at its first launch, before the app's runtime starts
 # (core/src/artvm/mg_artvm.c, compile_app): its runtime is brought down in order, as ART's own tests do, not left for
 # _exit, so that the app's runtime can be made after it. MeglerDex2oatInProcess is MeglerDex2oat so.
 patch('dex2oat/dex2oat.cc', [

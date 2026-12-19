@@ -6619,21 +6619,21 @@ static void test_appx_manifest(void)
     char *m, *m2;
     say("an app's own package: its manifest from Megler's");
     /* Every name 50 characters long: the package's, a dot and a hash to fill it. */
-    CHECK(mg_appx_app_identity("com.instagram.android", name, sizeof(name)) && !strncmp(name, "AnuwpApps.com.instagram.android.", 32) &&
+    CHECK(mg_appx_app_identity("com.instagram.android", name, sizeof(name)) && !strncmp(name, "MeglerApp.com.instagram.android.", 32) &&
           strlen(name) == 50);
     CHECK(mg_appx_app_identity("com.instagram.android", name2, sizeof(name2)) && !strcmp(name, name2));
-    CHECK(mg_appx_app_identity("com.example.my_app", name, sizeof(name)) && !strncmp(name, "AnuwpApps.com.example.my-app.", 29) &&
+    CHECK(mg_appx_app_identity("com.example.my_app", name, sizeof(name)) && !strncmp(name, "MeglerApp.com.example.my-app.", 29) &&
           strlen(name) == 50);
     /* One of 49 gets one hash digit, no dot (10 + 39 = 49). */
     CHECK(mg_appx_app_identity("com.example.abcdefghijklmnopqrstuvwx.ab", name, sizeof(name)) && strlen(name) == 50 &&
-          !strncmp(name, "AnuwpApps.com.example.abcdefghijklmnopqrstuvwx.ab", 49) && name[49] != '.');
+          !strncmp(name, "MeglerApp.com.example.abcdefghijklmnopqrstuvwx.ab", 49) && name[49] != '.');
     CHECK(mg_appx_app_identity("com.example.a.very.long.package.name.of.some.app.that.goes.on", name, sizeof(name)) && strlen(name) == 50);
     CHECK(mg_appx_app_identity("com.example.a.very.long.package.name.of.some.app.that.goes.on", name2, sizeof(name2)) && !strcmp(name, name2));
     CHECK(!mg_appx_app_identity("com.example/../x", name, sizeof(name)));
     m = mg_appx_app_manifest(megler, "com.instagram.android", "Insta & <gram> \"x\"", NULL, NULL, -1, err, sizeof(err));
     CHECK(m != NULL);
     if (!m) return;
-    CHECK(strstr(m, "Name=\"AnuwpApps.com.instagram.android.") != NULL);
+    CHECK(strstr(m, "Name=\"MeglerApp.com.instagram.android.") != NULL);
     CHECK(strstr(m, "Publisher=\"CN=Computershik\"") != NULL && strstr(m, "Version=\"0.1.0.351\"") != NULL);
     CHECK(strstr(m, "af179803") == NULL && strstr(m, "PhoneProductId=\"") != NULL);
     CHECK(strstr(m, "<DisplayName>Insta &amp; &lt;gram&gt; &quot;x&quot;</DisplayName>") != NULL);
@@ -6720,7 +6720,7 @@ static void test_appx_manifest(void)
           !strstr(m, "phoneCallHistoryPublic") && !strstr(m, "packageManagement") && !strstr(m, "\"location\"") && !strstr(m, "\"microphone\"") &&
           !strstr(m, "Name=\"bluetooth\"") && !strstr(m, "wiFiControl") && !strstr(m, "proximity") &&
           !strstr(m, "The network:") && !strstr(m, "The libraries.") && !strstr(m, "The devices."));
-    CHECK(strstr(m, "Name=\"AnuwpApps.com.example.camera.") != NULL && strstr(m, "<DisplayName>Camera</DisplayName>") != NULL);
+    CHECK(strstr(m, "Name=\"MeglerApp.com.example.camera.") != NULL && strstr(m, "<DisplayName>Camera</DisplayName>") != NULL);
     free(m);
     /* An app of Bluetooth LE (MeshCore's): the bluetooth device capability, in Megler's place for it. */
     m = mg_appx_app_manifest(megler, "com.meshcore.mcoadvanced", "MCO A", NULL, NULL, (int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), err,
@@ -6809,8 +6809,8 @@ static void test_palette(void)
 
 static void test_appx_pri(void)
 {
-    static const char placeholder[] = "AnuwpApps.00000000000000000000000000000000000000Xy";
-    static const char name[] = "AnuwpApps.com.ghisler.android.TotalCommander.1a2b3";
+    static const char placeholder[] = "MeglerApp.00000000000000000000000000000000000000Xy";
+    static const char name[] = "MeglerApp.com.ghisler.android.TotalCommander.1a2b3";
     static const char rest1[] = "between the two", rest2[] = "and all the schema's names after the second, a few hundred bytes of them";
     u8 file[600], out[600], data[400];
     size_t n = strlen(placeholder), dn;
@@ -6850,7 +6850,7 @@ static void test_appx_pri(void)
         put_utf16(n16, name, false);
         CHECK(!memcmp(out + 100, n16, 2 * n) && !memcmp(out + 300, n16, 2 * n));
     }
-    CHECK(!mg_appx_pri_rename(file, sizeof(file), placeholder, 1, 2, "AnuwpApps.short", out, err, sizeof(err)));
+    CHECK(!mg_appx_pri_rename(file, sizeof(file), placeholder, 1, 2, "MeglerApp.short", out, err, sizeof(err)));
 }
 
 /* st_mode of bionic's struct stat, where each ABI has it. */

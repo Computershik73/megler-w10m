@@ -378,7 +378,7 @@ void Library::afterStart() {
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
         }).detach();
     }
-    // APKs a PC put in Pictures\Anuwp\apks over USB, taken into the library on a thread of its own (takeUsbApks).
+    // APKs a PC put in Pictures\Megler\apks over USB, taken into the library on a thread of its own (takeUsbApks).
     if (!appPackage::isSingleApp()) std::thread([this] { takeUsbApks(); }).detach();
     using Kind = bundledApks::Task::Kind;
     // The offers in the library: the stamp once each of them is made.
@@ -503,7 +503,7 @@ bool Library::isBundle(const std::string& pickedName) {
 }
 
 /*
- * APKs a PC put in Pictures\Anuwp\apks over USB (MTP shows Pictures to any PC): each copied into the library and read, as an
+ * APKs a PC put in Pictures\Megler\apks over USB (MTP shows Pictures to any PC): each copied into the library and read, as an
  * APK picked in the phone's file manager is (added), and then removed from there; installing it is the user's, from its page,
  * as for one picked. The way left where the Device Portal writes a file into Megler's LocalState and cannot give Megler the
  * right to open it: an HP Elite x3's portal answered "Update file access failed" (Access is denied) to every upload on
@@ -528,7 +528,7 @@ void Library::takeUsbApks() {
     }
     using namespace winrt::Windows::Storage;
     try {
-        const auto meglerItem = KnownFolders::PicturesLibrary().TryGetItemAsync(L"Anuwp").get();
+        const auto meglerItem = KnownFolders::PicturesLibrary().TryGetItemAsync(L"Megler").get();
         const StorageFolder megler = meglerItem ? meglerItem.try_as<StorageFolder>() : nullptr;
         const auto apksItem = megler ? megler.TryGetItemAsync(L"apks").get() : nullptr;
         const StorageFolder from = apksItem ? apksItem.try_as<StorageFolder>() : nullptr;
@@ -558,16 +558,16 @@ void Library::takeUsbApks() {
                     continue;
                 }
                 file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
-                shellLog::write("library: " + name + " taken from Pictures\\Anuwp\\apks as " + id);
+                shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
                 added(id);
             } catch (const hresult_error& e) {
-                shellLog::write("library: " + name + " in Pictures\\Anuwp\\apks could not be taken: " + narrow(e.message()));
+                shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be taken: " + narrow(e.message()));
             }
         }
     } catch (const hresult_error& e) {
-        shellLog::write("library: Pictures\\Anuwp\\apks could not be looked at: " + narrow(e.message()));
+        shellLog::write("library: Pictures\\Megler\\apks could not be looked at: " + narrow(e.message()));
     } catch (...) {
-        shellLog::write("library: Pictures\\Anuwp\\apks could not be looked at");
+        shellLog::write("library: Pictures\\Megler\\apks could not be looked at");
     }
 }
 

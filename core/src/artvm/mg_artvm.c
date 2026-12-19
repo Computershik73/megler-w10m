@@ -1529,7 +1529,7 @@ bool mg_artvm_start(void *vm, void *env)
 
 bool mg_artvm_routed(void) { return P.routed; }
 
-/* Anuwp runs apps on ART: Megler's own VM only with the flag dvm, to tell the two apart when an app misbehaves. */
+/* Megler runs apps on ART: its own VM only with the flag dvm, to tell the two apart when an app misbehaves. */
 bool mg_artvm_flagged(void)
 {
     static volatile i32 flagged = -1;

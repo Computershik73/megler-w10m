@@ -24,9 +24,9 @@ def logs_from_phone(apps):
     pkgs = json.loads(phone.get("/api/app/packagemanager/packages"))["InstalledPackages"]
     for p in pkgs:
         pfn = p["PackageFullName"]
-        if not pfn.startswith("AnuwpApps."):
+        if not pfn.startswith("MeglerApp."):
             continue
-        android = pfn.split("_")[0][len("AnuwpApps."):].rsplit(".", 1)[0]
+        android = pfn.split("_")[0][len("MeglerApp."):].rsplit(".", 1)[0]
         if apps and android not in apps:
             continue
         texts = []

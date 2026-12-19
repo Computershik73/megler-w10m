@@ -184,7 +184,7 @@ The plaintext is a ZIP (stored or deflate; no encryption, no ZIP64): the scrubbe
 - `kind: app`: no folders; `megler.log` (the app package's log) MUST be there; `megler.prev.log`, `megler.prev2.log`,
   `megler-boot.txt`, `package.txt` and other `.log`/`.txt` files of that package may be; at most 16 files.
 - `kind: all`: what Save All Logs gathers: `summary.txt` and a folder per package (`Megler/`,
-  `AnuwpApps.<package>.<hash>/`) with its files; at most 400 files. Each package in `app` MUST have its folder (or a
+  `MeglerApp.<package>.<hash>/`) with its files; at most 400 files. Each package in `app` MUST have its folder (or a
   log that opens it).
 - At most 16 MiB a file and 48 MiB in all, unpacked; the ZIP at most 32 MiB (the 30 parts make it less anyway).
 - Files are UTF-8 text (a few bytes that are not are tolerated).

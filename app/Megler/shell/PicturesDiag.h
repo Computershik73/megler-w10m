@@ -1,5 +1,5 @@
 // A diagnosis asked for over USB alone, for a phone on a PC without the Device Portal: the owner makes the folder
-// Pictures\Anuwp\diag\<name> on the phone (MTP shows Pictures to any PC), <name> the Android package of an app's own
+// Pictures\Megler\diag\<name> on the phone (MTP shows Pictures to any PC), <name> the Android package of an app's own
 // package or "megler" for Megler's. Then:
 //   - the names of the files in its "flags" folder are this package's flags (LocalState\flags, core: mg_flag), put there
 //     before the app runs, and taken away again once the folder no longer names them (LocalState\flags-from-pictures.txt
@@ -17,7 +17,7 @@
 // Nothing is done where the folder is not there. A Lumia 650's owner moved the phone to a PC without the portal while its
 // TikTok Lite was being diagnosed (package 626).
 //
-// And in Megler's own package, the testers' list Pictures\Anuwp\diag\update-after.txt (shell/AfterUpdate.h): the apps Megler
+// And in Megler's own package, the testers' list Pictures\Megler\diag\update-after.txt (shell/AfterUpdate.h): the apps Megler
 // updates by itself after a Megler update, read once a run by start's thread whether or not a folder asks for a diagnosis.
 #pragma once
 

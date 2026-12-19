@@ -30,7 +30,7 @@
 // of the user, nothing shown; only their names are read, and each is removed once used:
 //   pick-cancel        the next request is answered as the user backing out;
 //   pick-file-<name>   the next request is answered with the file <name> in the Pictures library's folder Megler (where
-//                      packages are copied to the phone: Phone\Pictures\Anuwp over USB), as if the user had picked it or
+//                      packages are copied to the phone: Phone\Pictures\Megler over USB), as if the user had picked it or
 //                      the camera had taken it -- copied into the request's folder like any picked file. A request for
 //                      several takes every such flag there is (sorted by name, at most its `max`), one for one file the
 //                      first. A name the folder does not have is answered as Windows failing.

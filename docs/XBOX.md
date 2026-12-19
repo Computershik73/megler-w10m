@@ -165,7 +165,7 @@ cookies' names (never their values), each refusal, each install.
   app's Android Storage are not to be had there), the credential APIs of
   Windows Hello (an app's BiometricPrompt is told there is no hardware; and
   Windows's credential locker may keep the portal's password for a run alone),
-  a phone's MTP: an update copied to `Pictures\Anuwp` is the phone's way, and
+  a phone's MTP: an update copied to `Pictures\Megler` is the phone's way, and
   the OTA is the console's.
 - **Google's apps and the WebView** are x64's (above): nothing of the console's
   stands in their way that is not a PC's but the memory (above) and the

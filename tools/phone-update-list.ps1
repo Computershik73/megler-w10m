@@ -1,10 +1,10 @@
 # phone-update-list.ps1: the testers' list of apps Megler updates by itself after a Megler update, written to the phone
-# over MTP (USB alone, no Device Portal): Phone\Pictures\Anuwp\diag\update-after.txt, one Android package per line
+# over MTP (USB alone, no Device Portal): Phone\Pictures\Megler\diag\update-after.txt, one Android package per line
 # (app/Megler/shell/AfterUpdate.h; shell/PicturesDiag.cpp reads it at Megler's start).
 #
 # At the first start of a new Megler, a phone with the list updates by itself only the outdated apps it names; every other
 # app stays outdated in the Library until Update All or its own Update (unless Megler's Settings, After a Megler Update,
-# say Update All Apps). Write the list BEFORE copying the new Megler's appx to Pictures\Anuwp: Megler reads it once, at
+# say Update All Apps). Write the list BEFORE copying the new Megler's appx to Pictures\Megler: Megler reads it once, at
 # its start, and decides once for each version.
 #
 #   powershell -File tools/phone-update-list.ps1 com.instagram.lite org.telegram.messenger   # the list is these two
@@ -66,7 +66,7 @@ function Get-Child($folder, [string]$child, [bool]$make) {
 $needFolder = -not ($Show -or $Clear)
 $megler = Get-Child $pictures.GetFolder 'Megler' $needFolder
 $diag = if ($megler) { Get-Child $megler.GetFolder 'diag' $needFolder } else { $null }
-if (-not $diag -and $needFolder) { "Pictures\Anuwp\diag could not be made on $Device"; exit 1 }
+if (-not $diag -and $needFolder) { "Pictures\Megler\diag could not be made on $Device"; exit 1 }
 
 # The phone's list copied back to this PC and read: its text, or $null when there is none.
 function Read-PhoneList {
@@ -107,9 +107,9 @@ function Remove-PhoneList {
 
 if ($Show) {
     $text = Read-PhoneList
-    if ($null -eq $text) { "no Pictures\Anuwp\diag\$name on ${Device}: Megler updates all apps after an update (unless Settings say otherwise)"; exit 0 }
+    if ($null -eq $text) { "no Pictures\Megler\diag\$name on ${Device}: Megler updates all apps after an update (unless Settings say otherwise)"; exit 0 }
     $list = Get-ListPackages $text
-    "Pictures\Anuwp\diag\$name on $Device names $($list.Count) apps:"
+    "Pictures\Megler\diag\$name on $Device names $($list.Count) apps:"
     $list | ForEach-Object { "  $_" }
     exit 0
 }
@@ -149,7 +149,7 @@ try {
     $back = Read-PhoneList
     $got = if ($null -eq $back) { @() } else { @(Get-ListPackages $back) }
     if (($got -join ',') -ne ($want -join ',')) { "the phone's list came back different: $($got -join ', ')"; exit 3 }
-    "Pictures\Anuwp\diag\$name on $Device names $($want.Count) apps, checked: $($want -join ', ')"
+    "Pictures\Megler\diag\$name on $Device names $($want.Count) apps, checked: $($want -join ', ')"
     exit 0
 } finally {
     Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue

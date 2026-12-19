@@ -6,7 +6,7 @@
 // and the Library's card say this line now.
 //
 // And the way round a download that is too slow, the file fetched with the browser by its direct link and put into
-// Pictures\Anuwp (shell/AppPackage.h, installCopiedUpdate): which names there are Megler's packages for one Windows and
+// Pictures\Megler (shell/AppPackage.h, installCopiedUpdate): which names there are Megler's packages for one Windows and
 // processor, whether a file ends as a whole package does, how the folder is named to its owner, and the text that says
 // what to do.
 //
@@ -90,12 +90,12 @@ inline std::string progressLine(uint64_t got, uint64_t total, double bytesPerSec
 }
 
 /// The version in the name of a package of Megler for the Windows and processor `suffix` says ("ARM", "x64", "RT_ARM"):
-/// "0.1.0.700" of "Anuwp_0.1.0.700_ARM.appx" (or .msix), and of what a browser names a second download of it,
-/// "Anuwp_0.1.0.700_ARM (1).appx". Empty for any other name: another suffix's ("Anuwp_0.1.0.700_RT_ARM.appx" is not
+/// "0.1.0.700" of "Megler_0.1.0.700_ARM.appx" (or .msix), and of what a browser names a second download of it,
+/// "Megler_0.1.0.700_ARM (1).appx". Empty for any other name: another suffix's ("Megler_0.1.0.700_RT_ARM.appx" is not
 /// ARM's, nor "..._ARM64.appx"), a download that is not over (".appx.part", ".crdownload"), a version that is not four
 /// numbers; and for no suffix.
 inline std::string versionInName(const std::string& name, const std::string& suffix) {
-    const std::string head = "Anuwp_";
+    const std::string head = "Megler_";
     if (suffix.empty() || name.compare(0, head.size(), head) != 0) return {};
     size_t at = head.size();
     for (int part = 0; part < 4; part++) {
@@ -134,7 +134,7 @@ inline bool endsAsZip(const unsigned char* tail, size_t size) {
     }
 }
 
-/// Pictures\Anuwp at `path`, as its owner finds it: on a phone as the phone's File Explorer shows the way to it ("This
+/// Pictures\Megler at `path`, as its owner finds it: on a phone as the phone's File Explorer shows the way to it ("This
 /// device", or "SD card" for a folder that is not on C:), on a computer the path itself.
 inline std::string folderPlace(const std::string& path, bool phone) {
     if (!phone) return path.empty() ? i18n::t("ownUpdate.folder") : path;

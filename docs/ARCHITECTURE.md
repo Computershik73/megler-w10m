@@ -1158,7 +1158,7 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
 - **Mesa's own diagnosis, by the flag `mesa-diag`.** Megler's patch to it (`megler-0025`, drivers/mesa-arm32/README.md)
   leaves off what the project had always on: a vectored exception handler for the whole process, put in front of
   Megler's own, which unwound and printed on every guest fault, hardware breakpoint and thread stop Megler takes through
-  exceptions, and log files in `%TEMP%`. The flag (in `LocalState\flags`, or `Pictures\Anuwp\diag\<package>\flags`)
+  exceptions, and log files in `%TEMP%`. The flag (in `LocalState\flags`, or `Pictures\Megler\diag\<package>\flags`)
   asks for both as `mesa_load` loads Mesa, in the process's environment before its DLLs load (`MESA_CRASH_HANDLERS=1`,
   `MESA_LOG_DIR` the data folder: `mg_host_setenv`), the log saying so; the driver's `fdkmt.log` (its allocations,
   submits and waits, a line every 2 s) and `fd_egl_share.log` (the shared pbuffers it could not make) then sit beside
@@ -1234,7 +1234,7 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
   before Mesa's DLLs load (`FD_MESA_DEBUG=gmem`, `FDKMT_DEBUG=1`, `FD_MAX_BATCH_DRAWS=...`: the switches the project's
   patches and Mesa read, drivers/mesa-arm32/README.md), the log saying `egl: Mesa's environment: NAME=value`. Set through
   the Device Portal (`tools/phone-flags.py --app <package> set mesa-env-FD_MESA_DEBUG=gmem`): `=` is not among the
-  characters a flag in `Pictures\Anuwp\diag` may have.
+  characters a flag in `Pictures\Megler\diag` may have.
 - **A GPU Mesa was never tried on, by the flag `mesa-probe`.** LV's checks of a new GPU (the D3DKMT core's README:
   kmtquery, kmtctx, kmtalloc, fdkmt_probe, egltest) are console programs; a phone runs none, so Megler makes them at the
   core's start, in whatever process has the flag -- Megler's own, opened once, is enough -- on a thread of the host's
@@ -1252,7 +1252,7 @@ Megler's package has Mesa. ANGLE is the default; a package built with `MEGLER_GL
 - **A build of Mesa tried without a package, by the flag `mesa-local`.** `mesa_load` takes Mesa's three DLLs from the
   data folder's `mesa\` (`LocalState\mesa`) instead of the package's, by their paths (`mg_dl_open_file`, `LoadLibraryExW`;
   the driver first, which the other two import by name), where all three are there; the log says which. They get there
-  from the phone's Pictures over USB: the shell copies the files of the newest `Pictures\Anuwp\diag\<package>\mesa-<n>`
+  from the phone's Pictures over USB: the shell copies the files of the newest `Pictures\Megler\diag\<package>\mesa-<n>`
   (the largest n; a new folder a build, MTP writing no file over another) into `LocalState\mesa` as the app starts, once
   a folder (`shell/PicturesDiag.cpp`, `placeMesa`; `LocalState\mesa\from.txt` names it).
 - **What goes to the kernel's driver, by the flag `kmt-trace`.** Every call of the graphics kernel's functions the

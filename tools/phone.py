@@ -3,7 +3,7 @@ r"""Talk to the phone's Windows Device Portal (USB: http://127.0.0.1:10080, or a
 podium-w10m's and gecko-w10m's tools/phone.py, for Megler. The phone must be in
 Developer mode with the Device Portal on, connected over USB or reachable over
 Wi-Fi, and must already trust the signing certificate
-(app/Megler/AppPackages/Anuwp.cer) and be interop-unlocked (the package asks
+(app/Megler/AppPackages/Megler.cer) and be interop-unlocked (the package asks
 for rescap:codeGeneration).
 
 Usage:
@@ -229,10 +229,10 @@ def package(required=True):
 
 def app_identity_prefix(android_package):
     """What the identity name of the package Megler made of `android_package` begins with (core/src/appx/mg_appx_manifest.c):
-    "AnuwpApps." and the package, '_' made '-', 50 characters in all -- one longer cut to 41 (a '.' at the 41st made '-')
+    "MeglerApp." and the package, '_' made '-', 50 characters in all -- one longer cut to 41 (a '.' at the 41st made '-')
     and a dot and a hash after it, one shorter than 49 a dot and a hash after it, one of 49 a hash digit. The dot counts:
-    "AnuwpApps.com.google.android.gm" alone begins Google Play services' name too."""
-    full = "AnuwpApps." + android_package.replace("_", "-")
+    "MeglerApp.com.google.android.gm" alone begins Google Play services' name too."""
+    full = "MeglerApp." + android_package.replace("_", "-")
     if len(full) > 50:
         cut = full[:41]
         return (cut[:40] + "-" if cut[40] == "." else cut) + "."
@@ -311,9 +311,9 @@ def install_through_portal(appx):
     cookie = "; ".join(f"{c.name}={c.value}" for c in _cookies)
     name = os.path.basename(appx)
     parts = ["-F", f'{name}=@"{appx}"']
-    cer = os.path.join(os.path.dirname(os.path.abspath(appx)), "Anuwp.cer")
+    cer = os.path.join(os.path.dirname(os.path.abspath(appx)), "Megler.cer")
     if os.path.exists(cer):
-        parts += ["-F", f'Anuwp.cer=@"{cer}"']
+        parts += ["-F", f'Megler.cer=@"{cer}"']
     r = subprocess.run(["curl", "--noproxy", "*", "-k", "-sS", "-o", "-", "-w", "\nHTTP %{http_code}", "-X", "POST",
                         "-H", f"X-CSRF-Token: {token}", "-H", f"Cookie: {cookie}", *parts,
                         f"{portal()}/api/app/packagemanager/package?{urllib.parse.urlencode({'package': name})}"],

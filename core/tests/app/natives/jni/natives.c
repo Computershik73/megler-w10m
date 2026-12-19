@@ -1367,7 +1367,7 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jcla
         slots = (*env)->GetLongArrayElements(env, cookie, NULL);
         obj = (const uintptr_t *)(uintptr_t)slots[1];
         why[0] = 0;
-        /* ([0], the oat file, is one where Anuwp compiled the app ahead of time, as on a phone, and none before.) */
+        /* ([0], the oat file, is one where Megler compiled the app ahead of time, as on a phone, and none before.) */
         if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
         (*env)->ReleaseLongArrayElements(env, cookie, slots, JNI_ABORT);
         if (why[0]) break;

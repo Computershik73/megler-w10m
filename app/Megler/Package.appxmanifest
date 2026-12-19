@@ -25,18 +25,18 @@
     IgnorableNamespaces="uap uap2 uap3 mp rescap">
 
   <Identity
-      Name="Anuwp"
-      Publisher="CN=Anuwp"
+      Name="Megler"
+      Publisher="CN=Computershik"
       Version="0.1.0.0"
       ProcessorArchitecture="arm" />
 
   <mp:PhoneIdentity
-      PhoneProductId="3cdc8a9f-1e60-4083-8961-7d9bafcb4b4c"
+      PhoneProductId="af179803-d7e7-4d18-ae09-61b18f61d561"
       PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
   <Properties>
-    <DisplayName>Anuwp</DisplayName>
-    <PublisherDisplayName>Anuwp</PublisherDisplayName>
+    <DisplayName>Megler</DisplayName>
+    <PublisherDisplayName>Computershik</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -53,12 +53,12 @@
   <Applications>
     <Application Id="App" Executable="Megler.exe" EntryPoint="Megler.App">
       <uap:VisualElements
-          DisplayName="Anuwp"
-          Description="Android apps on Windows 10 Mobile"
+          DisplayName="Megler"
+          Description="Android games on Windows 10 Mobile"
           BackgroundColor="#000000"
           Square150x150Logo="Assets\Square150x150Logo.png"
           Square44x44Logo="Assets\Square44x44Logo.png">
-        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="Anuwp">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" ShortName="Megler">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
             <uap:ShowOn Tile="wide310x150Logo" />
@@ -94,8 +94,8 @@
              wants installed, a launcher starts another app (App.cpp,
              OnActivated). Every app's own package has it too. -->
         <uap:Extension Category="windows.protocol">
-          <uap:Protocol Name="anuwp">
-            <uap:DisplayName>Anuwp</uap:DisplayName>
+          <uap:Protocol Name="megler">
+            <uap:DisplayName>Megler</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
         <!-- An app service, by which a package of Megler's starts another
@@ -105,7 +105,7 @@
              own process (no entry point: App.cpp, OnBackgroundActivated).
              Every app's own package has it too. -->
         <uap:Extension Category="windows.appService">
-          <uap:AppService Name="anuwp.play" />
+          <uap:AppService Name="megler.play" />
         </uap:Extension>
       </Extensions>
     </Application>

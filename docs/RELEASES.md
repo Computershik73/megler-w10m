@@ -4,7 +4,7 @@ Megler's releases are on GitHub: <https://github.com/Computershik73/megler-w10m/
 updates itself from them over the air (`app/Megler/ui/Ota.cpp`): it asks GitHub's API for the releases when it starts and
 while it is open, at most once an hour (Settings › Updates: at start, or only when asked; Check Now), and offers the newest that has a
 package for it. Taken, the package is downloaded into `LocalState\update`, its size and its SHA-256 checked against what
-GitHub says of the asset, and installed as an update copied to `Pictures\Anuwp` is: Windows's deployment engine (on an
+GitHub says of the asset, and installed as an update copied to `Pictures\Megler` is: Windows's deployment engine (on an
 Xbox, the console's Device Portal) closes Megler and installs the new one, and Megler is opened again. While it comes, a
 dialog (and, hidden, a card in the Library) says how far it is, how fast it comes and how long it has left. A download
 that breaks off or is stopped keeps what had come (`LocalState\update\<file>.part`) and goes on from there with an HTTP
@@ -15,7 +15,7 @@ asked again at once five times in a row where nothing comes, then on Try Again, 
 From the release after 0.1.0.885 on, the package is downloaded in part where Megler still has the package it was
 installed from (issue #105; `app/Megler/shell/OwnDelta.h`): `LocalState\update\base` keeps the one the OTA downloaded (moved there at the next start,
 once it is installed; not where less than 1 GB of the disk would be left), or the one fetched with the browser; a package
-copied to `Pictures\Anuwp` over USB serves where it is. Megler reads the new asset's central directory and its
+copied to `Pictures\Megler` over USB serves where it is. Megler reads the new asset's central directory and its
 `AppxBlockMap.xml` with HTTP Range requests (GitHub's assets answer one range a request, 206, also after the redirect to
 its CDN; `bytes=-N` and several ranges at once are refused), copies every entry of the same CRC-32, sizes and compression
 from the base, and of a file that changed every 64 KB block the base has (same SHA-256, compressed size and place), makes
@@ -30,25 +30,25 @@ Megler counts them, 2^20 bytes). Nothing changes in how releases are published.
 
 Where that download is too slow, the package can be fetched with the browser: **In Browser** (in the offer, in the
 download's dialog and in a failed download's; not on an Xbox) shows the asset's own direct link --
-`https://github.com/Computershik73/megler-w10m/releases/download/v<version>/Anuwp_<version>_<suffix>.appx`, which a
+`https://github.com/Computershik73/megler-w10m/releases/download/v<version>/Megler_<version>_<suffix>.appx`, which a
 browser saves as a file, not the release's page --, opens it in the browser (Download) or copies it (Copy Link), and says
 where the file is to be put: the folder `Megler` in Pictures (on a phone `This device › Pictures › Megler`, or the memory
 card's). From then on Megler's own download gives way, and Megler looks there every ten seconds for two hours, and at
 every start: once the file is whole and of the size GitHub says, Windows is asked to install it. Windows checks the
 package's signature as it installs it; the SHA-256 is not compared on this way. `LocalState\update-browser.txt` keeps
-which version is fetched so; once that Megler is installed, its file is removed from `Pictures\Anuwp`.
+which version is fetched so; once that Megler is installed, its file is removed from `Pictures\Megler`.
 
-`Pictures\Anuwp` takes the package of this Megler's own Windows and processor, by the same name as the release's asset
-(a browser's second download, `Anuwp_<version>_<suffix> (1).appx`, too); `Anuwp.cer` beside it is needed on an Xbox
+`Pictures\Megler` takes the package of this Megler's own Windows and processor, by the same name as the release's asset
+(a browser's second download, `Megler_<version>_<suffix> (1).appx`, too); `Megler.cer` beside it is needed on an Xbox
 alone. A file that does not end as a whole package does -- still being copied, or cut short -- is not tried, and the
 Library says so.
 
 For a test, the flag `LocalState\flags\ota-again` has the newest release offered though it is not newer than the Megler
 that asks, so that what follows an offer can be tried without a release made for it (all but the end of the browser's
-way: a file in `Pictures\Anuwp` that is not newer than the Megler that finds it is not installed).
+way: a file in `Pictures\Megler` that is not newer than the Megler that finds it is not installed).
 
 A test phone that should not have every app's package made again by each new Megler gets the testers' list first, over
-USB: `powershell -File tools/phone-update-list.ps1 <android package>...` writes `Pictures\Anuwp\diag\update-after.txt`,
+USB: `powershell -File tools/phone-update-list.ps1 <android package>...` writes `Pictures\Megler\diag\update-after.txt`,
 and the new Megler updates by itself only the outdated apps it names (docs/PER-APP-PACKAGES.md, "which apps it updates by
 itself"; `-Show` says what the phone's list names, `-Clear` takes it away). Write it before copying the appx: Megler reads
 it at its start and decides once for each version.
@@ -68,7 +68,7 @@ Megler takes neither. Its assets:
 | `Megler_X.Y.Z.N_x86.appx` | desktop Windows 10 and 11 on 32-bit x86 |
 | `Megler_X.Y.Z.N_Xbox_x64.appx` | an Xbox One or Xbox Series X\|S in Developer Mode (`tools/build-appx.sh x64 --xbox`, docs/XBOX.md) |
 | `Megler_X.Y.Z.N_RT_ARM.appx` | desktop Windows 10 on 32-bit ARM: build 15035 on Windows RT's tablets (Surface RT, Surface 2) and on Lumias ([RT.md](RT.md)) |
-| `Anuwp.cer` | the certificate every package is signed with (the same one for all) |
+| `Megler.cer` | the certificate every package is signed with (the same one for all) |
 
 - `_ARM.appx` is Windows 10 Mobile's alone. A 32-bit ARM package of any other Windows has its Windows in its name:
   `Megler_X.Y.Z.N_RT_ARM.appx` is desktop Windows 10 on 32-bit ARM, the build 15035 that Windows RT's tablets run (the
@@ -123,7 +123,7 @@ processor's libraries. An older one never replaces a later one.
 1. Merge the work branch into `megler` with a merge commit, check that the merged tree is the branch's, tag
    `vX.Y.Z.N` (annotated) and push both.
 2. `gh release create vX.Y.Z.N --latest --title "Megler X.Y.Z.N" --notes-file <notes>` with each package under its name
-   above and `Anuwp.cer`.
+   above and `Megler.cer`.
 3. Compare the assets' SHA-256 digests (`gh release view vX.Y.Z.N --json assets`) with the files': Megler checks what it
    downloads against them, and refuses a package whose digest is not GitHub's.
 4. The notes say which file is for which Windows and processor, and the SHA-256 of each.

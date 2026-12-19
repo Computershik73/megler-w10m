@@ -27,7 +27,7 @@ def main():
         check(names and names[0] == "summary.txt", "summary.txt is not first: %r" % names[:1])
         wanted = ["Megler/megler.log", "Megler/megler.prev.log", "Megler/megler.prev2.log", "Megler/install-refusal.txt",
                   "Megler/flags.txt", "Megler/package.txt", "shared/settings.ini", "shared/apps/one.app/settings.ini"]
-        for app in ("AnuwpApps.one.app", "AnuwpApps.two.app"):
+        for app in ("MeglerApp.one.app", "MeglerApp.two.app"):
             wanted += [app + "/megler.log", app + "/megler.prev.log", app + "/package.txt"]
         for name in wanted:
             check(name in names, "no entry " + name)
@@ -49,8 +49,8 @@ def main():
             check(len(rest) <= CAP, "the log over 16 MB keeps more than 16 MB")
         summary = z.read("summary.txt").decode("utf-8")
         for line in ("Megler: 0.1.0.999", "Core: 0.1.0 (the test's)", "Android Code: Can run", "ANGLE: In the package",
-                     "Device family: Windows.Xbox", "AnuwpApps.a.appx was not installed", "Megler (this package, from its LocalState)",
-                     "AnuwpApps.one.app", "shared/apps/one.app", "Folders: the install folder on ", ", the shared folder on "):
+                     "Device family: Windows.Xbox", "MeglerApp.a.appx was not installed", "Megler (this package, from its LocalState)",
+                     "MeglerApp.one.app", "shared/apps/one.app", "Folders: the install folder on ", ", the shared folder on "):
             check(line in summary, "summary.txt does not say " + repr(line))
         print("zipfile: %d entries, %d bytes; summary.txt:\n%s" % (len(names), archive.stat().st_size, summary))
 

@@ -82,7 +82,7 @@ public class ClassPathURLStreamHandler extends Handler {
     // Megler: any library an APK has, stored or deflated. DexPathList asks this before it gives a library's path inside an
     // APK ("apk!/lib/<abi>/<name>.so"), as Android loads one from there only if it is stored; Megler's linker reads a
     // deflated one as well. Google Play services' libraries are deflated (libconscrypt_gmscore_jni.so, Cronet's), and
-    // under ART the apps that use them found none: Authenticator saw no network (Anuwp 0.1.0.248).
+    // under ART the apps that use them found none: Authenticator saw no network (Starkka15's Anuwp 0.1.0.248).
     ZipEntry entry = jarFile.getEntry(entryName);
     return entry != null;
   }

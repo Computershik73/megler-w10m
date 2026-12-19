@@ -1,15 +1,12 @@
-# Anuwp
+# Megler
 
-**Android apps on Windows 10 Mobile, run by Android's own runtime.**
-Anuwp is a fork of Computershik's [Megler](https://github.com/Computershik73/megler-w10m): Megler's loader, C library,
-Android framework, graphics, sound and Google services stay its back end, and the apps' Java is run by Android 9's own
-runtime, ART, in place of Megler's own Java VM ([docs/ART-PLAN.md](docs/ART-PLAN.md)). Nothing is emulated and no Android
-system boots: an app's own code runs directly on the device's processor, inside an ordinary Windows app.
-
-Where the rest of this README says Megler, it means that back end, Megler as Computershik made it, unless it says Anuwp.
+**Android apps on Windows: Windows 10 Mobile phones, Windows 10 and 11 PCs, Windows RT tablets and the Xbox.**
+Megler runs an Android app's own code directly on the device's processor, inside an ordinary Windows app. Nothing is
+emulated and no Android system boots: Megler stands in for Android around the app -- its linker and C library, its
+Java runtime and framework, its graphics, its sound, its Google services -- and answers each call with Windows' own.
 
 <p align="center">
-  <a href="https://github.com/Starkka15/anuwp/releases/latest"><b>⬇ Download the latest release</b></a>
+  <a href="https://github.com/Computershik73/megler-w10m/releases/latest"><b>⬇ Download the latest release</b></a>
   &nbsp;·&nbsp;
   <a href="https://megler-reports.github.io/"><b>Which apps work: the compatibility table</b></a>
   &nbsp;·&nbsp;
@@ -18,23 +15,23 @@ Where the rest of this README says Megler, it means that back end, Megler as Com
 
 ## Download
 
-Every build is on [the latest release](https://github.com/Starkka15/anuwp/releases/latest) (all of them:
-[Releases](https://github.com/Starkka15/anuwp/releases)). Take the package for your device and `Anuwp.cer`
+Every build is on [the latest release](https://github.com/Computershik73/megler-w10m/releases/latest) (all of them:
+[Releases](https://github.com/Computershik73/megler-w10m/releases)). Take the package for your device and `Megler.cer`
 from the same release:
 
 | Your device | Package | Android code it runs |
 |---|---|---|
-| A Windows 10 Mobile phone (1703, 10.0.15063, and later) | `Anuwp_<version>_ARM.appx` | `armeabi-v7a` |
-| A Lumia 950 or 950 XL on Windows 10 Mobile's ARM64 builds (15254) | `Anuwp_<version>_ARM64.appx` | `arm64-v8a` |
-| A Windows 10 or 11 PC, x64 | `Anuwp_<version>_x64.appx` | `x86_64` |
-| A Windows 10 or 11 PC, ARM64 (Snapdragon and others) | `Anuwp_<version>_ARM64.appx` | `arm64-v8a` |
-| A Windows 10 or 11 PC, 32-bit x86 | `Anuwp_<version>_x86.appx` | `x86` |
-| Windows RT's tablets and Lumias on desktop Windows 10 for ARM (10.0.15035) | `Anuwp_<version>_RT_ARM.appx` | `armeabi-v7a` |
-| An Xbox One or Series X\|S in Developer Mode | `Anuwp_<version>_Xbox_x64.appx` | `x86_64` |
+| A Windows 10 Mobile phone (1703, 10.0.15063, and later) | `Megler_<version>_ARM.appx` | `armeabi-v7a` |
+| A Lumia 950 or 950 XL on Windows 10 Mobile's ARM64 builds (15254) | `Megler_<version>_ARM64.appx` | `arm64-v8a` |
+| A Windows 10 or 11 PC, x64 | `Megler_<version>_x64.appx` | `x86_64` |
+| A Windows 10 or 11 PC, ARM64 (Snapdragon and others) | `Megler_<version>_ARM64.appx` | `arm64-v8a` |
+| A Windows 10 or 11 PC, 32-bit x86 | `Megler_<version>_x86.appx` | `x86` |
+| Windows RT's tablets and Lumias on desktop Windows 10 for ARM (10.0.15035) | `Megler_<version>_RT_ARM.appx` | `armeabi-v7a` |
+| An Xbox One or Series X\|S in Developer Mode | `Megler_<version>_Xbox_x64.appx` | `x86_64` |
 
 Each package has everything it needs: Google Play Store, Google Play services and microG included.
 [docs/START.md](docs/START.md) says on one page what a phone, a PC or an Xbox needs before the first app runs (developer
-mode, the interop unlock on a phone, trusting `Anuwp.cer`) and what each code Windows shows then means. After that,
+mode, the interop unlock on a phone, trusting `Megler.cer`) and what each code Windows shows then means. After that,
 Megler updates itself from these releases (Settings › Updates), downloading only what changed.
 
 **Which apps work** is on the compatibility table, **https://megler-reports.github.io/**: reports sent from Megler
@@ -89,7 +86,7 @@ how it works.
 - **In eight languages**: English, Russian, German, Spanish, Portuguese (Brazil), French, Vietnamese and Chinese
   (Simplified) ([docs/I18N.md](docs/I18N.md)).
 - **Updates over the air** from GitHub's releases, in part where only some of the package changed; or from a package
-  copied into `Pictures\Anuwp` ([docs/RELEASES.md](docs/RELEASES.md)).
+  copied into `Pictures\Megler` ([docs/RELEASES.md](docs/RELEASES.md)).
 
 ## How it works
 
@@ -251,7 +248,7 @@ release's packages are named.
 
 ## On the phone
 
-The phone must be fully interop-unlocked, in Developer mode, and trust the package's certificate (`Anuwp.cer`).
+The phone must be fully interop-unlocked, in Developer mode, and trust the package's certificate (`Megler.cer`).
 Fully: the basic unlock grants `codeGeneration`, without which no Android code runs; the capability part of it -- in
 Interop Tools › Unlock, **Interop/Cap Unlock** and **New Capability Engine Unlock**, then a restart -- grants
 `packageManagement`, without which Windows refuses every package Megler installs, the apps' own and its own updates
@@ -259,7 +256,7 @@ Interop Tools › Unlock, **Interop/Cap Unlock** and **New Capability Engine Unl
 
 The first time, open the package in the phone's file manager, which hands it to Windows's App Installer, or install it
 from a PC through the phone's Device Portal (`python tools/phone.py install`). After that Megler updates itself: from
-GitHub (Settings › Updates), or from a newer package copied with its `Anuwp.cer` into the phone's `Pictures\Anuwp`
+GitHub (Settings › Updates), or from a newer package copied with its `Megler.cer` into the phone's `Pictures\Megler`
 folder, which it installs when it starts. Megler installs its updates and the apps' packages through Windows's
 deployment engine and asks the Device Portal nothing. Then, in Megler:
 
@@ -270,36 +267,39 @@ deployment engine and asks the Device Portal nothing. Then, in Megler:
 
 **Device › Probe** and **Device › Self-test** check what this phone allows and run the core's tests on it; the **Log**
 says what each app does, and its **Save All Logs** puts Megler's and every app's logs into one ZIP in
-`Pictures\Anuwp\logs`, for a problem report: the phone's file manager and a PC over USB find it there, and Share
+`Pictures\Megler\logs`, for a problem report: the phone's file manager and a PC over USB find it there, and Share
 sends it ([docs/STATUS.md](docs/STATUS.md), "Logs"). **Send All Logs** beside it, or **Report How It Works** on an
 app's page, sends a report to [the compatibility table](https://megler-reports.github.io/).
 
 ## On a PC
 
-Developer mode (or Sideload apps), then `Anuwp.cer` trusted for the machine once, as an administrator:
+Developer mode (or Sideload apps), then `Megler.cer` trusted for the machine once, as an administrator:
 
 ```powershell
-Import-Certificate -FilePath .\Anuwp.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\Megler.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
-Then open the `.appx` (App Installer) or `Add-AppxPackage .\Anuwp_<version>_x64.appx`. The first time Megler installs
+Then open the `.appx` (App Installer) or `Add-AppxPackage .\Megler_<version>_x64.appx`. The first time Megler installs
 an app of its own, Windows asks for the apps' certificate that Megler makes on this PC to be trusted too: the app's page
 offers the command. [docs/START.md](docs/START.md) has every step and error code, [docs/DESKTOP.md](docs/DESKTOP.md) the
 details; Windows RT's tablets are in [docs/RT.md](docs/RT.md).
 
 ## On an Xbox
 
-An Xbox in Developer Mode takes `Anuwp_<version>_Xbox_x64.appx`, installed from a PC through the console's Device
+An Xbox in Developer Mode takes `Megler_<version>_Xbox_x64.appx`, installed from a PC through the console's Device
 Portal. There Megler installs the apps' packages and its own updates through that portal, as DesktopMode_uwp's
 installer does on a console, and has to be let reach it after every start of the console:
 [docs/XBOX.md](docs/XBOX.md) says how, and what is not checked on a console yet.
 
-## Authors
+## Author
 
-Anuwp is Megler with Android's own runtime: made by Starkka15, on Megler, which Computershik makes
-([Megler on GitHub](https://github.com/Computershik73/megler-w10m)). The Java framework in `core/framework` comes from
-another project (GPL-2.0-or-later) and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framework/NOTICE)
-says. Anuwp asks for no money.
+Megler is made by Computershik. The Java framework in `core/framework` comes from another project (GPL-2.0-or-later)
+and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framework/NOTICE) says.
+
+- [Profile on 4pda](https://4pda.to/forum/index.php?showuser=4458524)
+- [Telegram channel @cmplog](https://t.me/cmplog)
+- [Donate](https://pay.cloudtips.ru/p/83821e32) (within the CIS for now; from outside the CIS, send a message to the
+  Telegram channel)
 
 ## Thanks
 

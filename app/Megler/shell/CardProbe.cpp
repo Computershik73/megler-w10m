@@ -554,7 +554,7 @@ void start() {
                 winrt::init_apartment(winrt::apartment_type::multi_threaded);
             } catch (...) {
             }
-            // (The flag may come from Pictures\Anuwp\diag\<name>\flags, put in place by picturesDiag's thread.)
+            // (The flag may come from Pictures\Megler\diag\<name>\flags, put in place by picturesDiag's thread.)
             picturesDiag::waitForFlags();
             if (!files::exists(platform::localStateDirectory() + L"\\flags\\probe-card")) return;
             if (appPackage::isSingleApp())

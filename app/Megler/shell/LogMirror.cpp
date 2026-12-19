@@ -233,7 +233,7 @@ std::wstring identity() {
     try {
         return std::wstring(winrt::Windows::ApplicationModel::Package::Current().Id().Name());
     } catch (...) {
-        return L"Anuwp";
+        return L"Megler";
     }
 }
 
@@ -317,7 +317,7 @@ void removeUninstalled(const std::vector<appPackage::InstalledApp>& installed) {
     const std::wstring logs = root();
     if (logs.empty() || appPackage::isSingleApp()) return;
     int removed = 0, left = 0;
-    for (const auto& name : files::listFolders(logs, L"AnuwpApps.*")) {
+    for (const auto& name : files::listFolders(logs, L"MeglerApp.*")) {
         const std::string identityName = narrow(name);
         if (std::any_of(installed.begin(), installed.end(), [&](const appPackage::InstalledApp& a) { return a.identity == identityName; }))
             continue;

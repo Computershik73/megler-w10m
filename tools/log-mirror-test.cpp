@@ -200,13 +200,13 @@ int wmain(int argc, wchar_t** argv) {
     check(gLog.find("was gone: begun again") != std::string::npos, "... and the log says so");
 
     // 6. removeUninstalled: an uninstalled app's folder goes, the listed one's and Megler's stay.
-    files::makeDirectories(gRoot + L"\\shared\\logs\\AnuwpApps.gone.app");
-    files::write(gRoot + L"\\shared\\logs\\AnuwpApps.gone.app\\megler.log", "x");
-    files::makeDirectories(gRoot + L"\\shared\\logs\\AnuwpApps.kept.app");
-    files::write(gRoot + L"\\shared\\logs\\AnuwpApps.kept.app\\megler.log", "x");
-    logMirror::removeUninstalled({{"AnuwpApps.kept.app", "0.1.0.999", "AnuwpApps.kept.app_0.1.0.999_x64__7p434m16tbgc6"}});
-    check(!files::exists(gRoot + L"\\shared\\logs\\AnuwpApps.gone.app"), "an uninstalled app's folder goes");
-    check(files::exists(gRoot + L"\\shared\\logs\\AnuwpApps.kept.app\\megler.log"), "an installed app's folder stays");
+    files::makeDirectories(gRoot + L"\\shared\\logs\\MeglerApp.gone.app");
+    files::write(gRoot + L"\\shared\\logs\\MeglerApp.gone.app\\megler.log", "x");
+    files::makeDirectories(gRoot + L"\\shared\\logs\\MeglerApp.kept.app");
+    files::write(gRoot + L"\\shared\\logs\\MeglerApp.kept.app\\megler.log", "x");
+    logMirror::removeUninstalled({{"MeglerApp.kept.app", "0.1.0.999", "MeglerApp.kept.app_0.1.0.999_x64__7p434m16tbgc6"}});
+    check(!files::exists(gRoot + L"\\shared\\logs\\MeglerApp.gone.app"), "an uninstalled app's folder goes");
+    check(files::exists(gRoot + L"\\shared\\logs\\MeglerApp.kept.app\\megler.log"), "an installed app's folder stays");
     check(files::exists(mirror + L"\\megler.log"), "Megler's own folder stays");
 
     // 4, the next start: the big run's last 16 MB, from a line's beginning, after a line saying what was left out. (A start

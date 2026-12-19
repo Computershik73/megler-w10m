@@ -3,7 +3,7 @@
  *
  * Everything Megler's manifest says stays, its capabilities, dependencies, entry point and the publisher cache folder
  * among them, so that an app's package runs Megler as Megler runs; what makes it a package of its own is changed:
- *   - Identity's Name: "AnuwpApps." and the Android package, which has only letters, digits, '.' and '_' (Android's rule),
+ *   - Identity's Name: "MeglerApp." and the Android package, which has only letters, digits, '.' and '_' (Android's rule),
  *     '_' made '-' (an identity name has no '_'), always 50 characters long, the most a name may have: one longer is cut
  *     and given a hash of the whole at its end, one shorter is filled with a dot and a hash of the package (its
  *     resources.pri is made from one for a placeholder as long, mg_appx_pri.c);
@@ -39,7 +39,7 @@ bool mg_appx_app_identity(const char *android_package, char *out, size_t outlen)
     size_t n = 0;
     const char *s;
     if (!android_package[0] || outlen < 51) return false;
-    memcpy(name, "AnuwpApps.", 10);
+    memcpy(name, "MeglerApp.", 10);
     n = 10;
     for (s = android_package; *s && n < sizeof(name) - 1; s++) {
         char c = *s;
@@ -49,7 +49,7 @@ bool mg_appx_app_identity(const char *android_package, char *out, size_t outlen)
     }
     name[n] = 0;
     if (*s || n > 50) {
-        /* Cut to 41 and a hash of the whole: "AnuwpApps.com.example.a-very-long-nam.1a2b3c4d" */
+        /* Cut to 41 and a hash of the whole: "MeglerApp.com.example.a-very-long-nam.1a2b3c4d" */
         if (name[40] == '.') name[40] = '-';
         snprintf(name + 41, sizeof(name) - 41, ".%08x", (unsigned)(fnv64(android_package, 0xcbf29ce484222325ull) >> 32));
     } else if (n < 50) {
@@ -239,7 +239,7 @@ static const struct {
 unsigned mg_appx_capabilities(const char *const *permissions, int count, bool sms_retriever)
 {
     /*
-     * The pictures library in every package, as Megler's own: its diagnosis folder, Pictures\Anuwp\diag (shell/PicturesDiag.h),
+     * The pictures library in every package, as Megler's own: its diagnosis folder, Pictures\Megler\diag (shell/PicturesDiag.h),
      * is reached through it, and an app saves its own pictures to the shared storage's Pictures and DCIM without asking on
      * Android 10 and later (MediaStore), which are the phone's Pictures and Camera Roll only through it.
      */

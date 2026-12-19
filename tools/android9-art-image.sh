@@ -1,5 +1,5 @@
 #!/bin/bash
-# ART's boot image for Anuwp (docs/ART-PLAN.md, part 3): the boot class path compiled ahead of time by Android 9's own
+# ART's boot image for Megler (docs/ART-PLAN.md, part 3): the boot class path compiled ahead of time by Android 9's own
 # dex2oat (libdex2oat.so, tools/android9-art.sh) run under Megler in WSL under qemu-arm (mg_tests --dex2oat), into
 # build/android9/image/arm: boot.art (the classes, laid out as the runtime's heap has them), boot.oat (their code) and
 # boot.vdex (the DEX they come from). tools/dvm-android-root.sh puts them in the Android root as framework/arm, where

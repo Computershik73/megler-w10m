@@ -83,13 +83,13 @@ void placeFlags(StorageFolder const& folder) {
     for (const auto& name : off) {
         wanted.erase(name);
         if (files::remove(dir + L"\\" + name))
-            shellLog::write("diag: the flag " + narrow(name) + " is off: Pictures\\Anuwp\\diag's flags-off names it");
+            shellLog::write("diag: the flag " + narrow(name) + " is off: Pictures\\Megler\\diag's flags-off names it");
     }
     std::string text;
     const std::set<std::wstring> before = files::read(record, text) ? lines(text) : std::set<std::wstring>();
     for (const auto& name : before)
         if (!wanted.count(name) && files::remove(dir + L"\\" + name))
-            shellLog::write("diag: the flag " + narrow(name) + " is off: Pictures\\Anuwp\\diag names it no longer");
+            shellLog::write("diag: the flag " + narrow(name) + " is off: Pictures\\Megler\\diag names it no longer");
     std::string ours, said;
     for (const auto& name : wanted) {
         const std::wstring path = dir + L"\\" + name;
@@ -101,7 +101,7 @@ void placeFlags(StorageFolder const& folder) {
     }
     if (ours.empty()) files::remove(record);
     else files::write(record, ours);
-    if (!said.empty()) shellLog::write("diag: flags from Pictures\\Anuwp\\diag: " + said);
+    if (!said.empty()) shellLog::write("diag: flags from Pictures\\Megler\\diag: " + said);
 }
 
 /// A file of LocalState copied into the folder: the first time as a new file, then written over in place. A file replaced every
@@ -131,9 +131,9 @@ void copyOut(StorageFolder const& folder, const wchar_t* name) {
         auto file = StorageFile::GetFileFromPathAsync(path).get();
         file.CopyAsync(folder, name, NameCollisionOption::ReplaceExisting).get();
     } catch (hresult_error const& e) {
-        if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Anuwp\\diag: " + narrow(e.message()));
+        if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Megler\\diag: " + narrow(e.message()));
     } catch (...) {
-        if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Anuwp\\diag");
+        if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Megler\\diag");
     }
 }
 
@@ -154,7 +154,7 @@ void copyPictures(StorageFolder const& folder, const std::string& package, std::
                 file.CopyAsync(folder, name, NameCollisionOption::ReplaceExisting).get();
                 copied[name] = size;
             } catch (...) {
-                if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Anuwp\\diag");
+                if (failures++ < 3) shellLog::write("diag: " + narrow(name) + " could not be copied to Pictures\\Megler\\diag");
                 copied[name] = size;
             }
         }
@@ -215,7 +215,7 @@ void placeMesa(StorageFolder const& folder) {
         said += (said.empty() ? "" : ", ") + narrow(name) + format(" (%llu bytes)", (unsigned long long)files::size(dir + L"\\" + name));
     }
     files::write(record, from);
-    shellLog::write("diag: Mesa's DLLs of Pictures\\Anuwp\\diag's " + from + " are in LocalState\\mesa now: " + said);
+    shellLog::write("diag: Mesa's DLLs of Pictures\\Megler\\diag's " + from + " are in LocalState\\mesa now: " + said);
 }
 
 /// The folder looked for and the flags put in place. Whatever goes wrong only costs the diagnosis: this runs at every start of
@@ -223,36 +223,36 @@ void placeMesa(StorageFolder const& folder) {
 StorageFolder lookAndPlace(const std::string& name) {
     StorageFolder folder{nullptr};
     try {
-        folder = child(child(child(KnownFolders::PicturesLibrary(), L"Anuwp"), L"diag"), widen(name));
+        folder = child(child(child(KnownFolders::PicturesLibrary(), L"Megler"), L"diag"), widen(name));
     } catch (hresult_error const& e) {
-        shellLog::write("diag: Pictures\\Anuwp\\diag could not be looked at: " + narrow(e.message()));
+        shellLog::write("diag: Pictures\\Megler\\diag could not be looked at: " + narrow(e.message()));
     } catch (...) {
-        shellLog::write("diag: Pictures\\Anuwp\\diag could not be looked at");
+        shellLog::write("diag: Pictures\\Megler\\diag could not be looked at");
     }
     try {
         placeFlags(folder);
     } catch (hresult_error const& e) {
-        shellLog::write("diag: the flags in Pictures\\Anuwp\\diag could not be read: " + narrow(e.message()));
+        shellLog::write("diag: the flags in Pictures\\Megler\\diag could not be read: " + narrow(e.message()));
     } catch (...) {
-        shellLog::write("diag: the flags in Pictures\\Anuwp\\diag could not be read");
+        shellLog::write("diag: the flags in Pictures\\Megler\\diag could not be read");
     }
     try {
         placeMesa(folder);
     } catch (hresult_error const& e) {
-        shellLog::write("diag: Mesa's DLLs in Pictures\\Anuwp\\diag could not be copied: " + narrow(e.message()));
+        shellLog::write("diag: Mesa's DLLs in Pictures\\Megler\\diag could not be copied: " + narrow(e.message()));
     } catch (...) {
-        shellLog::write("diag: Mesa's DLLs in Pictures\\Anuwp\\diag could not be copied");
+        shellLog::write("diag: Mesa's DLLs in Pictures\\Megler\\diag could not be copied");
     }
     return folder;
 }
 
-/// The testers' list, Pictures\Anuwp\diag\update-after.txt (shell/AfterUpdate.h), read into gList: none where it is not there
+/// The testers' list, Pictures\Megler\diag\update-after.txt (shell/AfterUpdate.h), read into gList: none where it is not there
 /// or cannot be read (64 KB at most).
 void readUpdateList() {
     List list = List::none;
     std::string text;
     try {
-        StorageFolder diag = child(child(KnownFolders::PicturesLibrary(), L"Anuwp"), L"diag");
+        StorageFolder diag = child(child(KnownFolders::PicturesLibrary(), L"Megler"), L"diag");
         auto item = diag ? diag.TryGetItemAsync(L"update-after.txt").get() : nullptr;
         if (auto file = item ? item.try_as<StorageFile>() : nullptr) {
             auto buffer = FileIO::ReadBufferAsync(file).get();
@@ -263,13 +263,13 @@ void readUpdateList() {
                         winrt::array_view<uint8_t>(reinterpret_cast<uint8_t*>(&text[0]), reinterpret_cast<uint8_t*>(&text[0]) + text.size()));
                 list = List::read;
             } else {
-                shellLog::write(format("update after: Pictures\\Anuwp\\diag\\update-after.txt is too big (%u bytes): passed over", unsigned(buffer.Length())));
+                shellLog::write(format("update after: Pictures\\Megler\\diag\\update-after.txt is too big (%u bytes): passed over", unsigned(buffer.Length())));
             }
         }
     } catch (hresult_error const& e) {
-        shellLog::write("update after: Pictures\\Anuwp\\diag\\update-after.txt could not be read: " + narrow(e.message()));
+        shellLog::write("update after: Pictures\\Megler\\diag\\update-after.txt could not be read: " + narrow(e.message()));
     } catch (...) {
-        shellLog::write("update after: Pictures\\Anuwp\\diag\\update-after.txt could not be read");
+        shellLog::write("update after: Pictures\\Megler\\diag\\update-after.txt could not be read");
     }
     std::lock_guard<std::mutex> lock(gMutex);
     gList = list;
@@ -308,7 +308,7 @@ void start() {
         // (After the flags: an app's run waits for those, nobody for the list but Megler's Update All by itself.)
         if (name == "megler") readUpdateList();
         if (!folder) return;
-        shellLog::write("diag: Pictures\\Anuwp\\diag\\" + name + " asks for this package's log: it is copied there every 10 s");
+        shellLog::write("diag: Pictures\\Megler\\diag\\" + name + " asks for this package's log: it is copied there every 10 s");
         shellLog::flush();
         copyOut(folder, L"megler.prev.log");
         std::map<std::wstring, uint64_t> pictures, checks, mesa;

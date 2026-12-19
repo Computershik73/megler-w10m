@@ -167,8 +167,8 @@ on 15035), and a Windows without IsWow64Process2 is older than 1709, the first o
 On the device (from the guides above and [Open-RT's](https://open-rt.gitbook.io/open-surfacert/common/windows-10/software.md)):
 
 1. Settings > Update & security > For developers: Sideload apps (or Developer mode).
-2. `Anuwp.cer` from the release into Local Machine > Trusted People (as administrator: `certutil -addstore
-   TrustedPeople Anuwp.cer`, or the certificate's Install Certificate).
+2. `Megler.cer` from the release into Local Machine > Trusted People (as administrator: `certutil -addstore
+   TrustedPeople Megler.cer`, or the certificate's Install Certificate).
 3. The package opened in App Installer (1.0.32912.0 works on 15035, says Open-RT), or `Add-AppxPackage
    .\Megler_X.Y.Z.N_RT_ARM.appx` in PowerShell (15035's runs in Constrained Language Mode, which the cmdlet does not
    mind).
@@ -178,7 +178,7 @@ On the device (from the guides above and [Open-RT's](https://open-rt.gitbook.io/
    2027), and GitHub's TLS for the updates.
 
 The packages Megler makes of single apps are signed with a key of the device's own, whose certificate
-(`LocalState\signing\AnuwpApps.cer`) goes in Trusted People as well, as on any PC
+(`LocalState\signing\MeglerApps.cer`) goes in Trusted People as well, as on any PC
 ([PER-APP-PACKAGES.md](PER-APP-PACKAGES.md)).
 
 ## What only such a device can tell
