@@ -207,7 +207,7 @@ typedef struct sw_pixels {
 
 static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
 {
-    static volatile i32 said, said_none;
+    static volatile i32 said, said_none, said_why;
     mg_java_gfx_raster r;
     sw_pixels *p;
     mg_jvalue v;
@@ -215,10 +215,15 @@ static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
     /* Chromium hands over its own JNI reference: under ART one of ART's, made a handle here (Megler's runtime's are its
        objects already). */
     if (mg_artvm_routed()) java_canvas = mg_artvm_handle((void *)java_canvas);
-    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) return NULL;
+    /* (Why none is handed over, said once: where none ever is, Chromium draws every frame into a new Bitmap of its own.) */
+    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) {
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels was given %p, no Canvas of the runtime's: Chromium draws into a bitmap of its own", (void *)java_canvas);
+        return NULL;
+    }
     v.j = 0;
     if (!mg_dvm_get_field(java_canvas, "mNative", &v)) {
         mg_dvm_clear_pending();
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels: the Canvas has no mNative: Chromium draws into a bitmap of its own");
         return NULL;
     }
     if (!v.j || !mg_java_gfx_canvas_raster(v.j, &r)) {
