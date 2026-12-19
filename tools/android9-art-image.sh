@@ -154,6 +154,11 @@ if [ -n "$FRAMEWORK" ] && [ "$MADE" = 1 ]; then echo "$FRAMEWORK_INPUTS" > "$A9/
 # odex. The core's stamp of an app's compile names it (artvm/mg_artvm.c, compile_app), so that an update of Megler's with
 # none of these changed compiles no app again (their files' times are the new install's).
 # (By the files' names alone, not where this checkout is: two checkouts' builds of the same files name the same.)
-(cd "$A9/image/arm" && sha256sum boot.art boot.oat boot.vdex; cd ../oat/arm && sha256sum *.odex *.vdex 2>/dev/null) > "$A9/image/arm/boot.id"
+# Not boot.art: its objects' identity hash codes come from a seed of the time it was made (mirror::Object's
+# hash_code_seed), so every build of the image differs there, and a change of ART's libraries that left the image's code
+# as it was compiled every app again (0.1.0.934's against this: boot.oat, boot.vdex and the odex the same). ART itself
+# takes an app's code by the boot image's oat checksum alone (OatFileAssistant, ImageHeader::GetOatChecksum), and the
+# boot image's objects the code names are at addresses boot.oat names too.
+(cd "$A9/image/arm" && sha256sum boot.oat boot.vdex; cd ../oat/arm && sha256sum *.odex *.vdex 2>/dev/null) > "$A9/image/arm/boot.id"
 (cd "$A9/root/framework" && sha256sum megler-framework*.dex) >> "$A9/image/arm/boot.id"
 ls -la "$A9/image/arm" "$A9/image/oat/arm"
