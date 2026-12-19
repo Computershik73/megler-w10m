@@ -3571,7 +3571,29 @@ bool mg_mmap_wx_page(mg_addr address)
     return wx;
 }
 
+/*
+ * The faults fix_fault repaired, by kind (mg_mmap_fault_kinds): a page madvise gave back, touched again; a page another
+ * thread repaired meanwhile; a page of the app's this layer left decommitted, healed; a page written and run by turns,
+ * flipped (or made writable and executable at once again). The exception line of run/mg_cpu.c says them apart.
+ */
+static volatile i32 g_fixed_back, g_fixed_race, g_fixed_heal, g_fixed_wx;
+
+void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx)
+{
+    if (back) *back = (u32)g_fixed_back;
+    if (race) *race = (u32)g_fixed_race;
+    if (heal) *heal = (u32)g_fixed_heal;
+    if (wx) *wx = (u32)g_fixed_wx;
+}
+
+static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc);
+
 static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
+{
+    return fix_fault_kind(address, write, exec, pc);
+}
+
+static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
 {
     region *r;
     bool wx, rwx, back = false;
@@ -3585,13 +3607,17 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
             back = gone_back(r, block, 0x10000 < r->size - block ? 0x10000 : r->size - block) && !gone_has(r, (size_t)(page - r->base) / MG_PAGE);
         }
         mg_lock_release(&g_region_lock);
-        if (back && !exec) return true;
+        if (back && !exec) {
+            mg_atomic_add(&g_fixed_back, 1);
+            return true;
+        }
     }
     if (!back && !exec && now_accessible(page, address, write)) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 4)
             mg_info("mmap: a fault at %08x (%s) found its page there already, repaired by another thread: run again", (unsigned)address,
                     write ? "written" : "read");
+        mg_atomic_add(&g_fixed_race, 1);
         return true;
     }
     if (!back && !exec) {
@@ -3624,6 +3650,7 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
                 mg_warn("mmap: a page of the app's at %08x was %s and not marked given back (%s), %s; its last changes:%s", (unsigned)(mg_addr)page,
                         known && committed ? "committed with no access" : "not committed", write ? "written" : "read",
                         known && committed ? "given access again" : "committed again", events[0] ? events : " none kept");
+            mg_atomic_add(&g_fixed_heal, 1);
             return true;
         }
     }
@@ -3646,12 +3673,14 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
         static volatile i32 said;
         mg_icache_flush(page, MG_PAGE);
         if (!mg_atomic_xchg(&said, 1)) mg_info("mmap: library code at %p writes its own page: writable and executable at once", (void *)pc);
+        mg_atomic_add(&g_fixed_wx, 1);
         return true;
     }
     /* A page of a region that is writable and executable at once where the phone allows it, committed again (madvise) or
        made otherwise since: so again, no flip from then on. */
     if (rwx && mg_mem_protect(page, MG_PAGE, MG_PROT_RWX)) {
         mg_icache_flush(page, MG_PAGE);
+        mg_atomic_add(&g_fixed_wx, 1);
         return true;
     }
     if (exec) {
@@ -3664,9 +3693,12 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
         if (!r) mg_ld_code_unpacked(page, MG_PAGE);
         if (!mg_mem_protect(page, MG_PAGE, MG_PROT_RX)) return false;
         mg_icache_flush(page, MG_PAGE);
+        mg_atomic_add(&g_fixed_wx, 1);
         return true;
     }
-    return mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
+    if (!mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) return false;
+    mg_atomic_add(&g_fixed_wx, 1);
+    return true;
 }
 
 /*
