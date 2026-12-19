@@ -1894,6 +1894,7 @@ private:
         while (used(id)) ++id;
         touches_[pointer] = id;
         lastMoveStamp_[pointer] = 0;
+        lastMovePoint_[pointer] = position;
         if (fromWindow) fromWindow_.insert(pointer);
         else fromWindow_.erase(pointer);
         send(0, id, position);
@@ -1903,7 +1904,9 @@ private:
     /// A finger's move with the points Windows gathered since the last (GetIntermediatePoints): each one the app has not had
     /// yet, oldest first, as Android gives a MOVE's history. Windows gives the UI thread a finger's moves together where it
     /// is slow to take them -- on the Lumia 950 XL's 15254 arm64 one every 110 ms whatever the app draws -- and with only the
-    /// newest a game's camera jumped by a hundred pixels at a time.
+    /// newest a game's camera jumped by a hundred pixels at a time. A point whose time is not newer than the last one given is
+    /// still given where it moved: the touches the WP8.1 projection client injects keep one time, and every move after the
+    /// first was dropped -- a drag reached the app as a tap where it began, and no list scrolled (0.1.0.923).
     bool fingerMovedAll(uint32_t pointer, winrt::Windows::Foundation::Collections::IVector<winrt::Windows::UI::Input::PointerPoint> const& points,
                         winrt::Windows::UI::Input::PointerPoint const& current, bool fromWindow) {
         auto it = touches_.find(pointer);
@@ -1920,12 +1923,19 @@ private:
         for (const auto& f : fresh) haveCurrent = haveCurrent || f.first == current.Timestamp();
         if (!haveCurrent && current.Timestamp() > last) fresh.emplace_back(current.Timestamp(), current.Position());
         std::sort(fresh.begin(), fresh.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        if (fresh.empty()) return true;
+        Point& lastPoint = lastMovePoint_[pointer];
+        if (fresh.empty()) {
+            const Point p = current.Position();
+            if (p.X == lastPoint.X && p.Y == lastPoint.Y) return true;
+            ++movesUntimed_;
+            fresh.emplace_back(last, p);
+        }
         if (fresh.size() > 1) ++movesGathered_;
         ++movesTaken_;
         pointsGiven_ += fresh.size();
         for (const auto& f : fresh) send(1, it->second, f.second);
         last = fresh.back().first;
+        lastPoint = fresh.back().second;
         return true;
     }
 
@@ -1943,11 +1953,14 @@ private:
         touches_.erase(it);
         fromWindow_.erase(pointer);
         lastMoveStamp_.erase(pointer);
+        lastMovePoint_.erase(pointer);
         send(phase, id, position);
         if (movesTaken_ >= 50) {
-            shellLog::write(format("player: fingers' moves: %llu taken, %llu of them with points Windows gathered, %llu points given the app",
-                                   (unsigned long long)movesTaken_, (unsigned long long)movesGathered_, (unsigned long long)pointsGiven_));
-            movesTaken_ = movesGathered_ = pointsGiven_ = 0;
+            shellLog::write(format("player: fingers' moves: %llu taken, %llu of them with points Windows gathered, %llu points given the app, "
+                                   "%llu moves whose time was not newer given by where they went",
+                                   (unsigned long long)movesTaken_, (unsigned long long)movesGathered_, (unsigned long long)pointsGiven_,
+                                   (unsigned long long)movesUntimed_));
+            movesTaken_ = movesGathered_ = pointsGiven_ = movesUntimed_ = 0;
         }
         return true;
     }
@@ -2268,7 +2281,8 @@ private:
     uint32_t cornerPointer_ = 0;                // the finger last counted toward the corner's taps (cornerTap)
     bool cornerPointerKnown_ = false;
     std::map<uint32_t, uint64_t> lastMoveStamp_; // the newest point of each finger given the app (fingerMovedAll)
-    uint64_t movesTaken_ = 0, movesGathered_ = 0, pointsGiven_ = 0;
+    std::map<uint32_t, Point> lastMovePoint_;    // where that point was: a move of no newer time is given where it moved
+    uint64_t movesTaken_ = 0, movesGathered_ = 0, pointsGiven_ = 0, movesUntimed_ = 0;
     std::set<int> axesNoted_;                   // the display's rotations noteInputAxes has said Windows' axes for
     int traceInputAxes_ = -1;
     std::set<uint32_t> fromWindow_;             // fingers taken from the window itself (wireWindowTouches), not the touch layer
