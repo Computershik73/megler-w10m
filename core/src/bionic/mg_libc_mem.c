@@ -91,7 +91,7 @@ static size_t host_usable(size_t u)
 #pragma intrinsic(_ReturnAddress)
 #define CALLER() _ReturnAddress()
 #else
-#define CALLER() __builtin_return_address(0)
+#define CALLER() MG_HOST_CALLER()
 #endif
 
 #define GUARD 64

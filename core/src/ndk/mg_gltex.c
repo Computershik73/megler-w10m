@@ -2097,9 +2097,115 @@ static void w_image_3d(u32 target, i32 level, i32 internal, i32 w, i32 h, i32 d,
     h_image_3d(target, level, internal, w, h, d, border, format, type, pixels);
 }
 
+/* ---------------------------------------------- ETC where the GPU has none
+ *
+ * iOS's OpenGL ES 2 -- PowerVR SGX, every iOS device before the A7 -- has no ETC at all, and ETC1 is the one compressed
+ * format every Android GPU has, so it is what Android games ship. Where this OpenGL names neither ETC1
+ * (GL_OES_compressed_ETC1_RGB8_texture) nor is OpenGL ES 3, an ETC level is decoded here, a block at a time, and given
+ * as plain pixels: RGB 565 for the opaque formats (two bytes a pixel, against half a byte in the APK; ETC1's colours lose
+ * little), RGBA8 for those with alpha. A format always goes as the same pair, so that a part of a level matches the level
+ * it goes into. On OpenGL ES 3 without the ETC1 extension (iOS 7 on an A7), an ETC1 level goes as ETC2 RGB8, of which
+ * ETC1's blocks are a part, under that name: no decoding.
+ */
+#define GL_VERSION_ 0x1F02
+#define GL_UNPACK_ALIGNMENT_ 0x0CF5
+#define GL_RGB_ 0x1907
+#define GL_UNSIGNED_SHORT_5_6_5_ 0x8363
+
+static int g_etc_native = -1;          /* 0: no ETC; 1: ETC1 by its own name; 2: OpenGL ES 3's ETC2 */
+static int g_etc1_named = -1;          /* whether this OpenGL names ETC1 itself */
+
+static int etc_gpu(void)
+{
+    const char *ext, *version;
+#if !defined(__APPLE__)
+    /* Elsewhere ANGLE has ETC of its own, and what it does with it is decided above. */
+    return 2;
+#endif
+    if (g_etc_native >= 0) return g_etc_native;
+    ext = h_get_string ? (const char *)h_get_string(GL_EXTENSIONS) : NULL;
+    version = h_get_string ? (const char *)h_get_string(GL_VERSION_) : NULL;
+    /* (No string at all: the tests' stand-in, or no context: taken to have everything, as before this existed.) */
+    if (!ext || !version) return 2;
+    g_etc1_named = has_word(ext, "GL_OES_compressed_ETC1_RGB8_texture") ? 1 : 0;
+    g_etc_native = strstr(version, "OpenGL ES 3") ? 2 : g_etc1_named ? 1 : 0;
+    if (g_etc_native < 2)
+        mg_info("textures: this OpenGL ES (%s) has %s: ETC levels are decoded here and given as RGB 565, or RGBA8 with alpha", version,
+                g_etc_native ? "ETC1 and no ETC2" : "no ETC");
+    return g_etc_native;
+}
+
+/* Whether an ETC format goes as plain pixels here (0x9270-0x9273, R11 and RG11, are left as they are: nothing decodes them). */
+static bool etc_as_pixels(u32 internal)
+{
+    if (!is_etc(internal) || (internal >= 0x9270 && internal <= 0x9273)) return false;
+    return internal == 0x8D64 ? etc_gpu() == 0 : etc_gpu() < 2;
+}
+
+/* ETC1 under ETC2 RGB8's name, where OpenGL ES 3 does not name ETC1 itself; else the format as it is. */
+static u32 etc1_as(u32 internal) { return internal == 0x8D64 && etc_gpu() == 2 && g_etc1_named == 0 ? 0x9274 : internal; }
+
+/* An ETC level of w x h decoded: RGBA8 when the format has alpha, else RGB 565, rows of exactly w pixels. NULL when the size is not the blocks'. */
+static u8 *etc_decoded(u32 format, const void *data, i32 size, i32 w, i32 h, bool *alpha)
+{
+    u32 bw = ((u32)w + 3) / 4, bh = ((u32)h + 3) / 4, bb = etc_block_bytes(format), bx, by, px_size;
+    const u8 *in = (const u8 *)data;
+    u8 *out, px[16][4];
+    *alpha = etc_alpha(format);
+    px_size = *alpha ? 4 : 2;
+    if (!in || w <= 0 || h <= 0 || size < 0 || (u32)size < bw * bh * bb) return NULL;
+    out = (u8 *)malloc((size_t)w * (size_t)h * px_size);
+    if (!out) return NULL;
+    for (by = 0; by < bh; by++)
+        for (bx = 0; bx < bw; bx++, in += bb) {
+            u32 i, j;
+            if (!mg_gltex_etc_decode(format, in, px)) memset(px, 0, sizeof(px));
+            for (j = 0; j < 4 && by * 4 + j < (u32)h; j++)
+                for (i = 0; i < 4 && bx * 4 + i < (u32)w; i++) {
+                    const u8 *c = px[j * 4 + i];
+                    u8 *o = out + ((size_t)(by * 4 + j) * (size_t)w + bx * 4 + i) * px_size;
+                    if (*alpha) {
+                        memcpy(o, c, 4);
+                    } else {
+                        u16 v = (u16)(((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3));
+                        memcpy(o, &v, 2);
+                    }
+                }
+        }
+    return out;
+}
+
+/* A level (or a part of one, `part`) of ETC given as plain pixels. */
+static void etc_pixels(u32 target, i32 level, u32 format, bool part, i32 x, i32 y, i32 w, i32 h, i32 size, const void *data)
+{
+    static volatile i32 said;
+    bool alpha = etc_alpha(format);
+    u8 *px = T.unpack_buffer ? NULL : etc_decoded(format, data, size, w, h, &alpha);
+    i32 old_alignment = 4;
+    if (!px && data) {
+        if (mg_atomic_add(&said, 1) <= 6) mg_warn("textures: an ETC level %dx%d (format 0x%x, %d bytes) could not be decoded; it is left blank", w, h, format, size);
+        if (part) return;
+    }
+    if (!part) held_level(target, level, (u64)w * (u64)h * (alpha ? 4u : 2u));
+    if (h_get_integerv) h_get_integerv(GL_UNPACK_ALIGNMENT_, &old_alignment);
+    if (h_pixel_storei) h_pixel_storei(GL_UNPACK_ALIGNMENT_, 1);
+    if (part)
+        h_sub_image_2d(target, level, x, y, w, h, alpha ? GL_RGBA : GL_RGB_, alpha ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_6_5_, px);
+    else
+        h_image_2d(target, level, alpha ? GL_RGBA : GL_RGB_, w, h, 0, alpha ? GL_RGBA : GL_RGB_, alpha ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_6_5_, px);
+    if (h_pixel_storei) h_pixel_storei(GL_UNPACK_ALIGNMENT_, old_alignment);
+    free(px);
+}
+
 static void w_compressed_2d(u32 target, i32 level, u32 internal, i32 w, i32 h, i32 border, i32 size, const void *data)
 {
     etc_way way = { ETC_ASIS, 0, false };
+    if (etc_as_pixels(internal) && h_image_2d) {
+        if (target == GL_TEXTURE_2D) needs_plain(bound_now(), "glCompressedTexImage2D");
+        etc_pixels(target, level, internal, false, 0, 0, w, h, size, data);
+        return;
+    }
+    internal = etc1_as(internal);
     if (target == GL_TEXTURE_2D) needs_plain(bound_now(), "glCompressedTexImage2D");
     if (is_astc(internal) && astc_decoded()) {
         dec_send(target, level, internal, false, false, 0, 0, 0, w, h, 1, border, size, data);
@@ -2124,6 +2230,11 @@ static void w_compressed_2d(u32 target, i32 level, u32 internal, i32 w, i32 h, i
 static void w_compressed_sub_2d(u32 target, i32 level, i32 x, i32 y, i32 w, i32 h, u32 format, i32 size, const void *data)
 {
     etc_way way;
+    if (etc_as_pixels(format) && h_sub_image_2d) {
+        etc_pixels(target, level, format, true, x, y, w, h, size, data);
+        return;
+    }
+    format = etc1_as(format);
     if (is_astc(format) && astc_decoded()) {
         dec_send(target, level, format, true, false, x, y, 0, w, h, 1, 0, size, data);
         return;
@@ -2388,6 +2499,7 @@ void mg_gltex_forget_host(void)
     g_can_pack = -1;
     g_can_pack_srgb = g_has_dxt5 = g_etc_lossy = 0;
     g_astc_native = g_etc1_native = -1;
+    g_etc_native = g_etc1_named = -1;
     g_astc_host = 0;
 }
 
@@ -2420,6 +2532,7 @@ void mg_gltex_reset(void)
     h_get_stringi = NULL;
     g_hosted = false;
     g_astc_native = g_astc_off = g_etc1_native = -1;
+    g_etc_native = g_etc1_named = -1;
     g_astc_host = 0;
     g_trace_tex = -1;
     g_trace_tex_lines = 0;

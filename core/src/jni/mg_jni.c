@@ -2863,7 +2863,8 @@ static const mg_sym g_tab_jni[] = {
     MG_END
 };
 
-#define SLOT(i, f) g_env_table[i] = (void *)(f)
+/* Each as the address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9). */
+#define SLOT(i, f) g_env_table[i] = mg_host_entry((void *)(f))
 #define SLOT3(i, base) SLOT(i, base), SLOT(i + 1, base##V), SLOT(i + 2, base##A)
 
 void mg_jni_init(void)
@@ -2934,11 +2935,11 @@ void mg_jni_init(void)
     SLOT(224, m_j_GetStringChars); SLOT(225, m_j_ReleaseStringChars); SLOT(226, m_j_NewWeakGlobalRef); SLOT(227, m_j_DeleteWeakGlobalRef); SLOT(228, m_j_ExceptionCheck);
     SLOT(229, m_j_NewDirectByteBuffer); SLOT(230, m_j_GetDirectBufferAddress); SLOT(231, m_j_GetDirectBufferCapacity); SLOT(232, m_j_GetObjectRefType);
 
-    g_vm_table[3] = (void *)vm_Destroy;
-    g_vm_table[4] = (void *)vm_Attach;
-    g_vm_table[5] = (void *)vm_Detach;
-    g_vm_table[6] = (void *)vm_GetEnv;
-    g_vm_table[7] = (void *)vm_AttachAsDaemon;
+    g_vm_table[3] = mg_host_entry((void *)vm_Destroy);
+    g_vm_table[4] = mg_host_entry((void *)vm_Attach);
+    g_vm_table[5] = mg_host_entry((void *)vm_Detach);
+    g_vm_table[6] = mg_host_entry((void *)vm_GetEnv);
+    g_vm_table[7] = mg_host_entry((void *)vm_AttachAsDaemon);
 
     /* (After the tables are whole: each slot then points to its stub, which an app may hook, as ART's functions.) */
     if (stubs_make()) {

@@ -19,14 +19,6 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout, volati
 
 static uintptr_t g_stack_chk_guard;
 
-/* (This function's return address: MSVC's intrinsic where GCC's and clang's builtin is not.) */
-#ifdef _MSC_VER
-#include <intrin.h>
-#define MG_RETURN_ADDRESS() _ReturnAddress()
-#else
-#define MG_RETURN_ADDRESS() __builtin_return_address(0)
-#endif
-
 /* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
 static void g_stack_chk_fail(void)
 {
@@ -213,7 +205,7 @@ static void g__exit(int status) { exit_now(status, "_exit"); }
 #pragma intrinsic(_ReturnAddress)
 #define ABORT_CALLER() ((mg_addr)_ReturnAddress())
 #else
-#define ABORT_CALLER() ((mg_addr)__builtin_return_address(0))
+#define ABORT_CALLER() ((mg_addr)MG_HOST_CALLER())
 #endif
 
 static void g_abort(void)
@@ -899,7 +891,7 @@ static MG_THREAD_LOCAL mg_addr t_syscall_site;
 #pragma intrinsic(_ReturnAddress)
 #define SYSCALL_CALLER() _ReturnAddress()
 #else
-#define SYSCALL_CALLER() __builtin_return_address(0)
+#define SYSCALL_CALLER() MG_HOST_CALLER()
 #endif
 
 /*

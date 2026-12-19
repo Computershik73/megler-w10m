@@ -1207,10 +1207,10 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
                      MG_GUEST_ABI, others[0] ? others : info->abis[0], MG_GUEST_ABI);
 #else
         if (in_parts)
-            snprintf(info->reason, sizeof(info->reason), "This app has no 32-bit ARM code: the bundle it came in has native code for %s only. Windows 10 Mobile is a 32-bit system and cannot run it; look for a version of the app that still includes armeabi-v7a.",
+            snprintf(info->reason, sizeof(info->reason), "This app has no 32-bit ARM code: the bundle it came in has native code for %s only. " MG_SYSTEM_32BIT " and cannot run it; look for a version of the app that still includes armeabi-v7a.",
                      others[0] ? others : info->abis[0]);
         else
-            snprintf(info->reason, sizeof(info->reason), "This APK has no 32-bit ARM code (only %s). Windows 10 Mobile is a 32-bit system and cannot run it; look for a version of the app that still includes armeabi-v7a.",
+            snprintf(info->reason, sizeof(info->reason), "This APK has no 32-bit ARM code (only %s). " MG_SYSTEM_32BIT " and cannot run it; look for a version of the app that still includes armeabi-v7a.",
                      any64 ? "arm64-v8a" : info->abis[0]);
 #endif
     } else if (!info->supported) {

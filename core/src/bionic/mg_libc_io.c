@@ -1724,7 +1724,11 @@ static char *synthetic(const char *g, size_t *size)
     } else if (!strcmp(g, "/proc/sys/kernel/random/boot_id") || !strcmp(g, "/proc/sys/kernel/random/uuid")) {
         kernel_uuid(&t, !strcmp(g, "/proc/sys/kernel/random/boot_id"));
     } else if (!strcmp(g, "/proc/version")) {
+#if defined(__APPLE__)
+        tb_add(&t, "Linux version 4.4.0-megler (megler@ios) #1 SMP PREEMPT\n");
+#else
         tb_add(&t, "Linux version 4.4.0-megler (megler@w10m) #1 SMP PREEMPT\n");
+#endif
     } else if (!strcmp(g, "/sys/devices/system/cpu/possible") || !strcmp(g, "/sys/devices/system/cpu/present") ||
                !strcmp(g, "/sys/devices/system/cpu/online")) {
         cpu_list(&t, cpus);
@@ -2371,7 +2375,7 @@ static void file_said(const char *what, const char *path, long result, const voi
 #pragma intrinsic(_ReturnAddress)
 #define FILE_CALLER() _ReturnAddress()
 #else
-#define FILE_CALLER() __builtin_return_address(0)
+#define FILE_CALLER() MG_HOST_CALLER()
 #endif
 #define FILE_SAID(what, path, result) file_said(what, path, (long)(result), FILE_CALLER())
 

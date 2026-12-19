@@ -68,7 +68,8 @@ BT="$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}"
 NDK="${MEGLER_NDK:-$USERPROFILE/Documents/android-ndk-r21e}"
 NDKCC="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
 JAR="$SDK/platforms/android-29/android.jar"
-APPS="$ROOT/core/tests/app"
+# (MEGLER_TEST_APPS: another folder of apps, laid out the same: the iOS shell's own, app/ios-tests.)
+APPS="${MEGLER_TEST_APPS:-$ROOT/core/tests/app}"
 OUT="$ROOT/build/guest/java"
 FORCE=0
 [ "${1:-}" = --force ] && FORCE=1
@@ -77,7 +78,7 @@ FORCE=0
 m() { cygpath -m "$1"; }
 mkdir -p "$OUT"
 
-MARK="$APPS/hello/res/drawable/mark.png"
+MARK="$ROOT/core/tests/app/hello/res/drawable/mark.png"
 if [ ! -f "$MARK" ]; then
   python - "$(m "$MARK")" <<'EOF'
 import struct, sys, zlib

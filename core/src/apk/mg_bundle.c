@@ -355,7 +355,7 @@ static void decide(const ctx *c, item *it)
 #if MG_APK_ABI_ARM
         it->keep = !strcmp(it->abi, "armeabi-v7a") || (!c->v7 && !strcmp(it->abi, "armeabi"));
         if (!it->keep)
-            snprintf(it->why, sizeof(it->why), strcmp(it->abi, "armeabi") ? "native code for %s, which Windows 10 Mobile cannot run" : "native code for %s, which the armeabi-v7a split stands in for", it->abi);
+            snprintf(it->why, sizeof(it->why), strcmp(it->abi, "armeabi") ? "native code for %s, which " MG_SYSTEM_NAME " cannot run" : "native code for %s, which the armeabi-v7a split stands in for", it->abi);
 #else
         /* (The processor's own alone: MG_APK_ABI_ARM.) */
         it->keep = !strcmp(it->abi, MG_GUEST_ABI);

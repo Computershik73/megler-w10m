@@ -45,7 +45,7 @@ typedef int64_t i64;
 #define MG_THREAD_LOCAL __thread
 #define MG_NOINLINE __attribute__((noinline))
 #define MG_NORETURN __attribute__((noreturn))
-#define MG_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
+#define MG_PRINTF(fmt, args) __attribute__((format(__printf__, fmt, args)))
 #endif
 
 /*
@@ -196,6 +196,18 @@ typedef int64_t i64;
 #define MG_EXPORT MG_HOSTCB __attribute__((visibility("default")))
 #else
 #define MG_EXPORT
+#endif
+
+/*
+ * What the user is told runs their apps, in sentences of the reports ("native code for x86, which ... cannot run"), and
+ * why a 64-bit-only app cannot run there.
+ */
+#if defined(__APPLE__)
+#define MG_SYSTEM_NAME "Megler on iOS"
+#define MG_SYSTEM_32BIT "Megler on iOS runs 32-bit ARM code only"
+#else
+#define MG_SYSTEM_NAME "Windows 10 Mobile"
+#define MG_SYSTEM_32BIT "Windows 10 Mobile is a 32-bit system"
 #endif
 
 #define MG_COUNT(a) (sizeof(a) / sizeof((a)[0]))

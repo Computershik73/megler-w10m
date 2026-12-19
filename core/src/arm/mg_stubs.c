@@ -49,7 +49,15 @@ static bool svc_entry_write(void)
     }
     if (!mg_guest_tp_where(&opc2, &offset) || (opc2 != 2 && opc2 != 3) || offset > 4095) return false;
     mg_wr16(at + 2, (u16)(0x1F10 | (opc2 << 5)));
-    mg_wr16(at + 6, (u16)(0x1000 | offset));
+    if (MG_GUEST_TP_MASKED) {
+        /* bic.w r1, r1, #3 where the ldr.w was, the ldr.w in the first nop.w's place (the register's low bits are not
+           the address, mg_host.h) */
+        mg_wr16(at + 4, 0xF021);
+        mg_wr16(at + 6, 0x0103);
+        mg_wr16(at + 8, 0xF8D1);
+        mg_wr16(at + 10, (u16)(0x1000 | offset));
+    } else
+        mg_wr16(at + 6, (u16)(0x1000 | offset));
     return true;
 }
 
