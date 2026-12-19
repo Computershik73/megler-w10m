@@ -1619,6 +1619,47 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
     }
 }
 
+/* The size of the APK's DEX files (classes*.dex at its top), unpacked. */
+static void dex_size_one(const mg_zip_entry *e, void *user)
+{
+    if (!strchr(e->name + 7, '/') && strlen(e->name) >= 11 && !strcmp(e->name + strlen(e->name) - 4, ".dex")) *(u64 *)user += e->usize;
+}
+
+/*
+ * A very large app (its DEX 64 MB and more: dex2oat only verifies it, dex2oat_one) is compiled by its own profile instead
+ * where it has one: the baseline profile its build put in its APK (assets/dexopt/baseline.prof, what androidx's
+ * ProfileInstaller hands Android's runtime), when that is in Android 9's format ("pro", version 010) -- as Android 9
+ * compiles an app by a profile it was given (speed-profile): its hot methods compiled, the rest quickened, every class
+ * verified. Spotify 9.1.94: 92 MB of DEX in 17 files, 7848 hot methods in its profile; verified only, its first frame
+ * came 10.7 s after its start on 934, 6.9 s on Megler's own runtime (926). The profile's bytes (malloc'd), NULL where the
+ * app is not very large or has no such profile; `dex_bytes` the DEX's size either way.
+ */
+static u8 *very_large_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *dex_id)
+{
+    mg_zip z;
+    char err[200];
+    const mg_zip_entry *e;
+    u8 *data = NULL;
+    *size = 0;
+    *dex_bytes = 0;
+    *dex_id = 0;
+    if (!mg_zip_open(&z, host_apk, err, sizeof(err))) return NULL;
+    /* (And apk_dex_id's id of its DEX files, from the same read of the APK's directory.) */
+    *dex_id = 0xcbf29ce484222325ull;
+    mg_zip_each(&z, "classes", dex_crc_one, dex_id);
+    mg_zip_each(&z, "classes", dex_size_one, dex_bytes);
+    if (*dex_bytes >= VERY_LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
+        data = mg_zip_read(&z, e, 4u << 20, size);
+        if (data && (*size < 17 || memcmp(data, "pro\0" "010\0", 8) != 0)) {
+            free(data);
+            data = NULL;
+            *size = 0;
+        }
+    }
+    mg_zip_close(&z);
+    return data;
+}
+
 static bool apk_has_dex(const char *host_apk)
 {
     mg_zip z;
@@ -1630,33 +1671,61 @@ static bool apk_has_dex(const char *host_apk)
     return has;
 }
 
+/* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
+#define VERY_LARGE_DEX 64000000u
+
 /*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
- * relative one, `classpath_dir`. Its status.
+ * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, very_large_profile) where one
+ * is given. Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
-                       const char *filter, const char *boot_option, const char *locations_option)
+                       const char *profile, const char *filter, const char *boot_option, const char *locations_option)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
-    char *argv[] = { (char *)"/system/bin/dex2oat", apk_arg, loc_arg, oat_arg, (char *)"--boot-image=/system/framework/boot.art",
-                     (char *)ctx, (char *)"--instruction-set=arm", (char *)"--instruction-set-variant=cortex-a7",
-                     (char *)"--instruction-set-features=default", (char *)filter, (char *)"-j4",
-                     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard,
-                        Ark ReCode's protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
-                     (char *)"--compact-dex-level=none",
-                     /* A very large app's DEX (64 MB and more of it) only verified, as Android's
-                        dalvik.vm.dex2oat-very-large does: compiling all of it took Facebook's in-process dex2oat past
-                        the 32-bit address space (std::bad_alloc after 6 minutes, the app ended). */
-                     (char *)"--very-large-app-threshold=64000000",
-                     (char *)"--no-generate-debug-info", (char *)"--no-generate-mini-debug-info", (char *)"--avoid-storing-invocation",
-                     (char *)"--runtime-arg", (char *)boot_option, (char *)"--runtime-arg", (char *)locations_option,
-                     (char *)"--runtime-arg", (char *)"-Xnorelocate", (char *)"--runtime-arg", (char *)"-Xms64m",
-                     (char *)"--runtime-arg", (char *)"-Xmx512m", dir_arg, NULL };
-    int argc = (int)MG_COUNT(argv) - (dir_arg ? 1 : 2);
-    i32 rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
-    free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg);
+    char *profile_arg = profile ? mg_sprintf("--profile-file=%s", profile) : NULL;
+    char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
+    char *argv[40];
+    int argc = 0;
+    i32 rc;
+    argv[argc++] = (char *)"/system/bin/dex2oat";
+    argv[argc++] = apk_arg;
+    argv[argc++] = loc_arg;
+    argv[argc++] = oat_arg;
+    argv[argc++] = (char *)"--boot-image=/system/framework/boot.art";
+    argv[argc++] = (char *)ctx;
+    argv[argc++] = (char *)"--instruction-set=arm";
+    argv[argc++] = (char *)"--instruction-set-variant=cortex-a7";
+    argv[argc++] = (char *)"--instruction-set-features=default";
+    argv[argc++] = (char *)filter;
+    argv[argc++] = (char *)"-j4";
+    /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard, Ark ReCode's
+       protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
+    argv[argc++] = (char *)"--compact-dex-level=none";
+    /* A very large app's DEX only verified, as Android's dalvik.vm.dex2oat-very-large does: compiling all of it took
+       Facebook's in-process dex2oat past the 32-bit address space (std::bad_alloc after 6 minutes, the app ended). By its
+       own profile it is compiled as the profile says, which that would undo (dex2oat makes any filter but verify verify). */
+    if (profile_arg) argv[argc++] = profile_arg;
+    else argv[argc++] = large_arg;
+    argv[argc++] = (char *)"--no-generate-debug-info";
+    argv[argc++] = (char *)"--no-generate-mini-debug-info";
+    argv[argc++] = (char *)"--avoid-storing-invocation";
+    argv[argc++] = (char *)"--runtime-arg";
+    argv[argc++] = (char *)boot_option;
+    argv[argc++] = (char *)"--runtime-arg";
+    argv[argc++] = (char *)locations_option;
+    argv[argc++] = (char *)"--runtime-arg";
+    argv[argc++] = (char *)"-Xnorelocate";
+    argv[argc++] = (char *)"--runtime-arg";
+    argv[argc++] = (char *)"-Xms64m";
+    argv[argc++] = (char *)"--runtime-arg";
+    argv[argc++] = (char *)"-Xmx512m";
+    if (dir_arg) argv[argc++] = dir_arg;
+    argv[argc] = NULL;
+    rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     return rc;
 }
 
@@ -1740,8 +1809,13 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
 {
     const bool only = mg_compile_only();
     int result = MEGLER_COMPILE_NONE;
-    static const char filter[] = "--compiler-filter=speed";
+    static const char speed[] = "--compiler-filter=speed", speed_profile[] = "--compiler-filter=speed-profile";
+    const char *filter = speed;
     const char *pkg = mg_fs_package();
+    u8 *profile = NULL;
+    size_t profile_size = 0;
+    u64 dex_bytes = 0;
+    char *profile_guest = NULL, *profile_host = NULL;
     char *loc = NULL, *host_apk = NULL, *oat = NULL, *host_oat = NULL, *stamp_path = NULL, *stamp = NULL, *ctx = NULL;
     char *boot_oat = NULL, *oat_arg = NULL, *apk_arg = NULL, *loc_arg = NULL;
     u8 *before = NULL;
@@ -1782,7 +1856,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         char *id_path = mg_sprintf("%s/framework/arm/boot.id", P.root);
         size_t id_size = 0;
         u8 *id = mg_file_read_all(id_path, &id_size);
-        u64 dex = id ? apk_dex_id(host_apk) : 0;
+        u64 dex = 0;
+        /* (A very large app by its own profile: the filter speed-profile and the profile's hash say so.) */
+        if (id) profile = very_large_profile(host_apk, &profile_size, &dex_bytes, &dex);
         free(id_path);
         if (id && dex) {
             /* (And the splits compiled with it, by their names and DEX files.) */
@@ -1793,10 +1869,16 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 splits = fnv64(splits, P.split_names[k], strlen(P.split_names[k]));
                 splits = fnv64(splits, &one, sizeof(one));
             }
+            if (profile) filter = speed_profile;
             /* ("ctx2": splits compiled against their loader's paths, see below; those compiled before are compiled again.) */
             stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
                                (unsigned long long)dex, P.nsplits, (unsigned long long)splits, P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
+            if (profile) {
+                char *more = mg_sprintf("%s profile %016llx", stamp, (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
+                free(stamp);
+                stamp = more;
+            }
             free(id);
             goto stamped;
         }
@@ -1942,9 +2024,28 @@ stamped:
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
+        /* The app's own profile beside the code it is for, where dex2oat reads it (very_large_profile). */
+        if (profile) {
+            profile_guest = mg_sprintf("%.*s.prof", (int)(strlen(oat) - 4), oat);
+            profile_host = mg_sprintf("%.*s.prof", (int)(strlen(host_oat) - 4), host_oat);
+            if (!mg_file_write_all(profile_host, profile, profile_size)) {
+                mg_warn("art: the app's profile could not be written beside its code: its DEX (%llu MB) only verified",
+                        (unsigned long long)(dex_bytes >> 20));
+                free(profile_guest);
+                profile_guest = NULL;
+                filter = speed;
+            } else {
+                mg_info("art: the app's DEX is very large (%llu MB): compiled by its own profile (assets/dexopt/baseline.prof, %u bytes), "
+                        "its hot methods, the rest verified and quickened", (unsigned long long)(dex_bytes >> 20), (unsigned)profile_size);
+            }
+        } else if (dex_bytes >= VERY_LARGE_DEX) {
+            mg_info("art: the app's DEX is very large (%llu MB) and the app has no profile of Android 9's kind: only verified",
+                    (unsigned long long)(dex_bytes >> 20));
+        }
         mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, filter, boot_option, locations_option);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option);
+        if (profile_host) mg_path_remove(profile_host, NULL);
     }
     {
         mg_stat oat_st;
@@ -1992,7 +2093,7 @@ stamped:
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
-            split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, filter, boot_option, locations_option);
+            split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL, speed, boot_option, locations_option);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
             {
@@ -2020,7 +2121,7 @@ stamped:
     mg_mmap_hold_for_art_again();
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
-    free(oat_arg); free(apk_arg); free(loc_arg); free(before);
+    free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
     return result;
 }
 
@@ -2203,7 +2304,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
     tried++;
     if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
-                    NULL, filter, boot_option, locations_option) == 0)
+                    NULL, NULL, filter, boot_option, locations_option) == 0)
         made++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -2215,7 +2316,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
         tried++;
-        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, filter, boot_option, locations_option) == 0) made++;
+        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option) == 0) made++;
         free(guest);
         free(location);
         free(oat);
@@ -2228,7 +2329,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
             tried++;
             if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, filter, boot_option, locations_option) == 0)
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option) == 0)
                 made++;
         }
         free(gsf);
