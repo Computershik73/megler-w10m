@@ -99,7 +99,10 @@ const char *t_hello(void) { return "hello from guest"; }
  * r9 across calls into the system: AAPCS has a function keep it for its caller, and Android code keeps values there. On
  * iOS every function may change it, so the layer saves it around each call into the host (docs/IOS-ABI.md): a
  * value is put in r9, malloc and free are called through the PLT, and r9 must hold the value after. 1 when it does.
+ * 32-bit ARM's alone (r9 is no such register on the other ABIs this library is built for: core/tests/mg_tests.c asks it
+ * there only).
  */
+#if defined(__arm__)
 __attribute__((naked)) int t_r9_kept(void)
 {
     __asm__ volatile(
@@ -118,6 +121,7 @@ __attribute__((naked)) int t_r9_kept(void)
         "moveq r0, #1\n"
         "pop {r4, r5, r9, pc}\n");
 }
+#endif
 
 /* --------------------------------------------------------- floating point */
 

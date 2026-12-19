@@ -9698,8 +9698,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* Relocations, data, constructors. */
     CHECK_INT(FN(lib, int (*)(void), "t_ctor_ran")(), 1234);
     CHECK_INT(FN(lib, int (*)(int, int), "t_add")(40, 2), 42);
-    /* r9 the guest keeps across calls into the host: on iOS only the entries of mg_host_entry keep it (docs/IOS-ABI.md). */
+    /* r9 the guest keeps across calls into the host: on iOS only the entries of mg_host_entry keep it (docs/IOS-ABI.md).
+       32-bit ARM's register: the library has the function there alone. */
+#if MG_ARCH_ARM32
     CHECK_INT(FN(lib, int (*)(void), "t_r9_kept")(), 1);
+#endif
     counter = FN(lib, int *(*)(void), "t_counter_ptr")();
     CHECK(counter && *counter == 5);
     CHECK(!strcmp(FN(lib, const char *(*)(int), "t_name")(2), "two"));
