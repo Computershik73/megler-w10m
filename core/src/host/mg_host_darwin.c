@@ -24,6 +24,7 @@
 #include <math.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <malloc/malloc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <net/if.h>
@@ -3534,17 +3535,287 @@ bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms)
     return false;
 }
 
-bool mg_host_free_stretches(u32 *mb, int n)
+/*
+ * The regions of the address space one by one (vm_region_recurse_64 at depth 0: the shared cache of the system's libraries
+ * is one region, a submap): what lies between two regions is free. f is called with each region; false ends the walk.
+ */
+typedef bool (*region_fn)(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx);
+
+static vm_address_t walk_regions(region_fn f, void *ctx)
 {
-    (void)mb; (void)n;
-    return false;
+    vm_address_t at = 0x1000, end = 0x1000;
+    for (;;) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
+        if (!f(at, size, &info, ctx)) break;
+        end = at + size;
+        if (end < at) break;
+        at = end;
+    }
+    return end;
 }
 
-void mg_host_set_address_whose(mg_address_whose_fn whose) { (void)whose; }
+typedef struct {
+    u32 *mb;
+    int n;
+    vm_address_t prev_end;
+} stretches_ctx;
+
+static bool stretch_region(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx)
+{
+    stretches_ctx *c = (stretches_ctx *)ctx;
+    (void)info;
+    if (at > c->prev_end && c->n > 0) {
+        const u32 gap = (u32)((at - c->prev_end) >> 20);
+        int k;
+        if (gap > c->mb[c->n - 1]) {
+            /* In its place among the largest so far. */
+            for (k = c->n - 1; k > 0 && c->mb[k - 1] < gap; k--) c->mb[k] = c->mb[k - 1];
+            c->mb[k] = gap;
+        }
+    }
+    c->prev_end = at + size;
+    return true;
+}
+
+bool mg_host_free_stretches(u32 *mb, int n)
+{
+    stretches_ctx c;
+    int i;
+    for (i = 0; i < n; i++) mb[i] = 0;
+    c.mb = mb;
+    c.n = n;
+    c.prev_end = 0x1000;
+    walk_regions(stretch_region, &c);
+    return true;
+}
+
+/*
+ * The address space as a map, in the log, as Windows' says it (host/mg_host_win32.c): runs of regions of one owner from the
+ * bottom up, each with the address it starts at, and the free stretches between; then what each owner holds in all. An
+ * iOS 6 process on a 32-bit ARM has some 1 GB of addresses below the shared cache and the kernel's, and Chromium's WebView
+ * ran out of them in Google's sign-in on the iPad 2 (33 MB free, none of the stretches over 3 MB, 2026-12-19) with no word of
+ * who had them. Owners as the core names them (mg_host_set_address_whose: the Java heap's arenas, a library's image, an
+ * app's mapping), else as Mach says: the shared cache (a submap), an image dyld loaded, a view of a file (by its name where
+ * the kernel says it), and private memory by its tag -- malloc's, IOKit's (the graphics processor's buffers), Core
+ * Animation's, the thread stacks pthread made -- or "others" with none.
+ */
+static mg_address_whose_fn g_map_whose;
+static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
+static u64 g_map_said_at;
+static u32 g_maps_said;
+/* (Names made here -- an image's, a file's -- kept for the runs to be told apart by their labels' pointers.) */
+static char g_map_names[48][72];
+static u32 g_nmap_names;
+
+void mg_host_set_address_whose(mg_address_whose_fn whose) { g_map_whose = whose; }
+
+static const char *map_name(const char *path, const char *kind)
+{
+    const char *base = strrchr(path, '/');
+    char name[72];
+    u32 i;
+    snprintf(name, sizeof(name), "%s %s", base ? base + 1 : path, kind);
+    for (i = 0; i < g_nmap_names; i++)
+        if (!strcmp(g_map_names[i], name)) return g_map_names[i];
+    if (g_nmap_names == MG_COUNT(g_map_names)) return NULL;
+    memcpy(g_map_names[g_nmap_names], name, sizeof(name));
+    return g_map_names[g_nmap_names++];
+}
+
+static const char *tag_label(unsigned tag)
+{
+    switch (tag) {
+    case VM_MEMORY_MALLOC: case VM_MEMORY_MALLOC_SMALL: case VM_MEMORY_MALLOC_LARGE: case VM_MEMORY_MALLOC_HUGE:
+    case VM_MEMORY_REALLOC: case VM_MEMORY_MALLOC_TINY: case VM_MEMORY_MALLOC_LARGE_REUSABLE: case VM_MEMORY_MALLOC_LARGE_REUSED:
+    case VM_MEMORY_MALLOC_NANO:
+        return "malloc";
+    case VM_MEMORY_IOKIT: return "IOKit (the graphics processor's buffers)";
+    case VM_MEMORY_STACK: return "thread stacks";
+    case VM_MEMORY_GUARD: return "guard pages";
+    case VM_MEMORY_MACH_MSG: return "Mach messages";
+    case VM_MEMORY_FOUNDATION: return "Foundation";
+    case VM_MEMORY_COREGRAPHICS: case VM_MEMORY_COREGRAPHICS_SHARED: case VM_MEMORY_COREGRAPHICS_BACKINGSTORES: return "Core Graphics";
+    case VM_MEMORY_LAYERKIT: return "Core Animation";
+    case VM_MEMORY_CGIMAGE: return "CGImage";
+    case VM_MEMORY_IMAGEIO: return "ImageIO";
+    case VM_MEMORY_ATS: return "fonts (ATS)";
+    case VM_MEMORY_DYLD: case VM_MEMORY_DYLD_MALLOC: return "dyld";
+    case VM_MEMORY_GLSL: return "GLSL";
+    case VM_MEMORY_SQLITE: return "SQLite";
+    case VM_MEMORY_LIBDISPATCH: return "libdispatch";
+    case VM_MEMORY_OS_ALLOC_ONCE: return "the system's once-allocations";
+    case 0: return NULL;
+    default: return "others with a tag";
+    }
+}
+
+typedef struct {
+    vm_address_t at;
+    u64 size;
+    const char *label;
+    u32 count;
+} map_run;
+
+typedef struct {
+    map_run *runs;
+    int nruns, max, holes[6];
+    u64 free_bytes;
+    vm_address_t prev_end;
+} map_ctx;
+
+static const char *region_label(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info)
+{
+    const char *label;
+    Dl_info dl;
+    u32 i;
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && (vm_address_t)g_reserves[i].at <= at && at < (vm_address_t)g_reserves[i].at + ((vm_size_t)g_reserves[i].mb << 20))
+            return "the addresses kept in reserve";
+    if (info->is_submap) return "the system's shared libraries (the shared cache)";
+    if (g_map_whose && (label = g_map_whose((const void *)at, (size_t)size)) != NULL) return label;
+    if (dladdr((const void *)at, &dl) && dl.dli_fname && (label = map_name(dl.dli_fname, "(image)")) != NULL) return label;
+    if (info->external_pager) {
+        char path[1024];
+        /* (Its 64-bit argument laid out as iOS lays it out: host/darwin/mg_darwin_sys.c.) */
+        if (mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0 && (label = map_name(path, "(view)")) != NULL) return label;
+        return "views of files";
+    }
+    if ((label = tag_label(info->user_tag)) != NULL) return label;
+    return info->protection == VM_PROT_NONE ? "others, no access" : "others";
+}
+
+static bool map_region(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx)
+{
+    map_ctx *c = (map_ctx *)ctx;
+    const char *label;
+    if (at > c->prev_end) {
+        const u64 gap = at - c->prev_end, mb = gap >> 20;
+        c->free_bytes += gap;
+        c->holes[mb < 1 ? 0 : mb < 4 ? 1 : mb < 16 ? 2 : mb < 64 ? 3 : mb < 256 ? 4 : 5]++;
+        if (gap >= 65536 && c->nruns < c->max) {
+            c->runs[c->nruns].at = c->prev_end;
+            c->runs[c->nruns].size = gap;
+            c->runs[c->nruns].label = NULL;
+            c->runs[c->nruns].count = 1;
+            c->nruns++;
+        }
+    }
+    c->prev_end = at + size;
+    label = region_label(at, size, info);
+    if (c->nruns && c->runs[c->nruns - 1].label == label && c->runs[c->nruns - 1].at + c->runs[c->nruns - 1].size == at) {
+        c->runs[c->nruns - 1].size += size;
+        c->runs[c->nruns - 1].count++;
+    } else if (c->nruns < c->max) {
+        c->runs[c->nruns].at = at;
+        c->runs[c->nruns].size = size;
+        c->runs[c->nruns].label = label;
+        c->runs[c->nruns].count = 1;
+        c->nruns++;
+    }
+    return true;
+}
+
+static void map_line_add(char *line, size_t cap, size_t *used, const char *item)
+{
+    const char *text = item;
+    if (*used + strlen(item) >= cap - 1) {
+        mg_info("addresses:   %s", line);
+        line[0] = 0;
+        *used = 0;
+        if (item[0] == ';') text = item + 2;
+    }
+    memcpy(line + *used, text, strlen(text) + 1);
+    *used += strlen(text);
+}
 
 void mg_host_address_map(const char *why, bool always)
 {
-    (void)why; (void)always;
+    map_ctx c;
+    vm_address_t end;
+    /* (Each line with its "addresses:   " within the log's 1024 characters.) */
+    char line[1000];
+    size_t used = 0;
+    struct { const char *label; u64 size; } owners[64];
+    int nowners = 0, i, k;
+    pthread_mutex_lock(&g_map_lock);
+    if (!always) {
+        const u64 now = mg_time_monotonic_ns();
+        if ((g_map_said_at && now - g_map_said_at < 30000000000ull) || ++g_maps_said > 6) {
+            pthread_mutex_unlock(&g_map_lock);
+            return;
+        }
+        g_map_said_at = now;
+    }
+    memset(&c, 0, sizeof(c));
+    c.max = 4096;
+    c.prev_end = 0x1000;
+    c.runs = (map_run *)calloc((size_t)c.max, sizeof(*c.runs));
+    if (!c.runs) {
+        pthread_mutex_unlock(&g_map_lock);
+        return;
+    }
+    end = walk_regions(map_region, &c);
+    mg_info("addresses, %s: %u MB free in holes of <1 MB %d, 1-4 MB %d, 4-16 MB %d, 16-64 MB %d, 64-256 MB %d, more %d, below %08lx where "
+            "the regions end; the map, from the bottom up (address, MB, whose; \"free\" a stretch no one has, xN regions side by side):",
+            why ? why : "asked for", (unsigned)(c.free_bytes >> 20), c.holes[0], c.holes[1], c.holes[2], c.holes[3], c.holes[4], c.holes[5],
+            (unsigned long)end);
+    line[0] = 0;
+    for (i = 0; i < c.nruns; i++) {
+        char item[160];
+        const map_run *r = &c.runs[i];
+        snprintf(item, sizeof(item), "%s%08lx %.1f %s", used ? "; " : "", (unsigned long)r->at, (double)r->size / 1048576.0,
+                 r->label ? r->label : "free");
+        if (r->label && r->count > 1) {
+            size_t n = strlen(item);
+            snprintf(item + n, sizeof(item) - n, " x%u", (unsigned)r->count);
+        }
+        map_line_add(line, sizeof(line), &used, item);
+        /* And what each owner holds in all, for the line after the map. */
+        if (r->label) {
+            for (k = 0; k < nowners && owners[k].label != r->label; k++) {}
+            if (k < nowners) owners[k].size += r->size;
+            else if (nowners < (int)MG_COUNT(owners)) {
+                owners[nowners].label = r->label;
+                owners[nowners].size = r->size;
+                nowners++;
+            }
+        }
+    }
+    if (used) mg_info("addresses:   %s", line);
+    if (c.nruns == c.max) mg_info("addresses:   (the map ends here: more than %d runs)", c.max);
+    /* The owners, the most first. */
+    for (i = 1; i < nowners; i++)
+        for (k = i; k > 0 && owners[k - 1].size < owners[k].size; k--) {
+            const char *l = owners[k].label;
+            const u64 sz = owners[k].size;
+            owners[k] = owners[k - 1];
+            owners[k - 1].label = l;
+            owners[k - 1].size = sz;
+        }
+    line[0] = 0;
+    used = 0;
+    for (i = 0; i < nowners; i++) {
+        char item[120];
+        snprintf(item, sizeof(item), "%s%s %.1f", used ? "; " : "", owners[i].label, (double)owners[i].size / 1048576.0);
+        if (!i) mg_info("addresses: by whose, MB, the most first:");
+        map_line_add(line, sizeof(line), &used, item);
+    }
+    if (used) mg_info("addresses:   %s", line);
+    {
+        /* And of malloc's regions how much is in blocks (all its zones: the core's own allocations, mg_alloc, are among them). */
+        malloc_statistics_t st;
+        memset(&st, 0, sizeof(st));
+        malloc_zone_statistics(NULL, &st);
+        mg_info("addresses: iOS's malloc (the core's own blocks among them): %.1f MB in %u blocks, of %.1f MB its regions have taken; "
+                "the most in blocks so far %.1f MB", (double)st.size_in_use / 1048576.0, (unsigned)st.blocks_in_use,
+                (double)st.size_allocated / 1048576.0, (double)st.max_size_in_use / 1048576.0);
+    }
+    free(c.runs);
+    pthread_mutex_unlock(&g_map_lock);
 }
 
 u32 mg_host_d3d11_removed_reason(void *device)
