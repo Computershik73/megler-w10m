@@ -808,7 +808,8 @@ public final class ViewRoot implements ViewParent {
          * WebView's messages (loadUrl among them) handled 50 s after the page was opened, its 60 s run out before it loaded
          * (the BlackBerry Leap). Not two frames running: one put off is drawn at the next vsync the render thread is free at.
          */
-        if (sDeferred < 8 && Gfx.frameDrawing()) {
+        if (sNoDefer == null) sNoDefer = Native.flag("no-frame-defer");
+        if (!sNoDefer && sDeferred < 8 && Gfx.frameDrawing()) {
             sDeferred++;
             scheduleFrame();
             sFrameRequests--;
@@ -930,6 +931,8 @@ public final class ViewRoot implements ViewParent {
     private static int sRedrawn;
     /* Frames put off in a row while the render thread drew the one before (doFrame): eight at most, then waited for. */
     private static int sDeferred;
+    /* The flag no-frame-defer: the main thread waits for the render thread as before (megler-bb10 f95021f), to compare. */
+    private static Boolean sNoDefer;
     private static Boolean sDump;
     /** Whether trace-views is on (a file of that name in the data folder's flags): megler.DecorView says its content's changes then. */
     static boolean traceViews() {
