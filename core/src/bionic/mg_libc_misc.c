@@ -26,7 +26,7 @@ static void g_stack_chk_fail(void)
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
-    mg_fatal("guest: stack corruption detected (__stack_chk_fail) in %s%s%s+0x%x (%s+0x%x)", sym ? sym : "?", "", "",
+    mg_guest_fatal("guest: stack corruption detected (__stack_chk_fail) in %s%s%s+0x%x (%s+0x%x)", sym ? sym : "?", "", "",
              sym_addr ? (unsigned)((const u8 *)lr - (const u8 *)sym_addr) : 0u, lib ? lib : "?",
              base ? (unsigned)((const u8 *)lr - (const u8 *)base) : 0u);
 }
@@ -208,25 +208,45 @@ static void g__exit(int status) { exit_now(status, "_exit"); }
 #define ABORT_CALLER() ((mg_addr)MG_HOST_CALLER())
 #endif
 
-static void g_abort(void)
+/* What abort() from guest code does once it is said: g_abort's end, mg_guest_fatal's (mg_bionic.h). */
+static MG_NORETURN void guest_abort_end(void)
 {
-    /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
-    char where[900];
-    mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
-    mg_err("guest: abort()%s", where);
     /* (From the code of one of the app's other processes: SIGABRT ends that process alone, as on Android.) */
     process_exit(-6, "abort()");
     if (mg_guest_exit_hook) mg_guest_exit_hook(134);
     abort();
 }
 
-static void g_assert(const char *file, int line, const char *expr) { mg_fatal("guest: %s:%d: assertion \"%s\" failed", file, line, expr); }
+static void g_abort(void)
+{
+    /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
+    char where[900];
+    mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
+    mg_err("guest: abort()%s", where);
+    guest_abort_end();
+}
+
+/*
+ * Not the host's abort() alone (mg_fatal), which ended the process without the run's end said: the shell kept the app's
+ * window and Windows's error report held the process up to half a minute while its other threads ran on (Facebook on ART,
+ * 934: its libfbbuild assertion through __android_log_assert, then 32 s of "Waiting on DisableRuntimeVerification").
+ */
+void mg_guest_fatal(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    mg_logv(MG_LOG_ERROR, fmt, ap);
+    va_end(ap);
+    guest_abort_end();
+}
+
+static void g_assert(const char *file, int line, const char *expr) { mg_guest_fatal("guest: %s:%d: assertion \"%s\" failed", file, line, expr); }
 static void g_assert2(const char *file, int line, const char *fn, const char *expr)
 {
-    mg_fatal("guest: %s:%d: %s: assertion \"%s\" failed", file, line, fn, expr);
+    mg_guest_fatal("guest: %s:%d: %s: assertion \"%s\" failed", file, line, fn, expr);
 }
-static void g_cxa_pure_virtual(void) { mg_fatal("guest: pure virtual function called"); }
-static void g_cxa_bad_cast(void) { mg_fatal("guest: bad cast"); }
+static void g_cxa_pure_virtual(void) { mg_guest_fatal("guest: pure virtual function called"); }
+static void g_cxa_bad_cast(void) { mg_guest_fatal("guest: bad cast"); }
 
 /* C++ function-local statics: the guard's first byte says "initialised", its second "in progress". */
 static int g_cxa_guard_acquire(volatile i32 *guard)
@@ -2165,7 +2185,7 @@ static int raise_now(int sig)
     a = g_sigs[sig];
     if (a.handler == 1) return 0;                  /* SIG_IGN */
     if (a.handler == 0) {                          /* SIG_DFL */
-        if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_fatal("guest: raise(%d) with no handler", sig);
+        if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_guest_fatal("guest: raise(%d) with no handler", sig);
         return 0;
     }
     call_handler(&a, sig);

@@ -1105,7 +1105,7 @@ static void *g_reallocarray(void *p, size_t n, size_t m)
 static void *g_new(size_t n)
 {
     void *p = mg_g_malloc(n ? n : 1);
-    if (!p) mg_fatal("guest: operator new(%u) failed", (unsigned)n);
+    if (!p) mg_guest_fatal("guest: operator new(%u) failed", (unsigned)n);
     return p;
 }
 static void *g_new_nothrow(size_t n, const void *tag) { (void)tag; return mg_g_malloc(n ? n : 1); }

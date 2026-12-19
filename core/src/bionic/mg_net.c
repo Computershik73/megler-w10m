@@ -2449,8 +2449,8 @@ static g_cmsghdr *g_cmsg_nxthdr(const g_msghdr *msg, g_cmsghdr *c)
 /* FD_SET, FD_CLR and FD_ISSET as bionic's fortified header calls them: checked against the set's 1024 descriptors. */
 static void fd_checked(int fd, size_t size, const char *what)
 {
-    if (fd < 0 || fd >= 1024) mg_fatal("guest: %s: descriptor %d is outside an fd_set", what, fd);
-    if (size < 128) mg_fatal("guest: %s: an fd_set of %u bytes", what, (unsigned)size);
+    if (fd < 0 || fd >= 1024) mg_guest_fatal("guest: %s: descriptor %d is outside an fd_set", what, fd);
+    if (size < 128) mg_guest_fatal("guest: %s: an fd_set of %u bytes", what, (unsigned)size);
 }
 static void g_fd_set_chk(int fd, u32 *set, size_t size) { fd_checked(fd, size, "FD_SET"); set[fd / 32] |= 1u << (fd % 32); }
 static void g_fd_clr_chk(int fd, u32 *set, size_t size) { fd_checked(fd, size, "FD_CLR"); set[fd / 32] &= ~(1u << (fd % 32)); }
