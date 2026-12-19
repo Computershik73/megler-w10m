@@ -17,6 +17,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <pthread.h>
+#include <sys/mman.h>
 
 #import "MGAudio.h"
 #import "MGBackground.h"
@@ -244,22 +245,83 @@ static void shoot_picture(void)
     CGImageRelease(img);
 }
 
+/*
+ * The pictures' pixels: a few buffers of the window's size, made once and used again, each given to the CGImage that shows
+ * a picture and back here when Core Animation lets go of it (the data provider's release). A copy made for each picture
+ * (CFDataCreate) was 3 MB of new addresses in one piece some ten times a second; in Google's sign-in on the iPad 2, where
+ * the process's 1 GB of addresses was cut into stretches of 2 MB at most, the copy as the keyboard came up found none, and
+ * CoreFoundation ends the process where its malloc fails. With every buffer still shown or waiting, a picture is left out
+ * (the next one comes), never made in new memory.
+ */
+#define PIC_BUFFERS 4
+static struct {
+    void *at;
+    size_t size;
+    BOOL used;
+} g_pic_buf[PIC_BUFFERS];
+static pthread_mutex_t g_pic_buf_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_pic_left_out;
+
+static void *pic_buffer_take(size_t size)
+{
+    void *got = NULL;
+    int i;
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS && !got; i++) {
+        if (g_pic_buf[i].used) continue;
+        if (g_pic_buf[i].at && g_pic_buf[i].size != size) {
+            munmap(g_pic_buf[i].at, g_pic_buf[i].size);
+            g_pic_buf[i].at = NULL;
+        }
+        if (!g_pic_buf[i].at) {
+            void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (m == MAP_FAILED) continue;
+            g_pic_buf[i].at = m;
+            g_pic_buf[i].size = size;
+        }
+        g_pic_buf[i].used = YES;
+        got = g_pic_buf[i].at;
+    }
+    pthread_mutex_unlock(&g_pic_buf_lock);
+    return got;
+}
+
+static void pic_buffer_give(void *info, const void *data, size_t size)
+{
+    int i;
+    (void)info;
+    (void)size;
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS; i++)
+        if (g_pic_buf[i].at == data) g_pic_buf[i].used = NO;
+    pthread_mutex_unlock(&g_pic_buf_lock);
+}
+
 static void w_present_pixels(void *user, const void *pixels, int width, int height, int stride)
 {
-    CFDataRef copy;
+    const size_t bytes = (size_t)stride * (size_t)height;
+    void *buf;
     CGDataProviderRef dp;
     CGColorSpaceRef rgb;
     CGImageRef img;
     bool post;
     if (!pixels) return;
-    copy = CFDataCreate(NULL, (const UInt8 *)pixels, (CFIndex)stride * height);
-    dp = CGDataProviderCreateWithCFData(copy);
+    if (!(buf = pic_buffer_take(bytes))) {
+        if (++g_pic_left_out <= 3 || g_pic_left_out % 100 == 0)
+            MGLog(@"window: a picture left out, every buffer of its pixels still shown or waiting, or none could be made (%d so far)", g_pic_left_out);
+        return;
+    }
+    memcpy(buf, pixels, bytes);
+    dp = CGDataProviderCreateWithData(NULL, buf, bytes, pic_buffer_give);
+    if (!dp) {
+        pic_buffer_give(NULL, buf, bytes);
+        return;
+    }
     rgb = CGColorSpaceCreateDeviceRGB();
     img = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)stride, rgb, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, dp, NULL,
                         false, kCGRenderingIntentDefault);
     CGColorSpaceRelease(rgb);
     CGDataProviderRelease(dp);
-    CFRelease(copy);
     if (!img) return;
     if (++g_pic_count <= 3 || g_pic_count % 100 == 0) MGLog(@"window: picture %d of the app's views, %dx%d", g_pic_count, width, height);
     pthread_mutex_lock(&g_pic_lock);
