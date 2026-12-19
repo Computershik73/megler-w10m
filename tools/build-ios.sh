@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Megler.app and its Cydia package, inside WSL:
-#   bash tools/build-ios.sh [--install]
+#   bash tools/build-ios.sh [--install] [--bitgapps ZIP [--gms APK] [--play-store APK] [--microg APK]]
 #
 # The core (core/src, to AAPCS) and the shell (app/ios, Objective-C, the way
 # iOS expects) are compiled here (tools/ios-env.sh says how each, docs/IOS-ABI.md
@@ -11,13 +11,39 @@
 # Megler's words in every language it has go in too (app/Megler/strings, with the
 # iOS shell's own over them: app/ios/strings; app/ios/MGStrings.h).
 #
+# --bitgapps ZIP: Google's apps in the package, as tools/build-appx.sh puts them
+# in the W10M package: Google Play services, the Google Services Framework and
+# Google Play Store out of a BiTGApps archive for 32-bit ARM (or, instead of its
+# Google Play services and Play Store, --gms and --play-store), and microG
+# (--microg), in Megler.app/bundled under the names the library looks for
+# (PrebuiltGmsCore.apk, GoogleServicesFramework.apk, Phonesky.apk,
+# MicroGGmsCore.apk). The library asks at its first start whether to install
+# Google Play (app/ios/MGGoogle.h); apps run with microG meanwhile.
+#
 # The build number (app/ios/build-number.txt) grows with each package, so that
 # dpkg and SpringBoard take every package for a new one.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${MEGLER_IOS_BUILD:-$HOME/megler-ios-build}/app"
 INSTALL=0
-[ "${1:-}" = --install ] && INSTALL=1
+BITGAPPS="" GMS_APK="" PLAY_STORE_APK="" MICROG_APK=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install) INSTALL=1 ;;
+    --bitgapps) BITGAPPS="$2"; shift ;;
+    --gms) GMS_APK="$2"; shift ;;
+    --play-store) PLAY_STORE_APK="$2"; shift ;;
+    --microg) MICROG_APK="$2"; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+if [ -n "$BITGAPPS" ]; then
+  [ -f "$BITGAPPS" ] || { echo "--bitgapps archive not found: $BITGAPPS" >&2; exit 2; }
+  for f in "$GMS_APK" "$PLAY_STORE_APK" "$MICROG_APK"; do [ -z "$f" ] || [ -f "$f" ] || { echo "not found: $f" >&2; exit 2; }; done
+elif [ -n "$GMS_APK$PLAY_STORE_APK$MICROG_APK" ]; then
+  echo "--gms, --play-store and --microg go with --bitgapps (whose Google Services Framework is used)" >&2; exit 2
+fi
 cd "$ROOT"
 . tools/ios-env.sh
 mkdir -p "$OUT/obj" "$ROOT/packages"
@@ -90,6 +116,15 @@ sed "s/@BUILD@/$BUILD/" app/ios/Info.plist > "$APP/Info.plist"
 mkdir -p "$APP/strings"
 cp app/Megler/strings/*.json "$APP/strings/"
 [ -d app/ios/strings ] && cp app/ios/strings/*.json "$APP/strings/"
+if [ -n "$BITGAPPS" ]; then
+  mkdir -p "$APP/bundled"
+  python3 tools/bitgapps-extract.py "$BITGAPPS" "$APP/bundled"
+  [ -n "$GMS_APK" ] && cp "$GMS_APK" "$APP/bundled/PrebuiltGmsCore.apk" && echo "    instead: PrebuiltGmsCore.apk is $(basename "$GMS_APK")"
+  [ -n "$PLAY_STORE_APK" ] && cp "$PLAY_STORE_APK" "$APP/bundled/Phonesky.apk" && echo "    instead: Phonesky.apk is $(basename "$PLAY_STORE_APK")"
+  [ -n "$MICROG_APK" ] && cp "$MICROG_APK" "$APP/bundled/MicroGGmsCore.apk" && echo "    microG: $(basename "$MICROG_APK")"
+  # (Google's apps of 32-bit ARM only: Megler for iOS runs no other code -- tools/bitgapps-check.py, as for the W10M package.)
+  python3 tools/bitgapps-check.py armeabi-v7a "$APP/bundled" || { echo "--bitgapps: an APK above is not for armeabi-v7a" >&2; exit 1; }
+fi
 python3 tools/ios-make-icons.py "$APP"
 cp build/guest/armeabi-v7a/*.so "$APP/selftest/" 2>/dev/null || echo "(no guest libraries: the self-test in the app will say so; tools/build-guest.sh makes them)"
 cp build/guest/armeabi-v7a/runtime/*.so "$APP/selftest/runtime/" 2>/dev/null || true

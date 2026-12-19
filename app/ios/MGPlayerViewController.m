@@ -23,6 +23,7 @@
 #import "MGCamera.h"
 #import "MGCodec.h"
 #import "MGCore.h"
+#import "MGGoogle.h"
 #import "MGEGL.h"
 #import "MGGfx.h"
 #import "MGKeyboard.h"
@@ -762,20 +763,26 @@ static megler_display_host display_host(void)
         run.keyboard = [_keys host];
         run.bars = MGBarsHost();
         run.system = MGSystemHost(package);
-        /* The library's other apps, for a launcher; microG and the services framework, when the library has them, for an app
-           that uses Google's services (not for themselves). */
+        /* The library's other apps, for a launcher. Google Play services and the services framework for an app that uses
+           Google's services (not for themselves): Google's own where the library has it and the app is not set to microG,
+           else microG -- the library's, or Megler's own (MGGoogle.h). */
         if (MGPhoneAppsFolder()) {
             strlcpy(apps, [MGPhoneAppsFolder() fileSystemRepresentation], sizeof(apps));
             run.apps_dir = apps;
         }
-        if (MGLibraryApk(@"com.google.android.gms") && ![package isEqualToString:@"com.google.android.gms"]) {
-            strlcpy(gms, [MGLibraryApk(@"com.google.android.gms") fileSystemRepresentation], sizeof(gms));
-            run.gms_apk_path = gms;
-            MGLog(@"run: microG from the library, %@", MGLibraryApk(@"com.google.android.gms").lastPathComponent);
-        }
-        if (MGLibraryApk(@"com.google.android.gsf") && ![package isEqualToString:@"com.google.android.gsf"]) {
-            strlcpy(gsf, [MGLibraryApk(@"com.google.android.gsf") fileSystemRepresentation], sizeof(gsf));
-            run.gsf_apk_path = gsf;
+        {
+            BOOL microg = NO;
+            NSString *services = MGServicesApk(package, &microg), *framework = MGGsfApk(package);
+            if (services) {
+                strlcpy(gms, [services fileSystemRepresentation], sizeof(gms));
+                run.gms_apk_path = gms;
+            }
+            if (framework) {
+                strlcpy(gsf, [framework fileSystemRepresentation], sizeof(gsf));
+                run.gsf_apk_path = gsf;
+            }
+            if (![package isEqualToString:@"com.google.android.gms"])
+                MGLog(@"run: Google Play services: %@%@", !services ? @"none" : microg ? @"microG's, " : @"Google's own, ", services.lastPathComponent ?: @"");
         }
         run.media_session = MGMediaSessionHost();
         run.location = MGLocationHost(package);

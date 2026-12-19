@@ -2,6 +2,7 @@
 
 #import "MGAppViewController.h"
 #import "MGCore.h"
+#import "MGGoogle.h"
 #import "MGPhoneApps.h"
 #import "MGSeparateApps.h"
 #import "MGSettings.h"
@@ -50,6 +51,12 @@
 {
     [super viewWillAppear:animated];
     [self reload];
+}
+
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    [self googlePlayTick];
 }
 
 - (void)pulled
@@ -108,8 +115,46 @@
         apps[path] = _reports[path];
     }
     MGPhoneAppsPublish(apps);
+    MGGooglePublish(apps);
     /* Every app of the library as an app of the device's own (MGSeparateApps.h). */
     MGSeparateSync(apps, ^{ [self.tableView reloadData]; });
+    /* Google Play: the question at the first start, then Google Play services and Play Store taken in (MGGoogle.h). */
+    [self googlePlayTick];
+}
+
+- (void)googlePlayTick
+{
+    __weak MGLibraryViewController *me = self;
+    if (!self.view.window) return;
+    MGGoogleTick(self, ^{ [me reload]; }, ^(NSString *text) { [me showPending:text]; });
+}
+
+/* What waits to be done above the list (Google Play chosen and not all of it in the library yet), or nothing. */
+- (void)showPending:(NSString *)text
+{
+    UILabel *label;
+    if (!text.length) {
+        self.tableView.tableHeaderView = nil;
+        return;
+    }
+    label = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 10)];
+    label.text = text;
+    label.numberOfLines = 0;
+    label.font = [UIFont systemFontOfSize:14];
+    label.textColor = [UIColor darkGrayColor];
+    label.backgroundColor = [UIColor colorWithWhite:0.95 alpha:1];
+    label.textAlignment = NSTextAlignmentCenter;
+    [label sizeToFit];
+    label.frame = CGRectMake(0, 0, self.tableView.bounds.size.width, label.frame.size.height + 20);
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    self.tableView.tableHeaderView = label;
+}
+
+/* The question's answer from the flag google-play ("yes" or "no"): an unattended run's. */
+- (void)answerGooglePlay:(BOOL)wanted
+{
+    __weak MGLibraryViewController *me = self;
+    MGGoogleAnswer(wanted, ^{ [me reload]; }, ^(NSString *text) { [me showPending:text]; });
 }
 
 /* The row of the bundle's path again, from the main thread. */
@@ -273,12 +318,18 @@
 /* Megler's window as it is drawn now, UIKit's layers (not OpenGL's), for a run nobody watches. */
 - (void)shootWindow:(NSString *)name
 {
-    UIWindow *w = [UIApplication sharedApplication].keyWindow;
     NSString *dir = [MGDataFolder() stringByAppendingPathComponent:@"shots"];
     UIImage *img;
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    UIGraphicsBeginImageContextWithOptions(w.bounds.size, YES, 0);
-    [w.layer renderInContext:UIGraphicsGetCurrentContext()];
+    /* Every window, the lowest first: an alert is a window of its own over Megler's. */
+    UIGraphicsBeginImageContextWithOptions([UIScreen mainScreen].bounds.size, YES, 0);
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.hidden) continue;
+        CGContextSaveGState(UIGraphicsGetCurrentContext());
+        CGContextTranslateCTM(UIGraphicsGetCurrentContext(), w.frame.origin.x, w.frame.origin.y);
+        [w.layer renderInContext:UIGraphicsGetCurrentContext()];
+        CGContextRestoreGState(UIGraphicsGetCurrentContext());
+    }
     img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     name = [name stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
@@ -302,6 +353,15 @@
             [tv scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:[tv numberOfRowsInSection:last] - 1 inSection:last]
                       atScrollPosition:UITableViewScrollPositionBottom animated:NO];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self shootWindow:@"settings-end"]; });
+        });
+        return;
+    }
+    if ([name isEqualToString:@"library"]) {
+        /* The library itself, with what is up over it (the question whether to install Google Play, MGGoogle.h), a few
+           seconds after the start; and again after another few, as what was taken in shows. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            [self shootWindow:@"library"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self shootWindow:@"library-later"]; });
         });
         return;
     }

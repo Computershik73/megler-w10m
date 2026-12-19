@@ -6,7 +6,9 @@
 #import "MGSettings.h"
 
 #import "MGCore.h"
+#import "MGGoogle.h"
 #import "MGStorage.h"
+#import "MGStrings.h"
 #import "MGTextViewController.h"
 
 NSString *const MGSettingRenderCap = @"megler.renderCap";
@@ -91,7 +93,7 @@ static BOOL tag_ok(NSString *tag)
     return YES;
 }
 
-enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
+enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, S_ABOUT };
 
 @interface MGSettingsViewController () <UIAlertViewDelegate> {
     NSString *_package;
@@ -106,8 +108,8 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
     if ((self = [super initWithStyle:UITableViewStyleGrouped])) {
         _package = [package copy];
         self.title = package ? (label ?: package) : @"Settings";
-        _sections = package ? @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT) ]
-                            : @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_STORAGE), @(S_ABOUT) ];
+        _sections = package ? @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_GOOGLE) ]
+                            : @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_GOOGLE), @(S_STORAGE), @(S_ABOUT) ];
     }
     return self;
 }
@@ -120,7 +122,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
     NSMutableArray *rows = [NSMutableArray array];
     CGSize screen = [UIScreen mainScreen].bounds.size;
     CGFloat scale = [UIScreen mainScreen].scale;
-    if (_package && kind <= S_ACCENT) [rows addObject:@[ @"As in Megler" ]];
+    if (_package && kind <= S_GOOGLE) [rows addObject:@[ MGT(@"settings.asInMegler") ]];
     switch (kind) {
     case S_SURFACE:
         [rows addObject:@[ [NSString stringWithFormat:@"The screen's own (%.0f x %.0f)", MAX(screen.width, screen.height) * scale,
@@ -154,6 +156,11 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
         [rows addObject:@[ @"Red", @"FFE51400" ]];
         [rows addObject:@[ @"Orange", @"FFF09609" ]];
         break;
+    case S_GOOGLE:
+        /* (The W10M shell's words: its Settings > Google Services.) */
+        [rows addObject:@[ MGGoogleServicesInstalled() ? MGT(@"settings.services.google.detail") : MGT(@"settings.services.google.missing"), @"google" ]];
+        [rows addObject:@[ MGT(@"settings.services.microg.detail"), @"microg" ]];
+        break;
     case S_STORAGE:
         for (NSArray *link in MGStorageLinks())
             [rows addObject:@[ [NSString stringWithFormat:@"/sdcard/%@: %@%@", link[0], link[1], [link[2] boolValue] ? @"" : @" (read only)"], [NSNull null] ]];
@@ -176,6 +183,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
     case S_LOCATION: return MGSettingLocation;
     case S_THEME: return MGSettingTheme;
     case S_ACCENT: return MGSettingAccent;
+    case S_GOOGLE: return @"megler.googleServices";
     default: return nil;
     }
 }
@@ -183,9 +191,9 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
 - (NSString *)chosen:(int)kind
 {
     NSString *v;
-    static NSString *const defaults[] = { @"1280", @"device", @"phone", @"light", @"FF3DDC84" };
+    static NSString *const defaults[] = { @"1280", @"device", @"phone", @"light", @"FF3DDC84", @"google" };
     /* (The sections that are no choice have no key: asked for one, the user defaults ended Megler.) */
-    if (kind > S_ACCENT) return nil;
+    if (kind > S_GOOGLE) return nil;
     v = MGSettingOwn([self keyOf:kind], _package);
     if (_package || v) return v;
     return defaults[kind];
@@ -196,7 +204,8 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s
 {
-    static NSString *const titles[] = { @"Surface", @"Language and region", @"Location", @"Look", @"Accent colour", @"Android storage", @"Megler" };
+    static NSString *const titles[] = { @"Surface", @"Language and region", @"Location", @"Look", @"Accent colour", nil, @"Android storage", @"Megler" };
+    if ([self kind:s] == S_GOOGLE) return MGT(@"settings.services");
     return titles[[self kind:s]];
 }
 
@@ -206,6 +215,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
     case S_SURFACE: return @"The longer side of the picture an app draws, in pixels; the screen shows it stretched. Fewer pixels, more frames a second.";
     case S_LOCATION: return @"A place set here is what apps are told, as if found by satellites: for trying an app somewhere else.";
     case S_ACCENT: return @"An app takes these when it starts.";
+    case S_GOOGLE: return MGT(@"settings.services.footer");
     case S_STORAGE: return @"The device's folders in every app's shared storage. iFunBox, iTools and Filza reach /var/mobile/Media/Megler.";
     default: return nil;
     }
@@ -221,7 +231,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_STORAGE, S_ABOUT };
     cell.textLabel.text = row[0];
     cell.textLabel.font = [UIFont systemFontOfSize:15];
     cell.textLabel.adjustsFontSizeToFitWidth = YES;
-    if (kind <= S_ACCENT) {
+    if (kind <= S_GOOGLE) {
         BOOL on = value ? [chosen isEqualToString:value] || ([value isEqualToString:@"?locale"] && chosen && ![chosen isEqualToString:@"device"] &&
                                                               ![chosen isEqualToString:@"en-US"])
                         : chosen == nil;
