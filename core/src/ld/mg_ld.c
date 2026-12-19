@@ -124,7 +124,7 @@ void mg_ld_interpose(const char *name, void *fn)
 {
     if (g_ninterposed < (int)MG_COUNT(g_interposed)) {
         g_interposed[g_ninterposed].name = mg_strdup(name);
-        g_interposed[g_ninterposed].fn = fn;
+        g_interposed[g_ninterposed].fn = mg_host_entry(fn);
         g_ninterposed++;
     }
 }
@@ -2567,6 +2567,27 @@ mg_addr mg_code_entry(mg_addr fn)
 {
 #if !MG_ARCH_ARM32 && MG_GUEST_CODE
     if (!mg_guest_tp_get()) mg_tls_thread_pointer();
+#endif
+#if defined(__APPLE__)
+    /*
+     * Android code takes it that sp is a multiple of 8 when it is called; iOS keeps it to 4, and wherever iOS calls into
+     * the core the stack is aligned first (mg_call_aligned, host/darwin/mg_ios_asm.S). A path that was missed is said here,
+     * once for each of the first few: the call works, but a 64-bit argument the guest then passes through `...` would not.
+     */
+    {
+        static volatile i32 said;
+        u32 sp;
+        __asm__ volatile("mov %0, sp" : "=r"(sp));
+        if ((sp & 7) && mg_atomic_add(&said, 1) <= 8)
+            mg_err("ld: a call into guest code on a stack aligned to 4 only (sp %08x), from %p", sp, __builtin_return_address(0));
+    }
+    /*
+     * The entries to host functions keep the guest's r9 in the calling thread's guest block (host/darwin/mg_ios_asm.S); a
+     * thread without one -- the layer's own, calling an app's callback (OpenSL ES's mixer, a timer) -- would pass its calls
+     * on unsaved, and the app would find r9 changed. Seen on an iPad 2: the demo's sound callback wrote through it and
+     * faulted. So a thread is given its block before it first runs guest code.
+     */
+    mg_tls_thread_pointer();
 #endif
     return fn;
 }

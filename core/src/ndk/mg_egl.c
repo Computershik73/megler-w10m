@@ -7525,7 +7525,8 @@ void *mg_egl_resolve(const char *name)
     static int tracing = -1;
     void *fn = resolve(name);
     if (tracing < 0) tracing = mg_flag("trace-gl") ? 1 : 0;
-    return turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false);
+    /* As the address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9 across the turn's thunk too). */
+    return mg_host_entry(turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false));
 }
 
 void *mg_egl_host(const char *name)

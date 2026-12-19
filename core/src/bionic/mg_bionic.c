@@ -62,8 +62,9 @@ void mg_bionic_register(const mg_sym *table)
             if (++g_reg_count > REG_SLOTS * 3 / 4) mg_fatal("bionic: symbol registry is full");
             g_reg[i].name = table->name;
         }
-        /* A later table overrides an earlier one: a driver may replace a system function. */
-        g_reg[i].addr = table->addr;
+        /* A later table overrides an earlier one: a driver may replace a system function. A host function goes in as the
+           address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9). */
+        g_reg[i].addr = mg_host_entry(table->addr);
     }
 }
 

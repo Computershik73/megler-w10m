@@ -650,6 +650,27 @@ MG_HOSTAPI void mg_guest_guard_set(mg_addr guard);
  */
 MG_HOSTAPI bool mg_guest_scratch_where(u32 *opc2, u32 *offset);
 
+/* ------------------------------------------------ entries for guest code
+ *
+ * The address Android code is to call for a function of the host's: an
+ * import bound to a shim, a JNIEnv's table, an OpenSL ES interface,
+ * eglGetProcAddress. On iOS, where any function may change r9 and Android
+ * code keeps a value of its own there across calls, it is a stub that saves
+ * r9 around the call (mg_host_darwin.c, host/darwin/mg_ios_asm.S); an address
+ * that is not a host function's (data, guest code, the core's own assembly
+ * stubs) is given back as it is. Elsewhere the function itself: Windows and
+ * Linux keep r9 for their callers.
+ */
+#if defined(__APPLE__)
+void *mg_host_entry(void *fn);
+/* The host function an entry stands for, or the address itself (for reports). */
+void *mg_host_entry_target(void *entry);
+u32 mg_host_entries_used(void);
+#else
+static inline void *mg_host_entry(void *fn) { return fn; }
+static inline void *mg_host_entry_target(void *entry) { return entry; }
+#endif
+
 /* ----------------------------------------------------------------- faults
  *
  * Illegal instructions and access violations in guest code come here first

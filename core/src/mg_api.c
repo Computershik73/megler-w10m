@@ -12,6 +12,7 @@
 #include "run/mg_run.h"
 #include "sqlite/mg_sqlite.h"
 #include "webp/mg_webp.h"
+#include "ndk/mg_egl.h"
 
 static megler_log_fn g_log;
 static void *g_log_user;
@@ -205,6 +206,8 @@ static void copy_dir(char *out, size_t cap, const char *in)
     n = strlen(out);
     while (n > 1 && out[n - 1] == '/') out[--n] = 0;
 }
+
+void megler_set_gl_provider(void *(*resolve)(const char *name)) { mg_egl_set_provider(resolve); }
 
 bool megler_init(const megler_config *config)
 {
