@@ -57,6 +57,12 @@ bool mg_artvm_add_path(const char *host_path);
 void mg_artvm_app_follows(void);
 /* An APK of the driver's: the framework's on the system class path; the app's left to the app's loader (set_app_loader). */
 bool mg_artvm_add_apk(const char *host_path);
+/*
+ * One of the app's splits, as the app's class loader has it after its base (not one it loads in isolation): its host path
+ * and its name from its manifest ("df_vk"), the guest's /data/app/<package>-1/split_<name>.apk. Told in their order,
+ * before ART starts, so that their code is compiled ahead of time with the base's (compile_app).
+ */
+void mg_artvm_note_split(const char *host_path, const char *name);
 /* The app's class loader: classes C asks for by name and the system's loaders have not are looked for there. */
 void mg_artvm_set_app_loader(mg_jobj *loader);
 /* A slot C keeps an object in (mg_dvm_add_root): its handle keeps its object for good. */

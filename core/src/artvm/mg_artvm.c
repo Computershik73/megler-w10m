@@ -158,6 +158,8 @@ static struct {
     char *root;
     char **paths;                  /* guest paths of the class path, in order */
     int npaths;
+    char *split_hosts[32], *split_names[32];   /* the app's splits on its class loader after its base (mg_artvm_note_split) */
+    int nsplits;
 } P;
 
 static bool create_vm(void);
@@ -1612,6 +1614,47 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
     }
 }
 
+static bool apk_has_dex(const char *host_apk)
+{
+    mg_zip z;
+    char err[200];
+    bool has;
+    if (!mg_zip_open(&z, host_apk, err, sizeof(err))) return false;
+    has = mg_zip_find(&z, "classes.dex") != NULL;
+    mg_zip_close(&z);
+    return has;
+}
+
+/*
+ * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
+ * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
+ * relative one, `classpath_dir`. Its status.
+ */
+static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
+                       const char *filter, const char *boot_option, const char *locations_option)
+{
+    char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
+    char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
+    char *argv[] = { (char *)"/system/bin/dex2oat", apk_arg, loc_arg, oat_arg, (char *)"--boot-image=/system/framework/boot.art",
+                     (char *)ctx, (char *)"--instruction-set=arm", (char *)"--instruction-set-variant=cortex-a7",
+                     (char *)"--instruction-set-features=default", (char *)filter, (char *)"-j4",
+                     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard,
+                        Ark ReCode's protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
+                     (char *)"--compact-dex-level=none",
+                     /* A very large app's DEX (64 MB and more of it) only verified, as Android's
+                        dalvik.vm.dex2oat-very-large does: compiling all of it took Facebook's in-process dex2oat past
+                        the 32-bit address space (std::bad_alloc after 6 minutes, the app ended). */
+                     (char *)"--very-large-app-threshold=64000000",
+                     (char *)"--no-generate-debug-info", (char *)"--no-generate-mini-debug-info", (char *)"--avoid-storing-invocation",
+                     (char *)"--runtime-arg", (char *)boot_option, (char *)"--runtime-arg", (char *)locations_option,
+                     (char *)"--runtime-arg", (char *)"-Xnorelocate", (char *)"--runtime-arg", (char *)"-Xms64m",
+                     (char *)"--runtime-arg", (char *)"-Xmx512m", dir_arg, NULL };
+    int argc = (int)MG_COUNT(argv) - (dir_arg ? 1 : 2);
+    i32 rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg);
+    return rc;
+}
+
 static u64 apk_dex_id(const char *host_apk)
 {
     mg_zip z;
@@ -1694,7 +1737,16 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         u64 dex = id ? apk_dex_id(host_apk) : 0;
         free(id_path);
         if (id && dex) {
-            stamp = mg_sprintf("apk %llu dex %016llx image %016llx filter %s", (unsigned long long)apk_st.size, (unsigned long long)dex,
+            /* (And the splits compiled with it, by their names and DEX files.) */
+            u64 splits = 0xcbf29ce484222325ull;
+            int k;
+            for (k = 0; k < P.nsplits; k++) {
+                u64 one = apk_dex_id(P.split_hosts[k]);
+                splits = fnv64(splits, P.split_names[k], strlen(P.split_names[k]));
+                splits = fnv64(splits, &one, sizeof(one));
+            }
+            stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
+                               (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
             free(id);
             goto stamped;
@@ -1820,24 +1872,7 @@ stamped:
         }
         apk_arg = mg_sprintf("--dex-file=/data/megler-aot/%s", slash + 1);
     }
-    loc_arg = mg_sprintf("--dex-location=%s", loc);
-    oat_arg = mg_sprintf("--oat-file=%s", oat);
     {
-        char *argv[] = { (char *)"/system/bin/dex2oat", apk_arg, loc_arg, oat_arg, (char *)"--boot-image=/system/framework/boot.art",
-                         ctx, (char *)"--instruction-set=arm", (char *)"--instruction-set-variant=cortex-a7",
-                         (char *)"--instruction-set-features=default", (char *)filter, (char *)"-j4",
-                         /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard,
-                            Ark ReCode's protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
-                         (char *)"--compact-dex-level=none",
-                         /* A very large app's DEX (64 MB and more of it) only verified, as Android's
-                            dalvik.vm.dex2oat-very-large does: compiling all of it took Facebook's in-process dex2oat past
-                            the 32-bit address space (std::bad_alloc after 6 minutes, the app ended). */
-                         (char *)"--very-large-app-threshold=64000000",
-                         (char *)"--no-generate-debug-info", (char *)"--no-generate-mini-debug-info", (char *)"--avoid-storing-invocation",
-                         (char *)"--runtime-arg", (char *)boot_option, (char *)"--runtime-arg", (char *)locations_option,
-                         (char *)"--runtime-arg", (char *)"-Xnorelocate", (char *)"--runtime-arg", (char *)"-Xms64m",
-                         (char *)"--runtime-arg", (char *)"-Xmx512m", NULL };
-        int argc = (int)MG_COUNT(argv) - 1;
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
             const bool retry = only && before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp));
@@ -1847,7 +1882,7 @@ stamped:
         }
         mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
         t0 = mg_time_monotonic_ns();
-        rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, filter, boot_option, locations_option);
     }
     {
         mg_stat oat_st;
@@ -1862,6 +1897,48 @@ stamped:
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
         free(line);
+    }
+    /*
+     * The app's splits with code on its class loader after its base (mg_artvm_note_split), each as Android's installd
+     * compiles a split: against the base and the splits before it on the loader (a class loader context relative to
+     * the APKs' folder, which ART matches by the names alone), into the dalvik cache under its own path. Without, ART
+     * ran dex2oat for each as the app loaded it -- execv, which fails here -- and verified its classes in the app's
+     * start (TikTok Lite's 7 feature splits, 0.1.0.929).
+     */
+    if (result == MEGLER_COMPILED && P.nsplits) {
+        const u64 ts = mg_time_monotonic_ns();
+        char *on_loader = mg_strdup("base.apk");
+        int compiled = 0, tried = 0, k;
+        mg_fs_mount("/data/megler-aot/base.apk", host_apk);
+        for (k = 0; k < P.nsplits; k++) {
+            char *file, *guest, *location, *split_oat, *split_ctx;
+            i32 split_rc;
+            if (!apk_has_dex(P.split_hosts[k])) continue;
+            file = mg_sprintf("split_%s.apk", P.split_names[k]);
+            guest = mg_sprintf("/data/megler-aot/%s", file);
+            location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
+            split_oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@%s@classes.dex", pkg, file);
+            split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
+            mg_fs_mount(guest, P.split_hosts[k]);
+            tried++;
+            split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, "/data/megler-aot", filter, boot_option, locations_option);
+            if (split_rc == 0) compiled++;
+            else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
+            {
+                char *more = mg_sprintf("%s:%s", on_loader, file);
+                free(on_loader);
+                on_loader = more;
+            }
+            free(file); free(guest); free(location); free(split_oat); free(split_ctx);
+        }
+        if (tried) {
+            mg_info("art: %d of the app's %d splits with code compiled ahead of time in %.1f s", compiled, tried, (double)(mg_time_monotonic_ns() - ts) / 1e9);
+            {
+                size_t n = strlen(said);
+                if (n < said_size) snprintf(said + n, said_size - n, "; %d of %d splits", compiled, tried);
+            }
+        }
+        free(on_loader);
     }
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
     mg_mmap_hold_for_art_again();
@@ -1880,6 +1957,14 @@ bool mg_artvm_prepare(const char *root)
     mg_bionic_set_art_runtime(true);
     mg_info("art: Android's own runtime (ART) is to run the app's Java (the flag art), started when first needed");
     return true;
+}
+
+void mg_artvm_note_split(const char *host_path, const char *name)
+{
+    if (!host_path || !name || P.nsplits >= (int)MG_COUNT(P.split_hosts)) return;
+    P.split_hosts[P.nsplits] = mg_strdup(host_path);
+    P.split_names[P.nsplits] = mg_strdup(name);
+    P.nsplits++;
 }
 
 bool mg_artvm_add_apk(const char *host_path)
@@ -2108,6 +2193,10 @@ static bool create_vm(void)
     options[n++].option = "-XX:HeapTargetUtilization=0.75";
     options[n++].option = "-XX:HeapMinFree=2m";
     options[n++].option = "-XX:HeapMaxFree=16m";
+    /* No dex2oat of ART's own for a DEX the app loads with none compiled (a plug-in's, a split Megler did not compile): it
+       forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
+       its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
+    options[n++].option = "-Xnodex2oat";
     for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;
     args.version = 0x00010006;
     args.n = n;
@@ -2173,6 +2262,7 @@ bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs onl
 bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_app_follows(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
+void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
 void *mg_artvm_env(void) { return NULL; }

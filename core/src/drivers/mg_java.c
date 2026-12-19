@@ -4602,6 +4602,8 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     for (i = 0; i < J.nsplits; i++) {
         mg_strlcpy(J.split_names[i], info->splits[i], sizeof(J.split_names[0]));
         J.split_isolated[i] = info->isolated_splits && info->split_feature[i];
+        /* (Under ART, those on the app's class loader after its base, for their code compiled ahead of time with it.) */
+        if (!J.split_isolated[i]) mg_artvm_note_split(config->split_apks[i], J.split_names[i]);
     }
     /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
     J.battery_changes = mg_battery_changes();
