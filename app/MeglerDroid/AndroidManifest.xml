@@ -99,5 +99,11 @@
             android:theme="@android:style/Theme.Black.NoTitleBar"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection|density"
             android:windowSoftInputMode="adjustNothing|stateHidden" />
+
+        <!-- What keeps an app playing out of sight: a foreground service in its slot's process while its media session plays. -->
+        <service android:name=".MediaKeeper$Slot0" android:process=":app0" android:exported="false" />
+        <service android:name=".MediaKeeper$Slot1" android:process=":app1" android:exported="false" />
+        <service android:name=".MediaKeeper$Slot2" android:process=":app2" android:exported="false" />
+        <service android:name=".MediaKeeper$Slot3" android:process=":app3" android:exported="false" />
     </application>
 </manifest>

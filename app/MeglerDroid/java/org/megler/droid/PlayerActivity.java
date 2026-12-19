@@ -97,6 +97,7 @@ public class PlayerActivity extends Activity implements Native.Host, SurfaceHold
             android.os.Process.killProcess(android.os.Process.myPid());
             return;
         }
+        MediaKeeper.attach(this, getClass(), getIntent());
         profile = Profile.forApp(getFilesDir(), pkg);
         try {
             app.data().mkdirs();

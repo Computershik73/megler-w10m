@@ -15,6 +15,7 @@ JavaVM *g_droid_vm;
 int g_droid_api;
 
 static jclass g_native;
+static jmethodID m_on_media_state, m_on_media_metadata;
 static jmethodID m_on_keyboard, m_on_orientation, m_on_keep_awake, m_on_bars, m_on_open_url, m_on_share_text, m_on_launch_app,
     m_on_install_apk, m_on_permission, m_on_exit;
 
@@ -119,6 +120,37 @@ static void MEGLER_CB display_orientation(void *user, int requested)
 {
     (void)user;
     CALL_NATIVE(Void, m_on_orientation, (jint)requested);
+}
+
+/* The app's media session (megler_media_session_host): Native.onMediaState / onMediaMetadata, for MediaKeeper. */
+static void MEGLER_CB media_state(void *user, int state, long long actions)
+{
+    (void)user;
+    CALL_NATIVE(Void, m_on_media_state, (jint)state, (jlong)actions);
+}
+
+static void MEGLER_CB media_metadata(void *user, const char *title, const char *artist, const char *album, const uint32_t *art, int art_w,
+                                     int art_h)
+{
+    JNIEnv *env = droid_env();
+    jstring t, a, b;
+    jintArray pixels = NULL;
+    (void)user;
+    if (!env || !m_on_media_metadata) return;
+    t = title ? (*env)->NewStringUTF(env, title) : NULL;
+    a = artist ? (*env)->NewStringUTF(env, artist) : NULL;
+    b = album ? (*env)->NewStringUTF(env, album) : NULL;
+    if (art && art_w > 0 && art_h > 0 && art_w <= 256 && art_h <= 256) {
+        pixels = (*env)->NewIntArray(env, art_w * art_h);
+        if (pixels) (*env)->SetIntArrayRegion(env, pixels, 0, art_w * art_h, (const jint *)art);
+    }
+    (*env)->ExceptionClear(env);
+    (*env)->CallStaticVoidMethod(env, g_native, m_on_media_metadata, t, a, b, pixels, (jint)art_w, (jint)art_h);
+    droid_check(env, "onMediaMetadata");
+    if (t) (*env)->DeleteLocalRef(env, t);
+    if (a) (*env)->DeleteLocalRef(env, a);
+    if (b) (*env)->DeleteLocalRef(env, b);
+    if (pixels) (*env)->DeleteLocalRef(env, pixels);
 }
 
 static void MEGLER_CB display_awake(void *user, bool on)
@@ -344,10 +376,13 @@ static jboolean JNICALL n_run(JNIEnv *env, jclass c, jstring apk, jstring splits
     droid_window_size(width, height);
     cfg.window = droid_window_host();
     cfg.audio = droid_audio_host();
+    cfg.codec = droid_codec_host();
     cfg.gfx = droid_gfx_host();
     cfg.keyboard.show = keyboard_show;
     cfg.keyboard.hide = keyboard_hide;
     cfg.display.orientation = display_orientation;
+    cfg.media_session.state = media_state;
+    cfg.media_session.metadata = media_metadata;
     cfg.display.keep_awake = display_awake;
     cfg.display.window_awake = display_awake;
     cfg.bars.wanted = bars_wanted;
@@ -616,6 +651,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
     m_on_install_apk = callback(env, "onInstallApk", "(Ljava/lang/String;Ljava/lang/String;)Z");
     m_on_permission = callback(env, "onPermission", "(Ljava/lang/String;Z)I");
     m_on_exit = callback(env, "onExit", "(ILjava/lang/String;)V");
+    m_on_media_state = callback(env, "onMediaState", "(IJ)V");
+    m_on_media_metadata = callback(env, "onMediaMetadata", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[III)V");
     if (!droid_gfx_init(env)) droid_err("drawing: HostGfx is incomplete, Java apps will not be drawn");
+    droid_codec_init(env);
     return JNI_VERSION_1_6;
 }

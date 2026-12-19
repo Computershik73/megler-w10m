@@ -585,7 +585,18 @@ void *mg_mem_reserve_at(void *p, size_t size)
     return got;
 }
 
-#if defined(__QNXNTO__)
+/*
+ * The write watch made of page protection: QNX's, and an Android phone's, whose old kernel has no soft-dirty bits (3.11)
+ * nor userfaultfd's write protection (5.7) to be asked instead. Without it, on the Xperia Z Ultra (Android 5.1, 3.4), every
+ * collection of VK's 155 MB stopped the app for 350 to 400 ms while it marked, one every second or so as it ran.
+ */
+#if defined(__QNXNTO__) || defined(MG_HOST_ANDROID)
+#define MG_WATCH_BY_PROTECTION 1
+#else
+#define MG_WATCH_BY_PROTECTION 0
+#endif
+
+#if MG_WATCH_BY_PROTECTION
 /*
  * A write watch of QNX's (mg_mem_alloc_watched): QNX has none of its own, as Windows' MEM_WRITE_WATCH is; it is made of page
  * protection. A watched page is read-only until it is written: the write faults, and the fault handler (on_signal) notes
@@ -729,6 +740,26 @@ static bool watch_fault(mg_addr a)
                 WCLR(r->ro, k);
                 WSET(r->written, k);
                 done = true;
+            } else {
+                /*
+                 * (Linux: no mapping left to split the page off into -- vm.max_map_count, 65530 -- as a page opened between
+                 * read-only ones takes two. Every read-only run of the region is opened instead, each a whole mapping,
+                 * which merges them, and taken for written: the collector looks at them all, and nothing is missed.)
+                 */
+                size_t j, run, pages = r->size / MG_PAGE;
+                for (j = 0; j < pages;) {
+                    if (!WBIT(r->ro, j)) {
+                        j++;
+                        continue;
+                    }
+                    for (run = j; j < pages && WBIT(r->ro, j); j++) {}
+                    if (mprotect(r->base + run * MG_PAGE, (j - run) * MG_PAGE, PROT_READ | PROT_WRITE) == 0)
+                        for (; run < j; run++) {
+                            WCLR(r->ro, run);
+                            WSET(r->written, run);
+                        }
+                }
+                done = !WBIT(r->ro, k);
             }
         } else {
             /* (Opened by another thread meanwhile: writable now.) */
@@ -760,7 +791,7 @@ static void watch_forget(void *p)
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
     exec_abilities_once();
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
         sigset_t old;
         bool ok;
@@ -784,7 +815,7 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 bool mg_mem_decommit(void *p, size_t size)
 {
     void *q;
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
         sigset_t old;
         watch_lock(&old);
@@ -832,7 +863,7 @@ int mg_mem_writable(const void *p)
     close(fds[1]);
     return w;
 }
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); watch_system_write((p), (n)); } while (0)
 #else
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
@@ -843,7 +874,7 @@ void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_b
 
 void mg_mem_release(void *p, size_t size)
 {
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
     watch_forget(p);
 #endif
     munmap(p, size);
@@ -867,10 +898,10 @@ void *mg_mem_alloc(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
-/* (QNX's write watch is made of page protection, above; elsewhere none: a caller takes every page for written.) */
+/* (QNX's and Android's write watch is made of page protection, above; elsewhere none: a caller takes every page for written.) */
 void *mg_mem_alloc_watched(size_t size)
 {
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
     size_t pages = size / MG_PAGE, words = (pages + 31) / 32;
     u32 *written, *ro;
     sigset_t old;
@@ -929,7 +960,7 @@ u32 mg_host_last_error(void) { return (u32)errno; }
 
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
-#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
     watch_region *r = g_nwatched ? watch_find(p) : NULL;
     sigset_t old;
     size_t k, k0, k1, run;
@@ -2405,6 +2436,10 @@ static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
             u32 pc = (u32)uc->uc_mcontext.arm_pc & ~1u;
             f.exec = sig == SIGSEGV && (f.address == pc || ((uc->uc_mcontext.arm_cpsr & 0x20) && f.address == pc + 2 && !(f.address & 0xFFF)));
         }
+#if MG_WATCH_BY_PROTECTION
+        /* A store into a watched page not written yet (the write watch above): noted, and done again. */
+        if (sig == SIGSEGV && !f.exec && g_nwatched && watch_fault(f.address)) return;
+#endif
         /*
          * qemu-user gives no fault status (error_code 0) and so never says a write. A fault that is no fetch at an address
          * that can be read may be a write: said so (write_unknown), and taken for one where the page is written and run by
@@ -2444,6 +2479,9 @@ static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
         /* The page fault's error code: bit 1 a write, bit 4 an instruction's fetch. */
         f.write = (g[REG_ERR] & 2) != 0;
         f.exec = sig == SIGSEGV && (g[REG_ERR] & 16) != 0;
+#if MG_WATCH_BY_PROTECTION
+        if (sig == SIGSEGV && f.write && g_nwatched && watch_fault(f.address)) return;
+#endif
         resume = g_fault_handler && g_fault_handler(&f);
         if (resume) {
             for (i = 0; i < MG_REG_COUNT; i++) g[which[i]] = (greg_t)regs[i];
@@ -2459,6 +2497,10 @@ static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
         f.regs = (mg_addr *)uc->uc_mcontext.regs;
         f.cpsr = &flags;
         f.exec = sig == SIGSEGV && f.address == (mg_addr)uc->uc_mcontext.pc;
+#if MG_WATCH_BY_PROTECTION
+        /* (A fault in a watched page left read-only is a store: it can be read.) */
+        if (sig == SIGSEGV && !f.exec && g_nwatched && watch_fault(f.address)) return;
+#endif
         if (g_fault_handler && g_fault_handler(&f)) {
             uc->uc_mcontext.pstate = (uc->uc_mcontext.pstate & ~(u64)0xffffffffu) | flags;
             return;

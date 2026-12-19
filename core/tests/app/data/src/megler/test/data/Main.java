@@ -3050,6 +3050,7 @@ public class Main extends Activity {
         insetFraction();
         workSource();
         parcelMarshall();
+        pathMeasure();
         packageFlags();
         resourcesLoader();
         locationRequest();
@@ -5283,7 +5284,8 @@ public class Main extends Activity {
      * Path.op as views round their corners: a frame's rectangle less its rounded rectangle, painted with DST_OUT over the
      * content in a layer, takes away the corners alone (TikTok Lite's frames: op left the whole rectangle and the content
      * went with it, package 624); a rectangle's intersection with an oval within it is the oval; two overlapping squares'
-     * XOR leaves out where they overlap.
+     * XOR leaves out where they overlap. And two overlapping ovals, which no rectangle's case answers: their intersection is
+     * the lens alone, the first less the second its crescent alone (Lottie merges shapes so: VK's pause button).
      */
     private void pathOps() {
         step("path-op", () -> {
@@ -5322,12 +5324,28 @@ public class Main extends Activity {
             new android.graphics.Canvas(b3).drawPath(x, red);
             int overlap = b3.getPixel(50, 50), onlyX = b3.getPixel(10, 10), onlyY = b3.getPixel(90, 90);
 
-            detail = String.format("difference=%b centre=%08x corner=%08x edge=%08x intersect=%b in=%08x out=%08x xor=%b overlap=%08x x=%08x y=%08x",
-                    difference, centre, corner, edge, intersect, inOval, outOval, xor, overlap, onlyX, onlyY);
+            android.graphics.Path left = new android.graphics.Path(), right = new android.graphics.Path();
+            left.addOval(new android.graphics.RectF(0, 0, 60, 100), android.graphics.Path.Direction.CW);
+            right.addOval(new android.graphics.RectF(40, 0, 100, 100), android.graphics.Path.Direction.CCW);
+            android.graphics.Path lens = new android.graphics.Path(left), crescent = new android.graphics.Path(left);
+            boolean lensOp = lens.op(right, android.graphics.Path.Op.INTERSECT), crescentOp = crescent.op(right, android.graphics.Path.Op.DIFFERENCE);
+            android.graphics.Bitmap b4 = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888);
+            new android.graphics.Canvas(b4).drawPath(lens, red);
+            int lensIn = b4.getPixel(50, 50), lensLeft = b4.getPixel(20, 50), lensRight = b4.getPixel(80, 50);
+            android.graphics.Bitmap b5 = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888);
+            new android.graphics.Canvas(b5).drawPath(crescent, red);
+            int crescentIn = b5.getPixel(20, 50), crescentOut = b5.getPixel(50, 50), crescentRight = b5.getPixel(80, 50);
+            boolean ovals = lensOp && lensIn == 0xFFFF0000 && (lensLeft >>> 24) == 0 && (lensRight >>> 24) == 0
+                    && crescentOp && crescentIn == 0xFFFF0000 && (crescentOut >>> 24) == 0 && (crescentRight >>> 24) == 0;
+
+            detail = String.format("difference=%b centre=%08x corner=%08x edge=%08x intersect=%b in=%08x out=%08x xor=%b overlap=%08x x=%08x y=%08x"
+                    + " lens=%b %08x %08x %08x crescent=%b %08x %08x %08x",
+                    difference, centre, corner, edge, intersect, inOval, outOval, xor, overlap, onlyX, onlyY,
+                    lensOp, lensIn, lensLeft, lensRight, crescentOp, crescentIn, crescentOut, crescentRight);
             Log.i("DataTest", "path-op " + detail);
             return difference && centre == 0xFFFF0000 && (corner >>> 24) == 0 && edge == 0xFFFF0000
                     && intersect && inOval == 0xFFFF0000 && (outOval >>> 24) == 0
-                    && xor && (overlap >>> 24) == 0 && onlyX == 0xFFFF0000 && onlyY == 0xFFFF0000;
+                    && xor && (overlap >>> 24) == 0 && onlyX == 0xFFFF0000 && onlyY == 0xFFFF0000 && ovals;
         });
     }
 
@@ -9519,7 +9537,11 @@ public class Main extends Activity {
      * A Parcelable kept as its marshalled bytes, as Facebook keeps an activity's (OpaqueParcelable: writeToParcel into a parcel
      * of its own, marshall), and restored from them in another parcel (unmarshall, setDataPosition(0), its creator): what it
      * wrote as objects -- a list, a bundle -- comes back, the parcel's data the size it was written; bytes of a parcel without
-     * objects are its data alone. Messenger read null for the list its photo editor's layers were, and ended.
+     * objects are its data alone. Messenger read null for the list its photo editor's layers were, and ended. And the bytes
+     * read in another run (here: their trailer's run number changed, as a file the app wrote before it was started again
+     * reads) give the same values again, a Parcelable among them: VK keeps its account's UserId so, and read null for it.
+     * What cannot be written out (a Binder) is the same object in this run and null in another, the rest of the parcel whole;
+     * a Parcelable of a class the reader lacks is null there, not an error. And a Bundle of 100 KB marshalled, timed (logged).
      */
     private void parcelMarshall() {
         step("parcel-marshall", () -> {
@@ -9531,9 +9553,89 @@ public class Main extends Activity {
             w.writeList(layers);
             w.writeBundle(extra);
             w.writeString("end");
+            android.graphics.Rect box = new android.graphics.Rect(1, 2, 30, 40);
+            w.writeParcelable(box, 0);
             int written = w.dataSize();
             byte[] bytes = w.marshall();
             w.recycle();
+            byte[] later = bytes.clone();
+            int run = bytes.length - 20;
+            later[run] ^= 1;
+            android.os.Parcel l = android.os.Parcel.obtain();
+            l.unmarshall(later, 0, later.length);
+            l.setDataPosition(0);
+            int laterSize = l.dataSize(), laterSeven = l.readInt();
+            java.util.ArrayList<?> laterList = l.readArrayList(getClassLoader());
+            android.os.Bundle laterBundle = l.readBundle(getClassLoader());
+            String laterEnd = l.readString();
+            android.graphics.Rect laterBox = l.readParcelable(getClassLoader());
+            l.recycle();
+            boolean another = laterSize == written && laterSeven == 7 && layers.equals(laterList) && laterList != layers && laterBundle != null
+                    && "pen".equals(laterBundle.getString("tool")) && "end".equals(laterEnd) && box.equals(laterBox) && laterBox != box;
+
+            // A Binder: kept by this run, null in another; what follows it read as written.
+            android.os.Binder binder = new android.os.Binder();
+            android.os.Parcel wb = android.os.Parcel.obtain();
+            wb.writeStrongBinder(binder);
+            wb.writeString("after");
+            byte[] withBinder = wb.marshall();
+            wb.recycle();
+            android.os.Parcel rb = android.os.Parcel.obtain();
+            rb.unmarshall(withBinder, 0, withBinder.length);
+            rb.setDataPosition(0);
+            boolean binderHere = rb.readStrongBinder() == binder && "after".equals(rb.readString());
+            rb.recycle();
+            withBinder[withBinder.length - 20] ^= 1;
+            rb = android.os.Parcel.obtain();
+            rb.unmarshall(withBinder, 0, withBinder.length);
+            rb.setDataPosition(0);
+            boolean binderElsewhere = rb.readStrongBinder() == null && "after".equals(rb.readString());
+            rb.recycle();
+
+            // A class the reader lacks (the Rect's name changed in the written-out table): null, and what follows is read.
+            byte[] unknown = later.clone();
+            byte[] name = "android.graphics.Rect".getBytes("UTF-8");
+            int at = -1;
+            for (int i = 0; i + name.length <= unknown.length && at < 0; i++) {
+                int k = 0;
+                while (k < name.length && unknown[i + k] == name[k]) k++;
+                if (k == name.length) at = i;
+            }
+            if (at >= 0) unknown[at + name.length - 1] = 'X';
+            android.os.Parcel ru = android.os.Parcel.obtain();
+            ru.unmarshall(unknown, 0, unknown.length);
+            ru.setDataPosition(0);
+            ru.readInt();
+            java.util.ArrayList<?> unknownList = ru.readArrayList(getClassLoader());
+            ru.readBundle(getClassLoader());
+            String unknownEnd = ru.readString();
+            Object unknownBox = ru.readParcelable(getClassLoader());
+            ru.recycle();
+            boolean lacked = at >= 0 && unknownBox == null && layers.equals(unknownList) && "end".equals(unknownEnd);
+
+            // A Bundle of over 100 KB written out (1000 strings of 100 characters, and 50 Rects), marshalled: how long it takes.
+            android.os.Bundle big = new android.os.Bundle();
+            StringBuilder hundred = new StringBuilder();
+            while (hundred.length() < 100) hundred.append("0123456789");
+            for (int i = 0; i < 1000; i++) big.putString("key" + i, hundred.toString() + i);
+            for (int i = 0; i < 50; i++) big.putParcelable("rect" + i, new android.graphics.Rect(i, i, i + 10, i + 20));
+            long bigBytes = 0, t0 = System.nanoTime();
+            int rounds = 20;
+            for (int i = 0; i < rounds; i++) {
+                android.os.Parcel pb = android.os.Parcel.obtain();
+                pb.writeBundle(big);
+                bigBytes = pb.marshall().length;
+                pb.recycle();
+            }
+            double perMarshall = (System.nanoTime() - t0) / 1e6 / rounds;
+            // (Of which the objects written out, megler.Flat's part, alone.)
+            java.lang.reflect.Method flat = Class.forName("megler.Flat").getMethod("objects", Object[].class);
+            t0 = System.nanoTime();
+            for (int i = 0; i < rounds; i++) flat.invoke(null, (Object) new Object[] { big });
+            double perFlat = (System.nanoTime() - t0) / 1e6 / rounds;
+            Log.i("DataTest", "parcel-marshall: a Bundle of 1000 strings of 100 characters and 50 Rects, marshalled: " + bigBytes + " bytes, "
+                    + String.format(java.util.Locale.ROOT, "%.2f", perMarshall) + " ms each (" + rounds + " times), of which written out "
+                    + String.format(java.util.Locale.ROOT, "%.2f", perFlat) + " ms");
             android.os.Parcel r = android.os.Parcel.obtain();
             r.unmarshall(bytes, 0, bytes.length);
             r.setDataPosition(0);
@@ -9541,6 +9643,7 @@ public class Main extends Activity {
             java.util.ArrayList<?> back = r.readArrayList(getClassLoader());
             android.os.Bundle b = r.readBundle(getClassLoader());
             String end = r.readString();
+            android.graphics.Rect backBox = r.readParcelable(getClassLoader());
             r.recycle();
             android.os.Parcel plain = android.os.Parcel.obtain();
             plain.writeInt(1);
@@ -9548,10 +9651,103 @@ public class Main extends Activity {
             int plainSize = plain.dataSize(), plainBytes = plain.marshall().length;
             plain.recycle();
             detail = "size=" + size + " of " + written + " list=" + back + " bundle=" + (b == null ? null : b.getString("tool")) + " end=" + end
-                    + " plain=" + plainBytes + " of " + plainSize;
-            return size == written && seven == 7 && layers.equals(back) && b != null && "pen".equals(b.getString("tool")) && "end".equals(end) && plainBytes == plainSize;
+                    + " plain=" + plainBytes + " of " + plainSize + " box=" + backBox + " another run: size=" + laterSize + " list=" + laterList
+                    + " bundle=" + (laterBundle == null ? null : laterBundle.getString("tool")) + " end=" + laterEnd + " box=" + laterBox
+                    + " binder: here " + binderHere + " elsewhere " + binderElsewhere + " lacked class " + lacked + " (at " + at + ")"
+                    + " big " + bigBytes + " bytes " + perMarshall + " ms";
+            return size == written && seven == 7 && layers.equals(back) && b != null && "pen".equals(b.getString("tool")) && "end".equals(end) && plainBytes == plainSize
+                    && backBox == box && another && binderHere && binderElsewhere && lacked && bigBytes > 100000;
         });
     }
+
+    /**
+     * PathMeasure as Lottie uses it: a position and a tangent along a line, a quadratic and a cubic (a shape moved along its
+     * keyframed path), a segment of a contour (a trim path), the contours one by one, closed or not. VK's player buttons,
+     * Lottie animations, stood at (0, 0) outside their mattes: the measure gave (0, 0) for every distance.
+     */
+    private void pathMeasure() {
+        step("path-measure", () -> {
+            StringBuilder why = new StringBuilder();
+            android.graphics.Path line = new android.graphics.Path();
+            line.moveTo(10, 20);
+            line.lineTo(110, 20);
+            line.lineTo(110, 70);
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(line, false);
+            float[] pos = new float[2], tan = new float[2];
+            boolean lineOk = Math.abs(pm.getLength() - 150) < 0.01f && pm.getPosTan(125, pos, tan) && near(pos[0], 110) && near(pos[1], 45)
+                && near(tan[0], 0) && near(tan[1], 1) && !pm.isClosed();
+            pm.getPosTan(-5, pos, null);
+            lineOk &= near(pos[0], 10) && near(pos[1], 20);
+            pm.getPosTan(1000, pos, null);
+            lineOk &= near(pos[0], 110) && near(pos[1], 70);
+            why.append(" line=").append(lineOk).append(" length ").append(pm.getLength());
+
+            // A quarter circle as a cubic, radius 100: its length about 157.08, its middle at 45 degrees.
+            float k = 55.228475f;
+            android.graphics.Path arc = new android.graphics.Path();
+            arc.moveTo(100, 0);
+            arc.cubicTo(100, k, k, 100, 0, 100);
+            pm.setPath(arc, false);
+            pm.getPosTan(pm.getLength() / 2, pos, tan);
+            boolean cubicOk = Math.abs(pm.getLength() - 157.08f) < 0.5f && Math.abs(pos[0] - 70.71f) < 0.5f && Math.abs(pos[1] - 70.71f) < 0.5f
+                && Math.abs(tan[0] + 0.7071f) < 0.02f && Math.abs(tan[1] - 0.7071f) < 0.02f;
+            why.append(" cubic=").append(cubicOk).append(" length ").append(pm.getLength()).append(" middle ").append(pos[0]).append(',').append(pos[1]);
+
+            android.graphics.Path quad = new android.graphics.Path();
+            quad.moveTo(0, 0);
+            quad.quadTo(50, 100, 100, 0);
+            pm.setPath(quad, false);
+            pm.getPosTan(pm.getLength() / 2, pos, null);
+            boolean quadOk = Math.abs(pos[0] - 50) < 0.5f && Math.abs(pos[1] - 50) < 0.5f;
+            why.append(" quad=").append(quadOk);
+
+            // A segment: the line's first leg from 25 to 75, and the cubic's second half, as a curve.
+            pm.setPath(line, false);
+            android.graphics.Path seg = new android.graphics.Path();
+            boolean segOk = pm.getSegment(25, 75, seg, true) && !pm.getSegment(80, 80, new android.graphics.Path(), true);
+            android.graphics.RectF b = new android.graphics.RectF();
+            seg.computeBounds(b, true);
+            segOk &= near(b.left, 35) && near(b.right, 85) && near(b.top, 20) && near(b.bottom, 20);
+            pm.setPath(arc, false);
+            android.graphics.Path half = new android.graphics.Path();
+            pm.getSegment(pm.getLength() / 2, pm.getLength(), half, true);
+            android.graphics.PathMeasure hm = new android.graphics.PathMeasure(half, false);
+            segOk &= Math.abs(hm.getLength() - 78.54f) < 0.6f;
+            why.append(" segment=").append(segOk).append(" half ").append(hm.getLength());
+
+            // Two contours, the second closed: one at a time; forceClosed closes the first.
+            android.graphics.Path two = new android.graphics.Path();
+            two.moveTo(0, 0);
+            two.lineTo(30, 0);
+            two.moveTo(0, 10);
+            two.lineTo(40, 10);
+            two.lineTo(40, 40);
+            two.close();
+            pm.setPath(two, false);
+            float first = pm.getLength();
+            boolean firstClosed = pm.isClosed();
+            boolean more = pm.nextContour();
+            float second = pm.getLength();
+            boolean secondClosed = pm.isClosed();
+            boolean end = !pm.nextContour() && pm.getLength() == 0 && !pm.getPosTan(0, pos, tan);
+            pm.setPath(two, true);
+            boolean forced = Math.abs(pm.getLength() - 60) < 0.01f && pm.isClosed();
+            boolean contoursOk = near(first, 30) && !firstClosed && more && near(second, 120) && secondClosed && end && forced;
+            why.append(" contours=").append(contoursOk).append(' ').append(first).append('/').append(second);
+
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            pm.setPath(line, false);
+            boolean matrixOk = pm.getMatrix(125, m, android.graphics.PathMeasure.POSITION_MATRIX_FLAG | android.graphics.PathMeasure.TANGENT_MATRIX_FLAG);
+            float[] p = { 1, 0 };
+            m.mapPoints(p);
+            matrixOk &= near(p[0], 110) && near(p[1], 46);
+            why.append(" matrix=").append(matrixOk);
+            detail = why.toString();
+            return lineOk && cubicOk && quadOk && segOk && contoursOk && matrixOk;
+        });
+    }
+
+    private static boolean near(float a, float b) { return Math.abs(a - b) < 0.01f; }
 
     /**
      * Android 13's PackageManager calls with a flags object answer as the calls with an int do: the app's own service, provider,
