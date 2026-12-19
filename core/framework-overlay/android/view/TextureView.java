@@ -36,7 +36,16 @@ public class TextureView extends View {
     private final Matrix mMatrix = new Matrix();
     private Paint mLayerPaint;
     private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private Bitmap mShown;
+    /*
+     * The stamp of the frame in memory the view last drew (SurfaceTexture.meglerFront's), 0 for none: the listener hears of each
+     * new one the view draws, as Android's TextureView tells it at each draw that took a new frame. It went by the bitmap,
+     * and the texture's buffers take turns: two frames between two draws left the same bitmap in front, and the listener heard
+     * nothing -- every time, where the view drew at half the producer's rate (Facebook's feed video at 30 pictures a second,
+     * its views drawn 14 to 30 times a second, ART, 0.1.0.934), and an app that counts the frames shown took its video for
+     * stopped. Read with the frame, under the texture's lock.
+     */
+    private long mShownStamp;
+    private final long[] mStamp = new long[1];
     private Surface mCanvasSurface;
     public TextureView(android.content.Context c) { super(c); }
     public TextureView(android.content.Context c, android.util.AttributeSet a) { super(c, a); }
@@ -132,7 +141,7 @@ public class TextureView extends View {
             }
         }
         if (mCanvasSurface != null) { mCanvasSurface.release(); mCanvasSurface = null; }
-        mShown = null;
+        mShownStamp = 0;
     }
     @Override public void draw(Canvas c) {
         super.draw(c);
@@ -149,9 +158,9 @@ public class TextureView extends View {
             c.restoreToCount(save);
             return;
         }
-        Bitmap f = t != null ? t.meglerFront() : null;
+        Bitmap f = t != null ? t.meglerFront(mStamp) : null;
         if (f != null) {
-            if (f != mShown) { mShown = f; if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
+            if (mStamp[0] != mShownStamp) { mShownStamp = mStamp[0]; if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
