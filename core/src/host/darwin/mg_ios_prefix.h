@@ -34,6 +34,12 @@ int mg_ios_vasprintf(char **out, const char *fmt, va_list ap);
 int mg_ios_asprintf(char **out, const char *fmt, ...);
 int mg_ios_vdprintf(int fd, const char *fmt, va_list ap);
 int mg_ios_dprintf(int fd, const char *fmt, ...);
+/*
+ * iOS 6's fmod is wrong where the quotient is huge: fmod(x, x) for an x near DBL_MAX was not 0 on an iPad 2 (iOS 6.1.3),
+ * and Java's remainder of doubles (the interpreter's and the JIT's drem, dvm/) must be. The core's own, exact one
+ * (host/mg_ios_libm.c), for the core and, through bionic's table, for guest code.
+ */
+double mg_ios_fmod(double x, double y);
 
 #ifdef __cplusplus
 }
@@ -63,5 +69,7 @@ int mg_ios_dprintf(int fd, const char *fmt, ...);
 #define vdprintf mg_ios_vdprintf
 #undef dprintf
 #define dprintf mg_ios_dprintf
+#undef fmod
+#define fmod mg_ios_fmod
 
 #endif
