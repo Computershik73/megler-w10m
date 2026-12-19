@@ -3608,7 +3608,7 @@ static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
 static u64 g_map_said_at;
 static u32 g_maps_said;
 /* (Names made here -- an image's, a file's -- kept for the runs to be told apart by their labels' pointers.) */
-static char g_map_names[48][72];
+static char g_map_names[96][80];
 static u32 g_nmap_names;
 
 void mg_host_set_address_whose(mg_address_whose_fn whose) { g_map_whose = whose; }
@@ -3616,7 +3616,7 @@ void mg_host_set_address_whose(mg_address_whose_fn whose) { g_map_whose = whose;
 static const char *map_name(const char *path, const char *kind)
 {
     const char *base = strrchr(path, '/');
-    char name[72];
+    char name[80];
     u32 i;
     snprintf(name, sizeof(name), "%s %s", base ? base + 1 : path, kind);
     for (i = 0; i < g_nmap_names; i++)
@@ -3649,7 +3649,14 @@ static const char *tag_label(unsigned tag)
     case VM_MEMORY_LIBDISPATCH: return "libdispatch";
     case VM_MEMORY_OS_ALLOC_ONCE: return "the system's once-allocations";
     case 0: return NULL;
-    default: return "others with a tag";
+    default: {
+        /* (By its number: what iOS's own libraries tag their memory with is not all in the SDK's list.) */
+        char n[16];
+        const char *named;
+        snprintf(n, sizeof(n), "%u", tag);
+        named = map_name(n, "(memory of that tag)");
+        return named ? named : "others with a tag";
+    }
     }
 }
 
@@ -3676,7 +3683,16 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
         if (g_reserves[i].at && (vm_address_t)g_reserves[i].at <= at && at < (vm_address_t)g_reserves[i].at + ((vm_size_t)g_reserves[i].mb << 20))
             return "the addresses kept in reserve";
     if (info->is_submap) return "the system's shared libraries (the shared cache)";
-    if (g_map_whose && (label = g_map_whose((const void *)at, (size_t)size)) != NULL) return label;
+    if (g_map_whose && (label = g_map_whose((const void *)at, (size_t)size)) != NULL) {
+        /* (A view the core made: of which file, where the kernel says.) */
+        char path[1024], kind[72];
+        const char *named;
+        if (info->external_pager && mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0) {
+            snprintf(kind, sizeof(kind), "(%s)", label);
+            if ((named = map_name(path, kind)) != NULL) return named;
+        }
+        return label;
+    }
     if (dladdr((const void *)at, &dl) && dl.dli_fname && (label = map_name(dl.dli_fname, "(image)")) != NULL) return label;
     if (info->external_pager) {
         char path[1024];
@@ -3685,6 +3701,9 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
         return "views of files";
     }
     if ((label = tag_label(info->user_tag)) != NULL) return label;
+    /* (Memory shared by a Mach memory entry -- the core's ashmem and memfd, shared mappings of no file -- apart from private.) */
+    if (info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED || info->share_mode == SM_SHARED_ALIASED)
+        return info->protection == VM_PROT_NONE ? "shared memory, no access" : "shared memory";
     return info->protection == VM_PROT_NONE ? "others, no access" : "others";
 }
 
