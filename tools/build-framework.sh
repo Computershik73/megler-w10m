@@ -108,5 +108,7 @@ DEXDUMP="$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}/dexdump.exe"; [ 
 SDKJAR="$SDK/platforms/android-35/android.jar"; [ -f "$SDKJAR" ] || SDKJAR="$SDK/platforms/android-29/android.jar"
 if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
   "${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-finals.py" "$DEXDUMP" "$SDKJAR" "$OUT"/megler-framework*.dex > "$OUT/finals.txt" ||
-    { cat "$OUT/finals.txt"; echo "the framework makes final what Android leaves open (tools/framework-finals.py)"; exit 1; }
+    { cat "$OUT/finals.txt"; echo "the framework makes final what Android leaves open (tools/framework-finals.py)"
+      # (Its DEX files go, so that the next build does not take them for up to date.)
+      rm -f "$OUT"/megler-framework*.dex; exit 1; }
 fi
