@@ -50,6 +50,11 @@ account is needed, and the log is scrubbed of personal data before it goes ([doc
 | **Windows RT 10** (10.0.15035: Surface RT, Surface 2) | the phone's build with a desktop manifest; not yet seen on such a device by the project -- reports welcome ([docs/RT.md](docs/RT.md)) |
 | **Xbox** (Developer Mode) | the x64 build with the console's manifest, installs apps through the console's Device Portal; not yet run on a console by the project -- reports welcome ([docs/XBOX.md](docs/XBOX.md)) |
 
+And on **Android itself, 4.4 and later** (new, not yet run on a phone): the same core in an ordinary Android app,
+`app/MeglerDroid`, runs apps made for a later Android than the phone's -- Android 14's framework, its own Java runtime
+and C library standing in for the phone's old ones, each app with a profile of its own (the Android and the device it is
+told of, its resolution, its runtime's flags) ([docs/ANDROID.md](docs/ANDROID.md)).
+
 On each, Megler runs the Android code of that processor as it is: an app must carry native code for it (most apps do
 for `armeabi-v7a` and `arm64-v8a`, many for `x86_64` and `x86`), while an app that is Java and Kotlin alone runs
 everywhere. [docs/STATUS.md](docs/STATUS.md) says exactly what has been seen working and where;
@@ -215,6 +220,7 @@ core/             the layer, portable C11
   framework/      the Java framework; framework-overlay/ what Megler changes in it
   tests/          the tests, and guest/ and app/: Android libraries and apps for them
 app/Megler/       the C++/WinRT shell: library, player, Direct2D drawing, sound, codecs, updates, reports
+app/MeglerDroid/  the Android shell: Megler on Android 4.4 and later (docs/ANDROID.md)
 drivers/          Mesa's freedreno DLLs for 32-bit ARM and ARM64 (LV's work)
 tools/            build-appx.sh, build-desktop.sh, build-tests.sh, build-framework.sh, phone.py
 docs/             START.md, STATUS.md, ARCHITECTURE.md, JAVA.md, JIT.md, DESKTOP.md, RT.md, XBOX.md,

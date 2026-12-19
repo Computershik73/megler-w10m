@@ -4060,6 +4060,69 @@ static void shorten(char *what)
 
 /* A flag trace-calls-<prefix>: the calls of the classes under that prefix are said (mg_dvm_call_trace_add); trace-calls-within-<prefix>:
    the calls made inside theirs (mg_dvm_call_trace_within_add). */
+/*
+ * The profile of the app's, as the Android shell writes it into the data folder (docs/ANDROID.md, "Profiles"): the API level
+ * it is told -- the flag sdk-<N>, Build.VERSION.SDK_INT and ro.build.version.sdk -- and Build's fields among the properties
+ * of its props.txt, the Java side of what mg_bionic.c gives native code (profile_prop). The framework's own classes keep
+ * the level they were compiled for (34): what an app reads of Build is what changes.
+ */
+static const struct { const char *cls, *field, *prop; } k_profile_build[] = {
+    { "android/os/Build$VERSION", "RELEASE", "ro.build.version.release" },
+    { "android/os/Build$VERSION", "INCREMENTAL", "ro.build.version.incremental" },
+    { "android/os/Build$VERSION", "SECURITY_PATCH", "ro.build.version.security_patch" },
+    { "android/os/Build", "ID", "ro.build.id" },
+    { "android/os/Build", "DISPLAY", "ro.build.display.id" },
+    { "android/os/Build", "FINGERPRINT", "ro.build.fingerprint" },
+    { "android/os/Build", "MODEL", "ro.product.model" },
+    { "android/os/Build", "BRAND", "ro.product.brand" },
+    { "android/os/Build", "PRODUCT", "ro.product.name" },
+    { "android/os/Build", "DEVICE", "ro.product.device" },
+    { "android/os/Build", "BOARD", "ro.product.board" },
+    { "android/os/Build", "MANUFACTURER", "ro.product.manufacturer" },
+    { "android/os/Build", "HARDWARE", "ro.hardware" },
+};
+
+static void profile_sdk_flag(const char *rest, void *user)
+{
+    int n = atoi(rest);
+    if (n >= 16 && n <= 99) *(int *)user = n;
+}
+
+static void profile_build_prop(const char *name, const char *value, void *user)
+{
+    size_t i;
+    (void)user;
+    /* (Again for native code: the framework's own Build fields were just given to the properties above, over the profile's.) */
+    mg_sysprop_set(name, value);
+    for (i = 0; i < MG_COUNT(k_profile_build); i++) {
+        mg_jvalue v;
+        if (strcmp(name, k_profile_build[i].prop)) continue;
+        v.j = 0;
+        v.l = mg_dvm_new_string(value);
+        if (!v.l || !mg_dvm_set_static(k_profile_build[i].cls, k_profile_build[i].field, v)) mg_dvm_clear_pending();
+    }
+}
+
+static void apply_profile(void)
+{
+    int sdk = 0;
+    mg_flags_each("sdk-", profile_sdk_flag, &sdk);
+    if (sdk) {
+        mg_jvalue v;
+        char level[16];
+        v.j = 0;
+        v.i = sdk;
+        if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
+            snprintf(level, sizeof(level), "%d", sdk);
+            mg_sysprop_set("ro.build.version.sdk", level);
+            mg_info("java: the app is told it runs on API %d (the flag sdk-%d)", sdk, sdk);
+        } else {
+            mg_dvm_clear_pending();
+        }
+    }
+    mg_props_each(profile_build_prop, NULL);
+}
+
 static void call_trace_flag(const char *rest, void *user)
 {
     (void)user;
@@ -4234,6 +4297,8 @@ static MG_HOSTCB void main_thread(void *arg)
             text = mg_dvm_string_utf8(value.l);
             if (text) mg_sysprop_set(build_props[prop_index].prop, text);
         }
+        /* The app's profile (the flag sdk-<N>, props.txt), over what the framework says of itself: docs/ANDROID.md. */
+        apply_profile();
         /*
          * A feature split's code joins the app's class path after the base's, as its class loader has it on Android -- but for
          * an app with android:isolatedSplits, whose base loader has none of its feature splits: each of those is loaded by a

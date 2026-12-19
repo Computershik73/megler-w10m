@@ -376,6 +376,119 @@ static float blend_channel(int mode, float s, float d, float sa, float da)
     }
 }
 
+/* ---- Android's BlendModes past PorterDuff's (API 29), megler.h's table: the W3C's separable and non-separable modes */
+
+static float clamp01(float v) { return v > 0 ? (v < 1 ? v : 1) : 0; }
+
+/* B(Sc, Dc) of a separable mode, on unpremultiplied colours in 0..1. */
+static float blend_separable(int mode, float sc, float dc)
+{
+    switch (mode) {
+    case MEGLER_GFX_BLEND_COLOR_DODGE: return dc <= 0 ? 0 : sc >= 1 ? 1 : (dc / (1 - sc) < 1 ? dc / (1 - sc) : 1);
+    case MEGLER_GFX_BLEND_COLOR_BURN: return dc >= 1 ? 1 : sc <= 0 ? 0 : 1 - ((1 - dc) / sc < 1 ? (1 - dc) / sc : 1);
+    case MEGLER_GFX_BLEND_HARD_LIGHT: return sc <= 0.5f ? 2 * sc * dc : 1 - 2 * (1 - sc) * (1 - dc);
+    case MEGLER_GFX_BLEND_SOFT_LIGHT:
+        if (sc <= 0.5f) return dc - (1 - 2 * sc) * dc * (1 - dc);
+        return dc + (2 * sc - 1) * ((dc <= 0.25f ? ((16 * dc - 12) * dc + 4) * dc : sqrtf(dc)) - dc);
+    case MEGLER_GFX_BLEND_DIFFERENCE: return sc > dc ? sc - dc : dc - sc;
+    case MEGLER_GFX_BLEND_EXCLUSION: return sc + dc - 2 * sc * dc;
+    default: return sc;
+    }
+}
+
+static float lum3(const float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+static void clip_color(float *c)
+{
+    float l = lum3(c), n = c[0], x = c[0];
+    int i;
+    for (i = 1; i < 3; i++) {
+        if (c[i] < n) n = c[i];
+        if (c[i] > x) x = c[i];
+    }
+    for (i = 0; i < 3; i++) {
+        if (n < 0 && l - n > 0) c[i] = l + (c[i] - l) * l / (l - n);
+        if (x > 1 && x - l > 0) c[i] = l + (c[i] - l) * (1 - l) / (x - l);
+    }
+}
+
+static void set_lum(float *c, float l)
+{
+    float d = l - lum3(c);
+    c[0] += d;
+    c[1] += d;
+    c[2] += d;
+    clip_color(c);
+}
+
+static float sat3(const float *c)
+{
+    float n = c[0] < c[1] ? (c[0] < c[2] ? c[0] : c[2]) : (c[1] < c[2] ? c[1] : c[2]);
+    float x = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+    return x - n;
+}
+
+static void set_sat(float *c, float s)
+{
+    int mx = 0, mn = 0, md, i;
+    for (i = 1; i < 3; i++) {
+        if (c[i] > c[mx]) mx = i;
+        if (c[i] < c[mn]) mn = i;
+    }
+    if (mx == mn) {
+        c[0] = c[1] = c[2] = 0;
+        return;
+    }
+    md = 3 - mx - mn;
+    c[md] = (c[md] - c[mn]) * s / (c[mx] - c[mn]);
+    c[mx] = s;
+    c[mn] = 0;
+}
+
+/*
+ * S put on D by any of megler.h's numbers, the whole pixel: alpha then red, green and blue, premultiplied, in 0..1. The
+ * PorterDuff ones are blend_channel's; the BlendModes past them take the colours together (the last four need all three).
+ * The Android shell's own blending, where its Android has no such mode (before API 29), is this too.
+ */
+void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o)
+{
+    float sa = s[0], da = d[0], sc[3], dc[3], b[3];
+    int i;
+    if (mode < MEGLER_GFX_BLEND_COLOR_DODGE || mode > MEGLER_GFX_BLEND_LUMINOSITY) {
+        for (i = 0; i < 4; i++) o[i] = blend_channel(mode, s[i], d[i], sa, da);
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        sc[i] = sa > 0 ? clamp01(s[i + 1] / sa) : 0;
+        dc[i] = da > 0 ? clamp01(d[i + 1] / da) : 0;
+    }
+    switch (mode) {
+    case MEGLER_GFX_BLEND_HUE:
+        b[0] = sc[0], b[1] = sc[1], b[2] = sc[2];
+        set_sat(b, sat3(dc));
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_SATURATION:
+        b[0] = dc[0], b[1] = dc[1], b[2] = dc[2];
+        set_sat(b, sat3(sc));
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_COLOR:
+        b[0] = sc[0], b[1] = sc[1], b[2] = sc[2];
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_LUMINOSITY:
+        b[0] = dc[0], b[1] = dc[1], b[2] = dc[2];
+        set_lum(b, lum3(sc));
+        break;
+    default:
+        for (i = 0; i < 3; i++) b[i] = blend_separable(mode, sc[i], dc[i]);
+        break;
+    }
+    o[0] = sa + da - sa * da;
+    for (i = 0; i < 3; i++) o[i + 1] = s[i + 1] * (1 - da) + d[i + 1] * (1 - sa) + sa * da * clamp01(b[i]);
+}
+
 /*
  * What a colour filter makes of a plain colour: the filter's colour as the
  * source on the paint's as the destination. Android filters a paint's colour
@@ -395,7 +508,7 @@ static u32 filtered(int mode, u32 filter, u32 color)
         s[i] *= s[0];
         d[i] *= d[0];
     }
-    for (i = 0; i < 4; i++) o[i] = blend_channel(mode, s[i], d[i], s[0], d[0]);
+    mg_gfx_blend_pixel(mode, s, d, o);
     if (!(o[0] > 0)) return 0;
     if (o[0] > 1) o[0] = 1;
     for (i = 0; i < 4; i++) {
@@ -757,10 +870,20 @@ typedef struct gpaint {
     float blur;                        /* a BlurMaskFilter's radius (P_BLUR), 0 for none: what the paint fills is drawn blurred (shape_call) */
     int blur_style;                    /* ... and its style, BLUR_NORMAL to BLUR_INNER (BlurMaskFilter.Blur's order) */
     bool alpha_mask;                   /* the bitmap drawn is an ALPHA_8 one (Paint's PF_ALPHA_MASK): its alpha in the paint's colour */
+    int filter_full;                   /* the colour filter's mode, any of megler.h's (-1: none), for filtering a plain colour here */
 } gpaint;
 
-/* A PorterDuff number the shell can be given: what the framework has no number for is SRC_OVER there already. */
-static int blend_number(i32 mode) { return mode >= 0 && mode <= MEGLER_GFX_BLEND_MULTIPLY ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER; }
+/*
+ * A blend number the shell can be given: PorterDuff's, and Android's BlendModes past them where the shell says it draws
+ * them (megler_gfx_host.blend_max); anything else is SRC_OVER, as it was to every shell before.
+ */
+static int blend_known(i32 mode) { return mode >= 0 && mode <= MEGLER_GFX_BLEND_LUMINOSITY ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER; }
+static int blend_number(i32 mode)
+{
+    int max = G.blend_max > MEGLER_GFX_BLEND_MULTIPLY ? (G.blend_max < MEGLER_GFX_BLEND_LUMINOSITY ? G.blend_max : MEGLER_GFX_BLEND_LUMINOSITY)
+                                                     : MEGLER_GFX_BLEND_MULTIPLY;
+    return mode >= 0 && mode <= max ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER;
+}
 
 /*
  * The paint of a drawing call, unpacked and made safe to hand on. No array
@@ -777,6 +900,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     p->text_scale_x = 1;
     p->blend = MEGLER_GFX_BLEND_SRC_OVER;
     p->filter_mode = -1;
+    out->filter_full = -1;
     if (!a) return;
     p->color = (u32)a[P_COLOR];
     p->style = a[P_STYLE] == 1 || a[P_STYLE] == 2 ? (int)a[P_STYLE] : MEGLER_GFX_FILL;
@@ -801,6 +925,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     p->letter_spacing = number(mg_f((u32)a[P_LSPACE]), 0);
     p->blend = blend_number(a[P_XFER]);
     p->filter_mode = a[P_CFMODE] < 0 ? -1 : blend_number(a[P_CFMODE]);
+    out->filter_full = a[P_CFMODE] < 0 ? -1 : blend_known(a[P_CFMODE]);
     p->filter_color = (u32)a[P_CFCOLOR];
     p->shadow_radius = number(mg_f((u32)a[P_SHRAD]), 0);
     if (!(p->shadow_radius > 0)) p->shadow_radius = 0;
@@ -830,7 +955,7 @@ static bool paint_for(mg_jobj *array, bool plain, gpaint *out)
     if (out->p.blend == MEGLER_GFX_BLEND_DST) return false;
     if (plain && out->undrawable) return false;
     if (plain && out->p.filter_mode >= 0) {
-        out->p.color = filtered(out->p.filter_mode, out->p.filter_color, out->p.color);
+        out->p.color = filtered(out->filter_full >= 0 ? out->filter_full : out->p.filter_mode, out->p.filter_color, out->p.color);
         out->p.filter_mode = -1;
     }
     return true;

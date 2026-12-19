@@ -43,6 +43,11 @@ extern "C" {
 #elif defined(MG_CORE_ELF)
 #define MEGLER_API __attribute__((visibility("default")))
 #define MEGLER_CB
+#elif defined(MG_HOST_ANDROID)
+/* (On an Android device the core and the shell's native half are one library, libmegler.so, its API what it exports
+   besides the shell's JNI: docs/ANDROID.md.) */
+#define MEGLER_API __attribute__((visibility("default")))
+#define MEGLER_CB
 #else
 #define MEGLER_API
 #define MEGLER_CB
@@ -1129,6 +1134,27 @@ typedef struct megler_storage_host {
  *      17 LIGHTEN   S*(1-Da) + D*(1-Sa) + max(S*Da, D*Sa)
  *      18 MULTIPLY  S*(1-Da) + D*(1-Sa) + S*D
  *
+ *   And Android's BlendModes past those (API 29), given to a shell whose
+ *   blend_max (below) says it draws them -- to any other they are 3: for
+ *   each colour channel, Sc and Dc being S's and D's colours unpremultiplied,
+ *
+ *       S*(1-Da) + D*(1-Sa) + Sa*Da*B(Sc, Dc),  the alpha Sa + Da - Sa*Da,
+ *
+ *   B being the W3C's (Compositing and Blending, its separable and
+ *   non-separable modes) and Skia's:
+ *
+ *      19 COLOR_DODGE  Dc == 0 ? 0 : Sc == 1 ? 1 : min(1, Dc/(1-Sc))
+ *      20 COLOR_BURN   Dc == 1 ? 1 : Sc == 0 ? 0 : 1 - min(1, (1-Dc)/Sc)
+ *      21 HARD_LIGHT   Sc <= 0.5 ? 2*Sc*Dc : 1 - 2*(1-Sc)*(1-Dc)
+ *      22 SOFT_LIGHT   Sc <= 0.5 ? Dc - (1-2*Sc)*Dc*(1-Dc)
+ *                                : Dc + (2*Sc-1)*(F(Dc) - Dc), F(x) = x <= 0.25 ? ((16x-12)x+4)x : sqrt(x)
+ *      23 DIFFERENCE   |Sc - Dc|
+ *      24 EXCLUSION    Sc + Dc - 2*Sc*Dc
+ *      25 HUE          SetLum(SetSat(Sc, Sat(Dc)), Lum(Dc))   (the W3C's Lum, Sat, SetLum, SetSat:
+ *      26 SATURATION   SetLum(SetSat(Dc, Sat(Sc)), Lum(Dc))    Lum is 0.3 R + 0.59 G + 0.11 B; these
+ *      27 COLOR        SetLum(Sc, Lum(Dc))                     four take the three channels together)
+ *      28 LUMINOSITY   SetLum(Dc, Lum(Sc))
+ *
  *   Each is for every channel, the alpha too (with Sa for S and Da for D;
  *   the last four then all come to Sa + Da - Sa*Da). 18 is Android's
  *   BlendMode.MULTIPLY, which is not PorterDuff.Mode.MULTIPLY: that one is
@@ -1429,7 +1455,10 @@ enum {
     MEGLER_GFX_BLEND_CLEAR = 0, MEGLER_GFX_BLEND_SRC = 1, MEGLER_GFX_BLEND_DST = 2, MEGLER_GFX_BLEND_SRC_OVER = 3, MEGLER_GFX_BLEND_DST_OVER = 4,
     MEGLER_GFX_BLEND_SRC_IN = 5, MEGLER_GFX_BLEND_DST_IN = 6, MEGLER_GFX_BLEND_SRC_OUT = 7, MEGLER_GFX_BLEND_DST_OUT = 8, MEGLER_GFX_BLEND_SRC_ATOP = 9,
     MEGLER_GFX_BLEND_DST_ATOP = 10, MEGLER_GFX_BLEND_XOR = 11, MEGLER_GFX_BLEND_PLUS = 12, MEGLER_GFX_BLEND_MODULATE = 13, MEGLER_GFX_BLEND_SCREEN = 14,
-    MEGLER_GFX_BLEND_OVERLAY = 15, MEGLER_GFX_BLEND_DARKEN = 16, MEGLER_GFX_BLEND_LIGHTEN = 17, MEGLER_GFX_BLEND_MULTIPLY = 18
+    MEGLER_GFX_BLEND_OVERLAY = 15, MEGLER_GFX_BLEND_DARKEN = 16, MEGLER_GFX_BLEND_LIGHTEN = 17, MEGLER_GFX_BLEND_MULTIPLY = 18,
+    MEGLER_GFX_BLEND_COLOR_DODGE = 19, MEGLER_GFX_BLEND_COLOR_BURN = 20, MEGLER_GFX_BLEND_HARD_LIGHT = 21, MEGLER_GFX_BLEND_SOFT_LIGHT = 22,
+    MEGLER_GFX_BLEND_DIFFERENCE = 23, MEGLER_GFX_BLEND_EXCLUSION = 24, MEGLER_GFX_BLEND_HUE = 25, MEGLER_GFX_BLEND_SATURATION = 26,
+    MEGLER_GFX_BLEND_COLOR = 27, MEGLER_GFX_BLEND_LUMINOSITY = 28
 };
 enum { MEGLER_GFX_PATH_MOVE = 0, MEGLER_GFX_PATH_LINE = 1, MEGLER_GFX_PATH_QUAD = 2, MEGLER_GFX_PATH_CUBIC = 3, MEGLER_GFX_PATH_CLOSE = 4 };
 enum { MEGLER_GFX_WINDING = 0, MEGLER_GFX_EVEN_ODD = 1 };
@@ -1544,6 +1573,13 @@ typedef struct megler_gfx_host {
        (three), so a texture is drawn into again two frames after it came. False: the shell cannot, and from then on the frames
        are read back and handed to present_pixels. On the thread that swapped. NULL: always read back. */
     bool (MEGLER_CB *window_frame)(void *user, void *share_handle, int width, int height);
+    /*
+     * The highest MEGLER_GFX_BLEND_* number the shell draws, for a paint's blend and colour filter, a layer's and
+     * draw_color's: MEGLER_GFX_BLEND_LUMINOSITY (28) for all of Android's BlendModes. 0, as a shell made before them
+     * leaves it, is MULTIPLY's 18: the BlendModes past it (VK's frosted text fields and buttons, API 29) are SRC_OVER to
+     * that shell, and a plain colour's colour filter of one of them is done by the core either way.
+     */
+    int blend_max;
 } megler_gfx_host;
 
 /*

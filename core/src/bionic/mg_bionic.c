@@ -1962,6 +1962,13 @@ int mg_sdk_level(void)
     return n > 0 ? n : 28;
 }
 
+/* A property of the app's profile (props.txt: mg_props_each), over the device's. */
+static void profile_prop(const char *name, const char *value, void *user)
+{
+    (void)user;
+    mg_sysprop_set(name, value);
+}
+
 static void default_props(void)
 {
     /* Android 9: the newest release whose devices were still commonly 32-bit. */
@@ -2021,6 +2028,8 @@ static void default_props(void)
         for (i = 0; i < MG_COUNT(m); i++) mg_sysprop_set(m[i][0], m[i][1]);
         mg_info("device: told of a Moto G5 Plus (Snapdragon 625, Adreno 506): the flag device-midrange");
     }
+    /* The app's profile over all of these (the Android shell's, docs/ANDROID.md, "Profiles"): the device it is told of. */
+    mg_props_each(profile_prop, NULL);
     /* A zone the shell named before this ran is not undone by the default. */
     if (g_timezone[0]) mg_sysprop_set("persist.sys.timezone", g_timezone);
     /* (Likewise the language and region.) */

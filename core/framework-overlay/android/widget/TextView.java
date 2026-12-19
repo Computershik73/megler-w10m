@@ -884,7 +884,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         mTextPaint.drawableState = getDrawableState();
         c.save();
         int voffset = verticalOffset();
-        c.clipRect(cl + sx, ct + sy, w - cr + sx, h - cb + sy);
+        /*
+         * The clip as Android's onDraw makes it: from the view's top while it is not scrolled, to its bottom while it is
+         * scrolled to the end, not the box inside the paddings. A field whose paddings are more than its height has its text
+         * drawn in them on Android: VK's sign-in field, 48 px high with 28 above and below (its row's own paddings leave it
+         * no more), showed no text and no hint.
+         */
+        int maxScrollY = mLayout.getHeight() - (h - getCompoundPaddingTop() - getCompoundPaddingBottom());
+        c.clipRect(cl + sx, sy == 0 ? 0 : ct + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : cb));
         c.translate(cl, ct + voffset);
         // the selection, then the text, then the cursor
         int ss = getSelectionStart(), se = getSelectionEnd();

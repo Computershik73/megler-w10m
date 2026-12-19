@@ -43,8 +43,17 @@ void mg_core_count_svc(bool on_block);
 int mg_core_arm_state(void);
 /* A switch set by a file's presence in <data_dir>/flags (mg_api.c): for trying things on a device. Says so in the log when on. */
 bool mg_flag(const char *name);
+/* S put on D by a MEGLER_GFX_BLEND_* number (any, Android's BlendModes too): alpha, red, green, blue, premultiplied, 0..1. */
+void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o);
 /* Every flag whose name starts with `prefix`, the rest of its name given to `fn` (mg_api.c). */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
+/*
+ * The system properties a profile of the app's sets (the Android shell's, docs/ANDROID.md, "Profiles"): <data_dir>/props.txt,
+ * a line `name=value` each ('#' a comment), given to `fn` in its order. Applied over the device's own (mg_bionic.c) and, where
+ * the property is one of Build's fields', to that field, so that the app's Java and its native code are told the same
+ * (drivers/mg_java.c). None when the file is not there (mg_api.c).
+ */
+void mg_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
 /* The memory the app is told the phone has (/proc/meminfo, sysinfo, sysconf, ActivityManager): the flag memory-<MB>'s, else
    the process's limit; 0 where neither is known (mg_api.c). */
 u64 mg_mem_told(void);

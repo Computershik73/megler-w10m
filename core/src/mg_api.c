@@ -76,6 +76,32 @@ void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user),
     mg_path_list(path, flags_each_one, &e, &err);
 }
 
+void mg_props_each(void (*fn)(const char *name, const char *value, void *user), void *user)
+{
+    char path[700];
+    size_t size = 0;
+    u8 *text;
+    char *line, *next;
+    if (!g_data_dir[0]) return;
+    snprintf(path, sizeof(path), "%s/props.txt", g_data_dir);
+    text = mg_file_read_all(path, &size);
+    if (!text) return;
+    /* (mg_file_read_all ends what it reads with a 0.) */
+    for (line = (char *)text; line && *line; line = next) {
+        char *eq, *end;
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        end = line + strlen(line);
+        while (end > line && (end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) *--end = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        if (!*line || *line == '#' || !(eq = strchr(line, '=')) || eq == line) continue;
+        *eq = 0;
+        mg_info("props: %s=%s (the app's profile: props.txt in its data folder)", line, eq + 1);
+        fn(line, eq + 1, user);
+    }
+    free(text);
+}
+
 /*
  * The flag memory-<MB>: the app is told the phone has that much memory, where it is told the process's limit otherwise (2 GB
  * on the HP Elite x3) -- MemTotal of /proc/meminfo, sysinfo's totalram, sysconf's _SC_PHYS_PAGES and ActivityManager's

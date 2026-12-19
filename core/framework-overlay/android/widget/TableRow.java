@@ -74,7 +74,7 @@ public class TableRow extends LinearLayout {
         boolean isHorizontalGravity = Gravity.isHorizontal(gravity);
         if (isHorizontalGravity) measureMode = MeasureSpec.AT_MOST;
         int cws = MeasureSpec.makeMeasureSpec(Math.max(0, columnWidth - lp.leftMargin - lp.rightMargin), measureMode);
-        int chs = getChildMeasureSpec(hs, getPaddingTop() + getPaddingBottom() + lp.topMargin + lp.bottomMargin + totalHeight, lp.height);
+        int chs = getChildMeasureSpec(hs, mPaddingTop + mPaddingBottom + lp.topMargin + lp.bottomMargin + totalHeight, lp.height);
         child.measure(cws, chs);
         if (isHorizontalGravity) {
             lp.mOffset[LayoutParams.LOCATION_NEXT] = columnWidth - child.getMeasuredWidth();
