@@ -3051,6 +3051,7 @@ public class Main extends Activity {
         workSource();
         parcelMarshall();
         pathMeasure();
+        pathAdd();
         packageFlags();
         resourcesLoader();
         locationRequest();
@@ -9748,6 +9749,84 @@ public class Main extends Activity {
     }
 
     private static boolean near(float a, float b) { return Math.abs(a - b) < 0.01f; }
+
+    /**
+     * Path.addPath with a matrix or an offset maps the added path alone, as Android's: Lottie puts a group's shapes into one
+     * path with the group's matrix, one addPath each, and the first shape was moved by it again with the second (VK's pause
+     * button: one bar where it belongs, the other below and to its right). And a path that was transformed itself, added
+     * as it is, moves nothing of the path it goes into; the last point is the added path's; a path of such added paths
+     * added again keeps them as they were.
+     */
+    private void pathAdd() {
+        step("path-add", () -> {
+            StringBuilder why = new StringBuilder();
+            android.graphics.RectF b = new android.graphics.RectF();
+            android.graphics.Matrix group = new android.graphics.Matrix();
+            group.setScale(2, 2);
+            group.postTranslate(10, 20);
+            android.graphics.Path left = new android.graphics.Path(), right = new android.graphics.Path(), both = new android.graphics.Path();
+            left.moveTo(0, 0); left.lineTo(5, 0); left.lineTo(5, 5); left.lineTo(0, 5); left.close();
+            right.moveTo(10, 0); right.lineTo(15, 0); right.lineTo(15, 5); right.lineTo(10, 5); right.close();
+            both.addPath(left, group);
+            both.addPath(right, group);
+            both.computeBounds(b, true);
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(both, false);
+            float[] pos = new float[2];
+            pm.getPosTan(0, pos, null);
+            boolean matrixOk = near(b.left, 10) && near(b.top, 20) && near(b.right, 40) && near(b.bottom, 30) && near(pos[0], 10) && near(pos[1], 20);
+            why.append(" matrix=").append(matrixOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path moved = new android.graphics.Path();
+            moved.addPath(left, 100, 0);
+            moved.addPath(right, 100, 0);
+            moved.computeBounds(b, true);
+            boolean offsetOk = near(b.left, 100) && near(b.top, 0) && near(b.right, 115) && near(b.bottom, 5);
+            why.append(" offset=").append(offsetOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path far = new android.graphics.Path();
+            far.addRect(0, 0, 10, 10, android.graphics.Path.Direction.CW);
+            android.graphics.Matrix away = new android.graphics.Matrix();
+            away.setTranslate(100, 0);
+            far.transform(away);
+            android.graphics.Path into = new android.graphics.Path();
+            into.addRect(0, 0, 1, 1, android.graphics.Path.Direction.CW);
+            into.addPath(far);
+            into.computeBounds(b, true);
+            boolean transformedOk = near(b.left, 0) && near(b.top, 0) && near(b.right, 110) && near(b.bottom, 10);
+            why.append(" transformed=").append(transformedOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path stroke = new android.graphics.Path(), after = new android.graphics.Path();
+            stroke.moveTo(0, 0);
+            stroke.lineTo(10, 0);
+            android.graphics.Matrix down = new android.graphics.Matrix();
+            down.setTranslate(0, 100);
+            after.addPath(stroke, down);
+            after.rLineTo(0, 5);
+            after.computeBounds(b, true);
+            boolean lastOk = near(b.left, 0) && near(b.top, 100) && near(b.right, 10) && near(b.bottom, 105);
+            why.append(" last=").append(lastOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path outer = new android.graphics.Path();
+            android.graphics.Matrix aside = new android.graphics.Matrix();
+            aside.setTranslate(1000, 0);
+            outer.addPath(both, aside);
+            outer.addPath(both);
+            outer.computeBounds(b, true);
+            boolean nestedOk = near(b.left, 10) && near(b.top, 20) && near(b.right, 1040) && near(b.bottom, 30);
+            why.append(" nested=").append(nestedOk).append(' ').append(b.toShortString());
+
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(50, 40, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            android.graphics.Paint white = new android.graphics.Paint();
+            white.setColor(0xFFFFFFFF);
+            c.drawPath(both, white);
+            boolean drawnOk = bm.getPixel(15, 25) == 0xFFFFFFFF && bm.getPixel(35, 25) == 0xFFFFFFFF && bm.getPixel(25, 25) == 0
+                && bm.getPixel(45, 35) == 0;
+            why.append(" drawn=").append(drawnOk);
+            detail = why.toString();
+            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk;
+        });
+    }
 
     /**
      * Android 13's PackageManager calls with a flags object answer as the calls with an int do: the app's own service, provider,

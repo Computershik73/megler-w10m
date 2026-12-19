@@ -5478,6 +5478,8 @@ static int run_data(void)
                                          "parcel-marshall",
                                          /* And PathMeasure along lines and curves, its segments and contours, as Lottie moves and trims shapes. */
                                          "path-measure",
+                                         /* And Path.addPath with a matrix or an offset mapping the added path alone, as Lottie fills a group's shapes. */
+                                         "path-add",
                                          /* And Android 13's PackageManager calls with a flags object, answered as those with an int. */
                                          "package-flags",
                                          /* And a module's resources as Google Play services' DynamiteLoader makes them: the platform's
