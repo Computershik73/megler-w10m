@@ -2,7 +2,7 @@
  * The host layer over POSIX: Linux, where the ARM32 build of the core runs
  * under qemu-arm so that the tests can execute guest code.
  */
-#if !defined(_WIN32) && !defined(MG_CORE_ELF)
+#if !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__APPLE__)
 
 #if !defined(__QNXNTO__)
 #ifndef _GNU_SOURCE

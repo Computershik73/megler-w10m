@@ -613,6 +613,16 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Whether the ARM thread register mg_guest_tp_where names keeps something else in its low two bits, cleared before the
+ * load (iOS: TPIDRURO is the TSD base with the processor's number in them, host/mg_host_darwin.c). The patched reads
+ * (arm/mg_patch.c) and the svc entry's (arm/mg_stubs.c) add a bic then.
+ */
+#if defined(__APPLE__)
+#define MG_GUEST_TP_MASKED 1
+#else
+#define MG_GUEST_TP_MASKED 0
+#endif
+/*
  * Where no coprocessor register leads to a thread block of the host's own (QNX: c13 is not kept per thread, and the C
  * library's TLS is emulated), a chain of loads that ends at the guest's thread pointer instead: the word at the fixed
  * address `start`, then the word `offsets[0]` bytes above what that gave, and so on for `count` offsets (at most 3, each
@@ -649,6 +659,49 @@ MG_HOSTAPI void mg_guest_guard_set(mg_addr guard);
  * made to run meanwhile may have used it too.
  */
 MG_HOSTAPI bool mg_guest_scratch_where(u32 *opc2, u32 *offset);
+
+/* ------------------------------------------------ entries for guest code
+ *
+ * The address Android code is to call for a function of the host's: an
+ * import bound to a shim, a JNIEnv's table, an OpenSL ES interface,
+ * eglGetProcAddress. On iOS, where any function may change r9 and Android
+ * code keeps a value of its own there across calls, it is a stub that saves
+ * r9 around the call (mg_host_darwin.c, host/darwin/mg_ios_asm.S); an address
+ * that is not a host function's (data, guest code, the core's own assembly
+ * stubs) is given back as it is. Elsewhere the function itself: Windows and
+ * Linux keep r9 for their callers.
+ */
+#if defined(__APPLE__)
+void *mg_host_entry(void *fn);
+/*
+ * mg_host_entry for code the core made at run time that goes on to host functions (EGL's turn thunks, its traced calls):
+ * not in the program's image, so mg_host_entry takes it for no host function's and gives it as it is.
+ */
+void *mg_host_entry_made(void *fn);
+/* The host function an entry stands for, or the address itself (for reports). */
+void *mg_host_entry_target(void *entry);
+u32 mg_host_entries_used(void);
+/*
+ * The address a host function returns to as its caller's: where the call came through an entry, the guest code's that
+ * called the entry (the entry calls the function from a place of its own, and keeps the guest's return address), else
+ * `ra` itself. What the shims that say who called them take (whose a mapping is, where an abort came from).
+ */
+const void *mg_host_caller(const void *ra);
+#else
+static inline void *mg_host_entry(void *fn) { return fn; }
+static inline void *mg_host_entry_made(void *fn) { return fn; }
+static inline void *mg_host_entry_target(void *entry) { return entry; }
+static inline const void *mg_host_caller(const void *ra) { return ra; }
+#endif
+/* The calling function's return address: MSVC's intrinsic where GCC's and clang's builtin is not. */
+#ifdef _MSC_VER
+#include <intrin.h>
+#define MG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define MG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+/* A host function's caller, as mg_host_caller says it (in the function itself: a macro, for its own return address). */
+#define MG_HOST_CALLER() mg_host_caller(MG_RETURN_ADDRESS())
 
 /* ----------------------------------------------------------------- faults
  *

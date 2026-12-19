@@ -53,6 +53,18 @@ extern "C" {
 #define MEGLER_CB
 #endif
 
+/*
+ * A 64-bit member of a structure the shell and the core share, at the place AAPCS gives it (an offset that is a multiple
+ * of 8). On iOS the core is built to AAPCS and the shell to Apple's convention, which puts such a member at the next
+ * multiple of 4 (docs/IOS-ABI.md; tools/ios-check-api-layout.sh checks every structure here). Elsewhere it changes
+ * nothing.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define MEGLER_ALIGN8 __attribute__((aligned(8)))
+#else
+#define MEGLER_ALIGN8
+#endif
+
 /* ------------------------------------------------------------------ setup */
 
 enum { MEGLER_LOG_DEBUG = 0, MEGLER_LOG_INFO, MEGLER_LOG_WARN, MEGLER_LOG_ERROR };
@@ -88,6 +100,12 @@ typedef struct megler_config {
  */
 MEGLER_API bool megler_init(const megler_config *config);
 MEGLER_API const char *megler_version(void);
+/*
+ * Where EGL and OpenGL ES come from, by name, instead of ANGLE's DLLs: iOS has no EGL, and the shell makes one of EAGL
+ * (app/ios/MGEGL.m). Call before megler_run. The window host's acquire_target then returns what that EGL's
+ * eglCreatePbufferFromClientBuffer takes for EGL_D3D_TEXTURE_ANGLE (on iOS, a CAEAGLLayer), and present shows it.
+ */
+MEGLER_API void megler_set_gl_provider(void *(*resolve)(const char *name));
 MEGLER_API void megler_free(void *p);
 
 /* ------------------------------------------------------------------- APKs */
@@ -600,7 +618,7 @@ typedef struct megler_codec_picture {
     int stride, chroma_stride;
     int matrix;
     bool full_range;
-    int64_t time_us;
+    int64_t time_us MEGLER_ALIGN8;
 } megler_codec_picture;
 
 typedef struct megler_codec_sound {

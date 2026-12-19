@@ -176,6 +176,13 @@ static u64 image_identity(u64 h)
     h = fnv64(h, pe + 24 + 64, 4);                     /* CheckSum */
     return h;
 }
+#elif defined(__APPLE__)
+/* The Mach-O image the core is (Megler on iOS): its LC_UUID, which each build's link makes anew (mg_host_module_stamp). */
+static u64 image_identity(u64 h)
+{
+    u32 stamp = 0;
+    return mg_host_module_stamp((mg_addr)image_identity, &stamp) ? fnv64_u32(h, stamp) : 0;
+}
 #elif defined(__GNUC__)
 /*
  * The ELF the core is (the tests' program, the desktop's megler-core.so): its GNU build ID, which the linker makes of its

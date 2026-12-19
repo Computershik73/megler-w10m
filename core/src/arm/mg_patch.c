@@ -143,6 +143,9 @@ static void a32_far_jump(u8 *site, const u8 *piece)
 
 /* -------------------------------------------------- thread-pointer reads */
 
+/* Whether the register the host's thread block is read from carries other bits to clear first (mg_host.h). */
+#define TP_MASKED MG_GUEST_TP_MASKED
+
 static bool is_t32_tp_read(const u8 *p, int *reg)
 {
     u16 hw2;
@@ -253,23 +256,38 @@ static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
     mg_addr start = 0;
     int count = 0;
     u8 *tr;
+    u8 *at;
     if (mg_guest_tp_chain(&start, offsets, &count) && count >= 0 && count <= 3)
         return patch_tp_read_chain(lib, site, thumb, reg, start, offsets, count);
     if (!mg_guest_tp_where(&opc2, &offset) || g_far_only) return false;
-    tr = mg_island_alloc(lib, (mg_addr)site, 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
+    tr = mg_island_alloc(lib, (mg_addr)site, TP_MASKED ? 16 : 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
     if (!tr) return false;
+    at = tr;
     if (thumb) {
-        /* mrc p15, 0, reg, c13, c0, opc2 ; ldr.w reg, [reg, #offset] ; b.w back */
-        mg_wr16(tr + 0, 0xEE1D);
-        mg_wr16(tr + 2, (u16)((reg << 12) | 0x0F10 | (opc2 << 5)));
-        mg_wr16(tr + 4, (u16)(0xF8D0 | reg));
-        mg_wr16(tr + 6, (u16)((reg << 12) | offset));
+        /* mrc p15, 0, reg, c13, c0, opc2 ; [bic.w reg, reg, #3 ;] ldr.w reg, [reg, #offset] ; b.w back */
+        mg_wr16(at + 0, 0xEE1D);
+        mg_wr16(at + 2, (u16)((reg << 12) | 0x0F10 | (opc2 << 5)));
+        at += 4;
+        if (TP_MASKED) {
+            mg_wr16(at + 0, (u16)(0xF020 | reg));
+            mg_wr16(at + 2, (u16)((reg << 8) | 3));
+            at += 4;
+        }
+        mg_wr16(at + 0, (u16)(0xF8D0 | reg));
+        mg_wr16(at + 2, (u16)((reg << 12) | offset));
+        at += 4;
         /* The site is untouched when its own branch could not be encoded (it is written last). */
-        return t32_b_w(tr + 8, (mg_addr)tr + 8, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+        return t32_b_w(at, (mg_addr)at, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
     }
-    mg_wr32(tr + 0, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
-    mg_wr32(tr + 4, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
-    return a32_b(tr + 8, (mg_addr)tr + 8, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+    mg_wr32(at, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
+    at += 4;
+    if (TP_MASKED) {
+        mg_wr32(at, 0xE3C00003u | ((u32)reg << 16) | ((u32)reg << 12));   /* bic reg, reg, #3 */
+        at += 4;
+    }
+    mg_wr32(at, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
+    at += 4;
+    return a32_b(at, (mg_addr)at, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
 }
 
 /*
@@ -289,19 +307,27 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     u32 opc2 = 0, offset = 0, n;
     u8 *piece;
     if (!lib->go || !in_code(lib, site, 8) || !mg_guest_tp_where(&opc2, &offset)) return false;
-    piece = mg_island_alloc(lib, 0, 28, 0);
+    u8 *body;
+    piece = mg_island_alloc(lib, 0, TP_MASKED ? 32 : 28, 0);
     if (!piece) return false;
-    mg_wr32(piece + 0, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
-    mg_wr32(piece + 4, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
-    n = a32_moved(piece + 8, mg_rd32(site + 4), (mg_addr)site + 4, piece + 24);
+    body = piece;
+    mg_wr32(body, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
+    body += 4;
+    if (TP_MASKED) {
+        mg_wr32(body, 0xE3C00003u | ((u32)reg << 16) | ((u32)reg << 12));   /* bic reg, reg, #3: iOS's TPIDRURO */
+        body += 4;
+    }
+    mg_wr32(body, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
+    body += 4;
+    n = a32_moved(body, mg_rd32(site + 4), (mg_addr)site + 4, body + 16);
     /* (A piece not used stays in the island: a few bytes nothing jumps to.) */
     if (!n) return false;
-    mg_wr32(piece + 8 + n, 0xE51FF004u);        /* ldr pc, [pc, #-4] */
-    mg_wr32(piece + 12 + n, (u32)(mg_addr)site + 8);
+    mg_wr32(body + n, 0xE51FF004u);             /* ldr pc, [pc, #-4] */
+    mg_wr32(body + 4 + n, (u32)(mg_addr)site + 8);
     a32_far_jump(site, piece);
     /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
-    mg_patch_abs(lib, piece + 12 + n);
-    if (n == 8) mg_patch_abs(lib, piece + 24);
+    mg_patch_abs(lib, body + 4 + n);
+    if (n == 8) mg_patch_abs(lib, body + 16);
     mg_patch_abs(lib, site + 4);
     lib->stats.far_sites++;
     return true;
@@ -1605,7 +1631,7 @@ mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name)
     mg_wr16(st + 4, 0xF8DF);           /* ldr.w pc, [pc, #4] */
     mg_wr16(st + 6, 0xF004);
     mg_wr32(st + 8, (u32)(mg_addr)name);
-    mg_wr32(st + 12, (u32)(mg_addr)unresolved_called);
+    mg_wr32(st + 12, (u32)(mg_addr)mg_host_entry((void *)unresolved_called));
     return (mg_addr)st | 1u;
 #else
     (void)lib; (void)name; (void)unresolved_called;

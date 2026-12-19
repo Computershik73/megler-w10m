@@ -36,15 +36,31 @@ typedef struct tls_dynamic {
     u8 *at;
     void *made;
 } tls_dynamic;
+/*
+ * On iOS a block also holds what the entries to host functions save of the guest's (host/darwin/mg_ios_asm.S): its r9 and
+ * return address for every call into the host that has not returned yet, a pair each, and in the word just below the
+ * thread pointer how far they reach.
+ */
+#if defined(__APPLE__)
+#define SAVED_WORDS 2048
+#endif
 
 typedef struct tls_block {
     struct tls_block *next, *prev;
+#if defined(__APPLE__)
+    u32 saved[SAVED_WORDS];
+    u32 *saved_top;
+#endif
     void *tcb[MG_TCB_SLOTS];
     u8 data[MG_TLS_STATIC_MAX];
     tls_dynamic dynamic[64];           /* by module number - 1 (g_tls_libs) */
 } tls_block;
 
 static mg_lock g_tls_lock = MG_LOCK_NAMED("the thread-local data's lock");
+#if defined(__APPLE__)
+_Static_assert(offsetof(tls_block, tcb) - offsetof(tls_block, saved_top) == 4, "the saved pairs' top is the word below the thread pointer");
+#endif
+
 static tls_block *g_blocks;
 /* The library of each module number (module i + 1), NULL where it was unloaded: that number and its place are free. */
 static mg_lib *g_tls_libs[64];
@@ -208,6 +224,9 @@ void **mg_tls_thread_pointer(void)
     __asm__ volatile("mov %0, x18" : "=r"(b->tcb[MG_TCB_HOST]));
 #endif
     mg_guest_guard_set(stack_guard());
+#if defined(__APPLE__)
+    b->saved_top = b->saved;
+#endif
     mg_lock_acquire(&g_tls_lock);
     for (i = 0; i < g_ntls_libs; i++) init_lib_data(b, g_tls_libs[i]);
     b->next = g_blocks;
@@ -231,6 +250,11 @@ void mg_tls_thread_exit(void)
     tls_block *b;
     if (!tp) return;
     b = (tls_block *)((u8 *)tp - offsetof(tls_block, tcb));
+#if defined(__APPLE__)
+    /* Called from inside a call of guest code into the host (DetachCurrentThread, say): the entry that call came through
+       still has to find the guest's r9 and return address here on its way back, so the block stays, a small leak. */
+    if (b->saved_top != b->saved) return;
+#endif
     mg_lock_acquire(&g_tls_lock);
     if (b->prev) b->prev->next = b->next;
     else g_blocks = b->next;
