@@ -15,6 +15,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
+#include "../zip/mg_zip.h"
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -1588,6 +1589,40 @@ static char *aot_folder(void)
     return mg_sprintf("%.*s/aot", (int)(before - r), r);
 }
 
+/* FNV-1a, 64 bits, of `n` bytes on from `h` (the stamp's content ids). */
+static u64 fnv64(u64 h, const void *p, size_t n)
+{
+    const u8 *b = (const u8 *)p;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
+/* The APK's DEX files by their CRC-32s in its central directory, as ART checks an app's compiled code against them: the
+   same after Megler copies the APK again, where its time is the copy's. 0 where the APK cannot be read. */
+static void dex_crc_one(const mg_zip_entry *e, void *user)
+{
+    u64 *h = (u64 *)user;
+    if (!strchr(e->name + 7, '/') && strlen(e->name) >= 11 && !strcmp(e->name + strlen(e->name) - 4, ".dex")) {
+        *h = fnv64(*h, e->name, strlen(e->name));
+        *h = fnv64(*h, &e->crc, sizeof(e->crc));
+    }
+}
+
+static u64 apk_dex_id(const char *host_apk)
+{
+    mg_zip z;
+    char err[200];
+    u64 h = 0xcbf29ce484222325ull;
+    if (!mg_zip_open(&z, host_apk, err, sizeof(err))) return 0;
+    mg_zip_each(&z, "classes", dex_crc_one, &h);
+    mg_zip_close(&z);
+    return h;
+}
+
 /* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
 static void aot_wanted(const char *pkg)
 {
@@ -1646,6 +1681,26 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         goto out;
     }
     stamp_path = mg_sprintf("%s.megler", host_oat);
+    /*
+     * What it is compiled for, by content where the root says it (framework/arm/boot.id, tools/android9-art-image.sh: the
+     * boot image's, the framework's DEX and odex's SHA-256s) and the APK's DEX files by their CRC-32s: an update of Megler
+     * that changed none of them compiles no app again, whatever its files' times (each install's own). Without boot.id,
+     * by the files' sizes and times, as before.
+     */
+    {
+        char *id_path = mg_sprintf("%s/framework/arm/boot.id", P.root);
+        size_t id_size = 0;
+        u8 *id = mg_file_read_all(id_path, &id_size);
+        u64 dex = id ? apk_dex_id(host_apk) : 0;
+        free(id_path);
+        if (id && dex) {
+            stamp = mg_sprintf("apk %llu dex %016llx image %016llx filter %s", (unsigned long long)apk_st.size, (unsigned long long)dex,
+                               (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
+            free(id);
+            goto stamped;
+        }
+        free(id);
+    }
     stamp = mg_sprintf("apk %llu %lld boot %llu %lld filter %s", (unsigned long long)apk_st.size, (long long)apk_st.mtime_ns,
                        (unsigned long long)boot_st.size, (long long)boot_st.mtime_ns, filter + 18);
     /* And the class path it is compiled against, Megler's framework: an update of Megler with another framework but the
@@ -1664,6 +1719,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         free(stamp);
         stamp = more;
     }
+stamped:
     before = mg_file_read_all(stamp_path, &before_size);
     if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
         /* What the stamp says came of this APK's compile: ": compiled in ...", ": dex2oat failed ...", ": ended unfinished ...",

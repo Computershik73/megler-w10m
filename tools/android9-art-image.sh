@@ -57,7 +57,19 @@ FARGS="$FARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspat
 FARGS="$FARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
 
 OUT="$WB/art-image"
+# Made again only when what it is made from changed: the boot image from ART's libraries, the boot class path and the
+# arguments (image/arm/.inputs); the framework's odex from those and the framework's DEX (image/oat/arm/.inputs). An
+# image made again from the same files is another file all the same (its times, its layout), and every app compiled
+# against the old one would be compiled again at the next update of Megler's (artvm/mg_artvm.c, boot.id).
+BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex"; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
+FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
+BOOT_SAME=0
+if [ -f "$A9/image/arm/boot.oat" ] && [ "$(cat "$A9/image/arm/.inputs" 2>/dev/null)" = "$BOOT_INPUTS" ]; then
+  BOOT_SAME=1
+  echo "=== the boot image is up to date (made from these files before): kept ==="
+else
 echo "=== the boot image, by dex2oat under qemu-arm ($CPU, $FILTER, -j$JOBS) ==="
+rm -f "$A9/image/arm/.inputs" "$A9/image/arm/"boot.*
 mkdir -p "$A9/image/arm"
 MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   mkdir -p $WB/android-root/framework/art $WB/android-root/lib-art
@@ -73,6 +85,19 @@ MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   mkdir -p $WB/android-root/framework/arm $WB/android-root/megler-art $OUT/oat/arm '$R/$A9/image/oat/arm'
   cp $OUT/arm/boot.* $WB/android-root/framework/arm/
   " 2>&1 | tee "$A9/art-image.log"
+[ -f "$A9/image/arm/boot.oat" ] && echo "$BOOT_INPUTS" > "$A9/image/arm/.inputs"
+fi
+if [ "$BOOT_SAME" = 1 ] && [ "$(cat "$A9/image/oat/arm/.inputs" 2>/dev/null)" = "$FRAMEWORK_INPUTS" ]; then
+  echo "=== the framework's odex are up to date: kept ==="
+  FRAMEWORK=""
+else
+  rm -f "$A9/image/oat/arm/.inputs"
+  # (The odex are made against the boot image in WSL's root: put there again where it was kept here.)
+  MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+    mkdir -p $WB/android-root/framework/arm $WB/android-root/megler-art $OUT/oat/arm
+    cp '$R/$A9/image/arm/'boot.art '$R/$A9/image/arm/'boot.oat '$R/$A9/image/arm/'boot.vdex $WB/android-root/framework/arm/
+    cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/framework/"
+fi
 # (One wsl.exe per file: wsl.exe hands the command to a shell of its own, which would expand a loop's variable first.)
 mkdir -p "$A9/image/oat/arm"
 for f in $FRAMEWORK; do
@@ -86,4 +111,11 @@ for f in $FRAMEWORK; do
     2>&1 | tee -a "$A9/art-image.log"
 done
 [ -f "$A9/image/arm/boot.oat" ] || die "no boot image was made ($A9/art-image.log says why)"
+MADE=1
+for f in $FRAMEWORK; do [ -f "$A9/image/oat/arm/$f.odex" ] || MADE=0; done
+if [ -n "$FRAMEWORK" ] && [ "$MADE" = 1 ]; then echo "$FRAMEWORK_INPUTS" > "$A9/image/oat/arm/.inputs"; fi
+# What an app's code compiled ahead of time is compiled against, by content: the boot image and the framework's DEX and
+# odex. The core's stamp of an app's compile names it (artvm/mg_artvm.c, compile_app), so that an update of Megler's with
+# none of these changed compiles no app again (their files' times are the new install's).
+(cd "$A9/image/arm" && sha256sum boot.art boot.oat boot.vdex; cd ../oat/arm && sha256sum *.odex *.vdex 2>/dev/null; sha256sum "$ROOT/$A9/root/framework/"megler-framework*.dex | sed "s|  .*/|  |") > "$A9/image/arm/boot.id"
 ls -la "$A9/image/arm" "$A9/image/oat/arm"
