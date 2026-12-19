@@ -3517,6 +3517,10 @@ static void memory_look(u64 now)
      */
     if (addresses && P.test_free < 0 && mg_host_reserve_refill()) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
+       iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. At
+       most twice a minute, mg_host_address_map.) */
+    if (addresses && P.test_free < 0 && free_mb < 64) mg_host_address_map("addresses nearly gone", false);
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
         P.refused = refused;
