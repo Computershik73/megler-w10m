@@ -8,6 +8,7 @@
  */
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
+#include "../mg_core.h"
 
 #include <stdio.h>
 
