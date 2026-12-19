@@ -45,6 +45,8 @@ int mg_core_arm_state(void);
 bool mg_flag(const char *name);
 /* S put on D by a MEGLER_GFX_BLEND_* number (any, Android's BlendModes too): alpha, red, green, blue, premultiplied, 0..1. */
 void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o);
+/* The same, its answer kept a second (megler/Native.flag, which the framework asks at every turn). */
+bool mg_flag_kept(const char *name);
 /* Every flag whose name starts with `prefix`, the rest of its name given to `fn` (mg_api.c). */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
 /*

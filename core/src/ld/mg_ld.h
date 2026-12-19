@@ -396,6 +396,8 @@ bool mg_ld_text_page_in(const void *p, size_t size);
  * taken. The bytes written into `out` (each part on a line of its own, starting "\n  "), 0 where neither is in a span.
  */
 size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, char *out, size_t cap);
+/* With the flag ld-demand-audit: the pages of the texts filled as touched that have their access, compared with what they are to hold. */
+void mg_ld_text_audit(void);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */

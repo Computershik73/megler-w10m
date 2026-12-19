@@ -499,6 +499,32 @@ void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void 
     mg_lock_release(&g_apk_lock);
 }
 
+/*
+ * The other apps' files looked for and not there, not looked for again for ten seconds (with g_apk_lock held): the Play
+ * Store asks for its apps' files -- base.apk, split_<name>.apk -- over and over, and each look read the app's source.txt
+ * and took a stat on the host, half a millisecond and more each on QNX.
+ */
+#define APK_MISSES 64
+static struct { char path[200]; u64 at_ns; } g_apk_misses[APK_MISSES];
+static int g_apk_miss_next;
+
+static bool apk_missed(const char *guest)
+{
+    const u64 now = mg_time_monotonic_ns();
+    int i;
+    for (i = 0; i < APK_MISSES; i++)
+        if (g_apk_misses[i].at_ns && now - g_apk_misses[i].at_ns < 10000000000ull && !strcmp(g_apk_misses[i].path, guest)) return true;
+    return false;
+}
+
+static void apk_miss(const char *guest)
+{
+    if (strlen(guest) >= sizeof(g_apk_misses[0].path)) return;
+    strcpy(g_apk_misses[g_apk_miss_next].path, guest);
+    g_apk_misses[g_apk_miss_next].at_ns = mg_time_monotonic_ns();
+    g_apk_miss_next = (g_apk_miss_next + 1) % APK_MISSES;
+}
+
 /* The APK of the app whose folder a normalized path in /data/app names -- or the split the path names in it --, mounted if
    it is another app's that has one and was not mounted yet: true when it was mounted now. */
 static bool other_apk_mount(const char *g)
@@ -514,10 +540,14 @@ static bool other_apk_mount(const char *g)
     if (end && !strncmp(end + 1, "split_", 6) && !strchr(end + 1, '/')) file = end + 1;
     guest = mg_sprintf(APPS_DIR "%s-1/%s", package, file);
     mg_lock_acquire(&g_apk_lock);
-    if (g_apk_find && !mount_find(guest) && (host = g_apk_find(package, file, g_apk_user)) != NULL) {
-        mount_put(guest, host, MOUNT_READ_ONLY);
-        free(host);
-        mounted = true;
+    if (g_apk_find && !mount_find(guest) && !apk_missed(guest)) {
+        if ((host = g_apk_find(package, file, g_apk_user)) != NULL) {
+            mount_put(guest, host, MOUNT_READ_ONLY);
+            free(host);
+            mounted = true;
+        } else {
+            apk_miss(guest);
+        }
     }
     mg_lock_release(&g_apk_lock);
     free(guest);
@@ -2380,30 +2410,34 @@ static int db_obj(const gobj *o) { return o->sqlite ? 1 : db_file(o->path); }
  * A file opened over and over: the first 200 opens of one path within 10 s are said once, with the Java frames of the
  * thread that opened it last (mg_core_thread_detail), as an app's loop shows itself (Google Play services read its module
  * configuration and rewrote ChimeraConfigService.xml a hundred times a second, on several threads, in every app). A few
- * paths at most are said; the table is by a hash of the path, and a collision only starts a count again.
+ * paths at most are said; the table is by a hash of the path, and a collision only starts a count again. stat is counted
+ * the same way (stat_counted), in a table of its own: the Play Store's main thread spent a third to three quarters of its
+ * time in File.lastModified on the BlackBerry Leap, where a stat costs a millisecond or more.
  */
-static void open_counted(const char *path)
+static void path_counted(int kind, const char *path)
 {
     enum { SLOTS = 64, TIMES = 200, WINDOW_MS = 10000, SAID_MAX = 6 };
-    static struct { volatile u32 hash, count, from, said; } slots[SLOTS];
-    static volatile i32 said_total;
+    static struct { volatile u32 hash, count, from, said; } slots[2][SLOTS];
+    static volatile i32 said_total[2];
     u32 h = 2166136261u, now = (u32)(mg_time_monotonic_ns() / 1000000ull), i;
     const char *c;
     char frames[1500];
     for (c = path; *c; c++) h = (h ^ (u8)*c) * 16777619u;
     i = h % SLOTS;
-    if (slots[i].hash != h || now - slots[i].from > WINDOW_MS) {
-        slots[i].hash = h;
-        slots[i].from = now;
-        slots[i].count = 1;
+    if (slots[kind][i].hash != h || now - slots[kind][i].from > WINDOW_MS) {
+        slots[kind][i].hash = h;
+        slots[kind][i].from = now;
+        slots[kind][i].count = 1;
         return;
     }
-    if (++slots[i].count != TIMES || slots[i].said || mg_atomic_add(&said_total, 1) > SAID_MAX) return;
-    slots[i].said = 1;
+    if (++slots[kind][i].count != TIMES || slots[kind][i].said || mg_atomic_add(&said_total[kind], 1) > SAID_MAX) return;
+    slots[kind][i].said = 1;
     mg_core_thread_detail(frames, sizeof(frames));
-    mg_warn("open: %s opened %u times in %u ms%s", path, (unsigned)TIMES, (unsigned)(now - slots[i].from),
-            frames[0] ? frames : " (not from Java)");
+    mg_warn("%s: %s %s %u times in %u ms%s", kind ? "stat" : "open", path, kind ? "asked of" : "opened", (unsigned)TIMES,
+            (unsigned)(now - slots[kind][i].from), frames[0] ? frames : " (not from Java)");
 }
+static void open_counted(const char *path) { path_counted(0, path); }
+static void stat_counted(const char *path) { path_counted(1, path); }
 
 static bool fifo_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
@@ -2510,7 +2544,14 @@ static int g_open(const char *path, int flags, int mode)
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
             } else if (!asked && err == MG_E_ISDIR) is_dir = true;
-            else why = mg_errno_of(err);
+            else {
+                /* (An error the layer has no name for, an I/O error to the app: said with the host's number, the first 10.) */
+                static volatile i32 said;
+                if (err == MG_E_IO && mg_atomic_add(&said, 1) <= 10)
+                    mg_warn("file: an open of %s (0x%x) failed: the host's error %u, an I/O error to the app", g, (unsigned)flags,
+                            (unsigned)mg_host_last_error());
+                why = mg_errno_of(err);
+            }
         }
         if (!why && is_dir) {
             if (acc) why = GE_ISDIR;
@@ -2800,6 +2841,18 @@ static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
 static i32 ino_read(gobj *o, void *buf, u32 n);
 static i32 signalfd_read(gobj *o, void *buf, u32 n);
 
+/*
+ * A read of a file the host refused with an error the layer has no name for (an I/O error to the app), said with the host's
+ * own number, the first 10: Play Store's counters read EIO on the BlackBerry Leap (RandomAccessFile.readLong).
+ */
+static void read_failed(const gobj *o, u32 n, u32 host_error)
+{
+    static volatile i32 said;
+    if (mg_atomic_add(&said, 1) > 10) return;
+    mg_warn("file: a read of %u bytes of %s failed: the host's error %u, an I/O error to the app (opened 0x%x)", (unsigned)n,
+            o->path ? o->path : "(no path)", (unsigned)host_error, (unsigned)o->flags);
+}
+
 static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
 {
     int err = 0;
@@ -2807,6 +2860,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     switch (o->type) {
     case OBJ_FILE:
         r = positioned ? mg_file_pread(o->file, buf, n, offset, &err) : mg_file_read(o->file, buf, n, &err);
+        if (r < 0 && err == MG_E_IO) read_failed(o, n, mg_host_last_error());
         if (r < 0) mg_set_errno(mg_errno_of(err));
         else if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_ACCESS, 0, false);
         return (i32)r;
@@ -3813,7 +3867,48 @@ static void fill_ashmem(g_stat *out, u64 size, const char *gpath)
 static int g_fstat(int fd, g_stat *out);
 static int fd_link_number(const char *path);
 
+static int g_stat_path_do(const char *path, g_stat *out);
+
+/*
+ * With the flag stat-times: a stat that took 2 ms or more is said (the first 60), and every 10 s how many there were and
+ * the time they took in all, the slowest's path. On the BlackBerry Leap a stat the host answers in 0.6 ms took 4 to 50 ms
+ * and more, every thread of Play Store's at one priority (mg_thread_set_priority in mg_host_posix.c).
+ */
 static int g_stat_path(const char *path, g_stat *out)
+{
+    static volatile i32 timed = -1, slow_said, calls, us_sum, sums_said;
+    static volatile u32 from_ms;
+    static char top[160];
+    static volatile u32 top_us;
+    u64 t0, us;
+    u32 now;
+    int r;
+    if (timed < 0) {
+        if (!megler_data_dir()[0]) return g_stat_path_do(path, out);
+        timed = mg_flag("stat-times") ? 1 : 0;
+    }
+    if (!timed) return g_stat_path_do(path, out);
+    t0 = mg_time_monotonic_ns();
+    r = g_stat_path_do(path, out);
+    us = (mg_time_monotonic_ns() - t0) / 1000ull;
+    now = (u32)(t0 / 1000000ull);
+    if (us >= 2000 && mg_atomic_add(&slow_said, 1) < 60) mg_info("stat: %s took %u us (%d)", path ? path : "(null)", (unsigned)us, r);
+    mg_atomic_add(&calls, 1);
+    mg_atomic_add(&us_sum, (i32)us);
+    if (us > top_us) { top_us = (u32)us; mg_strlcpy(top, path ? path : "", sizeof(top)); }
+    if (!from_ms) from_ms = now;
+    if (now - from_ms >= 10000) {
+        from_ms = now;
+        if (mg_atomic_add(&sums_said, 1) < 30)
+            mg_info("stat: %d calls in 10 s, %d ms in all; the slowest %u us, %s", (int)calls, (int)(us_sum / 1000), (unsigned)top_us, top);
+        calls = 0;
+        us_sum = 0;
+        top_us = 0;
+    }
+    return r;
+}
+
+static int g_stat_path_do(const char *path, g_stat *out)
 {
     char *g, *h;
     mg_stat st;
@@ -3824,6 +3919,7 @@ static int g_stat_path(const char *path, g_stat *out)
         mg_set_errno(GE_NOENT);
         return -1;
     }
+    stat_counted(path);
     /* A descriptor's link in /proc/self/fd, followed: what the descriptor is (fstat), as Linux follows it. */
     if (!strncmp(path, "/proc/", 6) && strstr(path, "/fd/")) {
         int fd = fd_link_number(path);

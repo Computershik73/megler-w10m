@@ -5796,6 +5796,20 @@ N(G_frameWaitDrawn)
     rt_wait_for(true);
 }
 
+/* Gfx.frameDrawing(): whether the render thread is still drawing the frame handed over last -- asked, not waited for. */
+N(G_frameDrawing)
+{
+    bool drawing;
+    if (R.started != 1) {
+        c->ret.z = 0;
+        return;
+    }
+    mg_lock_acquire(&g_rt_lock);
+    drawing = R.drawing;
+    mg_lock_release(&g_rt_lock);
+    c->ret.z = drawing;
+}
+
 /* (long bm): the bitmap shown as it is, on the calling thread, after any frame handed to the render thread; 0: nothing to show. */
 N(G_present)
 {
@@ -5886,6 +5900,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "frame", "(JJJIIII)V", G_frame },
     { "megler/Gfx", "frameWait", "()V", G_frameWait },
     { "megler/Gfx", "frameWaitDrawn", "()V", G_frameWaitDrawn },
+    { "megler/Gfx", "frameDrawing", "()Z", G_frameDrawing },
     { "megler/Gfx", "cvRecord", "(II)J", G_cvRecord },
     { "megler/Gfx", "cvEndRecord", "(J)J", G_cvEndRecord },
     { "megler/Gfx", "cvDrawNode", "(JJ)V", G_cvDrawNode },

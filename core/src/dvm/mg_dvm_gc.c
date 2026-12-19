@@ -1479,15 +1479,54 @@ static void enqueue(mg_jobj *r)
  * kept for their finalize(), with everything they reach; then phantom references whose referent is still not reached are
  * cleared and enqueued -- Java's order.
  */
-static void process_references(bool clear_soft)
+/* What the last process_references took, part by part (the second stop's line says it): the references it looked at, the
+   objects to finalize it found, and ms for the soft, the weak, the finalizable (what they reach marked) and the phantom. */
+static u32 g_refs_n, g_refs_finalized, g_refs_reached, g_refs_weak_cleared, g_refs_phantom_cleared, g_refs_phantom;
+static double g_refs_soft_ms, g_refs_weak_ms, g_refs_final_ms, g_refs_phantom_ms;
+
+/*
+ * Phantom references whose referent nothing reached: cleared and enqueued. Their referent can no longer be had (get()
+ * gives none), so this may wait until the threads run again, as long as it is before the sweep frees the referents and
+ * while the marks stand: a collection alongside the app does it then (phantoms_after), not in its second stop -- Play
+ * Store's on the Leap cleared 8,000 to 54,000 of them each (the framework's Cleaners, one for each native Matrix, Path,
+ * Paint ...), 22 to 166 ms of the stop. `locked`: the reference thread's lock taken here (it may be taking the list).
+ */
+static void phantoms_cleared(bool locked)
+{
+    u32 i, cleared0 = (u32)G.cleared;
+    u64 t0 = mg_time_monotonic_ns();
+    g_refs_phantom = 0;
+    if (locked) mg_lock_acquire(&g_final_lock);
+    for (i = 0; i < (u32)G.nfound; i++) {
+        mg_jobj *r = G.found[i], *referent;
+        volatile mg_jvalue *slots = (volatile mg_jvalue *)mg_dvm_slots(r);
+        if (mg_dvm_class_of(r)->gc_ref != 3) continue;
+        g_refs_phantom++;
+        referent = slots[g_referent].l;
+        if (!referent || mg_dvm_heap_is_marked(referent)) continue;
+        slots[g_referent].l = NULL;
+        G.cleared++;
+        enqueue(r);
+    }
+    if (locked) mg_lock_release(&g_final_lock);
+    g_refs_phantom_cleared = (u32)G.cleared - cleared0;
+    g_refs_phantom_ms = (double)(mg_time_monotonic_ns() - t0) / 1e6;
+}
+
+/* `phantoms`: the phantom references too, now; else the caller does them later (phantoms_cleared). */
+static void process_references(bool clear_soft, bool phantoms)
 {
     u32 i;
+    u64 marked0, t0 = mg_time_monotonic_ns(), t1, t2, t3;
+    g_refs_n = (u32)G.nfound;
+    g_refs_finalized = 0;
     /* (While soft references are kept none is on the list -- follow reaches their referents -- and nothing is to be done for them.) */
     if (!clear_soft && !g_soft_kept) {
         for (i = 0; i < (u32)G.nfound; i++)
             if (mg_dvm_class_of(G.found[i])->gc_ref == 1) reach_ref(mg_dvm_slots(G.found[i])[g_referent].l, NULL);
         drain_all();
     }
+    t1 = mg_time_monotonic_ns();
     for (i = 0; i < (u32)G.nfound; i++) {
         mg_jobj *r = G.found[i];
         mg_jvalue *slots = mg_dvm_slots(r);
@@ -1501,6 +1540,8 @@ static void process_references(bool clear_soft)
      * is no room to queue for (its list could not grow) is kept as it is, reached, for a later collection: freed on its
      * list, it would have been finalized later at an address another object had by then.
      */
+    t2 = mg_time_monotonic_ns();
+    marked0 = G.main.marked;
     for (i = 0; i < g_nfinalizable;) {
         mg_jobj *o = g_finalizable[i];
         if (mg_dvm_heap_is_marked(o)) {
@@ -1515,17 +1556,19 @@ static void process_references(bool clear_soft)
         g_to_finalize[g_nto_finalize++] = o;
         g_finalizable[i] = g_finalizable[--g_nfinalizable];
         G.finalizable++;
+        g_refs_finalized++;
         reach_ref(o, NULL);
     }
     drain_all();
-    for (i = 0; i < (u32)G.nfound; i++) {
-        mg_jobj *r = G.found[i];
-        mg_jvalue *slots = mg_dvm_slots(r);
-        if (mg_dvm_class_of(r)->gc_ref != 3 || !slots[g_referent].l || mg_dvm_heap_is_marked(slots[g_referent].l)) continue;
-        slots[g_referent].l = NULL;
-        G.cleared++;
-        enqueue(r);
-    }
+    g_refs_reached = (u32)(G.main.marked - marked0);
+    g_refs_weak_cleared = (u32)G.cleared;
+    t3 = mg_time_monotonic_ns();
+    g_refs_soft_ms = (double)(t1 - t0) / 1e6;
+    g_refs_weak_ms = (double)(t2 - t1) / 1e6;
+    g_refs_final_ms = (double)(t3 - t2) / 1e6;
+    g_refs_phantom = g_refs_phantom_cleared = 0;
+    g_refs_phantom_ms = 0;
+    if (phantoms) phantoms_cleared(false);
 }
 
 /* Everything reachable marked; the counts in G. With the runtime's locks held and the other threads stopped. */
@@ -1964,7 +2007,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
         g_soft_kept = sweep && !clear_soft;
         mark();
         /* A census decides nothing: what it found stays as it is. (Nor does a stop the watch gave up.) */
-        if (sweep && g_referent >= 0 && stop_committed()) process_references(clear_soft);
+        if (sweep && g_referent >= 0 && stop_committed()) process_references(clear_soft, true);
         g_soft_kept = false;
     }
     if (!resume_threads()) ok = false;
@@ -2949,7 +2992,7 @@ static void collect_alongside(void)
     const bool later = roots_later(), preclean = preclean_on(), decide_ahead = ahead_on();
     bool strings_held = false;
     char made_by[200], large[600], classes[900], compacted[600];
-    bool ok, hurried;
+    bool ok, hurried, phantoms_after = false;
     mg_dvm_gc_result r;
     mg_dvm_heap_info hi;
     roots_took first, second;
@@ -3107,7 +3150,10 @@ static void collect_alongside(void)
         tq = mg_time_monotonic_ns();
         td = tq - td;
         /* (From here the stop is not given up; one given up before clears no reference, and nothing is freed after it.) */
-        if (g_referent >= 0 && stop_committed()) process_references(false);
+        if (g_referent >= 0 && stop_committed()) {
+            process_references(false, false);
+            phantoms_after = true;
+        }
         tq = mg_time_monotonic_ns() - tq;
     }
     faults3 = mg_mem_page_faults();
@@ -3119,6 +3165,8 @@ static void collect_alongside(void)
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
     g_soft_kept = false;
+    /* The phantom references, the threads running, before the sweep and while the marks stand (phantoms_cleared). */
+    if (phantoms_after) phantoms_cleared(true);
     if (ok) {
         u64 t8;
         r.sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &r.freed_objects, &r.freed_bytes);
@@ -3195,6 +3243,12 @@ static void collect_alongside(void)
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
                 (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped, (unsigned)g_nheld,
                 made_by[0] ? "; made since the last by " : "", made_by, frozen);
+        /* (The references at the second stop, part by part: Play Store's on the Leap were 71 and 143 ms of it, 2026-12-16.) */
+        if (tq >= 10000000u || g_refs_phantom_ms >= 10)
+            mg_info("gc: the references at the second stop: %u looked at; soft %.1f ms, weak %.1f, to finalize %u and what they reach %u "
+                    "objects %.1f; after it, the threads running, phantom %.1f (%u of them, %u cleared; weak and soft cleared, %u)",
+                    (unsigned)g_refs_n, g_refs_soft_ms, g_refs_weak_ms, (unsigned)g_refs_finalized, (unsigned)g_refs_reached, g_refs_final_ms,
+                    g_refs_phantom_ms, (unsigned)g_refs_phantom, (unsigned)g_refs_phantom_cleared, (unsigned)g_refs_weak_cleared);
         compact_after("alongside the app", compacted, sizeof(compacted));
         if (compacted[0]) mg_info("%s", compacted);
     }

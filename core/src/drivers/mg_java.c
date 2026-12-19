@@ -729,7 +729,7 @@ N(Native_displayRotation)
 }
 N(Native_uptimeNanos) { c->ret.j = (i64)mg_time_monotonic_ns(); }
 /* flag(name): a switch for trying something on the phone (mg_flag): a file of that name in the data folder's flags. */
-N(Native_flag) { c->ret.z = mg_flag(text_of(c->args[0].l)); }
+N(Native_flag) { c->ret.z = mg_flag_kept(text_of(c->args[0].l)); }
 N(Native_systemProperty)
 {
     const char *name = c->args[0].l ? text_of(c->args[0].l) : NULL;
@@ -3482,6 +3482,9 @@ static void memory_look(u64 now)
 static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
+    /* (With the flag stuck-all, a wait is said again every 2 s, 8 reports in all: what the other threads do meanwhile.) */
+    int stuck_all = -1;
+    u64 stuck_said_at = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
@@ -3555,9 +3558,12 @@ static MG_HOSTCB void hot_main(void *arg)
                         wait_said = false;
                     }
                     wait_last = at;
-                    if (!wait_said && stuck_said < 3 && at - wait_since >= STUCK_AFTER_NS) {
+                    if (stuck_all < 0) stuck_all = mg_flag("stuck-all") ? 1 : 0;
+                    if (wait_said && stuck_all && stuck_said < 8 && at - stuck_said_at >= 2000000000ull) wait_said = false;
+                    if (!wait_said && stuck_said < (stuck_all ? 8u : 3u) && at - wait_since >= STUCK_AFTER_NS) {
                         const void *idle = NULL;
                         wait_said = true;
+                        stuck_said_at = at;
                         if (mg_dvm_stuck_say((mg_dvm_thread *)t, (double)(at - wait_since) / 1e9, &idle)) stuck_said++;
                         else if (idle) idle_on = idle;
                     }
@@ -3589,6 +3595,12 @@ static MG_HOSTCB void hot_main(void *arg)
         }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
+            /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
+            {
+                static int force = -1, forced;
+                if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
+                if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
+            }
             hot_waits_say(samples);
             hot_native_say(g_hot_main, samples, now);
             slot = -1;

@@ -8,6 +8,7 @@
  */
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
+#include "../mg_core.h"
 
 #include <stdio.h>
 
@@ -660,6 +661,19 @@ static u32 g_intern_cap, g_intern_n;   /* slots, a power of two; strings in them
  */
 static interned *g_intern_held;
 static u32 g_intern_held_cap;
+/*
+ * The table as one that looks without the runtime's lock finds it (mg_dvm_intern_string): a string interned already is
+ * found there with no lock taken. The runtime's lock is held for long stretches by the linking of classes, and Play Store's
+ * flags -- three files of 2200 to 3000 flags, their names mostly the same -- are each interned in turn (String.intern) on a
+ * thread that holds what its main thread waits for: that thread stood in String.intern, waiting for the lock, in every look
+ * at it during the start (the BlackBerry Leap). A table outgrown is never freed (a looker may be in it), which costs at most
+ * as much again as the table; a slot is filled hash first and string second, so a looker sees a string whole or not at all.
+ */
+typedef struct intern_view {
+    interned *slots;
+    u32 cap;
+} intern_view;
+static intern_view *volatile g_intern_view;
 
 static u32 hash_utf16(const u16 *s, i32 n)
 {
@@ -675,15 +689,41 @@ static bool intern_grow(void)
     u32 cap = g_intern_cap ? g_intern_cap * 2 : 4096, i, k;
     interned *t = (interned *)calloc(cap, sizeof(*t));
     if (!t) return false;
+    intern_view *v = (intern_view *)malloc(sizeof(*v));
+    if (!v) {
+        free(t);
+        return false;
+    }
     for (i = 0; i < g_intern_cap; i++) {
         if (!g_interned[i].s) continue;
         for (k = g_interned[i].hash & (cap - 1); t[k].s; k = (k + 1) & (cap - 1)) {}
         t[k] = g_interned[i];
     }
-    if (g_interned != g_intern_held) free(g_interned);
+    /* (The table outgrown is kept: a look without the lock may be in it -- g_intern_view.) */
     g_interned = t;
     g_intern_cap = cap;
+    v->slots = t;
+    v->cap = cap;
+    /* (A full barrier on every host: the table and its view whole before a looker finds them.) */
+    mg_atomic_cas_ptr((void *volatile *)(void *)&g_intern_view, (void *)g_intern_view, v);
     return true;
+}
+
+/* A string interned already, looked for without the runtime's lock (g_intern_view); NULL where it is not found so. */
+static mg_jobj *intern_look(const mg_jobj *s, u32 h)
+{
+    const intern_view *v = g_intern_view;
+    u32 k, tries;
+    if (!v) return NULL;
+    for (k = h & (v->cap - 1), tries = 0; tries < v->cap; k = (k + 1) & (v->cap - 1), tries++) {
+        const volatile interned *slot = (const volatile interned *)&v->slots[k];
+        mg_jobj *e = slot->s;
+        if (!e) return NULL;
+        /* (A hash read before its slot's string is the slot's old one, 0: a miss, and the lock's way is taken.) */
+        if (slot->hash == h && e->u.str.len16 == s->u.str.len16 && !memcmp(e->u.str.u16, s->u.str.u16, (size_t)s->u.str.len16 * 2))
+            return e;
+    }
+    return NULL;
 }
 
 mg_jobj *mg_dvm_intern_string(mg_jobj *s)
@@ -693,6 +733,8 @@ mg_jobj *mg_dvm_intern_string(mg_jobj *s)
     u32 h, k;
     if (!s || s->kind != MG_J_STRING) return s;
     h = hash_utf16(s->u.str.u16, s->u.str.len16);
+    if ((kept = intern_look(s, h)) != NULL) return kept;
+    kept = s;
     mg_dvm_lock();
     /* (No memory to grow it, and no room left: the string as it is, not interned.) */
     if ((g_intern_n + 1) * 2 > g_intern_cap && !intern_grow() && g_intern_n + 1 >= g_intern_cap) {
@@ -711,7 +753,8 @@ mg_jobj *mg_dvm_intern_string(mg_jobj *s)
         /* (Never moved by the compaction: the JIT's code holds string constants' addresses, mg_dvm_jit.c.) */
         mg_dvm_obj_fix(s);
         g_interned[k].hash = h;
-        g_interned[k].s = s;
+        /* (The hash, and the string's own words, before the slot's string -- a full barrier: intern_look reads them after it.) */
+        mg_atomic_cas_ptr((void *volatile *)(void *)&g_interned[k].s, NULL, s);
         g_intern_n++;
         mg_atomic_add(&g_dvm.n_interned, 1);
         /*
@@ -764,7 +807,7 @@ void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *us
 void mg_dvm_interned_release(void)
 {
     mg_dvm_lock();
-    if (g_intern_held && g_intern_held != g_interned) free(g_intern_held);
+    /* (An outgrown table is not freed: intern_grow.) */
     g_intern_held = NULL;
     g_intern_held_cap = 0;
     mg_dvm_unlock();
@@ -1340,7 +1383,7 @@ bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *
  * wait (package 619; trace-stacks had used up its 6000 lines on 190 threads first). This report, in 620, found it idle in its
  * looper: the window behind the app's translucent consent activity had been taken away (AppRunner.launch).
  */
-#define STUCK_THREADS 12
+#define STUCK_THREADS 120
 #define STUCK_FRAMES 16
 
 static void stuck_frames(const monitor_sample *s, int most)
@@ -1361,6 +1404,24 @@ static void stuck_frames(const monitor_sample *s, int most)
  * waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
  * said so at its start, idle.
  */
+static bool looper_idle(const monitor_sample *s);
+
+/*
+ * Whether a sample is of a thread with nothing to do: its looper's wait (looper_idle), or a pool's worker waiting for a task
+ * (ThreadPoolExecutor.getTask, ScheduledThreadPoolExecutor's queue). For the flag stuck-all.
+ */
+static bool sample_idle(const monitor_sample *s)
+{
+    int j;
+    if (looper_idle(s)) return true;
+    for (j = 0; j < s->frames; ++j) {
+        const mg_dvm_method *m = s->methods[j];
+        if (!strcmp(m->name, "getTask") && strstr(m->cls->name, "ThreadPoolExecutor")) return true;
+        if (!strcmp(m->name, "take") && strstr(m->cls->name, "Queue")) return true;
+    }
+    return false;
+}
+
 static bool looper_idle(const monitor_sample *s)
 {
     int j;
@@ -1390,7 +1451,8 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         mg_thread_resume(t->host);
         main_copied = true;
     }
-    if (main_copied && looper_idle(&s[0])) {
+    /* (seconds 0: asked every 10 s by the flag stuck-force, mg_java.c -- said whatever the main thread does.) */
+    if (main_copied && looper_idle(&s[0]) && seconds > 0) {
         mg_dvm_unlock();
         if (idle_on) *idle_on = on;
         return false;
@@ -1420,6 +1482,22 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         mg_thread_resume(t->host);
         want = s[count++].owner;
         ++holders;
+    }
+    /*
+     * With the flag stuck-all, every other thread that has something to do as well: a main thread that waits on a future
+     * waits for a thread no monitor names (Play Store's, in its activity's lifecycle callbacks, for a LightweightExecutor's
+     * task).
+     */
+    if (mg_flag("stuck-all")) {
+        const bool idle_too = mg_flag("stuck-idle");
+        for (t = g_threads; t && count < STUCK_THREADS; t = t->next) {
+            if (t == main_thread || t->waiting_monitor || !t->host) continue;
+            for (i = 0; i < count && s[i].thread != t->id; ++i) {}
+            if (i < count || !mg_thread_suspend(t->host, &regs)) continue;
+            monitor_sample_copy(t, &s[count]);
+            mg_thread_resume(t->host);
+            if (s[count].frames && (idle_too || !sample_idle(&s[count]))) ++count;
+        }
     }
     mg_dvm_unlock();
     if (!main_copied) {

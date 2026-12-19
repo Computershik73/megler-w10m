@@ -204,6 +204,21 @@ void mg_section_unmap(void *base, size_t size)
     views_count(size, -1);
 }
 
+bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
+{
+    const u8 *p = (const u8 *)buf;
+    if (!s) return false;
+    while (n) {
+        ssize_t w = pwrite(s->fd, p, n, (off_t)offset);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return false;
+        p += w;
+        offset += (u64)w;
+        n -= (size_t)w;
+    }
+    return true;
+}
+
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
@@ -1467,6 +1482,14 @@ void *mg_file_map_code(const char *path, size_t *size)
     return v;
 }
 
+/*
+ * A call of the host's made again while a signal broke into it (EINTR): the layer's own signals stop and go on threads
+ * (the collector's, the processor's profile), and an open, a stat, a rename... that one met failed with EINTR -- an I/O
+ * error to the app, as err_of has no name for it. Play Store's value stores, Google Play services' databases and
+ * preferences found "open failed: EIO" a dozen times a minute on the BlackBerry Leap (QNX).
+ */
+#define AGAIN(call) ({ __typeof__(call) again_r_; do again_r_ = (call); while (again_r_ < 0 && errno == EINTR); again_r_; })
+
 static int err_of(int e)
 {
     switch (e) {
@@ -1515,7 +1538,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
         if (flags & MG_O_TRUNC) o |= O_TRUNC;
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
-        fd = open(path, o | O_CLOEXEC, 0666);
+        fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
         if (fd < 0) { SET_ERR(); return NULL; }
     }
     {
@@ -1886,7 +1909,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
         if (r != 0) SET_ERR();
         close(fd);
         if (r != 0) return false;
-    } else if (stat(path, &s) != 0) {
+    } else if (AGAIN(stat(path, &s)) != 0) {
         SET_ERR();
         return false;
     }
@@ -1936,14 +1959,14 @@ bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 bool mg_path_mkdir(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_mkdir(path, err);
-    if (mkdir(path, 0777) != 0) { SET_ERR(); return false; }
+    if (AGAIN(mkdir(path, 0777)) != 0) { SET_ERR(); return false; }
     return true;
 }
 
 bool mg_path_remove(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, false, err);
-    if (unlink(path) != 0) { SET_ERR(); return false; }
+    if (AGAIN(unlink(path)) != 0) { SET_ERR(); return false; }
     return true;
 }
 
@@ -1960,7 +1983,7 @@ bool mg_path_rmdir(const char *path, int *err)
 bool mg_path_rename(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
-    if (rename(from, to) != 0) { SET_ERR(); return false; }
+    if (AGAIN(rename(from, to)) != 0) { SET_ERR(); return false; }
     return true;
 }
 
@@ -1969,7 +1992,7 @@ bool mg_path_set_writable(const char *path, bool writable, int *err)
 {
     struct stat s;
     if (mg_path_is_foreign(path)) return true;
-    if (stat(path, &s) != 0) { SET_ERR(); return false; }
+    if (AGAIN(stat(path, &s)) != 0) { SET_ERR(); return false; }
     if (S_ISDIR(s.st_mode)) return true;
     if (chmod(path, writable ? (s.st_mode & 07777) | S_IWUSR : (s.st_mode & 07777) & ~(mode_t)(S_IWUSR | S_IWGRP | S_IWOTH)) != 0) {
         SET_ERR();
@@ -2930,7 +2953,7 @@ int mg_net_dns_servers(char (*out)[48], int max)
     return n;
 }
 
-int mg_net_interfaces(mg_netif *out, int max)
+static int interfaces_now(mg_netif *out, int max)
 {
     struct ifaddrs *list = NULL, *ifa;
     char names[64][IF_NAMESIZE];
@@ -2985,6 +3008,37 @@ int mg_net_interfaces(mg_netif *out, int max)
     }
     if (probe >= 0) close(probe);
     freeifaddrs(list);
+    return n;
+}
+
+/*
+ * The interfaces as they were at most a second ago, as on Windows (mg_host_win32.c): each listing is getifaddrs, an
+ * if_nametoindex and an ioctl an interface, and what an app asks of them asks for the whole list (if_nametoindex,
+ * NetworkInterface) -- Play Store's main thread spent up to a third of its native time in if_nametoindex and ioctlFlags
+ * on the Leap while it started. An interface that comes or goes is seen a second later at most.
+ */
+#define IFS_KEPT 64
+static pthread_mutex_t g_ifs_lock = PTHREAD_MUTEX_INITIALIZER;
+static mg_netif g_ifs[IFS_KEPT];
+static int g_nifs = -1;
+static u64 g_ifs_at;
+
+int mg_net_interfaces(mg_netif *out, int max)
+{
+    u64 now = mg_time_monotonic_ns();
+    int n;
+    pthread_mutex_lock(&g_ifs_lock);
+    if (g_nifs < 0 || now - g_ifs_at >= 1000000000ull) {
+        g_nifs = interfaces_now(g_ifs, IFS_KEPT);
+        g_ifs_at = now;
+    }
+    n = g_nifs;
+    if (n > 0 && max > 0) memcpy(out, g_ifs, sizeof(mg_netif) * (size_t)(n < max ? (n < IFS_KEPT ? n : IFS_KEPT) : (max < IFS_KEPT ? max : IFS_KEPT)));
+    /* (A failure is asked about again the next time.) */
+    if (n < 0) g_nifs = -1;
+    pthread_mutex_unlock(&g_ifs_lock);
+    /* (More than are kept, for a caller that has room for more: listed for it.) */
+    if (n > IFS_KEPT && max > IFS_KEPT) n = interfaces_now(out, max);
     return n;
 }
 
@@ -3305,7 +3359,7 @@ void *mg_host_open_handle(const char *path, int flags, int kind, int *err)
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
     }
-    fd = open(path, o | O_CLOEXEC, 0666);
+    fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
     if (fd < 0) {
         switch (errno) {
         case ENOENT: *err = MG_E_NOENT; break;

@@ -33,8 +33,42 @@ struct mg_voice {
     bool resume;                       /* it stopped in the chunk for its callbacks, and the rest of the chunk is its still */
     bool carried;                      /* the frame being played is carry_l, carry_r: the last of a buffer that has ended */
     float carry_l, carry_r;
+    u32 dry;                           /* frames of silence since it ran dry while playing (0: it has not) */
+    bool edge;                         /* it played to the end of the last chunk and had no more then */
     struct mg_voice *next;
 };
+
+/*
+ * A voice that ran dry while playing and was given more within two seconds: a gap in its sound, its feeding thread late
+ * (as Android's "underrun" of a track). Said every ten seconds there was one: the mixer's own writes never run short,
+ * the output's count of underruns does not see these.
+ */
+static u32 g_gaps, g_gap_frames, g_gap_longest;
+static u64 g_gaps_said;
+
+static void gaps_note(mg_voice *v)
+{
+    /* Under g_lock, before a chunk's mixing: the voice has something again. */
+    if (v->dry && v->dry < 2 * MG_AUDIO_RATE) {
+        g_gaps++;
+        g_gap_frames += v->dry;
+        if (v->dry > g_gap_longest) g_gap_longest = v->dry;
+    }
+    v->dry = 0;
+    v->edge = false;
+}
+
+static void gaps_said(void)
+{
+    u64 now = mg_time_monotonic_ns();
+    if (!g_gaps_said) g_gaps_said = now;
+    if (now - g_gaps_said < 10000000000ull) return;
+    if (g_gaps)
+        mg_info("audio: 10 s: %u gaps in the app's sound, %.0f ms in all, the longest %.0f ms: a track ran dry, the thread that feeds it late",
+                g_gaps, g_gap_frames * 1000.0 / MG_AUDIO_RATE, g_gap_longest * 1000.0 / MG_AUDIO_RATE);
+    g_gaps = g_gap_frames = g_gap_longest = 0;
+    g_gaps_said = now;
+}
 
 static mg_lock g_lock = MG_LOCK_INIT;
 static mg_voice *g_voices;
@@ -266,6 +300,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     if (round == 0) {
                         v->mixed_to = 0;
                         v->resume = true;
+                        if ((v->dry || v->edge) && (v->count || v->carried || !v->playing)) gaps_note(v);
                     }
                     if (v->resume && v->playing && (v->count || v->carried) && v->mixed_to < MG_AUDIO_CHUNK) {
                         const u32 from = v->mixed_to;
@@ -293,6 +328,18 @@ static MG_HOSTCB void mixer_thread(void *arg)
                 }
                 if (!again) break;
             }
+            mg_lock_acquire(&g_lock);
+            for (v = g_voices; v; v = v->next)
+                if (!v->dead && v->playing && !v->count && !v->carried) {
+                    /* (Ran dry in this chunk after some of it, or silent all of it since.) */
+                    if (v->dry) v->dry += MG_AUDIO_CHUNK;
+                    else if (v->mixed_to > 0 && v->mixed_to < MG_AUDIO_CHUNK) v->dry = MG_AUDIO_CHUNK - v->mixed_to;
+                    else if (v->mixed_to == MG_AUDIO_CHUNK) v->edge = true;
+                    else if (v->edge) v->dry = MG_AUDIO_CHUNK, v->edge = false;
+                    if (v->dry > 4 * MG_AUDIO_RATE) v->dry = 4 * MG_AUDIO_RATE;
+                }
+            mg_lock_release(&g_lock);
+            gaps_said();
         }
         if (g_tap) g_tap(g_tap_user, mix, MG_AUDIO_CHUNK);
         /*
