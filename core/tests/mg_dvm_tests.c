@@ -967,6 +967,7 @@ static void test_jit_cache(const char *scratch)
     mg_dvm_jit_cache_stats s0, s1;
     u8 *b;
     size_t size = 0;
+    bool code_view = false;
     say("the JIT's caches: code kept between runs");
     g_dvm_jit_call_work = 0;
     mg_dvm_jit_cache_dirs(dir, NULL);
@@ -1019,9 +1020,18 @@ static void test_jit_cache(const char *scratch)
      * of a file replaced read other bytes once its pages had been out of memory (0.1.0.850). The caches written now leave
      * that code out and forget all code, which is then taken again where its record is whole -- none here -- or compiled:
      * the same answers, and nothing of it in a file. Without that check its bytes were written under sums made over them,
-     * and the run after ran them.
+     * and the run after ran them. Only where the code runs from the file's view: where a view of a file may not run code
+     * (iOS, mg_file_map_code), the cache's code is copied to the JIT's pages as it is read, and a file changed after that
+     * is not what runs.
      */
     {
+        size_t vsize = 0;
+        void *view = mg_file_map_code(path, &vsize);
+        if (view) mg_section_unmap(view, vsize);
+        else say("  (the view's bytes changed under the run: left out, a file's view does not run code here -- mg_file_map_code)");
+        code_view = view != NULL;
+    }
+    if (code_view) {
         size_t n = 0;
         u8 *f = mg_file_read_all(path, &n);
         mg_file *w = mg_file_open(path, MG_O_WRITE, NULL);
