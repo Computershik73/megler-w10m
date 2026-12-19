@@ -45,7 +45,7 @@ else
   CLASS="${1:-Hello}"
   O=$A9/art-hello
   rm -rf "$O" && mkdir -p "$O/classes"
-  "$JDKBIN/javac" --release 8 -d "$(cygpath -w "$O/classes")" $(for f in tools/android9-art/hello/*.java; do cygpath -w "$f"; done) 2>&1 | grep -v "^warning: \[options\]\|^1 warning" || true
+  "$JDKBIN/javac" -source 8 -target 8 -d "$(cygpath -w "$O/classes")" $(for f in tools/android9-art/hello/*.java; do cygpath -w "$f"; done) 2>&1 | grep -v "^warning: \[options\]\|^1 warning" || true
   [ -f "$O/classes/$CLASS.class" ] || die "javac did not compile tools/android9-art/hello/$CLASS.java"
   set --
   "$JAVA" -cp "$(cygpath -w "$BT/lib/d8.jar")" com.android.tools.r8.D8 --min-api 28 --output "$(cygpath -w "$O")" \
