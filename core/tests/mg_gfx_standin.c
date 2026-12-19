@@ -822,6 +822,30 @@ static void over_row(u8 *row, i32 x0, i32 x1, u32 c)
             hi = vaddq_u16(hi, vrshrq_n_u16(hi, 8));
             vst1q_u8(row + 4 * (size_t)x, vaddq_u8(src, vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8))));
         }
+        /*
+         * (The colour, replicated, and the pixels blended stay in the vector registers after this, d16-d31 for long: little
+         * else uses them. A thread stopped by a signal has them in its signal frame on its stack (Linux's kernel; QNX's
+         * VFP_KEPT_HANDLER), which the collector scans for words that may point into objects -- and a translucent black,
+         * 0x4B000000, is an address within the heap of the arm tests under qemu: a bitmap kept for nothing, the natives
+         * app's attached-decodes and loose-words steps failing 2 times in 10 after this came. Those registers zeroed here:
+         * the caller-saved ones; d8-d15 the function itself gives back as they were.)
+         */
+#if defined(__aarch64__)
+        /* (AArch64: v0-v7 and v16-v31 the caller's to lose; v8-v15's low halves are given back by the function) */
+        __asm__ volatile("movi v0.16b, #0\n\tmovi v1.16b, #0\n\tmovi v2.16b, #0\n\tmovi v3.16b, #0\n\t"
+                         "movi v4.16b, #0\n\tmovi v5.16b, #0\n\tmovi v6.16b, #0\n\tmovi v7.16b, #0\n\t"
+                         "movi v16.16b, #0\n\tmovi v17.16b, #0\n\tmovi v18.16b, #0\n\tmovi v19.16b, #0\n\t"
+                         "movi v20.16b, #0\n\tmovi v21.16b, #0\n\tmovi v22.16b, #0\n\tmovi v23.16b, #0\n\t"
+                         "movi v24.16b, #0\n\tmovi v25.16b, #0\n\tmovi v26.16b, #0\n\tmovi v27.16b, #0\n\t"
+                         "movi v28.16b, #0\n\tmovi v29.16b, #0\n\tmovi v30.16b, #0\n\tmovi v31.16b, #0"
+                         ::: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+                           "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#elif defined(__arm__)
+        __asm__ volatile("vmov.i32 q0, #0\n\tvmov.i32 q1, #0\n\tvmov.i32 q2, #0\n\tvmov.i32 q3, #0\n\t"
+                         "vmov.i32 q8, #0\n\tvmov.i32 q9, #0\n\tvmov.i32 q10, #0\n\tvmov.i32 q11, #0\n\t"
+                         "vmov.i32 q12, #0\n\tvmov.i32 q13, #0\n\tvmov.i32 q14, #0\n\tvmov.i32 q15, #0"
+                         ::: "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15");
+#endif
     }
 #endif
     for (; x < x1; x++) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
