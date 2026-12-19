@@ -1322,7 +1322,8 @@ void mg_cpu_start(void)
         return;
     }
     C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
-    C.period_ns = C.dense ? 5000000ull : 25000000ull;
+    /* (100 ms, not 25: each round stops every running thread; four times the rounds was heat for a finer grain alone, 2026-12-18.) */
+    C.period_ns = C.dense ? 5000000ull : 100000000ull;
     C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);

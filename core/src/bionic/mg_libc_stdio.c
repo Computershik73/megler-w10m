@@ -986,7 +986,7 @@ const mg_sym mg_tab_stdio[] = {
     ST("fgetc", g_fgetc), ST("getc", g_fgetc), ST("getc_unlocked", g_fgetc), ST("getchar", g_getchar), ST("ungetc", g_ungetc),
     ST("fputc", g_fputc), ST("putc", g_fputc), ST("putc_unlocked", g_fputc), ST("putchar", g_putchar),
     ST("fputwc", g_fputwc), ST("putwc", g_fputwc), ST("fgetwc", g_fgetwc), ST("getwc", g_fgetwc), ST("ungetwc", g_ungetwc),
-    ST("fgets", g_fgets), ST("__fgets_chk", g_fgets_chk), ST("fputs", g_fputs), ST("puts", g_puts),
+    ST("fgets", g_fgets), ST("fgets_unlocked", g_fgets), ST("__fgets_chk", g_fgets_chk), ST("fputs", g_fputs), ST("puts", g_puts),
     ST("getline", g_getline), ST("getdelim", g_getdelim), ST("__srget", g_srget), ST("__swbuf", g_swbuf),
     ST("fseek", g_fseek), ST("fseeko", g_fseek), ST("fseeko64", g_fseeko64), ST("ftell", g_ftell), ST("ftello", g_ftell),
     ST("ftello64", g_ftello64), ST("rewind", g_rewind), ST("fgetpos", g_fgetpos), ST("fsetpos", g_fsetpos),

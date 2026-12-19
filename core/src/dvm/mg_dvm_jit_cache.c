@@ -39,6 +39,7 @@
  * else the file had that runs since have not been without for eight writes, up to a size (8 MB of the framework's, 6 of
  * an app's). The flag no-jit-cache neither reads nor writes them.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 #include "../mg_core.h"
 
@@ -306,6 +307,7 @@ static bool cache_on(void)
 
 void mg_dvm_jit_cache_dirs(const char *framework, const char *app)
 {
+    MG_ART_ROUTE_VOID(((void)framework, (void)app));
     mg_lock_acquire(&g_cache_lock);
     free(g_dirs[0]);
     free(g_dirs[1]);
@@ -1081,6 +1083,7 @@ void mg_dvm_jit_cache_first_frame(u64 ns)
 
 void mg_dvm_jit_cache_dirs(const char *framework, const char *app)
 {
+    MG_ART_ROUTE_VOID(((void)framework, (void)app));
     (void)framework;
     (void)app;
 }

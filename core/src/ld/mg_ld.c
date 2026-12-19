@@ -1,3 +1,4 @@
+#include "../artvm/mg_artvm.h"
 #include "mg_ld_internal.h"
 
 #include <stdio.h>
@@ -281,6 +282,21 @@ bool mg_ld_has_lib(const char *name)
         bool ok = mg_path_stat(p, &st, NULL) && !st.is_dir;
         free(p);
         if (ok) { found = true; break; }
+    }
+    load_unlock();
+    return found;
+}
+
+bool mg_ld_has_runtime_lib(const char *name)
+{
+    int i;
+    bool found = false;
+    load_lock();
+    for (i = 0; i < g_nruntime_dirs && !found; i++) {
+        char *p = mg_sprintf("%s/%s", g_runtime_dirs[i], name);
+        mg_stat st;
+        found = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
     }
     load_unlock();
     return found;
@@ -1688,6 +1704,30 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
 }
 
 /* A library loaded, whatever its name: load_lib's, and the system's libc.so's (system_libc). */
+const char *megler_data_dir(void);
+
+/*
+ * The flag ld-dump: each library an app loads written as its file is, to the data folder's lib-dump, for reading it on a
+ * PC (what a library does at its start, where the log does not say). Once a file of that name is there, not again.
+ */
+static void dump_lib_file(const char *name, const lib_source *src)
+{
+    static int wanted = -1;
+    char dir[1024], path[1200];
+    void *buf;
+    mg_stat st;
+    if (wanted < 0) wanted = megler_data_dir()[0] ? (mg_flag("ld-dump") ? 1 : 0) : -1;
+    if (wanted <= 0 || !src->size || src->size > (64u << 20)) return;
+    snprintf(dir, sizeof(dir), "%s/lib-dump", megler_data_dir());
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    if (mg_path_stat(path, &st, NULL)) return;
+    mg_path_mkdirs(dir);
+    buf = malloc(src->size);
+    if (!buf) return;
+    if (mg_ld_src_read(src, 0, buf, src->size) && mg_file_write_all(path, buf, src->size)) mg_info("ld: %s written to %s (the flag ld-dump)", name, path);
+    free(buf);
+}
+
 static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
@@ -1714,6 +1754,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         load_unlock();
         return NULL;
     }
+    dump_lib_file(name, &src);
     lib = map_library(name, &src);
     if (owned) free((void *)src.file);
     close_lib_source(&src);
@@ -1964,7 +2005,8 @@ static mg_lib *system_libc(void)
              * those among its dynamic symbols in the file's mapping and aborts where one is missing. The JNI tables move to it
              * (jni/mg_jni.c, mg_jni_runtime_tables), the runtime opens the app's DEX files through it (dvm/mg_dvm_artdex.c).
              */
-            {
+            /* (Not with the flag art: Android's own libart.so is the runtime then, artvm/mg_artvm.c.) */
+            if (!mg_artvm_flagged()) {
                 char *art_guest = mg_fs_lib_path("libart.so", true);
                 g_art = beside_libc(path, "libart.so", art_guest, &g_art_file);
                 free(art_guest);

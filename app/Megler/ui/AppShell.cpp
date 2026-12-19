@@ -271,6 +271,10 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
         // every two seconds as its full-screen player hid and showed the bars in turn (issue #62).
         if (!platform::isMobile()) {
         } else if (hideNavigation) {
+            // As Android's sticky immersive mode: a swipe in from the edge shows only Windows' small handle, not the bar's
+            // buttons. In Standard the bar came up under a thumb on the screen's edge and the same touch went on to Start:
+            // Traffic Racer's gas pedal is on the right, where the landscape bar comes (2026-12-18, back to Start mid-game).
+            view.FullScreenSystemOverlayMode(FullScreenSystemOverlayMode::Minimal);
             entered = view.TryEnterFullScreenMode();
         } else {
             view.ExitFullScreenMode();
@@ -703,7 +707,9 @@ void AppShell::updateScreenSaver() {
     // Megler keeps the display on and its window is the one in front: otherwise the PC's own screen saver comes.
     const bool appAwake = appWindow && DisplayHost::shared().appWindowKeepsAwake();
     if (appAwake && saver_->shown()) saver_->dismiss("a window of the app's keeps the screen on");
-    const bool eligible = windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
+    // Not while an app starts: nobody touches a phone through a start of minutes (full TikTok, 2 min on the 950), and the
+    // saver over it told the app the screen was off and paused it before its first picture (2026-12-18).
+    const bool eligible = !page->startingApp() && windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
     // (The page's title for the log alone: in English.)
     saver_->poll(eligible, i18n::english([&] { return page->title(); }));
     updateCovered();

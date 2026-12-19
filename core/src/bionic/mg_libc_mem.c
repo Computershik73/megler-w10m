@@ -2114,6 +2114,17 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
      * GPU's failed. Away from its caller's code such a mapping goes as a reservation does (next to the app's own, or lined up).
      */
     from = site ? (mg_addr)MG_CODE_ADDR(site) : caller;
+    /*
+     * Android's own runtime, ART (libart.so, and dex2oat's libdex2oat.so): its boot image is laid out at addresses fixed
+     * when it was made -- the image at its base, its oat file at the address the image names, the heap after them -- and
+     * it is asked for there, without MAP_FIXED, as Linux follows it when the range is free (docs/ART-PLAN.md).
+     */
+    if (from) {
+        const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(from));
+        const char *name = lib ? mg_ld_lib_name(lib) : NULL, *slash = name ? strrchr(name, '/') : NULL;
+        if (slash) name = slash + 1;
+        if (name && (!strcmp(name, "libart.so") || !strcmp(name, "libdex2oat.so"))) return true;
+    }
     if ((prot & 7) && from && ((mg_addr)addr > from ? (mg_addr)addr - from : from - (mg_addr)addr) < (32u << 20)) return true;
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r && !next_to; r = r->next) next_to = r->base + r->size == addr || addr + reserve == r->base;
@@ -2342,11 +2353,83 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
     return joined;
 }
 
+/*
+ * The addresses of ART's boot image, held from the start (mg_mmap_hold_for_art, megler_init under the flag art): the image,
+ * its oat file and the heap after them are laid out at fixed addresses when the image is made (tools/android9-art-image.sh,
+ * --base), and asked for there; on a phone Windows had put something just above 0x70000000 before ART started, and the oat
+ * file found its place taken (0.1.0.238). Held in pieces of 1 MB, each given back as a mapping asked for at an address in
+ * it comes (g_mmap_common), so that the rest stays held.
+ */
+#define ART_HOLD_PIECE (1u << 20)
+#define ART_HOLD_PIECES 128
+static u8 *g_art_hold[ART_HOLD_PIECES];
+static u8 *g_art_hold_base;
+static volatile i32 g_art_hold_left;
+
+void mg_mmap_hold_for_art(void *base)
+{
+    int i, held = 0;
+    if (sizeof(void *) != 4 || g_art_hold_base) return;
+    g_art_hold_base = (u8 *)base;
+    for (i = 0; i < ART_HOLD_PIECES; i++) {
+        g_art_hold[i] = (u8 *)mg_mem_reserve_at(g_art_hold_base + (size_t)i * ART_HOLD_PIECE, ART_HOLD_PIECE);
+        if (g_art_hold[i]) held++;
+    }
+    g_art_hold_left = held;
+    mg_info("art: %d MB of addresses held at %p for the boot image (%d of %d pieces free at the start)", held,
+            base, held, ART_HOLD_PIECES);
+}
+
+/* The pieces free again held again (dex2oat's runtime, run before the app's, gave the image's addresses back: mg_artvm.c). */
+void mg_mmap_hold_for_art_again(void)
+{
+    int i, held = 0;
+    if (!g_art_hold_base) return;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < ART_HOLD_PIECES; i++) {
+        if (g_art_hold[i]) continue;
+        g_art_hold[i] = (u8 *)mg_mem_reserve_at(g_art_hold_base + (size_t)i * ART_HOLD_PIECE, ART_HOLD_PIECE);
+        if (g_art_hold[i]) {
+            held++;
+            g_art_hold_left++;
+        }
+    }
+    mg_lock_release(&g_region_lock);
+    mg_info("art: %d MB of the boot image's addresses held again", held);
+}
+
+static void art_hold_give(const u8 *addr, size_t len)
+{
+    size_t i, first, last;
+    if (!g_art_hold_left || !addr || addr + len <= g_art_hold_base ||
+        addr >= g_art_hold_base + (size_t)ART_HOLD_PIECES * ART_HOLD_PIECE) return;
+    first = addr > g_art_hold_base ? (size_t)(addr - g_art_hold_base) / ART_HOLD_PIECE : 0;
+    last = (size_t)(addr + len - 1 - g_art_hold_base) / ART_HOLD_PIECE;
+    if (last >= ART_HOLD_PIECES) last = ART_HOLD_PIECES - 1;
+    mg_lock_acquire(&g_region_lock);
+    for (i = first; i <= last; i++) {
+        if (!g_art_hold[i]) continue;
+        mg_mem_release(g_art_hold[i], ART_HOLD_PIECE);
+        g_art_hold[i] = NULL;
+        g_art_hold_left--;
+    }
+    mg_lock_release(&g_region_lock);
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
     region *r;
     u8 *p;
+    art_hold_give((const u8 *)addr, reserve);
+    /*
+     * A private mapping of shared memory (ashmem, memfd) is anonymous memory for madvise: its pages given back are zero
+     * when next touched. On Linux they are the region's again, and ART maps its heap so (MemMap over a new ashmem region,
+     * MAP_PRIVATE) and counts on MADV_DONTNEED leaving zeros (kMadviseZeroes): kept, the collector's freed runs held old
+     * objects, and a PhantomReference test broke ART's heap. (A region written through a shared mapping before is the
+     * one case that differs, which nothing does that maps it privately.)
+     */
+    const bool private_shm = !(flags & G_MAP_ANONYMOUS) && !(flags & G_MAP_SHARED) && mg_fd_shm_prot(fd) >= 0;
     if (!len) {
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
@@ -2476,7 +2559,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->write_back = false;
             }
         }
-        if (!(flags & G_MAP_ANONYMOUS)) r->anon = false;
+        if (!(flags & G_MAP_ANONYMOUS) && !private_shm) r->anon = false;
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
@@ -2555,7 +2638,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->base = p;
         r->size = reserve;
         r->pieced = pieced;
-        r->anon = (flags & G_MAP_ANONYMOUS) != 0;
+        r->anon = (flags & G_MAP_ANONYMOUS) != 0 || private_shm;
         region_maker(r, caller);
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
         region_mark(r, 0, size, true);
@@ -3586,6 +3669,26 @@ bool mg_mmap_writable(void *p, size_t n)
     for (page = (u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < end; page += MG_PAGE)
         if (mg_mem_writable(page < (u8 *)p ? p : page) == 0 && !(mg_mem_page_state(page, &committed, &prot) && fix_fault((mg_addr)page, true, false, 0)))
             return false;
+    return true;
+}
+
+/*
+ * Whether the app may read [p, p + n), as the kernel finds out before it copies a system call's argument from there
+ * (copy_from_user): EFAULT where the app's own load would fault. Pages this layer took the access from are repaired first,
+ * as mg_mmap_writable does. TikTok's libart_sym.so tells good pointers from bad so (art::IsValidPtr writes them to
+ * /dev/random); where every write there came back whole, it took 0x400 for a pointer and ended (Megler 0.1.0.246).
+ */
+bool mg_mmap_readable(const void *p, size_t n)
+{
+    const u8 *page, *end = (const u8 *)p + (n ? n : 1);
+    bool committed;
+    int prot;
+    if (end < (const u8 *)p) return false;
+    for (page = (const u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE); page < end; page += MG_PAGE) {
+        if (!mg_mem_page_state(page, &committed, &prot)) return true;   /* the host cannot say (POSIX) */
+        if (committed && (prot < 0 || (prot & MG_PROT_R))) continue;   /* (-1: copy-on-write or a guard page) */
+        if (!fix_fault((mg_addr)page, false, false, 0)) return false;
+    }
     return true;
 }
 

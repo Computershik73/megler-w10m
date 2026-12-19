@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../mg_core.h"
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
@@ -51,7 +52,7 @@ static i64 bitmap_of(mg_jobj *bitmap)
 {
     mg_jvalue v;
     v.j = 0;
-    if (!bitmap || !bitmap->dvm || !mg_dvm_instance_of(bitmap, "android/graphics/Bitmap")) return 0;
+    if (!MG_RUNTIME_OBJ(bitmap) || !mg_dvm_instance_of(bitmap, "android/graphics/Bitmap")) return 0;
     if (!mg_dvm_get_field(bitmap, "mNative", &v)) mg_dvm_clear_pending();
     return v.j;
 }
@@ -178,8 +179,32 @@ static struct {
     u32 width, height, released;
 } ST;
 
+/*
+ * A field of a window's SurfaceView or SurfaceTexture: its slot under Megler's runtime (found once above), by its name
+ * under ART (artvm/mg_artvm.c keeps its field ID). `slots` is the object's slots, NULL under ART.
+ */
+typedef struct owner_fields { mg_jobj *o; mg_jvalue *slots; } owner_fields;
+
+static owner_fields fields_of(mg_jobj *o)
+{
+    owner_fields f;
+    f.o = o;
+    f.slots = mg_artvm_routed() ? NULL : mg_dvm_slots(o);
+    return f;
+}
+
+static mg_jvalue field_at(owner_fields f, u32 slot, const char *name)
+{
+    mg_jvalue v;
+    if (f.slots) return f.slots[slot];
+    v.j = 0;
+    if (!mg_dvm_get_field(f.o, name, &v)) mg_dvm_clear_pending();
+    return v;
+}
+
 static bool surface_texture_fields(void)
 {
+    if (!ST.state && mg_artvm_routed()) mg_atomic_xchg(&ST.state, 1);
     if (!ST.state) {
         mg_dvm_class *c = mg_dvm_find_class("android/graphics/SurfaceTexture");
         mg_dvm_field *width = c ? mg_dvm_find_field(c, "mW", false) : NULL, *height = c ? mg_dvm_find_field(c, "mH", false) : NULL;
@@ -203,6 +228,7 @@ static mg_jobj *owner_of(const view_window *w) { return w->view ? w->view : w->t
 
 static bool surface_view_fields(void)
 {
+    if (!SV.state && mg_artvm_routed()) mg_atomic_xchg(&SV.state, 1);
     if (!SV.state) {
         mg_dvm_class *c = mg_dvm_find_class("android/view/SurfaceView");
         mg_dvm_field *created = c ? mg_dvm_find_field(c, "mCreated", false) : NULL, *width = c ? mg_dvm_find_field(c, "mSurfaceW", false) : NULL;
@@ -225,8 +251,9 @@ static bool surface_view_fields(void)
 static void vw_size(const mg_nwindow *b, int *width, int *height)
 {
     const view_window *w = (const view_window *)b;
-    mg_jvalue *slots = mg_dvm_slots(owner_of(w));
-    i32 sw = w->view ? slots[SV.width].i : slots[ST.width].i, sh = w->view ? slots[SV.height].i : slots[ST.height].i;
+    owner_fields f = fields_of(owner_of(w));
+    i32 sw = w->view ? field_at(f, SV.width, "mSurfaceW").i : field_at(f, ST.width, "mW").i;
+    i32 sh = w->view ? field_at(f, SV.height, "mSurfaceH").i : field_at(f, ST.height, "mH").i;
     if (sw > 0 && sh > 0) {
         *width = sw;
         *height = sh;
@@ -237,7 +264,7 @@ static void vw_size(const mg_nwindow *b, int *width, int *height)
 static bool vw_valid(const mg_nwindow *b)
 {
     const view_window *w = (const view_window *)b;
-    return w->valid != 0 && (!w->texture || !mg_dvm_slots(w->texture)[ST.released].z);
+    return w->valid != 0 && (!w->texture || !field_at(fields_of(w->texture), ST.released, "mReleased").z);
 }
 
 /* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it. */
@@ -726,12 +753,12 @@ static mg_nwindow *window_of(mg_jobj *view, mg_jobj *texture)
 {
     view_window *w = NULL, *free_slot = NULL;
     mg_jobj *owner = view ? view : texture;
-    mg_jvalue *slots;
+    owner_fields slots;
     i32 format;
     int i;
     if (view ? !surface_view_fields() : !surface_texture_fields()) return NULL;
-    slots = mg_dvm_slots(owner);
-    if (view ? !slots[SV.created].z : slots[ST.released].z) {
+    slots = fields_of(owner);
+    if (view ? !field_at(slots, SV.created, "mCreated").z : field_at(slots, ST.released, "mReleased").z) {
         mg_info("java: ANativeWindow_fromSurface: %s %s: NULL", mg_dvm_class_name(owner), view ? "has no surface now" : "is released");
         return NULL;
     }
@@ -765,14 +792,15 @@ static mg_nwindow *window_of(mg_jobj *view, mg_jobj *texture)
     w->base.ops = &k_view_window;
     if (view) {
         /* PixelFormat: OPAQUE (-1) is RGBX_8888 as Android's compositor makes it, TRANSLUCENT and TRANSPARENT RGBA_8888, the rest themselves. */
-        format = slots[SV.format].i;
+        format = field_at(slots, SV.format, "mFormat").i;
         w->base.format = format > 0 ? format : format == -1 ? FORMAT_RGBX_8888 : FORMAT_RGBA_8888;
-        w->base.width = slots[SV.width].i;
-        w->base.height = slots[SV.height].i;
+        w->base.width = field_at(slots, SV.width, "mSurfaceW").i;
+        w->base.height = field_at(slots, SV.height, "mSurfaceH").i;
     } else {
         w->base.format = FORMAT_RGBA_8888;
-        w->base.width = slots[ST.width].i > 0 ? slots[ST.width].i : 1;
-        w->base.height = slots[ST.height].i > 0 ? slots[ST.height].i : 1;
+        i32 tw = field_at(slots, ST.width, "mW").i, th = field_at(slots, ST.height, "mH").i;
+        w->base.width = tw > 0 ? tw : 1;
+        w->base.height = th > 0 ? th : 1;
     }
     w->view = view;
     w->texture = texture;
@@ -801,7 +829,7 @@ static mg_nwindow *g_window_from_surface(void *env, mg_jobj *surface)
     mg_jvalue v;
     (void)env;
     if (!surface) return NULL;
-    if (!surface->dvm) {
+    if (!MG_RUNTIME_OBJ(surface)) {
         /* A Surface a driver made carries its window (drivers/mg_unity.c); the caller owns a reference, as on Android. */
         mg_nwindow *w = (mg_nwindow *)surface->native;
         if (w) mg_nwindow_acquire(w);
@@ -862,7 +890,7 @@ static void *g_am_from_java(void *env, mg_jobj *am)
     int n = 0, base;
     u32 i;
     (void)env;
-    if (!am || !am->dvm || !mg_dvm_instance_of(am, "android/content/res/AssetManager")) return mg_asset_manager();
+    if (!MG_RUNTIME_OBJ(am) || !mg_dvm_instance_of(am, "android/content/res/AssetManager")) return mg_asset_manager();
     v.j = 0;
     if (!mg_dvm_call_virtual(am, "meglerPackageApk", "()I", NULL, &v)) {
         mg_dvm_clear_pending();
@@ -957,23 +985,12 @@ static mg_jobj *hb_object(void *buffer, bool acquire)
     return ret.l;
 }
 
-static mg_jobj *g_hb_to_java(void *env, void *buffer)
-{
-    mg_jobj *o = hb_object(buffer, true);
-    (void)env;
-    {
-        static volatile i32 said;
-        if (mg_atomic_add(&said, 1) <= 2) mg_info("java: AHardwareBuffer_toHardwareBuffer: %s", o ? "a HardwareBuffer of it" : "none: no buffer of the system's");
-    }
-    return o ? mg_jni_local(o) : NULL;
-}
-
 static void *g_hb_from_java(void *env, mg_jobj *hb)
 {
     mg_jvalue v;
     (void)env;
     v.j = 0;
-    if (!hb || !hb->dvm || !mg_dvm_instance_of(hb, "android/hardware/HardwareBuffer")) return NULL;
+    if (!MG_RUNTIME_OBJ(hb) || !mg_dvm_instance_of(hb, "android/hardware/HardwareBuffer")) return NULL;
     if (!mg_dvm_get_field(hb, "mNativeObject", &v)) mg_dvm_clear_pending();
     return (void *)(mg_addr)v.j;
 }
@@ -1041,12 +1058,33 @@ static void HB_nCopy(mg_jcall *c)
     H.unlock(buffer, NULL);
 }
 
+/*
+ * The app's native code calls these with its JNI's jobjects: Megler's objects under its own runtime, references of ART's
+ * under ART (artvm/mg_artvm.h, mg_artvm_in and _out). The functions above take objects; these take what the app has.
+ */
+static void *g_hb_to_java_app(void *env, void *buffer)
+{
+    mg_jobj *o = hb_object(buffer, true);
+    (void)env;
+    {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 2) mg_info("java: AHardwareBuffer_toHardwareBuffer: %s", o ? "a HardwareBuffer of it" : "none: no buffer of the system's");
+    }
+    return o ? mg_artvm_out(o) : NULL;
+}
+static void *g_hb_from_java_app(void *env, void *hb) { return g_hb_from_java(env, mg_artvm_in(hb)); }
+static int g_bitmap_get_info_app(void *env, void *b, g_bitmap_info *info) { return g_bitmap_get_info(env, mg_artvm_in(b), info); }
+static int g_bitmap_lock_app(void *env, void *b, void **address) { return g_bitmap_lock(env, mg_artvm_in(b), address); }
+static int g_bitmap_unlock_app(void *env, void *b) { return g_bitmap_unlock(env, mg_artvm_in(b)); }
+static mg_nwindow *g_window_from_surface_app(void *env, void *surface) { return g_window_from_surface(env, mg_artvm_in(surface)); }
+static void *g_am_from_java_app(void *env, void *am) { return g_am_from_java(env, mg_artvm_in(am)); }
+
 static const mg_sym k_java_ndk[] = {
-    MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java),
-    MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock),
-    MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock),
-    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface),
-    MG_WRAP("AAssetManager_fromJava", g_am_from_java),
+    MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java_app), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java_app),
+    MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info_app), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock_app),
+    MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock_app),
+    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app),
+    MG_WRAP("AAssetManager_fromJava", g_am_from_java_app),
     MG_END
 };
 
@@ -1152,7 +1190,8 @@ static void NA_loadNativeCode(mg_jcall *c)
     na->activity.callbacks = &na->callbacks;
     na->activity.vm = mg_jni_vm();
     na->activity.env = mg_jni_env();
-    na->activity.clazz = c->self;
+    /* (The activity as the app's JNI has it: a global reference of ART's under ART, kept by g_na[]'s root.) */
+    na->activity.clazz = mg_artvm_routed() ? mg_artvm_ref(c->self) : (void *)c->self;
     na->activity.internalDataPath = na->internal;
     na->activity.externalDataPath = na->external;
     na->activity.sdkVersion = c->args[6].i;

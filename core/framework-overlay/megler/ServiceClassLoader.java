@@ -61,11 +61,25 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     private native int openApk(String apk) throws java.io.IOException;
     private native int addAppLibraries();
     private native Class<?> findClassNative(String name) throws ClassNotFoundException;
+    /* Under ART (the flag art) the classes are this loader's own as any PathClassLoader's are: the platform's first (its
+       parent's, or the framework's where it was made with none), then the APK's on its path list. */
+    private static final boolean ART = Native.art();
+    private Class<?> artClass(String name) throws ClassNotFoundException {
+        Class<?> c = findLoadedClass(name);
+        if (c != null) return c;
+        ClassLoader platform = madeUnder != null ? madeUnder : ServiceClassLoader.class.getClassLoader();
+        try { return platform.loadClass(name); } catch (ClassNotFoundException e) { }
+        return super.findClass(name);
+    }
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
         ClassNotFoundException none;
         synchronized (this) {
-            // Native lookup delegates to the shared platform, then this package's DEX files.
-            try { return findClassNative(name); } catch (ClassNotFoundException e) { none = e; }
+            if (ART) {
+                try { return artClass(name); } catch (ClassNotFoundException e) { none = e; }
+            } else {
+                // Native lookup delegates to the shared platform, then this package's DEX files.
+                try { return findClassNative(name); } catch (ClassNotFoundException e) { none = e; }
+            }
         }
         // A parent the app has put there itself (Facebook Lite's, which opens another of its DEX files when a class is not
         // found and defines the class through that DexFile, for this loader) is asked for what the scope has not: Android
@@ -83,5 +97,5 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
         if (libraries != null && new java.io.File(libraries, file).isFile()) return libraries + "/" + file;
         return apk + "!/lib/" + Abis.PRIMARY + "/" + file;
     }
-    @Override protected Class<?> findClass(String name) throws ClassNotFoundException { return findClassNative(name); }
+    @Override protected Class<?> findClass(String name) throws ClassNotFoundException { return ART ? super.findClass(name) : findClassNative(name); }
 }
