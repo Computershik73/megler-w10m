@@ -4585,6 +4585,8 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.config = config;
     mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
+    /* ART or Megler's VM, by whether this root has ART and the flags (artvm/mg_artvm.c). */
+    mg_artvm_set_root(J.root);
     mg_strlcpy(J.activity, info->activity, sizeof(J.activity));
     mg_strlcpy(J.application, info->application, sizeof(J.application));
     mg_strlcpy(J.package, info->package, sizeof(J.package));

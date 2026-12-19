@@ -404,8 +404,9 @@ of Java a frame, its worst pause 188 ms; ART, interpreting all the app's code, a
 on average and 29 at most, and 16 minutes without a crash. ART's first frame is later (22.7 s against 15.8 s) and the
 process larger (0.9 to 1.15 GB of the 1.5 GB Windows allows, against about 0.9): the JIT (milestone 6) is next.
 
-**Milestone 6, the JIT, and apps compiled ahead of time (0.1.0.248 to 0.1.0.250).** ART is the default: every app runs on it
-unless its package has the flag `dvm`.
+**Milestone 6, the JIT, and apps compiled ahead of time (0.1.0.248 to 0.1.0.250).** ART is the default where the Android root has it
+(`lib-art/libart.so`, on Windows: `mg_artvm_set_root`); the flag `dvm` puts an app back on Megler's VM, the flag `art`
+puts one on ART elsewhere (the qemu test runs, Android, BB10, iOS).
 - The JIT is on (`-Xusejit:true`, a 32 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
   `libdex2oat.so` (patch `jitlibrary`). ART 9's ARM code generator knew implicit stack-overflow checks alone, a probe that
   needs a fault delivered to ART, which Megler does not do yet: compiled code checks the stack explicitly

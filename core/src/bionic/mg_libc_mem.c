@@ -2398,6 +2398,23 @@ void mg_mmap_hold_for_art_again(void)
     mg_info("art: %d MB of the boot image's addresses held again", held);
 }
 
+/* All the pieces still held given back: the app does not run on ART after all (mg_artvm_set_root). */
+void mg_mmap_hold_for_art_drop(void)
+{
+    int i, given = 0;
+    if (!g_art_hold_base) return;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < ART_HOLD_PIECES; i++) {
+        if (!g_art_hold[i]) continue;
+        mg_mem_release(g_art_hold[i], ART_HOLD_PIECE);
+        g_art_hold[i] = NULL;
+        given++;
+    }
+    g_art_hold_left = 0;
+    mg_lock_release(&g_region_lock);
+    if (given) mg_info("art: %d MB of the boot image's addresses given back: the app runs on Megler's VM", given);
+}
+
 static void art_hold_give(const u8 *addr, size_t len)
 {
     size_t i, first, last;

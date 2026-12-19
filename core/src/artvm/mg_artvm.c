@@ -17,6 +17,8 @@
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
+/* mg_libc_mem.c: the boot image's addresses given back where ART is not chosen (mg_artvm_set_root). */
+void mg_mmap_hold_for_art_drop(void);
 
 #if MG_ARCH_ARM32
 
@@ -1529,13 +1531,42 @@ bool mg_artvm_start(void *vm, void *env)
 
 bool mg_artvm_routed(void) { return P.routed; }
 
-/* Megler runs apps on ART: its own VM only with the flag dvm, to tell the two apart when an app misbehaves. */
-bool mg_artvm_flagged(void)
+/*
+ * Megler runs apps on ART where its Android root has ART: on Windows (the phones and the RT package) when the root has
+ * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it). The flag dvm puts an
+ * app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere else (the
+ * test runs under qemu, tools/android9-art-app.sh; Megler on Android, BB10 and iOS, whose packages carry no ART yet).
+ * Decided when the Java driver knows its root (mg_artvm_set_root); before that only presumed (mg_artvm_presumed), for
+ * the boot image's addresses held from megler_init, which are given back where ART is not chosen after all.
+ */
+static volatile i32 g_art_chosen = -1;
+
+bool mg_artvm_presumed(void)
 {
-    static volatile i32 flagged = -1;
-    if (flagged < 0) flagged = mg_flag("dvm") ? 0 : 1;
-    return flagged == 1;
+    if (g_art_chosen >= 0) return g_art_chosen == 1;
+    if (mg_flag("dvm")) return false;
+    if (mg_flag("art")) return true;
+    return MG_HOST_WINDOWS != 0;
 }
+
+void mg_artvm_set_root(const char *root)
+{
+    bool on = false;
+    if (g_art_chosen >= 0) return;
+    if (mg_flag("dvm")) on = false;
+    else if (mg_flag("art")) on = true;
+    else if (MG_HOST_WINDOWS && root && root[0]) {
+        char *lib = mg_sprintf("%s/lib-art/libart.so", root);
+        mg_stat st;
+        on = mg_path_stat(lib, &st, NULL) && st.size > 0;
+        free(lib);
+    }
+    g_art_chosen = on ? 1 : 0;
+    if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
+    else mg_mmap_hold_for_art_drop();
+}
+
+bool mg_artvm_flagged(void) { return g_art_chosen == 1; }
 
 /*
  * The app's own code compiled ahead of time (docs/ART-PLAN.md, milestone 6), as Android's installd has dex2oat do it when
@@ -1930,6 +1961,8 @@ bool mg_artvm_start(void *vm, void *env) { (void)vm; (void)env; return false; }
 bool mg_artvm_on(void) { return false; }
 bool mg_artvm_routed(void) { return false; }
 bool mg_artvm_flagged(void) { return false; }
+bool mg_artvm_presumed(void) { return false; }
+void mg_artvm_set_root(const char *root) { (void)root; }
 mg_jobj *mg_artvm_in(void *jobject) { return (mg_jobj *)jobject; }
 void *mg_artvm_out(mg_jobj *o) { return mg_jni_local(o); }
 bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs only on 32-bit ARM"); return false; }

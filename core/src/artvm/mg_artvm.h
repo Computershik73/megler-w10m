@@ -45,8 +45,13 @@ bool mg_artvm_on(void);
  * mg_artvm_routed: whether the dvm's API goes here.
  */
 bool mg_artvm_prepare(const char *root);
-/* Whether the flag art is set (read once): the loader leaves out Megler's own libart.so then (ld/mg_ld.c). */
+/* Whether the app runs on ART (mg_artvm_set_root decided it): the loader leaves out Megler's own libart.so then (ld/mg_ld.c). */
 bool mg_artvm_flagged(void);
+/* Before the Java driver's root is known: whether ART is likely (no flag dvm, and Windows or the flag art). */
+bool mg_artvm_presumed(void);
+/* The Java driver's Android root: ART chosen where it has lib-art/libart.so (on Windows) or the flag art says so, Megler's
+ * VM where the flag dvm does or there is no ART; once, the first call deciding. */
+void mg_artvm_set_root(const char *root);
 bool mg_artvm_routed(void);
 bool mg_artvm_add_path(const char *host_path);
 void mg_artvm_app_follows(void);
