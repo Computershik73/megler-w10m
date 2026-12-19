@@ -635,6 +635,8 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         mg_gthread_release_tid(t->tid);
         free(t);
         *out = NULL;
+        /* (Where its stack found no room, what holds the addresses: at most twice a minute, mg_host_address_map.) */
+        mg_host_address_map("a thread's stack found no room", false);
         return G_EAGAIN;
     }
     mg_thread_detach(t->host);
