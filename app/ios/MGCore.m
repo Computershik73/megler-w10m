@@ -13,6 +13,13 @@ static FILE *g_log;
 static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 
 NSString *MGApkFolder(void) { return @"/var/mobile/Media/Megler"; }
+NSString *MGMeglerFolder(void)
+{
+    static NSString *folder;
+    if (!folder) folder = [[[[NSBundle mainBundle] executablePath] stringByResolvingSymlinksInPath] stringByDeletingLastPathComponent];
+    return folder ?: [[NSBundle mainBundle] bundlePath];
+}
+
 NSString *MGDataFolder(void) { return @"/var/mobile/Library/Megler"; }
 /* Megler's log, or an app's of its own (MGSeparateApps.h), which may run beside Megler: logs/<package>.log. */
 NSString *MGLogPath(void)

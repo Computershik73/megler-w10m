@@ -1,5 +1,6 @@
 #import "MGStrings.h"
 
+#import "MGCore.h"
 #import "MGSettings.h"
 
 static NSDictionary *g_strings, *g_english;
@@ -7,7 +8,7 @@ static NSString *g_language;
 
 static NSDictionary *load(NSString *name)
 {
-    NSString *path = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:[@"strings" stringByAppendingPathComponent:name]];
+    NSString *path = [MGMeglerFolder() stringByAppendingPathComponent:[@"strings" stringByAppendingPathComponent:name]];
     NSData *data = [NSData dataWithContentsOfFile:path];
     id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     return [json isKindOfClass:[NSDictionary class]] ? json : @{};

@@ -10,7 +10,7 @@ static NSString *const k_gms = @"com.google.android.gms", *const k_play = @"com.
 NSString *MGBundledApk(NSString *name)
 {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *in_app = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:[@"bundled" stringByAppendingPathComponent:name]];
+    NSString *in_app = [MGMeglerFolder() stringByAppendingPathComponent:[@"bundled" stringByAppendingPathComponent:name]];
     NSString *in_data = [MGDataFolder() stringByAppendingPathComponent:[@"bundled" stringByAppendingPathComponent:name]];
     if ([fm fileExistsAtPath:in_app]) return in_app;
     if ([fm fileExistsAtPath:in_data]) return in_data;

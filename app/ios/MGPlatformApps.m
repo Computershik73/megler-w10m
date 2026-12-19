@@ -9,7 +9,7 @@ static NSArray *platform_apps(void) { return @[ @[ @"AndroidSettings.apk", @"And
 static NSString *brought(NSString *file)
 {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *in_app = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:[@"platform-apps" stringByAppendingPathComponent:file]];
+    NSString *in_app = [MGMeglerFolder() stringByAppendingPathComponent:[@"platform-apps" stringByAppendingPathComponent:file]];
     NSString *in_data = [MGDataFolder() stringByAppendingPathComponent:[@"platform-apps" stringByAppendingPathComponent:file]];
     if ([fm fileExistsAtPath:in_app]) return in_app;
     if ([fm fileExistsAtPath:in_data]) return in_data;
