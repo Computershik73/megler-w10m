@@ -606,6 +606,7 @@
   "settings.thanks.zemonkamin": "以应用商店的方式安装应用，突破 Windows 对 20 个开发者安装包的限制",
   "settings.thanks.a7ex": "Lumia 830 上的 TikTok Lite：应用自行解码的视频只需一次 NEON 处理，其崩溃报告线程不再空转",
   "settings.thanks.airisu": "ARM64 电脑上的 Megler：带指针认证的 C++ 异常",
+  "settings.thanks.starkka": "Megler 中的 Android 9 自带运行时（ART）：它的 JIT 和预先编译的应用",
   "settings.thanks.testers": "测试人员",
   "settings.thanks.testers.names": "{names}，以及每一位发送日志的人",
   "settings.files.title": "文件",

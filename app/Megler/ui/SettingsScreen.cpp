@@ -1100,6 +1100,7 @@ private:
                                      listItem("zemonkamin (WinArchive)", t("settings.thanks.zemonkamin")),
                                      listItem("a7ex-turcan", t("settings.thanks.a7ex")),
                                      listItem("airisu-dev", t("settings.thanks.airisu")),
+                                     listItem("Starkka15", t("settings.thanks.starkka")),
                                      listItem(t("settings.thanks.testers"), t("settings.thanks.testers.names", {{"names", "wukenadela, DimaSWE, JOHN-decm, Jevil7452, Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x"}}))}));
             add(column, developerSection());
 

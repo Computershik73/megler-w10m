@@ -326,6 +326,9 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   [#117](https://github.com/Computershik73/megler-w10m/pull/117)).
 - **airisu-dev**: Megler on ARM64 PCs with pointer authentication, where a C++ exception ended it
   ([#120](https://github.com/Computershik73/megler-w10m/pull/120)).
+- **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
+  its own VM -- built from AOSP for 32-bit ARM, Megler's framework natives bridged to it, its JIT, apps and the
+  framework compiled ahead of time ([docs/ART-PLAN.md](docs/ART-PLAN.md)).
 - Everyone who reports what goes wrong on GitHub (wukenadela, DimaSWE, JOHN-decm, Jevil7452,
   Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x) and everyone who sends logs and compatibility reports from their devices.
 

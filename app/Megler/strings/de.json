@@ -628,6 +628,7 @@
   "settings.thanks.zemonkamin": "Apps auf die Art des Store installieren, über die Grenze von Windows von 20 Entwicklerpaketen hinaus",
   "settings.thanks.a7ex": "TikTok Lite auf einem Lumia 830: selbst dekodiertes Video in einem NEON-Durchlauf, und sein Absturzberichter dreht sich nicht mehr im Kreis",
   "settings.thanks.airisu": "Megler auf ARM64-PCs: C++-Ausnahmen mit Zeigerauthentifizierung",
+  "settings.thanks.starkka": "Androids eigene Laufzeit (ART) aus Android 9 unter Megler: ihr JIT und vorab kompilierte Apps",
   "settings.thanks.testers": "Tester",
   "settings.thanks.testers.names": "{names} und alle, die Protokolle senden",
   "settings.files.title": "Dateien",

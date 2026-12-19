@@ -606,6 +606,7 @@
   "settings.thanks.zemonkamin": "Cài ứng dụng theo cách của Store, vượt giới hạn 20 gói nhà phát triển của Windows",
   "settings.thanks.a7ex": "TikTok Lite trên Lumia 830: video do ứng dụng tự giải mã chỉ qua một lượt NEON, và trình báo lỗi của nó không còn quay vòng",
   "settings.thanks.airisu": "Megler trên PC ARM64: ngoại lệ C++ với xác thực con trỏ",
+  "settings.thanks.starkka": "Môi trường chạy riêng của Android 9 (ART) trong Megler: JIT của nó và ứng dụng được biên dịch trước",
   "settings.thanks.testers": "Người thử nghiệm",
   "settings.thanks.testers.names": "{names}, và mọi người đã gửi nhật ký",
   "settings.files.title": "Tệp",

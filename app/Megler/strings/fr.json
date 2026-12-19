@@ -628,6 +628,7 @@
   "settings.thanks.zemonkamin": "L'installation des applications à la manière du Store, au-delà de la limite de Windows de 20 packages de développeur",
   "settings.thanks.a7ex": "TikTok Lite sur un Lumia 830 : la vidéo décodée par l'app en une seule passe NEON, et son rapport de plantage ne tourne plus en boucle",
   "settings.thanks.airisu": "Megler sur les PC ARM64 : les exceptions C++ avec l'authentification des pointeurs",
+  "settings.thanks.starkka": "L'environnement d'exécution d'Android 9 (ART) dans Megler : son JIT et les applis compilées à l'avance",
   "settings.thanks.testers": "Testeurs",
   "settings.thanks.testers.names": "{names}, et tous ceux qui envoient des journaux",
   "settings.files.title": "Fichiers",
