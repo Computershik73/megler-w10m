@@ -1967,4 +1967,55 @@ mg_jobj *mg_artvm_in(void *jobject) { return (mg_jobj *)jobject; }
 void *mg_artvm_out(mg_jobj *o) { return mg_jni_local(o); }
 bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs only on 32-bit ARM"); return false; }
 
+/* The rest of the layer: never reached where nothing is routed to ART (MG_ART_ROUTE), there for the linker. */
+bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
+void mg_artvm_app_follows(void) { }
+bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
+void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
+void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
+void *mg_artvm_env(void) { return NULL; }
+void mg_artvm_register(const mg_jhle *table) { (void)table; }
+int mg_artvm_bind(void) { return 0; }
+mg_jobj *mg_artvm_handle(void *ref) { (void)ref; return NULL; }
+void *mg_artvm_ref(const mg_jobj *o) { (void)o; return NULL; }
+void mg_artvm_flush(void) { }
+bool mg_artvm_call_static(const char *cls, const char *name, const char *sig, const mg_jvalue *args, mg_jvalue *ret) { (void)cls; (void)name; (void)sig; (void)args; (void)ret; return false; }
+bool mg_artvm_call_virtual(mg_jobj *self, const char *name, const char *sig, const mg_jvalue *args, mg_jvalue *ret) { (void)self; (void)name; (void)sig; (void)args; (void)ret; return false; }
+mg_jobj *mg_artvm_new(const char *cls, const char *ctor_sig, const mg_jvalue *args) { (void)cls; (void)ctor_sig; (void)args; return NULL; }
+mg_jobj *mg_artvm_class_object(const char *cls) { (void)cls; return NULL; }
+const char *mg_artvm_class_name(const mg_jobj *o) { (void)o; return NULL; }
+bool mg_artvm_instance_of(mg_jobj *o, const char *cls) { (void)o; (void)cls; return false; }
+mg_jobj *mg_artvm_new_string(const char *utf8) { (void)utf8; return NULL; }
+mg_jobj *mg_artvm_new_string_utf16(const u16 *chars, i32 len) { (void)chars; (void)len; return NULL; }
+const u16 *mg_artvm_string_utf16(mg_jobj *s, i32 *len) { (void)s; (void)len; return NULL; }
+const char *mg_artvm_string_utf8(mg_jobj *s) { (void)s; return NULL; }
+mg_jobj *mg_artvm_new_array(const char *array_class, i32 len) { (void)array_class; (void)len; return NULL; }
+bool mg_artvm_get_static(const char *cls, const char *name, mg_jvalue *out) { (void)cls; (void)name; (void)out; return false; }
+bool mg_artvm_set_static(const char *cls, const char *name, mg_jvalue v) { (void)cls; (void)name; (void)v; return false; }
+bool mg_artvm_get_field(mg_jobj *o, const char *name, mg_jvalue *out) { (void)o; (void)name; (void)out; return false; }
+bool mg_artvm_set_field(mg_jobj *o, const char *name, mg_jvalue v) { (void)o; (void)name; (void)v; return false; }
+bool mg_artvm_throw_msg(const char *cls, const char *msg) { (void)cls; (void)msg; return false; }
+void *mg_artvm_vm(void) { return NULL; }
+mg_jobj *mg_artvm_alloc_object(const char *cls) { (void)cls; return NULL; }
+mg_jobj *mg_artvm_new_direct_buffer(void *address, i64 capacity) { (void)address; (void)capacity; return NULL; }
+void *mg_artvm_direct_buffer(mg_jobj *o, i64 *capacity) { (void)o; (void)capacity; return NULL; }
+void *mg_artvm_array_address(mg_jobj *o) { (void)o; return NULL; }
+bool mg_artvm_attach(const char *name, bool daemon) { (void)name; (void)daemon; return false; }
+void mg_artvm_detach(void) { }
+void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
+bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
+const char *mg_artvm_app_libraries(void) { return NULL; }
+void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
+struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
+void mg_artvm_gc_totals(u64 *collections, u64 *ns)
+{
+    if (collections) *collections = 0;
+    if (ns) *ns = 0;
+}
+bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap) { (void)cls; (void)fmt; (void)ap; return false; }
+mg_jobj *mg_artvm_pending(void) { return NULL; }
+void mg_artvm_clear_pending(void) { }
+const char *mg_artvm_describe_pending(char *buf, size_t n) { (void)buf; (void)n; return NULL; }
+
 #endif
