@@ -3,6 +3,7 @@
  */
 #include "../run/mg_run.h"
 #include "mg_artvm.h"
+#include "../../include/megler.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1564,22 +1565,55 @@ void mg_artvm_set_root(const char *root)
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
     else mg_mmap_hold_for_art_drop();
+    /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
+    if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");
 }
 
 bool mg_artvm_flagged(void) { return g_art_chosen == 1; }
 
+/* Where the shell looks for apps whose code is to be compiled ahead of time (<shared>/aot/<package>.wanted): the shared
+   folder's, P.root being <shared>/android/<root> in an app's own package; NULL in Megler's own package. */
+static char *aot_folder(void)
+{
+    const char *r = P.root, *last = NULL, *before = NULL, *p;
+    if (!r) return NULL;
+    for (p = r; *p; p++)
+        if (*p == '/' || *p == '\\') {
+            if (p[1]) {
+                before = last;
+                last = p;
+            }
+        }
+    if (!before || last - before != 8 || strncmp(before + 1, "android", 7)) return NULL;
+    return mg_sprintf("%.*s/aot", (int)(before - r), r);
+}
+
+/* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
+static void aot_wanted(const char *pkg)
+{
+    char *dir = aot_folder(), *path;
+    if (!dir) return;
+    path = mg_sprintf("%s/%s.wanted", dir, pkg);
+    if (!mg_path_mkdirs(dir) || !mg_file_write_all(path, pkg, strlen(pkg))) mg_warn("art: %s could not be written", path);
+    free(path);
+    free(dir);
+}
+
 /*
  * The app's own code compiled ahead of time (docs/ART-PLAN.md, milestone 6), as Android's installd has dex2oat do it when
  * an app is installed: the JIT compiles only what runs often, and an app's start is code that runs once, all of it
- * interpreted (TikTok Lite's first frame 24.7 s with the JIT, 22.7 s without). Done at the app's first start, before its
- * runtime is made, by dex2oat inside this process (libdex2oat.so, MeglerDex2oatInProcess, which brings its own runtime down
- * in order: tools/android9-art/patch-art.py, "inprocess"), into ART's dalvik cache for the APK's path (mg_libc_io.c mounts
+ * interpreted (TikTok Lite's first frame 24.7 s with the JIT, 22.7 s without). Done before the app's runtime is made, by
+ * dex2oat inside the app's own process -- one the shell starts out of sight for that alone after it installs or updates
+ * the app (megler_compile_ahead_only), or the app's start with the flag art-aot-at-start -- (libdex2oat.so,
+ * MeglerDex2oatInProcess, which brings its own runtime down in order: tools/android9-art/patch-art.py, "inprocess"), into ART's dalvik cache for the APK's path (mg_libc_io.c mounts
  * it beside the app's data), against the boot image and with Megler's framework as the class loader's parent. A file
  * beside the code (.megler) says for which APK and boot image it was made and whether dex2oat did it: the same again is
  * not tried again. The flag art-noaot: none of it.
  */
-static void compile_app(const char *boot_option, const char *locations_option)
+static int compile_app(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
+    const bool only = mg_compile_only();
+    int result = MEGLER_COMPILE_NONE;
     static const char filter[] = "--compiler-filter=speed";
     const char *pkg = mg_fs_package();
     char *loc = NULL, *host_apk = NULL, *oat = NULL, *host_oat = NULL, *stamp_path = NULL, *stamp = NULL, *ctx = NULL;
@@ -1591,18 +1625,24 @@ static void compile_app(const char *boot_option, const char *locations_option)
     mg_addr entry;
     u64 t0;
     i32 rc;
-    if (mg_flag("art-noaot") || !pkg || !pkg[0] || !P.app) return;
+    snprintf(said, said_size, "nothing compiled");
+    if (mg_flag("art-noaot") || !pkg || !pkg[0] || !P.app) {
+        snprintf(said, said_size, "the app's code is not compiled ahead of time here (the flag art-noaot, or no app)");
+        return MEGLER_COMPILE_NONE;
+    }
     loc = mg_sprintf("/data/app/%s-1/base.apk", pkg);
     host_apk = P.apk ? mg_strdup(P.apk) : mg_fs_host_path(loc);
     boot_oat = mg_sprintf("%s/framework/arm/boot.oat", P.root);
     if (!host_apk || !mg_path_stat(host_apk, &apk_st, NULL) || !mg_path_stat(boot_oat, &boot_st, NULL)) {
         mg_info("art: the app's code is not compiled ahead of time: %s or the boot image is not found", loc);
+        snprintf(said, said_size, "the APK or the boot image is not found");
         goto out;
     }
     oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@base.apk@classes.dex", pkg);
     host_oat = mg_fs_host_path(oat);
     if (!host_oat) {
         mg_info("art: the app's code is not compiled ahead of time: the dalvik cache has no place");
+        snprintf(said, said_size, "the dalvik cache has no place");
         goto out;
     }
     stamp_path = mg_sprintf("%s.megler", host_oat);
@@ -1626,11 +1666,36 @@ static void compile_app(const char *boot_option, const char *locations_option)
     }
     before = mg_file_read_all(stamp_path, &before_size);
     if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
-        /* A compile of this APK that began and never ended: the app was ended during it (dex2oat in the app's own
-           process runs out of the 32-bit address space on a very large app: Facebook's 236 MB APK, 0.1.0.929). Its
-           files, maybe cut short, go; the app runs interpreted and by the JIT, and the compile is not tried again for
-           this APK, which every start did before, and the app never came to a frame. */
-        if (before_size >= 9 && !memcmp(before + before_size - 9, ": started", 9)) {
+        /* What the stamp says came of this APK's compile: ": compiled in ...", ": dex2oat failed ...", ": ended unfinished ...",
+           or a compile begun and not ended -- ": started" in the app's own start, ": started out of sight" (and "... again")
+           in a process the shell started for it alone (megler_compile_ahead_only), which Windows may end before it is over. */
+        const char *tail = (const char *)before + strlen(stamp);
+        size_t tail_n = before_size - strlen(stamp);
+        bool out_of_sight, again;
+        while (tail_n && (tail[tail_n - 1] == '\n' || tail[tail_n - 1] == '\r')) tail_n--;
+        out_of_sight = tail_n >= 22 && !memcmp(tail, ": started out of sight", 22);
+        again = out_of_sight && tail_n > 22;
+        if (out_of_sight && only && !again) {
+            /* Its process ended during it once (Windows ends a package out of sight that the user left Megler meanwhile, or
+               that went over its memory): tried once more. */
+            mg_warn("art: the app's code was being compiled out of sight when that process ended: tried once more");
+        } else if (out_of_sight && !only) {
+            /* The app started before the shell's compile was over: its files, maybe cut short, go; it runs by the JIT, and the
+               shell tries again (the stamp says it is to be once more). */
+            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            mg_path_remove(host_oat, NULL);
+            mg_path_remove(vdex, NULL);
+            free(vdex);
+            aot_wanted(pkg);
+            mg_warn("art: the app's code was being compiled out of sight and that was not over: it runs by the JIT; Megler "
+                    "compiles it again");
+            snprintf(said, said_size, "a compile out of sight was not over: the app runs by the JIT");
+            goto out;
+        } else if ((tail_n == 9 && !memcmp(tail, ": started", 9)) || again) {
+            /* A compile of this APK that began and never ended: the app was ended during it (dex2oat in the app's own
+               process runs out of the 32-bit address space on a very large app: Facebook's 236 MB APK, 0.1.0.929). Its
+               files, maybe cut short, go; the app runs interpreted and by the JIT, and the compile is not tried again for
+               this APK, which every start did before, and the app never came to a frame. */
             char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
             char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
             mg_path_remove(host_oat, NULL);
@@ -1638,15 +1703,36 @@ static void compile_app(const char *boot_option, const char *locations_option)
             mg_file_write_all(stamp_path, line, strlen(line));
             mg_warn("art: the app's code was being compiled ahead of time when the app ended last: it runs interpreted and by "
                     "the JIT, not compiled again for this APK");
+            snprintf(said, said_size, "a compile of this APK ended unfinished before: not tried again");
+            result = only ? MEGLER_COMPILE_FAILED : MEGLER_COMPILE_NONE;
             free(vdex);
             free(line);
             goto out;
+        } else {
+            mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+            snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
+            result = MEGLER_COMPILED_ALREADY;
+            goto out;
         }
-        mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+    }
+    /*
+     * Not compiled for this APK, boot image and framework yet. At the app's own start it is not compiled now -- dex2oat
+     * took TikTok Lite 31 s before its first frame (0.1.0.929) -- but by Megler, which starts the app's package out of
+     * sight for that alone when it installs or updates the app (megler_compile_ahead_only), and here, said wanted, at its
+     * next look (ui/SeparateApps.cpp). The app runs interpreted and by the JIT meanwhile. The flag art-aot-at-start: compiled
+     * at the start, as before.
+     */
+    if (!only && !mg_flag("art-aot-at-start")) {
+        aot_wanted(pkg);
+        mg_info("art: the app's code is not compiled ahead of time yet: it runs by the JIT; Megler compiles it out of sight "
+                "(the flag art-aot-at-start: now, before the app starts)");
+        snprintf(said, said_size, "not compiled yet: Megler compiles it out of sight");
         goto out;
     }
     if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) {
         mg_warn("art: the app's code is not compiled ahead of time: libdex2oat.so did not load");
+        snprintf(said, said_size, "libdex2oat.so did not load");
+        result = MEGLER_COMPILE_FAILED;
         goto out;
     }
     ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
@@ -1667,6 +1753,8 @@ static void compile_app(const char *boot_option, const char *locations_option)
         if (back > slash) slash = back;
         if (!slash) {
             mg_warn("art: the app's code is not compiled ahead of time: its APK's path %s has no folder", host_apk);
+            snprintf(said, said_size, "the APK's path has no folder");
+            result = MEGLER_COMPILE_FAILED;
             goto out;
         }
         {
@@ -1696,7 +1784,8 @@ static void compile_app(const char *boot_option, const char *locations_option)
         int argc = (int)MG_COUNT(argv) - 1;
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
-            char *line = mg_sprintf("%s: started", stamp);
+            const bool retry = only && before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp));
+            char *line = mg_sprintf("%s: started%s", stamp, !only ? "" : retry ? " out of sight again" : " out of sight");
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
@@ -1713,6 +1802,9 @@ static void compile_app(const char *boot_option, const char *locations_option)
                           (unsigned long long)(oat_st.size >> 10), oat);
         else mg_warn("art: dex2oat did not compile the app's code (%d): it runs interpreted and by the JIT; not tried again for this APK", (int)rc);
         mg_file_write_all(stamp_path, line, strlen(line));
+        if (made) snprintf(said, said_size, "compiled in %.1f s, %llu KB", (double)(mg_time_monotonic_ns() - t0) / 1e9, (unsigned long long)(oat_st.size >> 10));
+        else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
+        result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
         free(line);
     }
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
@@ -1720,6 +1812,7 @@ static void compile_app(const char *boot_option, const char *locations_option)
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before);
+    return result;
 }
 
 bool mg_artvm_prepare(const char *root)
@@ -1965,7 +2058,14 @@ static bool create_vm(void)
     args.options = options;
     args.ignore_unrecognized = 1;
     /* The app's own code compiled ahead of time where it is not yet, with the JIT on only (the boot image's runtime). */
-    if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compile_app(boot_path, boot_locations);
+    {
+        char said[200];
+        int compiled = MEGLER_COMPILE_NONE;
+        snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
+        if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compiled = compile_app(boot_path, boot_locations, said, sizeof(said));
+        /* Started for that alone (megler_compile_ahead_only): the app's runtime is not made; the process ends. */
+        if (mg_compile_only()) mg_compile_only_done(compiled, said);
+    }
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
     free(boot_path); free(boot_locations); free(class_path);
@@ -2004,7 +2104,11 @@ bool mg_artvm_on(void) { return false; }
 bool mg_artvm_routed(void) { return false; }
 bool mg_artvm_flagged(void) { return false; }
 bool mg_artvm_presumed(void) { return false; }
-void mg_artvm_set_root(const char *root) { (void)root; }
+void mg_artvm_set_root(const char *root)
+{
+    (void)root;
+    if (mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "ART runs only on 32-bit ARM: nothing to compile ahead of time");
+}
 mg_jobj *mg_artvm_in(void *jobject) { return (mg_jobj *)jobject; }
 void *mg_artvm_out(mg_jobj *o) { return mg_jni_local(o); }
 bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs only on 32-bit ARM"); return false; }

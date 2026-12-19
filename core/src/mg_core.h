@@ -30,6 +30,12 @@ u32 mg_core_plt_rescues(void);
 void mg_core_trap_counts(u32 *svc, u32 *tp_breakpoint, u32 *tp_at_use);
 u32 mg_core_wx_flips(void);
 /*
+ * The app's code compiled ahead of time and nothing more run (megler_compile_ahead_only, mg_api.c): whether this process is
+ * so, and its end -- the shell told how it went, and the calling thread held until the process ends.
+ */
+bool mg_compile_only(void);
+void mg_compile_only_done(int result, const char *said);
+/*
  * 32-bit ARM and ARM64: the system calls of svc led out of their libraries (mg_arm_svc_call, mg_arm64_syscall_call) so
  * far, and how many of them were made on a stack for them, not the thread's own. mg_core_count_svc counts one.
  */

@@ -2682,6 +2682,18 @@ MEGLER_API void megler_stop(void);
  */
 MEGLER_API void megler_start_activity(const char *activity_class);
 /*
+ * The app's own code compiled ahead of time, and nothing more of the app run (ART only: docs/ART-PLAN.md), as
+ * Android's installd has dex2oat compile an app when it is installed: the shell starts the app's package out of sight
+ * after it installs or updates it (the request "megler.Aot", player/PlayService.h) and calls this before the app is
+ * started. Where the app's runtime is ART, the core compiles the app's code where it is not compiled for this APK, boot
+ * image and framework yet, and calls `done` -- MEGLER_COMPILED, MEGLER_COMPILED_ALREADY, MEGLER_COMPILE_FAILED, or
+ * MEGLER_COMPILE_NONE where the app does not run on ART or has nothing to compile -- with a line that says how it went,
+ * on the core's thread, which then waits for the process to end: none of the app's own code runs. Any thread, once.
+ */
+enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED = 2, MEGLER_COMPILE_NONE = 3 };
+typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
+MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
+/*
  * Whether the app that has ended asked to be started again: its own process ended (Runtime.exit, System.exit,
  * Process.killProcess of its pid) with activities still to come, or with one of another of its processes on the screen --
  * ProcessPhoenix's way of restarting an app, its activity of ":phoenix" started and the main process ended. On Android that

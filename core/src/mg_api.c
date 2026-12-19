@@ -2,6 +2,7 @@
 #include "../include/megler.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bionic/mg_bionic.h"
 #include "mg_core.h"
@@ -299,6 +300,45 @@ void megler_settle_files(void)
 void megler_set_focused(bool focused) { mg_run_set_focused(focused); }
 void megler_stop(void) { mg_run_stop(); }
 void megler_start_activity(const char *activity_class) { mg_java_start_activity(activity_class); }
+
+/*
+ * The app's code compiled ahead of time alone (megler.h): the shell's to be told how it went, once, from the thread that
+ * starts ART (artvm/mg_artvm.c, compile_app), which never goes on to start the app's runtime.
+ */
+static megler_compiled_fn g_compiled;
+static void *g_compiled_user;
+static volatile i32 g_compile_only, g_compile_said;
+
+void megler_compile_ahead_only(megler_compiled_fn done, void *user)
+{
+    g_compiled = done;
+    g_compiled_user = user;
+    g_compile_only = 1;
+    mg_info("art: this process compiles the app's code ahead of time and runs nothing of the app (the shell's request)");
+}
+
+/* (The flag art-compile-only: so with no shell to tell -- a test's run of an app (tools/android9-art-app.sh): the process
+   ends once the compile is over, with 0, or 1 where it failed.) */
+static volatile i32 g_compile_flag = -1;
+
+bool mg_compile_only(void)
+{
+    if (g_compile_only) return true;
+    if (g_compile_flag < 0) g_compile_flag = mg_flag("art-compile-only") ? 1 : 0;
+    return g_compile_flag > 0;
+}
+
+void mg_compile_only_done(int result, const char *said)
+{
+    if (mg_atomic_xchg(&g_compile_said, 1)) return;
+    if (!g_compiled) {
+        mg_info("art: compiled ahead of time alone (the flag art-compile-only): %s (%d); the process ends", said ? said : "", result);
+        exit(result == MEGLER_COMPILE_FAILED ? 1 : 0);
+    }
+    mg_info("art: compiled ahead of time alone: %s (%d); the process waits for its end", said ? said : "", result);
+    g_compiled(g_compiled_user, result, said ? said : "");
+    for (;;) mg_sleep_ns(1000000000ull);
+}
 bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }
