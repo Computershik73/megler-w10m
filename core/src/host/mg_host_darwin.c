@@ -107,6 +107,9 @@ void mg_views_set_high(int on) { (void)on; }
 
 u32 mg_views_high_made(void) { return 0; }
 
+/* (Code runs from a Mach memory entry's views as they are: mg_section_create's.) */
+mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
+
 mg_section *mg_section_create(u64 size)
 {
     mg_section *s;
@@ -277,6 +280,16 @@ void mg_section_unmap(void *base, size_t size)
     private_views_cut((u8 *)base, size, false);
     munmap(base, size);
     views_count(size, -1);
+}
+
+/* (A Mach memory entry has no file to pwrite to: a view is mapped instead.) */
+bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
+{
+    (void)s;
+    (void)offset;
+    (void)buf;
+    (void)n;
+    return false;
 }
 
 void mg_section_close(mg_section *s)
@@ -720,6 +733,8 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 }
 void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
+/* (No priorities are set here: nothing to turn off.) */
+void mg_thread_priorities_off(void) { }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
 {
     (void)t;
@@ -1594,6 +1609,13 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     *hole_lo = head - delta;
     *hole_hi = tail_at - delta;
     return r + delta;
+}
+
+/* (iOS's views of a file fault in cheaply: what is read whole is viewed, as on Linux.) */
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped) { return mg_file_map(f, offset, size, base, mapped); }
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
 }
 
 /*
