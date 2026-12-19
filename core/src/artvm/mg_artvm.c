@@ -1606,8 +1606,24 @@ static void compile_app(const char *boot_option, const char *locations_option)
         goto out;
     }
     stamp_path = mg_sprintf("%s.megler", host_oat);
-    stamp = mg_sprintf("apk %llu %lld boot %llu %lld filter %s dex", (unsigned long long)apk_st.size, (long long)apk_st.mtime_ns,
+    stamp = mg_sprintf("apk %llu %lld boot %llu %lld filter %s", (unsigned long long)apk_st.size, (long long)apk_st.mtime_ns,
                        (unsigned long long)boot_st.size, (long long)boot_st.mtime_ns, filter + 18);
+    /* And the class path it is compiled against, Megler's framework: an update of Megler with another framework but the
+       same boot image compiles the app again (its oat, checked against the old framework's DEX, would not be taken). */
+    for (i = 0; i < (size_t)P.npaths; i++) {
+        char *host = mg_fs_host_path(P.paths[i]), *more;
+        mg_stat cp_st;
+        bool have = host && mg_path_stat(host, &cp_st, NULL);
+        more = mg_sprintf("%s cp %llu %lld", stamp, have ? (unsigned long long)cp_st.size : 0ull, have ? (long long)cp_st.mtime_ns : 0ll);
+        free(host);
+        free(stamp);
+        stamp = more;
+    }
+    {
+        char *more = mg_sprintf("%s dex", stamp);
+        free(stamp);
+        stamp = more;
+    }
     before = mg_file_read_all(stamp_path, &before_size);
     if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
         mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
