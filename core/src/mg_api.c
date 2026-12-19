@@ -23,6 +23,8 @@ static void log_sink(int level, const char *line, void *user)
     if (g_log) g_log(level, line, g_log_user);
 }
 
+void mg_mmap_hold_for_art(void *base);
+bool mg_artvm_flagged(void);
 const char *megler_data_dir(void) { return g_data_dir; }
 
 /*
@@ -146,6 +148,9 @@ bool megler_init(const megler_config *config)
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
     if (!mg_core_init()) return false;
+    /* ART's boot image's addresses, held before anything else takes them (mg_mmap_hold_for_art; its base, --base in
+     * tools/android9-art-image.sh). */
+    if (mg_artvm_flagged() && !mg_flag("art-no-image")) mg_mmap_hold_for_art((void *)(uintptr_t)0x50000000u);
     /*
      * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
      * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430), and

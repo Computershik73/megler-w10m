@@ -205,6 +205,13 @@ public:
     // The app's own window once its first picture has come and until it ends; the busy overlay before ("Starting ...",
     // "Stopping ...") and the end's panel after are Megler's screens, the screen saver's to cover (ui/ScreenSaver.h).
     bool showsAppWindow() override { return started_ && !busyUp_ && !endShown_; }
+    // Until the app's first picture (started_ is set at Play, long before it: full TikTok draws 2 min later).
+    bool startingApp() override {
+        if (endShown_) return false;
+        if (!started_) return true;
+        const auto window = session::window();
+        return !window || window->pictures() == 0;
+    }
 
     bool quitAndClose() override {
         const session::State state = session::snapshot().state;

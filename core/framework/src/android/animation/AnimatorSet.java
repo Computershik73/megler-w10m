@@ -29,7 +29,7 @@ public final class AnimatorSet extends Animator {
     private void link(Animator first, Animator then) { if (first == null || then == null) return; ArrayList<Animator> l = mAfter.get(first); if (l == null) mAfter.put(first, l = new ArrayList<>()); if (!l.contains(then)) l.add(then); }
     public ArrayList<Animator> getChildAnimations() { return new ArrayList<>(mNodes); }
     public Builder play(Animator a) { node(a); return new Builder(a); }
-    public final class Builder {
+    public class Builder {
         private final Animator mCurrent;
         Builder(Animator a) { mCurrent = a; }
         public Builder with(Animator a) { if (a == null || mCurrent == null) { node(a); return this; } node(a); ArrayList<Animator> deps = deps(mCurrent); for (Animator d : deps) link(d, a); ArrayList<Animator> l = mWith.get(mCurrent); if (l == null) mWith.put(mCurrent, l = new ArrayList<>()); l.add(a); return this; }

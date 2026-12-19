@@ -74,7 +74,7 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
     protected final void setWritePermission(String p) { mWritePermission = p; }
     protected final void setAuthorities(String a) { mAuthority = a; }
     public final String getAuthority() { return mAuthority; }
-    public final boolean isTemporary() { return false; }
+    public boolean isTemporary() { return false; }
     /* Each operation applied in its turn, as Android's: it was an empty answer, of no result for any of them. */
     public ContentProviderResult[] applyBatch(java.util.ArrayList<ContentProviderOperation> ops) throws OperationApplicationException {
         ContentProviderResult[] results = new ContentProviderResult[ops.size()];

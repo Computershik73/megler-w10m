@@ -7169,6 +7169,46 @@ bool mg_host_module_stamp(mg_addr address, u32 *stamp)
     return true;
 }
 
+#if defined(_M_ARM)
+/*
+ * Who asked a view of CoreUIComponents.dll for a change of state: the return addresses on the thread's stack, each one
+ * just after a Thumb BL or BLX, in a module of Windows' (the stack's words read from its pointer up, no more than 32 KB,
+ * and up to 28 such addresses, with the nearest export's name where there is one). For finding what hides an app's
+ * window, which the fault itself does not say.
+ */
+static void log_ui_callers(const u32 *r)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    const u32 *sp = (const u32 *)(DWORD_PTR)r[13], *top = (const u32 *)tib->StackBase, *w;
+    char line[2048], module[64], ex[96];
+    size_t len = 0;
+    int found = 0;
+    mg_addr base, at;
+    if (!sp || !top || sp >= top) return;
+    if ((const u8 *)top - (const u8 *)sp > 32768) top = (const u32 *)((const u8 *)sp + 32768);
+    len += (size_t)snprintf(line + len, sizeof(line) - len, "lr ");
+    if (mg_host_module_at(r[14], module, sizeof(module), &base))
+        len += (size_t)snprintf(line + len, sizeof(line) - len, "%s+0x%x", module, (unsigned)((r[14] & ~1u) - base));
+    for (w = sp; w < top && found < 28 && len < sizeof(line) - 160; w++) {
+        u32 v = *w;
+        const u16 *h;
+        MEMORY_BASIC_INFORMATION mi;
+        if (!(v & 1) || v < 0x10000) continue;
+        h = (const u16 *)(DWORD_PTR)((v & ~1u) - 4);
+        if (!VirtualQuery(h, &mi, sizeof(mi)) || mi.State != MEM_COMMIT || !(mi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            continue;
+        /* BL/BLX imm: F000-F7FF then D000/C000-type halfword; BLX reg: 47xx (bit 7 set) in the halfword before. */
+        if (!(((h[0] & 0xf800) == 0xf000 && (h[1] & 0xc000) == 0xc000) || (h[1] & 0xff87) == 0x4780)) continue;
+        if (!mg_host_module_at(v, module, sizeof(module), &base)) continue;
+        len += (size_t)snprintf(line + len, sizeof(line) - len, " < %s+0x%x", module, (unsigned)((v & ~1u) - base));
+        if (mg_host_export_near(v, ex, sizeof(ex), &at) && (v & ~1u) - (at & ~1u) < 0x4000)
+            len += (size_t)snprintf(line + len, sizeof(line) - len, " (%s+0x%x)", ex, (unsigned)((v & ~1u) - (at & ~1u)));
+        found++;
+    }
+    mg_warn("host: the view's change was asked for by: %s", line);
+}
+#endif
+
 /*
  * CoreUIComponents.dll keeps a state for each view (0 to 8, in a field at +0x12c of its object) and changes it in one
  * function, which checks every change: one it does not allow ends the process on the spot, by writing to address 0
@@ -7215,6 +7255,7 @@ bool mg_host_repair_known_fault(mg_fault *f)
         mg_warn("host: CoreUIComponents.dll would have ended the process over a change of a view's state from %u to %u "
                 "(at +0x%x): the change is left out instead (%ld so far)",
                 (unsigned)r[5], (unsigned)r[7], (unsigned)(pc - base), (long)n);
+    if (n <= 2) log_ui_callers(r);
     mg_fault_resume_at(f, (start + EPILOGUE) | 1);
     return true;
 #else

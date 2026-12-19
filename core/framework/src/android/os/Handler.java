@@ -47,17 +47,18 @@ public class Handler {
             r.run();
             return true;
         }
-        Message m = Message.obtain(this, r);
-        return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms));
+        return sendMessageDelayed(Message.obtain(this, r), ms);
     }
-    public final boolean postDelayed(Runnable r, Object token, long ms) { Message m = Message.obtain(this, r); m.obj = token; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
-    public final boolean postAtTime(Runnable r, long uptime) { return mQueue.enqueue(Message.obtain(this, r), uptime); }
+    public final boolean postDelayed(Runnable r, Object token, long ms) { Message m = Message.obtain(this, r); m.obj = token; return sendMessageDelayed(m, ms); }
+    public final boolean postAtTime(Runnable r, long uptime) { return sendMessageAtTime(Message.obtain(this, r), uptime); }
     public final boolean postAtFrontOfQueue(Runnable r) { return mQueue.enqueue(Message.obtain(this, r), 0); }
     public final boolean sendMessage(Message m) { return sendMessageDelayed(m, 0); }
     public final boolean sendEmptyMessage(int what) { return sendMessage(Message.obtain(this, what)); }
     public final boolean sendEmptyMessageDelayed(int what, long ms) { return sendMessageDelayed(Message.obtain(this, what), ms); }
-    public final boolean sendMessageDelayed(Message m, long ms) { m.target = this; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
-    public final boolean sendMessageAtTime(Message m, long uptime) { m.target = this; return mQueue.enqueue(m, uptime); }
+    // As on Android, every send and post that is not to the front of the queue goes through sendMessageAtTime, which an app's
+    // Handler may override (TikTok's privacy hooks do: Helios's BPEA wraps it).
+    public final boolean sendMessageDelayed(Message m, long ms) { return sendMessageAtTime(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
+    public boolean sendMessageAtTime(Message m, long uptime) { m.target = this; return mQueue.enqueue(m, uptime); }
     public final void removeCallbacks(Runnable r) { mQueue.remove(this, r, 0, false, null); }
     public final void removeCallbacks(Runnable r, Object token) { mQueue.remove(this, r, 0, false, token); }
     public final void removeMessages(int what) { mQueue.remove(this, null, what, true, null); }
@@ -76,7 +77,7 @@ public class Handler {
     private static Handler sMain;
     public static synchronized Handler getMain() { if (sMain == null) sMain = new Handler(Looper.getMainLooper()); return sMain; }
     public static Handler mainIfNull(Handler h) { return h != null ? h : getMain(); }
-    public final boolean postAtTime(Runnable r, Object token, long uptime) { Message m = Message.obtain(this, r); m.obj = token; return mQueue.enqueue(m, uptime); }
+    public final boolean postAtTime(Runnable r, Object token, long uptime) { Message m = Message.obtain(this, r); m.obj = token; return sendMessageAtTime(m, uptime); }
     public final boolean postDelayed(Runnable r, int what, long ms) { Message m = Message.obtain(this, r); m.what = what; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
     public final boolean sendEmptyMessageAtTime(int what, long uptime) { return sendMessageAtTime(Message.obtain(this, what), uptime); }
     public final boolean sendMessageAtFrontOfQueue(Message m) { m.target = this; return mQueue.enqueue(m, 0); }

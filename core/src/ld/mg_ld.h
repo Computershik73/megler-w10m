@@ -201,6 +201,8 @@ const void *mg_ld_find_eh_frame_hdr(mg_addr pc, const u8 **lo, const u8 **hi);
  * system's own (libc.so, liblog.so: the shims) are one for both.
  */
 void mg_ld_add_runtime_dir(const char *dir);
+/* Whether a runtime folder (mg_ld_add_runtime_dir) has a library of this name. */
+bool mg_ld_has_runtime_lib(const char *name);
 mg_lib *mg_ld_load_runtime(const char *name);
 /*
  * One of the app's libraries loaded into a range the app has reserved (android_dlopen_ext with ANDROID_DLEXT_RESERVED_ADDRESS,

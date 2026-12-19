@@ -84,8 +84,8 @@ public abstract class Layout {
         while (e > s) { char c = mText.charAt(e - 1); if (c == '\n') { e--; continue; } if (c != ' ' && c != '\t') break; e--; }
         return e;
     }
-    public final int getLineBottom(int line) { return getLineTop(line + 1); }
-    public final int getLineBottom(int line, boolean includeSpacing) { return getLineTop(line + 1); }
+    public int getLineBottom(int line) { return getLineTop(line + 1); }
+    public int getLineBottom(int line, boolean includeSpacing) { return getLineTop(line + 1); }
     public final int getLineBaseline(int line) { return getLineTop(line + 1) - getLineDescent(line); }
     public final int getLineAscent(int line) { return getLineTop(line) - (getLineTop(line + 1) - getLineDescent(line)); }
     public int getLineForVertical(int v) {

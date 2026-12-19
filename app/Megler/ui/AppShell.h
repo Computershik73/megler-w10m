@@ -59,6 +59,8 @@ public:
     /// A running app's own window is what the page shows now (the player, once the app's first picture has come): no screen
     /// saver over it (ui/ScreenSaver.h), what an app shows being its own business.
     virtual bool showsAppWindow() { return false; }
+    /// An app is starting on this page, its first picture yet to come: the screen saver waits for it (AppShell::updateScreenSaver).
+    virtual bool startingApp() { return false; }
     /// Every poll while visible, and right after being shown.
     virtual void refresh() {}
     virtual void appeared() {}

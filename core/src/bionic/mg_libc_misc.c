@@ -13,7 +13,7 @@
 
 #include "mg_fd.h"
 
-long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout);
+long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout, volatile i32 *addr2, int val3);
 
 /* ---------------------------------------------------------------- process */
 
@@ -781,6 +781,17 @@ static unsigned long g_getauxval(unsigned long type)
  * Advanced's libgojni.so (Go 1.27.2) asked as it started, and "syscall(172) is not supported" was all the log said of it
  * (package 669).
  */
+/*
+ * unshare: a new namespace for the process, which an app's process (no CAP_SYS_ADMIN) is refused, EPERM. ART's exec_utils
+ * links it (the child it forks for dex2oat); nothing here forks.
+ */
+static int g_unshare(int flags)
+{
+    (void)flags;
+    mg_set_errno(GE_PERM);
+    return -1;
+}
+
 static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c, unsigned long d)
 {
     (void)b; (void)c; (void)d;
@@ -1007,7 +1018,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
     case 224: return mg_gthread_self()->tid;                               /* gettid */
-    case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d);   /* futex */
+    case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);   /* futex */
     case 263: return ((gettime_fn)mg_bionic_find("clock_gettime"))((int)a, (void *)(mg_addr)b);          /* clock_gettime */
     case 192: return (long)(mg_addr)mg_g_mmap2((void *)(mg_addr)a, (size_t)b, (int)c, (int)d, (int)e, (u32)f);   /* mmap2 */
     case 91: return ((munmap_fn)mg_bionic_find("munmap"))((void *)(mg_addr)a, (size_t)b);                         /* munmap */
@@ -2526,6 +2537,9 @@ int mg_signal_send(mg_gthread *t, int sig)
         mg_trace("signal %d sent to thread %d, which blocks it: it waits", sig, (int)t->tid);
         sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
         mg_fd_signals_changed();
+        /* A thread in sigwait waits for it so: told, as one parked anywhere is (it looks again and parks again). */
+        mg_atomic_add(&t->sig_park, 1);
+        mg_futex_wake(&t->sig_park, true);
         if (sig_blocked_by(t, sig) || g_sigs[sig].handler <= 1) return 0;
         /* (Unblocked meanwhile, its handler to run: told as below.) */
         if (t == mg_gthread_self()) {
@@ -2846,7 +2860,35 @@ static int g_pause(void)
     gulong blocked = mg_gthread_self()->sig_blocked;
     return g_sigsuspend(&blocked);
 }
-static int g_sigwait(const gulong *set, int *sig) { (void)set; (void)sig; mg_set_errno(GE_INVAL); return GE_INVAL; }
+/*
+ * sigwait: takes one of the signals in `set` (which the thread blocks) as it waits for the thread or the process, and
+ * waits until one is sent. Its error is its result, errno left alone. ART's signal catcher (signal_set.h) waits so for
+ * SIGQUIT and SIGUSR1 from its first moment; it answered EINVAL, and ART ended ("sigwait failed").
+ */
+static int g_sigwait(const gulong *set, int *sig)
+{
+    mg_gthread *t = mg_gthread_self();
+    u64 mask = set ? (u64)(u32)*set : 0;
+    i32 info[4];
+    if (!mask) return GE_INVAL;
+    for (;;) {
+        i32 park = t->sig_park;
+        if (mg_signal_take(mask, info)) {
+            if (sig) *sig = info[0];
+            return 0;
+        }
+        if (mg_signals_ready(t)) {
+            mg_signals_check();
+            continue;
+        }
+        mg_atomic_xchg(&t->waiting, 1);
+        if (!mg_signal_waiting(mask)) {
+            mg_thread_wait_say("sigwait");
+            mg_futex_wait(&t->sig_park, park, 0);
+        }
+        mg_atomic_xchg(&t->waiting, 0);
+    }
+}
 
 typedef struct g_stack_t {
     void *sp;
@@ -3736,7 +3778,7 @@ const mg_sym mg_tab_misc[] = {
     M("__system_property_read", g_property_read), M("__system_property_read_callback", g_property_read_callback),
     M("__system_property_set", g_property_set),
     M("__system_property_foreach", g_property_foreach), M("__system_property_find_nth", mg_sysprop_find_nth),
-    M("getauxval", g_getauxval), M("prctl", g_prctl), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
+    M("getauxval", g_getauxval), M("prctl", g_prctl), M("unshare", g_unshare), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
     M("openlog", g_openlog), M("closelog", g_closelog), M("setlogmask", g_setlogmask), M("syslog", g_syslog), M("vsyslog", g_vsyslog),
     M("process_vm_readv", g_process_vm_readv), M("process_vm_writev", g_process_vm_writev),
     M("getrlimit", g_getrlimit), M("getrlimit64", g_getrlimit64), M("setrlimit", g_setrlimit), M("setrlimit64", g_setrlimit64),

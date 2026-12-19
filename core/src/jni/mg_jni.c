@@ -1,3 +1,4 @@
+#include "../artvm/mg_artvm.h"
 #include "mg_jni.h"
 
 #include <stdio.h>
@@ -189,7 +190,11 @@ static mg_jobj *mirror_of(mg_jclass *c)
 /* Whether the runtime answers for the class: a DEX file defines it. */
 static bool is_real(const mg_jclass *c) { return c && c->dvm && !c->foreign; }
 
-mg_jobj *mg_jni_class_object(const char *name) { return mirror_of(mg_jni_class(name, NULL)); }
+mg_jobj *mg_jni_class_object(const char *name)
+{
+    MG_ART_ROUTE(mg_artvm_class_object(name));
+    return mirror_of(mg_jni_class(name, NULL));
+}
 
 const char *mg_jni_class_name(const mg_jobj *o)
 {
@@ -232,11 +237,16 @@ static mg_jobj *new_obj(int kind, mg_jclass *cls)
     return o;
 }
 
-mg_jobj *mg_jni_new_object(const char *cls) { return new_obj(MG_J_OBJECT, mg_jni_class(cls, NULL)); }
+mg_jobj *mg_jni_new_object(const char *cls)
+{
+    MG_ART_ROUTE(mg_artvm_alloc_object(cls));
+    return new_obj(MG_J_OBJECT, mg_jni_class(cls, NULL));
+}
 
 mg_jobj *mg_jni_new_string(const char *utf8)
 {
     mg_jobj *o;
+    MG_ART_ROUTE(mg_artvm_new_string(utf8));
     if (!utf8) return NULL;
     if (g_dvm.running) return mg_dvm_new_string(utf8);
     o = new_obj(MG_J_STRING, mg_jni_class("java/lang/String", NULL));
@@ -246,6 +256,7 @@ mg_jobj *mg_jni_new_string(const char *utf8)
 
 const char *mg_jni_string(mg_jobj *s)
 {
+    MG_ART_ROUTE(mg_artvm_string_utf8(s));
     if (!s || s->kind != MG_J_STRING) return NULL;
     /* The runtime's strings are UTF-16; their UTF-8 is made when first asked for and kept. */
     return s->u.str.utf8 || !s->dvm ? s->u.str.utf8 : mg_dvm_string_utf8(s);
@@ -287,6 +298,7 @@ mg_jobj *mg_jni_new_prim_array(char etype, u32 len)
 {
     char name[3] = { '[', etype, 0 };
     mg_jobj *o;
+    MG_ART_ROUTE(mg_artvm_new_array(name, (i32)len));
     if (g_dvm.running) {
         const int k = prim_index(etype);
         mg_dvm_class *c = k >= 0 ? g_prim_arrays[k] : NULL;
@@ -312,6 +324,8 @@ void mg_jni_unref(mg_jobj *o)
 {
     u32 i;
     int k;
+    /* (ART's handles are let go of when unused: artvm/mg_artvm.c.) */
+    MG_ART_ROUTE_VOID((void)o);
     if (!o || o->permanent) return;
     if (mg_atomic_add(&o->refs, -1) > 0) return;
     /* Strings and arrays are made and dropped all the time; plain objects are few and may be kept by C code that never took a reference. */
@@ -333,6 +347,7 @@ void mg_jni_unref(mg_jobj *o)
 void mg_jni_throw(const char *cls, const char *msg)
 {
     mg_jobj *e;
+    MG_ART_ROUTE_VOID(mg_artvm_throw_msg(cls, msg ? msg : ""));
     if (g_dvm.running && is_real(mg_jni_class(cls, NULL))) {
         /* One of the runtime's own exception classes: made as bytecode makes it, constructor and all. */
         mg_dvm_throw(cls, "%s", msg ? msg : "");
@@ -690,8 +705,10 @@ static jfield *get_field(mg_jclass *cls, const char *name, const char *sig, bool
 void mg_jni_set_static(const char *cls, const char *name, char kind, mg_jvalue v)
 {
     char sig[2] = { kind, 0 };
-    mg_jclass *c = mg_jni_class(cls, NULL);
+    mg_jclass *c;
     jfield *f;
+    MG_ART_ROUTE_VOID(mg_artvm_set_static(cls, name, v));
+    c = mg_jni_class(cls, NULL);
     if (is_real(c)) {
         mg_dvm_set_static(cls, name, v);
         return;
@@ -751,6 +768,7 @@ static mg_jvalue *instance_slot(mg_jobj *o, const jfield *f)
 void mg_jni_set_field(mg_jobj *o, const char *name, char kind, mg_jvalue v)
 {
     char sig[2] = { kind, 0 };
+    MG_ART_ROUTE_VOID(mg_artvm_set_field(o, name, v));
     if (!o || !o->cls) return;
     if (is_real(o->cls)) mg_dvm_set_field(o, name, v);
     else *instance_slot(o, get_field(o->cls, name, sig, false)) = v;
@@ -761,6 +779,12 @@ mg_jvalue mg_jni_get_field(mg_jobj *o, const char *name)
     mg_jvalue none;
     int i;
     none.j = 0;
+#if MG_ARCH_ARM32
+    if (mg_artvm_routed()) {
+        if (o) mg_artvm_get_field(o, name, &none);
+        return none;
+    }
+#endif
     if (!o) return none;
     if (is_real(o->cls)) {
         mg_dvm_get_field(o, name, &none);
@@ -773,6 +797,13 @@ mg_jvalue mg_jni_get_field(mg_jobj *o, const char *name)
 
 bool mg_jni_exception_clear(void)
 {
+#if MG_ARCH_ARM32
+    if (mg_artvm_routed()) {
+        bool was = mg_artvm_pending() != NULL;
+        mg_artvm_clear_pending();
+        return was;
+    }
+#endif
     bool was = pending() != NULL;
     set_pending(NULL);
     return was;
@@ -2358,10 +2389,22 @@ static mg_jobj *j_NewDirectByteBuffer(JNIEnvP e, void *address, i64 capacity)
     o->native = b;
     return o;
 }
-mg_jobj *mg_jni_new_direct_buffer(void *address, i64 capacity) { return j_NewDirectByteBuffer(NULL, address, capacity); }
+mg_jobj *mg_jni_new_direct_buffer(void *address, i64 capacity)
+{
+    MG_ART_ROUTE(mg_artvm_new_direct_buffer(address, capacity));
+    return j_NewDirectByteBuffer(NULL, address, capacity);
+}
 
 mg_jobj *mg_jni_new_object_array(const char *element_class, u32 len)
 {
+#if MG_ARCH_ARM32
+    if (mg_artvm_routed()) {
+        char *name = element_class[0] == '[' ? mg_sprintf("[%s", element_class) : mg_sprintf("[L%s;", element_class);
+        mg_jobj *a = mg_artvm_new_array(name, (i32)len);
+        free(name);
+        return a;
+    }
+#endif
     return j_NewObjectArray(NULL, (i32)len, mg_jni_class_object(element_class), NULL);
 }
 
@@ -2717,6 +2760,7 @@ static MG_THREAD_LOCAL void **t_env;
 
 void *mg_jni_env(void)
 {
+    MG_ART_ROUTE(mg_artvm_env());
     void **env = t_env;
     if (!env) {
         env = (void **)mg_alloc(sizeof(void *));
@@ -2732,7 +2776,11 @@ void *mg_jni_env(void)
     }
     return env;
 }
-void *mg_jni_vm(void) { return &g_vm; }
+void *mg_jni_vm(void)
+{
+    MG_ART_ROUTE(mg_artvm_vm());
+    return &g_vm;
+}
 
 /*
  * Threads. A thread Java started, and every thread this layer runs the app

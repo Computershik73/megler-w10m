@@ -6,6 +6,7 @@
  * heap (mg_dvm_heap.c) that lives as long as the process; docs/JAVA.md has the
  * collector's design, and everything here goes through alloc_raw.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
 
@@ -517,6 +518,7 @@ mg_jobj *mg_dvm_alloc_array(mg_dvm_class *array_class, i32 len)
 
 mg_jobj *mg_dvm_new_array(const char *array_class, i32 len)
 {
+    MG_ART_ROUTE(mg_artvm_new_array(array_class, len));
     mg_dvm_class *c = array_class[0] == '[' ? mg_dvm_find_class(array_class) : NULL;
     if (!c) {
         if (array_class[0] != '[') mg_dvm_throw("java/lang/IllegalArgumentException", "%s is not an array class", array_class);
@@ -548,7 +550,11 @@ static mg_jobj *alloc_string_in(const u16 *chars, i32 len, bool fixed)
 
 mg_jobj *mg_dvm_alloc_string(const u16 *chars, i32 len) { return alloc_string_in(chars, len, false); }
 
-mg_jobj *mg_dvm_new_string_utf16(const u16 *chars, i32 len) { return mg_dvm_alloc_string(chars, len); }
+mg_jobj *mg_dvm_new_string_utf16(const u16 *chars, i32 len)
+{
+    MG_ART_ROUTE(mg_artvm_new_string_utf16(chars, len));
+    return mg_dvm_alloc_string(chars, len);
+}
 
 /* Standard UTF-8 to UTF-16, four-byte sequences becoming surrogate pairs. `out` NULL: only counts. Bad bytes become U+FFFD. */
 static i32 utf8_to_utf16(const char *s, u16 *out)
@@ -582,6 +588,7 @@ static i32 utf8_to_utf16(const char *s, u16 *out)
 
 mg_jobj *mg_dvm_new_string(const char *utf8)
 {
+    MG_ART_ROUTE(mg_artvm_new_string(utf8));
     mg_jobj *s;
     if (!utf8) return NULL;
     s = mg_dvm_alloc_string(NULL, utf8_to_utf16(utf8, NULL));
@@ -591,6 +598,7 @@ mg_jobj *mg_dvm_new_string(const char *utf8)
 
 const u16 *mg_dvm_string_utf16(mg_jobj *s, i32 *len)
 {
+    MG_ART_ROUTE(mg_artvm_string_utf16(s, len));
     if (!s || s->kind != MG_J_STRING) {
         if (len) *len = 0;
         return NULL;
@@ -601,6 +609,7 @@ const u16 *mg_dvm_string_utf16(mg_jobj *s, i32 *len)
 
 const char *mg_dvm_string_utf8(mg_jobj *s)
 {
+    MG_ART_ROUTE(mg_artvm_string_utf8(s));
     const u16 *u;
     char *out;
     size_t k = 0;
@@ -1694,14 +1703,36 @@ bool mg_dvm_monitor_notify(mg_jobj *o, bool all)
 
 /* --------------------------------------------------------------- exceptions */
 
-void mg_dvm_throw_object(mg_jobj *e) { mg_dvm_self()->pending = e; }
-mg_jobj *mg_dvm_pending(void) { return mg_dvm_self()->pending; }
-void mg_dvm_clear_pending(void) { mg_dvm_self()->pending = NULL; }
+void mg_dvm_throw_object(mg_jobj *e)
+{
+    MG_ART_ROUTE_VOID(mg_artvm_throw_object(e));
+    mg_dvm_self()->pending = e;
+}
+mg_jobj *mg_dvm_pending(void)
+{
+    MG_ART_ROUTE(mg_artvm_pending());
+    return mg_dvm_self()->pending;
+}
+void mg_dvm_clear_pending(void)
+{
+    MG_ART_ROUTE_VOID(mg_artvm_clear_pending());
+    mg_dvm_self()->pending = NULL;
+}
 
 bool mg_dvm_throw(const char *cls, const char *fmt, ...)
 {
     mg_dvm_class *c;
     char msg[600];
+#if MG_ARCH_ARM32
+    if (mg_artvm_routed()) {
+        va_list ap;
+        bool r;
+        va_start(ap, fmt);
+        r = mg_artvm_throw_fmt(cls, fmt, ap);
+        va_end(ap);
+        return r;
+    }
+#endif
     msg[0] = 0;
     if (fmt) {
         va_list ap;
@@ -1823,6 +1854,7 @@ static mg_jobj *cause_of(mg_jobj *e)
 
 const char *mg_dvm_describe_pending(char *buf, size_t n)
 {
+    MG_ART_ROUTE(mg_artvm_describe_pending(buf, n));
     mg_jobj *e = mg_dvm_self()->pending;
     const char *msg;
     size_t k = 0;
@@ -1899,6 +1931,7 @@ static size_t append_frames(char *buf, size_t n, size_t k, const i64 *v, i32 fra
 
 int mg_dvm_pending_stack(char *buf, size_t n)
 {
+    MG_ART_ROUTE((int)strlen(mg_artvm_describe_pending(buf, n)));
     const i64 *v;
     i32 frames;
     if (n) buf[0] = 0;
@@ -1909,6 +1942,7 @@ int mg_dvm_pending_stack(char *buf, size_t n)
 
 size_t mg_dvm_pending_stacks(char *buf, size_t n)
 {
+    MG_ART_ROUTE(strlen(mg_artvm_describe_pending(buf, n)));
     mg_jobj *e = mg_dvm_self()->pending;
     const i64 *v;
     i32 frames, depth;

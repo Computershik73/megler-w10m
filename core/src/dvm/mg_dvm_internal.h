@@ -774,6 +774,7 @@ int mg_dvm_dex_process_scope(mg_dvm_dex *d);
 bool mg_dvm_scope_child(int scope, int *parent, bool *own_first);
 /* The service scope a scope is under: itself for a service's, a child's parent's root, 0 for the app's. */
 int mg_dvm_scope_root(int scope);
+int mg_dvm_art_scope_of_loader(mg_jobj *loader);
 /* The linker's scope for a class scope's native code: its own, an isolated split's that of the scope it is under (mg_dvm_art.c). */
 int mg_dvm_library_scope(int scope);
 mg_jobj *mg_dvm_scope_loader(int scope);
@@ -1516,6 +1517,8 @@ bool mg_dvm_boot_string_init(const char *sig, const mg_jvalue *args, mg_jobj **o
 bool mg_dvm_art_start(void);
 /* mg_dvm_art_reflect.c: java.lang.reflect and what of java.lang.Class is about members. */
 void mg_dvm_art_reflect_start(void);
+/* Megler's natives for libcore's classes that an app's process needs under ART too (mg_dvm_art.c, k_art_on_art). */
+void mg_dvm_art_register_on_art(void);
 /* mg_dvm_art_host.c: the few natives of libcore's own libraries that are done here, for where those libraries cannot run. */
 void mg_dvm_art_host_start(void);
 
