@@ -201,11 +201,43 @@ NSDictionary *MGBundleUnpack(NSString *bundle, NSString *apk, void (^progress)(d
                                                  [[langs componentsJoinedByString:@","] UTF8String], unpack_progress, (__bridge void *)progress));
 }
 
+/*
+ * A report as the core made it for the APK as it is now, kept on disk (<data>/reports): the library reads every APK's at
+ * each start, and Google Play services' and Play Store's take reading 24 and 59 MB of DEX -- on an iPad 2 the library
+ * itself, with them, was ended by iOS for want of memory (150 MB, 2026-12-19). Good while the APK (its size and time), its
+ * splits and Megler's build are the same.
+ */
+static NSString *report_key(NSString *path, NSString *splits)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *a = [fm attributesOfItemAtPath:path error:NULL], *b = splits ? [fm attributesOfItemAtPath:splits error:NULL] : nil;
+    if (!a) return nil;
+    return [NSString stringWithFormat:@"%@|%llu|%.0f|%.0f|%@", path, a.fileSize, a.fileModificationDate.timeIntervalSince1970,
+                                      b.fileModificationDate.timeIntervalSince1970, [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?"];
+}
+
+static NSString *report_file(NSString *path)
+{
+    return [[MGDataFolder() stringByAppendingPathComponent:@"reports"]
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"%08lx.json", (unsigned long)[path hash]]];
+}
+
 NSDictionary *MGApkReport(NSString *path)
 {
-    NSString *splits = MGSplitsFolder(path);
-    if (splits) return json_taken((char *)(uintptr_t)MGCALL2(megler_apk_report_splits, [path fileSystemRepresentation], [splits fileSystemRepresentation]));
-    return json_taken((char *)(uintptr_t)MGCALL1(megler_apk_report, [path fileSystemRepresentation]));
+    NSString *splits = MGSplitsFolder(path), *key = report_key(path, splits), *file = report_file(path);
+    NSDictionary *kept = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] ?: [NSData data] options:0 error:NULL];
+    NSDictionary *report;
+    if (key && [kept isKindOfClass:[NSDictionary class]] && [kept[@"key"] isEqual:key] && [kept[@"report"] isKindOfClass:[NSDictionary class]])
+        return kept[@"report"];
+    if (splits) report = json_taken((char *)(uintptr_t)MGCALL2(megler_apk_report_splits, [path fileSystemRepresentation], [splits fileSystemRepresentation]));
+    else report = json_taken((char *)(uintptr_t)MGCALL1(megler_apk_report, [path fileSystemRepresentation]));
+    if (key && report) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:@{ @"key": key, @"report": report } options:0 error:NULL];
+        [[NSFileManager defaultManager] createDirectoryAtPath:[file stringByDeletingLastPathComponent] withIntermediateDirectories:YES
+                                                   attributes:nil error:NULL];
+        [data writeToFile:file atomically:YES];
+    }
+    return report;
 }
 
 UIImage *MGApkIcon(NSString *path)

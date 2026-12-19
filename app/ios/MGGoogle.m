@@ -191,6 +191,11 @@ static void update_from_megler(void (^reload)(void))
             NSArray *have = library[pair[0]];
             long long mine;
             if (!have || [have[2] boolValue] || !MGBundledApk(pair[1])) continue;
+            /* (The same file as Megler's -- as a rule the library's is its copy -- needs no version read: a report of Google
+               Play services reads 24 MB of DEX.) */
+            if ([[[NSFileManager defaultManager] attributesOfItemAtPath:have[0] error:NULL] fileSize] ==
+                [[[NSFileManager defaultManager] attributesOfItemAtPath:MGBundledApk(pair[1]) error:NULL] fileSize])
+                continue;
             mine = bundled_version(pair[1]);
             if (mine <= [have[1] longLongValue]) continue;
             MGLog(@"google: Update All: %@ %lld in the library, %lld in this Megler: made this Megler's", pair[0], [have[1] longLongValue], mine);
