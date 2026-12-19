@@ -901,6 +901,7 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
     const uint64_t copying = qpcNow();
 #if MG_MOBILE_GRAPHICS
     context_->CopyResource(backBuffer_.get(), target_.get());
+    markShown();
     const uint64_t presenting = qpcNow();
     // (The flag fail-present: Present is not called, and taken as refused -- what the player does with pictures that come
     // and cannot be shown.)
@@ -993,6 +994,9 @@ void WindowHost::checkGpu() {
 #endif
 }
 
+// (Issued before the Present, which hands it to the graphics processor with the picture: issued after it, it waited in the
+// context until something flushed it -- often the next Present, after the look at it -- and the line said the processor had
+// not finished the picture before at 101 of 121 pictures while Facebook's feed was flung on the HP Elite x3, behind or not.)
 void WindowHost::markShown() {
     if (queryFailed_ || !device_ || !context_) return;
     if (!doneQuery_) {
@@ -1388,6 +1392,7 @@ void WindowHost::showBackBuffer() {
         if (!path.empty()) writeScreenshot(path, backBuffer_.get());
     }
     checkGpu();
+    markShown();
     const uint64_t presenting = qpcNow();
 #if MG_MOBILE_GRAPHICS
     const HRESULT hr = failPresent_ ? DXGI_ERROR_INVALID_CALL : swapChain_->Present(1, 0);

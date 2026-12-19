@@ -106,6 +106,16 @@ MG_HOSTAPI void *mg_mem_alloc(size_t size);
  * cannot, and mg_mem_alloc's memory is had instead. Released with mg_mem_release.
  */
 MG_HOSTAPI void *mg_mem_alloc_watched(size_t size);
+/*
+ * mg_mem_alloc's memory (mg_mem_alloc_watched's, `watched`) of 1 MB or more at the bottom of the smallest free stretch of
+ * addresses that holds it, the largest stretch left out (host/mg_host_win32.c, "the smallest free stretch first"): on a
+ * 32-bit Windows process, for what is made a megabyte at a time and lasts, the Java heap's arenas, which Windows would put
+ * at the bottom of the largest. NULL where nothing but the largest holds it, on a 64-bit host and on POSIX (whose space is
+ * not walked): the caller makes it as before. Released with mg_mem_release.
+ */
+MG_HOSTAPI void *mg_mem_alloc_fit(size_t size, bool watched);
+/* For the tests: the free stretches looked at only within [lo, hi), on any host (NULL, NULL: the whole space, a 32-bit host's alone), and those known forgotten. */
+MG_HOSTAPI void mg_mem_fit_window(void *lo, void *hi);
 /* Why the host's last call on this thread failed, as the host numbers it (GetLastError, errno): for the log. */
 MG_HOSTAPI u32 mg_host_last_error(void);
 /*
@@ -114,6 +124,12 @@ MG_HOSTAPI u32 mg_host_last_error(void);
  * `reset`: the watch started again for them. Pages of MG_PAGE bytes.
  */
 MG_HOSTAPI int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset);
+/*
+ * Every processor that runs a thread of this process made to finish the stores it has under way (Windows'
+ * FlushProcessWriteBuffers): a store a thread made before a watch was started again, still on its way to memory then, is
+ * seen by whoever reads after this. False where the host has no such call (nothing was done).
+ */
+MG_HOSTAPI bool mg_mem_flush_writes(void);
 
 /*
  * Memory that several mappings show at once: a section (a pagefile-backed file mapping on Windows, a memfd on Linux), the
@@ -223,8 +239,38 @@ MG_HOSTAPI u32 mg_thread_id(const mg_thread *t);
  */
 MG_HOSTAPI void mg_thread_runs_app_code(void);
 /* A thread's priority among the process's: -2 lowest, -1 below normal (an app's own, giving way to the shell's), 0 normal,
-   1 above normal, 2 highest; t NULL for the caller. False where the host has no such priorities. */
+   1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
+   processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/*
+ * The watch of starved threads (Windows; nothing elsewhere): every 25 ms, an app's thread (mg_thread_runs_app_code) at
+ * normal priority or below that has not run for `after_ns` though it is in none of the layer's waits -- ready, and every
+ * core taken by threads above it, which Windows' strict priorities let run first for as long as they are ready -- is lifted
+ * above normal (no more at once than there are cores) until it has run, then put back where it was asked to be. Linux's
+ * scheduler gives a thread of a higher nice value a share, never nothing; Windows lifts a starved thread only after about
+ * four seconds. Started once; it also counts what runs at each priority (mg_thread_ran_by_priority).
+ */
+MG_HOSTAPI void mg_thread_watch_starved(u64 after_ns);
+/* A thread an app's thread has just started (Java's start(), pthread_create) is an app's thread for the watch from the
+   start, before it has run any of its own code: a new thread runs at normal until then, and may wait as long for a core. */
+MG_HOSTAPI void mg_thread_set_app(mg_thread *t);
+/* A thread's level (mg_thread_set_priority's) as last asked -- 0 for one never asked, which runs at Windows' default,
+   normal -- and how many times the watch has lifted it; t NULL for the caller. */
+MG_HOSTAPI int mg_thread_priority(mg_thread *t, u32 *lifts);
+/*
+ * The processor's cycles the threads mg_thread_start started have run, by the level they ran at as the watch saw them --
+ * [0] to [5] for -2 (lowest) to 3 (time-critical), [6] lifted by the watch -- since it began, as the watch counts them
+ * (each thread not in one of the layer's waits read every 25 ms). False, and zeros, where it does not run.
+ */
+#define MG_PRIO_RAN 7
+MG_HOSTAPI bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN]);
+/*
+ * How many times a thread holding one of the layer's locks (mg_lock) was lifted to the level of a thread above it that
+ * waited for the lock, since the process started (Windows; 0 elsewhere): see mg_lock_acquire in mg_host_win32.c.
+ */
+MG_HOSTAPI u32 mg_thread_lock_lifts(void);
+/* The machine's processor time since it started, every core's: idle, and in all (idle included), ns. False where unknown. */
+MG_HOSTAPI bool mg_machine_cpu_ns(u64 *idle, u64 *all);
 /* The calling thread, however it was started; lives as long as the process. */
 MG_HOSTAPI mg_thread *mg_thread_current(void);
 /* The processor time a thread has used, user and kernel, in nanoseconds; the calling thread's when `t` is NULL. 0 when unknown. */
@@ -252,6 +298,15 @@ MG_HOSTAPI u64 mg_process_cpu_ns(void);
  */
 MG_HOSTAPI void mg_thread_set_interrupt(void (MG_HOSTCB *fn)(void), bool (MG_HOSTCB *in_guest_code)(mg_addr pc));
 MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
+/*
+ * The same, `fn` run on the stack [stack_lo, stack_hi) -- the thread's alternate signal stack (sigaltstack), where the
+ * guest's handler asked for it (SA_ONSTACK) -- unless the thread is on that stack already, where it lands below its sp as
+ * mg_thread_interrupt has it land. As Linux sets up a signal's frame. Nothing of the landing then goes below the stack the
+ * thread was on: a goroutine's of Go's, two to eight kilobytes cut from its heap, had the landing's frames, the handler's
+ * and the dispatch of the landing's exception written below it. On the POSIX host, whose interruption is a signal of its
+ * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
+ */
+MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -300,6 +355,11 @@ typedef struct mg_thread_regs {
     int n_was;
     mg_addr was[32];
     /*
+     * And its stack pointer, 0 for none: an interruption that landed on the thread's alternate signal stack
+     * (mg_thread_interrupt_on) has its sp there, and what the interrupted code holds on its own stack is from was_sp up.
+     */
+    mg_addr was_sp;
+    /*
      * Where Windows stopped it: 1 in the kernel (a system call under way, an exception's dispatch), 0 in user mode, -1 where
      * the host does not say (Windows on ARM32, which is not asked: see mg_host_win32.c, ASK_WHERE_STOPPED; POSIX).
      */
@@ -335,9 +395,10 @@ MG_HOSTAPI void mg_thread_set_x18_report(void (MG_HOSTCB *fn)(mg_addr pc, mg_add
 MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
 /*
  * For the processor's profile (run/mg_cpu.c), which follows every thread the layer started:
- *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now, with the list's lock held: it may stop
- *                        the thread (mg_thread_suspend) and read it, and takes no other lock -- a thread that starts or ends
- *                        meanwhile waits for the list. The calling thread among them.
+ *   mg_thread_each       `fn` for each thread mg_thread_start started that runs now: it may stop the thread
+ *                        (mg_thread_suspend) and read it. On Windows the list is held only while it is copied, and each
+ *                        thread copied is kept from ending until every `fn` has returned (a thread that ends meanwhile waits
+ *                        for that); elsewhere the list is held throughout. The calling thread among them.
  *   mg_thread_name       the name mg_thread_start was given ("" for a thread it did not start)
  *   mg_thread_waiting    whether the thread waits in one of the layer's waits now -- mg_futex_wait, mg_cond_wait and
  *                        mg_cond_wait_ns, mg_sleep_ns, mg_thread_join, a lock another thread holds (mg_lock_acquire): what
@@ -351,6 +412,32 @@ MG_HOSTAPI void mg_thread_set_end_hook(void (MG_HOSTCB *fn)(void));
 MG_HOSTAPI void mg_thread_each(void (MG_HOSTCB *fn)(mg_thread *t, void *user), void *user);
 MG_HOSTAPI const char *mg_thread_name(const mg_thread *t);
 MG_HOSTAPI bool mg_thread_waiting(const mg_thread *t);
+/*
+ * What a thread waits on in one of the layer's waits (mg_thread_waiting), as the latest of them began -- read as it is, the
+ * thread running on, for the main thread's samples (drivers/mg_java.c, "hot: the main thread in native methods"):
+ *   kind    MG_WAIT_LOCK (a lock another thread holds), _COND (a condition), _FUTEX (a word: every wait of an app's --
+ *           its mutexes, conditions, semaphores -- and the core's own on a word), _SLEEP, _JOIN; MG_WAIT_NONE when none
+ *   what    what the waiter said of the wait just before it (mg_thread_wait_say), else the lock's name (mg_lock.name: the
+ *           lock's own, or for a condition the lock it waits under), else NULL; a string that lives as long as the process
+ *   on      the lock, condition or word waited on (an address, not to be read: it may be gone)
+ *   from    the code that called the wait (its return address): a place in Megler's own code, the build's map names it
+ *   holder  for a lock, the thread that took it last -- the one that holds it, as the wait began (mg_lock.owner); for a
+ *           join, the thread joined; NULL where not known. Compared with live threads only, never read
+ * Nothing for a thread the layer did not see start (no record): false then and while it waits in none.
+ */
+enum { MG_WAIT_NONE, MG_WAIT_LOCK, MG_WAIT_COND, MG_WAIT_FUTEX, MG_WAIT_SLEEP, MG_WAIT_JOIN };
+typedef struct mg_thread_wait {
+    int kind;
+    const char *what;
+    bool said;                         /* `what` is what the waiter said (mg_thread_wait_say), not a lock's name */
+    const void *on, *from;
+    const mg_thread *holder;
+} mg_thread_wait;
+MG_HOSTAPI bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w);
+/* The calling thread's next wait is `what` (a string that lives as long as the process), for mg_thread_wait_of. */
+MG_HOSTAPI void mg_thread_wait_say(const char *what);
+/* The name of `t` (mg_thread_name) copied into `out`, if it is a thread of the list (mg_thread_each) now; false if not. */
+MG_HOSTAPI bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap);
 MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
 MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
 /*
@@ -359,10 +446,39 @@ MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
  * which GetThreadTimes, a clock tick's grain, does not say of a short run.
  */
 MG_HOSTAPI u64 mg_thread_cycles(mg_thread *t);
+/*
+ * How many times the thread has come out of the layer's waits (the outermost: a futex, a condition, a sleep, a lock another
+ * thread held, a join) since it began -- each a wake-up, which costs the processor a switch and the thread's work after it
+ * however little that is: what keeps an idle app's process busy. 0 for a thread the layer did not see start.
+ */
+MG_HOSTAPI u32 mg_thread_wakes(mg_thread *t);
 MG_HOSTAPI void mg_thread_set_leave_hook(void (MG_HOSTCB *fn)(mg_thread *t));
+/*
+ * A thread kept from ending until mg_thread_let_go -- its record, its handle and its stack stay; one that is ending waits
+ * for it -- so that another thread may stop and read it without holding the lock it was found under (a stop lasts until
+ * the thread gets a core, which a busy phone's thread below normal waits for: tens to hundreds of milliseconds). False
+ * for one that has ended (Windows: its handle gone), which is not held.
+ */
+MG_HOSTAPI bool mg_thread_hold(mg_thread *t);
+MG_HOSTAPI void mg_thread_let_go(mg_thread *t);
+/*
+ * What has held a thread up since it began (t NULL: the caller): how long it has waited in the layer's waits (as
+ * mg_thread_waiting counts them: a lock another thread holds, a condition, a futex, a sleep), and how many times other
+ * threads stopped it (mg_thread_suspend) and for how long, from the stop asked to mg_thread_resume. Zeros for a thread the
+ * layer did not see start.
+ */
+MG_HOSTAPI void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns);
 MG_HOSTAPI void mg_thread_yield(void);
 MG_HOSTAPI void mg_sleep_ns(u64 ns);
+/*
+ * Whether the system's finer timer tick (1 ms; mg_sleep_ns asks for it at the first sleep) is wanted now: Windows 10 Mobile
+ * ticks the whole phone at the finest any process asks for, a suspended one's request included. The core lets it go while
+ * the app is neither seen nor heard (mg_run_timer_check), as Android gives a background app's timers slack. Nothing elsewhere.
+ */
+MG_HOSTAPI void mg_host_timer_fine(bool want);
 MG_HOSTAPI int mg_cpu_count(void);
+/* The processor the calling thread runs on now, 0 to mg_cpu_count() - 1 (0 where the host cannot tell): sched_getcpu's. */
+MG_HOSTAPI int mg_cpu_current(void);
 #if MG_ARCH_ARM32
 /*
  * Whether the processor divides in hardware in Thumb state (SDIV, UDIV). The ARMv7 cores of Windows's phones and a
@@ -374,15 +490,21 @@ MG_HOSTAPI int mg_cpu_count(void);
 MG_HOSTAPI bool mg_cpu_arm_divide(void);
 #endif
 
+/*
+ * A lock, with the thread that took it last (`owner`, written at each taking: who holds it while it is held) and a name
+ * for the waits on it (MG_LOCK_NAMED, or set before its first use): what mg_thread_wait_of says of a wait for it.
+ */
 #if MG_HOST_WINDOWS
-typedef struct mg_lock { void *srw; } mg_lock;        /* SRWLOCK */
+typedef struct mg_lock { void *srw; const mg_thread *volatile owner; const char *name; } mg_lock;   /* SRWLOCK */
 typedef struct mg_cond { void *cv; } mg_cond;         /* CONDITION_VARIABLE */
-#define MG_LOCK_INIT { 0 }
+#define MG_LOCK_INIT { 0, 0, 0 }
+#define MG_LOCK_NAMED(n) { 0, 0, n }
 #define MG_COND_INIT { 0 }
 #else
-typedef struct mg_lock { pthread_mutex_t m; } mg_lock;
+typedef struct mg_lock { pthread_mutex_t m; const mg_thread *volatile owner; const char *name; } mg_lock;
 typedef struct mg_cond { pthread_cond_t c; bool monotonic; } mg_cond;
-#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER }
+#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER, 0, 0 }
+#define MG_LOCK_NAMED(n) { PTHREAD_MUTEX_INITIALIZER, 0, n }
 #define MG_COND_INIT { PTHREAD_COND_INITIALIZER, false }
 #endif
 
@@ -636,9 +758,16 @@ MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
- * file is empty. The view stays valid after the file is replaced or removed; mg_section_unmap(view, *size) unmaps it.
+ * file is empty. The view stays valid after the file is replaced or removed (Windows: a handle of the file is kept open
+ * with the view, without which a rename over the file deleted it under the view); mg_section_unmap(view, *size) unmaps it.
  */
 MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
+/*
+ * Whether the view of a file at `base` (mg_file_map, mg_file_map_holed's two, mg_file_map_code) holds its file, so that a
+ * rename over the file or its removal cannot take its bytes from under the view: Windows keeps a handle of the file with
+ * each such view until mg_section_unmap (a view alone does not keep it there); POSIX's mmap holds the file itself.
+ */
+MG_HOSTAPI bool mg_view_holds_file(const void *base);
 
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
@@ -858,7 +987,8 @@ enum {
     MG_IP_MULTICAST_IF,                /* an IPv4 address as its four bytes in the network's order, read as a u32 */
     MG_IPV6_V6ONLY, MG_IPV6_UNICAST_HOPS, MG_IPV6_MULTICAST_HOPS, MG_IPV6_MULTICAST_LOOP,
     MG_IPV6_MULTICAST_IF,              /* an interface's index */
-    MG_IPV6_TCLASS
+    MG_IPV6_TCLASS,
+    MG_SO_REUSEPORT                    /* Linux's: sockets that all ask for it share a port (Windows: SO_REUSEADDR, datagrams only) */
 };
 
 /*
@@ -974,6 +1104,29 @@ MG_HOSTAPI void mg_host_stderr_watch(void (*fn)(const char *line));
 /* Which of the host's own modules (the app, a DLL of the package or of the system) an address is in: its file name and where it is loaded. For a crash report. */
 MG_HOSTAPI bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base);
 /*
+ * The function of a host module an address is in, by the module's exports (Windows' DLLs: ntdll's system calls are each
+ * an export) or its dynamic symbols: the nearest exported at or before it, its name into `name` and its address into *at.
+ * False where none is known (a module without exports, an address past its code). For the processor's profile.
+ */
+MG_HOSTAPI bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at);
+/*
+ * The exceptions the process's threads have raised since it began, by kind, as the host's handler sees them -- each one a
+ * trip into the kernel and through ntdll's dispatch, some tens of microseconds on a phone: access violations (a library's
+ * page filled, a page flipped between writable and executable, the kernel's user helpers), illegal instructions (an svc
+ * made a trap, a PLT entry in ARM state), breakpoints (an svc or a thread-pointer read stopped at a hardware breakpoint),
+ * misaligned accesses done in the processor's place, C++ exceptions (the system's DLLs throw and catch their own),
+ * interruptions coming back (a signal's delivery), other programs' traffic (debug output, a thread's name), and the rest.
+ * Zeros where the host has no such handler (POSIX: signals).
+ */
+enum { MG_EXC_ACCESS, MG_EXC_ILLEGAL, MG_EXC_BREAKPOINT, MG_EXC_ALIGN, MG_EXC_CPP, MG_EXC_RESUME, MG_EXC_TRAFFIC, MG_EXC_OTHER, MG_EXC_KINDS };
+MG_HOSTAPI void mg_host_exception_counts(u32 out[MG_EXC_KINDS]);
+/*
+ * Each core's clock now, its limit and its highest, and its idle state, as Windows' power manager says them (Windows:
+ * NtPowerInformation's ProcessorInformation): "cores 0-3 at 1036/1593/1593 MHz (idle state 1), ..." into `out`. A limit
+ * under the highest is the phone holding a core back -- heat, or the battery. False where the host does not say.
+ */
+MG_HOSTAPI bool mg_host_core_clocks(char *out, size_t size);
+/*
  * The flag kmt-trace (ndk/mg_egl.c): every call of the graphics kernel's functions (D3DKMT) the process makes from now on,
  * by any module -- Qualcomm's Direct3D driver, Mesa's core -- written with its private data and the command buffers it
  * submits into the file `path` (host/mg_kmt_trace.c; tools/kmt-trace.py reads it). How many functions are traced, and in
@@ -1075,6 +1228,14 @@ MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
 MG_HOSTAPI u32 mg_host_reserve_refill(void);
 MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
 MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+/*
+ * A block of `bytes` (rounded up to 64 KB), committed and zeroed, at the top of the smallest reserve that holds it, the whole
+ * megabytes of the reserve below it kept in reserve still: for a big block of the core's (mg_big_alloc), which mg_mem_release
+ * gives back. A reserve given whole to a 12 MB bitmap went, the 36 MB left of it, to the heap's segments of 1 MB at once
+ * (Facebook, 0.1.0.876): both 48 MB reserves were gone after two pictures. NULL where none holds it (or its place was taken
+ * meanwhile: the reserve is then given back whole).
+ */
+MG_HOSTAPI void *mg_host_reserve_carve(u64 bytes, const char *why);
 MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
 /*
  * What holds the process's addresses, in megabytes: the images (the program and its DLLs), the views of files and shared

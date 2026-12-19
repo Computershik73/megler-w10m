@@ -9,7 +9,7 @@ public class Region {
     }
     private final Rect r = new Rect();
     public Region() {}
-    public Region(Rect r) { set(r); }
+    public Region(Rect r) { this.r.set(r); } // no set(): a subclass's is not called, as on Android
     public Region(int l, int t, int rr, int b) { r.set(l, t, rr, b); }
     public Region(Region o) { r.set(o.r); }
     public void setEmpty() { r.setEmpty(); }

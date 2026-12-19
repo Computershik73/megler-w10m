@@ -237,6 +237,8 @@ public abstract class Layout {
     public int getStartHyphenEdit(int p0) { return 0; }
     public boolean getUseBoundsForWidth() { return false; }
     public boolean isFontPaddingIncluded() { return false; }
+    /** Android 13's (StaticLayout and BoringLayout have their own): Compose's text layout asks every Layout on 13 and later. */
+    public boolean isFallbackLineSpacingEnabled() { return false; }
     public boolean primaryIsTrailingPrevious(int p0) { return false; }
     public boolean[] primaryIsTrailingPreviousAllLineOffsets(int p0) { return null; }
     public boolean shouldClampCursor(int p0) { return false; }

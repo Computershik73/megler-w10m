@@ -66,6 +66,22 @@
 // keep-sound-output keeps the output of an app in the background, as before,
 // to compare.
 //
+// The output follows Windows' default one (MediaDevice's default render
+// endpoint): headphones plugged in or pulled out, Bluetooth connected or gone.
+// Windows says so (DefaultAudioRenderDeviceChanged), and the owner thread also
+// looks every two seconds; either way it says the new output in the log, tells
+// the core what it is in Android's words (megler_set_audio_output: wired
+// headphones or a headset, Bluetooth, USB, HDMI, the loudspeaker -- from the
+// endpoint's form factor and the bus under it), and makes the player or the
+// engine again on it. Neither moved by itself: XAudio2's mastering voice stays
+// on the device it was made on, and Windows.Media's player, its output gone,
+// went on taking the mixer's blocks as fast as they came while its position
+// stood still -- the phone silent, Spotify's music gone at a pull of the
+// headphones (894, 895), and a core of the processor spent for nothing. So the
+// player's pace is watched too: one that takes far more than it plays, two
+// seconds after two seconds, is made again, and the app's sound goes to XAudio2
+// after the third time in a minute.
+//
 // Like the WindowHost, one AudioHost lives from Play to the end of the
 // process.
 #pragma once
@@ -128,6 +144,13 @@ public:
 
     /// "44100 Hz", "silent so far", or why there is no sound.
     std::string status();
+
+    /// Any thread: what plays the app's sound now and how it stands, a phrase for the log (as the app goes to the
+    /// background or is suspended): Windows.Media's player and its state and position, XAudio2, or none.
+    std::string describe();
+
+    /// Whether the app's media session says it plays (mediaSession).
+    bool sessionPlays() const { return sessionPlaying_.load(); }
 
     /// The Device page's check: a second of a 440 Hz tone through an engine
     /// of its own, and what XAudio2 said it did with it, a line at a time.
@@ -197,6 +220,9 @@ private:
     /// IXAudio2EngineCallback::OnCriticalError, on XAudio2's thread.
     std::atomic<bool> lost_{false};
     std::atomic<long> lostCode_{0};
+    /// Windows' default output changed (MediaDevice.DefaultAudioRenderDeviceChanged, on a thread of Windows'): the owner
+    /// thread looks at it, tells the core, and makes the output again on it (followOutput).
+    std::atomic<bool> outputChanged_{false};
 
     // What became of the mixer's blocks.
     std::atomic<uint64_t> blocksIn_{0}, blocksSilent_{0}, blocksQueued_{0}, blocksDropped_{0}, blocksRefused_{0};

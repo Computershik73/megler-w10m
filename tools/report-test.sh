@@ -42,7 +42,13 @@ if [ ! -f "$OUT/zobj/deflate.obj" ]; then
   for s in "${ZSRC[@]}"; do ZW+=("$(w "$s")"); done
   "$CL" /nologo /c /O2 /MT /w "/Fo$(w "$OUT/zobj")\\" "${ZW[@]}" | grep -v -E '^[A-Za-z0-9_]+\.c$' || true
 fi
-REPORT_FILES=(ReportJson ReportCrypto ReportScrub ReportFacts ReportPackage ReportLogCheck ReportQueue ReportKey ReportText ReportConfig Files Strings ShellLog Settings ZipWriter)
+# Megler's texts (tools/strings-gen.py, docs/I18N.md), in a header of this program's own: shell/Text.cpp compiled again
+# when a text changed.
+mkdir -p "$OUT/text"
+python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/text/TextData.h")" > /dev/null || exit 1
+[ -f "$OUT/obj/Text.obj" ] && [ "$OUT/text/TextData.h" -nt "$OUT/obj/Text.obj" ] && rm -f "$OUT/obj/Text.obj"
+rm -f "$OUT/obj/ReportText.obj" # (shell/ReportText.cpp is gone: Text.cpp has its texts)
+REPORT_FILES=(ReportJson ReportCrypto ReportScrub ReportFacts ReportPackage ReportLogCheck ReportQueue ReportKey Text ReportConfig Files Strings ShellLog Settings ZipWriter)
 # (A file is compiled again when it, or any of the shell's headers, is newer than its object: the precompiled header alone
 # takes a while for each.)
 HEADERS_AT="$(find "$ROOT/app/Megler/shell" "$ROOT/app/Megler/pch.h" -name '*.h' -printf '%T@\n' | sort -n | tail -1)"
@@ -59,7 +65,7 @@ if [ ${#SRC[@]} -gt 0 ]; then
   # (MEGLER_JOBS: the compilers at once; one unless told, as a small build of its own.)
   "$CL" /nologo /c /O2 /MT /W3 /EHsc /GR /permissive- /std:c++20 /Zc:__cplusplus /bigobj /utf-8 "/MP${MEGLER_JOBS:-1}" \
     /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS \
-    "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" "/Fo$(w "$OUT/obj")\\" "${SRC[@]}" | grep -v -E '^[A-Za-z0-9_.-]+\.cpp$' || true
+    "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" "/I$(w "$OUT/text")" "/Fo$(w "$OUT/obj")\\" "${SRC[@]}" | grep -v -E '^[A-Za-z0-9_.-]+\.cpp$' || true
 fi
 for f in "${REPORT_FILES[@]}" mg_report_windows; do
   [ -f "$OUT/obj/$f.obj" ] || { echo "compile failed: $f" >&2; exit 1; }

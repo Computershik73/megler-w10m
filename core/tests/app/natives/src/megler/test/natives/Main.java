@@ -272,6 +272,21 @@ public class Main extends Activity {
             return "64x64 stride=256 format=1 rc=0".equals(told) && bm.getPixel(4, 4) == 0xFF00FF00 && bm.getPixel(20, 40) == 0xFFFF0000 && bm.getPixel(40, 4) == 0xFF0000FF
                     && bm.getPixel(15, 15) == 0xFF00FF00 && bm.getPixel(16, 16) == 0xFFFF0000 && bm.getPixel(63, 63) == 0x80FFFFFF;
         });
+        // A hardware buffer of native code's as a Java HardwareBuffer (AHardwareBuffer_toHardwareBuffer), and back
+        // (_fromHardwareBuffer), and a Bitmap of what it holds (Bitmap.wrapHardwareBuffer), as Office's airspace.Image draws
+        // its content (issue #75); closed, it is no buffer.
+        step("hardware-buffer", () -> {
+            android.hardware.HardwareBuffer hb = Lib.hardwareBuffer();
+            if (hb == null) { detail = "none"; return false; }
+            String held = Lib.heldBuffer(hb);
+            Bitmap bm = Bitmap.wrapHardwareBuffer(hb, null);
+            detail = hb.getWidth() + "x" + hb.getHeight() + " format=" + hb.getFormat() + " layers=" + hb.getLayers() + " held=" + held
+                    + (bm != null ? " " + Integer.toHexString(bm.getPixel(0, 0)) + " " + Integer.toHexString(bm.getPixel(3, 1)) + " mutable=" + bm.isMutable() : " no bitmap");
+            boolean ok = hb.getWidth() == 4 && hb.getHeight() == 2 && hb.getFormat() == 1 && hb.getLayers() == 1 && "4x2 format 1".equals(held)
+                    && bm != null && bm.getWidth() == 4 && bm.getPixel(0, 0) == 0xFFFF0000 && bm.getPixel(3, 1) == 0xFF00FF00 && !bm.isMutable();
+            hb.close();
+            return ok && hb.isClosed() && Bitmap.wrapHardwareBuffer(hb, null) == null;
+        });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);
@@ -437,6 +452,84 @@ public class Main extends Activity {
             int first = Lib.holdAcrossGc(), second = Lib.holdAcrossGc();
             detail = "first " + first + " second " + second;
             return first == 1 && second == 1;
+        });
+        step("loose-words", () -> {
+            /*
+             * Java threads with a word into a big int[] on their C stacks -- one blocked in its native code's own wait (as a
+             * socket's read), one parked in Object.wait, one in LockSupport.park -- and nothing else holding the arrays: in
+             * Spotify (0.1.0.897) ExoPlayer's, OkHttp's and RxJava's threads kept Rive's 9.6 MB int[] so. Collected, none
+             * may stay: on Android nothing holds them.
+             */
+            final Object lock = new Object();
+            final boolean[] lasted = new boolean[3];
+            final java.util.ArrayList<java.lang.ref.WeakReference<int[]>> arrays = new java.util.ArrayList<>();
+            Thread[] blocked = new Thread[3];
+            for (int k = 0; k < 3; k++) {
+                // (Made and stashed on a thread of its own that ends: no frame of this thread's ever had it.)
+                Thread maker = new Thread(() -> {
+                    int[] a = new int[1 << 20];
+                    synchronized (arrays) { arrays.add(new java.lang.ref.WeakReference<>(a)); }
+                    Lib.stashInside(a);
+                }, "loose-maker-" + k);
+                maker.start();
+                maker.join();
+                final int which = k;
+                blocked[k] = new Thread(() -> {
+                    lasted[which] = which == 0 ? Lib.blockWithStash() : which == 1 ? Lib.waitWithStash(lock) : Lib.parkWithStash();
+                }, "loose-" + (k == 0 ? "native" : k == 1 ? "wait" : "park"));
+                blocked[k].start();
+                for (int tries = 0; tries < 500 && !Lib.stashTaken(); tries++) Thread.sleep(10);
+            }
+            Thread.sleep(200);
+            int alive = 0;
+            for (int round = 0; round < 10; round++) {
+                System.gc();
+                System.runFinalization();
+                alive = 0;
+                synchronized (arrays) {
+                    for (java.lang.ref.WeakReference<int[]> w : arrays) if (w.get() != null) alive++;
+                }
+                if (alive == 0) break;
+                Thread.sleep(100);
+            }
+            Lib.unblock();
+            synchronized (lock) { lock.notifyAll(); }
+            java.util.concurrent.locks.LockSupport.unpark(blocked[2]);
+            for (Thread t : blocked) t.join(10000);
+            detail = "arrays " + arrays.size() + ", still alive after collections " + alive + ", the words lasted " + lasted[0] + " " + lasted[1] + " " + lasted[2];
+            return arrays.size() == 3 && alive == 0 && lasted[0] && lasted[1] && lasted[2];
+        });
+        step("attached-decodes", () -> {
+            /*
+             * Rive's image decode as Spotify runs it (Lib.decodeToBitmap): threads of the library's own, attached for good and
+             * waiting for work between decodes as Rive's "Rive CmdServer" threads do, have Java decode a picture to an int[] and
+             * let go of it. Spotify's process kept them (the large objects' [I from 1 to 251 MB, made by decodeToBitmap) until a
+             * 14 MB new[] of Rive's found no room. Collected, none of them may stay: on Android nothing holds them.
+             */
+            Bitmap picture = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
+            picture.eraseColor(0xFF336699);
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            if (!picture.compress(Bitmap.CompressFormat.PNG, 100, png)) { detail = "no PNG"; return false; }
+            picture.recycle();
+            byte[] encoded = png.toByteArray();
+            int threads = 3, times = 4;
+            int started = Lib.decodersStart(threads);
+            int done = started == threads ? Lib.decodersRun(encoded, times, 0xFF336699) : -1;
+            int made, alive = 0;
+            synchronized (Lib.decoded) { made = Lib.decoded.size(); }
+            for (int round = 0; round < 10; round++) {
+                System.gc();
+                System.runFinalization();
+                alive = 0;
+                synchronized (Lib.decoded) {
+                    for (java.lang.ref.WeakReference<int[]> w : Lib.decoded) if (w.get() != null) alive++;
+                }
+                if (alive == 0) break;
+                Thread.sleep(100);
+            }
+            Lib.decodersStop();
+            detail = "threads " + started + " decoded " + done + " of " + threads * times + ", made " + made + ", still alive after collections " + alive;
+            return started == threads && done == threads * times && made == threads * times && alive == 0;
         });
         step("system-icu", () -> {
             /* Android 9's ICU is version 60; it is the Android root's, the one libcore uses. */

@@ -15,6 +15,7 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 
 typedef struct ghdr {
@@ -118,7 +119,7 @@ static bool guarding(void)
 #define LIVE_GONE ((void *)1)
 static void **g_live;
 static size_t g_live_cap, g_live_used;
-static mg_lock g_live_lock = MG_LOCK_INIT;
+static mg_lock g_live_lock = MG_LOCK_NAMED("malloc's live list");
 
 static size_t live_slot(void *p, size_t cap) { return (size_t)(((u64)(mg_addr)p >> 4) * 0x9E3779B97F4A7C15ull >> 20) & (cap - 1); }
 
@@ -856,55 +857,91 @@ bool mg_g_malloc_made(char *out, size_t cap, u64 least)
     return true;
 }
 
+/*
+ * For the main thread's census of its native methods (mg_java.c, hot_native): a thread of the runtime's says while it is in
+ * malloc, calloc, realloc or free, and counts the calls, itself (mg_dvm_thread.in_malloc, mallocs, frees). What was is put
+ * back as it leaves: realloc's malloc and free inside it are realloc's.
+ */
+static mg_dvm_thread *malloc_in(bool freeing, u8 *was)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    *was = 0;
+    if (!t) return NULL;
+    *was = t->in_malloc;
+    t->in_malloc = 1;
+    if (freeing) t->frees++;
+    else t->mallocs++;
+    return t;
+}
+
+static void malloc_out(mg_dvm_thread *t, u8 was)
+{
+    if (t) t->in_malloc = was;
+}
+
 void *mg_g_malloc(size_t n)
 {
     tcache *tc;
+    mg_dvm_thread *t;
+    void *p = NULL;
+    u8 was;
     if (n > 0x7FFFFF00u) {
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    t = malloc_in(false, &was);
     made(n, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL) {
-        void *p = cache_take(tc, n);
-        if (p) return p;
-    }
-    return plain_block(n, false, (mg_addr)CALLER());
+    if ((tc = thread_cache()) != NULL) p = cache_take(tc, n);
+    if (!p) p = plain_block(n, false, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return p;
 }
 
 void *mg_g_calloc(size_t n, size_t m)
 {
     u64 total = (u64)n * (u64)m;
     tcache *tc;
+    mg_dvm_thread *t;
+    void *p = NULL;
+    u8 was;
     if (total > 0x7FFFFF00u) {
         mg_set_errno(GE_NOMEM);
         return NULL;
     }
+    t = malloc_in(false, &was);
     made((size_t)total, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL) {
-        void *p = cache_take(tc, (size_t)total);
-        if (p) return memset(p, 0, USABLE((size_t)total));
-    }
-    return plain_block((size_t)total, true, (mg_addr)CALLER());
+    if ((tc = thread_cache()) != NULL && (p = cache_take(tc, (size_t)total)) != NULL) memset(p, 0, USABLE((size_t)total));
+    if (!p) p = plain_block((size_t)total, true, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return p;
 }
 
 void mg_g_free(void *p)
 {
     u32 size;
     tcache *tc;
+    mg_dvm_thread *t;
+    u8 was;
     if (!p) return;
+    t = malloc_in(true, &was);
     size = HDR(p)->size;
     if (guarding()) {
         if (guarded_free(p, (mg_addr)CALLER())) counted(-(i32)size);
+        malloc_out(t, was);
         return;
     }
     tc = t_cache;
     if (tc) {
-        if (cache_put(tc, p, size)) return;
+        if (cache_put(tc, p, size)) {
+            malloc_out(t, was);
+            return;
+        }
         tc->malloced -= (i32)size;
     } else {
         mg_atomic_add(&g_malloced, -(i32)size);
     }
     host_free(p);
+    malloc_out(t, was);
 }
 
 /*
@@ -919,11 +956,25 @@ static void *g_memalign(size_t align, size_t n)
     return aligned_block(align, n, false, (mg_addr)CALLER());
 }
 
+static void *g_realloc_marked(void *p, size_t n, mg_addr caller);
+
 void *mg_g_realloc(void *p, size_t n)
 {
     void *q;
-    u32 old;
+    mg_dvm_thread *t;
+    u8 was;
     if (!p) return mg_g_malloc(n);
+    t = malloc_in(false, &was);
+    q = g_realloc_marked(p, n, (mg_addr)CALLER());
+    malloc_out(t, was);
+    return q;
+}
+
+/* realloc's work, `caller` the code that called it (CALLER() of mg_g_realloc). */
+static void *g_realloc_marked(void *p, size_t n, mg_addr caller)
+{
+    void *q;
+    u32 old;
     if (!n) {
         mg_g_free(p);
         return NULL;
@@ -933,7 +984,7 @@ void *mg_g_realloc(void *p, size_t n)
         return NULL;
     }
     /* (What it grows by is made: made_marked.) */
-    if (n > HDR(p)->size) made(n - HDR(p)->size, (mg_addr)CALLER());
+    if (n > HDR(p)->size) made(n - HDR(p)->size, caller);
     /* The host's bytes behind it the same, and its place what its new size asks for: it stays, the host not asked. */
     if (!guarding() && host_usable(USABLE(n)) == host_usable(USABLE(HDR(p)->size)) && !((mg_addr)p & (block_align(n) - 1))) {
         counted((i32)((u32)n - HDR(p)->size));
@@ -951,7 +1002,7 @@ void *mg_g_realloc(void *p, size_t n)
             /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back if the host cannot.) */
             if (off != G_ALIGN) memmove(raw + G_ALIGN, p, keep);
             grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
-            if (!grown && no_room(USABLE(n) + G_ALIGN, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
+            if (!grown && no_room(USABLE(n) + G_ALIGN, caller)) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
             if (!grown) {
                 if (off != G_ALIGN) memmove(p, raw + G_ALIGN, keep);
                 mg_set_errno(GE_NOMEM);
@@ -962,7 +1013,7 @@ void *mg_g_realloc(void *p, size_t n)
             need = host_usable(USABLE(n)) + align + sizeof(ghdr);
             if (need < off + keep) need = off + keep;
             grown = (u8 *)realloc(raw, need);
-            if (!grown && no_room(need, (mg_addr)CALLER())) grown = (u8 *)realloc(raw, need);
+            if (!grown && no_room(need, caller)) grown = (u8 *)realloc(raw, need);
             if (!grown) {
                 mg_set_errno(GE_NOMEM);
                 return NULL;
@@ -977,11 +1028,11 @@ void *mg_g_realloc(void *p, size_t n)
     }
     /* An aligned block: the host cannot grow it in place and keep the alignment (nor a block's guard). */
     old = HDR(p)->size;
-    q = plain_block(n, false, (mg_addr)CALLER());
+    q = plain_block(n, false, caller);
     if (!q) return NULL;
     memcpy(q, p, USABLE(old) < USABLE(n) ? USABLE(old) : USABLE(n));
     if (guarding()) {
-        if (guarded_free(p, (mg_addr)CALLER())) counted(-(i32)old);
+        if (guarded_free(p, caller)) counted(-(i32)old);
     } else {
         mg_g_free(p);
     }
@@ -1339,7 +1390,7 @@ static void region_mark(region *r, size_t offset, size_t size, bool on)
 }
 
 static region *g_regions;
-static mg_lock g_region_lock = MG_LOCK_INIT;
+static mg_lock g_region_lock = MG_LOCK_NAMED("the app's mappings' lock");
 
 bool mg_mmap_fork_unsupported(void)
 {
@@ -1608,7 +1659,7 @@ void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n)
  * fault's waited for each other for good.
  */
 #define FILE_CHUNK (16 * MG_PAGE)
-static mg_lock g_write_back_lock = MG_LOCK_INIT;
+static mg_lock g_write_back_lock = MG_LOCK_NAMED("the mappings' write-back lock");
 /* Who writes back (the suspension's word when it cannot wait any longer). */
 static mg_holder g_write_back_hold = MG_HOLDER_INIT;
 /* The file's bytes as they are, and the mapping's copied to be written: a chunk at a time, under g_write_back_lock. */
@@ -2080,6 +2131,65 @@ static bool hint_followed(const u8 *addr, size_t reserve, int prot, int flags, b
     return next_to;
 }
 
+/*
+ * A caller looking for a place of its own (hint_followed's `searching`) about to be answered with a place it has just given
+ * back untouched: `p`, reserved again, `size` bytes, lined up on `align` (64 KB or less: not lined up). Where the caller gave
+ * it back because the place itself does not suit it, the same answer comes back to it every time, and it gives up:
+ * PartitionAlloc's pool for its pointers' reference counts bans every super page it has seen used otherwise, asks for
+ * another at every 2 MB of the 4 GB (ReserveMemoryFromPool's last resort), and ends in an out-of-memory crash when the one
+ * answer it gets is banned. Subway Surfers' ad WebView did so on the HP Elite x3 (0.1.0.887, 1364 MB of the 2048 in use, 92
+ * MB free in stretches of 16 MB at most): every one of some two thousand answers was 35A00000, while the 96 MB of addresses
+ * kept in reserve for an allocation that finds no room were never given, as there was an answer.
+ * So the places this thread's search was refused (t_refused, since its last answer it kept) are held while the mapping is
+ * looked for elsewhere -- another place that is free, else one of those reserves given back for it
+ * (mg_host_reserve_free_for) and looked for there -- and only where there is none at all is a refused place the answer
+ * again, as Linux would give it.
+ */
+#define REFUSED_KEPT 8
+static MG_THREAD_LOCAL u8 *t_refused[REFUSED_KEPT];   /* the places this thread's search was refused, the newest at t_refused_at - 1 */
+static MG_THREAD_LOCAL size_t t_refused_size;        /* of the size asked for in it (a caller asking for another size is not refused) */
+static MG_THREAD_LOCAL u32 t_refused_at;
+
+static bool was_refused(const u8 *p, size_t size)
+{
+    u32 i;
+    if (size != t_refused_size) return false;
+    for (i = 0; i < REFUSED_KEPT; i++)
+        if (t_refused[i] == p) return true;
+    return false;
+}
+
+static u8 *answer_elsewhere(size_t size, size_t align, bool app)
+{
+    return align > 65536 ? reserve_lined_up(size, align, false, app) : (u8 *)reserve_app(size, false, app);
+}
+
+static u8 *answer_again(u8 *p, size_t size, size_t align, bool app)
+{
+    u8 *held[REFUSED_KEPT];
+    int n = 0, i;
+    bool reserve_given = false;
+    while (p && was_refused(p, size) && n < REFUSED_KEPT) {
+        u8 *q;
+        held[n++] = p;
+        q = answer_elsewhere(size, align, app);
+        if (!q && !reserve_given && mg_host_reserve_held(NULL) &&
+            mg_host_reserve_free_for(size + (align > 65536 ? align : 0), "a mapping whose free places its caller refused")) {
+            reserve_given = true;
+            q = answer_elsewhere(size, align, app);
+        }
+        if (!q) break;
+        p = q;
+    }
+    /* (None but refused places: the newest of them, as before.) */
+    if (p == held[n - 1] || (n == REFUSED_KEPT && was_refused(p, size))) {
+        if (p != held[n - 1]) mg_mem_release(p, size);
+        p = held[--n];
+    }
+    for (i = 0; i < n; i++) mg_mem_release(held[i], size);
+    return p;
+}
+
 /* How an address not followed asks for its mapping to be lined up: on its lowest bit set, from 64 KB up to `reserve` and 2 MB. */
 static size_t hint_alignment(const u8 *addr, size_t reserve)
 {
@@ -2415,6 +2525,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
+        /* (A search over: the last answer was kept. Its refused places are forgotten.) */
+        if (!searching) memset(t_refused, 0, sizeof(t_refused));
         p = NULL;
         if (addr && !((mg_addr)addr & 0xFFFF)) {
             if (hint_followed((const u8 *)addr, reserve, prot, flags, searching, caller)) {
@@ -2429,6 +2541,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
         /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
         if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
+        /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
+        if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve.) */
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
@@ -2689,7 +2803,12 @@ static int g_munmap(void *addr, size_t len)
         region_mark(r, offset, n, false);
         if (!r->live_pages) {
             /* The last of it: the reservation goes back. (This thread's last answer, untouched: refused, see hint_followed.) */
-            if (r->base == t_last_answer && !r->opened && !r->view) t_answer_refused = true;
+            if (r->base == t_last_answer && !r->opened && !r->view) {
+                t_answer_refused = true;
+                if (r->size != t_refused_size) memset(t_refused, 0, sizeof(t_refused));
+                t_refused_size = r->size;
+                t_refused[t_refused_at++ % REFUSED_KEPT] = r->base;
+            }
             *link = r->next;
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             mg_lock_release(&g_region_lock);

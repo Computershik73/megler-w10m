@@ -40,6 +40,8 @@ public final class Manifest {
     public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true;
     /** Whether the manifest has <uses-sdk>: one without is an app of Android 1's, whose target is that (megler.Permissions). */
     public static boolean usesSdk;
+    /** android:installLocation of <manifest>, PackageInfo's INSTALL_LOCATION_*: -1 (unspecified) when it has none. */
+    public static int installLocation = -1;
     public static Bundle appMetaData = new Bundle();
     public static final ArrayList<Component> activities = new ArrayList<>(), services = new ArrayList<>(), receivers = new ArrayList<>(), providers = new ArrayList<>();
     public static final ArrayList<String> permissions = new ArrayList<>(), libraries = new ArrayList<>();
@@ -122,6 +124,7 @@ public final class Manifest {
                     isolatedSplits = p.getAttributeBooleanValue(NS, "isolatedSplits", false);
                     versionCode = p.getAttributeIntValue(NS, "versionCode", 1);
                     versionName = p.getAttributeValue(NS, "versionName");
+                    installLocation = p.getAttributeIntValue(NS, "installLocation", -1);
                     break;
                 case "uses-sdk":
                     usesSdk = true;

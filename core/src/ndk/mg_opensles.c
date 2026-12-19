@@ -398,7 +398,16 @@ static u32 eng_CreateAudioPlayer(sl_itf *self, sl_itf **out, const g_data_source
         return SL_CONTENT_UNSUPPORTED;
     }
     mg_voice_set_done(o->voice, voice_done, o);
-    mg_info("audio: player %d Hz, %u channels, %u bits%s", o->rate, format[1], format[4], is_float ? " float" : "");
+    /*
+     * The queue holds the buffers the locator says (SLDataLocator_BufferQueue's numBuffers), as Android's does: an Enqueue
+     * past them is SL_RESULT_BUFFER_INSUFFICIENT. Here it took up to 64, and an app that keeps a ring of its buffers and
+     * enqueues until the queue says it is full went on to the next of its buffers -- one still waiting to be played -- and
+     * wrote into it under the mixer, which plays the app's buffers where they are: jumps at the buffers' ends and at the
+     * mixer's chunks, a crackle, as UNDERTALE's sound had on a Lumia 640 XL (0.1.0.850). 0 (which Android refuses): 64.
+     */
+    mg_voice_set_queue_max(o->voice, locator[1]);
+    mg_info("audio: player %d Hz, %u channels, %u bits%s, a queue of %u buffers", o->rate, format[1], format[4], is_float ? " float" : "",
+            (unsigned)locator[1]);
     *out = &o->object;
     return SL_OK;
 }

@@ -17,6 +17,7 @@
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 #include "ui/AfterUpdate.h"
 #include "ui/AndroidSettings.h"
 #include "ui/GooglePlay.h"
@@ -37,8 +38,15 @@
 
 namespace megler::app::ui {
 
+using i18n::t;
 using namespace winrt;
 using namespace winrt::Windows::Foundation;
+
+namespace {
+/// Who asked to install or uninstall, as a dialog names it: the request through Megler's link has no app's name, and the
+/// log's words for it ("An app of the phone's own") are said in the language.
+std::string shownFrom(const std::string& from) { return from == "An app of the phone's own" ? t("shell.phoneApp") : from; }
+} // namespace
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
 using namespace winrt::Windows::UI::ViewManagement;
@@ -151,7 +159,10 @@ UIElement AppShell::root() {
     buildTabBar();
     showTop();
     // The screen saver, over all of it, and the input that keeps it away.
-    saver_ = std::make_unique<ScreenSaver>(root_, [this] { refreshChrome(); });
+    saver_ = std::make_unique<ScreenSaver>(root_, [this] {
+        refreshChrome();
+        updateCovered();
+    });
     watchInput();
 
     // Keep clear of the status bar and the navigation bar. On the phone
@@ -179,7 +190,7 @@ UIElement AppShell::root() {
             if (auto self = weak.lock()) self->uninstallApp(package, from);
         };
         hooks.cannotLaunch = [weak](const std::string& why) {
-            if (auto self = weak.lock()) self->alert("Couldn't Start the App", why);
+            if (auto self = weak.lock()) self->alert(t("shell.cannotStart"), why);
         };
         // A permission the app requests that Megler asks the user for itself (player/PermissionHost.h), in its turn.
         hooks.ask = [weak](const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> done) {
@@ -316,7 +327,7 @@ void AppShell::buildChrome() {
         navigationBar_.ColumnDefinitions().Append(c);
     }
 
-    backButton_ = iconButton(glyphs::back, [this] { pop(); }, "Back", p.onSurface);
+    backButton_ = iconButton(glyphs::back, [this] { pop(); }, t("common.back"), p.onSurface);
     backButton_.Margin(ThicknessHelper::FromLengths(4, 0, 0, 0));
     backButton_.VerticalAlignment(VerticalAlignment::Center);
     navigationBar_.Children().Append(backButton_);
@@ -355,8 +366,10 @@ void AppShell::buildTabBar() {
     tabButtons_.clear();
     tabIndicators_.clear();
     tabLabels_.clear();
-    const std::pair<const char*, wchar_t> tabs[] = {
-        {"Library", glyphs::library}, {"Device", glyphs::device}, {"Log", glyphs::log}, {"Settings", glyphs::settings}};
+    const std::pair<std::string, wchar_t> tabs[] = {{t("tab.library"), glyphs::library},
+                                                    {t("tab.device"), glyphs::device},
+                                                    {t("tab.log"), glyphs::log},
+                                                    {t("tab.settings"), glyphs::settings}};
     for (int i = 0; i < 4; ++i) {
         ColumnDefinition c;
         c.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
@@ -376,7 +389,13 @@ void AppShell::buildTabBar() {
         auto t = text(tabs[i].first, font::labelMedium, weightMedium());
         t.HorizontalAlignment(HorizontalAlignment::Center);
         t.TextWrapping(TextWrapping::NoWrap);
-        add(content, t);
+        // A longer language's word ("Einstellungen", "Configurações") made smaller to fit a phone's quarter of the width,
+        // never larger.
+        Viewbox fit;
+        fit.StretchDirection(StretchDirection::DownOnly);
+        fit.Margin(ThicknessHelper::FromLengths(2, 0, 2, 0));
+        fit.Child(t);
+        add(content, fit);
         auto b = button(content, [this, i] { selectTab(i); }, ButtonKind::plain, tabs[i].first);
         b.VerticalAlignment(VerticalAlignment::Stretch);
         b.Padding(ThicknessHelper::FromLengths(0, 12, 0, 16));
@@ -440,7 +459,7 @@ void AppShell::push(std::shared_ptr<Page> page) {
     auto& stack = currentStack();
     stack.pages.back()->disappeared();
     stack.pages.push_back(std::move(page));
-    shellLog::write("ui: showing " + stack.pages.back()->title());
+    shellLog::write("ui: showing " + i18n::english([&] { return stack.pages.back()->title(); }));
     showTop();
 }
 
@@ -567,9 +586,9 @@ void AppShell::poll() {
             placementSaid_ = true;
             if (const std::string& onCard = appPackage::meglerOnCard(); !onCard.empty()) {
                 DialogSpec spec;
-                spec.title = "Megler Has No Shared Folder";
+                spec.title = t("shell.noSharedFolder");
                 spec.message = onCard;
-                spec.buttons = {"OK"};
+                spec.buttons = {t("common.ok")};
                 dialogWhenFree(std::move(spec), nullptr);
             }
         }
@@ -686,11 +705,22 @@ void AppShell::updateScreenSaver() {
     const bool appAwake = appWindow && DisplayHost::shared().appWindowKeepsAwake();
     if (appAwake && saver_->shown()) saver_->dismiss("a window of the app's keeps the screen on");
     const bool eligible = windowVisible_ && (platform::isMobile() ? !appAwake : displayRequestActive_ && windowActive_ && !appWindow);
-    saver_->poll(eligible, page->title());
+    // (The page's title for the log alone: in English.)
+    saver_->poll(eligible, i18n::english([&] { return page->title(); }));
+    updateCovered();
+}
+
+void AppShell::updateCovered() {
+    // The saver up over the app's own window: the app is told the screen is off (session::setCovered); over one of Megler's
+    // pages, or gone, it is not. (A touch that takes the saver away tells it at once: the saver's word, in its constructor's callback.)
+    const bool covered = saver_ && saver_->shown() && !stacks_.empty() && currentStack().pages.back()->showsAppWindow();
+    if (covered == covered_) return;
+    covered_ = covered;
+    session::setCovered(covered);
 }
 
 void AppShell::showScreenSaver(const std::string& why) {
-    if (saver_ && !stacks_.empty()) saver_->show(why + ", over " + currentStack().pages.back()->title());
+    if (saver_ && !stacks_.empty()) saver_->show(why + ", over " + i18n::english([&] { return currentStack().pages.back()->title(); }));
 }
 
 void AppShell::holdScreenSaver(bool hold) {
@@ -863,7 +893,16 @@ void AppShell::dialog(DialogSpec spec, std::function<void(int, std::string)> don
     }
     // Three buttons side by side are wider than a phone's window lets the sheet be, and the row would cut its last one off,
     // the confirming one: there they stand one under the other, as Material stacks them, in the same order.
-    const bool stacked = spec.buttons.size() >= 3 && root_.ActualWidth() < 420;
+    // So too two buttons whose words are longer than the sheet is wide, as a longer language's may be (shell/Text.h): their
+    // width reckoned at 9 DIPs a character of label large and 24 of a text button's padding, against the sheet's inside.
+    double wanted = 0;
+    for (const std::string& b : spec.buttons) {
+        size_t letters = 0;
+        for (const char c : b) letters += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+        wanted += letters * 9.0 + 24 + 8;
+    }
+    const double room = std::min(root_.ActualWidth() - 48, 560.0) - 36;
+    const bool stacked = (spec.buttons.size() >= 3 && root_.ActualWidth() < 420) || (root_.ActualWidth() > 0 && wanted > room);
     auto actions = stacked ? vstack(0) : hstack(8);
     actions.HorizontalAlignment(HorizontalAlignment::Right);
     actions.Margin(ThicknessHelper::FromLengths(24, 24, 12, -8));
@@ -973,7 +1012,7 @@ void AppShell::alert(std::string title, std::string message) {
     DialogSpec spec;
     spec.title = std::move(title);
     spec.message = std::move(message);
-    spec.buttons = {"OK"};
+    spec.buttons = {t("common.ok")};
     dialog(std::move(spec), nullptr);
 }
 
@@ -982,7 +1021,7 @@ void AppShell::confirm(std::string title, std::string message, std::string confi
     DialogSpec spec;
     spec.title = std::move(title);
     spec.message = std::move(message);
-    spec.buttons = {"Cancel", std::move(confirmTitle)};
+    spec.buttons = {t("common.cancel"), std::move(confirmTitle)};
     spec.destructive = destructive;
     dialog(std::move(spec), [onConfirm, onCancel](int button, std::string) {
         if (button == 1) {
@@ -1214,14 +1253,11 @@ void AppShell::installApkFile(winrt::Windows::Storage::StorageFile const& file) 
     shellLog::write("import: " + name + " opened in Megler");
     if (!separateApps::requireList(*this)) return;
     if (import_->active) {
-        alert("Another APK Is on Its Way", "Megler is installing an APK already. Open " + name + " again when it is done.");
+        alert(t("install.busy.title"), t("install.busy.open", {{"name", name}}));
         return;
     }
     std::weak_ptr<AppShell> weak = weak_from_this();
-    confirm("Install " + name + "?",
-            "Megler reads it, tells you whether it can run here, and installs it as an app of the phone's own; the Library shows "
-            "how it goes.",
-            "Install", false, [this, weak, file] {
+    confirm(t("install.confirm.title", {{"name", name}}), t("install.confirm.file"), t("install.button"), false, [this, weak, file] {
                 if (!weak.lock() || import_->active) return;
                 *import_ = ImportProgress();
                 import_->active = true;
@@ -1229,7 +1265,7 @@ void AppShell::installApkFile(winrt::Windows::Storage::StorageFile const& file) 
                 source.file = file;
                 if (selectedTab_ != 0) selectTab(0);
                 installFrom(weak, import_, std::move(source), [weak](std::string, std::string error) {
-                    if (auto self = weak.lock(); self && !error.empty()) self->alert("Couldn't Install This APK", error);
+                    if (auto self = weak.lock(); self && !error.empty()) self->alert(t("install.failed"), error);
                 });
             });
 }
@@ -1273,14 +1309,12 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
     // What becomes of it is told to the app that asked (library/PhoneAppsList.h): its installer session waits for it.
     if (import_->active) {
         phoneAppsList::installOutcome(name, "busy", "Megler is installing another APK. Ask again when it is done.");
-        alert("Another APK Is on Its Way", "Megler is installing an APK already. Ask " + from + " again when it is done.");
+        alert(t("install.busy.title"), t("install.busy.ask", {{"app", shownFrom(from)}}));
         drop();
         return;
     }
     std::weak_ptr<AppShell> weak = weak_from_this();
-    confirm("Install " + name + "?", from + " wants to install this app. Megler reads it, tells you whether it can run here, and installs it "
-                                            "as an app of the phone's own.",
-            "Install", false,
+    confirm(t("install.confirm.title", {{"name", name}}), t("install.confirm.asked", {{"app", shownFrom(from)}}), t("install.button"), false,
             [this, weak, path, name, drop] {
                 if (!weak.lock()) return;
                 if (import_->active) {
@@ -1298,7 +1332,7 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
                     auto self = weak.lock();
                     if (!error.empty()) {
                         phoneAppsList::installOutcome(name, "failed", error);
-                        if (self) self->alert("Couldn't Install This APK", error);
+                        if (self) self->alert(t("install.failed"), error);
                     } else if (self && !id.empty()) {
                         self->askedInstalls_.push_back({id, name});
                     }
@@ -1319,20 +1353,16 @@ bool AppShell::playStoreCanStart(const std::string& package) {
     if (package != "com.android.vending" || appPackage::hasGoogleServices()) return true;
     shellLog::write("app package: Google Play Store not started: Google's own Google Play services is not installed as an app of its own");
     if (appPackage::isSingleApp()) {
-        confirm("Install Google Play Services First",
-                "Google Play Store runs with Google Play services, which Megler has built in. Open Megler, install Google Play services "
-                "from its Library, then start Google Play Store again.",
-                "Open Megler", false, [] { systemHost::openMegler(L"library"); });
+        confirm(t("playStore.needsServices.title"), t("playStore.needsServices.single"), t("common.openMegler"), false,
+                [] { systemHost::openMegler(L"library"); });
         return false;
     }
     std::string gms;
     for (const ApkEntry& e : Library::instance().entries())
         if (e.report.package == "com.google.android.gms") gms = e.id;
     std::weak_ptr<AppShell> weak = weak_from_this();
-    confirm("Install Google Play Services First",
-            "Google Play Store runs with Google Play services, which Megler has built in: install them from the Library first, then "
-            "start Google Play Store.",
-            gms.empty() ? "OK" : "Show Google Play Services", false, [weak, gms] {
+    confirm(t("playStore.needsServices.title"), t("playStore.needsServices.library"),
+            gms.empty() ? t("common.ok") : t("playStore.needsServices.show"), false, [weak, gms] {
                 if (auto self = weak.lock(); self && !gms.empty()) {
                     if (self->selectedTab_ != 0) self->selectTab(0);
                     self->push(makeAppDetailScreen(*self, gms));
@@ -1354,10 +1384,7 @@ void AppShell::uninstallApp(const std::string& package, const std::string& from)
     const std::string id = found->id, title = found->title();
     // What Android's uninstall does: the app goes, its own package and Megler's copy of it, so that the phone's apps no
     // longer have it (library/PhoneAppsList.h), which the app that asked waits for.
-    confirm("Uninstall " + title + "?",
-            from + " wants to uninstall this app. It goes from the phone and from Megler's library, with its private files; what it has "
-                   "in Android's storage stays in the shared folder.",
-            "Uninstall", true,
+    confirm(t("uninstall.confirm.title", {{"app", title}}), t("uninstall.confirm.asked", {{"app", shownFrom(from)}}), t("uninstall.button"), true,
             [this, package, id] {
                 if (separateApps::status(package).installed == separateApps::Installed::yes) separateApps::uninstall(*this, package);
                 Library::instance().remove(id);
@@ -1370,7 +1397,7 @@ void AppShell::tellAskedInstalls() {
     for (auto it = askedInstalls_.begin(); it != askedInstalls_.end();) {
         const auto entry = Library::instance().find(it->first);
         if (entry && entry->analysed) {
-            if (!arm64Runtime::canPackage(*entry)) phoneAppsList::installOutcome(it->second, "incompatible", entry->report.status());
+            if (!arm64Runtime::canPackage(*entry)) phoneAppsList::installOutcome(it->second, "incompatible", i18n::english([&] { return entry->report.status(); }));
             it = askedInstalls_.erase(it);
         } else {
             ++it;
@@ -1406,10 +1433,7 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
             shellLog::write("app: " + name + " is not in " + (shared.empty() ? std::string("the shared folder: Windows gave Megler none") : narrow(path)) +
                             ": nothing installed");
             phoneAppsList::installOutcome(name, "failed", "Megler did not find the APK in its shared folder.");
-            alert("Couldn't Install This APK",
-                  "An app of the phone's own asked Megler to install " + name + ", and Megler did not find it in its shared folder" +
-                      (shared.empty() ? std::string(" (Windows gave Megler none)") : std::string()) +
-                      ". Ask the app for it again; if it stays so, save Megler's logs (Save All Logs, in Megler) and report it.");
+            alert(t("install.failed"), t(shared.empty() ? "install.notInShared.none" : "install.notInShared", {{"name", name}}));
             return;
         }
         installApkPath(path, name, "An app of the phone's own");
@@ -1429,12 +1453,11 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
         for (const ApkEntry& e : Library::instance().entries())
             if (e.report.package == package && arm64Runtime::canPlay(e)) found = e;
         if (!found) {
-            alert("Couldn't Start the App", package + " is not in Megler's library.");
+            alert(t("shell.cannotStart"), t("shell.notInLibrary", {{"package", package}}));
             return;
         }
         if (session::snapshot().state != session::State::idle || session::spent()) {
-            alert("Megler Runs One App at a Time", found->title() + " can start once Megler is closed and opened again, or as an app of the phone's "
-                                                                   "own: its page in the Library, Install.");
+            alert(t("shell.oneApp.title"), t("shell.oneApp", {{"app", found->title()}}));
             return;
         }
         if (!playStoreCanStart(found->report.package)) return;

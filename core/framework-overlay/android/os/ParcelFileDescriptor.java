@@ -3,7 +3,8 @@
 //  - dup(FileDescriptor), dup() and fromFd(int) make a descriptor of their own (Os.dup), and the result owns it: close()
 //    closes that copy, and the original stays as it was. The original's wrapped the same descriptor and owned nothing.
 //  - adoptFd(int) takes the descriptor over: close() closes it.
-//  - detachFd() gives the number away: close() no longer closes it.
+//  - detachFd() gives the number away: close() no longer closes it, nor does the stream open() made it with (its
+//    FileDescriptor object holds -1 from then on), whose finalizer closed it when the stream was collected.
 //
 // Why. Code duplicates a descriptor and then closes its own: GeckoView's GeckoRuntime.startCrashHelper (Firefox 152)
 // makes two socket pairs with Os.socketpair, wraps each end with ParcelFileDescriptor.dup, closes the four originals,
@@ -23,6 +24,9 @@
 // (a socket, a pipe) or of a descriptor that cannot be asked. It was the length of the file open() was given, and -1 for
 // every descriptor made another way (dup, fromFd, adoptFd, one read from a Parcel), whatever it was a descriptor of.
 // AssetFileDescriptor.getLength() goes by it (see there: Files by Google's copies).
+//
+// And fromSocket and fromDatagramSocket give a duplicate of the socket's descriptor, as Android 10 and later do; they gave null
+// (Facebook Lite, see there).
 //
 // Everything else is the original's, unchanged.
 package android.os;
@@ -56,6 +60,10 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
             return new ParcelFileDescriptor(raf.getFD(), raf, f);
         } catch (FileNotFoundException e) { throw e; } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
     }
+    /** Megler: the FileDescriptor object made to hold no descriptor (-1), the number given away. */
+    private static void meglerForget(FileDescriptor f) {
+        try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, -1); } catch (Exception e) {}
+    }
     /** Megler: a FileDescriptor object for a descriptor number. */
     private static FileDescriptor meglerOf(int fd) { FileDescriptor f = new FileDescriptor(); try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, fd); } catch (Exception e) {} return f; }
     /** Megler: libcore's android.system.Os.dup or close, by reflection (the stubs the framework is compiled against have no Os). */
@@ -79,6 +87,26 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     }
     public static ParcelFileDescriptor dup(FileDescriptor fd) throws IOException { return meglerDup(fd, null); }
     public static ParcelFileDescriptor fromFd(int fd) throws IOException { return meglerDup(meglerOf(fd), null); }
+    /*
+     * A socket's descriptor, a duplicate of its own (libcore's getFileDescriptor$), as Android's: the socket keeps its own. They
+     * were null, and Facebook Lite's early socket ("Failed to get fd from EarlySocket") left its first activity waiting for
+     * good from its second start on.
+     */
+    public static ParcelFileDescriptor fromSocket(java.net.Socket socket) { return meglerSocketDup(socket, java.net.Socket.class); }
+    public static ParcelFileDescriptor fromDatagramSocket(java.net.DatagramSocket socket) { return meglerSocketDup(socket, java.net.DatagramSocket.class); }
+    private static ParcelFileDescriptor meglerSocketDup(Object socket, Class<?> c) {
+        FileDescriptor fd;
+        try {
+            fd = (FileDescriptor) c.getMethod("getFileDescriptor$").invoke(socket);
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+        try {
+            return fd != null && fd.valid() ? dup(fd) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
     public static ParcelFileDescriptor adoptFd(int fd) { FileDescriptor f = meglerOf(fd); return new ParcelFileDescriptor(f, meglerCloser(f), null); }
     public static ParcelFileDescriptor[] createPipe() throws IOException { throw new IOException("pipes are not supported"); }
     public static ParcelFileDescriptor[] createReliablePipe() throws IOException { return createPipe(); }
@@ -87,7 +115,19 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
     /* Detached: the number is the caller's, and closing this no longer closes it. */
     private boolean mDetached;
-    public int detachFd() { mDetached = true; return getFd(); }
+    public int detachFd() {
+        mDetached = true;
+        int fd = getFd();
+        // (And the FileDescriptor object lets go of the number too: the stream open() opened it with shares that object, and
+        // its finalizer, which outlives the detach, closed the number later -- by then Chromium's own, or another's it had
+        // been given to: the WebView's file input handed its picked file's number to Chromium, the stream was collected, and
+        // the browser's GPU thread found a shared memory region's descriptor closed under it (EBADF, Chromium's ScopedFD).)
+        if (fd >= 0) meglerForget(mFd);
+        // (The number given away is the caller's process's own now, as the descriptor a process was handed is on Android:
+        // its end closes it -- the WebView's renderer's end of its Mojo channel, which the browser then hears closed.)
+        if (fd >= 0) megler.Processes.claimDescriptor(fd);
+        return fd;
+    }
     /** As Android's: the size fstat says, of a regular file (S_IFREG) or a link (S_IFLNK); -1 of anything else, and where fstat fails. */
     public long getStatSize() {
         try {
@@ -139,9 +179,7 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     public static android.os.ParcelFileDescriptor[] createSocketPair() { return null; }
     public static android.os.ParcelFileDescriptor[] createSocketPair(int p0) { return null; }
     public static android.os.ParcelFileDescriptor fromData(byte[] p0, java.lang.String p1) { return null; }
-    public static android.os.ParcelFileDescriptor fromDatagramSocket(java.net.DatagramSocket p0) { return null; }
     public static android.os.ParcelFileDescriptor fromFd(java.io.FileDescriptor p0, android.os.Handler p1, android.os.ParcelFileDescriptor.OnCloseListener p2) { return null; }
-    public static android.os.ParcelFileDescriptor fromSocket(java.net.Socket p0) { return null; }
     public static java.io.File getFile(java.io.FileDescriptor p0) { return null; }
     public static android.os.ParcelFileDescriptor open(java.io.File p0, int p1, android.os.Handler p2, android.os.ParcelFileDescriptor.OnCloseListener p3) { return null; }
     public static android.os.ParcelFileDescriptor wrap(android.os.ParcelFileDescriptor p0, android.os.Handler p1, android.os.ParcelFileDescriptor.OnCloseListener p2) { return null; }

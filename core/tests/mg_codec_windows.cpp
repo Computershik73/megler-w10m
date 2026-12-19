@@ -17,6 +17,7 @@
 
 #include "player/CodecHost.h"
 #include "player/MediaHost.h"
+#include "shell/Strings.h"
 
 #include <cstdio>
 
@@ -40,6 +41,59 @@ const megler_media_host* mg_media_windows_host(void) {
     static megler_media_host host;
     host = megler::app::MediaHost::shared().callbacks();
     return &host;
+}
+
+/// The limits a picture decoder is said to have (CodecHost::decideLimits) for classes of device that this PC is not: a
+/// Lumia 650's Adreno 304 at feature level 9_3, an Elite x3's Adreno 530, a PC's, none known; and this PC's own, H.264's and
+/// H.265's as the host says them. What went wrong goes into `out`, a line each; the number of failures is returned and
+/// the checks made are added to *checks.
+int mg_codec_windows_limits_check(char* out, size_t size, int* checks) {
+    struct Case {
+        const char* adapter;
+        int level;
+        bool known, profile;
+        int probedW, probedH, w, h, rate;
+        bool hardware;
+    };
+    static const Case cases[] = {
+        {"Qualcomm Adreno 304", 0x9300, true, true, 4096, 2304, 1920, 1088, 30, true},   // DXVA takes anything: the class says 1080p30
+        {"Qualcomm Adreno 304", 0x9300, true, true, 1280, 720, 1280, 720, 60, true},     // DXVA takes 720p: as fast as the class's rate lets it
+        {"Qualcomm Adreno 304", 0x9300, true, false, 0, 0, 1280, 720, 30, false},        // no DXVA decoder: software on four Cortex-A7s
+        {"Qualcomm(R) Adreno(TM) 530 GPU", 0xb100, true, true, 4096, 2304, 3840, 2160, 30, true},
+        {"Qualcomm Adreno 530", 0xb100, true, true, 1920, 1088, 1920, 1088, 60, true},
+        {"Qualcomm Adreno 530", 0xb100, true, true, 0, 0, 3840, 2160, 30, true},         // DXVA says no size: the class says
+        {"Qualcomm Adreno 405", 0x9300, true, true, 3840, 2160, 1920, 1088, 60, true},
+        {"NVIDIA GeForce RTX 3060", 0xc100, true, true, 4096, 2304, 4096, 2304, 60, true},
+        {"Intel(R) HD Graphics 4000", 0xb000, true, false, 0, 0, 1920, 1088, 60, false},
+        {"", 0, false, false, 0, 0, 1920, 1088, 30, false},
+    };
+    std::string said;
+    int failed = 0;
+    for (const Case& c : cases) {
+        std::string why;
+        const megler_codec_limits l = megler::app::CodecHost::decideLimits(c.adapter, c.level, c.known, c.profile, c.probedW, c.probedH, &why);
+        (*checks)++;
+        if (l.max_width != c.w || l.max_height != c.h || l.max_rate != c.rate || l.hardware != c.hardware) {
+            failed++;
+            said += megler::app::format("FAIL: %s, level %x, DXVA %dx%d: %dx%d at %d%s, not %dx%d at %d (%s)\n", c.adapter, unsigned(c.level), c.probedW, c.probedH,
+                                         l.max_width, l.max_height, l.max_rate, l.hardware ? "" : " in software", c.w, c.h, c.rate, why.c_str());
+        }
+    }
+    const megler_codec_host host = megler::app::CodecHost::shared().callbacks();
+    for (int kind : {MEGLER_CODEC_H264, MEGLER_CODEC_H265}) {
+        megler_codec_limits l = {};
+        (*checks)++;
+        const bool ok = host.limits && host.limits(host.user, kind, &l);
+        if (!ok || l.max_width < 1280 || l.max_height < 720 || l.max_width < l.max_height || l.max_rate < 30 || l.max_rate > 60) {
+            failed++;
+            said += megler::app::format("FAIL: this PC's %s limits: %dx%d at %d\n", kind == MEGLER_CODEC_H264 ? "H.264" : "H.265", l.max_width, l.max_height, l.max_rate);
+        } else {
+            said += megler::app::format("this PC's %s decoder: up to %dx%d at %d%s\n", kind == MEGLER_CODEC_H264 ? "H.264" : "H.265", l.max_width, l.max_height,
+                                         l.max_rate, l.hardware ? " (DXVA)" : " (in software)");
+        }
+    }
+    snprintf(out, size, "%s", said.c_str());
+    return failed;
 }
 
 /// Which decoder Windows has for each kind, in a line.

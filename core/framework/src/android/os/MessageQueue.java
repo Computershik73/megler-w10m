@@ -14,6 +14,8 @@ public final class MessageQueue {
     private Message head;
     private boolean quitting;
     private final java.util.ArrayList<IdleHandler> mIdleHandlers = new java.util.ArrayList<>();
+    MessageQueue() {}
+    MessageQueue(boolean quitAllowed) {}
     public interface IdleHandler { boolean queueIdle(); }
     public void addIdleHandler(IdleHandler h) {
         if (h == null) throw new NullPointerException("Can't add a null IdleHandler");
@@ -23,12 +25,16 @@ public final class MessageQueue {
     /** Whether nothing is due now. */
     public boolean isIdle() { synchronized (this) { return head == null || SystemClock.uptimeMillis() < head.when; } }
 
+    /*
+     * The queue's thread is woken only when the message is the first now, as Android's enqueueMessage wakes it (needWake):
+     * one put behind the first changes nothing its wait goes by (next() waits for the first's time). Woken for every message,
+     * a pool's looper thread ran, found nothing due and waited again, each time any thread posted it something for later.
+     */
     synchronized boolean enqueue(Message m, long when) {
         if (quitting) return false;
         m.when = when;
-        if (head == null || when < head.when) { m.next = head; head = m; }
+        if (head == null || when < head.when) { m.next = head; head = m; notifyAll(); }
         else { Message p = head; while (p.next != null && p.next.when <= when) p = p.next; m.next = p.next; p.next = m; }
-        notifyAll();
         return true;
     }
     synchronized void remove(Handler h, Runnable r, int what, boolean byWhat, Object token) {

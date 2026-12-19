@@ -416,6 +416,52 @@ int t_libc_internal_hooks(void)
 }
 
 /*
+ * sigaction and signal hooked inline where dlsym finds them, as Facebook's libdexload hooks them (issue #69): the bytes the
+ * hook's jump covers copied as they are into a trampoline that jumps back past them, and each called through its export,
+ * which reaches the hook, which calls the original through the trampoline -- the old handler of SIGUSR2 asked, nothing set.
+ * Their stubs begin with nops, which run anywhere: a stub's first instruction was its jump through the GOT, relative to the
+ * pc, and run from the trampoline it read far past it. Then put back. 0, or the step that failed.
+ */
+static int (*orig_sigaction)(int, const void *, void *);
+static void *(*orig_signal)(int, void *);
+static int sigaction_hooked, signal_hooked;
+static int hook_sigaction(int sig, const void *act, void *old) { sigaction_hooked++; return orig_sigaction(sig, act, old); }
+static void *hook_signal(int sig, void *handler) { signal_hooked++; return orig_signal(sig, handler); }
+
+int t_libc_signal_hooks(void)
+{
+    unsigned char *tramp, saved_sigaction[16], saved_signal[16];
+    unsigned char old[256];
+    size_t n_sigaction = 0, n_signal = 0, at_sigaction, at_signal;
+    void *libc = dlopen("libc.so", 0), *was;
+    int result = 0;
+    if (!libc) return 1;
+    at_sigaction = (size_t)dlsym(libc, "sigaction");
+    at_signal = (size_t)dlsym(libc, "signal");
+    if (!at_sigaction || !at_signal) return 2;
+    tramp = mmap(0, 4096, 3, 0x22, -1, 0);
+    if (tramp == (void *)-1) return 3;
+    memset(tramp, 0, 4096);
+    if (hook_at(at_sigaction, (size_t)hook_sigaction, (void **)&orig_sigaction, tramp, saved_sigaction, &n_sigaction) ||
+        hook_at(at_signal, (size_t)hook_signal, (void **)&orig_signal, tramp + 64, saved_signal, &n_signal))
+        result = 4;
+    if (!result && mprotect(tramp, 4096, 5)) result = 5;
+    sigaction_hooked = signal_hooked = 0;
+    if (!result) {
+        /* SIGUSR2 (12): its handler asked, nothing set; then signal's, the default put back as it was. */
+        memset(old, 0, sizeof(old));
+        if (((int (*)(int, const void *, void *))at_sigaction)(12, 0, old) != 0 || sigaction_hooked != 1) result = 6;
+        was = ((void *(*)(int, void *))at_signal)(12, 0);                                   /* SIG_DFL */
+        if (!result && (was == (void *)-1 || signal_hooked != 1)) result = 7;
+        if (!result && ((void *(*)(int, void *))at_signal)(12, was) == (void *)-1) result = 8;
+    }
+    if (n_sigaction && unhook_at(at_sigaction, saved_sigaction, n_sigaction)) result = result ? result : 9;
+    if (n_signal && unhook_at(at_signal, saved_signal, n_signal)) result = result ? result : 9;
+    munmap(tramp, 4096);
+    return result;
+}
+
+/*
  * bionic's call graph through those two, as an app's hooks on them see it: with __openat and ___close hooked as above,
  * the app's open, openat, __open_2, __openat_2 and creat each reach __openat once (AT_FDCWD where it named none, the mode
  * where the flags ask for one, O_LARGEFILE on the 32-bit ABIs), fopen's open too -- the core's stdio opens through

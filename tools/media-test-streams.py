@@ -23,6 +23,14 @@ nothing here runs during a build.
               AudioSpecificConfig as csd-0.
   mp3.mgau    the same tone as MPEG-1 Layer III at 128 kbit/s, one frame a packet, no ID3 or Xing header.
 
+With --xhe, xhe.mgau alone, which ffmpeg cannot make: a second of the same tone (44100 Hz, stereo, 8192 RMS) as xHE-AAC
+(USAC, audio object type 42) with MPEG-D DRC loudness metadata, as Facebook's videos have their sound, made by libxaac's
+own encoder (xaacenc, built from libxaac's test/encoder and encoder folders; its impd_drc_config_params.txt is looked
+for beside it): 22 access units of 2048 samples each (a 1024-sample core with 2:1 eSBR), its AudioSpecificConfig as
+csd-0.
+
+    python tools/media-test-streams.py --xhe <xaacenc> [output folder]
+
 With --speed, what a decoder's speed is measured on instead, two seconds of ffmpeg's moving test picture (testsrc2),
 as a phone plays films; these are made where they are needed (tools/build-appx.sh --auto codec, tools/build-tests.sh
 win) and not kept in the repository:
@@ -160,9 +168,48 @@ def speed(folder):
           lambda u: (u[0] >> 1) & 0x3F, (32, 33, 34), (35, 39, 40), 1920, 1080, 60, "testsrc2=s=1920x1080:r=30")
 
 
+def xhe(encoder):
+    import math
+    import shutil
+    import wave
+    os.makedirs(OUT, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        amplitude = 16384 * 10 ** (-3 / 20)
+        with wave.open(os.path.join(tmp, "tone.wav"), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(44100)
+            w.writeframes(b"".join(struct.pack("<hh", v, v) for v in
+                                   (int(round(amplitude * math.sin(2 * math.pi * 440 * n / 44100))) for n in range(44100))))
+        drc = os.path.join(os.path.dirname(os.path.abspath(encoder)), "impd_drc_config_params.txt")
+        if os.path.exists(drc):
+            shutil.copy(drc, tmp)
+        subprocess.run([os.path.abspath(encoder), "-ifile:tone.wav", "-ofile:xhe.es", "-aot:42", "-usac:1", "-drc:1"], check=True, cwd=tmp,
+                       stdout=subprocess.DEVNULL)
+        data = open(os.path.join(tmp, "xhe.es"), "rb").read()
+        asc, sizes = 0, []
+        for line in open(os.path.join(tmp, "xhe.txt")):
+            if line.startswith("-dec_info_init:"):
+                asc = int(line.split(":")[1])
+            elif line.startswith("-ia_mp4_stsz_size:"):
+                sizes.append(int(line.split(":")[1]))
+    records, at = [(FLAG_CONFIG, 0, data[:asc])], asc
+    for k, n in enumerate(sizes):
+        records.append((FLAG_KEY, k * 2048 * 1000000 // 44100, data[at:at + n]))
+        at += n
+    if at != len(data):
+        raise SystemExit("the encoder's sizes come to %d bytes of %d" % (at, len(data)))
+    write("xhe.mgau", "audio/mp4a-latm", 0, 0, 44100, 2, records)
+
+
 def main():
+    global OUT
     if len(sys.argv) > 2 and sys.argv[1] == "--speed":
         speed(sys.argv[2])
+        return
+    if len(sys.argv) > 2 and sys.argv[1] == "--xhe":
+        OUT = sys.argv[3] if len(sys.argv) > 3 else os.path.join(ROOT, "core", "tests", "app", "data", "assets")
+        xhe(sys.argv[2])
         return
     os.makedirs(OUT, exist_ok=True)
     x264 = ["-preset", "medium", "-profile:v", "main", "-x264-params", "bframes=2:b-adapt=0:b-pyramid=none:keyint=12:min-keyint=12:scenecut=0:open-gop=0"]

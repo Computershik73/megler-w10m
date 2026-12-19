@@ -1338,7 +1338,19 @@ static void un_set_focused(bool focused) { mg_atomic_xchg(&U.focused, focused ? 
 static void un_stop(void) { mg_atomic_xchg(&U.stop, 1); }
 static void un_resize(void) { mg_atomic_xchg(&U.resized, 1); }
 
+static void un_device_key(int id, int code, bool down, int meta)
+{
+    (void)meta;
+    if (id >= MEGLER_DEVICE_ID_GAMEPADS) un_gamepad_key(code, down);
+    else un_key(code, down);
+}
+static void un_device_axes(int id)
+{
+    float axes[MEGLER_GAMEPAD_AXES];
+    if (mg_run_gamepad_axes_now(id, axes)) un_gamepad_motion(axes);
+}
+
 const mg_driver mg_driver_unity = {
     "unity", un_start, un_touch, un_key, un_set_paused, un_set_focused, un_stop, NULL, un_resize,
-    un_gamepad_key, un_gamepad_motion, NULL,
+    NULL, NULL, un_device_key, un_device_axes, NULL,
 };

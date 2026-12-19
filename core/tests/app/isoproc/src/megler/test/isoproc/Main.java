@@ -155,6 +155,30 @@ public class Main extends Activity {
         }
     }
 
+    /*
+     * Two more, a thread of whose native code ends on a fatal signal -- an undefined instruction (0), as Chromium's
+     * IMMEDIATE_CRASH ends a WebView renderer that ran out of memory, then abort() (1): each process ends alone, as the
+     * kernel's signal ends it on Android, its client is told, and the app runs on. It ended the whole app.
+     */
+    private void crasher(final int how) {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "c" + how, getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.CRASH, how); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "crasher " + how + " disconnected; main bump=" + Lib.bump());
+                    unbindService(this);
+                    if (how == 0) crasher(1); else poster();
+                }
+            });
+        if (!ok) {
+            Log.e(T, "crasher: not bound");
+            finish();
+        }
+    }
+
     private void thrower() {
         boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "t", getMainExecutor(),
             new ServiceConnection() {
@@ -165,7 +189,7 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "thrower disconnected");
                     unbindService(this);
-                    poster();
+                    crasher(0);
                 }
             });
         if (!ok) {

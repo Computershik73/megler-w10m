@@ -136,6 +136,9 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 
 bool mg_section_code_views(void) { return true; }
 
+/* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
+bool mg_view_holds_file(const void *base) { return base != NULL; }
+
 void mg_section_unmap(void *base, size_t size)
 {
     if (!base || !size) return;
@@ -243,6 +246,20 @@ void *mg_mem_alloc_watched(size_t size)
     return NULL;
 }
 
+/* (The space is not walked here: the caller makes it as before, mg_host.h.) */
+void *mg_mem_alloc_fit(size_t size, bool watched)
+{
+    (void)size;
+    (void)watched;
+    return NULL;
+}
+
+void mg_mem_fit_window(void *lo, void *hi)
+{
+    (void)lo;
+    (void)hi;
+}
+
 u32 mg_host_last_error(void) { return (u32)errno; }
 
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
@@ -254,6 +271,9 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
     (void)reset;
     return -1;
 }
+
+/* (Nothing is watched here: no store is ever to be found by a watch.) */
+bool mg_mem_flush_writes(void) { return false; }
 
 static u64 (*g_limit)(void), (*g_usage)(void);
 void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit; g_usage = usage; }
@@ -301,16 +321,44 @@ struct mg_thread {
     bool listed;
     volatile i32 waits;
     void *volatile note;
+    /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
+    volatile i32 wakes;
+    /* What it waits on (mg_thread_wait_of), as its latest wait began, and what it said of its next wait (mg_thread_wait_say). */
+    volatile i32 wait_kind;
+    const char *volatile wait_what;
+    volatile bool wait_said;
+    const void *volatile wait_on, *volatile wait_caller;
+    const mg_thread *volatile wait_holder;
+    const char *wait_say;
+    /* What held it up (mg_thread_held_up): its time in the layer's waits (the outermost), the stops other threads made of
+       it; and those keeping it from ending (mg_thread_hold). */
+    u64 wait_from;
+    volatile u64 waited_ns;
+    volatile i32 stops;
+    volatile u64 stop_from, stopped_ns;
+    volatile i32 users;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
-/* The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not ours. */
-#define WAIT_BEGIN()                   \
-    mg_thread *const waiter_ = t_current; \
-    if (waiter_) waiter_->waits++
+/*
+ * The calling thread waits in one of the layer's waits from here to WAIT_END (mg_thread_waiting): nothing for a thread not
+ * ours. WAIT_BEGIN_ON says what it waits on (mg_thread_wait_of), as mg_host_win32.c's.
+ */
+#define WAIT_BEGIN_ON(kind, name, on, holder)                                   \
+    mg_thread *const waiter_ = t_current;                                       \
+    if (waiter_) {                                                              \
+        waiter_->wait_kind = (kind);                                            \
+        waiter_->wait_what = waiter_->wait_say ? waiter_->wait_say : (name);    \
+        waiter_->wait_said = waiter_->wait_say != NULL;                         \
+        waiter_->wait_say = NULL;                                               \
+        waiter_->wait_on = (on);                                                \
+        waiter_->wait_caller = __builtin_return_address(0);                     \
+        waiter_->wait_holder = (holder);                                        \
+        if (waiter_->waits++ == 0) waiter_->wait_from = mg_time_monotonic_ns(); \
+    }
 #define WAIT_END()                     \
-    if (waiter_) waiter_->waits--
+    if (waiter_ && --waiter_->waits == 0) waiter_->waited_ns += mg_time_monotonic_ns() - waiter_->wait_from, waiter_->wakes++
 
 static void (*volatile g_end_hook)(void);
 void mg_thread_set_end_hook(void (*fn)(void)) { g_end_hook = fn; }
@@ -356,7 +404,62 @@ void mg_thread_each(void (*fn)(mg_thread *t, void *user), void *user)
 
 const char *mg_thread_name(const mg_thread *t) { return t ? t->name : ""; }
 bool mg_thread_waiting(const mg_thread *t) { return t && t->waits > 0; }
+
+bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w)
+{
+    memset(w, 0, sizeof(*w));
+    if (!t || t->waits <= 0) return false;
+    w->kind = (int)t->wait_kind;
+    w->what = t->wait_what;
+    w->said = t->wait_said;
+    w->on = t->wait_on;
+    w->from = t->wait_caller;
+    w->holder = t->wait_holder;
+    return true;
+}
+
+void mg_thread_wait_say(const char *what)
+{
+    if (t_current) t_current->wait_say = what;
+}
+
+bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap)
+{
+    mg_thread *x;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (!t) return false;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (x = g_list; x && x != t; x = x->list_next) {}
+    if (x) {
+        mg_strlcpy(out, x->name, cap);
+        found = true;
+    }
+    pthread_rwlock_unlock(&g_list_lock);
+    return found;
+}
 void *volatile *mg_thread_note(mg_thread *t) { return &t->note; }
+
+/* (The thread, ending, waits for its holders before its record can go: thread_main.) */
+bool mg_thread_hold(mg_thread *t)
+{
+    if (!t) return false;
+    mg_atomic_add(&t->users, 1);
+    return true;
+}
+void mg_thread_let_go(mg_thread *t)
+{
+    if (t) mg_atomic_add(&t->users, -1);
+}
+
+void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)
+{
+    if (!t) t = t_current;
+    *waited_ns = t ? t->waited_ns : 0;
+    *stops = t ? (u32)t->stops : 0;
+    *stopped_ns = t ? t->stopped_ns : 0;
+}
 
 static void *thread_main(void *p)
 {
@@ -366,6 +469,7 @@ static void *thread_main(void *p)
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
     list_leave(t);
+    while (mg_atomic_cas(&t->users, 0, 0) != 0) sched_yield();
     return NULL;
 }
 
@@ -374,6 +478,26 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 {
     (void)t;
     (void)level;
+    return false;
+}
+void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
+void mg_thread_set_app(mg_thread *t) { (void)t; }
+int mg_thread_priority(mg_thread *t, u32 *lifts)
+{
+    (void)t;
+    if (lifts) *lifts = 0;
+    return 0;
+}
+bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
+{
+    memset(ran, 0, sizeof(u64) * MG_PRIO_RAN);
+    return false;
+}
+/* (Linux's scheduler gives a thread of a higher nice value a share of the processor: a lock's holder is never kept from it.) */
+u32 mg_thread_lock_lifts(void) { return 0; }
+bool mg_machine_cpu_ns(u64 *idle, u64 *all)
+{
+    *idle = *all = 0;
     return false;
 }
 
@@ -414,6 +538,7 @@ u64 mg_process_cpu_ns(void)
 }
 
 u64 mg_thread_cycles(mg_thread *t) { return mg_thread_cpu_ns(t); }
+u32 mg_thread_wakes(mg_thread *t) { return t ? (u32)t->wakes : 0; }
 
 /* (A thread's clock here is user and kernel time together.) */
 bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel)
@@ -576,19 +701,24 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));
     if (!t || pthread_equal(t->t, pthread_self())) return false;
+    u64 from;
     pthread_once(&g_suspend_once, suspend_setup);
+    from = mg_time_monotonic_ns();
     t->go_on = 0;
     if (pthread_kill(t->t, SUSPEND_SIGNAL) != 0) return false;
     /* (An interlocked read: the registers were saved before the flag was set.) */
     while (mg_atomic_cas(&t->stopped, 1, 1) != 1) sched_yield();
     *out = t->regs;
     out->kernel = -1;
+    t->stop_from = from;
+    mg_atomic_add(&t->stops, 1);
     return true;
 }
 
 void mg_thread_resume(mg_thread *t)
 {
     if (!t) return;
+    if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
     mg_atomic_xchg(&t->go_on, 1);
     if (pthread_kill(t->t, RESUME_SIGNAL) != 0) return;
     while (mg_atomic_cas(&t->stopped, 0, 0) != 0) sched_yield();
@@ -623,6 +753,14 @@ bool mg_thread_interrupt(mg_thread *t)
     return pthread_kill(t->t, INTERRUPT_SIGNAL) == 0;
 }
 
+/* (The stack is not looked at here: mg_host.h. The core moves the guest's handler itself.) */
+bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
+{
+    (void)stack_lo;
+    (void)stack_hi;
+    return mg_thread_interrupt(t);
+}
+
 mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const char *name)
 {
     mg_thread *t = (mg_thread *)mg_alloc(sizeof(*t));
@@ -643,7 +781,7 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
 
 void mg_thread_join(mg_thread *t)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_JOIN, NULL, t, t);
     pthread_join(t->t, NULL);
     WAIT_END();
     free(t);
@@ -674,14 +812,22 @@ int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_
 }
 void mg_thread_yield(void) { sched_yield(); }
 
+void mg_host_timer_fine(bool want) { (void)want; }
+
 void mg_sleep_ns(u64 ns)
 {
     struct timespec ts;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_SLEEP, NULL, NULL, NULL);
     ts.tv_sec = (time_t)(ns / 1000000000ull);
     ts.tv_nsec = (long)(ns % 1000000000ull);
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
     WAIT_END();
+}
+
+int mg_cpu_current(void)
+{
+    const int cpu = sched_getcpu();
+    return cpu > 0 ? cpu : 0;
 }
 
 int mg_cpu_count(void)
@@ -698,16 +844,22 @@ bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; 
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }
 
-/* (A lock another thread holds is a wait, mg_thread_waiting.) */
+/* (A lock another thread holds is a wait, mg_thread_waiting; who takes it is written down, `owner`, the holder a wait names.) */
 void mg_lock_acquire(mg_lock *l)
 {
     if (pthread_mutex_trylock(&l->m) != 0) {
-        WAIT_BEGIN();
+        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
         pthread_mutex_lock(&l->m);
         WAIT_END();
     }
+    l->owner = t_current;
 }
-bool mg_lock_try(mg_lock *l) { return pthread_mutex_trylock(&l->m) == 0; }
+bool mg_lock_try(mg_lock *l)
+{
+    if (pthread_mutex_trylock(&l->m) != 0) return false;
+    l->owner = t_current;
+    return true;
+}
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
 void mg_cond_init(mg_cond *c)
@@ -722,9 +874,10 @@ void mg_cond_init(mg_cond *c)
 
 void mg_cond_wait(mg_cond *c, mg_lock *l)
 {
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     pthread_cond_wait(&c->c, &l->m);
     WAIT_END();
+    l->owner = t_current;
 }
 
 bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
@@ -732,13 +885,14 @@ bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
     /* A statically initialised condition waits on the realtime clock; one made by mg_cond_init on the monotonic one. */
     struct timespec ts;
     int r;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     clock_gettime(c->monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
     ts.tv_sec += (time_t)(ns / 1000000000ull);
     ts.tv_nsec += (long)(ns % 1000000000ull);
     if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
     r = pthread_cond_timedwait(&c->c, &l->m, &ts);
     WAIT_END();
+    l->owner = t_current;
     return r == 0;
 }
 
@@ -763,7 +917,7 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
     u64 sec = timeout_ns / 1000000000ull;
     long r;
     int err;
-    WAIT_BEGIN();
+    WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     ts.tv_sec = (long)(sec > 0x7FFFFFFFull ? 0x7FFFFFFFull : sec);
     ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
     r = syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expect, timeout_ns ? &ts : NULL, NULL, 0);
@@ -1935,6 +2089,9 @@ static int option_of(int option, int *level)
     case MG_SO_SNDBUF: return SO_SNDBUF;
     case MG_SO_DONTROUTE: return SO_DONTROUTE;
     case MG_SO_LINGER: return SO_LINGER;
+#ifdef SO_REUSEPORT
+    case MG_SO_REUSEPORT: return SO_REUSEPORT;
+#endif
     }
     *level = IPPROTO_TCP;
     switch (option) {
@@ -2437,6 +2594,8 @@ bool mg_host_setenv(const char *name, const char *value) { return setenv(name, v
 bool mg_host_stderr_to_log_begin(const char *prefix) { (void)prefix; return false; }
 void mg_host_stderr_to_log_end(void) {}
 void mg_host_stderr_watch(void (*fn)(const char *line)) { (void)fn; }
+void mg_host_exception_counts(u32 out[MG_EXC_KINDS]) { memset(out, 0, sizeof(u32) * MG_EXC_KINDS); }
+bool mg_host_core_clocks(char *out, size_t size) { (void)out; (void)size; return false; }
 
 bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
 {
@@ -2446,6 +2605,15 @@ bool mg_host_module_at(mg_addr address, char *name, size_t size, mg_addr *base)
     file = strrchr(info.dli_fname, '/');
     snprintf(name, size, "%s", file ? file + 1 : info.dli_fname);
     if (base) *base = (mg_addr)info.dli_fbase;
+    return true;
+}
+
+bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
+{
+    Dl_info info;
+    if (!size || !dladdr((void *)address, &info) || !info.dli_sname || !info.dli_saddr) return false;
+    snprintf(name, size, "%s", info.dli_sname);
+    if (at) *at = (mg_addr)info.dli_saddr;
     return true;
 }
 
@@ -2560,6 +2728,42 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB); %u MB still kept", (unsigned)mb, why ? why : "an allocation",
             (unsigned long long)(bytes >> 10), (unsigned)left);
     return true;
+}
+
+/* (As Windows': the block at the reserve's top, made accessible where it lies; the whole megabytes below kept, the rest unmapped.) */
+void *mg_host_reserve_carve(u64 bytes, const char *why)
+{
+    const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
+    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    u32 mb = 0, rest_mb = 0, left = 0;
+    int i, pick = -1;
+    u8 *at = NULL, *p = NULL;
+    if (!bytes) return NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= size && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
+    if (pick >= 0) {
+        at = (u8 *)g_reserves[pick].at;
+        mb = g_reserves[pick].mb;
+        p = at + ((size_t)mb << 20) - (size_t)size;
+        rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
+        if (mprotect(p, (size_t)size, PROT_READ | PROT_WRITE) != 0) {
+            munmap(at, (size_t)mb << 20);
+            p = NULL;
+            rest_mb = 0;
+        } else if ((u8 *)at + ((size_t)rest_mb << 20) < p) {
+            munmap(at + ((size_t)rest_mb << 20), (size_t)(p - (at + ((size_t)rest_mb << 20))));
+        }
+        g_reserves[pick].at = rest_mb ? at : NULL;
+        g_reserves[pick].mb = rest_mb;
+    }
+    for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
+    pthread_mutex_unlock(&g_reserve_lock);
+    if (!at) return NULL;
+    mg_info("host: %u MB of addresses kept in reserve given to %s (%llu KB), at its top: %u MB of it kept in reserve still, %u MB in all",
+            (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
+    return p;
 }
 
 u32 mg_host_reserve_held(u32 *count)

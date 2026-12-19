@@ -67,6 +67,32 @@ public:
         });
         // Guest workers share one host thread and receive a time slice each.
         imports.bind("mg_cpu_count", [](const auto&) { return 1; });
+        imports.bind("mg_thread_priority", [this](const auto& a) {
+            auto* worker = a[0] ? lookup(a[0]) : active;
+            if (a[1] && !memory.write(a[1], std::uint32_t{}))
+                throw std::runtime_error("invalid priority lift count output");
+            return worker && !worker->finished ? worker->priority : 0;
+        });
+        imports.bind("mg_thread_name_if_live", [this](const auto& a) {
+            auto* worker = lookup(a[0]);
+            if (!worker || worker->finished || !a[2]) return false;
+            const auto n = std::min<std::size_t>(worker->name.size(), a[2] - 1);
+            auto* dst = memory.writable(a[1], n + 1);
+            if (!dst) return false;
+            std::memcpy(dst, worker->name.data(), n);
+            dst[n] = std::byte{};
+            return true;
+        });
+        imports.bind("mg_thread_hold", [this](const auto& a) {
+            auto* worker = lookup(a[0]);
+            if (!worker || worker->finished) return false;
+            ++worker->holds;
+            return true;
+        });
+        imports.bind("mg_thread_let_go", [this](const auto& a) {
+            if (auto* worker = lookup(a[0]); worker && worker->holds) --worker->holds;
+            return 0;
+        });
         imports.bind("mg_thread_set_priority", [this](const auto& a) {
             auto* worker = a[0] ? lookup(a[0]) : active;
             if (!worker || worker->finished)
@@ -370,7 +396,7 @@ private:
         std::optional<Guest::Context> saved;
         std::string name;
         Address handle = 0;
-        unsigned id = 0, suspend_count = 0, pid = initial_pid;
+        unsigned id = 0, suspend_count = 0, holds = 0, pid = initial_pid;
         int priority = 0;
         std::optional<ChildWait> child_wait;
         Address entry = 0, arg = 0, bottom = 0, top = 0, tp = 0;
@@ -709,7 +735,7 @@ private:
 
     void reapDetachedThreads() {
         for (auto it = threads.begin(); it != threads.end();) {
-            if (it->detached && it->finished) {
+            if (it->detached && it->finished && !it->holds) {
                 bridge.forgetThread(it->tp);
                 if (!memory.unmap(it->bottom, it->top - it->bottom))
                     throw std::runtime_error("translated worker stack could not be released");
@@ -727,7 +753,7 @@ private:
         if (control.cpu && handle == control.handle)
             return &control;
         for (auto& thread : threads)
-            if (thread.handle == handle && !(thread.finished && thread.detached))
+            if (thread.handle == handle && !(thread.finished && thread.detached && !thread.holds))
                 return &thread;
         return nullptr;
     }

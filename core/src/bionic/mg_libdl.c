@@ -116,9 +116,13 @@ static void *g_dlopen(const char *name, int flags)
          * which an app opened by name to find out whether they are: said not to be, as on a phone without them. Vulkan; and
          * the Neural Networks API, which TensorFlow Lite (Google Play services' own, in Transit's process) takes to be there
          * once libneuralnetworks.so opens, every one of its functions then unfound -- and called one of them: a call through
-         * a null pointer, at every start of Transit on 0.1.0.677.
+         * a null pointer, at every start of Transit on 0.1.0.677. And the binder's NDK (libbinder_ndk.so, AIBinder_* and
+         * AParcel_*, none of which is here): Chromium takes it to be there on an Android of API 29 or later once it opens
+         * (base/android/binder.cc's BinderApi) and calls its functions with no look at each -- Chrome 138's renderer called
+         * a null pointer at its start and no page loaded (report #133). Told it is not there, Chromium does without, as on
+         * Android 9.
          */
-        if (!strcmp(base, "libvulkan.so") || !strcmp(base, "libneuralnetworks.so")) {
+        if (!strcmp(base, "libvulkan.so") || !strcmp(base, "libneuralnetworks.so") || !strcmp(base, "libbinder_ndk.so")) {
             set_error("dlopen failed: library \"%s\" not found", name);
             return NULL;
         }

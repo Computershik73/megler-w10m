@@ -24,6 +24,7 @@
  * finishes every activity; the framework then calls exit, and the main loop
  * is told to end.
  */
+#include <stdarg.h>
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
@@ -48,14 +49,15 @@
 
 #define MAX_EVENTS 256
 /*
- * The app's splits are APKs 2 to 33 (Native.splitPaths names them, and the framework's Resources looks in them). There were
- * ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds to it (with the module's
- * own splits for the processor, the language and the density) was left out, or the density's pictures of it (issue #6).
+ * The app's splits are APKs 2 on, as many as MG_APK_MAX_SPLITS (Native.splitPaths names them, and the framework's Resources
+ * looks in them). There were ten: TikTok Lite from Google Play is installed with ten, and the feature module Play Store adds
+ * to it (with the module's own splits for the processor, the language and the density) was left out, or the density's
+ * pictures of it (issue #6); then 32, and TikTok Lite 48 has more (issue #76).
  */
 #define FIRST_SPLIT_APK 2
-#define MAX_SPLITS 32
+#define MAX_SPLITS MG_APK_MAX_SPLITS
 /*
- * APKs 34 on (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
+ * The APKs after the splits (FIRST_LIBRARY_APK) are those the framework adds (addApk): Google Play services' and its framework's for an app
  * that hosts them, the resource archives each keeps for the language (locale-filtered-resources), and the WebView's. Play
  * Store with Google Play services hosted took the four of 16 there were before the WebView's, and its sign-in page had no
  * WebView. And Google Play services' splits (mount_gms_splits) and the modules it loads (Cronet, the ads, the maps,
@@ -71,7 +73,7 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13, EV_GAMEPAD_KEY = 14, EV_GAMEPAD_MOTION = 15, EV_GAMEPAD_CONNECTION = 16 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -103,7 +105,7 @@ static struct {
     char *gms_guest_splits[MAX_GMS_SPLITS];
     mg_thread *main;
     /*
-     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 to 33 the app's splits, 34 on the shared
+     * The APKs by the framework's numbers: 0 the app's, 1 the platform's resources, 2 on the app's splits, after them the shared
      * libraries the framework adds while the app runs (Native.addApk: Android's WebView). The framework looks for a split's
      * files in the app's splits alone.
      */
@@ -112,7 +114,6 @@ static struct {
     char *apk_path[MAX_APKS];
     mg_lock lock;
     i32 events[MAX_EVENTS * 4];
-    i32 gamepad_axes[MAX_EVENTS][8];
     u64 event_ms[MAX_EVENTS];
     int nevents;
     volatile i32 stop, exited, ended;
@@ -150,6 +151,9 @@ static struct {
     /* The network as the app was last told of it (at the start: as it was then), and the core's count of its changes at that time. */
     mg_network network;
     u32 network_changes;
+    /* The sound's output as the app was last told of it (at the start: as it was then), and the core's count of its changes then. */
+    mg_audio_output audio_output;
+    u32 audio_output_changes;
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
@@ -641,6 +645,8 @@ N(Native_setProcessName)
 N(Native_processScope) { mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i); }
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
+/* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
+N(Native_fdProcess) { mg_fd_set_process(c->args[0].i, c->args[1].i > 0 ? mg_dvm_library_scope(c->args[1].i) : 0); }
 /*
  * The code of one of the app's other processes called exit or _exit (mg_bionic.h, mg_process_exit_hook), on the thread that
  * called it, which never returns: megler.Processes.exited(scope, status) reports the process's death to those who had bound
@@ -868,6 +874,29 @@ static void network_news(void)
 }
 
 /*
+ * The sound's output has become another since the app was last told (mg_audio_output_set, from the shell's thread; this is
+ * the app's main thread): headphones plugged in or pulled out, a Bluetooth device connected or gone. The framework's
+ * megler.AudioOutput tells the app as Android's audio service does -- ACTION_AUDIO_BECOMING_NOISY as an output of the
+ * listener's own goes, ACTION_HEADSET_PLUG, each AudioDeviceCallback -- and is given the output the app knew before, its
+ * type, id and name, to say what went.
+ */
+static void audio_output_news(void)
+{
+    mg_jvalue args[3];
+    J.audio_output_changes = mg_audio_output_changes();
+    args[0].j = args[1].j = args[2].j = 0;
+    args[0].i = J.audio_output.type;
+    args[1].i = J.audio_output.id;
+    args[2].l = mg_dvm_new_string(J.audio_output.name);
+    mg_audio_output_read(&J.audio_output);
+    if (!mg_dvm_call_static("megler/AudioOutput", "changed", "(IILjava/lang/String;)V", args, NULL)) {
+        mg_note_once("java: the sound's output changed and the app was not told: %s",
+                     mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AudioOutput.changed did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
+/*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
  * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
  */
@@ -922,8 +951,7 @@ static void surface_news(void)
 
 /*
  * pollInput(): what has happened since the last call, as int[1 + 6n] --
- * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words.
- * If there are joystick events, their axes follow at 1 + 6n, eight words per joystick event. Called by the main
+ * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words. Called by the main
  * loop between messages, so this is also where a stop asked from outside
  * reaches the app: every activity is finished, on the thread they live on.
  * And where news of the battery, the network and the surface does.
@@ -938,44 +966,63 @@ N(Native_pollInput)
     }
     if (mg_battery_changes() != J.battery_changes) battery_news();
     if (mg_network_changes() != J.network_changes) network_news();
+    if (mg_audio_output_changes() != J.audio_output_changes) audio_output_news();
     surface_news();
     requested_activity();
-    mg_lock_acquire(&J.lock);
-    n = J.nevents;
+    /*
+     * The array is made with the main loop's lock let go: making it can wait for the Java heap's lock (or a collection),
+     * and the shell's input thread waited for the main loop's meanwhile, to queue the next touch. The queue only grows
+     * between here and the copy (megler_touch and the rest; a full one drops its oldest and stays full), so the `n` read
+     * first are there to be taken, from its start; what came meanwhile stays for the next poll.
+     */
+    n = *(volatile int *)&J.nevents;
     if (n) {
-        int motions = 0;
-        for (int i = 0; i < n; ++i)
-            if (J.events[4 * i] == EV_GAMEPAD_MOTION) ++motions;
-        a = mg_dvm_new_array("[I", 1 + 6 * n + 8 * motions);
+        a = mg_dvm_new_array("[I", 1 + 6 * n);
         if (a) {
             i32 *v = (i32 *)a->u.arr.data;
+            int more;
+            mg_lock_acquire(&J.lock);
+            if (n > J.nevents) n = J.nevents;  /* (never: kept for safety; the array's length then says more than v[0]) */
+            more = J.nevents - n;
             v[0] = n;
             memcpy(v + 1, J.events, sizeof(i32) * 4 * (size_t)n);
             for (int i = 0; i < n; i++) {
                 v[1 + 4 * n + 2 * i] = (i32)(u32)J.event_ms[i];
                 v[2 + 4 * n + 2 * i] = (i32)(J.event_ms[i] >> 32);
             }
-            int axes = 1 + 6 * n;
-            for (int i = 0; i < n; ++i) {
-                if (J.events[4 * i] != EV_GAMEPAD_MOTION) continue;
-                memcpy(v + axes, J.gamepad_axes[i], sizeof(J.gamepad_axes[i]));
-                axes += 8;
+            if (more) {
+                memmove(J.events, J.events + 4 * n, sizeof(i32) * 4 * (size_t)more);
+                memmove(J.event_ms, J.event_ms + n, sizeof(J.event_ms[0]) * (size_t)more);
             }
-            J.nevents = 0;
+            J.nevents = more;
+            mg_lock_release(&J.lock);
         }
     }
-    mg_lock_release(&J.lock);
     mg_atomic_add(&J.stats.polls, 1);
     c->ret.l = a;
 }
 
-/* The clipboard is the app's own until the shell has one to offer. */
-N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_connected(); }
-N(Native_requestGamepad) {
-    mg_run_gamepad_request();
-    c->ret.z = mg_run_gamepad_connected();
+/* The shell's input devices (megler_input_device), a line each: "id<TAB>kind<TAB>vendor<TAB>product<TAB>name" (android.view.InputDevice). */
+N(Native_inputDevices)
+{
+    char *text = mg_run_input_devices();
+    c->ret.l = mg_dvm_new_string(text);
+    free(text);
 }
 
+/* A game controller's axes as last said (megler_gamepad_axes, MEGLER_AXIS_* order), or null where there is no such controller. */
+N(Native_gamepadAxes)
+{
+    float axes[MEGLER_GAMEPAD_AXES];
+    mg_jobj *a = NULL;
+    if (mg_run_gamepad_axes_now(c->args[0].i, axes)) {
+        a = mg_dvm_new_array("[F", MEGLER_GAMEPAD_AXES);
+        if (a) memcpy(a->u.arr.data, axes, sizeof(axes));
+    }
+    c->ret.l = a;
+}
+
+/* The clipboard is the app's own until the shell has one to offer. */
 N(Native_setClipboard) { J.clipboard = c->args[0].l; }
 N(Native_getClipboard) { c->ret.l = J.clipboard; }
 
@@ -1254,6 +1301,25 @@ N(Native_cellular)
     free(line);
 }
 
+/* The sound's output as the core has it now (mg_audio_output_read): {Android's device type, its id}; its name (megler.AudioOutput). */
+N(Native_audioOutput)
+{
+    mg_audio_output o;
+    mg_jobj *a = mg_dvm_new_array("[I", 2);
+    mg_audio_output_read(&o);
+    if (a) {
+        ((i32 *)a->u.arr.data)[0] = o.type;
+        ((i32 *)a->u.arr.data)[1] = o.id;
+    }
+    c->ret.l = a;
+}
+N(Native_audioOutputName)
+{
+    mg_audio_output o;
+    mg_audio_output_read(&o);
+    c->ret.l = mg_dvm_new_string(o.name);
+}
+
 N(Native_batteryTechnology)
 {
     mg_battery b;
@@ -1505,6 +1571,23 @@ N(Native_requestedActivity)
 
 /* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
 N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
+
+/*
+ * backgroundApp(package, request, what): another app the phone has, started out of sight for a request (MEGLER_BACKGROUND_START),
+ * how that stands (MEGLER_BACKGROUND_STATE) or its end (MEGLER_BACKGROUND_END), as megler_system_host.background_app answers;
+ * a shell without it starts nothing so (0). Starts and ends are said in the log; the state, asked every look, is not.
+ */
+N(Native_backgroundApp)
+{
+    const megler_system_host *s = &J.config->system;
+    const char *package = text_of(c->args[0].l);
+    const char *request = c->args[1].l ? text_of(c->args[1].l) : "";
+    const int what = c->args[2].i;
+    if (what != MEGLER_BACKGROUND_STATE)
+        mg_info("java: the app %s %s in the background for %s%s", what == MEGLER_BACKGROUND_START ? "starts" : "lets go of", package, request,
+                s->background_app ? "" : " (nothing here to start it so)");
+    c->ret.i = s->background_app ? s->background_app(s->user, package, request, what) : 0;
+}
 
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
@@ -1934,6 +2017,14 @@ N(Native_thrownInService)
 
 /* threadNice(int): Process.setThreadPriority for the calling thread (mg_gthread_set_nice). */
 N(Native_threadNice) { mg_gthread_set_nice(mg_gthread_self(), c->args[0].i); }
+/*
+ * threadNiceOf(Thread, int) and threadNiceGet(Thread): Process.setThreadPriority(tid, priority) and getThreadPriority(tid) for
+ * another thread of the app's (android.os.Process finds the Thread by its id). Facebook's threads raise its UI thread so
+ * (-14), and its UI thread puts a helper of its own in the background and back (19, -2), dozens of times a minute: none of
+ * it was done, and the UI thread stayed at the 0 it had put itself back to.
+ */
+N(Native_threadNiceOf) { c->ret.z = mg_gthread_set_nice_of_host(mg_dvm_host_of_peer(c->args[0].l), c->args[1].i); }
+N(Native_threadNiceGet) { c->ret.i = mg_gthread_nice_of_host(mg_dvm_host_of_peer(c->args[0].l), 0); }
 
 static void back_wake(void);
 
@@ -2015,7 +2106,15 @@ N(Native_toBack)
     if (late) mg_info("java: the app went to the back with no Back waiting: the next Back within five seconds is the system's");
 }
 
+N(Native_requestGamepad) {
+    mg_run_gamepad_request();
+    c->ret.z = mg_run_gamepad_connected();
+}
+N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_connected(); }
+
 static const mg_jhle k_native[] = {
+    { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
+    { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
@@ -2042,6 +2141,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "externalDir", NULL, Native_externalDir },
     { "megler/Native", "battery", NULL, Native_battery },
     { "megler/Native", "batteryTechnology", NULL, Native_batteryTechnology },
+    { "megler/Native", "audioOutput", NULL, Native_audioOutput },
+    { "megler/Native", "audioOutputName", NULL, Native_audioOutputName },
     { "megler/Native", "cellular", NULL, Native_cellular },
     { "megler/Native", "network", NULL, Native_network },
     { "megler/Native", "micStart", NULL, Native_micStart },
@@ -2060,6 +2161,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
     { "megler/Native", "processEnded", NULL, Native_processEnded },
+    { "megler/Native", "fdProcess", NULL, Native_fdProcess },
     { "megler/Native", "platformApp", NULL, Native_platformApp },
     { "megler/Native", "adbSettingsChanged", NULL, Native_adbSettingsChanged },
     { "megler/Native", "adbClearKeys", NULL, Native_adbClearKeys },
@@ -2072,8 +2174,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "displayRotation", NULL, Native_displayRotation },
     { "megler/Native", "setContentView", NULL, Native_nothing },
     { "megler/Native", "pollInput", NULL, Native_pollInput },
-    { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
-    { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
+    { "megler/Native", "inputDevices", NULL, Native_inputDevices },
+    { "megler/Native", "gamepadAxes", NULL, Native_gamepadAxes },
     { "megler/Native", "pollText", NULL, Native_pollText },
     { "megler/Native", "pollPhone", NULL, Native_pollPhone },
     { "megler/Native", "showKeyboard", NULL, Native_showKeyboard },
@@ -2088,6 +2190,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
+    { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },
@@ -2119,6 +2222,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "backDone", NULL, Native_backDone },
     { "megler/Native", "toBack", NULL, Native_toBack },
     { "megler/Native", "threadNice", NULL, Native_threadNice },
+    { "megler/Native", "threadNiceOf", NULL, Native_threadNiceOf },
+    { "megler/Native", "threadNiceGet", NULL, Native_threadNiceGet },
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
     { "megler/Native", "frameMark", NULL, Native_frameMark },
     { "megler/Native", "mainStarted", NULL, Native_mainStarted },
@@ -2469,6 +2574,8 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     mg_lib *lib;
     u32 i;
     if (mg_dvm_heap_arena_at(base)) return "the Java heap's arenas";
+    if (mg_dvm_meta_chunk_at(base)) return "the runtime's tables";
+    if ((mapping = mg_big_whose(base)) != NULL) return mapping;
     if ((mapping = mg_mmap_whose(base)) != NULL) return mapping;
     if ((lib = mg_ld_lib_of(base)) != NULL) {
         for (i = 0; i < g_nimage_names && g_image_names[i].lib != lib; i++) {}
@@ -2510,8 +2617,9 @@ static void meter_census(void)
         mg_dvm_heap_info hi;
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
         u32 caches = 0, compactions = 0, dex_out_files = 0;
-        u64 dex_left_out = 0, dex_copied = 0;
-        char code[160], commit[120], compacted[64], dex_out[120];
+        u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
+        u32 bitmaps = 0, bigs;
+        char code[160], commit[120], compacted[64], dex_out[120], fitted[80];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2521,6 +2629,9 @@ static void meter_census(void)
             snprintf(code, sizeof(code), ", and their code and read-only data %u MB filled of %u MB, %u MB more mapped by their copies in other scopes",
                      (unsigned)(text_filled >> 20), (unsigned)(text >> 20), (unsigned)(text_shared >> 20));
         mg_dvm_dex_memory(&dex_read, &dex_viewed);
+        /* (And the bitmaps' pixels, and the core's big blocks at the top of the addresses: mg_base.c, "big blocks".) */
+        mg_java_gfx_stats(&bitmap_bytes, &bitmaps);
+        bigs = mg_big_count(&big_bytes);
         mg_mmap_given_back(&given, &again);
         mg_mmap_usage(&anon, &files);
         /* (And what the threads that allocate fast keep of the blocks they freed, for their next: mg_libc_mem.c, "each thread's cache".) */
@@ -2548,14 +2659,19 @@ static void meter_census(void)
         if (dex_out_files)
             snprintf(dex_out, sizeof(dex_out), " (%u of them without their code: %u MB left out, %u MB of it copied for the methods linked)",
                      (unsigned)dex_out_files, (unsigned)(dex_left_out >> 20), (unsigned)(dex_copied >> 20));
-        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB, %u given back so far%s, and large objects "
+        /* (And how many of the arenas are in the smaller free stretches, not at the bottom of the largest: mg_dvm_heap.c, arena_fitted.) */
+        fitted[0] = 0;
+        if (hi.fitted) snprintf(fitted, sizeof(fitted), " (%u of them in free stretches smaller than the largest)", (unsigned)hi.fitted);
+        snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB%s, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
                  "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
-                 "of it touched again)", (unsigned)(process >> 20), commit,
-                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, (unsigned)hi.released, compacted,
+                 "of it touched again; the bitmaps' pixels %u MB in %u, %u MB of the core's in %u big blocks at the top of the addresses)",
+                 (unsigned)(process >> 20), commit,
+                 (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, fitted, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
-                 (unsigned)(given >> 20), (unsigned)(again >> 20));
+                 (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
+                 (unsigned)bigs);
         /*
          * And the addresses: a 32-bit process has 2 GB of them, and what the next allocation needs is a stretch of them free,
          * whoever makes it. Yandex Maps ran out of them with 1.2 GB of its 2 GB of memory used, and the shell's own drawing
@@ -2616,7 +2732,7 @@ static void meter_census(void)
         mg_host_address_kinds k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
-        char sizes[700];
+        char sizes[700], chunks[100];
         int i, o;
         if (mg_host_address_census(&k, address_whose)) {
             sizes[0] = 0;
@@ -2639,17 +2755,22 @@ static void meter_census(void)
             }
             mg_egl_gpu_memory(&gpu_used, &gpu_budget);
             mg_dvm_thread_census(&threads, &attached, &frames, &c_reserved, &c_peak);
+            /* (Where the runtime's tables are laid in chunks of its own, mg_dvm_dex.c: how many, and how many in the smaller free stretches.) */
+            chunks[0] = 0;
+            if (s.meta_chunks)
+                snprintf(chunks, sizeof(chunks), ", in %u chunks of 1 MB of its own (%u in free stretches smaller than the largest)",
+                         (unsigned)s.meta_chunks, (unsigned)s.meta_chunks_fitted);
             mg_info("java: addresses by kind: the program and its DLLs %u MB, views of files and shared memory %u MB, private memory %u MB "
                     "committed and %u reserved, the most of it in allocations of %s; threads the core started %u, the runtime's %u (%u of "
                     "them attached by native code), their frame stacks %u MB and their host stacks %u MB (the deepest used %u KB); the "
-                    "runtime's tables and classes %u MB (classes %u, methods %u, fields %u, vtables %u, the DEX files' tables %u, names %u, those of "
-                    "files not viewed yet %u); "
+                    "runtime's tables and classes %u MB (classes %u, methods %u, fields %u, vtables %u, the DEX files' tables %u (their caches %u), names %u, those of "
+                    "files not viewed yet %u%s); "
                     "the graphics processor's memory %u MB of %u",
                     (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, sizes[0] ? sizes : "none",
                     (unsigned)mg_thread_live_count(), (unsigned)threads, (unsigned)attached, (unsigned)(frames >> 20), (unsigned)(c_reserved >> 20),
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
-                    (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_names >> 20),
-                    (unsigned)(s.meta_pools >> 20), (unsigned)gpu_used, (unsigned)gpu_budget);
+                    (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_dex_caches >> 20), (unsigned)(s.meta_names >> 20),
+                    (unsigned)(s.meta_pools >> 20), chunks, (unsigned)gpu_used, (unsigned)gpu_budget);
             {
                 /* And the threads by name (mg_java_threads_by_name). */
                 char names[1300];
@@ -2677,11 +2798,16 @@ static void meter_census(void)
             {
                 /* And the reserved, by whose it is, where the core can tell: what is left is the stacks and the DLLs' own. */
                 u64 frames_reserved = 0, frames_committed = 0, deepest = 0, spanned = 0, mapped_reserved = 0, libs_reserved = mg_ld_reserved_bytes(), known;
-                u32 followed = 0, lined_up = 0, passed = 0;
+                u32 followed = 0, lined_up = 0, passed = 0, reserves = 0;
+                /*
+                 * (And the reserves of addresses kept for an allocation that finds no room, mg_host.h: reserved and never
+                 * committed, they were 96 MB of the 234 the line called the rest in Facebook's log of 0.1.0.881.)
+                 */
+                const u64 held = (u64)mg_host_reserve_held(&reserves) << 20;
                 mg_dvm_frame_census(&frames_reserved, &frames_committed, &deepest);
                 mg_g_mapped_addresses(&spanned, &mapped_reserved);
                 mg_mmap_hints(&followed, &lined_up, &passed);
-                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20);
+                known = (frames_reserved - frames_committed) + mapped_reserved + libs_reserved + ((u64)k.others_1mb_reserved_mb << 20) + held;
                 /*
                  * (And of the mappings' the addresses the app unmapped in pieces, and how the addresses it asked for were taken.
                  * And the allocations of 1 MB no one else has: the segment heap's segments on the phone, where what the host's
@@ -2693,12 +2819,13 @@ static void meter_census(void)
                         "app and kept until the rest goes, %u MB given back a megabyte at a time so far; addresses asked for followed %u times, "
                         "taken for how to line up %u, neither %u), "
                         "its libraries' %u MB, the heap's %u MB (of its %u segments of 1 MB, where they are the segment heap's: what the host's "
-                        "malloc and the app's freed there), the rest %u MB (thread stacks, the shell's and the system's DLLs')",
+                        "malloc and the app's freed there), the reserves of addresses %u MB (in %u), the rest %u MB (thread stacks, the shell's and "
+                        "the system's DLLs')",
                         (unsigned)((frames_reserved - frames_committed) >> 20), (unsigned)(frames_reserved >> 20), (unsigned)(deepest >> 10),
                         (unsigned)(mapped_reserved >> 20), (unsigned)(spanned >> 20), (unsigned)(mg_mmap_kept_unmapped() >> 20),
                         (unsigned)(mg_mmap_pieces_given() >> 20), (unsigned)followed,
                         (unsigned)lined_up, (unsigned)passed, (unsigned)(libs_reserved >> 20), (unsigned)k.others_1mb_reserved_mb,
-                        (unsigned)k.others_1mb,
+                        (unsigned)k.others_1mb, (unsigned)(held >> 20), (unsigned)reserves,
                         (unsigned)(((u64)k.private_reserved_mb << 20) > known ? (((u64)k.private_reserved_mb << 20) - known) >> 20 : 0));
             }
         }
@@ -2807,6 +2934,95 @@ static struct {
 } g_hot[HOT_SLOTS];
 
 /*
+ * The main thread's waits among the samples (hot_waits_say): by whether it waits in wait() or to enter a monitor, the class of
+ * the object, and the Java method that waits (mg_dvm_thread.waiting_cls, waiting_caller, written by the thread as it begins to
+ * wait); with how the waits seen to end ended -- a notify, and whose the last (woken_by), or their time -- and for a monitor,
+ * who held it as the wait began. Facebook's main thread was 21% in Object.wait while its feed was flung on the HP Elite x3
+ * (0.1.0.877), and nothing said on what: its looper's wait for the next message, or a wait for one of its own threads.
+ */
+#define WAIT_SLOTS 64
+static struct {
+    const mg_dvm_class *cls;
+    const mg_dvm_method *caller;
+    bool enter;                        /* to enter the object's monitor; else in its wait() */
+    u32 n;                             /* samples */
+    u32 notified, timed;               /* waits seen to end: by a notify, by their time (or by themselves) */
+    u32 by;                            /* the thread of the last notify that ended one; for a monitor, its holder as the wait began */
+} g_waits[WAIT_SLOTS];
+
+static int wait_slot(const mg_dvm_class *cls, const mg_dvm_method *caller, bool enter)
+{
+    u32 i = (u32)((((mg_addr)cls >> 4) ^ ((mg_addr)caller >> 2) ^ (enter ? 1u : 0u)) * 2654435761u) & (WAIT_SLOTS - 1), tries;
+    for (tries = 0; tries < WAIT_SLOTS; tries++, i = (i + 1) & (WAIT_SLOTS - 1)) {
+        if (!g_waits[i].n && !g_waits[i].cls && !g_waits[i].caller) {
+            g_waits[i].cls = cls;
+            g_waits[i].caller = caller;
+            g_waits[i].enter = enter;
+            return (int)i;
+        }
+        if (g_waits[i].cls == cls && g_waits[i].caller == caller && g_waits[i].enter == enter) return (int)i;
+    }
+    return -1;
+}
+
+/* Text added to a line at `at`, cut where the line ends: the new end. */
+static size_t waits_put(char *line, size_t cap, size_t at, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    if (at + 1 >= cap) return at;
+    va_start(ap, fmt);
+    n = vsnprintf(line + at, cap - at, fmt, ap);
+    va_end(ap);
+    if (n < 0) return at;
+    return at + (size_t)n < cap ? at + (size_t)n : cap - 1;
+}
+
+static void hot_waits_say(u32 samples)
+{
+    char line[2400];
+    size_t at;
+    int k, said = 0;
+    at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits, %u samples in 10 s:", (unsigned)samples);
+    for (k = 0; k < 8 && at + 320 < sizeof(line); k++) {
+        u32 best = 0, i;
+        int at_best = -1;
+        char name[48];
+        for (i = 0; i < WAIT_SLOTS; i++)
+            if (g_waits[i].n > best) {
+                best = g_waits[i].n;
+                at_best = (int)i;
+            }
+        if (at_best < 0 || best * 100 < samples) break;
+        {
+            const mg_dvm_class *cls = g_waits[at_best].cls;
+            const mg_dvm_method *caller = g_waits[at_best].caller;
+            const bool looper = caller && !strcmp(caller->name, "next") && !strcmp(caller->cls->name, "android/os/MessageQueue");
+            name[0] = 0;
+            if (g_waits[at_best].by) mg_dvm_thread_name_of(g_waits[at_best].by, name, sizeof(name));
+            at = waits_put(line, sizeof(line), at, "%s %u%% waiting %s a %s%s from %s%s%s", said ? "," : "", (unsigned)(best * 100 / samples),
+                                   g_waits[at_best].enter ? "to enter the monitor of" : "on", cls ? cls->name : "?",
+                                   g_waits[at_best].enter ? "" : " in wait()", caller ? caller->cls->name : "?", caller ? "." : "",
+                                   caller ? caller->name : "");
+            if (looper) at = waits_put(line, sizeof(line), at, " (its looper's wait for a message)");
+            if (g_waits[at_best].enter)
+                at = waits_put(line, sizeof(line), at, " (held by thread %u \"%s\" as the last wait began)", (unsigned)g_waits[at_best].by, name);
+            else if (g_waits[at_best].notified || g_waits[at_best].timed) {
+                if (g_waits[at_best].notified)
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, %u by a notify, the last of thread %u \"%s\", %u by their time)",
+                                   (unsigned)g_waits[at_best].notified, (unsigned)g_waits[at_best].by, name, (unsigned)g_waits[at_best].timed);
+                else
+                    at = waits_put(line, sizeof(line), at, " (of the waits seen to end, none by a notify, %u by their time)", (unsigned)g_waits[at_best].timed);
+            }
+            said++;
+        }
+        g_waits[at_best].n = 0;
+    }
+    if (said) mg_info("%s", line);
+    memset(g_waits, 0, sizeof(g_waits));
+}
+
+/*
  * `collecting`: the samples taken while a collection was under way, whatever the main thread's method; the thread is stopped
  * then, or waits for the heap to make an object. Each was the method that made an object when the heap was due, 9% of Yandex
  * Maps' main thread "in" String.toCharArray (package 531).
@@ -2849,6 +3065,285 @@ static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
 {
     if (t->waiting_monitor) return true;
     return m && (m->flags & DVM_ACC_NATIVE) && !strcmp(m->name, "wait") && !strcmp(m->cls->name, "java/lang/Object");
+}
+
+/* Whether the main thread, in a wait(), waits from MessageQueue.next: its looper's, for the next message. The method found once is kept. */
+static bool main_idle(const mg_dvm_thread *t)
+{
+    static const mg_dvm_method *next_method;
+    const mg_dvm_method *caller = t->waiting_caller;
+    if (!caller) return false;
+    if (caller == next_method) return true;
+    if (next_method || strcmp(caller->name, "next") || strcmp(caller->cls->name, "android/os/MessageQueue")) return false;
+    next_method = caller;
+    return true;
+}
+
+/*
+ * The main thread's native methods, told apart (hot_native, hot_native_say): of the samples that find it in a native method's
+ * call -- Object.wait's left out, and a monitor's wait -- those in a JNI function, by kind (mg_dvm_thread.jni_kind: what the
+ * runtime does for native code, the objects it makes for it among them), in malloc or free (in_malloc), waiting in one of the
+ * layer's waits elsewhere (a lock, a futex: mg_thread_waiting), and the rest: the method's own code, a library's or the
+ * layer's own native. With the calls the thread made of each kind and of malloc and free meanwhile, counted as made, each
+ * kind's time a call. Facebook's main thread spent 4.6 s of 7.5 in native methods as its feed was scrolled, 15000 calls a
+ * frame (0.1.0.878, HP Elite x3), and nothing said whose the time was: the app's C++, or JNI's and malloc's of the layer.
+ *
+ * And which: the waits by what they wait on (mg_thread_wait_of) and the method they were in -- the app's own pthread mutex
+ * or condition, a lock of the layer's by its name and its holder, a condition the layer said what it is (the render thread's
+ * frame), a lock of no name by where it was taken (Megler.exe+0x..., which the build's map names) -- and the methods whose own
+ * code the samples found, the layer's natives and the libraries'. "Waiting in the layer's waits" was 30 to 63% of
+ * Facebook's native samples in most ten seconds on 879, and the line did not say on what: its own futexes are the app's, a
+ * lock of the runtime's or the render thread's frame is Megler's.
+ */
+#define NWAIT_SLOTS 64
+#define NOWN_SLOTS 64
+static struct {
+    u32 samples;                       /* in a native method's call */
+    u32 jni[DVM_JNI_KINDS];            /* in a JNI function of the kind */
+    u32 jni_alloc, jni_waiting;        /* of those, making an object; waiting in one of the layer's waits */
+    u32 malloc_;                       /* in malloc or free */
+    u32 waiting;                       /* elsewhere, in one of the layer's waits */
+    u32 own_lib, own_layer;            /* in the method's own code: a library's; one of the layer's natives */
+    u32 calls_at[DVM_JNI_KINDS], mallocs_at, frees_at;   /* the thread's counts at the last line */
+    u32 yields_at, all_yields_at;      /* its sched_yield calls, and the process's, at the last line */
+    u32 lock_lifts_at;                 /* the lifts of a lock's holder for a waiter above it (mg_thread_lock_lifts), at the last line */
+    u64 since;
+    /* Every wait sampled (in a JNI function too) by its method, its kind, what it was said to be and -- said nothing -- its caller. */
+    struct {
+        const mg_dvm_method *m;
+        int kind;
+        bool jni;
+        const char *what;
+        bool said;
+        const void *from, *on;
+        const mg_thread *holder;       /* the last sample's */
+        u32 n;
+    } waits[NWAIT_SLOTS];
+    /* The methods whose own code was sampled: the layer's natives, the libraries'. */
+    struct {
+        const mg_dvm_method *m;
+        u32 n;
+    } own[NOWN_SLOTS];
+} g_native;
+
+/* A share of the native samples, in per cent. */
+static unsigned native_pc(u32 n) { return g_native.samples ? (unsigned)((n * 100u + g_native.samples / 2) / g_native.samples) : 0; }
+
+static void native_wait_note(const mg_dvm_method *m, const mg_thread_wait *w, bool jni)
+{
+    const void *from = w->what ? NULL : w->from;
+    u32 i = (u32)((((mg_addr)m >> 4) ^ ((mg_addr)w->what >> 2) ^ ((mg_addr)from >> 1) ^ (u32)w->kind) * 2654435761u) & (NWAIT_SLOTS - 1), tries;
+    for (tries = 0; tries < NWAIT_SLOTS; tries++, i = (i + 1) & (NWAIT_SLOTS - 1)) {
+        if (!g_native.waits[i].n) {
+            g_native.waits[i].m = m;
+            g_native.waits[i].kind = w->kind;
+            g_native.waits[i].jni = jni;
+            g_native.waits[i].what = w->what;
+            g_native.waits[i].said = w->said;
+            g_native.waits[i].from = from;
+            break;
+        }
+        if (g_native.waits[i].m == m && g_native.waits[i].kind == w->kind && g_native.waits[i].jni == jni && g_native.waits[i].what == w->what &&
+            g_native.waits[i].from == from)
+            break;
+    }
+    if (tries == NWAIT_SLOTS) return;
+    g_native.waits[i].n++;
+    g_native.waits[i].on = w->on;
+    g_native.waits[i].holder = w->holder;
+}
+
+static void native_own_note(const mg_dvm_method *m)
+{
+    u32 i = (u32)(((mg_addr)m >> 4) * 2654435761u) & (NOWN_SLOTS - 1), tries;
+    for (tries = 0; tries < NOWN_SLOTS && g_native.own[i].m && g_native.own[i].m != m; tries++) i = (i + 1) & (NOWN_SLOTS - 1);
+    if (tries == NOWN_SLOTS) return;
+    g_native.own[i].m = m;
+    g_native.own[i].n++;
+}
+
+static void hot_native(const mg_dvm_thread *t, const mg_dvm_method *m)
+{
+    const u8 kind = t->jni_kind;
+    mg_thread_wait w;
+    bool waits;
+    memset(&w, 0, sizeof(w));
+    waits = t->host && mg_thread_wait_of(t->host, &w);
+    g_native.samples++;
+    if (kind && kind < DVM_JNI_KINDS) {
+        g_native.jni[kind]++;
+        if (t->doing == DVM_DOING_ALLOC) g_native.jni_alloc++;
+        if (waits) {
+            g_native.jni_waiting++;
+            native_wait_note(m, &w, true);
+        }
+    } else if (t->in_malloc) {
+        g_native.malloc_++;
+    } else if (waits) {
+        g_native.waiting++;
+        native_wait_note(m, &w, false);
+    } else if (m->nat && m->nat->native) {
+        g_native.own_layer++;
+        native_own_note(m);
+    } else {
+        g_native.own_lib++;
+        native_own_note(m);
+    }
+}
+
+static const char *const k_wait_kinds[] = { "a wait", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+
+/* Who `h` is, for a line: the runtime's thread by its id and name, else the app's native thread, else the host's name. */
+static void thread_said(const mg_thread *h, char *out, size_t cap)
+{
+    char name[48];
+    u32 id = 0;
+    i32 tid = 0;
+    if (!h) {
+        snprintf(out, cap, "a thread not the layer's");
+        return;
+    }
+    if (mg_dvm_thread_name_of_host(h, name, sizeof(name), &id)) snprintf(out, cap, "thread %u \"%s\"", (unsigned)id, name);
+    else if (mg_gthread_name_of_host(h, name, sizeof(name), &tid)) snprintf(out, cap, "native thread %d \"%s\"", (int)tid, name);
+    else if (mg_thread_name_if_live(h, name, sizeof(name))) snprintf(out, cap, "the layer's thread \"%s\"", name);
+    else snprintf(out, cap, "a thread gone since");
+}
+
+/* The waits sampled most, each with what it is and the method it was in (hot_native_say). */
+static size_t native_waits_put(char *line, size_t cap, size_t at)
+{
+    int k;
+    for (k = 0; k < 5; k++) {
+        u32 best = 0, i;
+        int b = -1;
+        char who[96], where[112];
+        for (i = 0; i < NWAIT_SLOTS; i++)
+            if (g_native.waits[i].n > best) {
+                best = g_native.waits[i].n;
+                b = (int)i;
+            }
+        if (b < 0 || native_pc(best) < 1) break;
+        {
+            const int kind = g_native.waits[b].kind >= 0 && g_native.waits[b].kind < (int)MG_COUNT(k_wait_kinds) ? g_native.waits[b].kind : 0;
+            const mg_dvm_method *m = g_native.waits[b].m;
+            at = waits_put(line, cap, at, "%s%u%% ", k ? ", " : ": ", native_pc(best));
+            if (g_native.waits[b].what && kind == MG_WAIT_LOCK && !g_native.waits[b].said) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
+            else if (g_native.waits[b].what && kind == MG_WAIT_COND && !g_native.waits[b].said) at = waits_put(line, cap, at, "a condition under %s", g_native.waits[b].what);
+            else if (g_native.waits[b].what) at = waits_put(line, cap, at, "%s", g_native.waits[b].what);
+            else at = waits_put(line, cap, at, "%s of the layer's", k_wait_kinds[kind]);
+            if (!g_native.waits[b].what && g_native.waits[b].from) {
+                mg_addr base = 0;
+                if (mg_host_module_at((mg_addr)g_native.waits[b].from, where, sizeof(where) - 16, &base))
+                    at = waits_put(line, cap, at, " waited for at %s+0x%x", where, (unsigned)((mg_addr)g_native.waits[b].from - base));
+            }
+            if (kind == MG_WAIT_LOCK || kind == MG_WAIT_JOIN) {
+                thread_said(g_native.waits[b].holder, who, sizeof(who));
+                at = waits_put(line, cap, at, kind == MG_WAIT_LOCK ? ", held by %s" : ", of %s", who);
+            }
+            at = waits_put(line, cap, at, " in %s.%s%s", m ? m->cls->name : "?", m ? m->name : "?", g_native.waits[b].jni ? " (in a JNI function)" : "");
+        }
+        g_native.waits[b].n = 0;
+    }
+    return at;
+}
+
+/* The methods whose own code was sampled most, the layer's natives' or the libraries' (`layer`), as shares of the native samples. */
+static size_t native_own_put(char *line, size_t cap, size_t at, bool layer)
+{
+    int k, said = 0;
+    for (k = 0; k < 4; k++) {
+        u32 best = 0, i;
+        int b = -1;
+        for (i = 0; i < NOWN_SLOTS; i++) {
+            const mg_dvm_method *m = g_native.own[i].m;
+            if (!m || !g_native.own[i].n || (bool)(m->nat && m->nat->native) != layer) continue;
+            if (g_native.own[i].n > best) {
+                best = g_native.own[i].n;
+                b = (int)i;
+            }
+        }
+        if (b < 0 || native_pc(best) < 1) break;
+        at = waits_put(line, cap, at, "%s%u%% %s.%s", said++ ? ", " : ": ", native_pc(best), g_native.own[b].m->cls->name, g_native.own[b].m->name);
+        g_native.own[b].n = 0;
+    }
+    return at;
+}
+
+static void hot_native_say(const mg_dvm_thread *t, u32 samples, u64 now)
+{
+    char line[1000];
+    size_t at;
+    u32 calls[DVM_JNI_KINDS], all_calls = 0, all_jni = 0, mallocs, frees, yields, all_yields;
+    const double elapsed = g_native.since && now > g_native.since ? (double)(now - g_native.since) : 10e9;
+    int k, j;
+    if (!t) return;
+    for (k = 1; k < DVM_JNI_KINDS; k++) {
+        calls[k] = t->jni_calls[k] - g_native.calls_at[k];
+        g_native.calls_at[k] = t->jni_calls[k];
+        all_calls += calls[k];
+        all_jni += g_native.jni[k];
+    }
+    mallocs = t->mallocs - g_native.mallocs_at;
+    frees = t->frees - g_native.frees_at;
+    g_native.mallocs_at = t->mallocs;
+    g_native.frees_at = t->frees;
+    yields = t->yields - g_native.yields_at;
+    all_yields = mg_g_yields() - g_native.all_yields_at;
+    g_native.yields_at = t->yields;
+    g_native.all_yields_at = mg_g_yields();
+    if (g_native.samples * 50u >= samples && samples) {
+        at = (size_t)snprintf(line, sizeof(line),
+                              "hot: the main thread in native methods, %u of %u samples (Object.wait's left out): their own code %u%% (libraries' %u, "
+                              "the layer's natives %u), JNI's functions %u%%",
+                              (unsigned)g_native.samples, (unsigned)samples, native_pc(g_native.own_lib + g_native.own_layer), native_pc(g_native.own_lib),
+                              native_pc(g_native.own_layer), native_pc(all_jni));
+        if (all_jni) {
+            /* (The kinds sampled most first, each with its calls and the time a call it comes to: its samples' share of the time.) */
+            u32 left[DVM_JNI_KINDS];
+            memcpy(left, g_native.jni, sizeof(left));
+            at = waits_put(line, sizeof(line), at, " (");
+            for (j = 0; j < 6; j++) {
+                int best = 0;
+                for (k = 1; k < DVM_JNI_KINDS; k++)
+                    if (left[k] > left[best]) best = k;
+                if (!best || !left[best]) break;
+                at = waits_put(line, sizeof(line), at, "%s%s %u%%", j ? ", " : "", mg_dvm_jni_kind_name(best), native_pc(left[best]));
+                if (calls[best])
+                    at = waits_put(line, sizeof(line), at, " %u calls %.1f us each", (unsigned)calls[best],
+                                   (double)left[best] / samples * elapsed / 1e3 / calls[best]);
+                left[best] = 0;
+            }
+            at = waits_put(line, sizeof(line), at, "; making objects %u%%, waiting %u%%)", native_pc(g_native.jni_alloc), native_pc(g_native.jni_waiting));
+        }
+        at = waits_put(line, sizeof(line), at, ", malloc and free %u%%", native_pc(g_native.malloc_));
+        if (mallocs + frees && g_native.malloc_)
+            at = waits_put(line, sizeof(line), at, " (%.2f us a call)", (double)g_native.malloc_ / samples * elapsed / 1e3 / (mallocs + frees));
+        at = waits_put(line, sizeof(line), at, ", waiting in the layer's waits %u%%; made in %.0f s: %u JNI calls, %u mallocs, %u frees, %u sched_yield (%u on all threads)",
+                       native_pc(g_native.waiting), elapsed / 1e9, (unsigned)all_calls, (unsigned)mallocs, (unsigned)frees, (unsigned)yields, (unsigned)all_yields);
+        mg_info("%s", line);
+        /* (Which: the methods whose own code it was, then the waits by what they wait on -- lines of their own, a log line's room being 1 KB.) */
+        at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's native methods by their own code, as shares of the %u native samples: libraries' %u%%",
+                              (unsigned)g_native.samples, native_pc(g_native.own_lib));
+        at = native_own_put(line, sizeof(line), at, false);
+        at = waits_put(line, sizeof(line), at, "; the layer's natives %u%%", native_pc(g_native.own_layer));
+        at = native_own_put(line, sizeof(line), at, true);
+        if (g_native.own_lib + g_native.own_layer) mg_info("%s", line);
+        if (g_native.waiting + g_native.jni_waiting) {
+            at = (size_t)snprintf(line, sizeof(line), "hot: the main thread's waits in native methods, as shares of the %u native samples: in the layer's waits %u%%, "
+                                  "in JNI's functions %u%%", (unsigned)g_native.samples, native_pc(g_native.waiting), native_pc(g_native.jni_waiting));
+            at = native_waits_put(line, sizeof(line), at);
+            if (MG_HOST_WINDOWS)
+                at = waits_put(line, sizeof(line), at, "; on all threads a lock's holder was lifted %u times for a waiter above it",
+                               (unsigned)(mg_thread_lock_lifts() - g_native.lock_lifts_at));
+            mg_info("%s", line);
+        }
+    }
+    memset(g_native.jni, 0, sizeof(g_native.jni));
+    memset(g_native.waits, 0, sizeof(g_native.waits));
+    memset(g_native.own, 0, sizeof(g_native.own));
+    g_native.samples = g_native.jni_alloc = g_native.jni_waiting = g_native.malloc_ = g_native.waiting = g_native.own_lib = g_native.own_layer = 0;
+    g_native.since = now;
+    g_native.lock_lifts_at = mg_thread_lock_lifts();
 }
 
 /* The thread hot_main samples: the app's main thread, from hot_watch on. */
@@ -2996,8 +3491,9 @@ static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
-    const void *wait_on = NULL, *idle_on = NULL;
-    bool wait_said = false;
+    const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
+    bool wait_said = false, idle_before = false;
+    int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -3010,19 +3506,54 @@ static MG_HOSTCB void hot_main(void *arg)
         const mg_dvm_thread *t;
         const mg_dvm_method *m, *from = NULL;
         u64 now;
-        mg_sleep_ns(5000000ull);
+        /*
+         * Every 5 ms; every 20 while the sample before found the main thread idle in its looper's wait for a message, each
+         * such sample then counting four (`weight`): 200 wakes a second of an app on the screen with nothing to do were 50
+         * of the process's -- each one a switch of a core, for nothing. A main thread that leaves its idle wait is sampled
+         * within 20 ms, every 5 from then on.
+         */
+        const u32 weight = idle_before ? 4 : 1;
+        mg_sleep_ns(idle_before ? 20000000ull : 5000000ull);
+        idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
         t = g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
-        samples++;
+        samples += weight;
         /* (A collection stops the main thread whatever it does: its samples neither start nor end a wait.) */
         if (t && !mg_dvm_gc_busy()) {
             const u64 at = mg_time_monotonic_ns();
-            if (main_waits(t, m)) {
+            const bool waits = main_waits(t, m);
+            const void *now_on = !waits ? NULL : t->waiting_monitor ? (const void *)t->waiting_monitor : (const void *)t->waiting_on;
+            /* (A wait() the sample before found, over since: how it ended, as the thread wrote it as it woke.) */
+            if (slot >= 0 && now_on != slot_on) {
+                const u32 by = t->woken_by;
+                if (by) {
+                    g_waits[slot].notified++;
+                    g_waits[slot].by = by;
+                } else {
+                    g_waits[slot].timed++;
+                }
+                slot = -1;
+            }
+            /* Idle: in wait() from MessageQueue.next, its looper's wait for the next message (main_idle). */
+            if (waits && now_on && !t->waiting_monitor && main_idle(t)) idle_before = true;
+            if (waits && now_on) {
+                const bool enter = t->waiting_monitor != NULL;
+                const int i = wait_slot(t->waiting_cls, t->waiting_caller, enter);
+                if (i >= 0) {
+                    g_waits[i].n += weight;
+                    if (enter) g_waits[i].by = t->waiting_holder;
+                    else if (slot < 0) {
+                        slot = i;
+                        slot_on = now_on;
+                    }
+                }
+            }
+            if (waits) {
                 /* What it waits on, by its address alone (the object may go once the wait is over): another object, another wait. */
-                const void *on = t->waiting_monitor ? (const void *)t->waiting_monitor : (const void *)t->waiting_on;
+                const void *on = now_on;
                 if (on && on == idle_on) {
                     wait_since = 0;
                 } else {
@@ -3045,9 +3576,9 @@ static MG_HOSTCB void hot_main(void *arg)
             }
         }
         if (mg_dvm_gc_busy()) {
-            collecting++;
+            collecting += weight;
         } else if (!m) {
-            outside++;
+            outside += weight;
         } else {
             u32 i = (u32)((((mg_addr)m >> 4) ^ ((mg_addr)from >> 2)) * 2654435761u) & (HOT_SLOTS - 1), tries;
             for (tries = 0; tries < 64 && g_hot[i].m && (g_hot[i].m != m || g_hot[i].from != from); tries++) i = (i + 1) & (HOT_SLOTS - 1);
@@ -3055,7 +3586,8 @@ static MG_HOSTCB void hot_main(void *arg)
                 g_hot[i].m = m;
                 g_hot[i].from = from;
             }
-            if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n++;
+            if (g_hot[i].m == m && g_hot[i].from == from) g_hot[i].n += weight;
+            if ((m->flags & DVM_ACC_NATIVE) && !main_waits(t, m)) hot_native(t, m);
         }
         now = mg_time_monotonic_ns();
         /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
@@ -3065,6 +3597,10 @@ static MG_HOSTCB void hot_main(void *arg)
         }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
+            hot_waits_say(samples);
+            hot_native_say(g_hot_main, samples, now);
+            slot = -1;
+            mg_dvm_thread_starts_say();
             mg_dvm_made_say();
             meter_census();
             /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */
@@ -3119,6 +3655,8 @@ static void hot_watch(const mg_dvm_thread *t)
 {
     if (g_hot_main || !t) return;
     g_hot_main = t;
+    /* (The processor's profile says where its native code ran, apart from the other threads': run/mg_cpu.c.) */
+    mg_cpu_main_thread((void *)t);
     /* (On the main thread itself: the collector lets it make more before it waits for a collection alongside it.) */
     mg_dvm_gc_main_thread();
     hot_start();
@@ -3552,7 +4090,7 @@ static void add_shared_libraries(void)
     char *path;
     if (J.test_base) {
         path = mg_sprintf("%s/framework/android.test.base.dex", J.root);
-        if (mg_dvm_add_dex_file(path)) mg_info("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code");
+        if (mg_dvm_add_app_library_file(path)) mg_info("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code");
         else mg_warn("java: the app gets android.test.base (JUnit 3's junit.framework, android.test), and it is not in the Android root (%s)", path);
         free(path);
     }
@@ -3643,8 +4181,15 @@ static MG_HOSTCB void main_thread(void *arg)
     int i;
     (void)arg;
     g_java_started_ns = mg_time_monotonic_ns();
-    /* Android's main thread is one of the app's own: libcore's native libraries run on it. */
-    mg_gthread_self();
+    /*
+     * Android's main thread is one of the app's own: libcore's native libraries run on it. And the app in front has its UI
+     * thread at nice -10 (ActivityManagerService's TOP_APP_PRIORITY_BOOST, Android 9), above the app's other threads at 0:
+     * here above normal (mg_gthread_set_nice), as the app's own Process.setThreadPriority(-10) puts it. Facebook sets that
+     * again every two seconds; an app that never asks had its UI thread at the host's normal, where nothing said why. And
+     * put back to nice 0 by the app, it stays at normal (mg_gthread_set_ui).
+     */
+    mg_gthread_set_ui(mg_gthread_self());
+    mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
@@ -3866,6 +4411,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     int i;
     memset(&J, 0, sizeof(J));
     mg_lock_init(&J.lock);
+    J.lock.name = "the main loop's lock (input, APKs)";
     J.config = config;
     mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
@@ -3891,6 +4437,9 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* And the network likewise (network_news). */
     J.network_changes = mg_network_changes();
     mg_network_read(&J.network);
+    /* And the sound's output (audio_output_news). */
+    J.audio_output_changes = mg_audio_output_changes();
+    mg_audio_output_read(&J.audio_output);
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);
@@ -3921,13 +4470,10 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     return J.main != NULL;
 }
 
-static void push_input(int phase, int id, i32 x, i32 y, const float *axes)
+static void push_event(int phase, int id, i32 x, i32 y)
 {
     mg_lock_acquire(&J.lock);
-    if (phase == EV_GAMEPAD_MOTION && J.nevents && J.events[4 * (J.nevents - 1)] == EV_GAMEPAD_MOTION) {
-        --J.nevents; /* Coalesce successive joystick samples while the main thread is busy. */
-    }
-    if (J.nevents == MAX_EVENTS && phase == EV_MOVE) {
+    if (J.nevents == MAX_EVENTS && (phase == EV_MOVE || (phase == EV_MOUSE && id == MEGLER_MOUSE_HOVER))) {
         /* A full queue means the main thread is busy: a move can be lost, what ends a gesture cannot. */
         mg_lock_release(&J.lock);
         return;
@@ -3935,7 +4481,6 @@ static void push_input(int phase, int id, i32 x, i32 y, const float *axes)
     if (J.nevents == MAX_EVENTS) {
         memmove(J.events, J.events + 4, sizeof(i32) * 4 * (MAX_EVENTS - 1));
         memmove(J.event_ms, J.event_ms + 1, sizeof(J.event_ms[0]) * (MAX_EVENTS - 1));
-        memmove(J.gamepad_axes, J.gamepad_axes + 1, sizeof(J.gamepad_axes[0]) * (MAX_EVENTS - 1));
         J.nevents--;
     }
     J.event_ms[J.nevents] = mg_time_monotonic_ns() / 1000000u;
@@ -3943,21 +4488,38 @@ static void push_input(int phase, int id, i32 x, i32 y, const float *axes)
     J.events[4 * J.nevents + 1] = id;
     J.events[4 * J.nevents + 2] = x;
     J.events[4 * J.nevents + 3] = y;
-    if (axes) {
-        for (int i = 0; i < 8; ++i) J.gamepad_axes[J.nevents][i] = bits_of(axes[i]);
-    }
     J.nevents++;
     mg_lock_release(&J.lock);
 }
 
-static void push_event(int phase, int id, i32 x, i32 y) { push_input(phase, id, x, y, NULL); }
-static void java_gamepad_key(int code, bool down) { push_event(EV_GAMEPAD_KEY, code, down, 0); }
-static void java_gamepad_motion(const float axes[8]) { push_input(EV_GAMEPAD_MOTION, 0, 0, 0, axes); }
-static void java_gamepad_connection(bool connected) { push_event(EV_GAMEPAD_CONNECTION, connected, 0, 0); }
+/*
+ * The flag trace-input: each finger as the shell gives it (megler_touch), in the surface's pixels, with the surface's size and
+ * turn -- moves at most every 100 ms, 4000 lines at most. A tap in each corner of the screen should read near 0,0 and the
+ * surface's width and height less one; the app's side is said where it takes the event (ndk/mg_ndk.c, megler.ViewRoot).
+ */
+static void trace_touch(int phase, int pointer_id, float x, float y)
+{
+    static int on = -1, lines;
+    static i64 last_move;
+    static const char *const phases[] = { "down", "moves", "up", "cancelled" };
+    i64 now = (i64)mg_time_monotonic_ns();
+    mg_surface s;
+    if (on < 0) on = mg_flag("trace-input") ? 1 : 0;
+    if (!on || lines >= 4000) return;
+    if (phase == EV_MOVE) {
+        if (now - last_move < 100000000) return;
+        last_move = now;
+    }
+    lines++;
+    mg_run_surface(&s);
+    mg_info("input: from the shell, finger %d %s at %.1f,%.1f on a surface %dx%d turned %d degrees", pointer_id, phases[phase - EV_DOWN],
+            (double)x, (double)y, s.width, s.height, s.rotation * 90);
+}
 
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
     if (phase < EV_DOWN || phase > EV_CANCEL) return;
+    trace_touch(phase, pointer_id, x, y);
     /* A finger on the app: a Back after it is the app's again, whatever it said of going to the back before. */
     if (phase == EV_DOWN && B.ready == 2 && B.late_ns) {
         mg_lock_acquire(&B.lock);
@@ -3967,14 +4529,70 @@ static void java_touch(int phase, int pointer_id, float x, float y)
     push_event(phase, pointer_id, bits_of(x), bits_of(y));
 }
 
-static void java_key(int android_keycode, bool down)
+/*
+ * A key: EV_KEY, its id the key code, x whether it went down (bit 0) and the device it came from plus one above bit 8 (0: the
+ * virtual keyboard's, -1, as Android has a key of no device), y the meta state. Back is its own event to the framework, once,
+ * when the key comes up; every other key is passed as it is.
+ */
+static void java_device_key(int device_id, int android_keycode, bool down, int meta_state)
 {
-    /* Back is its own event to the framework, once, when the key comes up; every other key is passed as it is. */
     if (android_keycode == 4) {
         if (!down) push_event(EV_BACK, 0, 0, 0);
     } else {
-        push_event(EV_KEY, android_keycode, down ? 1 : 0, 0);
+        push_event(EV_KEY, android_keycode, (down ? 1 : 0) | (i32)((u32)(device_id + 1) << 8), meta_state);
     }
+}
+
+static void java_key_meta(int android_keycode, bool down, int meta_state) { java_device_key(MEGLER_DEVICE_ID_KEYBOARD, android_keycode, down, meta_state); }
+
+static void java_key(int android_keycode, bool down) { java_device_key(-1, android_keycode, down, 0); }
+
+/* Whether an event of that phase and id waits in the queue already (the main thread has not polled since). */
+static bool event_queued(int phase, int id)
+{
+    int i;
+    bool found = false;
+    mg_lock_acquire(&J.lock);
+    for (i = 0; i < J.nevents && !found; i++) found = J.events[4 * i] == phase && J.events[4 * i + 1] == id;
+    mg_lock_release(&J.lock);
+    return found;
+}
+
+/*
+ * A game controller's axes changed (megler_gamepad_axes): EV_JOY, its id the device's, which megler.AppRunner reads the axes
+ * of as they are when it gets there (Native.gamepadAxes) -- one waiting for a device already is enough, as Android merges the
+ * moves an app has not taken.
+ */
+static void java_gamepad_axes(int device_id)
+{
+    if (!event_queued(EV_JOY, device_id)) push_event(EV_JOY, device_id, 0, 0);
+}
+
+/* The shell's devices changed (megler_input_device): EV_DEVICES, and the framework reads the list again (Native.inputDevices). */
+static void java_devices_changed(void)
+{
+    if (!event_queued(EV_DEVICES, 0)) push_event(EV_DEVICES, 0, 0, 0);
+}
+
+/*
+ * A mouse (megler_mouse): EV_MOUSE, its id what it did (MEGLER_MOUSE_*) in the low four bits and the wheel's notches in
+ * thousandths above them, which megler.AppRunner.mouse makes Android's hover and scroll events of.
+ */
+static void java_mouse(int what, float x, float y, float amount)
+{
+    i32 thousandths;
+    if (what < MEGLER_MOUSE_HOVER || what > MEGLER_MOUSE_BUTTONS) return;
+    /* (A press on the app, as a finger's: a Back after it is the app's again.) */
+    if (what == MEGLER_MOUSE_BUTTONS && amount != 0 && B.ready == 2 && B.late_ns) {
+        mg_lock_acquire(&B.lock);
+        B.late_ns = 0;
+        mg_lock_release(&B.lock);
+    }
+    if (amount > 100000.0f) amount = 100000.0f;
+    if (amount < -100000.0f) amount = -100000.0f;
+    thousandths = (i32)(amount * 1000.0f + (amount < 0 ? -0.5f : 0.5f));
+    if ((what == MEGLER_MOUSE_WHEEL || what == MEGLER_MOUSE_HWHEEL) && !thousandths) return;
+    push_event(EV_MOUSE, what + 16 * thousandths, bits_of(x), bits_of(y));
 }
 
 static void java_set_paused(bool paused) { push_event(EV_HOST_PAUSE, paused ? 1 : 0, 0, 0); }
@@ -4235,7 +4853,5 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
     return verdict;
 }
 
-const mg_driver mg_driver_java = {
-    "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL,
-    java_gamepad_key, java_gamepad_motion, java_gamepad_connection,
-};
+const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL, java_key_meta, java_mouse,
+                                    java_device_key, java_gamepad_axes, java_devices_changed };

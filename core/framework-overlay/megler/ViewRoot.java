@@ -133,6 +133,14 @@ public final class ViewRoot implements ViewParent {
     public static Handler mainHandler() { if (sMain == null) sMain = new Handler(Looper.getMainLooper()); return sMain; }
     public static synchronized int nextViewId() { return sNextViewId++; }
     public static ViewRoot of(View v) { for (ViewRoot r : sRoots) if (r.mView == v) return r; return null; }
+    /*
+     * Windows being removed, their views told they are detached: as ViewRootImpl.doDie, which marks its root removed and only
+     * then dispatches the detach, the window still in WindowManagerGlobal's list, a view that removes its own window again
+     * from onViewDetachedFromWindow is let be (WindowManagerImpl.removeView). Here the window had left the list, and the second
+     * removeView threw "not attached to window manager": Reddit's popup did that, and its main thread ended.
+     */
+    private static final ArrayList<View> sRemoving = new ArrayList<>();
+    public static boolean removing(View v) { return sRemoving.contains(v); }
     public static ArrayList<ViewRoot> roots() { return sRoots; }
     public View getView() { return mView; }
 
@@ -263,8 +271,13 @@ public final class ViewRoot implements ViewParent {
         if (sTouchTarget == this) sTouchTarget = null;
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
-            mView.meglerDetach();
-            mObserver.meglerAttached(false);
+            sRemoving.add(mView);
+            try {
+                mView.meglerDetach();
+                mObserver.meglerAttached(false);
+            } finally {
+                sRemoving.remove(mView);
+            }
         }
         mAttachPending = false;
         if (hadFocus) {
@@ -1194,12 +1207,12 @@ public final class ViewRoot implements ViewParent {
         return sNodeDamage > 0;
     }
     /*
-     * Before a frame is handed over: the frame before shown, then the nodes' properties that changed handed to the core, which
-     * drawing on the screen did before (RenderNode.meglerSync) and recording does not, so that the render thread draws each
-     * frame with its own.
+     * Before a frame is handed over: the frame before drawn by the render thread (its showing may go on: Gfx.frameWaitDrawn),
+     * then the nodes' properties that changed handed to the core, which drawing on the screen did before (RenderNode.meglerSync)
+     * and recording does not, so that the render thread draws each frame with its own.
      */
     private static void handOver() {
-        Gfx.frameWait();
+        Gfx.frameWaitDrawn();
         android.graphics.RenderNode.meglerSyncAll();
     }
     /** For the tests (Native.checkPartial): 1 a frame drawn in part is checked against the same frame drawn whole, -1 not, 0 not asked yet. */
@@ -1497,7 +1510,7 @@ public final class ViewRoot implements ViewParent {
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
         boolean h = r.mView.dispatchTouchEvent(l);
-        if (TOUCH_LOG && am != MotionEvent.ACTION_MOVE)
+        if (touchLog() && am != MotionEvent.ACTION_MOVE)
             android.util.Log.d("Touch", MotionEvent.actionToString(am) + " " + l.getX() + "," + l.getY() + " -> window " + r.mView.getClass().getName() + " at " + r.mX + "," + r.mY + " " + r.mW + "x" + r.mH + ": " + (h ? "handled" : "not handled") + ", under it " + deepest(r.mView, l.getX(), l.getY()));
         if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) sTouchTarget = null;
         return h;
@@ -1511,14 +1524,23 @@ public final class ViewRoot implements ViewParent {
         }
         return false;
     }
+    /*
+     * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
+     * touches -- a toast's does not, and one on top took the mouse's every event before -- as Android's InputDispatcher finds
+     * a touched window; any other (a joystick's, a game controller's sticks) to the window keys go to, its focused view's.
+     */
     public static boolean dispatchGeneric(MotionEvent e) {
+        boolean pointer = e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER);
+        float x = e.getRawX(), y = e.getRawY();
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
-            if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
-                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) continue;
-                return r.mView.dispatchGenericMotionEvent(e);
-            }
+            if (pointer) {
+                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+                boolean inside = x >= r.mX && y >= r.mY && x < r.mX + r.mW && y < r.mY + r.mH;
+                boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
+                if (!inside && !modal) continue;
+            } else if (!r.focusable()) continue;
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
             return r.mView.dispatchGenericMotionEvent(l);
@@ -1532,7 +1554,13 @@ public final class ViewRoot implements ViewParent {
         }
         return null;
     }
-    private static final boolean TOUCH_LOG = System.getenv("TL_TOUCH_LOG") != null;
+    /* Each touch's window and where in it (not the moves): the tests' TL_TOUCH_LOG, or the flag trace-input, whose lines from the core
+       say what the shell gave and what an app's native code took from its input queue (ndk/mg_ndk.c). */
+    private static int sTouchLog = -1;
+    private static boolean touchLog() {
+        if (sTouchLog < 0) sTouchLog = System.getenv("TL_TOUCH_LOG") != null || Native.flag("trace-input") ? 1 : 0;
+        return sTouchLog > 0;
+    }
     private static String deepest(View v, float x, float y) {
         String path = v.getClass().getSimpleName();
         while (v instanceof android.view.ViewGroup) {

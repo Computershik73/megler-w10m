@@ -101,13 +101,15 @@
  *       tests' own at that address (tools/device-portal-mock.py, which tools/build-tests.sh win starts): its handshake, user
  *       name and password, CSRF token, an install, a refused one, the list of the packages, an uninstall. Only in the build
  *       tools/build-tests.sh win makes; any other says so and does nothing
- *   mg_tests --angle-windows <ANGLE dir> <scratch dir> [9_3] [mesa|mesa-missing|mesa-any-gpu]
+ *   mg_tests --angle-windows <ANGLE dir> <scratch dir> [9_3] [mesa|mesa-missing|mesa-any-gpu|shader-cache|shader-cache-again|shader-cache-damaged]
  *       OpenGL ES 1 on ANGLE itself (mg_angle_windows.c): Megler's own ANGLE for this PC from that folder
  *       (tools/build-angle.py --arch x64), loaded and driven by the core's EGL as an app's Java drives it, at Direct3D
  *       feature level 9_3 (the flag egl-level-9_3, as a Lumia 650's graphics processor has) or at this PC's own; scenes drawn
  *       as Google Maps' legacy renderer draws them, read back and checked, each written as a BMP into the scratch folder.
  *       With a Mesa mode, Mesa's freedreno is asked for first where it cannot be had (its DLLs missing, this PC's graphics
- *       processor no Adreno, its DLLs not loaded): ANGLE instead, and why in one line of the log.
+ *       processor no Adreno, its DLLs not loaded): ANGLE instead, and why in one line of the log. With a shader-cache
+ *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
+ *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
  *   mg_tests --bundles <test apps dir> <scratch dir> [real bundles dir]
  *       bundles of split APKs (.apks, .xapk, .apkm) unpacked as the shell unpacks them, and the APK report of what comes out
@@ -902,6 +904,7 @@ static int gfx_replay_mode(int argc, char **argv)
 /* mg_storage_windows.cpp: the shell's own megler_storage_host, with these folders as its links. */
 MG_HOSTAPI const megler_storage_host *mg_storage_windows_host(const char *const *names, const char *const *folders, int count);
 MG_HOSTAPI void mg_storage_windows_summary(char *out, size_t size);
+MG_HOSTAPI int mg_storage_windows_link_checks(int *checks);
 #endif
 
 static int storage_windows_mode(char **argv)
@@ -915,6 +918,7 @@ static int storage_windows_mode(char **argv)
     config.package_dir = argv[2];
     megler_init(&config);
     failed = mg_storage_tests_run_shell(argv[2], mg_storage_windows_host, NULL, NULL, &checks);
+    failed += mg_storage_windows_link_checks(&checks);
     mg_storage_windows_summary(summary, sizeof(summary));
     printf("  %s\n%d checks, %d failed\n", summary, checks, failed);
     return failed ? 1 : 0;
@@ -933,6 +937,7 @@ MG_HOSTAPI const megler_codec_host *mg_codec_windows_host(void);
 MG_HOSTAPI void mg_codec_windows_summary(char *out, size_t size);
 MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
+MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
 MG_HOSTAPI const megler_media_host *mg_media_windows_host(void);
 
 /*
@@ -1022,6 +1027,12 @@ static int codec_windows_mode(int argc, char **argv)
     } else {
         failed++;
         printf("  FAIL: a call that does not return in time was not given up on as it should be\n");
+    }
+    {
+        /* How large and how fast pictures may be: for classes of phone this PC is not, and this PC's own (CodecHost::decideLimits). */
+        static char said[4096];
+        failed += mg_codec_windows_limits_check(said, sizeof(said), &checks);
+        printf("%s", said);
     }
     printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
@@ -1750,7 +1761,8 @@ static int wifi_windows_mode(int argc, char **argv)
         }
     checks++;
     if (mg_jwifi_connection(&c))
-        printf("  connected to \"%.*s\" (%012llx, %d dBm, %d MHz)\n", c.ssid_size, (const char *)c.ssid, c.bssid, c.rssi_dbm, c.frequency_mhz);
+        printf("  connected to \"%.*s\" (%012llx, %d dBm, %d MHz, physical layer %d, %d/%d Mbit/s receive/transmit)\n", c.ssid_size, (const char *)c.ssid,
+               c.bssid, c.rssi_dbm, c.frequency_mhz, c.phy, c.rx_mbps, c.tx_mbps);
     else
         printf("  connected by no Wi-Fi\n");
     mg_java_wifi_set_host(NULL);
@@ -2144,10 +2156,11 @@ static int angle_windows_mode(int argc, char **argv)
     int checks = 0, failed, i;
     bool level_9_3 = false;
     const char *mesa = NULL;
-    /* [9_3] [mesa | mesa-missing | mesa-any-gpu], in either order. */
+    /* [9_3] [mesa | mesa-missing | mesa-any-gpu | shader-cache | shader-cache-again | shader-cache-damaged], in either order
+       (a shader-cache mode handed over as the Mesa mode is: mg_angle_windows_run tells them apart). */
     for (i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "9_3")) level_9_3 = true;
-        else if (!strncmp(argv[i], "mesa", 4)) mesa = argv[i];
+        else if (!strncmp(argv[i], "mesa", 4) || !strncmp(argv[i], "shader-cache", 12)) mesa = argv[i];
     }
     memset(&config, 0, sizeof(config));
     mg_path_mkdirs(argv[3]);

@@ -257,6 +257,24 @@ installed as an app of the phone's own, and Megler is where that is done
   was closed in the middle of it; it waits, the Library saying why, while the
   battery is under 20% and the phone not charging, and while an app runs in
   Megler itself;
+- **which apps it updates by itself** (since 2026-12-14, the owner: "not all the
+  dozens of packages, only the ones we test"): Megler's Settings, **After a
+  Megler Update**, say **Update All Apps** (the above) or **Only the Listed
+  Apps** (`megler.afterUpdate` = `all` / `listed`): only the outdated apps named
+  in the testers' list `Pictures\Megler\diag\update-after.txt` -- one Android
+  package per line, `#` comments, put there over USB by
+  `tools/phone-update-list.ps1` before the new Megler's appx is copied -- and no
+  other. Not chosen in Settings, Megler goes by Update All Apps, a release's
+  way, unless the list is on the phone: a phone a tester put the list on goes by
+  it. Only the Listed Apps with no list, or an empty one, updates nothing by
+  itself. The list is read once at Megler's start (`shell/PicturesDiag.cpp`,
+  `readUpdateList`; the log says `update after: the list ... names N apps`), and
+  Settings show what it names. Every other outdated app stays outdated in the
+  Library until **Update All** or its own **Update**, and runs meanwhile as it
+  was: its package carries the whole Megler that made it (the core, the
+  framework, the shell), no Megler checks another's version, and the APK folder
+  of the shared folder it reads stays while it is installed ("Which APK folders
+  stay" below);
 - an app's page has the section **On This Phone**: its state, **Install** (or
   **Update**, **Install Again**), which makes the package and installs it
   by Windows's deployment engine in one go, **App Settings** (below), and
@@ -1195,6 +1213,63 @@ moved where Megler is the same way, or installed again from its page in Megler's
 Library (Install Again, or Update All after an update of Megler). Save All Logs
 shows each package's drive (its summary's `Megler's packages` and `Folders`), and
 Megler's log the volumes, the choice, and where each install and move went.
+
+### A link to the card: the flag `probe-card` (2026-12-14)
+
+A user with a card could not install Minion Rush: copying its APK into the shared
+folder ended with error 112, C: being full, though the card had room. Everything
+an app's own package reads is in the shared folder, on C:: its APK
+(`apks\<identity>\<token>`), Android's files (`android\<build>`), and /sdcard
+with each app's `Android/data` and `obb` (`<shared>\sdcard`,
+`<shared>\apps\<package>\sdcard`). The card's FAT32 or exFAT can hold no link,
+but a link in the shared folder, on C:'s NTFS, may lead to it. Whether Windows
+lets Megler make one, and lets an app's package through it, can be learned only
+on a phone, so this is a probe and changes nothing (`shell/CardProbe.h`).
+
+The flag goes in Megler's flags (`Pictures\Megler\diag\megler\flags\probe-card`,
+or `tools/phone-flags.py`) and, for the second half, in one app's
+(`Pictures\Megler\diag\<package>\flags\probe-card`). Start Megler, then the app,
+then Megler again (it lists what the app wrote on the card). Each step is one
+line, `card probe: <step>: ok` or `card probe: <step>: failed (error N)`, N
+being GetLastError's number or the HRESULT:
+
+- **The drives** (Megler): `card probe: volume D:\: removable, exFAT, serial ...,
+  ... free of ...`; `package volume N` (FindPackageVolumes); `removable device
+  N` (KnownFolders.RemovableDevices, whose folders are the broker's view of the
+  card).
+- **The card** (Megler, each drive but C: that is removable or fixed): `D: make
+  D:\Megler-probe (plain)`, `D: write ...\probe.apk (plain)`, `D: read back
+  probe.apk (plain)` are the plain file functions (Win32, what the core's file
+  layer uses); `D: make ... (Windows.Storage)`, `D: probe-broker.apk
+  (Windows.Storage) write` and `read back` are the broker that Megler's
+  `removableStorage` capability opens the card to. The broker shows Megler only
+  the file types it declares (.apk, .apks, .xapk, .apkm), so every probe file is
+  an `.apk`, though none is one.
+- **The links** (Megler, in `<shared>\cardprobe`): `D: symlink
+  ...\symlink-D -> D:\Megler-probe (unprivileged)` (CreateSymbolicLinkW with
+  SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE; after a refusal, `(plain flags)`
+  without it) and `D: junction ...\junction-D -> D:\Megler-probe` (an empty
+  directory made a mount point, FSCTL_SET_REPARSE_POINT). For each one made:
+  `where the symlink leads`, `read probe.apk through the symlink`, `write
+  through-symlink-megler.apk through the symlink`, and `... is on the card`;
+  the same for the junction. `D: summary` says it all in one line.
+- **What the apps read**: `<shared>\cardprobe\megler.txt` has each drive's probe
+  folder, links and results.
+- **An app's side** (its own package): `D: read D:\Megler-probe\probe.apk
+  (plain)` and `write ...\app-<package>-plain.apk (plain)` by the card's own
+  path; `(symlink)` and `(junction)` the same through the links, after `where
+  the ... leads`; and `D: summary for <package>`. Megler's next probe lists the
+  files there (`D: list D:\Megler-probe (plain)` or `(Windows.Storage)`).
+
+What would make the feature possible: the junction or the symlink made by
+Megler, and the app's reads and writes through it ok. The app's plain path to
+the card is likely refused: an app's own package declares no `removableStorage`
+(`core/src/appx/mg_appx_manifest.c` takes it out of every app's manifest, for
+an app declares no file types), and even with it the plain file functions may
+need the broker. Nothing but the probe's folders is left behind
+(`<drive>:\Megler-probe`, `<shared>\cardprobe`); the links are made anew at
+each of Megler's probes, taken away as links (RemoveDirectoryW never follows
+one). Not yet run on a phone (written 2026-12-14, compiled for ARM and x64 only).
 
 ## What follows (not done yet)
 

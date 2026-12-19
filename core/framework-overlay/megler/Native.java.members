@@ -10,8 +10,16 @@
     // android.os.BatteryManager, both overlaid here to ask this instead).
     /** level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. */
     public static native int[] battery();
+    // Where the phone's sound goes, as the shell said it to the core (megler_set_audio_output, mg_audio_output_read): Android's
+    // AudioDeviceInfo type of the output and its id; its name, "" for the phone's own (megler.AudioOutput).
+    public static native int[] audioOutput();
+    public static native String audioOutputName();
     /** The calling thread's Android priority (Process.setThreadPriority), -20 to 19: the host thread's after it (core/src/drivers/mg_java.c). */
     public static native void threadNice(int nice);
+    /** The same for another thread of the app's (Process.setThreadPriority(tid, priority)): false where it does not run. */
+    public static native boolean threadNiceOf(Thread t, int nice);
+    /** That thread's Android priority as last set (Process.getThreadPriority), 0 where none was. */
+    public static native int threadNiceGet(Thread t);
     /** The SIM as the shell said it (megler_set_cellular): ready (1/0), operator name, MCC+MNC, network type, roaming (1/0),
      *  separated by tabs (core/src/drivers/mg_java.c). */
     public static native String cellular();
@@ -131,6 +139,11 @@
     /** Another app the phone has, started: its package, and its activity's class or null for its launcher activity. */
     public static native boolean launchApp(String packageName, String activity);
     /**
+     * Another app the phone has, started out of sight for a request of this app's (megler_system_host.background_app): what
+     * MEGLER_BACKGROUND_START (1), _STATE (2) or _END (0) answers -- for STATE, -1 failed, 0 none, 1 opening, 2 open.
+     */
+    public static native int backgroundApp(String packageName, String request, int what);
+    /**
      * The activity another app asked this one for (megler_start_activity) that the app has not been handed yet, taken: what
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.
      */
@@ -149,6 +162,8 @@
     /** The isolated process of class scope `scope` has ended (megler.Processes.end): the core stops its threads and gives back
      *  its own copies of the native libraries and what they mapped, as Android's kernel does (mg_bionic_end_process). */
     public static native void processEnded(int scope);
+    /** Descriptor `fd` is the process of class scope `scope`'s own from now on (0: the app's own), as one handed to it is: its end closes it. */
+    public static native void fdProcess(int fd, int scope);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.
@@ -250,3 +265,8 @@
     /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
      *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
     public static native void windowKeepsScreenOn(boolean on);
+    /** The shell's input devices (megler_input_device), a line each: id, kind (1 keyboard, 2 mouse, 3 game controller), vendor,
+     *  product and name, tab-separated (android.view.InputDevice). */
+    public static native String inputDevices();
+    /** A game controller's sticks, triggers and hat as last said (megler_gamepad_axes, megler.h's MEGLER_AXIS_* order), or null. */
+    public static native float[] gamepadAxes(int device);

@@ -94,8 +94,14 @@ void mg_java_media_set_host(const megler_codec_host *host);
 typedef struct mg_mcodec mg_mcodec;
 typedef struct mg_mframe mg_mframe;
 bool mg_mcodec_supported(const char *mime);
+/* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
+   1088 at 30 where the shell cannot say. */
+void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
+/* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
+   aac-drc-heavy-compression, aac-drc-effect-type), before configure; INT32_MIN for one the format has not. */
+void mg_mcodec_set_drc(mg_mcodec *c, const i32 v[6]);
 void mg_mcodec_decode(mg_mcodec *c, const u8 *data, size_t size, i64 time_us, i32 flags);
 mg_mframe *mg_mcodec_next_frame(mg_mcodec *c, i64 info[3]);
 u8 *mg_mcodec_next_pcm(mg_mcodec *c, i64 info[3], size_t *bytes);
@@ -173,6 +179,12 @@ i64 mg_jcamera_time(mg_jcamera *c);
 size_t mg_jcamera_frame_bytes(i32 width, i32 height, int format);
 i32 mg_jcamera_copy(mg_jcamera *c, u8 *dst, size_t size, int format);
 bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The same from any NV21 picture of w x h. */
+bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The picture held copied for a view, and drawn from there on another thread while the camera's goes on (its size, 0: none). */
+bool mg_jcamera_hold_view(mg_jcamera *c);
+bool mg_jcamera_render_view(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+i32 mg_jcamera_view_size(mg_jcamera *c);
 /* Since it was last started: the pictures kept, and those dropped for coming sooner than the rate it was started at. */
 void mg_jcamera_counts(mg_jcamera *c, i64 *kept, i64 *dropped);
 bool mg_jcamera_focus(mg_jcamera *c, int mode);

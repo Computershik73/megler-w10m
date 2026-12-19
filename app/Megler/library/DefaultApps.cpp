@@ -6,6 +6,7 @@
 #include "shell/Files.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 namespace megler::app::defaultApps {
 
@@ -221,10 +222,10 @@ std::string kindInWords(const std::string& kind) {
     std::string action = f[0];
     const std::string prefix = "android.intent.action.";
     if (action.rfind(prefix, 0) == 0) action = action.substr(prefix.size());
-    std::string what = !f[3].empty()   ? "Links to " + f[3]
-                       : !f[1].empty() ? f[1] + ": addresses" + (f[2].empty() ? std::string() : " (" + f[2] + ")")
-                       : !f[2].empty() ? f[2] + " files"
-                                       : std::string("Others");
+    std::string what = !f[3].empty()   ? i18n::t("defaults.kind.links", {{"host", f[3]}})
+                       : !f[1].empty() ? i18n::t(f[2].empty() ? "defaults.kind.scheme" : "defaults.kind.schemeType", {{"scheme", f[1]}, {"type", f[2]}})
+                       : !f[2].empty() ? i18n::t("defaults.kind.type", {{"type", f[2]}})
+                                       : i18n::t("defaults.kind.others");
     return action == "VIEW" ? what : what + ", " + action;
 }
 

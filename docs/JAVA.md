@@ -130,6 +130,16 @@ apps, and `natives` an NDK as well; where those are not there the script says
 so and leaves them out (`--no-java` does too, `--no-libcore` the libcore run
 as well).
 
+Each of these runs is a job of the script's (`--list` lists them): the two runs
+of the core, the bundles, the Unity game, and an app's runs -- those that must
+find what the one before left run in turn in one job, the data app's two, Play
+Feature Delivery's thirteen. The jobs run several at once (`-j`, MEGLER_JOBS),
+each with data folders of its own, and each one's lines are printed together
+when it ends, under `=== <job>: <seconds>s`. `--only data,play` runs some of
+them, `--quick` the core's first run alone, `--groups dvm,guest` only those
+groups of the core's tests (`MG_TESTS_ONLY`, mg_tests.c's `mg_tests_run`). A
+change is tested with the jobs it touches; the whole suite is run on merges.
+
 `bash tools/build-appx.sh arm` compiles all of it with the phone's compiler
 (MSVC for ARM, `/W3`) without a warning and packs `Megler_<version>_ARM.appx`
 (3078 KB); with `--libcore` the package also carries everything Java runs on
@@ -558,7 +568,8 @@ with the test's shell composing the window and with the core composing it
   texture the right way up (its top left quarter red, the rest green), and
   still so, scaled, when the `TextureView` is wider later.
 - A fixed size of half the view's (`setFixedSize`): `surfaceChanged` gets the
-  same window, whose size is now that; the renderer's surface is that size from
+  same window, whose size is now that; the renderer's surface asked from the
+  main thread in `surfaceChanged` already says that size, it is that size from
   its next swap (`eglQuerySurface`), and the picture the same, scaled.
 - The view taken out of its layout while the renderer swaps: `surfaceDestroyed`
   lets go of the window without waiting; the window is no longer valid; the
@@ -1202,7 +1213,16 @@ left it. `WifiManager.getConnectionInfo` is Android's for no Wi-Fi network
 while the phone is on another or none, and `TelephonyManager.getDataState`
 connected on the cellular network. `NetworkCapabilities`, `NetworkInfo` and
 `Network` keep what they are given now (each answered a connected Wi-Fi
-network before, whatever it was made with). With no shell to say it -- the
+network before, whatever it was made with). So do `LinkProperties`,
+`LinkAddress`, `RouteInfo` and `IpPrefix` (all empty before, issue #86), and
+the network's own link properties are filled
+(`megler.Connectivity.State.linkProperties`): the host's interface for the
+network's kind by the names `NetworkInterface` and the netlink answer give
+(`wlan0`, `eth0`, `rmnet0`), else the first other one up with an IPv4
+address; its addresses with their prefixes, a route to each subnet and the
+default routes, its MTU and the phone's name servers. WebRTC binds only those
+addresses and gathered no ICE candidate before; Nearby Sharing found no
+address for its listener (issue #74). With no shell to say it -- the
 tests under qemu, a host that cannot tell -- the network is the Internet over
 Wi-Fi, not metered, as always.
 
@@ -2583,8 +2603,23 @@ Android's package `android.security.net.config`
 provider `AndroidNSSP` first; its `TrustManagerFactory` gives a
 `RootTrustManager` that checks each server by the configuration of its host:
 conscrypt's `TrustManagerImpl` over that configuration's anchors (the root's
-cacerts, the app's certificates in `res/raw`; there are no user ones here),
-then its pins. Russian apps need it: Ozon and VTB's bank trust the Russian
+cacerts, the app's certificates in `res/raw`, and the authorities the user
+installed where it names `src="user"`, or by default for an app targeting API
+23 or lower), then its pins. The user's authorities (issue #103) are kept as Android keeps them, a
+DER file each named by the subject's `X509_NAME_hash_old` in the user's
+`cacerts-added` folder -- here `misc/user/0/cacerts-added` of the folder every
+app of Megler's shares (`megler.UserCerts`) -- and installed through Android's
+certificate installer, whose screen Megler shows (`KeyChain.createInstallIntent`,
+Android's Settings' Install from storage: `megler.SystemScreens.InstallCertificate`,
+certificate authorities' certificates only, after the user says so); conscrypt's
+`TrustedCertificateStore` is given that folder at the start, so the
+`AndroidCAStore` KeyStore lists them as `user:` aliases, and Settings' Trusted
+credentials lists and removes them through the KeyChain service
+(`megler.PlatformInterfaces.KeyChains`). One installed in an app is every app's
+from its next start (the installing process takes it at once). The data app's
+step "network-trust-user" installs its test authority there, is trusted by it
+for a host whose configuration names the user's, and refused once it is gone.
+Russian apps need it: Ozon and VTB's bank trust the Russian
 Trusted Root CA, which Android 9 does not have, from their own `res/raw`. The
 data app's steps "network-trust", "network-trust-domains" and
 "network-trust-pins" show it with a test authority of the app's own: trusted
@@ -2917,7 +2952,7 @@ and finds no `Rounder`.
 
 ```
 framework/core-oj.dex, core-libart.dex, conscrypt.dex, okhttp.dex, bouncycastle.dex, apache-xml.dex
-framework/core-oj.jar, core-libart.jar       the jars as the device has them (no bytecode in them)
+framework/core-oj.jar, core-libart.jar, apache-xml.jar   the jars as the device has them (no bytecode in them)
 framework/megler-framework.dex                  the Java framework (tools/build-framework.sh); for an app, not for libcore
 framework/megler-framework-classes2.dex ...     the rest of it, where it has outgrown one DEX file (65536 methods, fields or types)
 framework/framework-res.apk                   the platform's own resources, Android 9's; for an app
@@ -2944,9 +2979,14 @@ usr/share/zoneinfo/tzdata, tzlookup.xml       the time zones
 4. Nothing more. `java.lang.System` initialises when something first touches
    it (in practice during step 3), and sets its properties and streams itself.
 
-The two jars are there because ICU4J reads its configuration out of
+The jars are there because ICU4J reads its configuration out of
 `core-libart.jar` by the name `VMClassLoader.getBootClassPathEntries` gives it;
-without them `android.icu.impl.ICUConfig` fails to initialise.
+without them `android.icu.impl.ICUConfig` fails to initialise. Xalan's
+serializer reads its output properties (`output_xml.properties` and the rest)
+out of `apache-xml.jar` likewise: without it every `Transformer` failed
+("Could not load the property file 'output_xml.properties' for output method
+'xml' (check CLASSPATH)"), which ended Office's apps on their FCM registration
+(issue #67).
 
 `System.loadLibrary` comes to `JVM_NativeLoad` (`Runtime.nativeLoad`): the
 layer's linker, then the library's `JNI_OnLoad`. See "An app's native
@@ -3049,6 +3089,98 @@ no native code or has it for 32-bit ARM.
   was busy. Spotify on a Lumia 650 took 50 to 200 ms a move in its scroll
   listeners and worked through hundreds of them, one stretch of 25.6 s
   without a frame, and its list answered a finger seconds late.
+- **A mouse and a keyboard, as Android has them** (issues #84, #94). Everything
+  a mouse does comes through `megler_mouse`: moving with no button down
+  (`MEGLER_MOUSE_HOVER`), leaving the app (`_LEAVE`), its wheel (`_WHEEL`,
+  `_HWHEEL`, in notches), and its buttons as they are now (`_BUTTONS`, the
+  `MEGLER_BUTTON_*` bits, Android's `MotionEvent.BUTTON_*`). `AppRunner.mouse`
+  makes Android's events of them, as its CursorInputMapper and InputDispatcher
+  do, all of `SOURCE_MOUSE` and `TOOL_TYPE_MOUSE` with the buttons held and the
+  keyboard's meta state: `ACTION_HOVER_ENTER`, `_MOVE` and `_EXIT`;
+  `ACTION_SCROLL` (`AXIS_VSCROLL`, `AXIS_HSCROLL`); for a press `ACTION_DOWN`
+  then `ACTION_BUTTON_PRESS`, a drag `ACTION_MOVE` (batched as a finger's), each
+  button released `ACTION_BUTTON_RELEASE`, the last `ACTION_UP` and hovering
+  again. The right button opens a view's context menu and is no click
+  (`performButtonActionOnTouchDown`), and a context-clickable view has its
+  context click at `ACTION_BUTTON_PRESS`. The Back and Forward buttons are also
+  the app's Back and `KEYCODE_FORWARD`. So a drag in a Compose list or a page is
+  what Android makes of a mouse there (Compose scrolls by the wheel, Chromium
+  selects text); the flag `mouse-as-touch` makes the primary button a finger
+  again, as it was until 0.1.0.884. Hovering and the wheel go to the window under the
+  pointer that takes touches (a toast's does not), then to `dispatchHoverEvent`,
+  a group's to the children under the pointer, the top one first; a view that
+  can be clicked is hovered (`state_hovered`). `ScrollView`,
+  `HorizontalScrollView` and `AbsListView` scroll a notch by their scroll factor
+  (64 dp); RecyclerView, Compose and Chromium have their own. Chromium's
+  WebView takes every `ACTION_SCROLL` over it (its `ContentUiEventHandler`
+  answers true), as on Android: a list round a WebView as tall as its page
+  does not scroll by the wheel over the page (issue #97), and a page taller
+  than its WebView scrolls by Chromium's notch (the theme's
+  `listPreferredItemHeight`). A left click over a page is pointerdown,
+  mousedown, pointerup, mouseup and click of a mouse (`ACTION_BUTTON_PRESS`
+  and `_RELEASE`, through `onGenericMotionEvent`); the WebView test app's
+  mouse steps check both, and a right-click on a selection (issue #98). A keyboard's keys
+  come through `megler_key_meta` (the keyboard's device, 2) or
+  `megler_device_key`, with Android's meta state, each side's modifier its own
+  (`META_SHIFT_RIGHT_ON`...). `AppRunner.key` counts the keys held: a down while
+  the key is down is its repeat (`getRepeatCount`, `FLAG_LONG_PRESS` at the
+  first, the first down's time its down time), and every key has
+  `FLAG_FROM_SYSTEM`. The PC's player sends every key down and up, but while a
+  text field has the text service, whose text the typing keys are, only the
+  others (arrows, Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any
+  key with Ctrl); Escape stays its menu. Pointer capture is not there.
+- **Input devices** (issues #84, #91). The shell says the devices it has with
+  `megler_input_device` -- the keyboard (id 2) and the mouse (3) while Windows
+  says they are there or as soon as one is used, game controllers from id 16
+  (`player/InputDevices.cpp`: Windows.Gaming.Input's Gamepad, and
+  RawGameController for the rest) -- and the core keeps the list across runs
+  (`mg_run_input_devices`). `InputDevice.getDeviceIds` lists the virtual keyboard
+  (-1) and the touch screen (1) always, and those; a change is the event
+  `EV_DEVICES`, and `InputManager`'s listeners hear what was added, removed or
+  changed. A controller is `SOURCE_KEYBOARD | SOURCE_GAMEPAD | SOURCE_JOYSTICK`,
+  numbered (`getControllerNumber`), with its axes' ranges and its buttons
+  (`hasKeys`). Its buttons come through `megler_device_key` as keys of its
+  device and of `SOURCE_GAMEPAD | SOURCE_KEYBOARD`; one the app leaves unhandled
+  falls back as Android's Generic.kcm has it (A, C, X, Z and Start the D-pad's
+  centre, B and Y the app's Back, Select and Mode Menu) with `FLAG_FALLBACK`.
+  Its sticks, triggers and hat come through `megler_gamepad_axes` (the core keeps
+  the last, and one `EV_JOY` a device waits at most): `ACTION_MOVE` of
+  `SOURCE_JOYSTICK` to the focused window and view, `AXIS_X`/`_Y` and
+  `AXIS_Z`/`_RZ` the sticks, each trigger as `AXIS_LTRIGGER` and `_BRAKE`,
+  `_RTRIGGER` and `_GAS`, the D-pad as `AXIS_HAT_X`/`_Y`; one left unhandled moves
+  as the D-pad's keys (the hat first, then the left stick past half way), as
+  ViewRootImpl's SyntheticJoystickHandler does. A raw controller's buttons are
+  read as Linux's HID driver numbers a gamepad's (A, B, C, X, Y, Z, L1, R1, L2,
+  R2, Select, Start, Mode, the sticks' presses), which Android's layout for the
+  MOGA Pro 2 in HID mode also says; Sony's (054c) as Android's DualShock 4
+  layout; the first hat switch is the hat; the first few button changes of each
+  raw controller are said in the shell's log (`input: game controller 16:
+  button 3 down`), for a layout of no one's knowing.
+- **A NativeActivity's input queue has every event whole** (`InputQueue.meglerSend`,
+  `mg_input_queue_event`): a key's device, source, meta state, repeat count and
+  flags, a pointer event's source, device, buttons and each pointer's tool and
+  first 32 axes, which `AInputEvent_getSource`, `AMotionEvent_getAxisValue`,
+  `AMotionEvent_getButtonState`, `AMotionEvent_getToolType` and the rest answer.
+  The native-activity driver takes `megler_device_key` and `megler_gamepad_axes`
+  the same way. Its pointers are the window's pixels, as the views' are: what
+  the shell gave (`megler_touch`, the surface's pixels with y down) less the
+  window's place, never turned or scaled for the display's rotation -- the
+  surface is already the turned screen's. The flag `trace-input` follows a touch
+  through: the shell's finger as the driver got it (`input: from the shell,
+  finger 0 down at 1874.0,212.0 on a surface 2560x1440 turned 90 degrees`), the
+  window ViewRoot gave it to and where in it (`D/Touch: ACTION_DOWN ... -> window
+  ...`), and the event as native code took it from its queue with what
+  `AMotionEvent_getX`/`_getY` answer and how long it waited there (`input: the
+  app took DOWN of pointer index 0 (source 0x1002, device ...), 3 ms in its
+  queue: id 0 at 1874.0,212.0`), moves at most every 100 ms; and a
+  NativeActivity's content and its window's root as they are laid out
+  (`I/Megler: NativeActivity ...: its content at 0,0 2560x1440 in its window,
+  the window's root 2560x1440`) -- Minecraft's MainActivity tells its native code
+  its touches' frame from that root's layout listener (`nativeResize`). A tap in
+  each corner of the screen reads near 0,0 and the surface's size less one in
+  the first. The natives app's NativeActivity is tapped in its middle and off
+  it (a tap in the middle hides a swapped or mirrored axis) with the flag on, and
+  the test checks the coordinates its library read and the flag's lines.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the
@@ -3475,6 +3607,16 @@ native code lets go of its last reference, whenever that is; a surface that
 comes back is a new window. The view stays reachable for the collector while
 a window of it is held. Sixteen windows at once at most.
 
+A `Surface` made on the view's `SurfaceControl` (`getSurfaceControl`, one per
+view) or on a child of it (`SurfaceControl.Builder.setParent`; `Surface
+(SurfaceControl)`, `copyFrom`) is the view's surface too: its `meglerView` is
+that view, and so are its window, canvas and validity. GeckoView draws so,
+into a child control "GeckoSurface" of its `SurfaceView`'s
+(`SurfaceControlManager.getChildSurface`), and with that `Surface` of nothing
+Fennec's compositor got no window, could make no EGL surface and ran out of
+WebRender's fallbacks (`MOZ_CRASH(Fallback configurations exhausted)`, issue
+#71). The natives app's lock view checks it (`child-window`).
+
 **EGL on it** (`ndk/mg_egl.c`, `drivers/mg_java_gl.c`). An EGL window surface
 on such a window is the window's own, and it is what a window surface made
 from Java on the view is (`EGLNative.createWindowSurface`): a pbuffer of the
@@ -3496,7 +3638,12 @@ changed makes a new pbuffer of it, makes it current in the old one's place
 and destroys the old. `eglMakeCurrent`, `eglQuerySurface`,
 `eglSurfaceAttrib`, `eglSwapBuffers` and `eglDestroySurface` are given the
 pbuffer for the app's surface, and `eglGetCurrentSurface` gives the app's
-back. A swap of a surface that is not current on the calling thread is
+back -- but `eglQuerySurface`'s `EGL_WIDTH` and `EGL_HEIGHT` are the window's
+size as it is now (the size the next pbuffer will have), as Android's EGL asks
+the window at each query (Mesa's `droid_query_surface`): an app that sizes
+its viewport by it as `surfaceChanged` tells of a new size gets the new one,
+where the pbuffer's old size kept DevilutionX's picture at 1600x1200 in the
+corner of a window grown to 2560x1600 (issue #65). A swap of a surface that is not current on the calling thread is
 `EGL_BAD_SURFACE`, as EGL has it. Where EGL shares the pbuffers' textures
 without a keyed mutex (Mesa's), the frames go to the shell from three
 pbuffers in turn (`mg_java_gl.c`, the ring, from the second swap on), and each
@@ -3524,7 +3671,11 @@ as on Android.
 
 **In software.** `ANativeWindow_lock` gives a buffer of the window's own
 memory, `RGBA_8888`, `RGBX_8888` or `RGB_565` as the window's format says, the
-stride its width, kept from one frame to the next (Android copies the last
+stride its width -- or `YV12` (`HAL_PIXEL_FORMAT_YV12`, which a software video
+decoder asks `ANativeWindow_setBuffersGeometry` for: VLC's), laid out as
+gralloc lays it out, the luma's stride the width rounded up to 16 and each
+chroma plane's half that rounded up to 16, V before U, its pictures turned into
+colour (BT.601, video range) as they are posted -- kept from one frame to the next (Android copies the last
 frame back into the new buffer, so an app may draw only its dirty rectangle;
 on a new buffer the rectangle given back is all of it). `unlockAndPost` turns
 it into one of two `Bitmap`s in turn, B, G, R, A and opaque, and hands that to
@@ -3556,6 +3707,27 @@ turned to it, opaque). The `TextureView` draws the texture's front buffer
 scaled to its size. Read back from the graphics processor at each frame and
 drawn again by the shell, this is the slow way, as it is for Java's EGL on a
 `TextureView`.
+
+**A `SurfaceTexture` consumed with OpenGL ES** (made with a texture's name, or
+`attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
+widgets, a player's own shader) gets its newest frame on its external texture
+at `updateTexImage`, on the consumer's thread with its context current:
+whatever the producer was -- a canvas through the `Surface`, `MediaCodec`
+(its picture read back into a bitmap: such a texture has no id of the
+shell's), a native producer's buffer, the camera -- the frame is the
+texture's front bitmap, which is turned from B, G, R, A to R, G, B, A
+(premultiplied, as Android's buffers are) and put on a texture of the
+layer's that the app's external texture is an EGL image of
+(`mg_egl_external_upload`, as Unity's films have it: the image made at the
+first frame and when the size changes, the pixels alone after that), then
+flushed for the other contexts of the share group. `getTransformMatrix` is
+Android's for a whole buffer whose rows are top first (t turned upside
+down); `detachFromGLContext` deletes the layer's texture and image with the
+context current. A frame is put there once (`updateTexImage` with no new
+frame keeps the last). `updateTexImage` did nothing before: WebRTC's decoded
+pictures were drawn from an empty texture, opaque black (XStreaming, issue
+#88), and Flutter drew KMPlayer's subtitles' texture -- cleared to nothing by
+the app, over the whole video -- opaque black over its picture (issue #77).
 
 On the phone (package 270) Asphalt 9 had its window and swapped 28 frames a
 second, every one handed to the shell, and showed nothing: ANGLE's pbuffers
@@ -3723,18 +3895,45 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   0.1.0.684 the framework added the run's box to the path at each call,
   which no graphics processor draws as letters: the names on Transit's map
   were grey boxes (a Lumia 650).
-- **A shader nothing here can draw.** A `RuntimeShader` is an AGSL program,
-  which nothing here compiles or runs: it has no native shader, and a paint
-  with it drew as a paint without one, its own colour -- opaque black, as
-  most such paints are new. YouTube lights the buttons under a video (like,
-  share, save) with one, `drawPaint` clipped to each button by a view of its
-  "Neon" component, and they were black pills over their 5% black wash
-  (issue #24, 0.1.0.734). Such a paint, or one with a `ComposeShader` whose
-  first shader is one, now fills nothing: `Paint` marks its packet
-  (`PF_UNDRAWABLE`, `Shader.meglerUndrawable`) and the core draws no shape and
-  no text with it, directly or into a list; a bitmap drawn with it is drawn,
-  as the shader does not come into that on Android either. The log says it
-  once (`Paint: a android.graphics.RuntimeShader is not drawn here`).
+- **A RuntimeShader's program, run on the processor.** A `RuntimeShader` is
+  an AGSL program, which Direct2D cannot take. The core runs it itself
+  (`core/src/drivers/mg_agsl.c`, `megler.Gfx.rs*`): the program is parsed
+  when the shader is made, every uniform and input is passed on as the app
+  sets it, and a paint with it is drawn by running the program over the
+  bounds of what is drawn (`Paint.meglerShader(Canvas, l, t, r, b)`: the
+  shape's box, a path's, the clip for text and `drawPaint`), clipped, at the
+  canvas's scale, into a bitmap the packet is then filled with as a bitmap
+  shader at the paint's alpha, as Skia multiplies a shader's colours by it.
+  The render is kept while its uniforms, its inputs, the bounds and the
+  scale stay (a list redrawn each frame does not run it again). The
+  interpreter takes the AGSL of Android 13 on: uniforms (float, half, int,
+  bool, vectors, matrices, arrays, `layout(color)`), `uniform shader`
+  inputs and their `eval` (a `BitmapShader` with its tile modes, local
+  matrix and filter mode, or another `RuntimeShader`), functions with in,
+  out and inout parameters, loops, swizzles, constructors and GLSL ES's
+  built-ins with SkSL's `saturate`, `unpremul`, `toLinearSrgb` and
+  `fromLinearSrgb`. It runs 32 pixels at a time, each node of the parsed
+  tree once for all of them, with masks where they part ways, and a picture
+  of 64K pixels or more is shared among up to four threads by rows: Spotify's
+  Wrapped plate, 1170x420 pixels, takes about 30 ms on one core of a PC, 9 on
+  four.
+  Spotify 9.1's Wrapped story cards put their text on a plate drawn with
+  one: a rounded rectangle feathered at its edges, a dark fill colour (a
+  plain `float4`) overlaid with a grain bitmap given as an input. Up to
+  0.1.0.899 nothing ran programs here, and such a paint was filled with what
+  it held that could be drawn -- here the grain itself: a box of grey TV
+  noise behind the text "Ta-dam! ...". The log says the first 24 shaders
+  rendered (`RuntimeShader: its AGSL program run here: WxH pixels in N ms`).
+  A program the interpreter does not take (a struct, a colour filter or
+  blender input, `discard`, a `main` of another form) is said once with why
+  (`gfx: a RuntimeShader's AGSL program is not run here (...)`), and drawn
+  as before 0.1.0.900: its first `layout(color)` uniform as a solid colour
+  (issue #107, Cobo's dialog scrims and cards), else its first input shader
+  if that can be drawn, else nothing (`PF_UNDRAWABLE`: issue #24, YouTube's
+  buttons under a video were black pills, the paint's own colour); a
+  program that runs away (a loop of 65536 turns in one run of 32 pixels)
+  the same from then on. A bitmap drawn with such a paint is drawn as it is,
+  as the shader does not come into that on Android either.
 - **Two MULTIPLYs.** `PorterDuff.Mode.MULTIPLY` is S*D, its alpha Sa*Da
   (megler.h's MODULATE, 13); `BlendMode.MULTIPLY` (and Compose's
   `BlendMode.Multiply`) is S*(1-Da) + D*(1-Sa) + S*D, which keeps what is
@@ -4785,6 +4984,22 @@ before. Windows allows this to a UWP app only under three conditions:
 - play and pause are on in the system media controls and their presses are
   answered (`player/MediaControls.cpp`).
 
+Which controls: the window's (`GetForCurrentView`) while the app's sound goes
+through XAudio2, and Windows.Media's player's own
+(`MediaPlayer.SystemMediaTransportControls`) once a media app's sound goes
+through the player, the window's then turned off (`mediaControls::
+usePlayerControls`, from the sound host as it makes and lets go of a player).
+The player's automatic integration is off (its `CommandManager`), and
+Microsoft's documents then have its own controls driven by hand: those are what
+Windows ties to the sound the player plays. Until 0.1.0.895 the window's were
+driven beside the player's, untouched, and on an HP Elite x3 Spotify, playing,
+was suspended five seconds after the screen was locked, the lock screen showing
+no track. Each switch tells the controls taken everything again (buttons,
+state, title, artist, the picture); the log says `media controls: the player's
+own (MediaPlayer.SystemMediaTransportControls), the window's off` or `media
+controls: the window's (GetForCurrentView)`. The flag `smtc-view` keeps the
+window's throughout, to compare. Not yet run on a phone.
+
 So the controls are on while a Java app runs. They show what the app's media
 session says (`megler_media_session_host`: its state, title, artist, album,
 art; the overlay of `android.media.session.MediaSession`). An app that has no
@@ -4883,6 +5098,56 @@ ended, had a hundred blocks of silence a second played for five hours, to
 Windows an app playing, and an Elite x3's battery went from 90% to 1%
 (0.1.0.695). `mg_tests` checks the measure (a voice's silence, a tone, its
 end), and the hello app's test the sampler's rest and its return.
+
+What plays the sound and which controls are the app's are said as the app goes
+to the background and as it is suspended (`audio: as the app goes to the
+background: Windows.Media's player is playing at 48.06 s, having taken ...; the
+media controls: the player's own, playing`), and as Windows takes the extended
+execution session back while the app's media plays: whether Windows suspends a
+player that plays is then in the log.
+
+### Where the sound goes: headphones, Bluetooth
+
+The sound goes where Windows' default output is (MediaDevice's default render
+endpoint), and an app is told what that is as Android's audio service tells it.
+The shell's sound host (`player/AudioHost.cpp`) hears Windows say the default
+output changed (`DefaultAudioRenderDeviceChanged`) and looks every two seconds
+besides. Each time it:
+
+- says it in the log: `audio: the default output is now, as Windows says,
+  "Headphones" (form factor headphones, under ...): Android's device type 4`,
+  and at the start every output Windows has (`audio: Windows' outputs: ...`);
+- tells the core in Android's words (`megler_set_audio_output`): the endpoint's
+  form factor and the bus under it (its devnode's parent) make wired
+  headphones, a wired headset, Bluetooth A2DP or SCO, USB, HDMI, a line output
+  or the loudspeaker. The core says `audio: the sound goes to wired headphones
+  (Android's device type 4, id 100)`;
+- makes Windows.Media's player or the XAudio2 engine again on it. Neither moves
+  by itself: the engine stays on the device it was made on, and the player,
+  its output gone, took the mixer's blocks as fast as they came while its
+  position stood still (an HP Elite x3, 894 and 895: Spotify silent once the
+  headphones were pulled out, a core of the processor spent on nothing). The
+  sound host also watches the player's pace: one that takes more than three
+  times the time passed and plays less than 0.2 s of it, two spans of two
+  seconds in a row, is made again (`audio: Windows.Media's player took ... and
+  played ... of it, its output lost under it ...: it is made again`), and after
+  the third time in a minute the app's sound goes through XAudio2.
+
+The framework's `megler.AudioOutput` tells the app, from the Java driver's poll
+(`mg_audio_output_changes`, as the battery's): `AudioManager.getDevices` lists
+the earpiece, the loudspeaker, the microphone and what is plugged in or
+connected (a headset's microphone too); `isWiredHeadsetOn` and
+`isBluetoothA2dpOn` say it; AudioTrack's, MediaPlayer's and AAudio's routed
+device is it (`AAudioStream_getDeviceId`, the same id); the sticky
+`ACTION_HEADSET_PLUG` says whether the jack has something in it. When it
+changes, in Android's order: `ACTION_AUDIO_BECOMING_NOISY` when an output of
+the listener's own goes (Spotify pauses on it), `ACTION_HEADSET_PLUG` where the
+jack's state changed, then each `AudioDeviceCallback`'s removed and added
+devices, on its Handler's thread (a new callback is told every device at once).
+The test app `data` (`audioOutputs`) and `audio_output_changes` in
+`mg_java_tests.c` check it. Not yet run on a phone: whether a phone's jack
+changes Windows' default endpoint, and what form factor it says, its log will
+tell.
 
 ### A media session's controllers
 
@@ -5683,10 +5948,11 @@ app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
 there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
-starts the intents -- here every process but an isolated one has the app's pid,
-4242, and that call ends `:phoenix` itself (as the idiom
-`killProcess(myPid())` of another process should), so its intents are never
-started; that needs a pid of its own for each process.
+starts the intents. Each process has a pid of its own since issue #93
+(`megler.Processes.make`), but the app's own process, 4242, is ended by
+`Runtime.halt` here, which ends the process of the code that asks, `:phoenix`
+itself, so its intents are never started; that needs the own scope's end
+without the caller's.
 
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
@@ -6079,8 +6345,13 @@ Chrome never told: the renderer's main thread had ended with the fault's
 exception, and its process ran on without it. A process with a pid of its own
 (an isolated one) now ends when a thread of it ends with an uncaught
 exception, as Android's runtime ends it, and those who bound its services are
-told (`Processes.endForUncaught`; test: `isoproc`'s thrower); a thread of
-another of the app's processes still ends alone.
+told (`Processes.endForUncaught`; test: `isoproc`'s thrower). Since issue #93
+every process of the app's has a pid of its own, isolated or not -- Fennec 161's
+GPU process checks that a content process's pid is not its own
+(`CompositorManagerParent::Create`), and with the app's in both it ended Gecko
+-- and ends so too: Fennec's GPU process went on with no Gecko after its Gecko
+thread faulted, and the browser, never told, showed a white page (test: `procs`,
+its other process's thread that throws, and each process's pid).
 
 Chrome ended in `eglDestroyImageKHR` (egl::Image::onDestroy reading
 0xe5e5e5e5) on the thread whose context had been lost: an EGL image whose
@@ -6122,7 +6393,12 @@ display of its own). The app's display is made without that feature
 now (`mg_egl.c`, `k_app_features_off`), as Android's drivers have it: a
 `GL_OUT_OF_MEMORY` the app is told is said in the log, with the memory, the
 addresses and the context ("gl: the app is told GL_OUT_OF_MEMORY"), and a
-device removed or reset is still a reset to every context. A context that
+device removed or reset is still a reset to every context. And the app's swap
+of a window surface on a view -- the layer's, which hands the frame to the
+shell and never calls ANGLE's eglSwapBuffers -- says EGL_CONTEXT_LOST once
+the device is removed, as Android's EGL after a GPU reset (`mg_egl_angle_lost`,
+`test_angle_device_removed`): Subway Surfers' Unity, its device hung at its
+main menu (HP Elite x3, 0.1.0.888), was told every frame was shown. A context that
 says it was reset is named in the log (the app's how-manieth, how long ago it
 was made, how many were made after it), which tells one asked again from one
 made anew. The win suite's ANGLE test (`gl1_out_of_memory`) has a context
@@ -6135,6 +6411,20 @@ room Direct3D lacked is still lacking there: with the largest free stretch
 under the driver's 32 MB, Chrome's surface of 1440x2476 is refused again,
 and Chrome can only draw again once there is room.
 
+A fatal fault in its code on a thread of its own -- one its native code made,
+or a Java thread its classes started -- ends that process alone, as the
+kernel's signal ends it on Android (`mg_core.c`, `resume_at_call`;
+`mg_bionic_fault_process`, `mg_bionic_fault_exit`): after the fault's report
+the thread is sent on, out of the fault's handler, to the process's exit,
+which tells `megler.Processes.exited` that signal N ended it; its clients hear
+`onServiceDisconnected` and what it held goes back as for an exit. `abort()`
+from its code does the same with SIGABRT. Up to 0.1.0.888 any such fault ended
+the whole app. A fault in the layer's own code, or on a thread of the app's
+own process, ends the app as before. The test app `isoproc` has a process whose
+own thread runs an undefined instruction (as Chromium's `IMMEDIATE_CRASH`
+does) and one whose thread calls `abort()`: each ends alone, and the app goes
+on.
+
 Size, as planned: about 250 lines of the core (descriptors over sockets 200,
 threads' scope and process exit 50), 250 of the framework, 200 of the test
 app and its checks. Not done: Chrome's renderer seen to draw a page on the
@@ -6142,7 +6432,7 @@ phone; an ended process's descriptors closed, its class scope given back for
 another (each process has one for good: 31 in all, 15 before, where Chrome
 started ten in its first two and a half minutes on 0.1.0.769), and the memory
 its code took from the core's allocator (malloc) or that Java objects of its
-classes hold; a fault in its code ends the app, as before; its own copy's read-only pages are not shared with the browser's
+classes hold; a fault in its code on a thread of the app's own (one that called into it) ends the app, as before; its own copy's read-only pages are not shared with the browser's
 (Android shares them through the file and the RELRO: here it would save memory, not addresses, above); `/proc/<its pid>`,
 `kill` of its pid; the GPU and utility processes out of the browser
 (`PrivilegedProcessService`), which would be processes as well but not
@@ -6296,6 +6586,28 @@ its folder, as Android has them for a file without tags), folders as rows of
 volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
+
+### The contacts provider: ContactsContract
+
+`megler.ContactsProvider` is Android's contacts provider (`content://com.android.contacts`,
+ContactsProvider2) as it is for an app on a phone with no account of its own:
+empty at first, and real. Each app has its own (`<data dir>/.megler_contacts.db`):
+here each app is a phone. The tables and views are Android's -- raw contacts,
+their data, the contacts made of them, groups, settings, the sync adapters'
+state, deleted contacts, aggregation exceptions -- with Android's columns; a
+column of Android's not kept is answered as null. A raw contact gets a contact
+of its own (no aggregation of two into one), whose name, alternative name and
+its source, sort keys, phonebook label, `has_phone_number` and `photo_id` follow
+its data. A change not of the sync adapter (`caller_is_syncadapter`) marks the
+raw contact dirty and raises its version; the app's delete marks it deleted for
+the adapter, the adapter's takes it. A batch is one transaction. Phone lookups
+compare the last seven digits. `READ_CONTACTS` and `WRITE_CONTACTS` are asked
+for (a SecurityException without). ContactsContract's URIs the stub had null,
+its lookup URIs, labels, entity iterators and SyncState are Android's. Not done:
+the profile, remote directories, stream items, writing a display photo.
+Without it every contacts sync adapter ended at once (Viber, WhatsApp: "with
+errors: databaseError"). The hello app's line "contacts client=true ..." checks
+a sync adapter's round (under qemu).
 
 ### Notification channels
 
@@ -6625,12 +6937,105 @@ code or the framework loaded it before (`dvm/mg_dvm_jvm.c`). Then
 given a `WebViewDelegate`, and every `WebView` is that provider's
 `WebViewProvider`, as on Android.
 
-**One process.** Windows 10 Mobile lets an app start no process.
-`WebViewDelegate.isMultiProcessEnabled()` answers false, so the glue adds no
-`--webview-sandboxed-renderer`, and Chromium's `AwMainDelegate` adds
-`--single-process`: the renderer is threads of the app's process, as
-WebView's was before Android 8. Its log says `multiprocess=false`. Its GPU
-work is in the process in any case.
+**One process, or the renderer apart.** Chromium's glue asks
+`WebViewDelegate.isMultiProcessEnabled()` whether to run its renderer in a
+process of its own. Android 9 says yes on every 64-bit phone and on a 32-bit
+one that is not "low RAM" (`SystemImpl.isMultiProcessDefaultEnabled`); the
+glue then adds `--webview-sandboxed-renderer` and binds the WebView package's
+`SandboxedProcessService0` (isolated and external: `android:isolatedProcess`,
+`android:externalService`) with `BIND_EXTERNAL_SERVICE`, which Android runs in
+an isolated process of the calling app, with the WebView's code. Here
+(`megler.WebViewFlags.multiProcess`) the answer is no unless the app's flag
+`webview-multiprocess` is set, on every processor, until it has been seen on
+a phone. Chromium's `AwMainDelegate`
+then adds `--single-process`: the renderer is threads of the app's process,
+as WebView's was before Android 8, and the log says `multiprocess=false`.
+
+Why the renderer apart is wanted: a crash or an out-of-memory end of the
+renderer -- Chromium's `IMMEDIATE_CRASH` after "Chromium ran out of memory",
+which ended South Park, Subway Surfers and T-Bank on 836-888 -- would end the
+renderer alone, give back what it held, and tell the app's WebViews
+`onRenderProcessGone`; an app whose client does not take that is ended by
+Chromium itself, as on Android. What it does not buy on a phone: Windows 10
+Mobile lets an app start no Windows process of its own, so an app's processes
+are scopes of one (below, "Isolated processes"); a renderer apart shares the
+app's 2 GB of addresses and brings its own copy of `libwebviewchromium.so` (72
+MB of them; its code's pages are shared with the browser's copy, its
+addresses are not).
+
+**What it took (2026-12-13/14, under qemu).** Three things stood between
+the glue's bind and a page drawn by the renderer apart:
+
+- `PackageManager.getServiceInfo` did not know the WebView package's
+  services, and Chromium's launcher asks for `SandboxedProcessService0`
+  before it binds (NameNotFoundException);
+- a binding counted only once made on the main thread: Chromium binds its
+  renderer anew at each change of its importance and lets the old binding go
+  at once, and the process ended under the new one (`megler.Services`: a
+  binding counts from bindService, as Android's activity manager records it);
+- the renderer's end of the Mojo channel was the browser's own descriptor.
+  A Bundle went through a Parcel as the same objects, so the
+  `FileDescriptorInfo` of `setupConnection` held the browser's
+  `ParcelFileDescriptor`; the renderer answers (`IParentProcess`) within that
+  call here, the browser closed its copy, its end of the channel heard the
+  other closed, and it stopped the renderer as crashed ("Renderer process
+  crash detected (code -1)") before its `ContentMain`. A Bundle written into a
+  Parcel now has its descriptors duplicated, the copy owning them, as the
+  binder delivers them (`android/os/Parcel.java`, `withOwnDescriptors`).
+
+And for its end: an ended process kept its descriptors, so the browser never
+heard the renderer gone and waited for good on its synchronous compositor's
+call. Each descriptor now knows the process whose code made it or detached it
+(`ParcelFileDescriptor.detachFd`, `megler.Processes.claimDescriptor`), and the
+end of a process shuts its own sockets that no live descriptor of another
+process shares, as the last close of them is on Linux (`mg_fd_close_process`):
+the app's WebViews are told `onRenderProcessGone`. The numbers stay taken:
+whose a descriptor is goes by the thread that made it, and the browser's code
+runs on the renderer's threads here (a binder's call back is made on the
+caller's thread), so one of the browser's may be counted the renderer's;
+closing them made the browser's own later close fail (EBADF), and Chromium's
+`ScopedFD` ends the app on that.
+Its renderer's process also sets the default uncaught-exception handler,
+which here is the whole app's (`Thread` is the platform's, one for every
+scope), and that handler kills its own pid: the app's own handler is kept
+now, and the isolated process's is said in the log and dropped
+(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
+throws to its end still ends that process). And its
+`onCreate` loads its library on the app's main thread (Android runs it on the
+renderer's own), which blocks the app's frames while it loads.
+
+On the combined tree of 2026-12-14 (codex 3925e270) the app then ended at
+Chromium's `ScopedFD` CHECK (close: EBADF) on its GPU thread after the
+renderer's end: the WebView's file input had handed a picked file's number to
+Chromium (`ContentUriUtils`, `ParcelFileDescriptor.detachFd`), and the stream
+`ParcelFileDescriptor.open` had opened it with was finalized later and closed
+the number, by then a shared memory region's the GPU thread held. `detachFd`
+now takes the number from that stream's `FileDescriptor` too (the data app's
+step `pfd-detach-stream`), and a close of a number that is not open says who
+made it and who closed it last (`mg_libc_io.c`), as it found this one.
+
+The test app `webview` runs a second time with the flag (the script's
+`multiprocess`, in `tools/build-tests.sh`): every step of the first run, its
+pages drawn by the renderer apart, then `WebViewRenderProcess.terminate`: the
+process ends (some 150 MB of its mappings and its 72 MB library given back,
+its sockets shut), the WebView is told `onRenderProcessGone` (not a
+crash), and a new WebView's page comes from a new renderer process (78
+checks). Not seen on a phone yet; the flag stays the only way in until it is
+(and on a 32-bit phone the renderer's library costs 72 MB more of the app's
+2 GB).
+
+The WebView's `PackageInfo` lists its services from its manifest
+(`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer
+service of them (`WebViewFactory.meglerRendererService`), with an instance name
+(`bindIsolatedService`, Chromium's way on Android 10 and later) or without, in
+a process made over the WebView's APK (`megler.Processes.webView`): a class
+scope and a copy of the library of its own, its Application the WebView's
+`WebViewApkApplication`, named as Android names it
+(`com.android.webview:sandboxed_process1:org.chromium.content.app.SandboxedProcessService1:0`).
+Its last binding going (`WebViewRenderProcess.terminate`), its exit, or a fatal
+fault on one of its own threads ends it alone (below). The GPU work stays in
+the app's process in either case: WebView's GPU is in its browser, drawn
+through the draw functor.
 
 **One class path.** This runtime has one name space for classes, not one per
 class loader (`dvm/mg_dvm_art.c`, `DexFile`). The WebView's 3478 classes join
@@ -6994,7 +7399,15 @@ addAssetPathAsSharedLibrary` (the overlay's) has the core open the APK as one
 more of the APKs it reads (`megler.Native.addApk`, numbers from 34 on), and
 `Resources` reads its table with the package given the next free id from
 0x02, as Android's `AssetManager2` gives a dynamic package; ids that name
-package 0 in that table are given 0x02 as they are read (`ResTable`).
+package 0 in that table are given 0x02 as they are read (`ResTable`), and so
+are those of its compiled XML -- a layout's references, dynamic references
+and attribute names (`XmlBlock.Parser.meglerPackageId`, which
+`Resources.meglerXml` sets from the resource's id), as Android's
+`DynamicRefTable` gives them to `ResXMLParser`. The XML's kept package 0:
+Chromium's drop-down menu for a mouse's selection (on a screen 600 dp wide
+or more) inflated its `list_menu_layout`, found no `ListView` by its id and
+ended the app (issue #98); the WebView test app right-clicks its page's text
+in a WebView of a context 640 dp wide.
 `getAssignedPackageIdentifiers` says so, and the WebView renumbers its R
 class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
@@ -7161,6 +7574,19 @@ reads a pixel back (`getImageData`), and says whether the page has WebGL and
 what a pixel it cleared green reads: under qemu `webgl=no`; on a phone,
 with buffers, it should read `webgl=yes:0.255.0.255`, and the log name the
 first buffer (`AHardwareBuffer_allocate: the first buffer: 300x150`).
+
+**Between the two sides.** `AHardwareBuffer_toHardwareBuffer` and
+`_fromHardwareBuffer` give native code's buffer a Java
+`android.hardware.HardwareBuffer` (the framework's overlay: the buffer's
+reference held until `close`, its size, format, layers and usage) and back;
+`HardwareBuffer.create` allocates one, and `Bitmap.wrapHardwareBuffer` gives
+an immutable bitmap of what it holds then (a copy, read through a CPU lock,
+where Android's shares the buffer). Office's ARC renderer looks the three up
+in `libandroid.so` at its first content surface and throws an OException
+nobody catches when one is missing (`dlerror` after each `dlsym`): Word,
+Excel and PowerPoint ended so (issue #75); its `airspace.Image` wraps each
+buffer it locked for reading in such a bitmap. The natives app's step
+"hardware-buffer" checks the way through.
 
 **A display of its own.** Chromium's GPU thread draws while the app's own
 threads may be drawing too: a game shows an ad page in a WebView over its
@@ -7541,6 +7967,68 @@ decoded on its way to ANGLE (`ndk/mg_gltex.c`: where it goes block-compressed it
 packed a band of rows at a time anyway, `mg_gltex_dec_packed`, and only its DXT5 or
 BC1 buffer is asked for so).
 
+**Big blocks** (`mg_big_alloc`, `mg_big_free` in `mg_base.c`): a bitmap's pixels.
+A heap block of more than about half a megabyte is an allocation of its own, which
+Windows places from the bottom up, among the heap's 1 MB segments, the Java heap's
+arenas and the threads' stacks; given back, it is the lowest free stretch, and the
+next segment goes into it. Facebook (0.1.0.876, HP Elite x3) scrolling its feed for
+two minutes decoded pictures of 1 to 12 MB there, and at the end its 365 MB of free
+addresses were in stretches of 11 MB at most, 604 allocations of 1 MB among them;
+a 1520x2048 AVIF picture (12 MB) found no room, `Bitmap.createBitmap` threw
+`OutOfMemoryError` and the app's handler ended the process. Both 48 MB reserves had
+gone to two such pictures before it, and the 36 MB left of each went to the heap's
+segments at once. So in a 32-bit process pixels of 512 KB or more are reserved at
+the top of what is free (`mg_mem_reserve_high`) and committed there, as the app's
+mappings and views are ("the two ends"): they fill the free stretches the DEX
+files' views leave where their code is (4 MB or so each), the gaps between the
+system's DLLs and the space below the views, and a picture given back leaves its
+stretch to the next picture, the bottom's 1 MB allocations reaching it only when
+nothing below is free. Where nothing holds one, the smallest reserve that does gives
+it its top and stays a reserve with the whole megabytes below
+(`mg_host_reserve_carve`: "host: 48 MB of addresses kept in reserve given to
+bitmaps' pixels (12288 KB), at its top: 36 MB of it kept in reserve still"). The
+address map and the census name them ("bitmaps' pixels"), the memory line counts
+them ("the bitmaps' pixels N MB in M, K MB of the core's in J big blocks at the top
+of the addresses"), and a bitmap of 4 MB or more that finds no room says so and the
+map ("gfx: a bitmap of 1520x2048 (12160 KB) found no room"). The flag
+`big-blocks-low` leaves them to the heap, to compare. `mg_tests` makes, names and
+frees them and carves reserves (`test_big_blocks`). The Java heap's large objects
+of 512 KB or more are big blocks too (`mg_dvm_heap.c`, `large_alloc`): the encoded
+pictures Facebook's feed copies into arrays (`BitmapFactory.decodeStream`) came and
+went among the segments by the hundred ("the Java heap's large objects" on the map).
+`decodeStream` reads a stream into one array of what its `available()` says is left
+(a file's rest, Fresco's pooled buffer's) and a byte more to see its end, grown only
+where the stream had more, and decodes the bytes where they lie: a
+`ByteArrayOutputStream` grew by doubling and `toByteArray` copied it again, some
+three arrays of a picture's size each ("made: ... Arrays.copyOf [B for
+BitmapFactory.decodeStream", a tenth of what Facebook's feed made in Java on
+0.1.0.877).
+
+**Font files** (`Typeface.createFromFile`, `Typeface.Builder(File)`: the native
+`Gfx.tfFromFile`). The Java read the file into an array (`Files.readAllBytes`,
+whose channel reads through a direct buffer of the file's size and keeps it for
+the thread's next read) and gave the array to the shell, which copies the bytes
+for its face, each call another face. Facebook (0.1.0.876) made a face of its
+20 MB font on two threads: three allocations of 20288 KB each time, side by side
+on the address map, the six held to the end -- 120 MB of a 32-bit process's
+addresses for one font. Android's maps the file. Now the core opens the file by its
+guest path and gives the shell a view of it (unmapped once the shell has its copy;
+read whole into a big block where the file cannot be viewed), and a file asked for
+again with the same size, time and identity is the same face ("gfx: the font file
+... is a face now (20288 KB, read through a view of it)"). The same bytes under the
+same name are the same face whatever the file's time says: Facebook's font was a
+face twice on 0.1.0.877, five seconds apart -- two allocations of 20288 KB of the
+shell's that the census named no one's ("2 of 20288 KB (others)"), its asset store
+having written the file again or touched it. Each face keeps a sum of its file's
+bytes (`font_sum`, FNV-1a), a file of a name and size known whose time or identity
+differ is summed through its view, and the same sum is the same face, which takes
+the file's new time ("gfx: the font file ... is the face it was"); one face is made
+at a time (`g_font_making`), so that two threads asking at once make one. A file the core cannot
+reach by its path is read by the Java through a stream, and `Font.Builder(File)`
+likewise: no direct buffer kept. The gfx natives' tests make faces of a file, the
+same face again, another for the file changed, the first face for its bytes
+written again with other times, none for no font (`test_font_files`).
+
 A heap never gives the addresses of its segments back: what is freed in them is
 decommitted and stays reserved, the heap's to use again for blocks it keeps there,
 no one else's. A 32-bit program on this PC (the NT heap) that made 300 MB of blocks
@@ -7675,8 +8163,13 @@ keeps a local reference in a local, which is what local references are for.
 - *Large objects*, over 2 KB, are allocated one by one. They are kept in an
   array sorted by address, each with its mark bit.
 - "Is this word inside an object, and which one" is answered by the address.
-  The block's base is found from a sorted array of block bases (binary search;
-  some thousands of blocks for a gigabyte). The object is found by
+  The block's arena is found from a table of the arena that starts in each
+  megabyte of addresses (the first 4 GB in a 32-bit process; the first 256 TB in
+  parts of 16 GB, made as arenas come, in a 64-bit one). The collector's threads
+  read it without a lock while the app runs and the heap grows: 64-bit hosts
+  searched the sorted list of arenas before, and an arena past the list's end
+  for the moment a new one was put in had its objects left unmarked and freed
+  while still held (x64 and ARM64 only; mg_dvm_heap.c). The object is found by
   `(address - first) / size` and the "allocated" bit. A large object is found
   by binary search over its sorted array.
 - Interior addresses count. A pointer to an array's elements keeps the array.
@@ -7701,18 +8194,80 @@ keeps a local reference in a local, which is what local references are for.
   WhatsApp's 565 MB of arenas for some 95 MB that lived, until its process
   could not get one more megabyte. The memory line says the arenas and how
   many have been given back.
+- *Where an arena goes* (`arena_fitted`; `mg_mem_alloc_fit` in
+  `host/mg_host_win32.c`). Windows hands out addresses from the bottom up, the
+  lowest free range that holds an allocation, and once the bottom of a 32-bit
+  process's space is full (the heap's segments, the threads' stacks, Direct3D's
+  memory, the arenas) that is the largest free stretch, eaten from below.
+  Facebook (0.1.0.878, HP Elite x3) went from 790 MB in its largest stretch to
+  75 in two minutes of its feed, 182 arenas among what took it, while 256 MB lay
+  free in 84 stretches of 1 to 16 MB higher up -- between the system's DLLs and
+  in the DEX files' views where their code is left out -- where nothing of a
+  megabyte went. So in a 32-bit process an arena goes at the bottom of the
+  smallest free stretch of 1 MB or more that holds it, the largest left out,
+  and where Windows puts it only when nothing smaller does. The host walks the
+  space for those stretches (a few milliseconds) and keeps them, smallest
+  first, each one shorter by what goes into it; one whose place was taken
+  meanwhile is dropped, and the space is walked again when none of those known
+  holds an arena, at most once a second (once in ten after a walk that found
+  none). The memory line counts them ("the
+  heap's blocks 182 MB in 182 arenas of 1 MB (150 of them in free stretches
+  smaller than the largest)"). On a 64-bit host, and on POSIX, which does not
+  walk its space, nothing changes; the flag `arenas-low` puts them where
+  Windows does, to compare. `mg_tests` (`test_alloc_fit`) and the collector's
+  tests (`test_gc_arenas_fit`) place them in a window of stretches of their own
+  on Windows.
 
 **Roots, and exact or conservative.**
 - *Conservative*:
   - Every registered thread's C stack, from its stack pointer at the stop to
     the top recorded at registration (`mg_thread_stack_bounds`), and its
     registers at the stop. This covers the runtime's C code, the drivers, the
-    JNI layer and guest native code alike.
+    JNI layer and guest native code alike. Large primitive arrays, of 64 KB
+    or more, are the exception (`loose_keeps` in `mg_dvm_gc.c`). ART is exact:
+    only a reference keeps an object. A loose word that only points into a
+    big array is usually something a wait or native code left behind, and
+    any such word keeps the whole array. What such a word keeps depends on
+    what runs on the thread at the stop:
+    - The runtime's own code (bytecode, compiled code, a JNI function, the
+      collector, the drawing): kept, as before. That code may hold a pointer
+      into the elements while it copies them.
+    - Native code (a native method, an attached thread's own code), or a
+      thread parked in `wait()`: a word at the array's start is a reference
+      and keeps it. A word inside the array keeps it only when native code
+      holds the elements (`Get<Type>ArrayElements`,
+      `GetPrimitiveArrayCritical`: `mg_dvm_gc_pin`), when the array's address
+      went out as a number (`MG_JOBJ_FIXED`: direct buffers, GL), or when it
+      is one of the thread's local references (`jni_held`). The table of
+      holds is read under its own lock, taken before each stop.
+    - An attached thread waiting in one of the app's waits (`mg_gwait_as`:
+      its pthread conditions, mutexes, semaphores, futexes) with nothing of
+      Java's under way (`mg_dvm_thread.idle_native`). Even a word at the
+      array's start keeps it only for those same reasons. Such a thread's
+      code can use no object except through its references; on ART it holds
+      its local references and nothing else.
+    Smaller objects stay conservative. Two Spotify logs showed the problem:
+    - 0.1.0.894: Rive's "Rive CmdServer" threads kept the int[] of their
+      last `ImageDecoder.decodeToBitmap` in a register while they waited for
+      the next command. The large objects grew to 251 MB.
+    - 0.1.0.897: ExoPlayer's, OkHttp's and RxJava's threads, parked in their
+      waits or blocked in a socket's read, kept 9.6 MB int[] by stale words on
+      their C stacks: 209 MB, until a `new[]` of Rive's found no room.
+    The natives test app's steps `attached-decodes` and `loose-words` check
+    this.
   - Every thread's frame stack, the interpreter's registers, from its base to
-    its `sp` (plus a margin of 64 words). A register is untyped here: an int
-    that looks like an address keeps an object a little longer. In exchange
-    nothing has to know which register holds a reference at which pc, which
-    would take a verifier.
+    its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
+    untyped here: an int that looks like an address keeps an object a little
+    longer. In exchange nothing has to know which register holds a reference
+    at which pc, which would take a verifier. When a native thread's outermost
+    call into Java returns (`invoke_here`), the margin's words are cleared.
+    Otherwise its last call's objects would stay for as long as it waits.
+  - Which thread's word first reached a large object (1 MB or more), where
+    the word was, and where it points in the object is said in the log at
+    most every 30 s. The line is `gc: large objects a word of a thread's
+    stack or registers reached first: [I 9.6 MB by a word of "..." (thread
+    N): its C stack, 64 bytes in, pointing 1296 bytes into it`. It also says
+    how many loose words into large arrays were let go.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An
@@ -7754,6 +8309,27 @@ keeps a local reference in a local, which is what local references are for.
   `sigsuspend` for the resume signal. `mg_thread_resume` returns only once the
   handler has left its wait, so the next suspension cannot find it still
   there (the first version deadlocked on exactly that).
+- *A thread waiting in wait() is held, not stopped* (`mg_dvm_thread.parked`,
+  `park_wait` in mg_dvm_object.c), as ART leaves a suspended thread alone.
+  `Object.wait`, `LockSupport.park` and `Thread.sleep` all wait there; before
+  its wait the thread puts its callee-saved registers in its record (`setjmp`,
+  never jumped to) and where its stack is, and marks itself parked (1). A stop
+  takes a parked thread from 1 to 2 (`mg_dvm_park_hold`) and scans those
+  registers and its stack from there, with no `SuspendThread` and no wake-up;
+  the thread, leaving its wait, takes itself from 1 to 0, and while a stop holds
+  it waits at a gate with the monitor's lock let go, until every path that lets
+  stopped threads go lets it go too (`mg_dvm_park_release`). The collection's
+  line says how many of the threads stopped were held so. Before, Spotify's 215
+  threads, most of them idle pool threads, were each stopped by Windows at both
+  stops of every collection: 21 to 46 ms of each 26 to 51 ms pause (the HP Elite
+  x3, 0.1.0.886).
+- *A thread asked to stop is lifted until it has* (`stop_lift` in
+  mg_host_win32.c): `SuspendThread` is done by the thread itself when it next
+  gets a core, and an app's thread below normal on a busy phone waited for one
+  -- 80 ms to stop 12 of Spotify's threads, 456 ms to stop 79, 1.6 s once
+  (0.1.0.889). Between the ask and the stop it runs at
+  `THREAD_PRIORITY_HIGHEST` (nothing of its own: only the kernel's stop), and is
+  put back to its own level (`prio_apply`) while it is stopped.
 - *ARM state.* Real libraries have hundreds of ARM-mode functions (MX
   Player's `libmxvp.so`: 358). If a thread stopped in one came back in Thumb
   state, the collector would crash apps at random. The core's tests have a
@@ -7883,11 +8459,80 @@ keeps a local reference in a local, which is what local references are for.
   suspended during a stop (from the shell's `megler_settle_databases` to its
   `megler_resume_databases`) is said apart and not counted: one of X's second
   stops said 303,752 ms, the app minimized and frozen all but 150 of them.
+  While the threads are stopped and being stopped, the collector's threads
+  run above normal (`marker_priority`, by `g_window`): at normal, the app's
+  threads above normal not stopped yet, and its native ones, kept them from
+  the cores, and Facebook's collections took 10 to 50 ms "to stop" its
+  threads while its feed was flung (the HP Elite x3, 0.1.0.877).
+- *What the stops do, and what they leave to the app's time.* Facebook's
+  collections on the HP Elite x3 (package 881, 160 to 190 MB that lived,
+  16,000 classes, 107,000 interned strings) stopped it twice every 2 to 5 s:
+  20 to 40 ms at the first, 15 to 30 of them reading the classes' statics
+  and the interned strings; 40 to 110 ms at the second, 12 to 80 of them the
+  marked objects on the 1,000 to 21,000 pages written while it marked, 7 to
+  20 the references. Now, as ART's concurrent collectors do:
+  - the classes and the interned strings are read after the first stop, the
+    app running (`roots_alongside`): the second stop reads every class's
+    statics again anyway, and the interned strings' table is held as the
+    first stop found it (`mg_dvm_interned_hold`: grown meanwhile, the old
+    table is freed only after it was read; nothing is ever taken out of it),
+    a string put in since marked as it is put. Classes are put at the head
+    of their bucket with an interlocked exchange, so that the walk needs no
+    lock. The flag `gc-roots-at-stop` reads them at the first stop again;
+  - the written pages are looked at before the second stop, the app running
+    ("precleaning", `preclean_pass`): their watch started again as they are
+    listed (`mg_dvm_heap_written_reset`), every processor's stores under way
+    finished (`mg_mem_flush_writes`, Windows' `FlushProcessWriteBuffers`),
+    and their marked objects followed by the collector's threads; up to four
+    passes, while each leaves fewer than half the pages of the one before and
+    more than 256. The second stop then looks at the pages written since the
+    last pass. The marked objects of a page are listed under the heap's lock
+    (`mg_dvm_heap_marked_on_page`), so that an object being made then reads as
+    zeros or as written (its cell zeroed under that lock), never as what its
+    cell held before; its page is written after its watch started again and
+    is looked at again. Where the host cannot finish the stores, nothing is
+    precleaned;
+  - the references found while marking whose referent is marked by then, or
+    which have none, are taken off the list before the second stop
+    (`references_ahead`): a mark stays until the sweep, so nothing is to be
+    decided about them there.
+  The flag `no-gc-preclean` leaves the last two to the second stop again.
+  Each collection's line says the classes and strings' time alongside, the
+  pages looked at again and in how many passes, and the references decided
+  ahead. `test_gc_stops_heap` measures both ways
+  (`mg_dvm_gc_set_stop_ways`): three threads move int arrays about rows of a
+  200 MB heap (`MEGLER_GC_STOPS_MB`; in a 32-bit process only when that is
+  set: what it leaves of qemu-arm's addresses spreads the later tests'
+  mappings at random addresses), put new ones in, make garbage, weak
+  references and interned strings beside 120,000 interned already, while
+  collections mark alongside them; every array still held and every weak
+  reference's referent must read as written, and every string interned must
+  be the table's. Its threads keep an app's pace (some 10 MB a second each,
+  a row moved every eighth turn): unpaced, they wrote every page of the rows
+  every few milliseconds, faster than any collector looks at pages, where
+  the phone's looks at them some fifty times faster than Facebook writes
+  them. On the PC (`tools/build-tests.sh win`, on libcore, 200 MB, five
+  collections each way): the first stop 1.8 ms before, 0.1 now; the second
+  5.6 and 3.2 -- the pages it looked at 705 and 95 (899 looked at before it
+  in two passes, 5.8 ms), the references 3.1 ms and 0.9 (22,700 decided
+  ahead each time). Under
+  qemu-arm, on libcore, with `MEGLER_GC_STOPS_MB=200`: the first stop 8.9 ms
+  before (7.9 of it the classes and strings), 0.8 now; the references at the
+  second 11.4 ms and 6.6 (21,000 decided ahead each time). Nothing is watched
+  there, every page is the second stop's either way (88 and 95 ms), and the
+  precleaning is the PC's and the phone's alone. What it all makes of the
+  phone's stops, the next Facebook log says.
 - *The process's addresses* (a 32-bit host's 2 GB): after each collection's
   sweep, at most once a second, the free addresses are counted
   (`mg_host_address_space`). The budget stays within a quarter of them beyond
-  192 MB, and with fewer than 128 MB free a collection due to allocation stops
-  the app while it marks, so that nothing made meanwhile is kept.
+  192 MB. With fewer than 128 MB free a collection due to allocation (or
+  System.gc) stopped the app while it marked, so that nothing made meanwhile
+  was kept; Subway Surfers' game threads, which allocated nothing, stood
+  still 170 to 280 ms every second with the rest (0.1.0.887). Now it marks
+  alongside as ever, and, as ART's allocating threads wait at the heap's
+  limit, every thread that makes anything after the budget it was asked at
+  waits for it (the main thread too), its markers not giving way to the app
+  (`test_gc_alongside_short_of_addresses`).
   `mg_dvm_gc_set_address_probe` stands in for them in the tests.
 - `test_gc_heap_near_live` (`core/tests/mg_dvm_tests_gc.c`, and
   `MG_DVM_TESTS_ONLY=gc` with `mg_tests --dvm-only` runs the collector's tests
@@ -8333,9 +8978,10 @@ native code is.
   conscrypt's `SSLEngine` (what Netty and gRPC use) has not been tried.
 - An app in several APKs runs as one ("Split APKs and bundles"), but the
   components declared only in a feature split's manifest are not known, every
-  split is on one class path, and an app is given 32 splits at most (ten until
+  split is on one class path, and an app is given 96 splits at most (ten until
   0.1.0.734: TikTok Lite from Google Play has ten before its feature module is
-  added, issue #6). Not yet
+  added, issue #6; 32 until 0.1.0.885: TikTok Lite 48 has more, issue #76).
+  Not yet
   tried on a phone.
 - Bytecode cannot call a method of a class only C implements.
 - Thread interruption does not wake a waiting thread. A thread's state is not
@@ -8678,6 +9324,29 @@ on a looper thread of its own and takes it back with `next()`.
   word, then the `CREATOR`), and Play Store's registration of apps with their
   `AppImportanceApiService` failed ("GUIL: Failed to register apps",
   0.1.0.836). The data app's step "framework-creators" reads them back so.
+- `android/service/credentials` (all thirteen of Android 14's value classes:
+  `BeginGetCredentialRequest`, `BeginGetCredentialOption`, `CallingAppInfo`,
+  `BeginGetCredentialResponse`, `CredentialEntry`, `Action`, `RemoteEntry`,
+  the create and clear ones) and `android/app/slice` (`Slice`, `SliceItem`,
+  `SliceSpec`), as Android's. The generated ones were signatures whose
+  constructors dropped what they were given (tools/list-stubs.py leaves
+  constructors out, so no "is a stub here" line said so): every getter said
+  null and every builder's `add...` was lost. Google Play services' credential
+  chooser (identitycredentials' `SignInCredentialChooserActivity`, which
+  androidx.credentials' `HiddenActivity` starts for "Sign in with Google" and
+  which runs in the app's process here) asks its credential provider
+  (`auth.api.identity.service.credentialprovider`) with a
+  `BeginGetCredentialRequest` in a Bundle, on Android 14 and later; the
+  provider read a null option id, threw a NullPointerException on its binder
+  thread (`alwr.d`) and never answered, and the chooser, which draws nothing
+  until it has the answer, stayed an empty full-screen window over Spotify's
+  sign-in that took every tap and handled none (0.1.0.902, a Lumia 950 XL,
+  until Back). The provider's answer comes back the same way, each credential
+  a `CredentialEntry` whose `Slice` holds its texts, times and PendingIntent.
+  The data app's step "credential-provider-values" sends both through a
+  Parcel. (`android.credentials`' own request classes are still signatures:
+  only Android 14's Credential Manager reads them, and here it answers "no
+  credential" before it would.)
 - `android/media/audiofx/AudioEffect.java`, the effect types
   (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
   9's and, for the haptic generator and the spatializer, Android 14's, where
@@ -9341,19 +10010,31 @@ on a looper thread of its own and takes it back with `next()`.
   (`Canvas.meglerRecordFrame`), the views' lists by reference, and hands it
   over (`Gfx.frame`, `mg_java_gfx.c`); the render thread plays it onto the
   screen's canvas, which only it draws on, and has the shell show the screen,
-  while the main thread goes on with its next frame. One frame is in flight:
-  before the next is handed over, the main thread waits for it to be shown and
-  then gives the core the nodes' properties that changed
-  (`RenderNode.meglerSyncAll`; drawing on the screen did that before, and a
-  recording does not). What a frame draws is kept by its list (nodes, lists,
+  while the main thread goes on with its next frame. One frame is handed
+  over at a time: before the next, the main thread waits for it to be drawn
+  (`Gfx.frameWaitDrawn`; its showing may go on, and the render thread takes
+  the next once it is shown) and then gives the core the nodes' properties
+  that changed (`RenderNode.meglerSyncAll`; drawing on the screen did that
+  before, and a recording does not) and walks them. Through 0.1.0.877 it waited
+  for the frame to be shown, and Facebook's main thread waited for presents
+  of 11.6 to 18.4 ms that wait for the graphics processor; Android's UI
+  thread waits for its RenderThread to take the next frame up, not for the
+  processor. The natives' test `test_handover` holds a present and hands the
+  next frame over meanwhile. What a frame draws is kept by its list (nodes, lists,
   bitmaps, shaders are counted references), and a node's properties are read
   under the lock their setter takes. Before, the main thread drew every list
   onto the screen and waited for the shell's present itself: Spotify's spent
   26% of its time drawing lists and 62% presenting, 27 ms a frame, of which
   its own Java was 10. The log says "gfx: the render thread" every five
-  seconds: frames, the time drawing the lists and showing each, and how long
-  the main thread waited for it. The flag `no-render-thread` draws and shows
-  each frame on the main thread.
+  seconds: frames, the time drawing the lists and showing each, the time
+  from a frame's hand-over to its drawing begun, and how long the main thread
+  waited for the frame before to be drawn. The render thread runs above normal, as Android's top app's
+  RenderThread runs above the app's ordinary threads (hwui's
+  PRIORITY_DISPLAY, raised with the UI thread by ActivityManager): at normal
+  it waited behind Facebook's own threads, which it puts above normal, and
+  the main thread waited 830 to 870 ms in five seconds for frames it had
+  handed over (the HP Elite x3, 0.1.0.877). The flag `no-render-thread` draws
+  and shows each frame on the main thread.
   And `dispatchDetachedFromWindow` leaves the view's `View.animate()`
   animation running, as Android's does: the framework's own cancelled it,
   which told its listener the animation's end inside whatever took the view
@@ -10674,6 +11355,43 @@ window, repeating), "wake-lock" (counted, uncounted, timed out) and
 "cell-info-update" (no cells, told; the best-matching network callback
 told) check the rest.
 
+### Network service discovery: `NsdManager` over multicast DNS
+
+`android/net/nsd/NsdManager.java`, `NsdServiceInfo.java` and `megler/Mdns.java`
+(issue #74; the generated stand-ins did nothing and called no listener).
+Discovery sends a PTR question for the type to 224.0.0.251:5353 at once and
+then after 1, 2, 4 ... seconds (a minute apart at most) until it is stopped;
+an instance is found once and lost on a goodbye (TTL 0) or when its TTL runs
+out. Resolution asks SRV and TXT, then A and AAAA of the SRV's host, and fails
+after 6 s. Questions go from a socket of their own port, so that a responder
+answers the app directly (legacy unicast, RFC 6762 6.7) whatever holds 5353 on
+the host (Windows' own mDNS); 5353 itself is joined with SO_REUSEADDR where the
+host shares it, and a registration needs it: its PTR, SRV, TXT and the
+network's addresses under an `Android_<hex>.local` host name are announced
+twice, answered for while it is registered and said goodbye to at its end.
+Where 5353 cannot be had a registration fails (`FAILURE_INTERNAL_ERROR`) and
+discovery still works. Listeners hear on their executor, else on the
+"NsdManager" thread, as on Android; the log tag is `MeglerNsd`. Wi-Fi P2P
+stays absent (`WifiP2pManager.initialize` null, no
+`android.hardware.wifi.direct`). The data app registers a service, finds it,
+resolves it and unregisters it ("nsd", "nsd-loop").
+
+### Custom Tabs: `megler/CustomTabs.java`
+
+A browser's Custom Tabs connection (`android.support.customtabs.action.
+CustomTabsService`), as androidx.browser's `CustomTabsClient.getPackageName`
+looks for it on the default browser (issue #70: GitHub's sign-in asked for
+Chrome or Firefox with two browsers there). Windows' browser
+(`com.android.browser`) and every browser app of the phone that declares the
+service answer for it in `queryIntentServices` and `bindService`, with a
+connection of Megler's that speaks `ICustomTabsService`'s transactions:
+warmup, a new session and `mayLaunchUrl` said done, post messages,
+relationships and engagement signals refused. A browser's own service is never
+hosted in the asking app. The tab is the browser's `ACTION_VIEW`, which the app
+starts with the browser's package: Windows' browser opens the address, another
+app's is started by the shell. The data app finds the default browser's
+service and binds it ("custom-tabs", "custom-tabs-bound").
+
 ### Android's HTTP engine: `android.net.http.HttpEngine`
 
 Android 14 gives apps an HTTP stack of the platform's, `HttpEngine`: Cronet,
@@ -10966,6 +11684,30 @@ What the core does between an app's buffers and that call:
   codec-specific buffer; ADTS headers are taken off, and the first one is the
   configuration when there is no other; with neither, one is made from the
   format's rate and channels. MP3's rate and channels are its first frame's.
+- **AAC that Windows does not decode.** Windows' AAC decoder (Media
+  Foundation's) takes AAC LC and HE-AAC v1 and v2 alone, and Android's has
+  decoded xHE-AAC (USAC, audio object type 42) since Android 9: Facebook's
+  videos all have xHE-AAC sound. Every other audio object type libxaac
+  decodes -- xHE-AAC, AAC-LD (23), AAC-ELD (39), Main, LTP, ER LC -- goes to
+  Ittiam's libxaac, Android's own xHE-AAC decoder (`external/libxaac`,
+  Apache 2.0), compiled into the core on every processor in plain C
+  (`core/third_party/libxaac`, `core/src/xaac`), as does any AAC where the
+  shell has no AAC decoder. `xaac/mg_xaac.c` drives it as Android's
+  `c2.android.xaac.decoder` does (`C2SoftXaacDec.cpp`): the
+  AudioSpecificConfig starts the decoder, each access unit gives a frame of
+  16-bit PCM (2048 samples for xHE-AAC with 2:1 eSBR; of a USAC pre-roll the
+  unit's own frame), libxaac's MPEG-D DRC decoder applies the stream's
+  loudness and DRC metadata with the format's `aac-target-ref-level`,
+  `aac-drc-cut-level`, `aac-drc-boost-level`, `aac-drc-heavy-compression`
+  and `aac-drc-effect-type` (`MediaCodecNative.setDrc`; Android's defaults,
+  -16 dB, full cut and boost, heavy compression, "limited playback range",
+  where the format has none; `aac-encoded-target-level` is taken and not
+  used, as by Android's), more than two channels are mixed down to two, and a
+  unit it cannot decode gives a frame of silence. The frames wait in the
+  codec with their packets' times until Java takes them. The log says
+  "media codec: an AAC decoder of libxaac's (audio object type 42)" and
+  "xaac: libxaac's decoder for audio object type 42 (xHE-AAC), ... with the
+  stream's MPEG-D DRC".
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says
@@ -10973,7 +11715,29 @@ What the core does between an app's buffers and that call:
   of 2 x 2 pixels at a time.
 
 `MediaCodecList` (the overlay's) lists a decoder for each kind the shell
-says it has.
+says it has, and AAC wherever the shell has decoders at all (see below). A picture decoder's `VideoCapabilities` are the device's, as a
+phone's `media_codecs.xml` says them: the shell's `limits`
+(`megler_codec_host`; `CodecHost` asks the graphics processor's DXVA decoder
+for H.264's VLD or HEVC's Main profile and the largest picture it takes, as
+Chromium asks it, never past what the processor's class decodes: an Adreno
+304's 1080p at 30, an Adreno 405's or 505's 1080p at 60, an Adreno 330's,
+4xx's from 418 and 5xx's from 508 4K at 30; without a DXVA decoder what the
+class decodes in software, 720p at 30 on an Adreno 304; 1920 x 1088 at 30
+where nothing can be said). From that picture and rate: sizes either way
+up to it (Android's can-swap-width-height), blocks of 16 x 16 as many as it
+has and as many a second as its rate gives (a smaller picture faster, up to
+240), the performance points, and each profile at the highest level whose
+usual stream fits (H.264 4.1 is 1080p at 30, 5.1 4K at 30; HEVC 4 and 5
+the same), with that level's bit rate. `createFromProfileLevel` gives a
+level's own limits. The log says each kind's limits once ("codec: H.264
+pictures up to ...").
+
+The AAC decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so
+`isFormatSupported` and `findDecoderForFormat` find it for a format with
+profile 42, as Android's AAC decoder lists them. Its audio decoders say
+they are software only and not the vendor's (`isSoftwareOnly`), as
+Android's `c2.android.*` audio decoders do; the video decoders stand for a
+phone's hardware ones.
 
 The tests:
 - the core's ("the decoders behind a Java app's MediaCodec", both hosts and
@@ -11009,6 +11773,13 @@ The tests:
     order on its thread ("codec-avc-async-done", which the runner waits for);
   - "codec-aac", "codec-aac-adts", "codec-mp3": a block of PCM for each
     packet, 44100 Hz in two channels;
+  - "codec-aac-profiles": the AAC decoder found for profiles 2, 42 and 39 and
+    for none, and no decoder for a profile it does not list (AAC SSR, 3);
+  - "codec-xhe": `xhe.mgau` (`tools/media-test-streams.py --xhe`, made with
+    libxaac's own encoder: a second of the 440 Hz tone as xHE-AAC with
+    MPEG-D DRC, 22 units) through `MediaCodec` with DRC keys in the format,
+    decoded by libxaac: 22 blocks of 2048 frames, 44100 Hz in two channels,
+    sound and not silence;
   - "codec-avc-full": units queued and no output taken: the decoder is
     full (`dequeueInputBuffer` says try again) with eight pictures or more
     waiting, before all 24 are in; once the waiting ones are released it
@@ -11041,7 +11812,12 @@ The tests:
     8192); MP3 configured without a rate: 23664 frames of the 24192 the
     frames hold (the decoder's own delay), 440.0 Hz at 7782 RMS;
   - H.264 and AAC decoded at once on two threads, five times each, every run
-    whole.
+    whole;
+  - xHE-AAC (`xhe.mgau`), by libxaac in the core whatever the host: 22 blocks
+    of 2048 frames, 44100 Hz in two channels, the tone 440 Hz at about 1960
+    RMS, the stream's MPEG-D DRC applied with Android's defaults (libxaac's
+    own test decoder gives the same with `-target_loudness:-16 -effect:3`;
+    without the DRC the tone is 8100 RMS).
   And timed (`mg_codec_speed_run`) on two seconds of ffmpeg's moving test
   picture at 720p and 1080p, made into `build/media-speed` by
   `tools/media-test-streams.py --speed` (not kept in the repository): on
@@ -11199,10 +11975,19 @@ in the overlay's list above).
   copies each picture it keeps as it comes (the shell's memory is its own for
   the call alone), NV12 into NV21, in three buffers -- the one the shell's thread fills, the latest whole one,
   the one the preview thread works from -- so that neither waits for the
-  other and a picture not taken in time is replaced by the next. For the
+  other and a picture not taken in time is replaced by the next. Each
+  picture goes to the app's preview callback first and then to the view,
+  the slower of the two, as Android's camera hands both out at once. For the
   view the picture is drawn into a `Bitmap` of the turned size, mirrored
   first for a front camera, then turned by `setDisplayOrientation`, as
-  Android shows a preview (BT.601 video range, from tables); the bitmap is
+  Android shows a preview (BT.601 video range, from tables; on the phone's
+  ARM with NEON, in blocks of 8 x 8, eight pixels converted at a time and a
+  block turned a quarter in registers, the tables' sums to the bit;
+  elsewhere in squares of 32 x 32 of the result, so that a turned picture's
+  columns are read from rows still in the processor's cache, and in blocks
+  of 2 x 2 that share one V, U pair -- a pixel at a time, down the
+  picture's columns, it took most of a scanner's time on the HP Elite x3,
+  and 31 to 35 ms a 1280 x 720 picture in squares); the bitmap is
   then posted whole as the surface's front buffer (`meglerPostBitmap`, on the
   `SurfaceView` given by `setPreviewDisplay` or the `SurfaceTexture` given by
   `setPreviewTexture`, which a `TextureView` shows), and the view scales it
@@ -11210,9 +11995,9 @@ in the overlay's list above).
   back from the graphics processor once a picture. Two bitmaps take turns,
   and a `SurfaceView` whose window has not yet drawn the last picture is not
   given another (`meglerFrameDrawn`). Any other surface gets the picture drawn
-  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES
-  (`updateTexImage`) gets nothing, as the framework's `SurfaceTexture` has
-  no pixels for OpenGL.
+  into its `lockCanvas`, scaled. A `SurfaceTexture` drawn by OpenGL ES gets
+  the posted picture on its texture at `updateTexImage` (see "A
+  `SurfaceTexture` consumed with OpenGL ES").
 - **Preview frames**, as Android's JNI hands them: with `setPreviewCallback`
   a new array for each picture, but the next is copied only once the message
   with the last one is being handled, as Android re-arms its one-shot mode
@@ -11241,7 +12026,7 @@ in the overlay's list above).
   failed")`, said in the log), zoom, exposure compensation, focus and
   metering areas, face detection (refused as Android refuses it where there
   is none), the `AutoFocusMoveCallback` (never called), RenderScript
-  allocations as preview targets, and a `SurfaceTexture` drawn by OpenGL ES.
+  allocations as preview targets.
 
 The tests:
 - the core's ("the cameras behind a Java app's android.hardware.Camera",
@@ -11301,11 +12086,24 @@ image to Huawei's ScanKit), is over the same natives:
   JPEG and the private format, its frame rates, focus modes, the torch.
 - `camera2/impl/MeglerCameraDevice.java` is the device and its sessions, one
   stream at a time as a LEGACY camera has it: the size of the session's
-  `ImageReader` when it has one, else the camera's nearest to 1280 x 720.
+  `ImageReader` of YUV when it has one (the largest of them), else the
+  camera's nearest to 1280 x 720. A reader of JPEG or another format does not
+  set it: it gets no pictures here, and CameraX's `ImageCapture` beside its
+  `ImageAnalysis` (1024 x 768 against 640 x 480, a scanner's usual pair)
+  left the analysis without any.
   Each picture answers the next request queued by `capture`, else the
   repeating one, and goes to the request's targets: an `ImageReader` gets it
-  as an image, a `SurfaceView` or `SurfaceTexture` as a bitmap turned
-  upright (mirrored for the front camera). `PreviewView` uses a
+  as an image at once, on the camera's thread ("Camera2 N"); a `SurfaceView`
+  or `SurfaceTexture` as a bitmap turned upright (mirrored for the front
+  camera), drawn on a thread of its own ("Camera2 N preview") from a copy of
+  the picture (`CameraNative.holdView`, `renderView`), so that drawing it --
+  the slowest part on a phone -- holds up neither the reader's images nor the
+  next picture. A picture that comes while the preview still draws the one
+  before is not drawn, as a display shows only the latest. Every ten seconds
+  of streaming the log says what the camera's threads did ("camera 0, 10.0 s:
+  N pictures from the core (it kept K, dropped D ...); I images to readers
+  (... ms each to copy); P previews drawn (... ms each to turn, ... to post),
+  S pictures not drawn while the one before was"). `PreviewView` uses a
   `TextureView` on a LEGACY camera and lays it out at the stream's size,
   then scales the view, so the upright bitmap squeezed into it comes out
   right. The result is a `TotalCaptureResult` whose `SENSOR_TIMESTAMP` is
@@ -11316,23 +12114,61 @@ image to Huawei's ScanKit), is over the same natives:
 - `android/media/ImageReader.java` in place of the stub (null surface, no
   images): NV21 buffers the camera fills, given as YUV_420_888's three
   planes as Android's devices give them (Y pixel stride 1, U and V 2, row
-  stride the width), `maxImages` enforced.
+  stride the width), `maxImages` enforced. The buffers are direct ones
+  (`allocateDirect`, filled by `CameraNative.copyFrameTo` at their address),
+  as an Android image's planes are: native code reads them by
+  `GetDirectBufferAddress`, which has no address for an array's buffer.
+  SberBank Online's QR scanner (SaluteVision, `initSaluteVisionImageWithYuvPlanes`)
+  then fell back to turning each image into a bitmap through RenderScript.
+- `params/StreamConfigurationMap`'s output classes are Android's six
+  (`ImageReader`, `MediaRecorder`, `MediaCodec`, RenderScript's `Allocation`,
+  `SurfaceHolder`, `SurfaceTexture`), each with the camera's sizes:
+  Instagram's camera reads `getOutputSizes(MediaRecorder.class)` as it opens
+  one.
+- `android/media/CamcorderProfile.java` in place of the stub (no profile
+  anywhere): every Android camera has camcorder profiles (`QUALITY_HIGH` and
+  `QUALITY_LOW` at least), and apps take its video sizes from them --
+  Instagram's camera (Facebook's Optic) lists them by `hasProfile` as it
+  opens a camera, CameraX its video qualities. A camera has the profiles of
+  the standard sizes it streams at (QCIF, QVGA, CIF, VGA, 480P, 720P, 1080P
+  and the larger ones), each also as its time-lapse profile; HIGH is the
+  largest, LOW the smallest; H.264 and AAC in MPEG-4, 30 frames a second.
+  `get` refuses a quality of no known kind (`IllegalArgumentException`) and
+  one the camera has not (`RuntimeException`), as Android's does; `getAll`,
+  Android 12's way, is the same profile as an `EncoderProfiles`
+  (`android/media/EncoderProfiles.java`, in place of the stub, whose
+  `VideoProfile` had no methods) or null where there is none: Instagram
+  reads each profile's frame rate from it on Android 12 and later. Without
+  profiles Instagram's camera opened and closed again at once, "No supported
+  profile found" in its code and "Unable to start camera" on the screen.
 - The metadata classes (`CameraCharacteristics`, `CaptureRequest`,
   `CaptureResult`, `CameraCaptureSession`'s state callback, and
   `params/StreamConfigurationMap`, `OutputConfiguration`,
   `SessionConfiguration`) are written from the generated stubs by
   `tools/compat/camera2-overlays.py`: each key a real key with Android's
   name, values kept by name.
-- **Not done:** an `ImageReader` of another size than the stream (it gets
-  no pictures, said once in the log), JPEG captures, reprocessing,
+- **Not done:** an `ImageReader` of YUV of another size than the stream (it
+  gets no pictures, said once in the log), JPEG captures, reprocessing,
   high-speed and custom sessions (`onConfigureFailed`), zoom, regions,
   manual sensor control, and a display turned from 0.
 - The test app `camera`'s step "camera2": two cameras, facing and
-  orientation, 640 x 480 among the YUV sizes; the back camera opened, a
-  session of a 640 x 480 `ImageReader`, a repeating request with a tag;
-  three images with the stand-in's picture in their planes (its number,
-  the red top left and white bottom right in YUV), the strides, and each
-  image's timestamp among the results' `SENSOR_TIMESTAMP`s; closed.
+  orientation, 640 x 480 among the YUV sizes and among `MediaRecorder`'s,
+  `MediaCodec` an output class; the camcorder profiles of the stand-in's
+  sizes (HIGH 1280 x 720, LOW 320 x 240, VGA, a time-lapse one; no 1080P,
+  which `get` refuses, no high-speed one, none of a camera there is not;
+  `getAll`'s video profile of HIGH, 1280 x 720, 30 a second, `video/avc`);
+  the back camera opened, a session of a 640 x 480 `ImageReader`, a
+  1280 x 720 one of JPEG and a `SurfaceTexture`, a repeating request with a
+  tag to the first and the last; three images with the stand-in's picture in
+  their planes (its number, the red top left and white bottom right in
+  YUV), the planes direct buffers, the strides, and each image's timestamp
+  among the results' `SENSOR_TIMESTAMP`s; the `SurfaceTexture`'s picture
+  480 x 640, turned upright (its quarters blue, red, white, green); closed.
+  The core's checks add the drawing for a view against the plain way, a
+  pixel at a time, byte for byte on pictures of noise in every turn,
+  mirrored and not, at sizes in and out of whole squares and blocks of 8
+  (NEON's path in the ARM builds), 1280 x 720 among them, and at an odd one;
+  and the picture held for a view drawn the same as the one held.
 
 Native code's camera2, `libcamera2ndk.so` (`drivers/mg_java_camera_ndk.c`),
 has the camera manager and the cameras' characteristics over the same
@@ -11445,6 +12281,67 @@ within seconds. And names, a million of them, small and kept for good, are
 laid end to end in blocks of 256 KB, without the heap's header and rounding
 of each: names 35 MB to 9, the tables 126 MB to 87. What is left is the
 methods, the DEX files' tables (28 MB) and the classes (11 MB).
+
+**And kept together, out of the host's heap** (`meta_chunk_alloc` in
+`mg_dvm_dex.c`). In a 32-bit process every table but the pools of class names
+(which go as their files are viewed) and what is over 512 KB is laid end to end
+in chunks of 1 MB of the runtime's own, with no heap header between them and
+16 bytes' alignment: one chunk being filled with what is under 16 KB, one with
+the rest (a DEX file's caches, the code copied out of it, the names' blocks),
+what is left of the second going to the first when it is set aside. They were
+120 MB of Facebook's process after two minutes of its feed (0.1.0.878, HP
+Elite x3), in the host's heap among the app's malloc's blocks, which came and
+went at 110 MB every ten seconds; the heap's 305 segments of 1 MB, never given
+back, held both and packed the bottom of the addresses. A chunk goes where an
+arena does, into the smallest free stretch that holds it ("Where an arena
+goes"), or where Windows puts it. What is given back of a chunk -- a DEX file's
+header read for its class names alone, a class that failed to link
+(`free_unlinked`, `mg_dvm_meta_release`) -- stays the chunk's. The census names
+them ("the runtime's tables") and says how many ("the runtime's tables and
+classes 120 MB (..., in 120 chunks of 1 MB of its own (90 in free stretches
+smaller than the largest))"). On a 64-bit host, and under the flag
+`tables-in-heap`, they are the heap's as before. The collector's tests
+(`test_gc_meta_chunks`) find a class's methods and its DEX file's caches there
+under qemu (32-bit ARM).
+
+**A DEX file's caches in pages.** What each index of a DEX file resolved to --
+its strings, types, prototypes, fields and methods -- was a table of a slot
+for every one the file names, made when the file was viewed: a megabyte for
+each of Facebook's thirty big DEX files, and of "the DEX files' tables" of its
+process (66 MB after three minutes of its feed on the HP Elite x3, 0.1.0.881)
+some 36 MB, the rest being the code copied out of the files. The code that
+runs names a small part of them. So each cache is in pages of 32 slots
+(`DVM_CACHE_PAGE`), a page made when the first of its slots is filled, and a
+table of the pages' addresses: a read is one load more (`mg_dvm_cached_type`
+and the others), a write makes the page where there is none
+(`mg_dvm_cache_put`, published with an interlocked exchange). Measured on
+Facebook's APK (583.0.0.39.55, 21 DEX files) by the indices its baseline
+profile's methods name, as a script reads them: the tables were 14.7 MB, the
+pages of 32 slots 4.9 MB (of 64, 5.8; of 1024, 10.1). The census says them
+("the DEX files' tables 66 (their caches ...)"), and the Java tests' runs too;
+`test_dex_caches_paged` fills a page under qemu.
+
+**And a class's members are lists as long as they are.** Its static and
+instance fields, its direct and virtual methods had one entry more each, never
+used, and a list of one where it had none: two method records (76 bytes each
+on 32-bit ARM) and two fields (24) a class, some 200 bytes. For the 19,574 of
+Facebook's classes its baseline profile names, 3.8 MB of 14.5; for the some
+50,000 classes of its process, an estimated 9 MB. A class's cache of where
+interface calls on its objects went (`icache`, 16 entries) is made at the
+first such call: 64 bytes of every class before, of which most never see one
+(some 3 MB). And a method's record keeps no pointer to its code item beside
+its instructions' (`mg_dvm_code_item` finds it 16 bytes before them): 72 bytes
+on 32-bit ARM, not 76.
+
+What is left of the runtime's tables is mostly the code copied out of the
+DEX files viewed without it (30 of Facebook's 66 MB of "the DEX files'
+tables" after three minutes of its feed): every method's code is copied as
+its class is linked, and by Facebook's baseline profile 44% of what the
+classes it names hold is code of methods that run (6.9 MB of 15.7). Copying a
+method's code at its first call instead would leave the rest out, but every
+reader of a method's instructions -- the interpreter's calls, the JIT and its
+inlining, the trivial bodies, the JIT's caches, hooks -- would have to make
+sure of it first.
 
 **Objects have to be freed.** A process that never collects is a
 demonstration. Measured on `hello` under qemu, with the runtime's own counts

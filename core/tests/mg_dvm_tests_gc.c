@@ -91,6 +91,77 @@ static void test_gc_census(void)
 }
 
 /*
+ * A thread in wait() is held there by a collection's stop, not stopped (mg_dvm_thread.parked, as ART leaves a suspended
+ * thread alone): what only its C locals and registers hold is found all the same, through what it kept as it parked, and
+ * it is woken by its notify as before, after the stop. Spotify's 215 threads, most of them idle in wait(), were each
+ * stopped by Windows at both stops of every collection: 21 to 46 ms of each pause (0.1.0.886, HP Elite x3).
+ */
+typedef struct parked_probe {
+    mg_dvm_thread *volatile self;
+    mg_jobj *volatile waited_on, *volatile other;
+    volatile i32 stage;                /* 1 it is about to wait, 2 its wait is over and both still read as made */
+    volatile i32 woke_fine;
+} parked_probe;
+
+static MG_NOINLINE void wait_parked(parked_probe *p)
+{
+    mg_jobj *volatile waited = mg_dvm_new_array("[I", 5);
+    mg_jobj *volatile other = mg_dvm_new_string("held by a parked thread's local");
+    ((i32 *)waited->u.arr.data)[3] = 1234;
+    p->waited_on = waited;
+    mg_dvm_monitor_enter(waited);
+    mg_atomic_xchg(&p->stage, 1);
+    mg_dvm_monitor_wait(waited, 20000);
+    mg_dvm_monitor_exit(waited);
+    p->woke_fine = ((i32 *)waited->u.arr.data)[3] == 1234 && !strcmp(mg_dvm_string_utf8(other), "held by a parked thread's local");
+    p->other = other;
+    mg_atomic_xchg(&p->stage, 2);
+}
+
+static MG_HOSTCB void parked_main(void *arg)
+{
+    parked_probe *p = (parked_probe *)arg;
+    p->self = mg_dvm_self();
+    wait_parked(p);
+}
+
+static void test_gc_parked_held(void)
+{
+    static parked_probe p;
+    mg_dvm_gc_result r;
+    mg_thread *t;
+    u64 until;
+    int i;
+    say("the collector: a thread in wait() is held there by the stop, not stopped, and what its locals hold is kept");
+    memset((void *)&p, 0, sizeof(p));
+    t = mg_thread_start(parked_main, (void *)&p, (size_t)256 << 10, "gc-parked");
+    CHECK(t != NULL);
+    if (!t) return;
+    until = mg_time_monotonic_ns() + 10000000000ull;
+    while ((p.stage != 1 || !p.self || p.self->parked != 1) && mg_time_monotonic_ns() < until) mg_sleep_ns(1000000ull);
+    CHECK(p.self && p.self->parked == 1);
+    /* Garbage between, so that the collections free something; the waiter's two objects are held only by it. */
+    for (i = 0; i < 500; i++) mg_dvm_new_array("[B", 64);
+    CHECK(mg_dvm_gc("a thread parked", &r));
+    say("  %u threads stopped, %u of them held where they wait; %.1f ms to stop", (unsigned)r.threads_stopped, (unsigned)r.threads_held,
+        (double)r.stop_ns / 1e6);
+    CHECK(r.threads_held >= 1);
+    CHECK(p.self && p.self->parked == 1 && p.stage == 1);
+    CHECK(mg_dvm_gc_census(&r));
+    CHECK(mg_dvm_gc_marked(p.waited_on));
+    CHECK(r.threads_held >= 1);
+    /* Woken by its notify, after the stops: its objects read as made. */
+    mg_dvm_monitor_enter(p.waited_on);
+    mg_dvm_monitor_notify(p.waited_on, true);
+    mg_dvm_monitor_exit(p.waited_on);
+    until = mg_time_monotonic_ns() + 10000000000ull;
+    while (p.stage != 2 && mg_time_monotonic_ns() < until) mg_sleep_ns(1000000ull);
+    CHECK(p.stage == 2 && p.woke_fine);
+    CHECK(p.self && p.self->parked == 0);
+    mg_thread_join(t);
+}
+
+/*
  * A collection: what nothing holds is freed, what something holds is not -- a string only a C local holds, one a registered
  * root holds -- and both read as they were. (The tests run with the collector's poison on: freed memory is filled with 0xDB
  * and never used again, so an object freed too early would read as that.)
@@ -299,6 +370,34 @@ static void test_gc_alongside(void)
     CHECK_INT((i32)along_damage(), 0);
     mg_dvm_gc_set_alongside(false);
     g_along = NULL;
+}
+
+/*
+ * Short of addresses (under 128 MB of the process's free), collections due to allocation still mark alongside the app, an
+ * allocating thread waiting for each as ART's waits at the heap's limit: they stopped every thread while they marked, and
+ * Subway Surfers' game threads, which allocated nothing, stood still 170 to 280 ms every second (0.1.0.887).
+ */
+static u64 g_short_addresses;
+static u64 short_addresses(void) { return g_short_addresses; }
+
+static void test_gc_alongside_short_of_addresses(void)
+{
+    u64 before, after, n0 = 0, n1 = 0, pause = 0;
+    u32 i;
+    say("the collector: short of addresses, marking alongside the app all the same");
+    g_short_addresses = 100ull << 20;
+    mg_dvm_gc_set_address_probe(short_addresses);
+    mg_dvm_gc_set_alongside(true);
+    before = mg_dvm_gc_alongside_count();
+    mg_dvm_gc_totals(&n0, &pause);
+    for (i = 0; i < 3000; i++) mg_dvm_new_array("[B", 2000);
+    mg_dvm_gc_alongside_wait();
+    after = mg_dvm_gc_alongside_count();
+    mg_dvm_gc_totals(&n1, &pause);
+    say("  %u collections, %u of them alongside, with 100 MB of addresses free", (unsigned)(n1 - n0), (unsigned)(after - before));
+    CHECK(after >= before + 2);
+    mg_dvm_gc_set_alongside(false);
+    mg_dvm_gc_set_address_probe(NULL);
 }
 
 /*
@@ -575,6 +674,171 @@ static void test_gc_gives_back(void)
     }
     mg_dvm_gc_set_min_budget(1u << 20);
     mg_dvm_gc_set_poison(true);
+}
+
+/*
+ * The heap's new arenas go into the smallest free stretch that holds them, the largest left out (mg_dvm_heap.c,
+ * arena_fitted; mg_mem_alloc_fit), counted as such, and given back as any: in a window of addresses with free stretches of
+ * 1 MB and 64 KB, 2 MB and 32 MB between reserved megabytes, the first three new arenas are the three megabytes of the two
+ * smaller ones, and none is in the largest. Where the host does not walk its space (POSIX) none is so.
+ */
+static mg_jobj *g_fit_held;
+
+static void test_gc_arenas_fit(void)
+{
+#if MG_HOST_WINDOWS
+    const size_t mb = (size_t)1 << 20, span = 4 * mb + (mb + 65536) + 2 * mb + 32 * mb;
+    u8 *base, *walls[4];
+    const size_t at[4] = { 0, mb + (mb + 65536), 2 * mb + (mb + 65536) + 2 * mb, 3 * mb + (mb + 65536) + 2 * mb + 32 * mb };
+    mg_dvm_heap_info before, made, after;
+    mg_dvm_gc_result r;
+    bool placed = true, in_first, in_second, in_largest = false;
+    u32 i, k, empty, still;
+    say("the heap: new arenas go into the smallest free stretch, the largest left out");
+    mg_dvm_gc_set_poison(false);
+    /* The spare blocks there are now taken first: none kept past the collection, so that what is made next wants new arenas. */
+    CHECK(mg_dvm_gc("arenas fit, before", &r));
+    mg_dvm_heap_lock();
+    mg_dvm_heap_trim(0);
+    mg_dvm_heap_unlock();
+    base = (u8 *)mg_mem_reserve(span);
+    if (!base) return;
+    mg_mem_release(base, span);
+    for (i = 0; i < 4; i++) {
+        walls[i] = (u8 *)mg_mem_reserve_at(base + at[i], mb);
+        placed = placed && walls[i] == base + at[i];
+    }
+    if (placed) {
+        mg_dvm_heap_stats(&before);
+        mg_mem_fit_window(base, base + span);
+        mg_dvm_gc_set_min_budget(256u << 20);
+        g_fit_held = mg_dvm_new_array("[Ljava/lang/Object;", 32768);
+        mg_dvm_add_root(&g_fit_held);
+        /* Small arrays held until three arenas more are made (some 48 MB at most, past the spare blocks kept committed). */
+        for (k = 0; g_fit_held && k < 32768; k++) {
+            g_fit_held->u.oarr.v[k] = mg_dvm_new_array("[B", 1500);
+            if ((k & 255) == 0) {
+                mg_dvm_heap_stats(&made);
+                if (made.arenas >= before.arenas + 3) break;
+            }
+        }
+        mg_dvm_heap_stats(&made);
+        mg_mem_fit_window(NULL, NULL);
+        in_first = mg_dvm_heap_arena_at(base + mb);
+        in_second = mg_dvm_heap_arena_at(base + at[1] + mb) && mg_dvm_heap_arena_at(base + at[1] + 2 * mb);
+        for (i = 0; i < 32; i++) in_largest = in_largest || mg_dvm_heap_arena_at(base + at[2] + mb + (size_t)i * mb);
+        say("  %u arenas more for %u arrays, %u of them in the smaller free stretches; the stretch of 1 MB %s, of 2 MB %s, the largest %s",
+            (unsigned)(made.arenas - before.arenas), (unsigned)k, (unsigned)(made.fitted - before.fitted), in_first ? "taken" : "free",
+            in_second ? "taken" : "not whole", in_largest ? "taken" : "free");
+        CHECK(made.arenas >= before.arenas + 3);
+        CHECK(made.fitted >= before.fitted + 3);
+        CHECK(in_first && in_second && !in_largest);
+        /* Let go and collected: the arenas left empty go back, those of the smaller stretches no longer counted. */
+        g_fit_held = NULL;
+        CHECK(mg_dvm_gc("arenas fit, after", &r));
+        mg_dvm_heap_lock();
+        empty = mg_dvm_heap_trim(0);
+        mg_dvm_heap_unlock();
+        mg_dvm_heap_stats(&after);
+        /* (The highest go first, wherever the window is: those of the stretches still there are what the count says.) */
+        still = (u32)mg_dvm_heap_arena_at(base + mb) + (u32)mg_dvm_heap_arena_at(base + at[1] + mb) + (u32)mg_dvm_heap_arena_at(base + at[1] + 2 * mb);
+        say("  once let go: %u arenas (%u in the smaller stretches, %u of them in the window's), %u given back at the trim", (unsigned)after.arenas,
+            (unsigned)after.fitted, (unsigned)still, (unsigned)empty);
+        CHECK_INT(after.fitted, before.fitted + still);
+        mg_dvm_gc_set_min_budget(1u << 20);
+    } else {
+        say("  (the range was taken meanwhile: not tried)");
+    }
+    for (i = 0; i < 4; i++)
+        if (walls[i]) mg_mem_release(walls[i], mb);
+    mg_dvm_gc_set_poison(true);
+#else
+    say("the heap: new arenas where the host puts them (it does not walk its space)");
+    CHECK(mg_mem_alloc_fit((size_t)1 << 20, true) == NULL);
+#endif
+}
+
+/*
+ * The runtime's tables in chunks of its own on a 32-bit host (mg_dvm_dex.c): a class linked has its methods, its vtable
+ * and its DEX file's caches there, side by side with no heap's header between; what is given back of them stays the
+ * chunk's, and what is given back of the heap's is freed; a pool of class names is never laid there. On a 64-bit host
+ * there are none and all of it is the heap's.
+ */
+static void test_gc_meta_chunks(void)
+{
+    mg_dvm_class *c = mg_dvm_find_class("java/lang/String");
+    const bool chunks = sizeof(void *) == 4;
+    mg_dvm_stats s;
+    void *a, *b, *pool, *big;
+    mg_dvm_get_stats(&s);
+    say("the runtime's tables: %u chunks of 1 MB of its own (%u in the smaller free stretches) for %u MB of them", (unsigned)s.meta_chunks,
+        (unsigned)s.meta_chunks_fitted, (unsigned)(s.meta_bytes >> 20));
+    CHECK(c != NULL);
+    if (!c) return;
+    CHECK(chunks ? s.meta_chunks > 0 : s.meta_chunks == 0);
+    CHECK(mg_dvm_meta_chunk_at(c) == chunks);
+    CHECK(!c->virt || mg_dvm_meta_chunk_at(c->virt) == chunks);
+    CHECK(!c->dex || !c->dex->mcache || mg_dvm_meta_chunk_at((const void *)c->dex->mcache) == chunks);
+    /* Small ones there, zero, on 16 bytes; given back, left as they are. */
+    a = mg_dvm_meta_alloc(9);
+    b = mg_dvm_meta_alloc(40000);
+    CHECK(a && b && ((const u8 *)a)[0] == 0 && ((const u8 *)a)[8] == 0 && ((const u8 *)b)[39999] == 0);
+    CHECK(mg_dvm_meta_chunk_at(a) == chunks && mg_dvm_meta_chunk_at(b) == chunks);
+    CHECK(((mg_addr)a & 15) == 0 && ((mg_addr)b & 15) == 0);
+    pool = mg_dvm_meta_alloc_kind(100, DVM_META_POOL);
+    big = mg_dvm_meta_alloc((size_t)600 << 10);
+    CHECK(pool && !mg_dvm_meta_chunk_at(pool));
+    CHECK(big && !mg_dvm_meta_chunk_at(big));
+    mg_dvm_meta_free_kind(a, 9, DVM_META_OTHER);
+    mg_dvm_meta_free_kind(b, 40000, DVM_META_OTHER);
+    mg_dvm_meta_free_kind(pool, 100, DVM_META_POOL);
+    mg_dvm_meta_free_kind(big, (size_t)600 << 10, DVM_META_OTHER);
+    mg_dvm_meta_release(NULL);
+}
+
+/*
+ * A DEX file's caches in pages (mg_dvm_internal.h, "in pages"): a page is made when the first of its slots is filled, and
+ * what was resolved is found there; the pages made are a small part of what tables of every slot would be.
+ */
+static void test_dex_caches_paged(void)
+{
+    mg_dvm_class *c = mg_dvm_find_class("java/lang/String");
+    mg_dvm_dex *d = c ? c->dex : NULL, *o;
+    u64 whole = 0, made = mg_dvm_dex_cache_bytes();
+    u32 i, tried = 0, candidates = 0;
+    for (i = 0; (o = mg_dvm_dex_at(i)) != NULL; i++)
+        if (o->tcache) whole += sizeof(void *) * ((u64)o->ntype + o->nmeth + o->nfield + o->nstr + o->nproto + 5);
+    say("the DEX files' caches: %u KB in pages, where tables of every slot would be %u KB", (unsigned)(made >> 10), (unsigned)(whole >> 10));
+    /* (Less than whole tables where the files are libcore's; a fixture of a few dozen names fills a page or two of each.) */
+    CHECK(made > 0 && whole > 0 && (whole < ((u64)256 << 10) || made < whole));
+    CHECK(d != NULL && d->tcache != NULL);
+    if (!d || !d->tcache) return;
+    /* A class of the file in a page not made yet: resolved, it is there, and the page's other slots are as they were. */
+    for (i = 0; i < d->ncls && !tried; i++) {
+        const u32 t = mg_dvm_rd32(d->b + d->cls_off + 32 * i), first = t & ~(DVM_CACHE_PAGE - 1);
+        mg_dvm_class *k;
+        u32 j, filled = 0;
+        if (d->tcache[t >> DVM_CACHE_SHIFT]) continue;
+        candidates++;
+        for (j = first; j < first + DVM_CACHE_PAGE && j < d->ntype; j++) filled += mg_dvm_cached_type(d, j) != NULL;
+        CHECK(filled == 0);
+        /* (One that does not link, for want of what it names, is passed over.) */
+        k = mg_dvm_resolve_type(d, t);
+        if (!k) {
+            mg_dvm_clear_pending();
+            continue;
+        }
+        tried = 1;
+        CHECK(d->tcache[t >> DVM_CACHE_SHIFT] != NULL && mg_dvm_cached_type(d, t) == k);
+        /* (Linking it may have resolved its superclass or interfaces in the same page: at most those beside it.) */
+        for (j = first, filled = 0; j < first + DVM_CACHE_PAGE && j < d->ntype; j++) filled += mg_dvm_cached_type(d, j) != NULL;
+        CHECK(filled >= 1 && filled <= 1 + 1 + (u32)k->nifaces);
+    }
+    /* (A file of a few classes may have every page of them made already: then there is none to try.) */
+    if (!candidates) say("  (every class of %s is in a page made already: nothing to try)", d->name);
+    CHECK(tried == 1 || candidates == 0);
+    /* Past the end: nothing, as before. */
+    CHECK(mg_dvm_cached_type(d, d->ntype) == NULL && mg_dvm_cached_method(d, d->nmeth + 100) == NULL);
 }
 
 /*
@@ -1160,6 +1424,361 @@ static void test_gc_heap_near_live(void)
     mg_dvm_gc_set_poison(true);
 }
 
+/*
+ * The stops of collections alongside the app over a heap as large as Facebook's on the HP Elite x3 (package 881: 160 to
+ * 190 MB that lived, 107,000 strings; stops of 20 to 40 ms and 40 to 110 ms): MEGLER_GC_STOPS_MB of int arrays (200 when
+ * not said; in a 32-bit process only when said) in rows that one root holds, 120,000 interned strings, and three threads
+ * that move the arrays about the rows, put new ones in, make garbage, weak references (where WeakReference is) and
+ * interned strings of their own meanwhile -- what the second stop looks at again. What each stop took, part by part, is said
+ * (mg_dvm_gc_stops), as the stops were before and as they are now (mg_dvm_gc_set_stop_ways); every array still held must
+ * read as it was written, every weak reference's referent be cleared or read so, and every string interned still be the
+ * table's, as it was written (the tests' poison would show one freed while held).
+ */
+#define STOPS_COLS 128                 /* a row under 2 KB: a large object is followed whole at every second stop */
+#define STOPS_INTS 24
+#define STOPS_STRINGS 120000u
+#define STOPS_NEW_STRINGS 60000u      /* interned by the threads while collections run: the table grows meanwhile */
+#define STOPS_WEAK 40000u             /* weak references to arrays held and let go of, where WeakReference is */
+static mg_jobj *g_stops_rows, *g_stops_weak;
+static u32 g_stops_nrows;
+static volatile i32 g_stops_stop, g_stops_done, g_stops_new;
+
+static mg_jobj *stops_new(u32 tag)
+{
+    mg_jobj *v = mg_dvm_new_array("[I", STOPS_INTS);
+    i32 *d;
+    if (!v) return NULL;
+    d = (i32 *)v->u.arr.data;
+    d[0] = (i32)tag;
+    d[1] = (i32)~tag;
+    d[STOPS_INTS - 1] = (i32)(tag * 7u);
+    return v;
+}
+
+static u32 stops_damage(void)
+{
+    u32 bad = 0, i, k;
+    for (i = 0; i < g_stops_nrows; i++) {
+        mg_jobj *row = g_stops_rows->u.oarr.v[i];
+        for (k = 0; k < STOPS_COLS; k++) {
+            mg_jobj *v = row->u.oarr.v[k];
+            const i32 *d;
+            if (!v || v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+                if (bad < 4) {
+                    if (v) say("  row %u, column %u: %p, kind %d, length %d, its first words %08x %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (int)v->kind, (int)v->u.arr.len,
+                               ((u32 *)v)[0], ((u32 *)v)[1], ((u32 *)v)[2], ((u32 *)v)[3]);
+                    else say("  row %u, column %u: null", (unsigned)i, (unsigned)k);
+                }
+                bad++;
+                continue;
+            }
+            d = (const i32 *)v->u.arr.data;
+            if ((d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u)) && bad < 4)
+                say("  row %u, column %u: %p reads %08x %08x %08x", (unsigned)i, (unsigned)k, (void *)v, (u32)d[0], (u32)d[1], (u32)d[STOPS_INTS - 1]);
+            bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
+        }
+    }
+    return bad;
+}
+
+/* The interned string of "<prefix><n>": the table's own, which must read as its name. */
+static bool stops_string_kept(const char *prefix, u32 n)
+{
+    char name[40];
+    mg_jobj *s, *kept;
+    i32 i, len;
+    snprintf(name, sizeof(name), "%s%u", prefix, (unsigned)n);
+    s = mg_dvm_new_string(name);
+    kept = s ? mg_dvm_intern_string(s) : NULL;
+    len = (i32)strlen(name);
+    if (!kept || kept->kind != MG_J_STRING || kept->u.str.len16 != len) return false;
+    for (i = 0; i < len; i++)
+        if (kept->u.str.u16[i] != (u16)(u8)name[i]) return false;
+    return true;
+}
+
+/* A weak reference to `v` (NULL where there is no WeakReference). */
+static mg_jobj *stops_weak(mg_jobj *v)
+{
+    mg_jvalue a;
+    a.j = 0;
+    a.l = v;
+    return g_stops_weak ? mg_dvm_new("java/lang/ref/WeakReference", "(Ljava/lang/Object;)V", &a) : NULL;
+}
+
+/* Every weak reference's referent cleared, or an array as it was written (one freed while still referred to would not be). */
+static u32 stops_weak_damage(void)
+{
+    u32 bad = 0, i;
+    for (i = 0; g_stops_weak && i < STOPS_WEAK; i++) {
+        mg_jobj *w = g_stops_weak->u.oarr.v[i], *v;
+        const i32 *d;
+        mg_jvalue got;
+        if (!w) continue;
+        if (!mg_dvm_call_virtual(w, "get", "()Ljava/lang/Object;", NULL, &got)) {
+            bad++;
+            continue;
+        }
+        v = got.l;
+        if (!v) continue;
+        if (v->kind != MG_J_PRIM_ARRAY || v->u.arr.len != STOPS_INTS) {
+            bad++;
+            continue;
+        }
+        d = (const i32 *)v->u.arr.data;
+        bad += d[1] != (i32)~(u32)d[0] || d[STOPS_INTS - 1] != (i32)((u32)d[0] * 7u);
+    }
+    return bad;
+}
+
+/*
+ * A thread of the app's: garbage made each turn, and every eighth an array moved from one row to another (a new one in place
+ * of one now and then), a weak reference made every sixteenth, a string interned every 64th. At an app's pace, some 10 MB
+ * a second each (a turn makes about 400 bytes; Facebook's threads made 10 to 20 MB a second in all while its collections
+ * marked, package 881, and wrote 5 to 10 pages of its heap a millisecond): unpaced, the three made 1 GB a second on the
+ * PC and wrote every row's page every few milliseconds, faster than any collector looks at pages, where the phone's
+ * collector looks at its written pages fifty times faster than the app writes them. (Yielding, not sleeping: Windows
+ * sleeps 15 ms at least.)
+ */
+static MG_HOSTCB void stops_main(void *p)
+{
+    u32 seed = (u32)(mg_addr)p * 2654435761u + 7u, n = 0;
+    const u64 t0 = mg_time_monotonic_ns();
+    mg_dvm_self();
+    while (!g_stops_stop) {
+        mg_dvm_new_array("[I", STOPS_INTS);              /* garbage, and the collections asked for */
+        mg_dvm_new_array("[B", 120);
+        seed = seed * 1103515245u + 12345u;
+        if (!(++n & 7)) {
+            u32 ra, ca, rb, cb;
+            mg_jobj *rowa, *rowb, *va, *vb;
+            ra = (seed >> 4) % g_stops_nrows;
+            ca = (seed >> 20) % STOPS_COLS;
+            seed = seed * 1103515245u + 12345u;
+            rb = (seed >> 4) % g_stops_nrows;
+            cb = (seed >> 20) % STOPS_COLS;
+            rowa = g_stops_rows->u.oarr.v[ra];
+            rowb = g_stops_rows->u.oarr.v[rb];
+            /* Read from one, the other let go of, then written into the first: an array held a moment by this thread alone. */
+            va = rowa->u.oarr.v[ca];
+            rowa->u.oarr.v[ca] = NULL;
+            vb = rowb->u.oarr.v[cb];
+            rowb->u.oarr.v[cb] = NULL;
+            mg_dvm_new_array("[B", 120);
+            rowb->u.oarr.v[cb] = va ? va : stops_new(n);
+            rowa->u.oarr.v[ca] = vb ? vb : stops_new(n);
+            if (!(n & 63)) rowa->u.oarr.v[ca] = stops_new(n);
+            /* A weak reference to one held, or to one let go of at once, in place of another. */
+            if (g_stops_weak && !(n & 15)) {
+                mg_jobj *w = stops_weak(n & 16 ? rowb->u.oarr.v[cb] : stops_new(n));
+                g_stops_weak->u.oarr.v[(seed >> 8) % STOPS_WEAK] = w;
+            }
+        }
+        if (!(n & 63)) {
+            i32 k = mg_atomic_add(&g_stops_new, 1) - 1;
+            if ((u32)k < STOPS_NEW_STRINGS) {
+                char name[40];
+                mg_jobj *s;
+                snprintf(name, sizeof(name), "gc stops, new %u", (unsigned)k);
+                s = mg_dvm_new_string(name);
+                if (s) mg_dvm_intern_string(s);
+            }
+        }
+        if (!(n & 15))
+            while ((u64)n * 400u > (mg_time_monotonic_ns() - t0) / 1000u * 10u && !g_stops_stop) mg_thread_yield();
+    }
+    mg_atomic_add(&g_stops_done, 1);
+}
+
+/* Collections alongside the threads, one way (mg_dvm_gc_set_stop_ways): five of them, or a minute (qemu), said. */
+static void stops_run(const char *how, int roots_alongside, int preclean)
+{
+    mg_dvm_gc_stops s0, s1;
+    u64 t0;
+    u32 c;
+    int t;
+    mg_dvm_gc_alongside_wait();
+    mg_dvm_gc_set_stop_ways(roots_alongside, preclean);
+    mg_dvm_gc_stops_sum(&s0);
+    s0.first_most_ns = s0.second_most_ns = 0;
+    g_stops_stop = g_stops_done = 0;
+    for (t = 0; t < 3; t++) {
+        mg_thread *th = mg_thread_start(stops_main, (void *)(mg_addr)(t + 1), (size_t)256 << 10, "gc stops");
+        CHECK(th != NULL);
+        if (th) mg_thread_detach(th);
+        else mg_atomic_add(&g_stops_done, 1);
+    }
+    t0 = mg_time_monotonic_ns();
+    do {
+        mg_sleep_ns(50000000ull);
+        mg_dvm_gc_stops_sum(&s1);
+        s0.first_most_ns = s1.first_most_ns > s0.first_most_ns ? s1.first_most_ns : s0.first_most_ns;
+        s0.second_most_ns = s1.second_most_ns > s0.second_most_ns ? s1.second_most_ns : s0.second_most_ns;
+    } while (s1.collections < s0.collections + 5 && mg_time_monotonic_ns() - t0 < 60000000000ull);
+    g_stops_stop = 1;
+    while (g_stops_done < 3) mg_thread_yield();
+    mg_dvm_gc_alongside_wait();
+    {
+        const u64 first_most = s0.first_most_ns, second_most = s0.second_most_ns;
+        mg_dvm_gc_stops_sum(&s1);
+        s1.first_most_ns = s1.first_most_ns > first_most ? s1.first_most_ns : first_most;
+        s1.second_most_ns = s1.second_most_ns > second_most ? s1.second_most_ns : second_most;
+    }
+    c = s1.collections - s0.collections;
+    if (c) {
+        const double n = (double)c;
+        say("  %s: %u collections in %.1f s, stopped %.1f and %.1f ms each (the longest %.1f and %.1f); at the first the classes and strings "
+            "%.1f; alongside the classes and strings %.1f, %.0f written pages looked at again in %.1f passes, %.1f ms; at the second the classes "
+            "%.1f, %.0f written pages' objects %.1f, the references %.1f (%.0f decided ahead); the stacks %.1f at both",
+            how, (unsigned)c, (double)(mg_time_monotonic_ns() - t0) / 1e9, (double)(s1.first_ns - s0.first_ns) / n / 1e6,
+            (double)(s1.second_ns - s0.second_ns) / n / 1e6, (double)s1.first_most_ns / 1e6, (double)s1.second_most_ns / 1e6,
+            (double)(s1.first_roots_ns - s0.first_roots_ns) / n / 1e6, (double)(s1.alongside_roots_ns - s0.alongside_roots_ns) / n / 1e6,
+            (double)(s1.precleaned_pages - s0.precleaned_pages) / n, (double)(s1.preclean_passes - s0.preclean_passes) / n,
+            (double)(s1.preclean_ns - s0.preclean_ns) / n / 1e6, (double)(s1.second_roots_ns - s0.second_roots_ns) / n / 1e6,
+            (double)(s1.written_pages - s0.written_pages) / n, (double)(s1.written_ns - s0.written_ns) / n / 1e6,
+            (double)(s1.references_ns - s0.references_ns) / n / 1e6, (double)(s1.references_ahead - s0.references_ahead) / n,
+            (double)(s1.stacks_ns - s0.stacks_ns) / n / 1e6);
+    }
+    CHECK(c >= 2);
+    CHECK_INT((i32)stops_damage(), 0);
+    CHECK_INT((i32)stops_weak_damage(), 0);
+    mg_dvm_gc_set_stop_ways(-1, -1);
+}
+
+static void test_gc_stops_heap(void)
+{
+    const char *said = getenv("MEGLER_GC_STOPS_MB");
+    const u32 mb = said && atoi(said) > 0 ? (u32)atoi(said) : 200;
+    const int mode = mg_dvm_gc_compact_mode();
+    const u32 each = (u32)MG_ALIGN_UP(MG_DVM_HEADER + STOPS_INTS * 4, (size_t)16);
+    u32 i, k, strings_bad = 0, made;
+    /*
+     * (In a 32-bit process only when MEGLER_GC_STOPS_MB says how much: what it leaves of the process's addresses -- the
+     * strings' fixed arenas, the table -- so placed qemu-arm's that the later tests' mappings at random addresses spread
+     * over 700 MB to 2 GB instead of 170 MB, mg_tests.c's t_mmap_scatter, at 48 MB as at 200.)
+     */
+    if (sizeof(void *) == 4 && !(said && atoi(said) > 0)) {
+        say("the collector: the stops over a large heap are measured in a 32-bit process when MEGLER_GC_STOPS_MB says how large");
+        return;
+    }
+    say("the collector: the stops of collections alongside three threads over %u MB of arrays and %u interned strings", (unsigned)mb,
+        (unsigned)STOPS_STRINGS);
+    mg_dvm_gc_alongside_wait();
+    /* (Not compacted after each, as the tests' other collections are: what is measured is the stops of the marking.) */
+    mg_dvm_gc_set_compact(0);
+    g_stops_nrows = (u32)(((u64)mb << 20) / each / STOPS_COLS);
+    g_stops_rows = mg_dvm_new_array("[Ljava/lang/Object;", (i32)g_stops_nrows);
+    CHECK(g_stops_rows != NULL);
+    if (!g_stops_rows) return;
+    mg_dvm_add_root(&g_stops_rows);
+    for (i = 0; i < g_stops_nrows; i++) {
+        mg_jobj *row = mg_dvm_new_array("[Ljava/lang/Object;", STOPS_COLS);
+        g_stops_rows->u.oarr.v[i] = row;
+        for (k = 0; row && k < STOPS_COLS; k++) row->u.oarr.v[k] = stops_new(i * STOPS_COLS + k);
+    }
+    for (i = 0; i < STOPS_STRINGS; i++) {
+        char name[40];
+        mg_jobj *s;
+        snprintf(name, sizeof(name), "gc stops %u", (unsigned)i);
+        s = mg_dvm_new_string(name);
+        if (s) mg_dvm_intern_string(s);
+    }
+    if (mg_dvm_class_exists("java/lang/ref/WeakReference")) {
+        g_stops_weak = mg_dvm_new_array("[Ljava/lang/Object;", (i32)STOPS_WEAK);
+        mg_dvm_add_root(&g_stops_weak);
+        for (i = 0; g_stops_weak && i < STOPS_WEAK; i++)
+            g_stops_weak->u.oarr.v[i] = stops_weak(g_stops_rows->u.oarr.v[i % g_stops_nrows]->u.oarr.v[i % STOPS_COLS]);
+    }
+    mg_dvm_gc_set_alongside(true);
+    g_stops_new = 0;
+    /* As before (package 881): the classes and strings read at the first stop, every written page at the second. */
+    stops_run("read at the stops", 0, 0);
+    stops_run("read alongside", 1, 1);
+    made = (u32)g_stops_new < STOPS_NEW_STRINGS ? (u32)g_stops_new : STOPS_NEW_STRINGS;
+    for (i = 0; i < STOPS_STRINGS; i += 7) strings_bad += !stops_string_kept("gc stops ", i);
+    for (i = 0; i < made; i++) strings_bad += !stops_string_kept("gc stops, new ", i);
+    say("  %u strings interned while they ran, every one the table's as it was written", (unsigned)made);
+    CHECK_INT((i32)strings_bad, 0);
+    mg_dvm_gc_set_alongside(false);
+    g_stops_rows = g_stops_weak = NULL;
+    mg_dvm_gc_alongside_wait();
+    /* (Compacted, as the other tests' collections are, so that the arenas it took are given back.) */
+    mg_dvm_gc_set_compact(mode);
+    CHECK(mg_dvm_gc("the stops' test, after", NULL));
+}
+
+/*
+ * The heap's arenas found while the heap grows (mg_dvm_heap.c, block_of): a thread looks up, without a lock as the
+ * collector's threads do while they mark alongside the app, the held array at the highest address, again and again, while
+ * this one makes arrays enough for some forty arenas more, wherever the host puts them. A 64-bit host searched the sorted
+ * list of arenas, which a new one shifts up, and the highest was past the list's end meanwhile: its arrays were no
+ * objects, left unmarked and freed while held (the stops' test, now and then, on the Windows and x64 suites).
+ */
+#define GROW_EACH 12                   /* ints: a cell of 64 bytes */
+static mg_jobj *g_grow_held;
+static mg_jobj *volatile g_grow_probe;
+static volatile i32 g_grow_stop, g_grow_misses, g_grow_looks;
+
+static MG_HOSTCB void grow_looker(void *p)
+{
+    (void)p;
+    while (!g_grow_stop) {
+        mg_jobj *o = g_grow_probe;
+        if (!o) continue;
+        if (!mg_dvm_heap_in_block(o)) mg_atomic_add(&g_grow_misses, 1);
+        mg_atomic_add(&g_grow_looks, 1);
+    }
+}
+
+static void test_gc_arenas_grow(void)
+{
+    const u32 n = (sizeof(void *) == 8 ? 40u : 8u) << 20 >> 6;
+    const int mode = mg_dvm_gc_compact_mode();
+    mg_dvm_heap_info before, after;
+    mg_thread *t;
+    u32 i, below = 0, arenas;
+    say("the heap: its arenas found without a lock while new ones are put in among them");
+    mg_dvm_gc_alongside_wait();
+    /* (Nothing moved or collected meanwhile: the arrays stay where they were made.) */
+    mg_dvm_gc_set_compact(0);
+    mg_dvm_gc_set_min_budget(256u << 20);
+    g_grow_held = mg_dvm_new_array("[Ljava/lang/Object;", (i32)n);
+    CHECK(g_grow_held != NULL);
+    if (!g_grow_held) return;
+    mg_dvm_add_root(&g_grow_held);
+    mg_dvm_heap_stats(&before);
+    arenas = before.arenas;
+    g_grow_stop = g_grow_misses = g_grow_looks = 0;
+    g_grow_probe = NULL;
+    t = mg_thread_start(grow_looker, NULL, (size_t)64 << 10, "arenas grow");
+    CHECK(t != NULL);
+    for (i = 0; t && i < n; i++) {
+        mg_jobj *v = mg_dvm_new_array("[I", GROW_EACH);
+        mg_jobj *top = g_grow_probe;
+        if (!v) break;
+        g_grow_held->u.oarr.v[i] = v;
+        if (!top || (mg_addr)v > (mg_addr)top) g_grow_probe = v;
+        if (!(i & 1023)) {
+            mg_dvm_heap_info now;
+            mg_dvm_heap_stats(&now);
+            /* (A new arena below the highest: v is in one of those made since the last look, or the probe is.) */
+            if (now.arenas > arenas && top && (mg_addr)v < (mg_addr)top) below++;
+            arenas = now.arenas;
+        }
+    }
+    g_grow_stop = 1;
+    if (t) mg_thread_join(t);
+    mg_dvm_heap_stats(&after);
+    say("  %u arenas made, some %u of them below the highest; %d lookups of the highest array, %d of them not found", (unsigned)(after.arenas - before.arenas),
+        (unsigned)below, (int)g_grow_looks, (int)g_grow_misses);
+    CHECK_INT(g_grow_misses, 0);
+    g_grow_held = NULL;
+    g_grow_probe = NULL;
+    mg_dvm_gc_set_min_budget(1u << 20);
+    mg_dvm_gc_set_compact(mode);
+    CHECK(mg_dvm_gc("the arenas' test, after", NULL));
+}
+
 void test_gc(void)
 {
     mg_jobj *small = mg_dvm_new_array("[B", 10), *mid = mg_dvm_new_array("[I", 300), *big = mg_dvm_new_array("[J", 2000);
@@ -1180,16 +1799,23 @@ void test_gc(void)
     CHECK(mg_dvm_heap_find(0) == NULL);
     mg_dvm_heap_unlock();
     test_gc_census();
+    test_gc_parked_held();
     test_gc_collect();
     test_gc_parallel();
     test_gc_alongside();
+    test_gc_alongside_short_of_addresses();
     test_gc_stops_and_locks();
     /* Where the objects so far were made (the samples of every 256 KB a thread makes), said and forgotten: and so said again with nothing new. */
     mg_dvm_made_say();
     mg_dvm_made_say();
     test_gc_gives_back();
+    test_gc_arenas_fit();
+    test_gc_arenas_grow();
+    test_gc_meta_chunks();
+    test_dex_caches_paged();
     test_gc_class_report();
     test_gc_budget_by_free_memory();
     test_gc_heap_near_live();
     test_gc_compact();
+    test_gc_stops_heap();
 }

@@ -1889,12 +1889,65 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         return onTouchEvent(e);
     }
     public boolean onFilterTouchEventForSecurity(MotionEvent e) { return true; }
+    /*
+     * A mouse's hovering (ACTION_HOVER_ENTER, _MOVE, _EXIT of a pointer's source) goes to dispatchHoverEvent first, as on
+     * Android, and on to onGenericMotionEvent where that does not take it; a view that can be clicked takes it, hovered
+     * (state_hovered) between its enter and its exit, as Android's onHoverEvent does. A mouse was never seen here: every
+     * pointer was a finger (issue #84).
+     */
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
-        if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
-        return onGenericMotionEvent(e);
+        if (meglerIsHover(e) && dispatchHoverEvent(e)) return true;
+        return meglerGenericInternal(e);
     }
-    public boolean dispatchHoverEvent(MotionEvent e) { if (mOnHover != null && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
-    public boolean onHoverEvent(MotionEvent e) { return false; }
+    private boolean meglerGenericInternal(MotionEvent e) {
+        if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
+        if (onGenericMotionEvent(e)) return true;
+        // A mouse's right button (a stylus's first) pressed over a view that can be context-clicked: its context click, as
+        // Android's dispatchGenericMotionEventInternal does at ACTION_BUTTON_PRESS, and the up that follows is not a click.
+        int button = e.getActionButton();
+        boolean context = button == MotionEvent.BUTTON_SECONDARY || button == MotionEvent.BUTTON_STYLUS_PRIMARY;
+        if (e.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS && context && mContextClickable && !mMeglerInContextButtonPress && !mHasPerformedLongPress
+                && performContextClick(e.getX(), e.getY())) {
+            mMeglerInContextButtonPress = true;
+            setPressed(true);
+            removeCallbacks(mPendingLongPress);
+            return true;
+        }
+        if (e.getActionMasked() == MotionEvent.ACTION_BUTTON_RELEASE && context && mMeglerInContextButtonPress) {
+            mMeglerInContextButtonPress = false;
+            mMeglerIgnoreNextUp = true;
+        }
+        return false;
+    }
+    private boolean mMeglerInContextButtonPress, mMeglerIgnoreNextUp;
+    /*
+     * As Android's: a press of a mouse's right button opens the view's context menu where it has one, and is no press of the
+     * view's -- its up is not a click (Android's PFLAG_CANCEL_NEXT_UP_EVENT).
+     */
+    protected boolean performButtonActionOnTouchDown(MotionEvent e) {
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE) && (e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) {
+            showContextMenu(e.getX(), e.getY());
+            mMeglerIgnoreNextUp = true;
+            return true;
+        }
+        return false;
+    }
+    static boolean meglerIsHover(MotionEvent e) {
+        int a = e.getActionMasked();
+        return e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
+               && (a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT);
+    }
+    public boolean dispatchHoverEvent(MotionEvent e) { if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
+    public boolean onHoverEvent(MotionEvent e) {
+        boolean hoverable = mEnabled && (mClickable || mLongClickable || mContextClickable || mTooltip != null);
+        if (!hoverable && !isHovered()) return false;
+        int a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_HOVER_ENTER) setHovered(true);
+        else if (a == MotionEvent.ACTION_HOVER_EXIT) setHovered(false);
+        // (onGenericMotionEvent has it too, as Android's gives it for the apps that took hovering there before onHoverEvent was.)
+        meglerGenericInternal(e);
+        return true;
+    }
     public boolean onGenericMotionEvent(MotionEvent e) { return false; }
     public boolean dispatchCapturedPointerEvent(MotionEvent e) { return false; }
     public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
@@ -1919,9 +1972,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         if (mTouchDelegate != null && mTouchDelegate.onTouchEvent(e)) return true;
         if (!clickable) return false;
         int slop = ViewConfiguration.get(mContext).getScaledTouchSlop();
+        if (mMeglerIgnoreNextUp && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            mMeglerIgnoreNextUp = false;
+            if (isPressed()) setPressed(false);
+            return true;
+        }
         switch (action) {
         case MotionEvent.ACTION_DOWN:
             mHasPerformedLongPress = false;
+            mMeglerIgnoreNextUp = false;
+            if (performButtonActionOnTouchDown(e)) break;
             setPressed(true);
             drawableHotspotChanged(x, y);
             if (mLongClickable) { removeCallbacks(mPendingLongPress); postDelayed(mPendingLongPress, ViewConfiguration.getLongPressTimeout()); }
@@ -2275,7 +2335,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public int getHandwritingDelegateFlags() { return (megler.Fill.get(meglerFill, "HandwritingDelegateFlags") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "HandwritingDelegateFlags") : 0); }
     public java.lang.Runnable getHandwritingDelegatorCallback() { return null; }
     public boolean getHasOverlappingRendering() { return false; }
-    protected float getHorizontalScrollFactor() { return 0f; }
+    protected float getHorizontalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor(); }
     protected int getHorizontalScrollbarHeight() { return 0; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() { return null; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "HorizontalScrollbarTrackDrawable"); }
@@ -2316,7 +2376,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     protected int getTopPaddingOffset() { return 0; }
     public long getUniqueDrawingId() { return 0L; }
     public java.util.List getUnrestrictedPreferKeepClearRects() { return (megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") != null ? (java.util.List) megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") : new java.util.ArrayList()); }
-    protected float getVerticalScrollFactor() { return 0f; }
+    protected float getVerticalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor(); }
     public int getVerticalScrollbarPosition() { return 0; }
     public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() { return null; }
     public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "VerticalScrollbarTrackDrawable"); }
@@ -2423,7 +2483,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void onViewTranslationResponse(android.view.translation.ViewTranslationResponse p0) {}
     public void onVirtualViewTranslationResponses(android.util.LongSparseArray p0) {}
     public void outputDirtyFlags(java.lang.String p0, boolean p1, int p2) {}
-    protected boolean performButtonActionOnTouchDown(android.view.MotionEvent p0) { return false; }
     public void performHapticFeedbackForInputDevice(int p0, int p1, int p2, int p3) {}
     protected boolean pointInHoveredChild(android.view.MotionEvent p0) { return false; }
     public boolean pointInView(float p0, float p1, float p2) { return false; }

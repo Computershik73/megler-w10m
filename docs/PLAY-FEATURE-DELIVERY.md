@@ -173,23 +173,56 @@ service, and the two talk through files.
      in front)                             <n>.events: {"taken":true}
                                            binds its own service, calls
                                            startInstall as the app's call
-                                           the callback's calls, the states
-                                           broadcast to the app's package
+                                           the callback's onStartInstall:
+    (in front again)                   <-  Native.launchApp(app)
+                                           (behind the app, for as long as
+                                           Windows lets it run minimized)
+                                           the states broadcast to the
+                                           app's package
                                              -> lines of <n>.events
                                            split files copied to files/
-                                           the request over:
-    (in front again)                   <-  Native.launchApp(app)
+                                           the request over (shown again
+                                           here only if it ended before
+                                           its onStartInstall)
     <n>.events read: the callback is
     called, the states are broadcast
     to Play Core's receiver
 
-No change of the shell is needed. `Native.launchApp(package, activity)` is
-what an app's `startActivity` for another app already uses; the shell starts
-the other app's package with `megler:run?package=..&activity=..`, and there
-`megler.AppRunner.startRequested(cls)` is called once the app's first activity
-is up -- its first line now gives `megler.PlaySplits.<package>` to
-`PlaySplits.requested`. Showing the app again is `Native.launchApp(app,
+On Android the app never leaves the front: a split install runs in the Play
+Store's service, behind it. Here the Play Store has to come in front to be run
+at all, and until 0.1.0.874 it stayed there until the request ended: Facebook,
+which asks for its module `pytorch` at its start, seemed to close the moment
+it opened. Now the service's first answer brings the app back, and the Play
+Store downloads and installs behind it while Windows lets a minimized app run
+(Settings, In the Background: Keeps Running, an extended execution session; on
+a phone some minutes). If Windows suspends it first, the request goes quiet,
+the app hears SERVICE_DIED after two minutes of its own running time, and a
+request asked again starts the Play Store in front again, which goes on where
+it stopped.
+
+That was the visit in front, which the flag `play-splits-foreground` (the
+app's own) still makes, for a diagnosis: `Native.launchApp(package, activity)`,
+what an app's `startActivity` for another app uses; the shell starts the other
+app's package with `megler:run?package=..&activity=..`, and there
+`megler.AppRunner.startRequested(cls)` gives `megler.PlaySplits.<package>` to
+`PlaySplits.requested`; showing the app again is `Native.launchApp(app,
 null)`.
+
+**After 0.1.0.886 the Play Store is started in the background** for a request,
+as megler.PlayLicensing starts it for a licence check
+([PLAY-LICENSING.md](PLAY-LICENSING.md), "Started in the background"): the
+request says `"background":true`, the app's process asks its shell to open an
+app service connection to the Play Store's package (`Native.backgroundApp`,
+`megler_system_host.background_app`), Windows runs the Play Store's process
+with no window while the app stays in front, and the Play Store's relay takes
+the request up with no activity. Nothing is shown again: the app never left
+the front, as on Android. The connection is held until the app's last such
+request ends (a request asked again on it is handed over again), and then let
+go of, whereupon a Play Store started for it alone ends. A start Windows
+refuses, or a connection lost, ends the request as one the Play Store did not
+take (or said nothing more of): SERVICE_DIED, held as below. The app waits 90 s
+of its running time for the Play Store to take a request started in the
+background (20 s in front).
 
 ### The folder and the files
 
@@ -247,10 +280,21 @@ and the bind finds the Play Store's own service.)
   `com.android.vending` is installed (`megler.GooglePackages`, for the apps
   that will not start without it), so Play Core's own check does not see
   this, and the stand-in says it;
-- the latest request asked for the same and ended well (INSTALLED, or
-  DOWNLOADED with files that are still there), and that is still so -- the
-  app is of the version it asked at (the request keeps it), and each module
-  an INSTALLED request asked for is among the splits it runs with: it is
+- every module asked for is among the splits the app runs with (no
+  language asked): the callback's onStartInstall with session 0 and the
+  state INSTALLED of session 0, at once -- what the Play Store answers a
+  request with nothing to do ("all modules already installed"), out of sight.
+  Play Core answers so itself without calling the service; an app that calls
+  it anyway is not to see the Play Store come in front;
+- the latest request that asked for the same (an app asks for several in
+  turn: TikTok Lite for `df_record_filter`, `df_stm`, `df_lottie` and
+  `df_ttr`) ended well (INSTALLED, or DOWNLOADED with files that are still
+  there), and that is still so -- the app is of the version it asked at (the
+  request keeps it), and each module an INSTALLED request asked for is among
+  the splits it runs with; or the Play Store had nothing to do (INSTALLED of
+  session 0, no files: a module it does not give this phone, which TikTok
+  Lite asks for at every start) and the app was not installed again since
+  (its base APK's time, kept in the request): it is
   **answered again from its events**, with no word to the Play Store. This is
   what makes the relay work when Windows ends the app while the Play Store is
   in front: the app starts anew, asks again as it did, and gets the answer
@@ -258,8 +302,30 @@ and the bind finds the Play Store's own service.)
   asks for twice. An answer that is so no longer is not given: TikTok Lite,
   updated by Google Play without its module, was told INSTALLED of it at
   every start and waited for ever; now it is asked of the Play Store anew;
+- the Play Store failed a request of this run of the app or did not take it
+  (held, below): the error that one ended with, two seconds on (an app that
+  asks again at each error asks once in two seconds at most; the log says it
+  once a minute), and the Play Store is not started;
 - else request `n+1` is written and the Play Store is started. If the shell
   cannot start it: **-9**.
+
+**Held.** On Android a request the Play Store cannot serve costs the app an
+error out of sight, and it may ask again at once, for that module or
+another. Here each request brings the Play Store in front: on 0.1.0.880
+TikTok Lite asked every twenty seconds, for `df_animax` and `df_plugin_01`,
+then `df_plugin_01`, then `df_record_filter`, the Play Store taking none of
+them, and it came in front each time (issue #76). So a request that ends
+with an error, a session FAILED, or -9 from the stand-in itself (not taken,
+nothing more said) holds the next ones back: for the rest of that run of the
+app, and after it for a quarter of an hour, an hour, four hours, then a day
+as such failures follow one another (`<app>/holds` in the folder: the count,
+the time, the error and why, for the app's version). Errors -2 and -3 hold
+back the modules asked for alone; the others every request of the app. A
+request the Play Store serves well -- the app hears it, or the Play Store's
+side writes its end -- lets the holds go. The log says each: "the Play Store
+is not started again for ... in this run of the app, nor for 15 min after",
+and the app's "told error -9: the Play Store is not started again for
+[module ...]".
 
 The stand-in then reads the events file every quarter of a second of the
 app's own running time (the app is suspended while the Play Store is in
@@ -271,7 +337,8 @@ itself, all through the callback's onError as the Play Store's are:
 | Error | When |
 |---|---|
 | -14 PLAY_STORE_NOT_FOUND | the phone has no Play Store app |
-| -9 SERVICE_DIED | the shared folder is not there; the Play Store could not be started; it did not take the request in 20 s of the app's running time; it took it and said nothing more for two minutes; (from the Play Store's side) it has no split install service, or the service did not answer a call in 40 s |
+| -9 SERVICE_DIED | the shared folder is not there; the Play Store could not be started; it did not take the request in 20 s of the app's running time; it took it and said nothing more for two minutes; (from the Play Store's side) it has no split install service, the service did not answer a call in 40 s, or the Play Store does not know the app |
+| (the last one's) | held: the Play Store failed a request of this run or did not take it, or did so lately (above) |
 | -5 API_NOT_AVAILABLE | a deferred install or uninstall (calls 7, 8, 13, 14), which are not passed on |
 | -4 SESSION_NOT_FOUND | a cancel of, or a question about, a session that is none of a request this run of the app is waiting for |
 | -100 INTERNAL_ERROR | (from the Play Store's side) a split file could not be copied out of the Play Store, or a state could not be written |
@@ -392,12 +459,14 @@ follow one another over one data folder:
 | Run | What is checked |
 |---|---|
 | 1. client, no Play Store among the phone's apps | error -14 in under 10 s, no request written, nothing asked of the shell |
-| 2. client, a Play Store that is not run | request 1 written, the shell asked to start the Play Store with `megler.PlaySplits.megler.test.playclient`, error -9 after 20 s |
-| 3. the store, started with that | request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; the shell asked to show the app |
-| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written, the Play Store asked for, error -9 |
-| 5. the store | request 2 taken, `extra` installed again as in run 3 |
-| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered from the events (onStartInstall, then INSTALLED) with no new request; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked |
-| 7. the store | the service sees the client's split `extra` (`splitNames`, its file readable); request 3 taken; states 1, 2, then 3 with the file; the provider opened in the store's process, the file copied to `files/42/files.apk`; the shell asked to show the app |
+| 2. client, a Play Store that is not run | request 1 written (`"background":true`), the shell asked to start the Play Store **in the background** for `megler.PlaySplits.megler.test.playclient` (`background_app`), never in front; the start lost 20 s later (the host's answer), error -9 then, and the start let go of; asked again in that run, error -9 at once, no request written, the shell not asked again; `holds` written |
+| 2a. client, started anew (`held`) | error -9 at once, saying for how long the Play Store is not started and why; nothing written or asked of the shell |
+| 3. the store, started with that in the background | no activity; request 1 taken; the service sees the app's package owned by the caller, the app in front and no splits of it; the callback's onStartInstall, states 1 to 5 in order in the events; the split added to the app's APKs by the session; nothing asked of the shell (the app is in front all along); ended by the shell's stop |
+| 4. client, the split taken away first (`lost`: an update without the module) | `extra` asked again is not answered INSTALLED from request 1's events: request 2 written (the holds let go by run 3), the Play Store started in the background and lost, error -9; asked again, -9 at once |
+| 5. the store | request 2 taken, `extra` installed again as in run 3; the holds let go |
+| 5a. client, run without the split (`running`) | request 2 answered from its events, INSTALLED given as the split's file to take |
+| 6. client | the split in `splitNames` and `splitSourceDirs`, its class loaded; `extra` asked again is answered INSTALLED of session 0 at once, with no request and no Play Store; `getSessionStates` empty; a deferred call -5; a cancel of an unknown session -4; `files` asked: request 3, the shell asked to start the Play Store in the background |
+| 7. the store | the service sees the client's split `extra` (`splitNames`, its file readable); request 3 taken; states 1, 2, then 3 with the file; the provider opened in the store's process, the file copied to `files/42/files.apk`; nothing asked of the shell |
 | 8. client | `files` asked again is answered from the events with a `file:` URI; the app copies it through `openAssetFileDescriptor` as Play Core does and loads its class |
 
 A session kept across runs is the data app's step `install-kept` (its two
@@ -406,7 +475,7 @@ runs); an app run with more than ten splits the `splits` app's `many-splits`
 
 What the runs do not cover: two processes alive at once (the app reading
 events while the Play Store writes them; the files are written whole and the
-lines appended whole, by reading); the shell's `launchApp` and `megler:run`
+lines appended whole, by reading); the shell's app service and `launchApp`
 (the host records what was asked and starts nothing); Windows suspending and
 ending the app; and the real Play Store and Play Core.
 
@@ -485,20 +554,77 @@ What the phone has not shown yet, in the order it would show:
    folder on a phone before. The core's line `java: a split is not added to
    <package>: ...` says when it cannot.
 
+### The user's confirmation
+
+The Play Store asks the user to confirm some downloads (a large one, one over a
+metered network): the session's state is REQUIRES_USER_CONFIRMATION (8), with
+`user_confirmation_intent`, a PendingIntent of an activity of its own, and the
+app shows it (Play Core's `SplitInstallManager.startConfirmationDialogForResult`:
+the PendingIntent started for a result). Instagram Lite asks for its modules at
+its start, and the HP Elite x3's Play Store answered so (887, 2026-12-13). That
+PendingIntent is nothing the app's process can hold. So:
+
+- the Play Store's side writes the activity's Intent (`megler.Flat`, its
+  Parcelables as the Play Store's classes made them) into
+  `<request>.confirm-<session>` beside the request, and the state line names it
+  (`"user_confirmation_intent": ["confirm", {"file": .., "component": ..}]`);
+- the app's side gives Play Core a PendingIntent of the app's own for that
+  activity of the Play Store's, with the file's path as an extra
+  (`megler.playsplits.confirm`). Started for a result, it is another app's
+  activity started by the shell -- the Play Store **in front**, the one time a
+  request brings it there, as on Android -- and the result comes back to the
+  app as any other app's does (`megler.AppResults`);
+- the Play Store, started for that activity, reads the file and starts the
+  activity with the Intent of its own PendingIntent (`PlaySplits.confirmation`
+  in `PhoneApps.asked`);
+- the request, which ended at the state 8, is followed again from then on
+  (`PlaySplits.confirming`): the states the Play Store says once the user
+  answered -- the download, INSTALLED, or CANCELED -- reach the app as they
+  come, the Play Store's side taking a request that ended asking for a
+  confirmation up again (`resumed`);
+- the app asks for this the moment its request ends, while the Play Store's
+  process started in the background for the request may still be ending: a
+  start of a package in front waits up to 15 s for its process started with no
+  window to end (`playService::waitForHeadlessEnd`, the file
+  `<shared>\relaunch\<package>.background` it holds while it runs), rather
+  than find it busy.
+
+The tests: `playstore confirm` (the stand-in Play Store answers the module
+`confirm` with REQUIRES_USER_CONFIRMATION and a PendingIntent of its activity;
+the Intent's file and the state's entry written), `playclient confirm` (the
+client shows the confirmation it is given: the Play Store's activity asked for
+in front with the file of its Intent, the request followed again, INSTALLED
+after it heard), `playstore confirmed` (the Play Store started with that
+request: its activity has the Intent of its own PendingIntent).
+
 ### Known gaps
 
-- **32 splits.** The core takes 32 split APKs of a Java app (`MAX_SPLITS` in
-  `mg_java.c`; ten until 0.1.0.734). TikTok Lite from Google Play has ten
-  before its first module, and each module comes with up to three config
-  splits; one past the 32nd is left out at the app's next start, with a line
-  in the log.
-- **A module installed by a session reaches the app at its next start**, not
-  while it runs, where Android adds it to the running app. The INSTALLED
-  state is passed on as the Play Store sends it; an app that uses the module
-  at once without SplitCompat would not find it.
-- **REQUIRES_USER_CONFIRMATION** (a large download on a metered network) ends
-  the request, and its `user_confirmation_intent`, a PendingIntent of the
-  Play Store's, is not passed on: the app can show nothing with it.
+- **96 splits.** The core takes 96 split APKs of an app, and a bundle keeps
+  as many (`MG_APK_MAX_SPLITS` in `mg_apk.h`; ten until 0.1.0.734, 32 until
+  0.1.0.885). TikTok Lite 48 from Google Play has some twenty feature modules,
+  each with up to three config splits: at 32 the unpacking of its bundle kept
+  the config splits of `df_plugin_01`, `df_music` and `df_mini_bytebench` and
+  left the modules out, and the app asked the Play Store for them at every
+  start (issue #76, 0.1.0.880). One past the 96th is left out at the app's
+  next start, with a line in the log ("run: the app has more than 96
+  splits").
+- **A module installed by a session reaches the app's class loader at its
+  next start**, not while it runs, where Android adds it to the running app.
+  So the INSTALLED state of such a session, while the app that runs lacks the
+  module, is given to it the way the Play Store gives a module on Android 7 to
+  9 with SplitCompat: DOWNLOADED, with `split_file_intents` naming the split
+  files just installed beside the APK (file: URIs), which Play Core copies,
+  verifies and loads into the running app (`PlaySplits.live`). A request asked
+  again in that run is answered from what the Play Store said, the module's
+  files being there (`PlaySplits.installed`), and not passed to the Play Store
+  anew. Before this TikTok Lite asked for `df_edit_filter` again and again,
+  the Play Store opening each time, until it was started anew (issue #76;
+  the test's run `playclient running`). An app that uses the module at once
+  without SplitCompat would still not find it.
+- **REQUIRES_USER_CONFIRMATION** is passed on since the build after 0.1.0.887
+  (below, "The user's confirmation"); what the Play Store's confirmation
+  activity needs of its process beyond its Intent -- the session, kept by the
+  Play Store -- is the Play Store's own, and has not been seen on a phone.
 - **cancelInstall**: this Play Core writes a Bundle before the callback and
   the Play Store 53.7 reads none there. The stand-in keeps what the app
   wrote and passes it on as written, so the mismatch, if it is one, is

@@ -30,10 +30,12 @@
 #                           Settings) has it on its class path after Megler's
 #                           framework, for the hidden classes Megler's does not
 #                           have (drivers/mg_java.c)
-#   framework/core-oj.jar, core-libart.jar
+#   framework/core-oj.jar, core-libart.jar, apache-xml.jar
 #                           the jars as the device has them: no bytecode in
 #                           them, but what else libcore opens them for (ICU4J
-#                           reads its configuration out of core-libart.jar)
+#                           reads its configuration out of core-libart.jar,
+#                           Xalan's serializer its output properties out of
+#                           apache-xml.jar)
 #   lib/*.so                libcore's native libraries, 32-bit ARM, where they
 #                           have been built (build/android9/lib); without them
 #                           the runtime still starts, and libcore is its
@@ -132,7 +134,7 @@ put "$ROOT/build/libcore-overlay/megler-libcore.dex" "$OUT/framework"
 # The shared libraries that are Megler's own (android.test.base), for the apps that get them likewise.
 bash "$ROOT/tools/build-shared-libraries.sh"
 for f in "$ROOT/build/shared-libraries/"*.dex; do put "$f" "$OUT/framework"; done
-for name in core-oj core-libart; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
+for name in core-oj core-libart apache-xml; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
 RES_SRC="$A9/system/framework/framework-res.apk"
 RES_SAID="no platform resources"
 if [ "$RES" = cut ]; then
@@ -167,12 +169,10 @@ elif [ "$RES" = none ]; then
 fi
 put "$A9/system/usr/icu/icudt60l.dat" "$OUT/usr/icu"
 for f in "$A9/system/usr/share/zoneinfo/"*; do put "$f" "$OUT/usr/share/zoneinfo"; done
+# (Each kind of file copied by one cp: a process a file was most of this script's time on Windows.)
 LIBS=0
-for f in "$NATIVES/"*.so; do
-  [ -f "$f" ] || continue
-  cp -u "$f" "$OUT/lib/"
-  LIBS=$((LIBS + 1))
-done
+FILES=("$NATIVES/"*.so)
+if [ -f "${FILES[0]}" ]; then cp -u "${FILES[@]}" "$OUT/lib/"; LIBS=${#FILES[@]}; fi
 [ "$LIBS" -gt 0 ] || echo "  (no native libraries in ${NATIVES#$ROOT/}: libcore will be its bytecode alone)"
 # The certificate authorities: core/cacerts (Mozilla's root store as Android lays it out, tools/make-cacerts.py), the
 # folder emptied first, so that a root dropped since (Android 9's of 2018, a distrusted one) does not stay in a root made
@@ -181,19 +181,14 @@ done
 CERTS=0
 rm -rf "$OUT/etc/security/cacerts"
 mkdir -p "$OUT/etc/security/cacerts"
-for f in "$ROOT/core/cacerts/"*.[0-9]; do
-  [ -f "$f" ] || continue
-  cp "$f" "$OUT/etc/security/cacerts/"
-  CERTS=$((CERTS + 1))
-done
+# (Their times kept, so that a copy of the root made from this one -- tools/build-tests.sh's in WSL -- copies them again only
+# when they changed.)
+FILES=("$ROOT/core/cacerts/"*.[0-9])
+if [ -f "${FILES[0]}" ]; then cp -p "${FILES[@]}" "$OUT/etc/security/cacerts/"; CERTS=${#FILES[@]}; fi
 [ "$CERTS" -gt 0 ] || echo "  (no certificates in core/cacerts: tools/make-cacerts.py makes them)"
 FONTS=0
-for f in "$A9/system/fonts/"*.ttf; do
-  [ -f "$f" ] || continue
-  mkdir -p "$OUT/fonts"
-  cp -u "$f" "$OUT/fonts/"
-  FONTS=$((FONTS + 1))
-done
+FILES=("$A9/system/fonts/"*.ttf)
+if [ -f "${FILES[0]}" ]; then mkdir -p "$OUT/fonts"; cp -u "${FILES[@]}" "$OUT/fonts/"; FONTS=${#FILES[@]}; fi
 [ "$FONTS" -gt 0 ] || echo "  (no fonts in build/android9/system/fonts: tools/android9-unpack.sh fonts takes them out of the image)"
 # The list of the families and their files, which native code reads as Android's own is read: Chromium's Skia (the WebView)
 # has no fonts at all without it, and ends on its first text.

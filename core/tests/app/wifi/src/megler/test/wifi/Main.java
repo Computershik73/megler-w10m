@@ -173,12 +173,14 @@ public class Main extends Activity {
             detail = "one=" + one + " two=" + two + " got=" + got + " again=" + again + " called=" + called + " level=" + level;
             return one && two && got.equals("results true main") && again == null && "callback main".equals(called) && level == -48;
         });
-        /* The network the phone is connected to, as an app that may have the location is told of it. */
+        /* The network the phone is connected to, as an app that may have the location is told of it: the access point it is
+           associated with, and the link's rates as Windows says them (getLinkSpeed the transmit rate, issue #89). */
         step("connection", () -> {
             WifiInfo w = wifi.getConnectionInfo();
-            detail = w == null ? "null" : w.getSSID() + " " + w.getBSSID() + " " + w.getRssi() + " " + w.getFrequency();
+            detail = w == null ? "null" : w.getSSID() + " " + w.getBSSID() + " " + w.getRssi() + " " + w.getFrequency() + " " + w.getLinkSpeed() + " "
+                + w.getRxLinkSpeedMbps();
             return w != null && "\"Megler Test\"".equals(w.getSSID()) && "00:11:22:33:44:55".equals(w.getBSSID()) && w.getRssi() == -45
-                && w.getFrequency() == 2437;
+                && w.getFrequency() == 2437 && w.getLinkSpeed() == 130 && w.getTxLinkSpeedMbps() == 130 && w.getRxLinkSpeedMbps() == 144;
         });
         /* A ScanResult through a Parcel, as an app hands it to another or keeps it. */
         step("parcel", () -> {

@@ -39,8 +39,8 @@ typedef struct mg_lib mg_lib;
 struct mg_zip;
 
 /* Where libraries come from: the APKs' lib/armeabi-v7a/ (or lib/armeabi/) directories, in the order added -- the app's and
-   its splits (MG_APK_MAX_SPLITS), and the WebView's. */
-#define MG_LD_MAX_APKS 40
+   its splits (MG_APK_MAX_SPLITS, 96), and the WebView's. */
+#define MG_LD_MAX_APKS 104
 bool mg_ld_add_apk(const char *path);
 /*
  * Service APK libraries and their dependencies are isolated from the client's; so are a module's, whose class loader has a
@@ -325,6 +325,7 @@ void mg_ld_set_verbosity(int v);
 typedef struct mg_ld_stats {
     u32 tp_reads;          /* thread-pointer reads redirected */
     u32 tp_reads_failed;   /* found but out of reach of an island */
+    u32 tp_trapped;        /* 32-bit ARM: of tp_reads, those out of every island's reach made traps the fault handler answers */
     u32 plt_entries;       /* ARM-mode PLT entries rewritten */
     u32 arm_functions;     /* exported functions in ARM (not Thumb) mode */
     u32 thumb_functions;

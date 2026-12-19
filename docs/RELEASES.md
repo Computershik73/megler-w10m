@@ -1,12 +1,32 @@
 # Releases, and how Megler updates itself from them
 
 Megler's releases are on GitHub: <https://github.com/Computershik73/megler-w10m/releases>. Since 0.1.0.638 Megler
-updates itself from them over the air (`app/Megler/ui/Ota.cpp`): it asks GitHub's API for the releases when it starts, at
-most once in six hours (Settings › Updates: at start, or only when asked; Check Now), and offers the newest that has a
+updates itself from them over the air (`app/Megler/ui/Ota.cpp`): it asks GitHub's API for the releases when it starts and
+while it is open, at most once an hour (Settings › Updates: at start, or only when asked; Check Now), and offers the newest that has a
 package for it. Taken, the package is downloaded into `LocalState\update`, its size and its SHA-256 checked against what
 GitHub says of the asset, and installed as an update copied to `Pictures\Megler` is: Windows's deployment engine (on an
 Xbox, the console's Device Portal) closes Megler and installs the new one, and Megler is opened again. While it comes, a
-dialog (and, hidden, a card in the Library) says how far it is, how fast it comes and how long it has left.
+dialog (and, hidden, a card in the Library) says how far it is, how fast it comes and how long it has left. A download
+that breaks off or is stopped keeps what had come (`LocalState\update\<file>.part`) and goes on from there with an HTTP
+`Range`, which the assets answer after the redirect to GitHub's CDN (206 and a `Content-Range`; one range a request):
+asked again at once five times in a row where nothing comes, then on Try Again, Check Now or the next start
+(`shell/HttpRange.h`, issue #105).
+
+From the release after 0.1.0.885 on, the package is downloaded in part where Megler still has the package it was
+installed from (issue #105; `app/Megler/shell/OwnDelta.h`): `LocalState\update\base` keeps the one the OTA downloaded (moved there at the next start,
+once it is installed; not where less than 1 GB of the disk would be left), or the one fetched with the browser; a package
+copied to `Pictures\Megler` over USB serves where it is. Megler reads the new asset's central directory and its
+`AppxBlockMap.xml` with HTTP Range requests (GitHub's assets answer one range a request, 206, also after the redirect to
+its CDN; `bytes=-N` and several ranges at once are refused), copies every entry of the same CRC-32, sizes and compression
+from the base, and of a file that changed every 64 KB block the base has (same SHA-256, compressed size and place), makes
+the local headers and data descriptors from the central directory (where the base's are made so to the byte; else they
+are downloaded), downloads the rest in few requests (pieces less than 64 KB apart are one), and writes the new package in
+its own layout, byte for byte; its SHA-256 is computed as it is written and must be GitHub's. Anything else -- no base, no
+SHA-256 from GitHub, more than 70% of it to download, a request that fails, a SHA-256 that differs (a base with a byte
+gone wrong) -- and the whole package is downloaded as before, going on from its `.part` as above. The dialog says what is downloaded of the whole ("10.1 MB
+of the package's 378 MB"), then that the package is put together; the log has a line with the numbers. Between 0.1.0.884
+and 885 that is 10.1 MB of 378 MB for ARM and RT_ARM, about 19 MB of 382 to 446 MB for ARM64, x64, x86 and Xbox_x64 (MB as
+Megler counts them, 2^20 bytes). Nothing changes in how releases are published.
 
 Where that download is too slow, the package can be fetched with the browser: **In Browser** (in the offer, in the
 download's dialog and in a failed download's; not on an Xbox) shows the asset's own direct link --
@@ -26,6 +46,12 @@ Library says so.
 For a test, the flag `LocalState\flags\ota-again` has the newest release offered though it is not newer than the Megler
 that asks, so that what follows an offer can be tried without a release made for it (all but the end of the browser's
 way: a file in `Pictures\Megler` that is not newer than the Megler that finds it is not installed).
+
+A test phone that should not have every app's package made again by each new Megler gets the testers' list first, over
+USB: `powershell -File tools/phone-update-list.ps1 <android package>...` writes `Pictures\Megler\diag\update-after.txt`,
+and the new Megler updates by itself only the outdated apps it names (docs/PER-APP-PACKAGES.md, "which apps it updates by
+itself"; `-Show` says what the phone's list names, `-Clear` takes it away). Write it before copying the appx: Megler reads
+it at its start and decides once for each version.
 
 Megler finds its package by name alone, so every release keeps to these rules.
 

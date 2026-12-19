@@ -28,7 +28,9 @@
 // Wi-Fi is on from it alone (settingslib's WifiStatusTracker), and said "Off" under Wi-Fi beside a switch that was on. And
 // the Wi-Fi network's, NETWORK_STATE_CHANGED_ACTION, which Android 9's Wi-Fi service sends sticky with the network's
 // NetworkInfo alone (WifiStateMachine.sendNetworkStateChangeBroadcast): Settings learns from it whether the Wi-Fi is
-// connected, and so whether to show the network's name, and said "Not connected" under Wi-Fi.
+// connected, and so whether to show the network's name, and said "Not connected" under Wi-Fi. And the jack's,
+// ACTION_HEADSET_PLUG, which Android's audio service keeps sticky with whether headphones are in it (megler.AudioOutput, which
+// sends it again when they come or go): an app that registers for it hears at once what is plugged in.
 //
 // And it differs in who receives a broadcast (send). An intent that names a component goes to that component alone, as on
 // Android: not to the receivers registered at run time, not to the manifest's receivers whose filters list its action.
@@ -72,7 +74,7 @@ public final class Broadcasts {
     private static final ArrayList<Object[]> sReceivers = new ArrayList<>();
     /** The sticky broadcasts Megler keeps, as Android keeps them: one intent for each, the last that was sent. */
     private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
-                                             android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION };
+                                             android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION, android.media.AudioManager.ACTION_HEADSET_PLUG };
     private Broadcasts() {}
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
@@ -86,7 +88,8 @@ public final class Broadcasts {
         if (f != null) for (String action : STICKY) {
             if (!f.hasAction(action)) continue;
             final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity()
-                           : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context) : wifiNetwork();
+                           : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
+                           : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;

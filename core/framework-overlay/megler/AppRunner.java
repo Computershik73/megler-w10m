@@ -202,7 +202,14 @@ public final class AppRunner {
         try { Thread.class.getMethod("setUncaughtExceptionPreHandler", Thread.UncaughtExceptionHandler.class).invoke(null, uncaught.logging); }
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
+        // As RuntimeInit.commonInit: the system property http.agent, the user agent HttpURLConnection and apps' own clients send.
+        // It was not set, and TikTok 37's start read it and ended on its null (NetWorkInjectImpl.getUserAgentString).
+        if (System.getProperty("http.agent") == null) System.setProperty("http.agent", defaultUserAgent());
         Manifest.read();
+        // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
+        // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
+        // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
+        dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
@@ -229,7 +236,12 @@ public final class AppRunner {
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
         // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
-        // As Android's handleBindApplication, before the app's code can make anything of TLS: its network security configuration.
+        // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
+        ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
+        // As Android's handleBindApplication, before the app's code can make anything of TLS: the user's folder of authorities
+        // for conscrypt's TrustedCertificateStore (AndroidCAStore's "user:" aliases, megler.UserCerts), and the app's network
+        // security configuration.
+        UserCerts.bind();
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
         // own here, begin with them so (megler.Processes.providersReady).
@@ -306,6 +318,17 @@ public final class AppRunner {
         // was taken before the Application was made, which runs in that activity's process; one that came while it was made
         // is taken now, as before, and its activity runs in its own process's scope where that is another.)
         if (request == null) request = Native.requestedActivity();
+        // Started out of sight for another app's request (MEGLER_BACKGROUND_PREFIX: the shell started this package in the
+        // background, megler_system_host.background_app): as Android starts a process for a service another app binds, no
+        // activity -- the request alone is taken up, from the main loop, and nothing is shown. (docs/PLAY-LICENSING.md)
+        if (request != null && request.startsWith(BACKGROUND) && relayed(request.substring(BACKGROUND.length()))) {
+            final String alone = request.substring(BACKGROUND.length());
+            sBackground = true;
+            android.util.Log.i("Megler", "started in the background for another app's request (" + alone + "): no activity is started");
+            sHandler.post(() -> startRequested(alone));
+            Looper.loop();
+            return;
+        }
         // (An app's requests for its feature modules, or its licence checks, which the Play Store is started for, are no
         // activity: taken up from the main loop after the launcher's activity, as they were before, megler.PlaySplits and
         // megler.PlayLicensing.)
@@ -372,7 +395,7 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    /* (And a process with a pid of its own, an isolated one, ends with it, as on Android: Processes.endForUncaught.) */
+    /* (And one of the app's other processes, which has a pid of its own, ends with it, as on Android: Processes.endForUncaught.) */
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
         int scope = Native.thrownInService(e);
         boolean ends = Processes.ownPid(scope);
@@ -622,7 +645,8 @@ public final class AppRunner {
      * activity in its place after it: itself, or the one made again.
      */
     static Activity ensureConfiguration(Activity a, int to) {
-        android.content.res.Configuration was = a.meglerCurrentConfig(), now = Screen.configuration();
+        /* (the system's configuration, as Android compares it: a language the app set in its own resources is no change) */
+        android.content.res.Configuration was = a.meglerSystemConfig(), now = Screen.system();
         if (was == null || a.isFinishing() || a.isDestroyed()) return a;
         /* Developer options' Don't keep activities (megler.PhoneSettings): one that was stopped comes back made again from the
            state it saved, as Android, which destroyed it as it stopped, makes it then. */
@@ -634,7 +658,7 @@ public final class AppRunner {
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
         if ((Screen.relaunchFor(changes, was, now) & ~handled) != 0) return relaunch(a, changes, to);
-        a.meglerConfigurationChanged(now, (changes & ~handled) == 0);
+        a.meglerConfigurationChanged(Screen.configuration(), (changes & ~handled) == 0);
         return a;
     }
 
@@ -706,6 +730,8 @@ public final class AppRunner {
      * manifest has the activity and exports it, as Android requires of a component another app starts.
      */
     public static void startRequested(String request) {
+        // (a request another app's process started this one for out of sight: taken up as any, the process shown or not)
+        if (request != null && request.startsWith(BACKGROUND)) request = request.substring(BACKGROUND.length());
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
@@ -724,6 +750,25 @@ public final class AppRunner {
        exports it (as requested below starts it); null otherwise. Read before the request's intent is. */
     /* Whether another app's request is no activity's name but the word that an app has requests for the Play Store -- its
        feature modules (megler.PlaySplits) or its licence checks (megler.PlayLicensing). */
+    /** RuntimeInit.getDefaultUserAgent: "Dalvik/2.1.0 (Linux; U; Android 14; Pixel Build/AP1A)", of the phone Build says. */
+    static String defaultUserAgent() {
+        StringBuilder b = new StringBuilder(64).append("Dalvik/").append(System.getProperty("java.vm.version", "2.1.0")).append(" (Linux; U; Android ");
+        String release = android.os.Build.VERSION.RELEASE;
+        b.append(release != null && !release.isEmpty() ? release : "1.0");
+        String model = android.os.Build.MODEL;
+        if ("REL".equals(android.os.Build.VERSION.CODENAME) && model != null && !model.isEmpty()) b.append("; ").append(model);
+        String id = android.os.Build.ID;
+        if (id != null && !id.isEmpty()) b.append(" Build/").append(id);
+        return b.append(')').toString();
+    }
+
+    /** megler.h's MEGLER_BACKGROUND_PREFIX: what the shell puts before a request it started this package out of sight for. */
+    static final String BACKGROUND = "megler.background:";
+    /** This process was started out of sight for another app's request, and has no activity of its own (run). */
+    private static volatile boolean sBackground;
+    /** Whether this process was started out of sight for another app's request (megler.PlayLicensing, megler.PlaySplits). */
+    public static boolean startedInBackground() { return sBackground; }
+
     private static boolean relayed(String request) {
         return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
     }
@@ -868,6 +913,17 @@ public final class AppRunner {
             if (text != null) Native.share(text);
             return;
         }
+        // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'
+        // own, through the scheme it answers. Spotify's sign-in by a link sent in a mail opens the mail app so, from a chooser, and
+        // ended on the ActivityNotFoundException below (report #89).
+        if (Intent.ACTION_MAIN.equals(action) && i.getCategories() != null && u == null) {
+            String app = i.hasCategory(Intent.CATEGORY_APP_EMAIL) ? "mailto:" : i.hasCategory(Intent.CATEGORY_APP_MESSAGING) ? "sms:" : null;
+            if (app != null) {
+                android.util.Log.d("Megler", "startActivity " + i + " -> the phone's app of " + app);
+                Native.openUrl(app);
+                return;
+            }
+        }
         if ("android.intent.action.CHOOSER".equals(action)) { Intent inner = i.getParcelableExtra("android.intent.extra.INTENT"); if (inner != null) startActivity(from, inner, request, opts); return; }
         // Android's sound picker (RingtoneManager.ACTION_RINGTONE_PICKER, the system's SoundPicker): Megler's, over the app
         // (megler.RingtonePicker). WhatsApp's "Notification tone" ended the app on the ActivityNotFoundException below.
@@ -992,6 +1048,11 @@ public final class AppRunner {
                 // activity was never made, and the one that asked for a result hears RESULT_CANCELED; the app goes on.
                 android.util.Log.e("Megler", "starting " + c.name + " failed: " + e.getMessage());
                 if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            } catch (Processes.Exited e) {
+                // The activity's process called exit in its onCreate (megler.Processes.exiting), as ProcessPhoenix's activity of
+                // ":phoenix" does once it has started the app again: that process ends, and the main loop goes on (Looper). Wrapped
+                // in a RuntimeException, as it was, the Looper did not know it, and Aurora Store's main thread ended on it.
+                throw e;
             } catch (Throwable t) {
                 android.util.Log.e("Megler", "starting " + c.name + " failed", t);
                 if (t instanceof RuntimeException) throw (RuntimeException) t;
@@ -1043,9 +1104,19 @@ public final class AppRunner {
         updateOrientation();
         exitWhenLast();
     }
-    /** The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come. */
+    /**
+     * The app ends with its last activity, unless one it started just before (finish(); startActivity(...)) is still to come.
+     * The user's Back ends it on the main loop's next turn; a finish of the app's own waits a second for an activity it starts
+     * a little after: on Android the process lives on when its last activity finishes, and QQ's splash screen finishes and
+     * its router starts the sign-in screen 100 ms later, from a message of its own -- the app had ended by then (report #104).
+     */
+    private static long sBackAt;
+    private static final long EXIT_GRACE_MS = 1000;
     private static void exitWhenLast() {
-        if (sStack.isEmpty()) sHandler.post(() -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } });
+        if (!sStack.isEmpty()) return;
+        Runnable exit = () -> { if (sStack.isEmpty()) { endPending(); Native.exit(); } };
+        if (SystemClock.uptimeMillis() - sBackAt < 500) sHandler.post(exit);
+        else sHandler.postDelayed(exit, EXIT_GRACE_MS);
     }
     /*
      * A finished activity whose place the one below took (finishNow): hidden at once, and stopped and destroyed once the one
@@ -1077,7 +1148,15 @@ public final class AppRunner {
     }
     /** The finished activities not stopped yet, stopped and destroyed now: before the app ends. */
     private static void endPending() { for (Runnable r : new ArrayList<>(sEnding)) r.run(); }
-    public static void finishAll() { sHandler.post(() -> { while (!sStack.isEmpty()) finishNow(top(), false); endPending(); }); }
+    public static void finishAll() {
+        sHandler.post(() -> {
+            // (a process started in the background for another app's request has no activity to end with: it ends now)
+            final boolean none = sStack.isEmpty();
+            while (!sStack.isEmpty()) finishNow(top(), false);
+            endPending();
+            if (none && sBackground) Native.exit();
+        });
+    }
     /*
      * Activity.finishAffinity(), as Android's ActivityStack.finishActivityAffinityLocked: the activity and those under it of
      * its task affinity (android:taskAffinity, the package's unless the manifest names another) go, together; those it
@@ -1124,10 +1203,9 @@ public final class AppRunner {
     }
 
     // ---- input from Megler
-    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory) */
+    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below) */
     private static void deliver(int[] ev) {
         int n = ev[0];
-        int gamepadAxes = 1 + 6 * n;
         for (int k = 0; k < n; k++) {
             int phase = ev[1 + 4 * k], id = ev[2 + 4 * k];
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
@@ -1143,30 +1221,12 @@ public final class AppRunner {
                 if (phase == 11) { Screen.changed(); continue; }
                 if (phase == 12) { Pickers.answered(id); continue; }
                 if (phase == 13) { memoryShort(id, ev[3 + 4 * k] != 0); continue; }
-                if (phase == 14) {
-                    long t = SystemClock.uptimeMillis();
-                    ViewRootDispatch.key(new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
-                            id, 0, 0, android.view.InputDevice.MEGLER_GAMEPAD_ID, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
-                    continue;
-                }
-                if (phase == 15) {
-                    final int end = gamepadAxes + android.view.InputDevice.MEGLER_GAMEPAD_AXES.length;
-                    if (end <= ev.length) ViewRoot.dispatchGeneric(MotionEvent.meglerGamepad(ev, gamepadAxes, SystemClock.uptimeMillis()));
-                    gamepadAxes = end;
-                    continue;
-                }
-                if (phase == 16) {
-                    android.hardware.input.InputManager.meglerGamepadChanged(id != 0);
-                    continue;
-                }
+                if (phase == 14) { PhoneSettings.input(); mouse(id, x, y); continue; }
+                if (phase == 15) { android.view.InputDevice.meglerDevicesChanged(); continue; }
+                if (phase == 16) { PhoneSettings.input(); joystick(id); continue; }
                 if (phase == 4) {
-                    long t = SystemClock.uptimeMillis();
-                    KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);
-                    // A media key (the phone's media controls send them) is the active media session's, as on Android;
-                    // with none, it is the window's like any other key.
                     PhoneSettings.input();
-                    if (android.media.session.MediaSession.meglerMediaKey(ke)) continue;
-                    if (!InputMethods.key(ke)) ViewRootDispatch.key(ke);
+                    key(id, ev[3 + 4 * k], ev[4 + 4 * k]);
                     continue;
                 }
                 // Use the arrival time, even when several events were queued
@@ -1184,6 +1244,218 @@ public final class AppRunner {
             }
         }
     }
+    /*
+     * A mouse over the window, from the shell (megler_mouse), in screen pixels: id's low four bits what it did -- 0 moved with
+     * no button down, 1 left the window, 2 its wheel turned, 3 its wheel turned sideways -- and the rest the wheel's notches
+     * in thousandths. As Android has a mouse: ACTION_HOVER_ENTER, ACTION_HOVER_MOVE and ACTION_HOVER_EXIT, and ACTION_SCROLL
+     * with AXIS_VSCROLL or AXIS_HSCROLL, of SOURCE_MOUSE, to the window (dispatchGenericMotionEvent), the view under the
+     * pointer first. A press and a drag come as a finger's, as before.
+     */
+    private static boolean sHovering;
+    /* The mouse's buttons held (MotionEvent.BUTTON_*), when they went down, where it was last; the keyboard's meta state of the last key. */
+    private static int sButtons, sKeyboardMeta;
+    private static long sMouseDownTime;
+    private static float sMouseX, sMouseY;
+    private static void mouse(int id, float x, float y) {
+        int what = id & 15;
+        float amount = (id >> 4) / 1000f;
+        if (what == 4) { mouseButtons(Math.round(amount), x, y); return; }
+        if (what == 2 || what == 3) {
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_SCROLL, x, y, sButtons, 0, sKeyboardMeta, what == 2 ? amount : 0f,
+                                                             what == 3 ? amount : 0f));
+            return;
+        }
+        if (what == 1) {
+            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_EXIT, x, y, 0, 0, sKeyboardMeta, 0f, 0f));
+            sHovering = false;
+            return;
+        }
+        if (what != 0) return;
+        hover(x, y);
+    }
+    private static void hover(float x, float y) {
+        sMouseX = x; sMouseY = y;
+        if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_ENTER, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+        sHovering = true;
+        ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+    }
+    /*
+     * The mouse's buttons are `buttons` now (MEGLER_MOUSE_BUTTONS), at (x, y), as Android's CursorInputMapper and InputDispatcher
+     * make a mouse's presses: each button released ACTION_BUTTON_RELEASE; the first of the primary, secondary and tertiary
+     * down ACTION_HOVER_EXIT and ACTION_DOWN, the last up ACTION_UP and hovering again, the same held a drag (ACTION_MOVE,
+     * batched as a finger's); each button pressed ACTION_BUTTON_PRESS -- every one of SOURCE_MOUSE and TOOL_TYPE_MOUSE, with
+     * the buttons held and the keyboard's meta state. Back and Forward are also KEYCODE_BACK (the app's Back, as the phone's)
+     * and KEYCODE_FORWARD. With the flag mouse-as-touch the primary button is a finger, as it was until 0.1.0.884.
+     */
+    private static final int POINTER_BUTTONS = MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY;
+    private static Boolean sMouseAsTouch;
+    private static void mouseButtons(int buttons, float x, float y) {
+        if (sMouseAsTouch == null) sMouseAsTouch = Native.flag("mouse-as-touch");
+        int was = sButtons;
+        sMouseX = x; sMouseY = y;
+        if (sMouseAsTouch) {
+            long now = SystemClock.uptimeMillis();
+            boolean down = (buttons & MotionEvent.BUTTON_PRIMARY) != 0, wasDown = (was & MotionEvent.BUTTON_PRIMARY) != 0;
+            sButtons = buttons;
+            if (down && !wasDown) { mouse(1, x, y); touch(0, MOUSE_FINGER, x, y, now); }
+            else if (down) touch(1, MOUSE_FINGER, x, y, now);
+            else if (wasDown) touch(2, MOUSE_FINGER, x, y, now);
+            return;
+        }
+        boolean wasDown = (was & POINTER_BUTTONS) != 0, down = (buttons & POINTER_BUTTONS) != 0;
+        if (buttons == was) {
+            if (down) mouseMoveBatched(x, y);
+            else hover(x, y);
+            return;
+        }
+        movesDispatched();
+        int state = was, meta = sKeyboardMeta;
+        for (int b = 1; b <= MotionEvent.BUTTON_FORWARD; b <<= 1) {
+            if ((was & b) == 0 || (buttons & b) != 0) continue;
+            state &= ~b;
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_BUTTON_RELEASE, x, y, state, b, meta, 0f, 0f));
+        }
+        if (down && !wasDown) {
+            if (sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_EXIT, x, y, was, 0, meta, 0f, 0f));
+            sHovering = false;
+            sMouseDownTime = SystemClock.uptimeMillis();
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_DOWN, x, y, buttons, 0, meta, 0f, 0f));
+        } else if (!down && wasDown) {
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_UP, x, y, buttons, 0, meta, 0f, 0f));
+        } else if (down) {
+            ViewRoot.dispatchTouch(MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_MOVE, x, y, buttons, 0, meta, 0f, 0f));
+        }
+        for (int b = 1; b <= MotionEvent.BUTTON_FORWARD; b <<= 1) {
+            if ((buttons & b) == 0 || (was & b) != 0) continue;
+            state |= b;
+            ViewRoot.dispatchGeneric(MotionEvent.meglerMouseAt(down ? sMouseDownTime : 0, MotionEvent.ACTION_BUTTON_PRESS, x, y, state, b, meta, 0f, 0f));
+        }
+        sButtons = buttons;
+        if (!down && wasDown) hover(x, y);
+        // The buttons Back and Forward are those keys too, as Android's mouse has them (CursorInputMapper's synthesizeButtonKeys).
+        int pressed = buttons & ~was, released = was & ~buttons;
+        if ((released & MotionEvent.BUTTON_BACK) != 0) back(0);
+        if ((pressed & MotionEvent.BUTTON_FORWARD) != 0) key(KeyEvent.KEYCODE_FORWARD, 1 | ((MOUSE_DEVICE + 1) << 8), meta);
+        if ((released & MotionEvent.BUTTON_FORWARD) != 0) key(KeyEvent.KEYCODE_FORWARD, (MOUSE_DEVICE + 1) << 8, meta);
+    }
+    /* The pointer id a mouse's press has as a finger (mouse-as-touch), and the mouse's device id (megler.h, MEGLER_DEVICE_ID_MOUSE). */
+    private static final int MOUSE_FINGER = 9, MOUSE_DEVICE = 3;
+    /* A drag of the mouse, batched as a finger's move is (moveBatched), the samples its history. */
+    private static void mouseMoveBatched(float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        if (sMoves != null && sMoves.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+            sMoves.meglerAddSample(now, new float[] { x }, new float[] { y });
+        } else {
+            movesDispatched();
+            sMoves = MotionEvent.meglerMouseAt(sMouseDownTime, MotionEvent.ACTION_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f);
+        }
+        if (!sMovesAsked) {
+            sMovesAsked = true;
+            android.view.Choreographer.getMainThreadInstance().postCallback(android.view.Choreographer.CALLBACK_INPUT, sMovesAtFrame, null);
+        }
+    }
+
+    /*
+     * A key (EV_KEY): `code` from device `xbits >> 8` minus one (the virtual keyboard's, -1, for megler_key's), down in bit 0,
+     * with the meta state `meta`; as Android's InputReader and InputDispatcher make one: the keys held are counted, so that a
+     * down while the key is down is its repeat (getRepeatCount, FLAG_LONG_PRESS at the first, the first down's time its down
+     * time), FLAG_FROM_SYSTEM, the device's source (a game controller's buttons SOURCE_GAMEPAD and a keyboard's). A media key is
+     * the active media session's; any other the window's, and a game controller's left unhandled falls back as Generic.kcm says.
+     */
+    private static final java.util.HashMap<Integer, long[]> sKeysDown = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, Integer> sFallbacks = new java.util.HashMap<>();
+    private static void key(int code, int xbits, int meta) {
+        boolean down = (xbits & 1) != 0;
+        int device = (xbits >>> 8) - 1;
+        if (device >= 0 && !android.view.InputDevice.meglerHas(device)) device = -1;
+        android.view.InputDevice dev = android.view.InputDevice.getDevice(device);
+        boolean gamepad = dev != null && dev.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD);
+        int source = gamepad ? android.view.InputDevice.SOURCE_GAMEPAD | android.view.InputDevice.SOURCE_KEYBOARD : android.view.InputDevice.SOURCE_KEYBOARD;
+        if (!gamepad) sKeyboardMeta = meta;
+        long t = SystemClock.uptimeMillis();
+        int held = (device << 16) ^ code;
+        long[] was = sKeysDown.get(held);
+        int repeat = 0, flags = KeyEvent.FLAG_FROM_SYSTEM;
+        long downTime = t;
+        if (down) {
+            if (was != null) { repeat = (int) ++was[1]; downTime = was[0]; if (repeat == 1) flags |= KeyEvent.FLAG_LONG_PRESS; }
+            else sKeysDown.put(held, new long[] { t, 0 });
+        } else {
+            if (was != null) downTime = was[0];
+            sKeysDown.remove(held);
+        }
+        KeyEvent ke = new KeyEvent(downTime, t, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, code, repeat, meta, device, 0, flags, source);
+        // A media key (the phone's media controls send them) is the active media session's, as on Android;
+        // with none, it is the window's like any other key.
+        if (android.media.session.MediaSession.meglerMediaKey(ke)) return;
+        if (InputMethods.key(ke)) return;
+        boolean handled = ViewRootDispatch.key(ke);
+        if (gamepad) fallback(ke, handled);
+    }
+    /*
+     * A game controller's button the app did not take, its fallback key instead, as Android's InputDispatcher asks the key map
+     * (Generic.kcm: A, C, X, Z and Start the D-pad's centre, B and Y Back, Select and Mode Menu) and sends it with
+     * FLAG_FALLBACK, down and up; Back as the phone's Back (back). Its up goes as the fallback's up, whatever the app does with it.
+     */
+    private static void fallback(KeyEvent e, boolean handled) {
+        int held = (e.getDeviceId() << 16) ^ e.getKeyCode();
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            if (handled || e.getRepeatCount() != 0 && !sFallbacks.containsKey(held)) return;
+            int to;
+            switch (e.getKeyCode()) {
+                case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_BUTTON_C: case KeyEvent.KEYCODE_BUTTON_X: case KeyEvent.KEYCODE_BUTTON_Z:
+                case KeyEvent.KEYCODE_BUTTON_START: to = KeyEvent.KEYCODE_DPAD_CENTER; break;
+                case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BUTTON_Y: to = KeyEvent.KEYCODE_BACK; break;
+                case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_BUTTON_MODE: to = KeyEvent.KEYCODE_MENU; break;
+                default: return;
+            }
+            sFallbacks.put(held, to);
+            if (to != KeyEvent.KEYCODE_BACK) ViewRootDispatch.key(fallbackOf(e, to));
+            return;
+        }
+        Integer to = sFallbacks.remove(held);
+        if (to == null) return;
+        if (to == KeyEvent.KEYCODE_BACK) back(0);
+        else ViewRootDispatch.key(fallbackOf(e, to));
+    }
+    private static KeyEvent fallbackOf(KeyEvent e, int code) {
+        return new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), code, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(), 0,
+                            e.getFlags() | KeyEvent.FLAG_FALLBACK, e.getSource());
+    }
+
+    /*
+     * A game controller's sticks, triggers and hat (EV_JOY), as they are now (Native.gamepadAxes, megler.h's MEGLER_AXIS_*
+     * order): ACTION_MOVE of SOURCE_JOYSTICK to the focused window, as Android sends a gamepad's axes -- each trigger as
+     * AXIS_LTRIGGER and AXIS_BRAKE, AXIS_RTRIGGER and AXIS_GAS, as Android's key layouts give both. One the app leaves
+     * unhandled moves as the D-pad's keys, the hat first, then the left stick past half way, as ViewRootImpl's
+     * SyntheticJoystickHandler makes them.
+     */
+    private static final int[] JOY_AXES = { MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ, MotionEvent.AXIS_LTRIGGER,
+        MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS };
+    private static final java.util.HashMap<Integer, int[]> sJoyDirections = new java.util.HashMap<>();
+    private static void joystick(int device) {
+        float[] a = Native.gamepadAxes(device);
+        if (a == null || a.length < 8 || !android.view.InputDevice.meglerHas(device)) return;
+        float[] v = { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[4], a[5] };
+        MotionEvent e = MotionEvent.meglerJoystick(device, JOY_AXES, v, v.length);
+        boolean handled = ViewRoot.dispatchGeneric(e);
+        int[] dir = sJoyDirections.get(device);
+        if (dir == null) sJoyDirections.put(device, dir = new int[2]);
+        int dx = handled ? 0 : direction(a[6]), dy = handled ? 0 : direction(a[7]);
+        if (!handled && dx == 0) dx = direction(a[0]);
+        if (!handled && dy == 0) dy = direction(a[1]);
+        dir[0] = synthDpad(device, dir[0], dx, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT);
+        dir[1] = synthDpad(device, dir[1], dy, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN);
+    }
+    private static int direction(float v) { return v >= 0.5f ? 1 : v <= -0.5f ? -1 : 0; }
+    private static int synthDpad(int device, int was, int now, int negative, int positive) {
+        if (was == now) return now;
+        long t = SystemClock.uptimeMillis();
+        int source = android.view.InputDevice.SOURCE_DPAD;
+        if (was != 0) ViewRootDispatch.key(new KeyEvent(t, t, KeyEvent.ACTION_UP, was < 0 ? negative : positive, 0, 0, device, 0, KeyEvent.FLAG_FALLBACK, source));
+        if (now != 0) ViewRootDispatch.key(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, now < 0 ? negative : positive, 0, 0, device, 0, KeyEvent.FLAG_FALLBACK, source));
+        return now;
+    }
     /** The screen's notch / home indicator areas and the keyboard, from the host. */
     private static void applyInsets() {
         int[] in = Native.insets();
@@ -1199,6 +1471,7 @@ public final class AppRunner {
      */
     private static boolean sBackLeaves;
     private static void back(int seq) {
+        sBackAt = SystemClock.uptimeMillis();
         int frames = ViewRoot.frameRequests();
         sBackLeaves = false;
         try {
@@ -1434,7 +1707,7 @@ public final class AppRunner {
     private static final Runnable sMovesAtFrame = () -> { sMovesAsked = false; movesDispatched(); };
 
     private static void moveBatched(long now) {
-        if (sMoves != null && sMoves.meglerSamePointers(ids, down)) {
+        if (sMoves != null && !sMoves.isFromSource(android.view.InputDevice.SOURCE_MOUSE) && sMoves.meglerSamePointers(ids, down)) {
             sMoves.meglerAddSample(now, xs, ys);
         } else {
             movesDispatched();
@@ -1454,5 +1727,12 @@ public final class AppRunner {
         ViewRoot.dispatchTouch(m);
     }
 
-    static final class ViewRootDispatch { static void key(KeyEvent e) { if (!ViewRoot.dispatchKey(e)) { Activity a = top(); if (a != null) a.dispatchKeyEvent(e); } } }
+    static final class ViewRootDispatch {
+        /** A key to the window keys go to, or to the top activity where no window took it: whether it was handled. */
+        static boolean key(KeyEvent e) {
+            if (ViewRoot.dispatchKey(e)) return true;
+            Activity a = top();
+            return a != null && a.dispatchKeyEvent(e);
+        }
+    }
 }

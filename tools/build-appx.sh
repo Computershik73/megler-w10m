@@ -422,8 +422,8 @@ TESTS="$ROOT/core/tests"
 # One newest-header time for the core and its tests: they include each other
 # (mg_diag.c the tests' header, the tests the core's).
 CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h' '*.inc')"
-CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")")
-[ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")")
+CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
+[ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 # SQLite is compiled into the core where its amalgamation is (build/sqlite/sqlite3.c: tools/sqlite-fetch.sh fetches it;
 # core/src/sqlite/mg_sqlite3.c includes it). Without it the package is built all the same, and a Java app that asks for
 # a database is told, once and in a sentence, that this build has none.
@@ -477,6 +477,14 @@ fi
 REPORT_BEFORE="$(cat "$AUTO_CONFIG/ReportBuild.h" 2> /dev/null || true)"
 python "$(w "$ROOT/tools/report-config.py")" "$(w "$AUTO_CONFIG/ReportBuild.h")" || exit 1
 [ "$(cat "$AUTO_CONFIG/ReportBuild.h")" != "$REPORT_BEFORE" ] && rm -f "$OBJ/shell/ReportConfig.obj"
+# Megler's own texts in every language it has (tools/strings-gen.py, from app/Megler/strings/*.json: docs/I18N.md), in a
+# header of this build's own that shell/Text.cpp alone includes: written only when a text changed, which compiles that one
+# file again.
+TEXT_BEFORE="$(stat -c %Y "$AUTO_CONFIG/TextData.h" 2> /dev/null || echo 0)"
+python "$(w "$ROOT/tools/strings-gen.py")" "$(w "$AUTO_CONFIG/TextData.h")" || exit 1
+[ "$(stat -c %Y "$AUTO_CONFIG/TextData.h")" != "$TEXT_BEFORE" ] && rm -f "$OBJ/shell/Text.obj"
+# (shell/ReportText.cpp, the report screens' table before it, is gone: an object of it left in the folder goes too.)
+rm -f "$OBJ/shell/ReportText.obj"
 SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" "/I$(w "$AUTO_CONFIG")"
              "/Fp$(w "$OBJ/shell/pch.pch")")
 # (Desktop: the shell loads the core's ELF before it calls it, shell/Platform.cpp. Xbox: it installs through the console's
@@ -548,7 +556,10 @@ if [ "$VS2017" = 1 ]; then
     { echo "compile failed: tools/vs2017/mg_vs2017_link.c" >&2; exit 1; }
   OBJS_W+=("$(w "$OBJ/vs2017/mg_vs2017_link.obj")")
 fi
-"$LINK" /nologo "${OBJS_W[@]}" "/OUT:$(w "$BUILD/link/Megler.exe")" "/PDB:$(w "$BUILD/link/Megler.pdb")" \
+# (The objects are named in a response file: with libxaac's (core/src/xaac) the command line would be longer than
+# Windows takes.)
+for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rsp"
+"$LINK" /nologo "@$(w "$BUILD/link/objects.rsp")" "/OUT:$(w "$BUILD/link/Megler.exe")" "/PDB:$(w "$BUILD/link/Megler.pdb")" \
   "/MAP:$(w "$BUILD/link/Megler.map")" ${ORDER[@]+"${ORDER[@]}"} /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO \
   /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
@@ -796,8 +807,10 @@ if [ "$JAVA" = 1 ]; then
     cp "$ROOT/build/guest/java/$app.apk" "$STAGE/demo/"
   done
   echo "    demo: hello.apk, demos.apk, gl.apk, data.apk, network.apk, webview.apk (Java)"
-  for need in framework/core-oj.dex framework/megler-framework.dex framework/framework-res.apk lib/libjavacore.so; do
-    [ -f "$STAGE/android/$need" ] || echo "    WARNING: no android/$need in the package: a Java app will not start, or will start bare" >&2
+  # (Refused, not warned of: 0.1.0.880's x64, x86 and Xbox packages were made where build/android9/lib-<abi> was not
+  # linked, with no libjavacore.so or libopenjdk.so, and every Java app on them ended at java.io.File's initialiser.)
+  for need in framework/core-oj.dex framework/megler-framework.dex framework/framework-res.apk lib/libnativehelper.so lib/libjavacore.so lib/libopenjdk.so; do
+    [ -f "$STAGE/android/$need" ] || { echo "--java: no android/$need in the package: no Java app would start (build/android9/lib-$ABI: tools/android9-natives.sh $ABI)" >&2; exit 1; }
   done
 fi
 # Android's own Settings (AOSP 9's, as Google's emulator image has it: tools/android9-unpack.sh settings), which Megler

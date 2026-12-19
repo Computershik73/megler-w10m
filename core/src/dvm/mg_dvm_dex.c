@@ -118,7 +118,7 @@ static mg_dvm_dex *dex_header(const u8 *b, size_t size, const char *label, bool 
         || !table_fits(d->size, d->field_off, d->nfield, 8) || !table_fits(d->size, d->meth_off, d->nmeth, 8) || !table_fits(d->size, d->cls_off, d->ncls, 32)
         || d->ntype > 0x10000 || d->nproto > 0x10000) {
         mg_warn("dvm: %s: a table lies outside the file", label);
-        free(d);
+        mg_dvm_meta_free_kind(d, sizeof(*d), DVM_META_DEX);
         return NULL;
     }
     d->checksum = mg_dvm_rd32(b + 8);
@@ -126,14 +126,45 @@ static mg_dvm_dex *dex_header(const u8 *b, size_t size, const char *label, bool 
     return d;
 }
 
-/* What each index resolved to, filled as code first uses it. */
+/* The bytes of the caches' tables and pages (mg_dvm_dex_cache_bytes). */
+static volatile i32 g_cache_bytes;
+
+u64 mg_dvm_dex_cache_bytes(void) { return (u64)(u32)g_cache_bytes; }
+
+/* A table of a cache of `n` slots: a page's address for each DVM_CACHE_PAGE of them, NULL until the page is made. */
+static void *volatile *volatile *cache_table(u32 n)
+{
+    const size_t bytes = sizeof(void *) * ((size_t)(n >> DVM_CACHE_SHIFT) + 1);
+    mg_atomic_add(&g_cache_bytes, (i32)((bytes + 15) & ~(size_t)15));
+    return (void *volatile *volatile *)mg_dvm_meta_alloc_kind(bytes, DVM_META_DEX);
+}
+
+/* What each index resolved to, filled as code first uses it (mg_dvm_internal.h, "in pages"). */
 static void dex_caches(mg_dvm_dex *d)
 {
-    d->tcache = (mg_dvm_class *volatile *)mg_dvm_meta_alloc_kind(sizeof(void *) * (d->ntype + 1), DVM_META_DEX);
-    d->mcache = (mg_dvm_method *volatile *)mg_dvm_meta_alloc_kind(sizeof(void *) * (d->nmeth + 1), DVM_META_DEX);
-    d->fcache = (mg_dvm_field *volatile *)mg_dvm_meta_alloc_kind(sizeof(void *) * (d->nfield + 1), DVM_META_DEX);
-    d->scache = (mg_jobj *volatile *)mg_dvm_meta_alloc_kind(sizeof(void *) * (d->nstr + 1), DVM_META_DEX);
-    d->pcache = (const char *volatile *)mg_dvm_meta_alloc_kind(sizeof(void *) * (d->nproto + 1), DVM_META_DEX);
+    d->tcache = cache_table(d->ntype);
+    d->mcache = cache_table(d->nmeth);
+    d->fcache = cache_table(d->nfield);
+    d->scache = cache_table(d->nstr);
+    d->pcache = cache_table(d->nproto);
+}
+
+void mg_dvm_cache_put(void *volatile *volatile *table, u32 idx, const void *v)
+{
+    void *volatile *page = table[idx >> DVM_CACHE_SHIFT];
+    if (!page) {
+        /* (Zero, as the runtime's memory is: published whole by the exchange. Two threads may make one at once: the second's goes back.) */
+        const size_t bytes = sizeof(void *) * DVM_CACHE_PAGE;
+        void *made = mg_dvm_meta_alloc_kind(bytes, DVM_META_DEX);
+        page = (void *volatile *)mg_atomic_cas_ptr((void *volatile *)&table[idx >> DVM_CACHE_SHIFT], NULL, made);
+        if (page) {
+            mg_dvm_meta_free_kind(made, bytes, DVM_META_DEX);
+        } else {
+            page = (void *volatile *)made;
+            mg_atomic_add(&g_cache_bytes, (i32)bytes);
+        }
+    }
+    page[idx & (DVM_CACHE_PAGE - 1)] = (void *)v;
 }
 
 mg_dvm_dex *mg_dvm_dex_open(const u8 *b, size_t size, const char *label)
@@ -241,7 +272,7 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d)
  * dex-whole-views keeps every file whole; dex-code-out leaves out what the host can of any (the tests).
  */
 static volatile i32 g_code_out = -1;   /* -1 as the host is; 0 never; 1 wherever the host can */
-static mg_lock g_code_lock = MG_LOCK_INIT;
+static mg_lock g_code_lock = MG_LOCK_NAMED("the DEX code's lock");
 static u64 g_code_left_out, g_code_copied;
 static u32 g_code_files;
 #define CODE_OUT_LEAST ((u32)1 << 20)
@@ -572,8 +603,9 @@ const u8 *mg_dvm_dex_code(mg_dvm_dex *d, u32 off, char *why, size_t why_size)
 const u8 *mg_dvm_code_end(const mg_dvm_method *m)
 {
     const mg_dvm_dex *d = m->cls ? m->cls->dex : NULL;
-    if (d && d->hole_hi && m->code) return m->code + mg_dvm_rd32(m->code - 4);
-    return d && d->b ? d->b + d->size : m->code;
+    const u8 *code = mg_dvm_code_item(m);
+    if (d && d->hole_hi && code) return code + mg_dvm_rd32(code - 4);
+    return d && d->b ? d->b + d->size : code;
 }
 
 /*
@@ -760,7 +792,7 @@ const char *mg_dvm_dex_proto_sig(mg_dvm_dex *d, u32 proto)
     size_t len, k = 0;
     char *text;
     if (proto >= d->nproto) return mg_dvm_intern("()V");
-    sig = d->pcache[proto];
+    sig = mg_dvm_cached_proto(d, proto);
     if (sig) return sig;
     p = d->b + d->proto_off + 12 * proto;
     ret = mg_dvm_dex_type(d, mg_dvm_rd32(p + 4));
@@ -784,7 +816,7 @@ const char *mg_dvm_dex_proto_sig(mg_dvm_dex *d, u32 proto)
     memcpy(text + k, ret, strlen(ret) + 1);
     sig = mg_dvm_intern(text);
     free(text);
-    d->pcache[proto] = sig;
+    mg_dvm_cache_put(d->pcache, proto, sig);
     return sig;
 }
 
@@ -808,9 +840,9 @@ int mg_dvm_dex_line(const mg_dvm_method *m, u32 pc)
     const u8 *p, *end;
     u32 debug, nparams, i, addr = 0;
     i32 line, best;
-    if (!m || !m->code || !m->cls->dex) return -1;
+    if (!m || !mg_dvm_code_item(m) || !m->cls->dex) return -1;
     d = m->cls->dex;
-    debug = mg_dvm_rd32(m->code + 8);
+    debug = mg_dvm_rd32(mg_dvm_code_item(m) + 8);
     if (!debug || debug >= d->size || mg_dvm_dex_in_hole(d, debug)) return -1;
     p = d->b + debug;
     end = d->b + d->size;
@@ -843,12 +875,134 @@ int mg_dvm_dex_line(const mg_dvm_method *m, u32 pc)
 }
 
 /*
+ * The runtime's tables -- its classes, their methods, fields and vtables, the DEX files' caches and the code copied out of
+ * them, the names -- are made as classes are linked and kept for good; in a 32-bit process they are laid end to end in
+ * chunks of their own, 1 MB each, not in the host's heap. There they were 120 MB of Facebook's process after two minutes of
+ * its feed (HP Elite x3, 0.1.0.878), among the app's malloc's blocks, which came and went at 110 MB every ten seconds: the
+ * heap's segments of 1 MB, which it never gives back, held both, and its 305 of them packed the bottom of the addresses and
+ * ate the largest free stretch from below. A chunk goes where the smallest free stretch holds it, the largest left out
+ * (mg_mem_alloc_fit), as the Java heap's arenas do, and where Windows puts it only when nothing smaller does; what is laid in
+ * it has no heap's header and rounding (16 bytes' alignment). Two chunks are being filled, one for what is under 16 KB and
+ * one for what is bigger -- what is left of the bigger one's chunk goes to the smaller ones when it is set aside --, and what
+ * is over 512 KB is the heap's as before. What is given back of a chunk (a DEX file's header read for its names alone, a
+ * class that failed to link) stays the chunk's; what is given back again and again (the pools of class names, freed as
+ * their files are viewed) is never laid there. On a 64-bit host, or under the flag tables-in-heap, all of it is the heap's.
+ */
+#define META_CHUNK ((size_t)1 << 20)
+#define META_BIG ((size_t)16 << 10)
+#define META_MOST ((size_t)512 << 10)
+static mg_lock g_meta_lock = MG_LOCK_NAMED("the DEX tables' lock");
+static u8 *g_meta_at[2], *g_meta_end[2];          /* being filled: [0] for what is under META_BIG, [1] for the rest */
+static u8 **g_meta_chunks;                         /* every chunk, sorted by address (mg_dvm_meta_chunk_at) */
+static u32 g_meta_nchunks, g_meta_chunks_cap, g_meta_fitted;
+static volatile i32 g_meta_on = -1;
+
+const char *megler_data_dir(void);
+
+/* (Decided once the data folder, with its flags, is known; until then, as on a 32-bit host by default.) */
+static bool meta_chunks_on(void)
+{
+    if (g_meta_on < 0) {
+        if (sizeof(void *) != 4) mg_atomic_xchg(&g_meta_on, 0);
+        else if (!megler_data_dir()[0]) return true;
+        else mg_atomic_xchg(&g_meta_on, mg_flag("tables-in-heap") ? 0 : 1);
+    }
+    return g_meta_on > 0;
+}
+
+/* A new chunk, into the sorted list: NULL where the host had no room (with the lock held). */
+static u8 *meta_chunk_new(void)
+{
+    u8 *c;
+    bool fitted = true;
+    u32 at;
+    if (g_meta_nchunks == g_meta_chunks_cap) {
+        u32 cap = g_meta_chunks_cap ? g_meta_chunks_cap * 2 : 64;
+        u8 **grown = (u8 **)realloc(g_meta_chunks, sizeof(*grown) * cap);
+        if (!grown) return NULL;
+        g_meta_chunks = grown;
+        g_meta_chunks_cap = cap;
+    }
+    c = (u8 *)mg_mem_alloc_fit(META_CHUNK, false);
+    if (!c) {
+        fitted = false;
+        c = (u8 *)mg_mem_alloc(META_CHUNK);
+    }
+    /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
+    if (!c && mg_host_reserve_free_for(META_CHUNK, "a chunk of the runtime's tables that found no room")) c = (u8 *)mg_mem_alloc(META_CHUNK);
+    if (!c) return NULL;
+    for (at = g_meta_nchunks; at > 0 && g_meta_chunks[at - 1] > c; at--) g_meta_chunks[at] = g_meta_chunks[at - 1];
+    g_meta_chunks[at] = c;
+    g_meta_nchunks++;
+    if (fitted) g_meta_fitted++;
+    return c;
+}
+
+/* `size` bytes of a chunk, zero (a chunk's memory is the host's zero pages, never handed out twice); NULL where there was none. */
+static void *meta_chunk_alloc(size_t size)
+{
+    const int k = size >= META_BIG ? 1 : 0;
+    u8 *p = NULL, *c;
+    size = (size + 15) & ~(size_t)15;
+    mg_lock_acquire(&g_meta_lock);
+    if (g_meta_at[k] && (size_t)(g_meta_end[k] - g_meta_at[k]) >= size) {
+        p = g_meta_at[k];
+        g_meta_at[k] += size;
+    } else if (k && g_meta_at[0] && (size_t)(g_meta_end[0] - g_meta_at[0]) >= size) {
+        p = g_meta_at[0];
+        g_meta_at[0] += size;
+    } else if ((c = meta_chunk_new()) != NULL) {
+        /* (The bigger ones' chunk set aside: what is left of it goes to the smaller ones, where that is more than theirs.) */
+        if (k && g_meta_at[1] && g_meta_end[1] - g_meta_at[1] > (g_meta_at[0] ? g_meta_end[0] - g_meta_at[0] : 0)) {
+            g_meta_at[0] = g_meta_at[1];
+            g_meta_end[0] = g_meta_end[1];
+        }
+        g_meta_at[k] = c + size;
+        g_meta_end[k] = c + META_CHUNK;
+        p = c;
+    }
+    mg_lock_release(&g_meta_lock);
+    return p;
+}
+
+bool mg_dvm_meta_chunk_at(const void *p)
+{
+    u32 lo = 0, hi;
+    bool found = false;
+    mg_lock_acquire(&g_meta_lock);
+    hi = g_meta_nchunks;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if ((mg_addr)g_meta_chunks[mid] <= (mg_addr)p) lo = mid + 1;
+        else hi = mid;
+    }
+    found = lo > 0 && (mg_addr)p - (mg_addr)g_meta_chunks[lo - 1] < META_CHUNK;
+    mg_lock_release(&g_meta_lock);
+    return found;
+}
+
+u32 mg_dvm_meta_chunks(u32 *fitted)
+{
+    u32 n;
+    mg_lock_acquire(&g_meta_lock);
+    n = g_meta_nchunks;
+    if (fitted) *fitted = g_meta_fitted;
+    mg_lock_release(&g_meta_lock);
+    return n;
+}
+
+void mg_dvm_meta_release(void *p)
+{
+    if (p && !mg_dvm_meta_chunk_at(p)) free(p);
+}
+
+/*
  * Names -- of classes, methods, fields, signatures, each interned once (mg_dvm_intern) -- are many and small and kept for good:
  * laid end to end in blocks of 256 KB, without the heap's header and rounding of each, and counted by the block. Over an app
- * like avito they were some 35 MB, a million of them.
+ * like avito they were some 35 MB, a million of them. (A block is one of the runtime's tables', above, where those have chunks.)
  */
 #define NAME_BLOCK ((size_t)256 << 10)
-static mg_lock g_name_lock = MG_LOCK_INIT;
+static mg_lock g_name_lock = MG_LOCK_NAMED("the DEX names' lock");
 static u8 *g_name_at, *g_name_end;
 
 static void *name_alloc(size_t size)
@@ -857,7 +1011,8 @@ static void *name_alloc(size_t size)
     size = (size + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
     mg_lock_acquire(&g_name_lock);
     if (!g_name_at || (size_t)(g_name_end - g_name_at) < size) {
-        g_name_at = (u8 *)mg_alloc(NAME_BLOCK);
+        g_name_at = meta_chunks_on() ? (u8 *)meta_chunk_alloc(NAME_BLOCK) : NULL;
+        if (!g_name_at) g_name_at = (u8 *)mg_alloc(NAME_BLOCK);
         g_name_end = g_name_at + NAME_BLOCK;
         mg_atomic_add(&g_dvm.meta_units, (i32)(NAME_BLOCK >> 4));
         mg_atomic_add(&g_dvm.meta_kind_units[DVM_META_NAME], (i32)(NAME_BLOCK >> 4));
@@ -873,16 +1028,19 @@ void mg_dvm_meta_free_kind(void *p, size_t size, int kind)
     i32 units = (i32)((size + 15) >> 4);
     mg_atomic_add(&g_dvm.meta_units, -units);
     mg_atomic_add(&g_dvm.meta_kind_units[kind & 7], -units);
-    free(p);
+    mg_dvm_meta_release(p);
 }
 
 void *mg_dvm_meta_alloc_kind(size_t size, int kind)
 {
     i32 units = (i32)((size + 15) >> 4);
+    void *p = NULL;
     if (kind == DVM_META_NAME && size <= 1024) return name_alloc(size);
     mg_atomic_add(&g_dvm.meta_units, units);
     mg_atomic_add(&g_dvm.meta_kind_units[kind & 7], units);
-    return mg_alloc(size);
+    /* (In the runtime's own chunks, above: not the pools of names, which go as their files are viewed, nor what is over 512 KB.) */
+    if (kind != DVM_META_POOL && size && size <= META_MOST && meta_chunks_on()) p = meta_chunk_alloc(size);
+    return p ? p : mg_alloc(size);
 }
 
 void *mg_dvm_meta_alloc(size_t size) { return mg_dvm_meta_alloc_kind(size, DVM_META_OTHER); }

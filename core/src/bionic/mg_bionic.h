@@ -200,8 +200,10 @@ typedef struct mg_gthread {
     char name[32];
     void *stack_lo, *stack_hi;
     void *cleanup;                     /* __pthread_cleanup_push's chain */
+    /* Its alternate signal stack (sigaltstack; NULL for none), and how many of its handlers run there now (mg_libc_misc.c). */
     void *altstack_sp;
     u32 altstack_size;
+    volatile i32 altstack_in;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
     volatile i32 sig_pending;          /* bit n-1: signal n is waiting for its handler */
     u32 sig_blocked;                   /* the thread's signal mask */
@@ -212,6 +214,9 @@ typedef struct mg_gthread {
     volatile i32 sig_handled;          /* how many handlers have run on it */
     volatile i32 sig_unrestarted;      /* how many of them did not ask for SA_RESTART: a wait for a socket they cut short ends with EINTR */
     volatile i32 *volatile sig_wait_addr;  /* the word the thread is waiting on, while it is */
+    /* The last undefined instruction whose SIGILL went to the app's plain handler (mg_signal_illegal): where, and the stack
+       pointer the handler was given -- the handler come back to it with that stack has not moved the thread on. */
+    mg_addr sigill_pc, sigill_sp;
     mg_cond *volatile sig_wait_cond;   /* or the condition */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
@@ -227,6 +232,10 @@ typedef struct mg_gthread {
     volatile i32 breakpoints;
     /* Its Android nice value, -20 (most urgent) to 19, as setpriority or Process.setThreadPriority set it (mg_gthread_set_nice). */
     volatile i32 nice;
+    /* How long it waited for the threads' lock to take its id, and where the thread that held it then had taken it (the
+       census of thread starts, mg_dvm_thread_starts_say); 0 and NULL for no wait. */
+    u64 tid_waited_ns;
+    const char *tid_waited_for;
     /*
      * The end of the process whose code it runs (mg_bionic_end_process): scope_now is its linker scope as it is at each moment
      * (mg_ld_scope_ptr, the thread's own variable, which a native method's call changes), park says the thread is to stop
@@ -247,8 +256,13 @@ mg_gthread *mg_gthread_self(void);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);
+/* tkill's and tgkill's: `sig` sent to the live thread of id `tid` as pthread_kill sends it (mg_signal_send); 0 or an errno
+   (ESRCH where no thread has that id). */
+int mg_gthread_signal_tid(i32 tid, int sig);
 /* The host thread of the live guest thread whose gettid() is `tid`, or NULL (its processor time, mg_libc_time.c). */
 mg_thread *mg_gthread_host_of_tid(i32 tid);
+/* The name and id of the live guest thread on host thread `h` (compared, never read); false for none. */
+bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid);
 /* The host's hardware breakpoints given to the caller and every live guest thread (a library left as the file has it). */
 void mg_gthreads_arm_breakpoints(void);
 /*
@@ -256,6 +270,13 @@ void mg_gthreads_arm_breakpoints(void);
  * and Process.setThreadPriority set. `t` the caller's own or another's (one whose host thread is gone is only noted).
  */
 void mg_gthread_set_nice(mg_gthread *t, int nice);
+/* The host's level (mg_thread_set_priority) for a nice value of the thread whose host thread is `host` (mg_bionic.c says how). */
+int mg_gthread_level_of_nice(const mg_thread *host, int nice);
+/* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host). */
+void mg_gthread_set_ui(mg_gthread *t);
+/* The same for the guest thread whose host thread is `h` (false where it is none's); its nice value, or `none`. */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
+int mg_gthread_nice_of_host(mg_thread *h, int none);
 /* The thread of the caller feeds an audio track: it has an audio thread's priority from now on, unless it asked for more. */
 void mg_gthread_feeds_audio(void);
 /*
@@ -290,6 +311,9 @@ MG_HOSTCB void mg_signals_check(void);
 bool mg_mmap_writable(void *p, size_t n);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
+/* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
+   says to go on there. */
+bool mg_signal_illegal(mg_fault *f);
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
@@ -310,6 +334,22 @@ void mg_fd_signals_changed(void);
 int mg_fd_signalfd4(int fd, const void *mask, size_t size, int flags);
 /* mg_futex_wait for a guest thread: a signal for it ends the wait, and its handler has run by the time this returns. */
 bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
+/*
+ * mg_gwait, `what` the wait is said to be to the main thread's samples (mg_thread_wait_say; drivers/mg_java.c, "hot: the main
+ * thread in native methods"): "the app's pthread mutex", "an ALooper's poll" -- a string that lives as long as the process.
+ * mg_gwait's own are "a futex word".
+ */
+bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what);
+/*
+ * sched_yield, by its function or its number: the host's yield, each call counted -- on the thread of the runtime's that
+ * makes it (mg_dvm_thread.yields) and for the process (mg_g_yields) -- for the main thread's census (drivers/mg_java.c): a
+ * lock of the app's own that spins and yields between its looks is the app's code to the samples, and a yield on Windows
+ * gives the core only to a thread ready on the same processor.
+ */
+void mg_g_sched_yield(void);
+/* getcpu(2): the processor the thread runs on (mg_cpu_current) and node 0, each where its pointer is not NULL. */
+long mg_g_getcpu(u32 *cpu, u32 *node);
+u32 mg_g_yields(void);
 /* mg_sleep_ns likewise; the handlers run, and the sleep goes on for the time that is left. */
 void mg_gsleep(u64 ns);
 /* Whether the app's threads give way to the shell's (mg_thread_runs_app_code): off with the flag "normal-priority". */
@@ -583,6 +623,16 @@ extern volatile i32 mg_guest_exit_now;
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
+/*
+ * A fatal fault in guest code -- an illegal instruction (Chromium's IMMEDIATE_CRASH after its out-of-memory report), an
+ * access violation, a trap -- on a thread of such a process's own (one its native code made, or a Java thread its classes
+ * started) ends that process alone, as the kernel's signal ends it on Android, and abort() from its code likewise:
+ * mg_bionic_fault_process says that process's pid (0 for any other thread, whose fault ends the app as before), and the
+ * fault's handler (mg_core.c) sends the thread on to mg_bionic_fault_exit with 128 and the signal's number, which reports
+ * the end as exit does (mg_process_exit_hook, with the signal's number negated as the status) and never returns.
+ */
+int mg_bionic_fault_process(void);
+void mg_bionic_fault_exit(int status);
 /*
  * exit, _exit and exit_group (`how`) from code of no such process, before they end the app: the JNI layer's
  * (jni/mg_jni.c, mg_jni_exit_guard), which ends instead the native method's call they were made under where it is

@@ -414,7 +414,20 @@ static size_t put_adts(u8 *out, const u8 *frame, size_t n)
     return len;
 }
 
-static void test_sound(const char *dir, const char *file, const char *name, bool adts, int per_packet)
+/*
+ * `rms_low`..`rms_high`: how loud the tone's middle half is to come out. `flush_at`: that many packets first, then a flush
+ * and the whole stream from its start (0: none), as a player that seeks back or loops does.
+ */
+static void test_sound_flushed(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high,
+                               int flush_at);
+
+static void test_sound(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high)
+{
+    test_sound_flushed(dir, file, name, adts, per_packet, rms_low, rms_high, 0);
+}
+
+static void test_sound_flushed(const char *dir, const char *file, const char *name, bool adts, int per_packet, double rms_low, double rms_high,
+                               int flush_at)
 {
     stream s;
     mg_mcodec *c;
@@ -440,6 +453,15 @@ static void test_sound(const char *dir, const char *file, const char *name, bool
     if (!adts && s.ncsd) csd[0] = s.csd[0].data, size[0] = s.csd[0].size;
     /* MP3 is configured with no rate or channels: its first frame says them. */
     CHECK(c && mg_mcodec_configure(c, 0, 0, per_packet == 1152 ? 0 : s.rate, per_packet == 1152 ? 0 : s.channels, csd, size));
+    if (c && flush_at > 0) {
+        u8 *pk;
+        size_t bytes;
+        for (i = 0; i < flush_at && i < s.nsamples; i++) {
+            mg_mcodec_decode(c, s.samples[i].data, s.samples[i].size, s.samples[i].time_us, 0);
+            while ((pk = mg_mcodec_next_pcm(c, info, &bytes)) != NULL) free(pk);
+        }
+        mg_mcodec_flush(c);
+    }
     for (i = 0; c && i < s.nsamples; i++) {
         const record *r = &s.samples[i];
         u8 *pk;
@@ -488,7 +510,7 @@ static void test_sound(const char *dir, const char *file, const char *name, bool
         CHECK(rate == 44100 && channels == 2 && timed);
         /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS.) */
         CHECK(hz > 437 && hz < 443);
-        CHECK(rms > 6500 && rms < 10000);
+        CHECK(rms > rms_low && rms < rms_high);
     }
     free(pcm);
     mg_mcodec_destroy(c);
@@ -793,9 +815,18 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
     test_size_change(streams);
     test_pictures(streams, "hevc.mgau", "H.265");
     test_pictures(streams, "hevc10.mgau", "H.265 Main 10");
-    test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024);
-    test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024);
-    test_sound(streams, "mp3.mgau", "MP3, configured without its rate or channels", false, 1152);
+    test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024, 6500, 10000);
+    test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024, 6500, 10000);
+    test_sound(streams, "mp3.mgau", "MP3, configured without its rate or channels", false, 1152, 6500, 10000);
+    /*
+     * xHE-AAC, which Windows' decoder does not decode: libxaac's in the core (xaac/mg_xaac.h), whatever the host. Frames of
+     * 2048 (a 1024-sample core with 2:1 eSBR). The same 8192-RMS tone, with the stream's MPEG-D DRC applied as Android's
+     * defaults ask (loudness normalized to -16 dB, "limited playback range"): about 1960 RMS, as libxaac's own test decoder
+     * gives with -target_loudness:-16 -effect:3; 8100 would be the tone without its DRC.
+     */
+    test_sound(streams, "xhe.mgau", "xHE-AAC (USAC) with MPEG-D DRC, by libxaac", false, 2048, 1500, 2600);
+    /* (And again after a flush halfway: until 0.1.0.875 every unit after one failed, and the sound went on as silence.) */
+    test_sound_flushed(streams, "xhe.mgau", "xHE-AAC after a flush halfway", false, 2048, 1500, 2600, 11);
     test_together(streams);
     mg_java_media_set_host(NULL);
     *checks += g_checks;

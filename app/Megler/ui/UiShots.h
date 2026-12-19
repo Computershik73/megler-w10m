@@ -18,6 +18,8 @@
 //   ui-rescan-library       the library rescanned (Settings › Apps' Storage › Rescan the Library): the installed apps it lacks added
 //   ui-uninstall-<package>  that app's package uninstalled, as its page's Uninstall does once asked (its APK into the library first)
 //   ui-probe-breakpoints    whether the system stops a thread at a hardware breakpoint (megler_probe_breakpoints), in the log
+//   ui-checks-probe-<name>  the Device tab's probe started, as its button starts it: megler-probe.log and megler-probe-steps.log
+//                           (the latter written out before each step: the flag probe-cube's draws, which may hang the device)
 //   ui-type-<text>          the text typed into the running app's field being edited, each '_' a space (a flag's name has
 //                           none) and %XX a byte of its UTF-8, as in a URL, for what a name cannot hold (/ : ? *) and '_'
 //                           (%5F): ui-type-never_gonna, ui-type-browserbench.org%2FSpeedometer3.1 (megler_text_commit,

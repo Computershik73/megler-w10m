@@ -707,7 +707,13 @@ public class Resources {
 
     // ---- values
     private TypedValue value(int id) { TypedValue v = new TypedValue(); getValue(id, v, true); return v; }
-    public CharSequence getText(int id) {
+    /*
+     * Each public entry point of a text, a plural and an array goes to these private ones, as Android's to its ResourcesImpl, and
+     * never through another public method an app may override: WeChat 8.0.42's Resources (hy3.e) overrides getTextArray to
+     * call getStringArray, which called getTextArray back, and its main thread ended on a StackOverflowError (issue #79).
+     */
+    public CharSequence getText(int id) { return textOf(id); }
+    private CharSequence textOf(int id) {
         TypedValue v = value(id);
         if (v.type == TypedValue.TYPE_STRING) return v.string;
         CharSequence s = v.coerceToString();
@@ -719,7 +725,7 @@ public class Resources {
     public String getString(int id, Object... args) { return String.format(mResourcesImpl.mConfiguration.locale, getString(id), args); }
     public CharSequence getQuantityText(int id, int quantity) {
         Bag b = meglerBag(id);
-        if (b == null) return getText(id);
+        if (b == null) return textOf(id);
         int key = quantity == 1 ? 0x01000006 : quantity == 0 ? 0x01000005 : 0x01000004;
         int i = b.indexOf(key);
         if (i < 0) i = b.indexOf(0x01000004);
@@ -729,19 +735,20 @@ public class Resources {
     }
     private CharSequence itemText(Bag b, int i) {
         if (b.types[i] == TypedValue.TYPE_STRING) return b.strings[i];
-        if (b.types[i] == TypedValue.TYPE_REFERENCE) return getText(b.data[i]);
+        if (b.types[i] == TypedValue.TYPE_REFERENCE) return textOf(b.data[i]);
         return TypedValue.coerceToString(b.types[i], b.data[i]);
     }
     public String getQuantityString(int id, int quantity) { return getQuantityText(id, quantity).toString(); }
     public String getQuantityString(int id, int quantity, Object... args) { return String.format(mResourcesImpl.mConfiguration.locale, getQuantityString(id, quantity), args); }
-    public CharSequence[] getTextArray(int id) {
+    public CharSequence[] getTextArray(int id) { return textArrayOf(id); }
+    private CharSequence[] textArrayOf(int id) {
         Bag b = meglerBag(id);
         if (b == null) throw new NotFoundException("Text array resource ID #0x" + Integer.toHexString(id));
         CharSequence[] r = new CharSequence[b.n];
         for (int i = 0; i < b.n; i++) r[i] = itemText(b, i);
         return r;
     }
-    public String[] getStringArray(int id) { CharSequence[] t = getTextArray(id); String[] r = new String[t.length]; for (int i = 0; i < t.length; i++) r[i] = t[i] == null ? null : t[i].toString(); return r; }
+    public String[] getStringArray(int id) { CharSequence[] t = textArrayOf(id); String[] r = new String[t.length]; for (int i = 0; i < t.length; i++) r[i] = t[i] == null ? null : t[i].toString(); return r; }
     public int[] getIntArray(int id) {
         Bag b = meglerBag(id);
         if (b == null) throw new NotFoundException("Int array resource ID #0x" + Integer.toHexString(id));
@@ -892,6 +899,8 @@ public class Resources {
             XmlBlock.Parser p = new XmlBlock(meglerFile(path, id), path).newParser();
             p.mRes = this;
             p.meglerPlatform = (id >>> 24) == 1;
+            // (A shared library's XML names its own resources with package 0: the id its resources were given here.)
+            if ((id >>> 24) > 1) p.meglerPackageId = id >>> 24;
             return p;
         } catch (org.xmlpull.v1.XmlPullParserException e) { throw new NotFoundException(e.getMessage()); }
     }
@@ -954,9 +963,14 @@ public class Resources {
     public TypedArray obtainAttributes(android.util.AttributeSet set, int[] attrs) { return new Theme().obtainStyledAttributes(set, attrs, 0, 0, false); }
     public int getConfigurationChangesMegler() { return 0; }
 
-    /** A theme: attribute values from the styles applied to it, each later style overriding (or not, without force). */
+    /**
+     * A theme: attribute values from the styles applied to it, each later style overriding (or not, without force). Its values
+     * are read without a lock and changed under the theme's own, as Android's ThemeImpl changes them under its key: apps make
+     * themes on several threads, and one copied (setTo) while another thread applied a style to it threw
+     * ConcurrentModificationException from HashMap.putAll -- Instagram's main thread ended so at its tab buttons.
+     */
     public final class Theme {
-        final HashMap<Integer, TypedValue> mAttrs = new HashMap<>();
+        final java.util.concurrent.ConcurrentHashMap<Integer, TypedValue> mAttrs = new java.util.concurrent.ConcurrentHashMap<>();
         private int mKey;
         private final java.util.ArrayList<int[]> mApplied = new java.util.ArrayList<>();
         Theme() {}
@@ -965,6 +979,9 @@ public class Resources {
             if (resId == 0) return;
             Bag b = meglerBag(resId);
             if (b == null) return;
+            synchronized (this) { applyBag(resId, b, force); }
+        }
+        private void applyBag(int resId, Bag b, boolean force) {
             mApplied.add(new int[] { resId, force ? 1 : 0 });
             for (int i = 0; i < b.n; i++) {
                 if (!force && mAttrs.containsKey(b.keys[i])) continue;
@@ -974,12 +991,29 @@ public class Resources {
             }
             mKey = mKey * 31 + resId;
         }
-        public void setTo(Theme o) { mAttrs.clear(); mAttrs.putAll(o.mAttrs); mApplied.clear(); mApplied.addAll(o.mApplied); mKey = o.mKey; }
+        public void setTo(Theme o) {
+            if (o == this) return;
+            java.util.HashMap<Integer, TypedValue> attrs;
+            java.util.ArrayList<int[]> applied;
+            int key;
+            synchronized (o) {
+                attrs = new java.util.HashMap<>(o.mAttrs);
+                applied = new java.util.ArrayList<>(o.mApplied);
+                key = o.mKey;
+            }
+            synchronized (this) {
+                mAttrs.clear();
+                mAttrs.putAll(attrs);
+                mApplied.clear();
+                mApplied.addAll(applied);
+                mKey = key;
+            }
+        }
         /**
          * As Android's: the styles applied to the theme, in their order and with their force, applied again to its Resources as
          * they are now -- their configuration, and the implementation setImpl gave them. It did nothing.
          */
-        public void rebase() {
+        public synchronized void rebase() {
             java.util.ArrayList<int[]> applied = new java.util.ArrayList<>(mApplied);
             mAttrs.clear();
             mApplied.clear();

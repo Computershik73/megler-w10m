@@ -17,6 +17,12 @@ void mg_cpu_start(void);
 void mg_cpu_java_thread(mg_thread *host, void *dvm_thread);
 
 /*
+ * The app's main thread (drivers/mg_java.c, as its sampler begins to watch it): where its native code ran, said apart every
+ * window -- the modules its stopped pc was in (the app's libraries, Megler's own code, Windows'), and the places sampled most.
+ */
+void mg_cpu_main_thread(void *dvm_thread);
+
+/*
  * The steps of an app's start, each said once, on the thread that takes it (the app's main thread): the startup's line at the
  * first frame says when each came and how the time to it went.
  */

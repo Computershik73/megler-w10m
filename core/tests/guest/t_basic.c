@@ -55,6 +55,10 @@ int pthread_cond_broadcast(pthread_cond_t *);
 int pthread_key_create(pthread_key_t *, void (*)(void *));
 void *pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void *);
+int pthread_key_delete(pthread_key_t);
+char *initstate(unsigned, char *, size_t);
+char *setstate(char *);
+long random(void);
 int pthread_once(pthread_once_t *, void (*)(void));
 int gettid(void);
 int open(const char *, int, ...);
@@ -276,6 +280,87 @@ int t_threads(int threads, int n)
     }
     if (bad || g_once_runs != 1) return -100 - bad;
     return g_shared;
+}
+
+/*
+ * initstate and setstate (XMEye's libFunSDK.so imports them): an array seeded gives random()'s sequence from that seed,
+ * each call answers the array in use before, and an array taken up again goes on where it was left. 0 when so; otherwise
+ * which step found it otherwise.
+ */
+int t_initstate(void)
+{
+    static char a[64], b[64];
+    long x1, x2;
+    char *was;
+    if (initstate(5, a, 4) != 0) return 1;
+    if (!initstate(5, a, sizeof(a))) return 2;
+    x1 = random();
+    x2 = random();
+    initstate(5, a, sizeof(a));
+    if (random() != x1) return 3;
+    was = initstate(5, b, sizeof(b));
+    if (was != a || random() != x1) return 4;
+    if (setstate(a) != b || random() != x2) return 5;
+    return 0;
+}
+
+/*
+ * fdsan as Android 10's libc.so has it, found by dlsym as QQ Music's libfd_scan_setter.so finds it: the error level set and
+ * told back, a descriptor's owner tag taken only from the tag expected, the tag's parts, and a close with the tag. 0 when
+ * so; otherwise which step found it otherwise.
+ */
+int t_fdsan(void)
+{
+    void *libc = dlopen("libc.so", 0);
+    int (*set_level)(int), (*get_level)(void), (*close_tagged)(int, unsigned long long);
+    unsigned long long (*make)(unsigned, unsigned long long), (*owner)(int), (*value)(unsigned long long);
+    void (*exchange)(int, unsigned long long, unsigned long long);
+    const char *(*type)(unsigned long long);
+    unsigned long long tag;
+    int was, p[2];
+    if (!libc) return 1;
+    set_level = (int (*)(int))dlsym(libc, "android_fdsan_set_error_level");
+    get_level = (int (*)(void))dlsym(libc, "android_fdsan_get_error_level");
+    close_tagged = (int (*)(int, unsigned long long))dlsym(libc, "android_fdsan_close_with_tag");
+    make = (unsigned long long (*)(unsigned, unsigned long long))dlsym(libc, "android_fdsan_create_owner_tag");
+    owner = (unsigned long long (*)(int))dlsym(libc, "android_fdsan_get_owner_tag");
+    value = (unsigned long long (*)(unsigned long long))dlsym(libc, "android_fdsan_get_tag_value");
+    exchange = (void (*)(int, unsigned long long, unsigned long long))dlsym(libc, "android_fdsan_exchange_owner_tag");
+    type = (const char *(*)(unsigned long long))dlsym(libc, "android_fdsan_get_tag_type");
+    if (!set_level || !get_level || !close_tagged || !make || !owner || !value || !exchange || !type) return 2;
+    was = set_level(0);
+    if (get_level() != 0 || set_level(was) != 0 || get_level() != was) return 3;
+    tag = make(3, 0x1234);
+    if (tag != ((3ull << 56) | 0x1234) || value(tag) != 0x1234 || type(tag)[0] != 'u') return 4;
+    if (pipe(p) != 0) return 5;
+    if (owner(p[0]) != 0) return 6;
+    exchange(p[0], 0, tag);
+    exchange(p[0], 99, 7);
+    if (owner(p[0]) != tag) return 7;
+    if (close_tagged(p[0], tag) != 0 || owner(p[0]) != 0) return 8;
+    close(p[1]);
+    return 0;
+}
+
+/*
+ * A key as bionic makes it: its top bit set, and a value without it -- 0, the index alone -- no key, which
+ * pthread_setspecific and pthread_key_delete refuse with EINVAL (22) and pthread_getspecific answers NULL to, the made
+ * key's value untouched. 0 when so; otherwise which step found it otherwise.
+ */
+int t_key_flag(void)
+{
+    pthread_key_t k;
+    int bare, v = 7, w = 9;
+    if (pthread_key_create(&k, 0) != 0) return 1;
+    if (!((unsigned)k & 0x80000000u)) return 2;
+    bare = (int)((unsigned)k & 0x7FFFFFFFu);
+    if (pthread_setspecific(k, &v) != 0) return 3;
+    if (pthread_setspecific(bare, &w) != 22 || pthread_setspecific(0, &w) != 22) return 4;
+    if (pthread_getspecific(bare) != 0 || pthread_getspecific(0) != 0) return 5;
+    if (pthread_getspecific(k) != &v) return 6;
+    if (pthread_key_delete(bare) != 22) return 7;
+    if (pthread_key_delete(k) != 0) return 8;
+    return 0;
 }
 
 /*
@@ -561,6 +646,62 @@ int t_pause(void)
     if (r) return r;
     if (g_pause_said != -1 || g_pause_errno != 4 /* EINTR */) return 5;
     return g_pause_handled == 1 ? 0 : 6;
+}
+
+/*
+ * tkill and tgkill by a thread's id, as Mono stops a thread for its collector (Unity's libmono.so: tkill(tid, SIGPWR)): the
+ * handler runs on that thread, not on the caller's. 0, or: 1 nothing was set up, 2 the thread did not start, 3 tkill's
+ * handler ran on the wrong thread or not at all, 4 tgkill's, 5 tkill by its system call's number, 6 an id no thread has
+ * was not ESRCH.
+ */
+int tkill(int, int);
+int tgkill(int, int, int);
+int getpid(void);
+long syscall(long, ...);
+static volatile int g_tk_tid, g_tk_quit, g_tk_handled_on, g_tk_count;
+static void on_tk(int sig, void *info, void *context)
+{
+    (void)sig; (void)info; (void)context;
+    g_tk_handled_on = gettid();
+    g_tk_count++;
+}
+static void *tk_thread(void *arg)
+{
+    g_tk_tid = gettid();
+    while (!g_tk_quit) usleep(1000);
+    return arg;
+}
+static int tk_wait(int count)
+{
+    long until = now_ms() + 3000;
+    while (g_tk_count < count && now_ms() < until) usleep(1000);
+    return g_tk_count == count && g_tk_handled_on == g_tk_tid;
+}
+int t_tkill(void)
+{
+#if defined(__arm__) || defined(__i386__)
+    enum { NR_tkill = 238 };
+#elif defined(__x86_64__)
+    enum { NR_tkill = 200 };
+#else
+    enum { NR_tkill = 130 };
+#endif
+    t_sigaction on = T_SIGACTION(on_tk, 0, 4 | 0x10000000), was;
+    pthread_t t;
+    long until;
+    int r = 0;
+    g_tk_tid = g_tk_quit = g_tk_handled_on = g_tk_count = 0;
+    if (sigaction(SIG_GO, &on, &was) || pthread_create(&t, 0, tk_thread, 0)) return 1;
+    for (until = now_ms() + 3000; !g_tk_tid && now_ms() < until;) usleep(1000);
+    if (!g_tk_tid) return 2;
+    if (tkill(g_tk_tid, SIG_GO) || !tk_wait(1)) r = 3;
+    else if (tgkill(getpid(), g_tk_tid, SIG_GO) || !tk_wait(2)) r = 4;
+    else if (syscall(NR_tkill, g_tk_tid, SIG_GO) || !tk_wait(3)) r = 5;
+    g_tk_quit = 1;
+    pthread_join(t, 0);
+    sigaction(SIG_GO, &was, 0);
+    if (!r && (tkill(g_tk_tid == 32700 ? 32701 : 32700, 0) != -1 || *__errno() != 3)) r = 6;
+    return r;
 }
 
 int t_files(const char *dir)
@@ -1384,6 +1525,29 @@ int t_mmap_hint(void)
     munmap(r, 4096);
     munmap(q, 2 << 20);
     return 3;
+}
+
+/*
+ * A caller refusing the places it is given, as PartitionAlloc's pool for its pointers' reference counts refuses a super page
+ * it has banned and asks again (ReserveMemoryFromPool): 2 MB, at an address that is taken, each answer given back untouched.
+ * Each answer is a place it has not refused yet while there is one -- not the same place every time, on which PartitionAlloc
+ * ended in an out-of-memory crash with room elsewhere (Subway Surfers' ad WebView, 0.1.0.887). 5, or the negated step that failed.
+ */
+int t_mmap_refused(void)
+{
+    unsigned char *big = mmap(0, 6 << 20, 0, 0x22, -1, 0), *taken, *got[5];
+    int i, j;
+    if (big == (unsigned char *)-1) return -1;
+    taken = (unsigned char *)(((unsigned long)big + (2 << 20) - 1) & ~((2ul << 20) - 1));
+    for (i = 0; i < 5; i++) {
+        got[i] = mmap(taken, 2 << 20, 0, 0x22, -1, 0);
+        if (got[i] == (unsigned char *)-1 || got[i] == taken) return -(i + 2);
+        for (j = 0; j < i; j++)
+            if (got[j] == got[i]) return -(10 + i);
+        munmap(got[i], 2 << 20);
+    }
+    munmap(big, 6 << 20);
+    return 5;
 }
 
 /*
@@ -4932,6 +5096,40 @@ __asm__(".text\n"
         "  bx lr\n"
         ".size t_swp_never, .-t_swp_never\n");
 #endif
+
+/*
+ * OpenSSL's probe of what the processor has (OPENSSL_cpuid_setup; bionic/mg_libc_misc.c, mg_signal_illegal): a SIGILL
+ * handler of the plain kind that longjmps back, and an undefined instruction run under setjmp -- twice at the same place,
+ * as two probes of one library are. Each time the handler is given signal 4 and the setjmp returns its value; the code
+ * after the instruction is never reached. 2 for both.
+ */
+int t_refused(void);
+static jmp_buf probe_env;
+static volatile int probe_sig;
+static void probe_handler(int sig, void *info, void *context)
+{
+    (void)info;
+    (void)context;
+    probe_sig = sig;
+    longjmp(probe_env, 7);
+}
+int t_sigill_probe(void)
+{
+    t_sigaction act = T_SIGACTION(probe_handler, 0, 0), old;
+    volatile int got = 0, past = 0, k;
+    if (sigaction(4, &act, &old)) return -1;
+    for (k = 0; k < 2; k++) {
+        probe_sig = 0;
+        if (setjmp(probe_env) == 0) {
+            t_refused();
+            past++;
+        } else if (probe_sig == 4) {
+            got++;
+        }
+    }
+    sigaction(4, &old, 0);
+    return past ? -2 : got;
+}
 #endif
 
 /* The CPUs' folders as /sys/devices/system/cpu lists them, made up as their files are: a cpu<N> folder for every
@@ -5344,4 +5542,63 @@ int t_jni_calls(void **env, int times)
     int (*get_version)(void **) = (int (*)(void **))((void **)*env)[4], sum = 0, i;
     for (i = 0; i < times; i++) sum += get_version(env) == 0x10006;
     return sum;
+}
+
+/*
+ * dirfd, as Rust's std reads a directory's entries (fs::read_dir, then DirEntry::metadata: fstatat(dirfd(dir), name,
+ * AT_SYMLINK_NOFOLLOW)): a file of five bytes written in `dir`, found by readdir, and stat'ed by name through the
+ * listing's descriptor, which stays the same at a second call; fdopendir's descriptor is its dirfd. AnkiDroid's media sync
+ * failed with EOPNOTSUPP there (compatibility report #128). 3, or the negated step that failed.
+ */
+int dirfd(void *);
+void *fdopendir(int);
+int t_dirfd(const char *dir)
+{
+    char path[256];
+    unsigned st[40];
+    void *d;
+    t_dirent *e;
+    int fd, found = 0, r = 3;
+    snprintf(path, sizeof(path), "%s/t_dirfd.txt", dir);
+    fd = open(path, 0101 | 01000, 0600);                /* O_WRONLY | O_CREAT | O_TRUNC */
+    if (fd < 0) return -1;
+    if (write(fd, "hello", 5) != 5) r = -2;
+    close(fd);
+    d = opendir(dir);
+    if (!d) r = -3;
+    while (r > 0 && (e = readdir(d)) != 0)
+        if (!strcmp(e->name, "t_dirfd.txt")) found = 1;
+    if (r > 0 && !found) r = -4;
+    if (r > 0 && ((fd = dirfd(d)) < 0 || dirfd(d) != fd)) r = -5;
+    memset(st, 0, sizeof(st));
+    if (r > 0 && (fstatat(fd, "t_dirfd.txt", st, 0x100) != 0 || st[ST_SIZE] != 5 || (st[ST_MODE] & 0170000) != 0100000)) r = -6;
+    if (d) closedir(d);
+    if (r > 0) {
+        fd = open(dir, 0);                              /* O_RDONLY: a directory opens so on Linux */
+        d = fd >= 0 ? fdopendir(fd) : 0;
+        if (!d) r = -7;
+        else {
+            if (dirfd(d) != fd) r = -8;
+            closedir(d);
+        }
+    }
+    unlink(path);
+    return r;
+}
+
+/* /proc as a folder, listed: the process's own by getpid's number, and self. 1 when both are there. */
+int t_proc_dir(void)
+{
+    char own[16];
+    void *d = opendir("/proc");
+    t_dirent *e;
+    int pid = 0, self = 0;
+    if (!d) return -1;
+    snprintf(own, sizeof(own), "%d", getpid());
+    while ((e = readdir(d)) != 0) {
+        if (!strcmp(e->name, own)) pid = 1;
+        if (!strcmp(e->name, "self")) self = 1;
+    }
+    closedir(d);
+    return pid && self;
 }

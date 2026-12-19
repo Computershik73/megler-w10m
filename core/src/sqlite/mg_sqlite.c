@@ -143,7 +143,7 @@ typedef struct sq_file {
     bool no_lock;                      /* a read-only connection to a database in the write-ahead log's format (mg_sqlite_read_wal) */
 } sq_file;
 
-static mg_lock g_nodes_lock = MG_LOCK_INIT;
+static mg_lock g_nodes_lock = MG_LOCK_NAMED("SQLite's nodes lock");
 static sq_node *g_nodes;
 /* The connections of this process that hold a lock on their database (SHARED or more): what another process may wait on. */
 static volatile i32 g_locking;

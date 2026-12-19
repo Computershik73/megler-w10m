@@ -55,6 +55,11 @@ constexpr const char* locationPlaceDefault = "55.751244,37.618423";
 /// as ru-RU or en-US; empty: the phone's, from Windows' settings.
 constexpr const char* localeTag = "megler.locale";
 
+/// The language of Megler's own screens (shell/Text.h, docs/I18N.md): a tag of one Megler's texts are in (en, ru, de, es,
+/// pt-BR, fr, vi, zh-CN); empty or "system": the first of Windows' preferred languages Megler has, else English. Read once a
+/// process, so a change counts from the next start. Not the language apps are told (localeTag).
+constexpr const char* uiLanguage = "megler.language";
+
 /// Graphics: which OpenGL ES an app draws with (shell/Graphics.h) -- "angle", ANGLE, OpenGL ES over Direct3D 11; "mesa",
 /// Mesa's freedreno, OpenGL ES on the phone's Adreno itself, experimental, which an app's own package carries only while the
 /// app goes by it (its package is made again when that changes). Empty: the package's default, ANGLE. Shown only where
@@ -99,6 +104,11 @@ constexpr const char* foldersNotNow = "megler.folders.notNow";
 /// Whether Megler asks GitHub for a newer Megler when it starts (ui/Ota.h): "off", only when asked (Settings' Check Now);
 /// anything else, at start, at most once in six hours.
 constexpr const char* otaAtStart = "megler.ota";
+
+/// Which apps Megler updates by itself at the first start of a new Megler (shell/AfterUpdate.h): "all", Update All; "listed",
+/// only those the testers' list Pictures\Megler\diag\update-after.txt names, the rest waiting for Update All. Empty: "listed"
+/// where the list is there, else "all".
+constexpr const char* afterUpdate = "megler.afterUpdate";
 
 /// What a Java app does while it is minimized, not closed, and unheard (player/AudioHost.h): "run", it keeps its sound
 /// output, which to Windows is an app playing, and so runs on there -- its messages arrive, its downloads go on, and the

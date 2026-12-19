@@ -41,6 +41,9 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
         this.madeUnder = parent;
         scope = openApk(apk);
         synchronized (sByScope) { if (scope > 0 && scope < sByScope.length) sByScope[scope] = this; }
+        // (A scope of another of the app's processes, made with the app's libraries, has the shared libraries its own class path
+        // has, android.test.base: WeChat's ":push" ended on NoClassDefFoundError: junit/framework/Assert, issue #80.)
+        if (libraries != null && scope > 0) addAppLibraries();
     }
     /** The loader of a class scope, or null when it is none's. */
     static ServiceClassLoader ofScope(int scope) {
@@ -56,6 +59,7 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
         return libraries != null ? libraries + java.io.File.pathSeparator + stored : stored;
     }
     private native int openApk(String apk) throws java.io.IOException;
+    private native int addAppLibraries();
     private native Class<?> findClassNative(String name) throws ClassNotFoundException;
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
         ClassNotFoundException none;

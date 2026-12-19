@@ -473,6 +473,17 @@ The guest test `t_libc_internal_hooks` finds both as AppGuard does, hooks each
 (8, 16, 14 and 5 bytes overwritten), calls them through the addresses found, and
 puts them back.
 
+The same pad begins the exports a crash reporter hooks inline (HOOKABLE): those
+that set a signal's handler (`sigaction`, `sigaction64`, `signal`, `bsd_signal`,
+`sysv_signal`), those that send one (`kill`, `killpg`, `raise`, `tgkill`, `tkill`,
+`pthread_kill`) and those that end the process (`abort`, `exit`, `_exit`,
+`_Exit`, `execve`). Facebook's libdexload finds them in libc.so's symbols,
+writes its trap (`sti`) over their first byte and calls each original through a
+copy of its first instruction; that was the stub's jump through the GOT,
+relative to the pc, and on x64 the copy read 0x3100 bytes past its own page
+(issue #69). A `nop` runs anywhere. Test: `t_libc_signal_hooks` hooks
+`sigaction` and `signal` at their exports and calls them through.
+
 A hook there sees every open and close of the app's code, as on Android, by
 bionic 9's call graph (`libc/bionic/open.cpp`, `close.cpp`): libc.so's `open`,
 `open64`, `__open_2`, `openat`, `openat64`, `__openat_2`, `creat`, `creat64` and
@@ -746,7 +757,7 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | a thread's stack | all there from the start; code moves `sp` by any amount and writes | Windows hands a stack out a page at a time, through a guard page that code built for Windows touches in order. Android code does not, and a write beyond the guard page ends the process with no handler run. So the whole stack is committed, down to a guard page of its own, the first time a thread is given a guest thread pointer (`mg_thread_whole_stack`) |
 | `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets. Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's); any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. So is one mapped with `MAP_FIXED` over memory of the app's, where it begins at the start of that reservation or goes on from where the copy of the file there ends (`fixed_file_join`): Realm reserves 64 MB with no access for its reader's view of a database and maps the file over it page by page, and read its commits there as zeros. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
 | shared memory (ashmem, `memfd_create`, `ASharedMemory`) | every `MAP_SHARED` mapping of a region is the same memory | a section of the host's (`mg_section`: a pagefile-backed file mapping on Windows, `MapViewOfFileFromApp`; a memfd on Linux), of which each mapping is a view at an address of its own; the descriptor holds no view of its own, its read and write mapping what they copy for the copy (a view of its own took a region's size in address space once more while the descriptor was open: Spotify's WebView ended out of memory on an image of 126 MB). Chromium maps a region twice, once where it writes and once where it reads (Mojo's data pipes, which carry everything between its browser and its renderer); with each mapping a copy of the region, as mappings of a file still are, every page the WebView loaded arrived empty |
-| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`); ASTC ones, which it has not at all, are decoded on their way and go as BC1 or DXT5 too (`mg_astc.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, they stop the app while they mark ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
+| address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`); ASTC ones, which it has not at all, are decoded on their way and go as BC1 or DXT5 too (`mg_astc.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, every thread that allocates waits for them while they mark alongside, the others going on ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
 
 ## Loading a library
 
@@ -813,7 +824,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   views and is not patched: its islands are the first copy's, its traps the first
   copy's, moved.
 - **Filled as touched.** A text whose library can be read again (an APK's stored
-  entry, a file of the Android root's) is not filled at all at first: its views'
+  entry, a file of its own -- the Android root's, or the app's loaded by its path or
+  found in a folder of such) is not filled at all at first: its views'
   pages are no-access, and the first access to one -- an instruction's fetch, a read of
   its data, by guest code, the core or Windows' own code in the process -- faults; the
   fault handler reads the page from the file through a writable view of the section,
@@ -824,6 +836,20 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
   over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
   a few kilobytes: their texts are filled whole when made.
+- **A library that is a file of its own** is read where it is, a piece at a time,
+  through a handle the loader keeps for its fills (`lib_source.fh`,
+  `open_lib_file`): it was read whole into a buffer, and an app's own file (not the
+  Android root's) kept a private copy of its image. Facebook's SoLoader loads
+  `libcoldstart.so` (35 MB) and `libscrollmerged.so` (19 MB) from `lib-compressed`
+  in its data folder by their paths: a 35 MB buffer of addresses for a moment at
+  every start, and 54 MB of private memory of every page of their code (0.1.0.877,
+  "native libraries 55 MB"). As Linux's linker maps the file, a write over a
+  library loaded changes what is filled of it later; a file deleted stays readable
+  through the handle (`mg_path_unlink` moves a file in use aside). Its text is the
+  copy's own (no CRC-32 known: not shared with another scope's copy), and its
+  section is charged whole as any text's (see Commit below): what it saves is the
+  memory of the pages never touched and the buffer. `test_shared_text` loads
+  `libt_text.so` by its path, deletes the file and runs it.
 - **Pages of no segment's.** A library linked for 16 KB pages (the NDK's
   `libc++_shared.so` since r27, `-z max-page-size=16384`) has its code 16 KB past its
   read-only data: three pages between them in the span belong to no segment. A copy
@@ -1379,6 +1405,18 @@ contract, and keeps the software way for when there is no device for it.
   drawing canvas's own (up to 4 MiB), not kept anew for every version. The
   flag `no-canvas-copy` turns `draw_canvas` off. (mayconus's work,
   docs/LUMIA-950XL.md: in TikTok Lite, 17.4 presents a second against 7.4.)
+- **`ALPHA_8` bitmaps.** Every bitmap keeps four bytes a pixel and whatever
+  colours are drawn into it; an `ALPHA_8` one is a mask on Android, which Skia
+  draws as its alpha in the paint's colour (opaque black without a paint),
+  through the paint's colour filter. `Canvas.drawBitmap` says so to the core
+  for such a bitmap (a copy of the paint's packet with `PF_ALPHA_MASK`), and
+  the core gives the shell the paint's colour, filtered, as a `SRC_IN` filter
+  of its own (`alpha_mask_paint`): the shell draws it as any tinted bitmap.
+  Instagram Lite and Facebook Lite rasterise their icon font's glyphs into
+  `ALPHA_8` bitmaps with a black paint and draw them in the text's colour; on
+  their dark theme the bars' icons were black on black. Not done: a
+  `BitmapShader` of an `ALPHA_8` bitmap, and `getPixel` or a copy to another
+  config answering the stored colours where Android has black.
 - **Threads.** The Direct2D factory is the multithreaded kind: it serialises
   every call, contexts' and the device's included, and with them Direct2D's use
   of the Direct3D device, which the shell never calls itself. Each canvas is
@@ -1489,8 +1527,24 @@ an offset into the bound buffer object (`glDrawElements(..., int offset)`). A
 buffer, takes a `String[]` or a callback, or otherwise differs from C (39 of the
 832) is written by hand in `core/src/drivers/mg_java_gl.c`.
 
-**EGL from Java** is the framework's own Java -- `javax.microedition.khronos.egl`
-(`MeglerEGL`, EGL10 and EGL11) and `android.opengl.EGL14` over it -- on the natives
+**EGL14 is the native EGL** (since 0.1.0.889, `mg_java_gl.c`, "EGL14"): each of
+`android.opengl.EGL14`'s calls is the very function native code is bound to
+(`ndk/mg_egl.c` through `mg_egl_host`), and its handles are that EGL's, as on Android:
+what `getNativeHandle()` hands native code is what native code would have made, and
+a handle native code made is one EGL14 takes. A window surface is native code's
+window surface on `ANativeWindow_fromSurface`'s window of the Surface (a SurfaceView's,
+a SurfaceTexture's; a SurfaceView or SurfaceHolder is its Surface, a SurfaceTexture a
+Surface made on it), so a swap of it presents whichever side asks. `EGLExt`'s
+presentation time is the native EGL's where it has one. And `eglQueryContext`'s
+`EGL_CONFIG_ID` is the configuration the context was made with, as Android's EGL
+says, though ANGLE makes it without one. Before, EGL14 was a layer over EGL10 below
+with handles of its own numbering, and Spotify's Rive renderer, which makes its
+context through EGL14 and draws with it in native code, had its `eglMakeCurrent`
+refused with `EGL_BAD_DISPLAY`: the Wrapped cards were never drawn.
+(`core/tests/app/natives`, WindowTest.egl14, holds both sides to it.)
+
+**EGL from Java** for EGL10 is the framework's own Java -- `javax.microedition.khronos.egl`
+(`MeglerEGL`, EGL10 and EGL11), which `GLSurfaceView` uses -- on the natives
 of `megler.EGLNative`: a context (an OpenGL ES version, a context to share with),
 a pbuffer surface, a window surface (a pbuffer the size of its view, bound to the
 view), make current, swap, destroy. Every context and every surface is one
@@ -2236,7 +2290,7 @@ thread of its own in the multithreaded apartment while the core's call waits):
 | whether the phone can scan | `WiFiAdapter.RequestAccessAsync` (the package's `wiFiControl`; nothing is shown to the user), the first adapter `FindAllAdaptersAsync` finds, and the Wi-Fi radio's state (Windows.Devices.Radios): on, off, refused, none |
 | a scan (`startScan`) | `ScanAsync`, waited for ten seconds at most, then the adapter's `NetworkReport`: its `Timestamp`, and each network's `Bssid`, `Ssid` (text, handed over as UTF-8), `NetworkRssiInDecibelMilliwatts`, `ChannelCenterFrequencyInKilohertz`, `SecuritySettings` (authentication and cipher), `PhyKind`, `NetworkKind` |
 | `ScanResult.timestamp` | the report's `Timestamp`, moved onto `elapsedRealtime`'s clock by the framework |
-| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the BSSID, signal and channel of the strongest access point of that SSID in the last scan (Windows says not which one the phone is with), else the signal of its bars; kept ten seconds |
+| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the access point it is associated with as Windows' WLAN service says it (`WlanQueryInterface`'s current connection, wlanapi.dll found by name: BSSID, PHY, receive and transmit rates, channel), its signal, channel and security as the last scan heard that BSSID; where Windows does not say the association, the access point of that SSID the last scan heard with the connection's signal bars (the strongest such) and the adapter's speeds (`InboundMaxBitsPerSecond`, `OutboundMaxBitsPerSecond`); kept ten seconds |
 
 The core asks for no scan sooner than three seconds after the last began; the
 framework answers the requests meanwhile with the scan under way or the next.
@@ -2629,7 +2683,16 @@ app's own (below) and what is sent on it is answered at once
 (`mg_net_rtnetlink` in `mg_netdb.c`): the dumps of `RTM_GETLINK` and
 `RTM_GETADDR` as `RTM_NEWLINK` and `RTM_NEWADDR` messages made of that same
 list, in datagrams of 2048 bytes at the most (Dart's buffer), ended by
-`NLMSG_DONE`. Routes, neighbours and one link asked for by its index are not
+`NLMSG_DONE`. `RTM_GETROUTE` is answered as far as those interfaces tell:
+the route to one address (`ip route get`) -- the machine's own by the
+loopback, one on an interface's network by that interface, any other by the
+default interface (Ethernet, Wi-Fi, the cellular network, then any other, of
+those with an address of the family that reaches beyond its link), else
+`ENETUNREACH` -- and the dump, each interface's networks and a default route;
+no gateway is said, the host's routing table not being read. Firefox's Gecko
+(`NetlinkService`) takes the link to be up only when the route to 8.8.8.8 or
+2001:4860:4860::8888 is answered, and with `EOPNOTSUPP` it was offline: no site
+opened (report #155). Neighbours and one link asked for by its index are not
 answered (`EOPNOTSUPP`, noted in the log once), a request that would change
 anything is `EPERM`, nothing is announced to the groups a socket binds (an
 app waiting there for a change of address hears none), and a netlink

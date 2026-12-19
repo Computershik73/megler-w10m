@@ -289,7 +289,7 @@ static struct {
     const mg_dvm_class *c;
     u32 n;
 } g_made[MADE_SLOTS];
-static mg_lock g_made_lock = MG_LOCK_INIT;
+static mg_lock g_made_lock = MG_LOCK_NAMED("the objects' census lock");
 static u32 g_made_samples;
 
 /* A method of the platform's own library, which makes objects for whoever calls it: StringBuilder's char[], HashMap's nodes. */
@@ -466,6 +466,8 @@ void mg_dvm_get_stats(mg_dvm_stats *out)
     out->meta_dex = (u64)(u32)g_dvm.meta_kind_units[DVM_META_DEX] * 16;
     out->meta_names = (u64)(u32)g_dvm.meta_kind_units[DVM_META_NAME] * 16;
     out->meta_pools = (u64)(u32)g_dvm.meta_kind_units[DVM_META_POOL] * 16;
+    out->meta_dex_caches = mg_dvm_dex_cache_bytes();
+    out->meta_chunks = mg_dvm_meta_chunks(&out->meta_chunks_fitted);
 }
 
 mg_jobj *mg_dvm_alloc_object(mg_dvm_class *c)
@@ -651,6 +653,13 @@ typedef struct interned {
 
 static interned *g_interned;
 static u32 g_intern_cap, g_intern_n;   /* slots, a power of two; strings in them */
+/*
+ * The table as a collection alongside the app found it at its first stop, which its markers read while the app runs
+ * (mg_dvm_gc.c, "marking alongside the app"): nothing is ever taken out of the table, so every string it had then is in it;
+ * grown meanwhile, it is kept as it was, not freed, until they have read it (mg_dvm_interned_release).
+ */
+static interned *g_intern_held;
+static u32 g_intern_held_cap;
 
 static u32 hash_utf16(const u16 *s, i32 n)
 {
@@ -671,7 +680,7 @@ static bool intern_grow(void)
         for (k = g_interned[i].hash & (cap - 1); t[k].s; k = (k + 1) & (cap - 1)) {}
         t[k] = g_interned[i];
     }
-    free(g_interned);
+    if (g_interned != g_intern_held) free(g_interned);
     g_interned = t;
     g_intern_cap = cap;
     return true;
@@ -732,6 +741,35 @@ void mg_dvm_interned_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), 
 
 u32 mg_dvm_interned_slots(void) { return g_intern_cap; }
 
+/* (With the runtime's lock held: the collection's first stop.) */
+u32 mg_dvm_interned_hold(void)
+{
+    g_intern_held = g_interned;
+    g_intern_held_cap = g_interned ? g_intern_cap : 0;
+    return g_intern_held_cap;
+}
+
+/* (Read while the app runs: a slot filled meanwhile is read as it was or as it is, a word either way.) */
+void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user)
+{
+    const interned *t = g_intern_held;
+    u32 i;
+    if (to > g_intern_held_cap) to = g_intern_held_cap;
+    for (i = from; i < to; i++) {
+        mg_jobj *s = ((const volatile interned *)t)[i].s;
+        if (s) fn(s, user);
+    }
+}
+
+void mg_dvm_interned_release(void)
+{
+    mg_dvm_lock();
+    if (g_intern_held && g_intern_held != g_interned) free(g_intern_held);
+    g_intern_held = NULL;
+    g_intern_held_cap = 0;
+    mg_dvm_unlock();
+}
+
 mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
 {
     mg_jobj *s;
@@ -742,7 +780,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "string index %u of %u in %s", (unsigned)idx, (unsigned)d->nstr, d->name);
         return NULL;
     }
-    s = d->scache[idx];
+    s = mg_dvm_cached_string(d, idx);
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
     /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
@@ -765,7 +803,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = mg_dvm_intern_string(s);
     /* (Fixed when interned; one the table had no room for is kept here and in the JIT's code all the same.) */
     mg_dvm_obj_fix(s);
-    d->scache[idx] = s;
+    mg_dvm_cache_put(d->scache, idx, s);
     return s;
 }
 
@@ -874,6 +912,7 @@ typedef struct monitor {
     volatile u32 owner;
     int count;
     u32 notified;                      /* counts notify and notifyAll, under mu: how a waiter tells being woken from waking by itself */
+    u32 notifier;                      /* the thread of the last notify or notifyAll (its host id), under mu */
 } monitor;
 
 static bool g_monitor_trace;
@@ -945,12 +984,34 @@ typedef struct monitor_sample {
     int frames;
 } monitor_sample;
 
+/* A thread's Java name (its java.lang.Thread's `name`), under the VM lock; empty when it has none. */
+static void thread_name_copy(const mg_dvm_thread *t, char *out, size_t cap)
+{
+    mg_dvm_class *cls;
+    out[0] = 0;
+    for (cls = t->peer ? mg_dvm_class_of(t->peer) : NULL; cls; cls = cls->super) {
+        int i;
+        for (i = 0; i < cls->nifields; ++i) {
+            mg_dvm_field *field = &cls->ifields[i];
+            if (!strcmp(field->name, "name") && !strcmp(field->type, "Ljava/lang/String;")) {
+                mg_jobj *name = mg_dvm_slots(t->peer)[field->slot].l;
+                if (name && name->kind == MG_J_STRING) {
+                    int j, n = name->u.str.len16;
+                    if (n >= (int)cap) n = (int)cap - 1;
+                    for (j = 0; j < n; ++j) out[j] = name->u.str.u16[j] < 128 ? (char)name->u.str.u16[j] : '?';
+                    out[n] = 0;
+                }
+                return;
+            }
+        }
+    }
+}
+
 /* Copy only while stopped: no allocation, logging or Java calls until every
  * thread has resumed. The VM lock excludes GC and thread-stack destruction. */
 static void monitor_sample_copy(mg_dvm_thread *t, monitor_sample *s)
 {
     mg_dvm_frame *f;
-    mg_dvm_class *cls;
     mg_jobj *o = t->waiting_monitor;
     s->thread = t->id;
     if (o) {
@@ -965,21 +1026,7 @@ static void monitor_sample_copy(mg_dvm_thread *t, monitor_sample *s)
         s->waits_on = (u32)(mg_addr)w;
         s->waits_on_class = w->kind == MG_J_CLASS && w->native ? ((mg_dvm_class *)w->native)->name : mg_dvm_class_of(w)->name;
     }
-    for (cls = t->peer ? mg_dvm_class_of(t->peer) : NULL; cls; cls = cls->super) {
-        int i;
-        for (i = 0; i < cls->nifields; ++i) {
-            mg_dvm_field *field = &cls->ifields[i];
-            if (!strcmp(field->name, "name") && !strcmp(field->type, "Ljava/lang/String;")) {
-                mg_jobj *name = mg_dvm_slots(t->peer)[field->slot].l;
-                if (name && name->kind == MG_J_STRING) {
-                    int j, n = name->u.str.len16;
-                    if (n >= (int)sizeof(s->name)) n = (int)sizeof(s->name) - 1;
-                    for (j = 0; j < n; ++j) s->name[j] = name->u.str.u16[j] < 128 ? (char)name->u.str.u16[j] : '?';
-                }
-                break;
-            }
-        }
-    }
+    thread_name_copy(t, s->name, sizeof(s->name));
     for (f = t->top; f && s->frames < 32; f = f->prev) {
         if (!mg_dvm_in_frames(t, f, sizeof(*f)) || !f->m) break;
         s->methods[s->frames] = f->m;
@@ -1189,6 +1236,42 @@ static MG_HOSTCB void stacks_observer(void *unused)
     }
 }
 
+bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
+{
+    mg_dvm_thread *t;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (!id) return false;
+    mg_dvm_lock();
+    for (t = g_threads; t && t->id != id; t = t->next) {}
+    if (t) {
+        thread_name_copy(t, out, cap);
+        found = true;
+    }
+    mg_dvm_unlock();
+    return found;
+}
+
+bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id)
+{
+    mg_dvm_thread *t;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (id) *id = 0;
+    if (!h) return false;
+    mg_dvm_lock();
+    for (t = g_threads; t && t->host != h; t = t->next) {}
+    if (t) {
+        thread_name_copy(t, out, cap);
+        if (id) *id = t->id;
+        found = true;
+    }
+    mg_dvm_unlock();
+    return found;
+}
+
 /*
  * The main thread standing in a wait (the sampler's report, mg_java.c hot_main): its stack, with the object of its wait() or
  * the monitor it waits to enter and that monitor's owner, and the stacks of the threads that wait to enter a monitor, the
@@ -1388,6 +1471,33 @@ static monitor *monitor_of(mg_jobj *o)
     return (monitor *)d->monitor;
 }
 
+/* The class an object stands for in a wait's report: a Class object's own class, any other's. */
+static mg_dvm_class *wait_class(mg_jobj *o)
+{
+    return o->kind == MG_J_CLASS && o->native ? (mg_dvm_class *)o->native : mg_dvm_class_of(o);
+}
+
+/*
+ * The Java method that waits: the first frame from the top that is not the wait's own machinery -- Object.wait, Thread's
+ * parking, Unsafe's, java.util.concurrent's (a latch, a future, a lock, a queue) -- so that a FutureTask.get on the main
+ * thread is said as its caller's, not as Thread.parkFor$'s.
+ */
+static bool wait_machinery(const mg_dvm_method *m)
+{
+    const char *c = m->cls->name;
+    if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
+    return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
+}
+
+static mg_dvm_method *wait_caller(const mg_dvm_thread *t)
+{
+    const mg_dvm_frame *f;
+    for (f = t->top; f; f = f->prev)
+        if (f->m && !wait_machinery(f->m)) return f->m;
+    return NULL;
+}
+
 void mg_dvm_monitor_enter(mg_jobj *o)
 {
     monitor *m = monitor_of(o);
@@ -1405,6 +1515,9 @@ void mg_dvm_monitor_enter(mg_jobj *o)
            waiting to enter a monitor, mg_dvm_stuck_say.) */
         const u8 was = mg_dvm_doing(self, DVM_DOING_MONITOR);
         self->monitor_wait_ns = mg_time_monotonic_ns();
+        self->waiting_cls = wait_class(o);
+        self->waiting_caller = self->top ? self->top->m : NULL;
+        self->waiting_holder = observed_owner;
         self->waiting_monitor = o;
         mg_lock_acquire(&m->mu);
         self->waiting_monitor = NULL;
@@ -1426,6 +1539,61 @@ bool mg_dvm_monitor_exit(mg_jobj *o)
         mg_lock_release(&m->mu);
     }
     return true;
+}
+
+/* The gate parked threads leave their wait through while a collection's stop holds them (mg_dvm_thread.parked). */
+static mg_lock g_park_lock = MG_LOCK_INIT;
+static mg_cond g_park_cond = MG_COND_INIT;
+
+bool mg_dvm_park_hold(mg_dvm_thread *t) { return mg_atomic_cas(&t->parked, 1, 2) == 1; }
+
+void mg_dvm_park_release(mg_dvm_thread *t)
+{
+    mg_lock_acquire(&g_park_lock);
+    mg_atomic_cas(&t->parked, 2, 1);
+    mg_cond_broadcast(&g_park_cond);
+    mg_lock_release(&g_park_lock);
+}
+
+/*
+ * Out of the parked state, 1 to 0; while a stop holds the thread (2), it waits for the stop to let it go -- with the
+ * monitor's lock let go meanwhile, taken again after, as wait() takes it again anyway: the collector's threads may want it.
+ */
+static void park_leave(mg_dvm_thread *self, monitor *m)
+{
+    if (mg_atomic_cas(&self->parked, 1, 0) == 1) return;
+    mg_lock_release(&m->mu);
+    mg_lock_acquire(&g_park_lock);
+    while (mg_atomic_cas(&self->parked, 1, 0) != 1) mg_cond_wait(&g_park_cond, &g_park_lock);
+    mg_lock_release(&g_park_lock);
+    mg_lock_acquire(&m->mu);
+}
+
+/*
+ * wait()'s wait, parked: the callee-saved registers into the thread's record, the stack from here up left alone, and the
+ * thread marked parked (1) before it waits; out of it (park_leave) before anything else. Nothing here holds an object:
+ * the caller's (the object waited on) is in its frame or its registers, which setjmp has put in park_regs. A function of
+ * its own, never inlined, so that its caller's frame is above `park_sp`.
+ */
+static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64 deadline)
+{
+    volatile mg_addr here = 0;
+    if (setjmp(self->park_regs) == 0) {
+        self->park_sp = (mg_addr)&here;
+        mg_atomic_xchg(&self->parked, 1);
+    }
+    while (m->notified == seen && !self->interrupted) {
+        u64 now;
+        if (!deadline) {
+            mg_cond_wait(&m->cv, &m->mu);
+            continue;
+        }
+        now = mg_time_monotonic_ns();
+        if (now >= deadline) break;
+        mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
+    }
+    park_leave(self, m);
+    (void)here;
 }
 
 bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
@@ -1460,19 +1628,13 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
          * flag before it looks for the object, each with the processor's writes settled between (the exchange): one of the
          * two sees what the other wrote, so no interrupt falls between this look and the wait (mg_dvm_monitor_interrupt).
          */
+        self->waiting_cls = wait_class(o);
+        self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
-        while (m->notified == seen && !self->interrupted) {
-            u64 now;
-            if (!deadline) {
-                mg_cond_wait(&m->cv, &m->mu);
-                continue;
-            }
-            now = mg_time_monotonic_ns();
-            if (now >= deadline) break;
-            mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
-        }
+        park_wait(self, m, seen, deadline);
         self->waiting_on = NULL;
+        self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;
     }
     m->owner = me;
@@ -1524,6 +1686,7 @@ bool mg_dvm_monitor_notify(mg_jobj *o, bool all)
     monitor *m = (monitor *)MG_DVM_OBJ(o)->monitor;
     if (!m || m->owner != mg_thread_self_id()) return false;
     m->notified++;
+    m->notifier = m->owner;
     if (all) mg_cond_broadcast(&m->cv);
     else mg_cond_signal(&m->cv);
     return true;

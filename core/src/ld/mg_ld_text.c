@@ -80,6 +80,7 @@ struct mg_ld_text {
     u32 *island_abs[2];         /* offsets of words there holding an address of the copy's own */
     u32 nisland_abs[2];
     mg_addr *svc;               /* traps the patch recorded, by address from base (bit 0: Thumb) */
+    i8 *svc_reg;                /* and each one's register: a thread-pointer read's trap's (arm/mg_patch.c), -1 a system call's */
     u32 nsvc;
     u8 *packed;                 /* x86: the first copy's pages of code it unpacks as it runs (mg_lib's packed), as many bytes as npacked */
     size_t npacked;
@@ -302,6 +303,7 @@ static void text_free(mg_ld_text *t)
     free(t->island_abs[0]);
     free(t->island_abs[1]);
     free(t->svc);
+    free(t->svc_reg);
     free(t->packed);
     free(t->prot);
     free(t->own);
@@ -934,7 +936,11 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
     /* Its traps, by address from base: in the image, or in an island, which is as far from it in every copy. */
     for (s = lib->svc_sites; s; s = s->next) n++;
     t->svc = (mg_addr *)mg_alloc((n + 1) * sizeof(*t->svc));
-    for (s = lib->svc_sites; s; s = s->next) t->svc[t->nsvc++] = s->pc - (mg_addr)lib->base;
+    t->svc_reg = (i8 *)mg_alloc(n + 1);
+    for (s = lib->svc_sites; s; s = s->next) {
+        t->svc_reg[t->nsvc] = s->tp_reg;
+        t->svc[t->nsvc++] = s->pc - (mg_addr)lib->base;
+    }
     return t;
 }
 
@@ -1148,7 +1154,9 @@ void mg_ld_text_clone(mg_lib *lib)
         mg_svc_site *s = (mg_svc_site *)mg_alloc(sizeof(*s));
         s->pc = t->svc[i] + (mg_addr)lib->base;
         s->watched = false;
-        s->tp_reg = -1;
+        s->tp_reg = t->svc_reg[i];
+        s->use = 0;
+        s->use_offset = 0;
         s->next = lib->svc_sites;
         lib->svc_sites = s;
     }

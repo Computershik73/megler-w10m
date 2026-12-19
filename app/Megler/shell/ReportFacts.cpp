@@ -2,6 +2,8 @@
 
 #include "shell/ReportFacts.h"
 
+#include "shell/Text.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -100,25 +102,52 @@ uint64_t nominalRamMb(uint64_t ramBytes) {
     return (mb + 1023) / 1024 * 1024;
 }
 
+/// The class a phone's Snapdragon can be in at most, from its Adreno's number: the Snapdragon 820's (Adreno 530) T4,
+/// the 808's, 810's and 617's (418, 430, 405) T3, any older one's T2 (the table has a 2 GB 210 in T2); 0: no Adreno named.
+static int tierCapOfGpu(const std::string& gpu) {
+    const std::string g = lower(gpu);
+    const size_t at = g.find("adreno");
+    if (at == std::string::npos) return 0;
+    unsigned number = 0;
+    for (size_t i = at + 6; i < g.size(); i++) {
+        if (isdigit((unsigned char)g[i])) {
+            number = number * 10 + unsigned(g[i] - '0');
+        } else if (number) {
+            break;
+        }
+    }
+    if (!number) return 0;
+    return number >= 500 ? 4 : number >= 405 ? 3 : 2;
+}
+
+// The class of a phone of Windows 10 Mobile by what it is, not by what it says it is: its memory, as it is sold with it,
+// held to what its Snapdragon can be in. Its model is a registry value, and many phones say another's: the upgrade to
+// Windows 10 Mobile's later builds was offered only to some, and a Lumia 920, 930 or 1520 made to say a Lumia 950 XL's
+// RM-1085_11302 or RM-1116_11258, or a 640 XL's RM-1096, got it -- the reports of 0.1.0.850 had a 920 of 0.9 GB with an
+// Adreno 225 and three 930s of 1.9 GB with an Adreno 330 so, sorted into T3 and T1. The model is taken only where Windows
+// said no memory. An Alcatel Idol 4S (6071W) is T4 whatever maker it says (its 4 GB, of which Windows sees 3.2 as on the
+// Elite x3, and its Snapdragon 820).
 std::string tierFor(const Facts& f) {
     if (f.family == "Windows.Xbox") return "xbox";
     if (f.family != "Windows.Mobile") return "pc";
     if (f.osArch == "ARM64") return "A64";
+    const uint64_t mb = nominalRamMb(f.ramBytes);
+    if (mb) {
+        int tier = mb <= 1024 ? 1 : mb <= 2048 ? 2 : mb <= 3072 ? 3 : 4;
+        const int cap = tierCapOfGpu(f.gpu);
+        if (cap && tier > cap) tier = cap;
+        return "T" + std::to_string(tier);
+    }
     const std::string device = lower(f.manufacturer + " " + f.model);
     for (const KnownPhone& phone : knownPhones)
         if (hasMatch(device, phone.match)) return phone.tier;
-    const uint64_t mb = nominalRamMb(f.ramBytes);
-    return mb <= 1024 ? "T1" : mb <= 2048 ? "T2" : mb <= 3072 ? "T3" : "T4";
+    return "T1";
 }
 
-std::string tierDescription(const std::string& tier, bool russian) {
-    if (tier == "T1") return russian ? "1 ГБ, Snapdragon 200–400 (Lumia 435–830, 650)" : "1 GB, Snapdragon 200-400 (Lumia 435 to 830, 650)";
-    if (tier == "T2") return russian ? "2 ГБ, Snapdragon 800/801/617 (Lumia 930, Icon, 1520)" : "2 GB, Snapdragon 800/801/617 (Lumia 930, Icon, 1520)";
-    if (tier == "T3") return russian ? "3 ГБ, Snapdragon 808/810/617 (Lumia 950, 950 XL)" : "3 GB, Snapdragon 808/810/617 (Lumia 950, 950 XL)";
-    if (tier == "T4") return russian ? "4 ГБ, Snapdragon 820 (HP Elite x3, Idol 4S)" : "4 GB, Snapdragon 820 (HP Elite x3, Idol 4S)";
-    if (tier == "A64") return russian ? "Windows 10 Mobile для ARM64" : "Windows 10 Mobile's ARM64 build";
+std::string tierDescription(const std::string& tier) {
+    if (tier == "T1" || tier == "T2" || tier == "T3" || tier == "T4" || tier == "A64") return i18n::t("report.tier." + tier);
     if (tier == "xbox") return "Xbox";
-    return russian ? "компьютер (в таблице телефонов его нет)" : "a PC (the table is of phones)";
+    return i18n::t("report.tier.pc");
 }
 
 std::string cleanText(std::string_view text, size_t maxChars, bool lines) {

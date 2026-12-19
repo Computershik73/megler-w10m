@@ -36,6 +36,14 @@
 // NV12 instead, a copy of each held one in B8G8R8A8 being too big there. The
 // flag codec-no-gpu decodes in software, as before.
 //
+// How large and how fast its pictures may be (limits, for MediaCodecList's
+// VideoCapabilities) is what Windows says of this device's graphics processor:
+// whether it has a DXVA decoder for the kind (H.264's VLD, HEVC's Main) and
+// the largest picture that takes, as Chromium asks it, never past what the
+// processor's class is known to decode (an Adreno 304's 1080p at 30, an
+// Adreno 530's 4K at 30); without a DXVA decoder, what the class decodes in
+// software. The log says it once for each kind.
+//
 // Each decoder has a thread of its own in COM's multithreaded apartment, where
 // all of its Media Foundation calls are made: the threads that ask are the
 // app's, running Android code on stacks of the size the app chose (as
@@ -71,6 +79,11 @@ public:
     /// For the tests: a decoder's call that does not return in time. Work that returns in time answers true; work that
     /// does not answers false after the limit, and so does the next run, at once. Whether all of that held.
     static bool checkCallLimit();
+    /// How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), from what Windows says of the
+    /// device: `adapter`'s name and `featureLevel` (D3D_FEATURE_LEVEL), whether a device was had at all (`known`), whether its
+    /// graphics processor has a DXVA decoder for the kind (`profile`), and the largest picture that decoder took (0 x 0:
+    /// none). Never past what the graphics processor's class decodes. `why` says how it was found. Public for the tests.
+    static megler_codec_limits decideLimits(const char* adapter, int featureLevel, bool known, bool profile, int probedWidth, int probedHeight, std::string* why);
 
     struct Codec;
     struct Picture;
@@ -79,6 +92,7 @@ private:
     CodecHost() = default;
 
     static bool supportsThunk(void* user, int kind);
+    static bool limitsThunk(void* user, int kind, megler_codec_limits* limits);
     static void* openThunk(void* user, int kind, const megler_codec_format* format);
     static bool pushThunk(void* user, void* codec, const uint8_t* data, size_t size, int64_t timeUs);
     static void drainThunk(void* user, void* codec);

@@ -543,6 +543,16 @@ public final class PhoneApps {
         p.signingInfo = null;
         if ((flags & (android.content.pm.PackageManager.GET_SIGNATURES | android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)) != 0) {
             android.content.pm.Signature[] s = signatures(a);
+            // Not described by the shell: the certificates of its APK, read here where this app can see it, as Android has
+            // every installed package's. An empty signature is none Android gives, and Aurora Store's parse of the bytes as
+            // a certificate failed ("inStream is empty", report #95).
+            if (s == null) {
+                byte[][] certs = ApkSigner.certificatesOf(p.applicationInfo.sourceDir);
+                if (certs != null) {
+                    s = new android.content.pm.Signature[certs.length];
+                    for (int k = 0; k < certs.length; k++) s[k] = new android.content.pm.Signature(certs[k]);
+                }
+            }
             if (s == null) s = new android.content.pm.Signature[] { new android.content.pm.Signature("") };
             if ((flags & android.content.pm.PackageManager.GET_SIGNATURES) != 0) p.signatures = s;
             if ((flags & android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = new android.content.pm.SigningInfo(s);
@@ -665,6 +675,8 @@ public final class PhoneApps {
             }
             file.delete();
         }
+        // (the app's confirmation of a session of the Play Store's: the Intent of the Play Store's own PendingIntent, megler.PlaySplits)
+        i = PlaySplits.confirmation(i, l);
         if (i == null) i = new Intent();
         // (An <activity-alias> of the activity's that the intent reached stays its component, as on Android: start writes it.)
         ComponentName reached = i.getComponent();
@@ -689,6 +701,8 @@ public final class PhoneApps {
         String[] t = reached(i);
         if (t == null) return false;
         android.util.Log.i("Megler", "phone apps: starting " + t[0] + (t[1] != null ? "/" + t[1] : ""));
+        // (the Play Store's confirmation of a feature module's session, which the app shows: its request followed again)
+        PlaySplits.confirming(i);
         // The request names the activity; the intent written for it names the component it reached, as Android's resolution
         // gives it the started activity -- an <activity-alias> of it, which that app's code may go by (asked keeps it).
         // Gemini's link to the Google app reaches its MainAssistantDeeplink, an alias of its GatewayActivity, which looks up

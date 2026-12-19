@@ -913,7 +913,7 @@ static gssize g_AMediaCodec_dequeueInputBuffer(g_codec *c, i64 timeout_us)
     if (c->pending >= limit && timeout_us != 0) {
         u64 wait = timeout_us < 0 || timeout_us > 20000 ? 20000000ull : (u64)timeout_us * 1000ull;
         mg_lock_release(&c->lock);
-        mg_gwait(&c->room, seen, wait);
+        mg_gwait_as(&c->room, seen, wait, "a MediaCodec's room (the layer's)");
         mg_lock_acquire(&c->lock);
     }
     full = c->pending >= limit;
@@ -1008,7 +1008,7 @@ static gssize g_AMediaCodec_dequeueOutputBuffer(g_codec *c, g_buffer_info *info,
         /* Nothing to decode yet: wait for input, as long as asked (and never for good: the caller polls). */
         u64 wait = timeout_us < 0 || timeout_us > 20000 ? 20000000ull : (u64)timeout_us * 1000ull;
         mg_lock_release(&c->lock);
-        mg_gwait(&c->wake, seen, wait);
+        mg_gwait_as(&c->wake, seen, wait, "a MediaCodec's output (the layer's)");
         mg_lock_acquire(&c->lock);
     }
     if (c->output_ended || !c->media || (!c->pending && !c->input_ended)) {

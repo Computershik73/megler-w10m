@@ -25,6 +25,7 @@
  * through the lists.
  */
 #include "mg_dvm_internal.h"
+#include "../mg_core.h"
 
 #include <stdio.h>
 
@@ -58,6 +59,8 @@ typedef struct block {
     bool evac, pinned;
     /* Of an arena of the space for objects that never move (mg_dvm_heap_alloc_fixed): nothing else is made there. */
     bool fixed;
+    /* The first block's: its arena is in one of the smaller free stretches, not where Windows would have put it (add_arena). */
+    bool fitted;
     u8 pin_why;
     struct block *next;                /* the next block of the same class that has room */
     u32 inuse[BITMAP_WORDS];
@@ -75,16 +78,18 @@ typedef struct large {
     volatile i32 mark;
 } large;
 
-static mg_lock g_heap_lock = MG_LOCK_INIT;
+static mg_lock g_heap_lock = MG_LOCK_NAMED("the Java heap's lock");
 /*
  * The list of large objects, for the collector's threads that mark while the app makes them (mg_dvm_heap_alloc_black):
  * held over a lookup and its mark, and over an insertion, which moves the list's entries and may move the list.
  */
-static mg_lock g_large_lock = MG_LOCK_INIT;
+static mg_lock g_large_lock = MG_LOCK_NAMED("the large objects' lock");
 /* New objects are made marked: the collector is marking alongside the app, and what is made meanwhile lives. */
 static volatile i32 g_black;
 /* Whether every arena's pages are watched for writes (mg_mem_alloc_watched), and whether that was tried. */
 static bool g_watch, g_watch_tried;
+/* Every page is taken for written until the next watch_restart: a watch was started again for pages not looked at (mg_dvm_heap_all_written). */
+static volatile bool g_all_written;
 static u8 **g_arenas;                  /* sorted by address */
 static u32 g_narenas, g_arenas_cap;
 static block *g_spare;                 /* blocks of arenas not yet given a class */
@@ -104,6 +109,9 @@ static volatile i32 g_classes_ready;
 static u64 g_small_bytes, g_large_bytes, g_reserved, g_bare;
 /* Arenas given back to the host so far (mg_dvm_heap_trim); bytes made marked since the collector last turned that on. */
 static u32 g_released;
+/* The arenas now in the smaller free stretches (add_arena), and whether arenas go there (-1: not asked yet; the flag arenas-low: no). */
+static u32 g_fitted;
+static i32 g_fit = -1;
 static u64 g_black_bytes;
 /* Spare blocks kept committed, ready for the next classes asked for (8 MB); the others' memory goes back (see the top). */
 #define SPARE_COMMITTED 128u
@@ -116,13 +124,50 @@ static mg_addr g_lo = ~(mg_addr)0, g_hi;   /* every object lies in [g_lo, g_hi) 
  * Which arena an address is in, without a search: the arena that starts in each megabyte of 32-bit addresses (an arena is
  * a megabyte long, so no two start in the same one), and an address is in the one that starts in its own megabyte, below
  * it, or in the one that starts in the megabyte before. The collector asks for every reference it follows and every word
- * of the stacks it scans; the binary search over Yandex Maps' 160 arenas took eight steps each time. Arenas above 4 GB (a
- * 64-bit host's) are not in it, and those hosts search (g_arenas_high).
+ * of the stacks it scans; the binary search over Yandex Maps' 160 arenas took eight steps each time.
+ *
+ * A 64-bit process has the same of its first 256 TB (more than Windows gives one, 128 TB), in parts of 16 GB of addresses
+ * made as an arena first starts in one and never given back (128 KB of slots each; x64 and ARM64 Windows put the heap at
+ * 0x1xx'xxxx'xxxx and up). Such a host searched the sorted list of arenas instead -- without a lock, as the collector's
+ * threads look up what they mark while the app runs -- and add_arena shifts that list's entries up to put a new arena in:
+ * until the list's length grew, the highest arena was past it, its objects taken for no objects, not marked, and freed
+ * while still held (the stops' test, mg_dvm_tests_gc.c test_gc_stops_heap: an array of a row; the parallel test: 0xDB
+ * read through a freed array; the Windows and x64 suites, one run in a few). An arena no table has (a part with no memory
+ * to be made, or addresses past what the table covers) is searched for as before (g_arenas_high).
  */
 #define ARENA_SHIFT 20
 _Static_assert(ARENA_SIZE == 1u << ARENA_SHIFT, "an arena is a megabyte");
+#if UINTPTR_MAX > 0xFFFFFFFFu
+#define START_BITS 48u                 /* the addresses the table covers */
+#define PART_SHIFT 14u                 /* megabytes to a part */
+static u8 **volatile g_start_parts[1u << (START_BITS - ARENA_SHIFT - PART_SHIFT)];
+#else
 static u8 *g_arena_starting[1u << (32 - ARENA_SHIFT)];
+#endif
 static bool g_arenas_high;
+
+/*
+ * The slot of the arena that starts in megabyte `m` of addresses; NULL where the table has none for it: past what it
+ * covers, or (64-bit) its part not made yet -- made here when `make` (add_arena, with the heap's lock held), and NULL where
+ * there is no memory for it. Read without a lock: a part is whole before it is put in, and a slot is a word.
+ */
+static inline u8 **start_slot(u64 m, bool make)
+{
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    u8 **part;
+    if (m >> (START_BITS - ARENA_SHIFT)) return NULL;
+    part = g_start_parts[m >> PART_SHIFT];
+    if (!part && make) {
+        part = (u8 **)calloc((size_t)1 << PART_SHIFT, sizeof(*part));
+        if (!part) return NULL;
+        mg_atomic_cas_ptr((void *volatile *)&g_start_parts[m >> PART_SHIFT], NULL, part);
+    }
+    return part ? &part[m & ((1u << PART_SHIFT) - 1)] : NULL;
+#else
+    (void)make;
+    return m >> (32 - ARENA_SHIFT) ? NULL : &g_arena_starting[m];
+#endif
+}
 
 static void widen(mg_addr start, size_t size)
 {
@@ -144,13 +189,28 @@ static void classes_init(void)
     mg_atomic_xchg(&g_classes_ready, 1);
 }
 
+/*
+ * Where an arena goes, on a 32-bit host: at the bottom of the smallest free stretch that holds it, the largest left out
+ * (mg_mem_alloc_fit), and where Windows puts it only when nothing smaller holds it. Windows takes the lowest free range,
+ * and once the bottom of the space was full that was the largest free stretch, from below: Facebook's 182 arenas helped
+ * bring it from 790 MB to 75 in two minutes of its feed (HP Elite x3, 0.1.0.878), while 256 MB lay free in stretches of 1
+ * to 16 MB higher up, between the system's DLLs and in the DEX files' views, where no allocation of a megabyte went. An
+ * arena is the allocation that fits those best: a megabyte, made once and kept. The flag arenas-low puts them where
+ * Windows does, as before, to compare.
+ */
+static u8 *arena_fitted(bool watched)
+{
+    if (g_fit < 0) g_fit = mg_flag("arenas-low") ? 0 : 1;
+    return g_fit ? (u8 *)mg_mem_alloc_fit(ARENA_SIZE, watched) : NULL;
+}
+
 /* A new arena: its blocks to the spare list (the fixed space's), its address into the sorted list. False when the host had no memory. */
 static bool add_arena(bool fixed)
 {
-    u8 *a = NULL;
+    u8 *a = NULL, **slot;
     u32 *marks, error = 0;
     u32 i, at;
-    bool unwatched = false;
+    bool unwatched = false, fitted = false;
     /*
      * Watched for writes, where the host can, from the first arena on. One that cannot be is had unwatched, and every page
      * of it counts as written at a second stop (mg_dvm_heap_written_in); the next is watched again. The first such arena
@@ -158,7 +218,9 @@ static bool add_arena(bool fixed)
      * object of a heap of 400 MB again, 1.4 to 1.6 s with the app stopped (0.1.0.671).
      */
     if (!g_watch_tried || g_watch) {
-        a = (u8 *)mg_mem_alloc_watched(ARENA_SIZE);
+        a = arena_fitted(true);
+        fitted = a != NULL;
+        if (!a) a = (u8 *)mg_mem_alloc_watched(ARENA_SIZE);
         if (!a) error = mg_host_last_error();
     }
     if (!g_watch_tried) {
@@ -173,6 +235,7 @@ static bool add_arena(bool fixed)
                     "of a collection alongside the app", (unsigned)error);
         unwatched = true;
     }
+    if (!a && (a = arena_fitted(false)) != NULL) fitted = true;
     if (!a) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
     /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
     if (!a && mg_host_reserve_free_for(ARENA_SIZE, "an arena of the Java heap that found no room")) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
@@ -196,9 +259,11 @@ static bool add_arena(bool fixed)
     for (at = g_narenas; at > 0 && g_arenas[at - 1] > a; at--) g_arenas[at] = g_arenas[at - 1];
     g_arenas[at] = a;
     g_narenas++;
-    if ((u64)(mg_addr)a + ARENA_SIZE <= ((u64)1 << 32)) g_arena_starting[(u32)((mg_addr)a >> ARENA_SHIFT)] = a;
+    slot = start_slot((u64)(mg_addr)a >> ARENA_SHIFT, true);
+    if (slot) *slot = a;
     else g_arenas_high = true;
     g_reserved += ARENA_SIZE;
+    if (fitted) g_fitted++;
     widen((mg_addr)a, ARENA_SIZE);
     /* Spare blocks are handed out lowest first. */
     for (i = ARENA_BLOCKS; i > 0; i--) {
@@ -207,6 +272,7 @@ static bool add_arena(bool fixed)
         b->cls = -1;
         b->unwatched = unwatched;
         b->fixed = fixed;
+        b->fitted = fitted && i == 1;
         b->mark = marks + (size_t)(i - 1) * BITMAP_WORDS;
         if (fixed) {
             b->next = g_spare_fixed;
@@ -231,7 +297,7 @@ static bool arena_empty(u8 *a)
 /* Arena `i` of the sorted list given back to the host, an empty one: off the lists first (the caller makes the spare list again). */
 static void arena_release(u32 i)
 {
-    u8 *a = g_arenas[i];
+    u8 *a = g_arenas[i], **slot;
     u32 k;
     for (k = 0; k < ARENA_BLOCKS; k++) {
         block *b = (block *)(void *)(a + (size_t)k * BLOCK_SIZE);
@@ -239,11 +305,13 @@ static void arena_release(u32 i)
     }
     /* (The marks of its sixteen blocks are one allocation, the first block's: add_arena.) */
     free(((block *)(void *)a)->mark);
-    if ((u64)(mg_addr)a + ARENA_SIZE <= ((u64)1 << 32)) g_arena_starting[(u32)((mg_addr)a >> ARENA_SHIFT)] = NULL;
+    slot = start_slot((u64)(mg_addr)a >> ARENA_SHIFT, false);
+    if (slot && *slot == a) *slot = NULL;
     memmove(&g_arenas[i], &g_arenas[i + 1], sizeof(*g_arenas) * (g_narenas - i - 1));
     g_narenas--;
     g_reserved -= ARENA_SIZE;
     g_released++;
+    if (((block *)(void *)a)->fitted) g_fitted--;
     mg_mem_release(a, ARENA_SIZE);
 }
 
@@ -405,9 +473,23 @@ static void *small_alloc(size_t size, bool fixed)
     return cell;
 }
 
+/*
+ * A large object of 512 KB or more is a big block (mg_base.c, "big blocks"): in a 32-bit process at the top of the free
+ * addresses, as a bitmap's pixels are, away from the heap's segments and the arenas at the bottom. The encoded pictures
+ * Facebook's feed copies into arrays (BitmapFactory.decodeStream) came and went there by the hundred, and each such block
+ * given back was the lowest free stretch for the next segment of 1 MB (0.1.0.876).
+ */
+#define LARGE_BIG ((size_t)512 << 10)
+
+static void large_free(u8 *p, size_t size)
+{
+    if (size >= LARGE_BIG) mg_big_free(p);
+    else free(p);
+}
+
 static void *large_alloc(size_t size)
 {
-    u8 *p = (u8 *)calloc(1, size);
+    u8 *p = size >= LARGE_BIG ? (u8 *)mg_big_alloc(size, "the Java heap's large objects") : (u8 *)calloc(1, size);
     u32 lo, hi;
     if (!p) return NULL;
     mg_lock_acquire(&g_heap_lock);
@@ -418,7 +500,7 @@ static void *large_alloc(size_t size)
         if (!grown) {
             mg_lock_release(&g_large_lock);
             mg_lock_release(&g_heap_lock);
-            free(p);
+            large_free(p, size);
             return NULL;
         }
         g_large = grown;
@@ -467,19 +549,18 @@ static inline block *block_in(u8 *a, mg_addr p)
 static block *block_of(mg_addr p)
 {
     u32 lo = 0, hi = g_narenas;
-    if ((u64)p < ((u64)1 << 32)) {
-        u32 m = (u32)(p >> ARENA_SHIFT);
-        u8 *a = g_arena_starting[m];
-        if (a && p >= (mg_addr)a) return block_in(a, p);
-        a = m ? g_arena_starting[m - 1] : NULL;
-        if (a && p < (mg_addr)a + ARENA_SIZE) return block_in(a, p);
-        if (!g_arenas_high) return NULL;
-    }
+    const u64 m = (u64)p >> ARENA_SHIFT;
+    u8 **slot = start_slot(m, false), *a = slot ? *slot : NULL;
+    if (a && p >= (mg_addr)a) return block_in(a, p);
+    slot = m ? start_slot(m - 1, false) : NULL;
+    a = slot ? *slot : NULL;
+    if (a && p < (mg_addr)a + ARENA_SIZE) return block_in(a, p);
+    if (!g_arenas_high) return NULL;
     while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        mg_addr a = (mg_addr)g_arenas[mid];
-        if (p < a) hi = mid;
-        else if (p >= a + ARENA_SIZE) lo = mid + 1;
+        const mg_addr at = (mg_addr)g_arenas[mid];
+        if (p < at) hi = mid;
+        else if (p >= at + ARENA_SIZE) lo = mid + 1;
         else return block_in(g_arenas[mid], p);
     }
     return NULL;
@@ -611,10 +692,13 @@ bool mg_dvm_heap_watched(void) { return g_watch; }
  * 85 to 105 ms each, every 3 to 5 s (package 664). The arenas are listed under the heap's lock and watched again outside
  * it, so that what allocates does not wait meanwhile; one made after it is watched from its start.
  */
+void mg_dvm_heap_all_written(bool on) { g_all_written = on; }
+
 void mg_dvm_heap_watch_restart(void)
 {
     u32 pages[ARENA_SIZE / MG_PAGE], i, n;
     u8 **arenas;
+    g_all_written = false;
     if (!g_watch) return;
     mg_lock_acquire(&g_heap_lock);
     n = g_narenas;
@@ -671,7 +755,7 @@ u32 mg_dvm_heap_written_in(u32 i, void (*fn)(void *o, void *user), void *user)
     int n, k;
     if (i >= g_narenas) return 0;
     a = g_arenas[i];
-    n = g_watch && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
+    n = g_watch && !g_all_written && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
     if (n < 0) {
         for (k = 0; k < (int)(ARENA_SIZE / MG_PAGE); k++) {
             block *b = (block *)(void *)(a + ((size_t)k * MG_PAGE / BLOCK_SIZE) * BLOCK_SIZE);
@@ -690,6 +774,68 @@ u32 mg_dvm_heap_written_in(u32 i, void (*fn)(void *o, void *user), void *user)
     return got;
 }
 
+/*
+ * The pages written since the watch was last started again, the watch started again for them, every watched arena's: the
+ * arenas listed under the heap's lock and asked outside it, as mg_dvm_heap_watch_restart does. An arena made meanwhile is
+ * not in the list: its pages are the second stop's. None is given back while a collection marks (mg_dvm_heap_trim runs
+ * after its sweep, the compaction at a stop of its own after that).
+ */
+u32 mg_dvm_heap_written_reset(void ***pages, u32 *cap)
+{
+    u32 got[ARENA_SIZE / MG_PAGE], i, n, total = 0;
+    u8 **arenas;
+    int k, w;
+    if (!g_watch) return 0;
+    mg_lock_acquire(&g_heap_lock);
+    n = g_narenas;
+    arenas = n ? (u8 **)malloc(sizeof(*arenas) * n) : NULL;
+    if (arenas) memcpy(arenas, g_arenas, sizeof(*arenas) * n);
+    mg_lock_release(&g_heap_lock);
+    if (!arenas) return 0;
+    /* Room for every page first: a page whose watch was started again is looked at now or never. None: none is asked. */
+    if (*cap < n * (ARENA_SIZE / MG_PAGE)) {
+        const u32 want = (n + n / 4 + 4) * (ARENA_SIZE / MG_PAGE);
+        void **grown = (void **)malloc(sizeof(void *) * want);
+        if (!grown) {
+            free(arenas);
+            return 0;
+        }
+        free(*pages);
+        *pages = grown;
+        *cap = want;
+    }
+    for (i = 0; i < n; i++) {
+        if (((block *)(void *)arenas[i])->unwatched) continue;
+        w = mg_mem_written_pages(arenas[i], ARENA_SIZE, got, (int)MG_COUNT(got), true);
+        if (w < 0) {
+            /* (The host could not say, its watch perhaps started again for part of it: every page of it.) */
+            for (k = 0; k < (int)(ARENA_SIZE / MG_PAGE); k++) (*pages)[total++] = arenas[i] + (size_t)k * MG_PAGE;
+            continue;
+        }
+        for (k = 0; k < w; k++) (*pages)[total++] = arenas[i] + (size_t)got[k] * MG_PAGE;
+    }
+    free(arenas);
+    return total;
+}
+
+static void put_cell(void *o, void *user)
+{
+    void ***at = (void ***)user;
+    *(*at)++ = o;
+}
+
+u32 mg_dvm_heap_marked_on_page(void *page, void **out, u32 max)
+{
+    void **at = out;
+    block *b;
+    mg_lock_acquire(&g_heap_lock);
+    b = block_of((mg_addr)page);
+    /* (At most a page's worth of the smallest cells, and one that began on the page before.) */
+    if (b && max >= MG_PAGE / k_classes[0] + 2) marked_on(b, (u8 *)page, put_cell, &at);
+    mg_lock_release(&g_heap_lock);
+    return (u32)(at - out);
+}
+
 /* `fn` for every marked large object: the C heap's memory, which nothing watches. The world stopped. */
 void mg_dvm_heap_each_marked_large(void (*fn)(void *o))
 {
@@ -705,7 +851,7 @@ u32 mg_dvm_heap_each_written(void (*fn)(void *o))
     for (i = 0; i < g_narenas; i++) {
         u8 *a = g_arenas[i];
         /* (The watch is not started again here: the next collection does, before its first stop.) */
-        n = g_watch && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
+        n = g_watch && !g_all_written && !((block *)(void *)a)->unwatched ? mg_mem_written_pages(a, ARENA_SIZE, pages, (int)MG_COUNT(pages), false) : -1;
         if (n < 0) {
             /* Not watched (or the host would not say): every page of it. */
             for (k = 0; k < (int)ARENA_BLOCKS; k++) {
@@ -871,7 +1017,7 @@ u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u
         (*freed_objects)++;
         *freed_bytes += l->size;
         if (poison) memset(l->start, 0xDB, l->size);
-        else free(l->start);
+        else large_free(l->start, l->size);
     }
     g_nlarge = kept;
     g_marks_clear = true;
@@ -1012,10 +1158,13 @@ void mg_dvm_heap_stats(mg_dvm_heap_info *out)
     out->addresses = g_reserved;
     out->arenas = g_narenas;
     out->released = g_released;
+    out->fitted = g_fitted;
     out->large_objects = g_nlarge;
     out->objects = g_objects;
     mg_lock_release(&g_heap_lock);
 }
+
+bool mg_dvm_heap_in_block(const void *p) { return block_of((mg_addr)p) != NULL; }
 
 bool mg_dvm_heap_arena_at(const void *p)
 {

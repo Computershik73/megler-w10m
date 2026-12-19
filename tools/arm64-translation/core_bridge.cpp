@@ -3,6 +3,7 @@
 #include "host/mg_host_names.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -951,6 +952,32 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_views_set_high", [](const auto& a) {
         if (static_cast<std::int32_t>(a[0]) > 0)
             throw std::runtime_error("high-address file views are unavailable in the probe");
+        return 0;
+    });
+    // The guest has one cooperative CPU and private copies of file mappings.
+    // No host address-space best-fit allocator, per-core clocks or Windows exception stream.
+    for (auto name : {"mg_mem_alloc_fit", "mg_mem_fit_window", "mg_host_reserve_carve",
+                      "mg_view_holds_file", "mg_host_export_near", "mg_host_core_clocks",
+                      "mg_machine_cpu_ns", "mg_thread_ran_by_priority", "mg_thread_lock_lifts",
+                      "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
+                      "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
+                      "mg_cpu_current", "mg_thread_set_app"})
+        imports.bind(name, [](const auto&) -> Address { return 0; });
+    imports.bind("mg_mem_flush_writes", [](const auto&) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return true;
+    });
+    imports.bind("mg_host_exception_counts", [this](const auto& a) {
+        if (!memory.write(a[0], std::array<std::uint32_t, MG_EXC_KINDS>{}))
+            throw std::runtime_error("invalid exception counts output");
+        return 0;
+    });
+    imports.bind("mg_thread_held_up", [this](const auto& a) {
+        // The cooperative scheduler has no OS suspension or kernel wait statistics.
+        if ((a[1] && !memory.write(a[1], std::uint64_t{})) ||
+            (a[2] && !memory.write(a[2], std::uint32_t{})) ||
+            (a[3] && !memory.write(a[3], std::uint64_t{})))
+            throw std::runtime_error("invalid thread statistics output");
         return 0;
     });
     imports.bind("mg_mem_alloc", [this](const auto& a) { return allocate(a[0], true); });

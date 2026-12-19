@@ -809,12 +809,24 @@ int mg_net_if_ioctl(unsigned request, void *arg)
  *
  * A message is Linux's, in the machine's byte order: a struct nlmsghdr (its
  * length, type, flags, sequence number and port, 16 bytes), the header of its
- * kind (struct ifinfomsg, struct ifaddrmsg), and attributes -- a length and a
- * type of 16 bits each, the value, zeros up to four bytes. The lists are the
- * ones getifaddrs gives above. Nothing else is answered: one link asked for by
- * its index, the routes and the neighbours, which Android would tell, are
- * EOPNOTSUPP (the log says so once), and what would change anything is EPERM,
- * as an app is told on Android.
+ * kind (struct ifinfomsg, struct ifaddrmsg, struct rtmsg), and attributes --
+ * a length and a type of 16 bits each, the value, zeros up to four bytes. The
+ * lists are the ones getifaddrs gives above.
+ *
+ * And the routes (RTM_GETROUTE), as far as the interfaces tell them: the route
+ * to one address (`ip route get`) -- a local one by the loopback, one on an
+ * interface's own network by that interface, any other by the default
+ * interface, the one of the family's addresses that reach beyond their link,
+ * else ENETUNREACH as Linux answers with no default route -- and the list, a
+ * route for each interface's network and a default route of each family by
+ * the default interface. No gateway is told: the host's routing table is not
+ * read. Gecko's NetlinkService takes the link to be up only when the route to
+ * 8.8.8.8 or 2001:4860:4860::8888 is answered, and Firefox, told EOPNOTSUPP,
+ * was offline: no site opened (report #155).
+ *
+ * Nothing else is answered: one link asked for by its index and the
+ * neighbours, which Android would tell, are EOPNOTSUPP (the log says so once),
+ * and what would change anything is EPERM, as an app is told on Android.
  */
 
 #define G_NLMSG_ERROR 2
@@ -828,6 +840,23 @@ int mg_net_if_ioctl(unsigned request, void *arg)
 #define G_RTM_GETLINK 18
 #define G_RTM_NEWADDR 20
 #define G_RTM_GETADDR 22
+#define G_RTM_NEWROUTE 24
+#define G_RTM_GETROUTE 26
+#define G_RTA_DST 1
+#define G_RTA_OIF 4
+#define G_RTA_PRIORITY 6
+#define G_RTA_PREFSRC 7
+#define G_RTA_TABLE 15
+#define G_RT_TABLE_MAIN 254
+#define G_RT_TABLE_LOCAL 255
+#define G_RTN_UNICAST 1
+#define G_RTN_LOCAL 2
+#define G_RTPROT_KERNEL 2
+#define G_RTPROT_BOOT 3
+#define G_RT_SCOPE_UNIVERSE 0
+#define G_RT_SCOPE_LINK 253
+#define G_RT_SCOPE_HOST 254
+#define G_RTM_F_CLONED 0x200
 #define G_IFLA_ADDRESS 1
 #define G_IFLA_BROADCAST 2
 #define G_IFLA_IFNAME 3
@@ -962,6 +991,155 @@ static u32 nl_addr(u8 *m, const mg_gif *f, int k, u32 seq, u32 pid)
     return n;
 }
 
+/* ------------------------------------------------------------ the routes */
+
+/* Whether an address reaches beyond its own link: not the loopback's, not link-local, not unspecified; of IPv6 a global one (2000::/3). */
+static bool beyond_link(const u8 *a, bool v6)
+{
+    if (!v6) return a[0] != 127 && a[0] != 0 && !(a[0] == 169 && a[1] == 254);
+    return (a[0] & 0xE0) == 0x20;
+}
+
+/* Whether `a` is on the network of address `k` of an interface (its first `prefix` bits). */
+static bool on_network(const u8 *a, const mg_gif *f, int k)
+{
+    u8 mask[16];
+    int j, len = f->host.addrs[k].addr.family == MG_AF_INET6 ? 16 : 4;
+    mask_of(f->host.addrs[k].addr.family, f->host.addrs[k].prefix, mask);
+    for (j = 0; j < len; j++)
+        if ((a[j] & mask[j]) != (f->host.addrs[k].addr.addr[j] & mask[j])) return false;
+    return true;
+}
+
+/* An interface that carries the family's traffic beyond the link: up and running, not the loopback, with such an address (its index there, else -1). */
+static int usable_addr(const mg_gif *f, bool v6)
+{
+    int k;
+    if (f->host.kind == MG_IF_LOOPBACK || (f->host.flags & (MG_IFF_UP | MG_IFF_RUNNING)) != (MG_IFF_UP | MG_IFF_RUNNING)) return -1;
+    for (k = 0; k < f->host.naddrs; k++)
+        if (f->host.addrs[k].addr.family == (v6 ? MG_AF_INET6 : MG_AF_INET) && beyond_link(f->host.addrs[k].addr.addr, v6)) return k;
+    return -1;
+}
+
+/* The default interface of the family, as Windows' metrics would mostly choose it: Ethernet, then Wi-Fi, then the cellular network, then any other. -1: none. */
+static int default_interface(const mg_gif *list, int count, bool v6, int *addr)
+{
+    static const int order[] = { MG_IF_ETHERNET, MG_IF_WIFI, MG_IF_CELLULAR, -1 };
+    int o, i, k;
+    for (o = 0; o < (int)MG_COUNT(order); o++) {
+        for (i = 0; i < count; i++) {
+            if (order[o] >= 0 ? list[i].host.kind != order[o] : (list[i].host.kind == MG_IF_ETHERNET || list[i].host.kind == MG_IF_WIFI || list[i].host.kind == MG_IF_CELLULAR)) continue;
+            if ((k = usable_addr(&list[i], v6)) >= 0) {
+                *addr = k;
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/*
+ * RTM_NEWROUTE: a route to dst/dst_len by the interface of index `oif`, from `src` (NULL: none said). Its length. A route
+ * asked for alone is said as Linux's rt_fill_info says it (a clone of the table's, its protocol unknown).
+ */
+static u32 nl_route(u8 *m, bool v6, const u8 *dst, int dst_len, u8 table, u8 type, u8 scope, u8 protocol, bool asked, u32 oif, const u8 *src, u16 flags,
+                    u32 seq, u32 pid)
+{
+    u32 n = 28, len = v6 ? 16 : 4;
+    memset(m + 16, 0, 12);
+    m[16] = (u8)(v6 ? G_AF_INET6 : G_AF_INET);
+    m[17] = (u8)dst_len;
+    m[20] = table;
+    m[21] = asked ? 0 : protocol;
+    m[22] = scope;
+    m[23] = type;
+    mg_wr32(m + 24, asked ? G_RTM_F_CLONED : 0);
+    nl_attr32(m, &n, G_RTA_TABLE, table);
+    if (dst_len) nl_attr(m, &n, G_RTA_DST, dst, len);
+    nl_attr32(m, &n, G_RTA_OIF, oif);
+    if (src) nl_attr(m, &n, G_RTA_PREFSRC, src, len);
+    if (!asked && type == G_RTN_UNICAST) nl_attr32(m, &n, G_RTA_PRIORITY, v6 ? 256 : 0);
+    nl_head(m, n, G_RTM_NEWROUTE, flags, seq, pid);
+    return n;
+}
+
+/* The route to `dst` (RTM_GETROUTE without NLM_F_DUMP): its message's length, or 0 with *e the errno when there is none. */
+static u32 route_to(u8 *m, const mg_gif *list, int count, bool v6, const u8 *dst, u32 seq, u32 pid, int *e)
+{
+    int i, k, len = v6 ? 16 : 4, lo = -1;
+    for (i = 0; i < count; i++)
+        if (list[i].host.kind == MG_IF_LOOPBACK) lo = i;
+    /* An address of the machine's own, the loopback's among them: by the loopback, from itself (table local). */
+    if (v6 ? is_loopback_v6(dst) : dst[0] == 127) {
+        if (lo >= 0) return nl_route(m, v6, dst, len * 8, G_RT_TABLE_LOCAL, G_RTN_LOCAL, G_RT_SCOPE_HOST, G_RTPROT_KERNEL, true, list[lo].host.index, dst, 0, seq, pid);
+    }
+    for (i = 0; i < count; i++)
+        for (k = 0; k < list[i].host.naddrs; k++)
+            if (list[i].host.addrs[k].addr.family == (v6 ? MG_AF_INET6 : MG_AF_INET) && !memcmp(list[i].host.addrs[k].addr.addr, dst, (size_t)len))
+                return nl_route(m, v6, dst, len * 8, G_RT_TABLE_LOCAL, G_RTN_LOCAL, G_RT_SCOPE_HOST, G_RTPROT_KERNEL, true,
+                                list[lo >= 0 ? lo : i].host.index, dst, 0, seq, pid);
+    /* On an interface's own network: by it, from its address there. */
+    for (i = 0; i < count; i++) {
+        if (list[i].host.kind == MG_IF_LOOPBACK || !(list[i].host.flags & MG_IFF_RUNNING)) continue;
+        for (k = 0; k < list[i].host.naddrs; k++)
+            if (list[i].host.addrs[k].addr.family == (v6 ? MG_AF_INET6 : MG_AF_INET) && list[i].host.addrs[k].prefix > 0 && on_network(dst, &list[i], k))
+                return nl_route(m, v6, dst, len * 8, G_RT_TABLE_MAIN, G_RTN_UNICAST, G_RT_SCOPE_UNIVERSE, G_RTPROT_KERNEL, true, list[i].host.index,
+                                list[i].host.addrs[k].addr.addr, 0, seq, pid);
+    }
+    /* Anywhere else: by the default interface. */
+    i = default_interface(list, count, v6, &k);
+    if (i < 0) {
+        *e = GE_NETUNREACH;
+        return 0;
+    }
+    return nl_route(m, v6, dst, len * 8, G_RT_TABLE_MAIN, G_RTN_UNICAST, G_RT_SCOPE_UNIVERSE, G_RTPROT_BOOT, true, list[i].host.index,
+                    list[i].host.addrs[k].addr.addr, 0, seq, pid);
+}
+
+/* The list of routes of a family: each interface's networks (each once), then the default route by the default interface. How many. */
+static int route_list(nl_out *o, u8 *m, const mg_gif *list, int count, bool v6, u32 seq, u32 pid)
+{
+    int i, k, j, sent = 0, len = v6 ? 16 : 4;
+    for (i = 0; i < count; i++) {
+        if (list[i].host.kind == MG_IF_LOOPBACK || !(list[i].host.flags & MG_IFF_RUNNING)) continue;
+        for (k = 0; k < list[i].host.naddrs; k++) {
+            u8 net[16], mask[16];
+            bool seen = false;
+            if (list[i].host.addrs[k].addr.family != (v6 ? MG_AF_INET6 : MG_AF_INET) || list[i].host.addrs[k].prefix <= 0) continue;
+            for (j = 0; j < k && !seen; j++)
+                seen = list[i].host.addrs[j].addr.family == list[i].host.addrs[k].addr.family && list[i].host.addrs[j].prefix == list[i].host.addrs[k].prefix
+                       && on_network(list[i].host.addrs[j].addr.addr, &list[i], k);
+            if (seen) continue;
+            mask_of(list[i].host.addrs[k].addr.family, list[i].host.addrs[k].prefix, mask);
+            for (j = 0; j < len; j++) net[j] = (u8)(list[i].host.addrs[k].addr.addr[j] & mask[j]);
+            nl_add(o, m, nl_route(m, v6, net, list[i].host.addrs[k].prefix, G_RT_TABLE_MAIN, G_RTN_UNICAST, G_RT_SCOPE_LINK, G_RTPROT_KERNEL, false,
+                                  list[i].host.index, v6 ? NULL : list[i].host.addrs[k].addr.addr, G_NLM_F_MULTI, seq, pid));
+            sent++;
+        }
+    }
+    i = default_interface(list, count, v6, &k);
+    if (i >= 0) {
+        static const u8 any[16];
+        nl_add(o, m, nl_route(m, v6, any, 0, G_RT_TABLE_MAIN, G_RTN_UNICAST, G_RT_SCOPE_UNIVERSE, G_RTPROT_BOOT, false, list[i].host.index, NULL, G_NLM_F_MULTI,
+                              seq, pid));
+        sent++;
+    }
+    return sent;
+}
+
+/* The value of attribute `type` of a request whose attributes begin at `from`, `want` bytes of it: NULL when it has none so long. */
+static const u8 *request_attr(const u8 *h, u32 len, u32 from, u16 type, u32 want)
+{
+    u32 at = from;
+    while (at + 4 <= len) {
+        u32 n = mg_rd16(h + at);
+        if (n < 4 || at + n > len) break;
+        if (mg_rd16(h + at + 2) == type) return n - 4 >= want ? h + at + 4 : NULL;
+        at += (n + 3) & ~3u;
+    }
+    return NULL;
+}
+
 /* NLMSG_ERROR, a datagram of its own: the errno, negative (0: an acknowledgement), and the request -- whole with an error, its header alone with none. */
 static void nl_error(nl_out *o, const u8 *h, u32 len, int e, u32 seq, u32 pid)
 {
@@ -1028,6 +1206,40 @@ void mg_net_rtnetlink(const u8 *req, u32 n, u32 pid, void (*put)(void *to, const
                 listed = true;
                 if (mg_net_trace_wanted())
                     mg_net_trace("netlink: %s listed (family %d asked): %d messages", type == G_RTM_GETLINK ? "the links" : "the addresses", family, sent);
+            } else if (type == G_RTM_GETROUTE) {
+                if (count < 0) {
+                    count = mg_net_interfaces_android(&list);
+                    if (count < 0) count = 0;
+                }
+                if (flags & G_NLM_F_DUMP) {
+                    /* The list: IPv4's routes, then IPv6's in datagrams of their own; one family alone when the request names it (else, AF_UNSPEC or
+                       Gecko's AF_PACKET, every family, as the kernel falls back to PF_UNSPEC's dump). Then NLMSG_DONE. */
+                    for (v6 = 0; v6 < 2; v6++) {
+                        if (family == (v6 ? G_AF_INET : G_AF_INET6)) continue;
+                        sent += route_list(&o, m, list, count, v6 != 0, seq, pid);
+                        nl_flush(&o);
+                    }
+                    nl_head(m, 20, G_NLMSG_DONE, G_NLM_F_MULTI, seq, pid);
+                    mg_wr32(m + 16, 0);
+                    nl_add(&o, m, 20);
+                    nl_flush(&o);
+                    listed = true;
+                    if (mg_net_trace_wanted()) mg_net_trace("netlink: the routes listed (family %d asked): %d messages", family, sent);
+                } else if (family != G_AF_INET && family != G_AF_INET6) {
+                    e = GE_AFNOSUPPORT;
+                } else {
+                    /* One route, to the request's RTA_DST (none: to anywhere, the unspecified address), in a datagram of its own. */
+                    static const u8 none[16];
+                    u32 alen = family == G_AF_INET6 ? 16 : 4, rn;
+                    const u8 *dst = len >= 28 ? request_attr(h, len, 28, G_RTA_DST, alen) : NULL;
+                    rn = route_to(m, list, count, family == G_AF_INET6, dst ? dst : none, seq, pid, &e);
+                    if (rn) {
+                        nl_add(&o, m, rn);
+                        nl_flush(&o);
+                    }
+                    if (mg_net_trace_wanted())
+                        mg_net_trace("netlink: the route to an address of family %d asked: %s", family, rn ? "by an interface" : "none (ENETUNREACH)");
+                }
             } else {
                 e = GE_OPNOTSUPP;
                 mg_note_once("network: NETLINK_ROUTE was asked what is not answered here (message type %u, flags 0x%x); the app is told EOPNOTSUPP", (unsigned)type,
@@ -1611,7 +1823,7 @@ static void g_herror(const char *s)
 enum { DNS_NOERROR = 0, DNS_FORMERR = 1, DNS_SERVFAIL = 2, DNS_NXDOMAIN = 3, DNS_NOTIMP = 4 };
 enum { DNS_TYPE_A = 1, DNS_TYPE_AAAA = 28, DNS_CLASS_IN = 1 };
 
-static mg_lock g_net_lock = MG_LOCK_INIT;
+static mg_lock g_net_lock = MG_LOCK_NAMED("the resolver's lock");
 static u64 g_proc_network, g_proc_dns_network;   /* android_setprocnetwork's and android_setprocdns's, under g_net_lock */
 
 static bool net_handle_ok(u64 handle) { return !handle || (u32)handle == NET_HANDLE_MAGIC; }

@@ -5,6 +5,8 @@
 #include "../host/mg_host.h"
 #include "mg_dvm.h"
 
+#include <setjmp.h>
+
 typedef struct mg_dvm_dex mg_dvm_dex;
 typedef struct mg_dvm_class mg_dvm_class;
 typedef struct mg_dvm_method mg_dvm_method;
@@ -99,12 +101,19 @@ struct mg_dvm_dex {
     size_t size;
     u32 nstr, ntype, nproto, nfield, nmeth, ncls;
     u32 str_off, type_off, proto_off, field_off, meth_off, cls_off;
-    /* What each index resolved to, filled as code first uses it. A slot is written once with a value that never changes. */
-    mg_dvm_class *volatile *tcache;
-    mg_dvm_method *volatile *mcache;
-    mg_dvm_field *volatile *fcache;
-    mg_jobj *volatile *scache;         /* constant strings, interned */
-    const char *volatile *pcache;      /* each prototype as a signature, interned */
+    /*
+     * What each index resolved to, filled as code first uses it. A slot is written once with a value that never changes. In
+     * pages of DVM_CACHE_PAGE slots, each made when the first of its slots is filled: a table holds the pages' addresses (NULL
+     * for one not made), read through mg_dvm_cached_* and filled through mg_dvm_cache_put. They were whole tables of a slot for
+     * each string, type, prototype, field and method the file names, a megabyte for each of Facebook's thirty big DEX files
+     * and some 36 MB of its process (0.1.0.881), while the code that runs names a sixth of them: its baseline profile's
+     * methods, measured on its APK, fill pages of 4.9 MB of the 14.7 its tables were.
+     */
+    void *volatile *volatile *tcache;  /* classes */
+    void *volatile *volatile *mcache;  /* methods */
+    void *volatile *volatile *fcache;  /* fields */
+    void *volatile *volatile *scache;  /* constant strings, interned */
+    void *volatile *volatile *pcache;  /* each prototype as a signature, interned */
     char name[96];
     bool boot;                         /* part of the boot class path */
     bool app;                          /* added after mg_dvm_app_follows: the app's own, whose classes say they come from its class loader */
@@ -151,6 +160,27 @@ struct mg_dvm_dex {
     void *art_dexfile;
     const u8 *art_whole;
 };
+
+/* A DEX file's caches (above): pages of DVM_CACHE_PAGE slots. */
+#define DVM_CACHE_SHIFT 5
+#define DVM_CACHE_PAGE ((u32)1 << DVM_CACHE_SHIFT)
+/* The slot `idx` of a cache of `n` slots: NULL where it is not filled, or idx is not below n. */
+static inline void *mg_dvm_cache_at(void *volatile *volatile *table, u32 n, u32 idx)
+{
+    void *volatile *page;
+    if (idx >= n) return NULL;
+    page = table[idx >> DVM_CACHE_SHIFT];
+    return page ? page[idx & (DVM_CACHE_PAGE - 1)] : NULL;
+}
+static inline mg_dvm_class *mg_dvm_cached_type(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_class *)mg_dvm_cache_at(d->tcache, d->ntype, idx); }
+static inline mg_dvm_method *mg_dvm_cached_method(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_method *)mg_dvm_cache_at(d->mcache, d->nmeth, idx); }
+static inline mg_dvm_field *mg_dvm_cached_field(const mg_dvm_dex *d, u32 idx) { return (mg_dvm_field *)mg_dvm_cache_at(d->fcache, d->nfield, idx); }
+static inline mg_jobj *mg_dvm_cached_string(const mg_dvm_dex *d, u32 idx) { return (mg_jobj *)mg_dvm_cache_at(d->scache, d->nstr, idx); }
+static inline const char *mg_dvm_cached_proto(const mg_dvm_dex *d, u32 idx) { return (const char *)mg_dvm_cache_at(d->pcache, d->nproto, idx); }
+/* (mg_dvm_dex.c) Slot `idx` of a cache filled with `v`, its page made where it was not. */
+void mg_dvm_cache_put(void *volatile *volatile *table, u32 idx, const void *v);
+/* The bytes of the DEX files' caches, their tables and pages, of the DEX files' tables (mg_dvm_stats.meta_dex). */
+u64 mg_dvm_dex_cache_bytes(void);
 
 /*
  * Fields libcore declares and the runtime owns: they are not in an object's
@@ -200,8 +230,7 @@ struct mg_dvm_method {
     u32 idx;                           /* method_idx in its dex */
     u16 regs, ins, outs, ntries;
     u32 ninsns;
-    const u16 *insns;                  /* NULL: abstract or native */
-    const u8 *code;                    /* the code item */
+    const u16 *insns;                  /* NULL: abstract or native; else 16 bytes into its code item (mg_dvm_code_item) */
     i32 vidx;                          /* vtable slot, or -1 */
     u16 nparams;
     /* One of the library's methods the interpreter does itself when it can (mg_dvm_interp.c, "intrinsics"): its number, or 0. */
@@ -234,6 +263,12 @@ struct mg_dvm_method {
     volatile u32 shape;
     mg_dvm_field *volatile shape_field;
 };
+
+/*
+ * A method's code item, whose instructions are its insns: NULL for one without. (Not a field of its own: 4 bytes of each
+ * of the some 420,000 methods of Facebook's process, 1.6 MB, 0.1.0.881.)
+ */
+static inline const u8 *mg_dvm_code_item(const mg_dvm_method *m) { return m->insns ? (const u8 *)(const void *)m->insns - 16 : NULL; }
 
 /*
  * What only a native method needs, apart from the rest of its method so that every other method (most of them, some 450,000
@@ -304,9 +339,12 @@ struct mg_dvm_class {
     /*
      * Where interface calls on objects of this class last went, by a hash of
      * the name and signature. One word an entry, so it is read and replaced
-     * without a lock; whoever reads one checks its name and signature.
+     * without a lock; whoever reads one checks its name and signature. The
+     * DVM_ICACHE entries are made at the first such call (mg_dvm_icache_put),
+     * NULL until then: they were 64 bytes of every class, most of which no
+     * interface call reaches, some 3 MB of Facebook's 50,000 (0.1.0.881).
      */
-    mg_dvm_method *volatile icache[DVM_ICACHE];
+    mg_dvm_method *volatile *volatile icache;
     volatile i32 state;
     u32 init_thread;
     mg_jobj *init_error;               /* DVM_CS_FAILED: what its initialisation threw the first time, the cause of every later NoClassDefFoundError */
@@ -336,6 +374,14 @@ struct mg_dvm_class {
     mg_dvm_class *volatile array_of;
 };
 
+/* Where an interface call on objects of `c` went last, by its slot (mg_dvm_class.icache); NULL for none. And its slot filled. */
+static inline mg_dvm_method *mg_dvm_icache_at(const mg_dvm_class *c, u32 slot)
+{
+    mg_dvm_method *volatile *ic = c->icache;
+    return ic ? ic[slot] : NULL;
+}
+void mg_dvm_icache_put(mg_dvm_class *c, u32 slot, mg_dvm_method *m);
+
 /*
  * A method being executed. Frames and their registers are carved from the
  * thread's own stack (mg_dvm_thread.stack), not from C's: a call from
@@ -361,6 +407,12 @@ struct mg_dvm_frame {
  * with 15 MB of its 2 GB left in one piece (package 506).
  */
 #define DVM_STACK_SEGS 12
+/*
+ * The words above a thread's top frame the collector reads too (mg_dvm_gc.c, scan_frames), for a frame being made. What
+ * returned leaves its words there: a thread of native code's own, back in its code from its last call into Java, has them
+ * cleared (mg_dvm_interp.c, invoke_here), or the objects of its last call would be kept for as long as it waits for its next.
+ */
+#define DVM_FRAME_MARGIN 64
 /*
  * The host's stack, for Java called from native code (a native method calling back) deeper than a thread's own stack goes:
  * a stack of DVM_C_STACK_BYTES of its own, committed, with 64 KB below it never committed (so that running out of it is a
@@ -391,6 +443,16 @@ enum {
     DVM_DOING_MONITOR, DVM_DOING_JNI, DVM_DOING_NATIVE, DVM_DOING_GC, DVM_DOING_JIT, DVM_DOING_GFX, DVM_DOING_COUNT
 };
 #define DVM_DOING_TIMED(s) ((s) == DVM_DOING_CLASS || (s) == DVM_DOING_DEX || (s) == DVM_DOING_GC || (s) == DVM_DOING_JIT)
+
+/*
+ * The kinds of JNI functions native code calls, for the main thread's census of its native methods (mg_java.c, hot_native):
+ * mg_dvm_thread.jni_kind while one runs, and the calls of each counted (mg_jni.c, jni_in). Names in mg_dvm_jni_kind_name.
+ */
+enum {
+    DVM_JNI_NONE, DVM_JNI_FIND_CLASS, DVM_JNI_IDS, DVM_JNI_CALL, DVM_JNI_NEW_OBJECT, DVM_JNI_FIELD, DVM_JNI_CLASS_OF, DVM_JNI_NEW_ARRAY,
+    DVM_JNI_ARRAY, DVM_JNI_STRING, DVM_JNI_REF, DVM_JNI_EXCEPTION, DVM_JNI_MONITOR, DVM_JNI_OTHER, DVM_JNI_KINDS
+};
+const char *mg_dvm_jni_kind_name(int kind);
 
 struct mg_dvm_thread {
     /*
@@ -438,6 +500,10 @@ struct mg_dvm_thread {
     bool onload_running, onload_app;
     int onload_scope;
     int owner_scope;                   /* the class scope of the service whose code started this thread (Thread.start), else 0 */
+    /* A HandlerThread from its run() to its first notify -- its looper's, which getLooper() waits for (mg_dvm_art.c, the census
+       of thread starts): when run() began (0 once said), and what had held the thread up by then (mg_thread_held_up). */
+    u64 looper_from, looper_waited, looper_stopped, looper_gc;
+    u32 looper_stops;
     mg_dvm_thread *next;
     u64 prof_total;                    /* instructions this thread has executed while the profile was on */
     /*
@@ -486,6 +552,37 @@ struct mg_dvm_thread {
     mg_jobj *volatile waiting_on;
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
+     * 1 while a thread of native code's own waits in a wait of the app's (mg_gwait_as: its pthread conditions, mutexes,
+     * semaphores, futexes) with nothing of Java's under way: no frame, no native method, no JNI function (mg_dvm_idle_native).
+     * Its registers and C stack then hold only what its own code keeps, and that code can use no object but through its local
+     * references (or global ones): a large primitive array a word of them points into is kept only when it is one of its
+     * local references (mg_dvm_gc.c, loose_keeps), as ART's attached thread with no frame holds its local references and
+     * nothing else. Rive's "Rive CmdServer" threads kept the int[] of their last ImageDecoder.decodeToBitmap in a callee-saved
+     * register while they waited for the next command: Spotify's large objects grew to 251 MB of them (0.1.0.894).
+     */
+    volatile u8 idle_native;
+    /*
+     * Parked in a wait() (mg_dvm_monitor_wait, park_wait): 1 while it waits there, its frames and the C stack above
+     * `park_sp` left as they are and its callee-saved registers in `park_regs` (setjmp's, never jumped to); 2 while a
+     * collection's stop holds it so, instead of stopping it (mg_dvm_gc.c, stop_some); 0 otherwise. Leaving the wait, the
+     * thread takes it from 1 to 0 itself, and waits while it is 2 (mg_dvm_park_gate). As ART does not wake a suspended
+     * thread to stop it: Spotify's 215 threads, most of them idle in wait(), were each stopped by Windows (and had to get a
+     * core for it) at both stops of every collection, 21 to 46 ms of each pause (0.1.0.886, HP Elite x3).
+     */
+    volatile i32 parked;
+    mg_addr park_sp;
+    jmp_buf park_regs;
+    /*
+     * Of its wait() or its wait to enter a monitor, as the thread writes them itself before it waits, for the main thread's
+     * profile (mg_java.c, hot_main), which reads them without stopping it: the class of the object (classes stay), the Java
+     * method that waits (the first frame that is not Object.wait's), the owner of the monitor when it began to wait to enter
+     * it; and, as the wait() ends, the thread whose notify ended it (0: its time ran out, or it ended by itself).
+     */
+    mg_dvm_class *volatile waiting_cls;
+    mg_dvm_method *volatile waiting_caller;
+    volatile u32 waiting_holder;
+    volatile u32 woken_by;
+    /*
      * What it has made (mg_dvm_get_stats sums every thread's), and the bytes not yet counted toward the next collection:
      * counted by the thread alone, and handed to the collector a few kilobytes at a time (alloc_raw), so that an
      * allocation needs no atomic operation of its own.
@@ -509,6 +606,18 @@ struct mg_dvm_thread {
      * compiled code threw): the loop that takes it looks at its handlers first, as it does where code it entered threw.
      */
     mg_dvm_frame *throw_at;
+    /*
+     * Where a native method's time goes, for the main thread's census (mg_java.c, hot_native), which reads them without
+     * stopping the thread: the kind of JNI function its native code is in now (DVM_JNI_*, 0 none: mg_jni.c, jni_in; a native
+     * method called from inside one has its own, invoke_native), whether it is in the app's malloc, calloc, realloc or free
+     * (bionic/mg_libc_mem.c), and the calls of each made so far, counted by the thread alone as it makes them.
+     */
+    volatile u8 jni_kind;
+    volatile u8 in_malloc;
+    volatile u32 jni_calls[DVM_JNI_KINDS];
+    volatile u32 mallocs, frees;
+    /* Its sched_yield calls (bionic's mg_g_sched_yield): a spin that yields between its looks is its own code to the census. */
+    volatile u32 yields;
 };
 
 /* mg_dvm_object.c: a change of what the thread does that begins or ends a timed kind (DVM_DOING_TIMED): the clock read once. */
@@ -655,6 +764,8 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *desc, int scope);
 bool mg_dvm_class_exists_scope(const char *name, int scope);
 bool mg_dvm_add_dex_scope(const void *data, size_t size, const char *label, int scope);
 int mg_dvm_add_apk_scope(const char *path, int scope);
+/* The app's shared libraries (mg_dvm_add_app_library_file) added to a class scope of another of its processes: how many. */
+int mg_dvm_add_app_libraries_scope(int scope);
 int mg_dvm_loader_scope(mg_jobj *loader);
 /* The service scope a dex's classes are of (mg_dvm_art.c): its own, else that of the first loader in its loader's parents that
    is a service's; 0 for the app's and the platform's. */
@@ -789,8 +900,26 @@ const u8 *mg_dvm_code_end(const mg_dvm_method *m);
 static inline bool mg_dvm_dex_in_hole(const mg_dvm_dex *d, u32 off) { return off >= d->hole_lo && off < d->hole_hi; }
 
 mg_dvm_thread *mg_dvm_self(void);
+/* The host thread of a java.lang.Thread that runs (its nativePeer), else NULL: one not started yet or ended has none. */
+mg_thread *mg_dvm_host_of_peer(mg_jobj *peer);
 /* The calling thread's record where it has one already, else NULL: nothing is made. */
 mg_dvm_thread *mg_dvm_self_existing(void);
+/*
+ * A wait of the app's begins (mg_gwait_as): the calling thread marked idle in its own native code (mg_dvm_thread.idle_native)
+ * where it is one of the runtime's with nothing of Java's under way; the thread so marked, or NULL. mg_dvm_idle_native_end
+ * takes the mark back after the wait.
+ */
+static inline mg_dvm_thread *mg_dvm_idle_native(void)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    if (!t || t->c_depth || t->top || t->native_depth || t->jni_kind != DVM_JNI_NONE || t->doing != DVM_DOING_NONE) return NULL;
+    t->idle_native = 1;
+    return t;
+}
+static inline void mg_dvm_idle_native_end(mg_dvm_thread *t)
+{
+    if (t) t->idle_native = 0;
+}
 /*
  * mg_dvm_doing for the calling thread, where it is one of the runtime's (a thread that is not has nothing done): what it
  * did, or 0xFF for none; mg_dvm_done_self puts that back.
@@ -820,6 +949,16 @@ void mg_dvm_stacks_trace_start(void);
    to enter a monitor (mg_dvm_object.c); true when said. False when the wait is its looper's, for its next message: then
    `idle_on` is the queue it waits on. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
+/* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
+bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);
+/*
+ * A parked thread (mg_dvm_thread.parked) held by a collection's stop (1 to 2: true) or not (it is not parked: stop it);
+ * let go again (2 to 1, and the threads at the gate told). And the gate: a thread leaving its wait while held waits here.
+ */
+bool mg_dvm_park_hold(mg_dvm_thread *t);
+void mg_dvm_park_release(mg_dvm_thread *t);
+/* The same for the runtime's thread on host thread `h` (compared, never read), with its id; false for none. */
+bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *id);
 /* Whether `waiter` stands waiting to enter a monitor that the thread `holder` (its id) holds, or one whose holder waits to
    enter one of `holder`'s (four monitors on at most): it goes nowhere until `holder` lets its monitor go. Not for `waiter`
    itself to ask, nor a thread it waits for but `holder` (they are stopped to be read). */
@@ -1001,6 +1140,8 @@ typedef struct mg_dvm_jit_image {
 } mg_dvm_jit_image;
 /* mg_dvm_jit.c, under its lock (from mg_dvm_jit_cache_take): the code given to m, its table filled; false when refused. */
 bool mg_dvm_jit_install(mg_dvm_method *m, const mg_dvm_jit_image *img);
+/* Whether code is as this back end compiles it: its way in first, no long run of zeros (a cache's record that is not is refused). */
+bool mg_dvm_jit_code_looks_compiled(const void *code, size_t size);
 /* mg_dvm_jit.c: every method that has code now, with it (a copy of the list, malloc'd; the codes are never freed). */
 u32 mg_dvm_jit_list(mg_dvm_method ***methods, mg_dvm_jit_code ***codes);
 /* mg_dvm_jit.c: what the code is made for -- its instruction set (1 Thumb-2, 2 A64, 3 x86-64, 4 x86; 0 none) and the
@@ -1031,9 +1172,12 @@ void mg_dvm_jit_cache_first_frame(u64 ns);
 void mg_dvm_jit_cache_note(mg_dvm_method *m);
 /* mg_dvm_jit.c, under its lock: m's code taken from the caches and published; false where there is none, or it is refused. */
 bool mg_dvm_jit_cache_take(mg_dvm_method *m);
-/* For the tests: what the caches have done so far -- methods taken, refused (a damaged record, code not for this method), files refused. */
+/*
+ * For the tests: what the caches have done so far -- methods taken, refused (a damaged record, code not for this method),
+ * files refused; and methods whose code, run where a file's view had it, was found changed as the caches were written.
+ */
 typedef struct mg_dvm_jit_cache_stats {
-    u32 files, methods_read, taken, refused, files_refused, written;
+    u32 files, methods_read, taken, refused, files_refused, written, changed;
     char last_refusal[160];
 } mg_dvm_jit_cache_stats;
 void mg_dvm_jit_cache_stats_get(mg_dvm_jit_cache_stats *out);
@@ -1135,6 +1279,14 @@ void mg_dvm_interned_each(void (*fn)(mg_jobj *s, void *user), void *user);
 /* The same for the slots [from, to) of the interned strings' table, of mg_dvm_interned_slots. */
 void mg_dvm_interned_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
 u32 mg_dvm_interned_slots(void);
+/*
+ * The table held as it is now, for a collection alongside the app to read while the app runs (with the runtime's lock held,
+ * at its first stop): its slots; the same walk as mg_dvm_interned_part over the slots [from, to) of the held table, without
+ * the lock; and the hold ended (a table the strings outgrew meanwhile freed then).
+ */
+u32 mg_dvm_interned_hold(void);
+void mg_dvm_interned_held_part(u32 from, u32 to, void (*fn)(mg_jobj *s, void *user), void *user);
+void mg_dvm_interned_release(void);
 /* The objects the C side of the runtime keeps: the preallocated OutOfMemoryError, the app's class loader. */
 void mg_dvm_object_roots(void (*fn)(mg_jobj *o, void *user), void *user);
 /* mg_dvm_art_reflect.c: the Method[] kept beside each proxy class. */
@@ -1223,11 +1375,14 @@ typedef struct mg_dvm_heap_info {
     u64 small_bytes, large_bytes, reserved;   /* in cells in use; in large objects; the host's memory the blocks take (committed) */
     u64 addresses;                            /* the addresses the arenas take, committed or not */
     u32 arenas, released;                     /* arenas the heap has; arenas given back to the host so far (mg_dvm_heap_trim) */
+    u32 fitted;                               /* of the arenas, those in the smaller free stretches (mg_mem_alloc_fit) */
     u32 large_objects, objects;
 } mg_dvm_heap_info;
 void mg_dvm_heap_stats(mg_dvm_heap_info *out);
 /* Whether `p` is the start of one of the heap's arenas (the census of the addresses asks whose an allocation is). */
 bool mg_dvm_heap_arena_at(const void *p);
+/* Whether `p` lies in a block in use, found as the collector's threads find it while the app runs: without the heap's lock (the tests'). */
+bool mg_dvm_heap_in_block(const void *p);
 /* Whether a thread's frame stack, or a segment of one, starts in [base, base + size) (the same census asks). */
 bool mg_dvm_frames_in(const void *base, size_t size);
 /*
@@ -1283,6 +1438,17 @@ u32 mg_dvm_heap_each_written(void (*fn)(void *o));
 /* The same an arena at a time, for the collector's threads to share (mg_dvm_heap.c); how many pages. */
 u32 mg_dvm_heap_arenas(void);
 u32 mg_dvm_heap_written_in(u32 arena, void (*fn)(void *o, void *user), void *user);
+/*
+ * For the written pages looked at again while the app runs (mg_dvm_gc.c, "the written pages before the second stop"): the
+ * pages of every watched arena written since its watch was last started again, the watch started again for them, into
+ * `*pages` (grown as needed; `*cap` its room): how many, 0 where none could be listed. And the marked objects any of whose
+ * bytes lie on one of those pages, into `out` (room for `max`): how many -- read under the heap's lock, which the blocks'
+ * lists are the app's to change under, so that a block given a class meanwhile, or a cell being made, is read whole.
+ */
+u32 mg_dvm_heap_written_reset(void ***pages, u32 *cap);
+u32 mg_dvm_heap_marked_on_page(void *page, void **out, u32 max);
+/* Every page taken for written at the second stop, as where nothing is watched, until the watch is next started again (mg_dvm_heap_watch_restart). */
+void mg_dvm_heap_all_written(bool on);
 void mg_dvm_heap_each_marked_large(void (*fn)(void *o));
 /* ...and the sweep, shared among the collector's threads (mg_dvm_gc_share); how many there were. */
 u32 mg_dvm_heap_sweep(void (*dying)(void *o), bool poison, u64 *freed_objects, u64 *freed_bytes);
@@ -1414,6 +1580,11 @@ void mg_dvm_meta_free_kind(void *p, size_t size, int kind);
 void mg_dvm_classes_viewed(mg_dvm_dex *d);
 /* mg_dvm_dex.c: memory for what is kept of DEX files and classes, counted (mg_dvm_stats.meta_bytes). */
 void *mg_dvm_meta_alloc(size_t size);
+/* Memory of those given back uncounted (a class that failed to link): the heap's freed, a chunk's left as it is. NULL is nothing. */
+void mg_dvm_meta_release(void *p);
+/* Whether `p` is in one of the runtime's own chunks its tables are laid in (the census names them); how many there are, and of them in the smaller free stretches. */
+bool mg_dvm_meta_chunk_at(const void *p);
+u32 mg_dvm_meta_chunks(u32 *fitted);
 
 /* ---------------------------------------------------------------- mg_dvm.c */
 

@@ -242,7 +242,10 @@ u32 mg_arm_svc_call(u32 *regs, mg_addr *block, u32 on_block)
     memcpy(args, regs, sizeof(args));
     mg_atomic_add(&g_svc_calls, 1);
     if (on_block) mg_atomic_add(&g_svc_on_block, 1);
+    /* (Under way: a signal's handler run inside it is given words of its own for its calls, as the words are this call's.) */
+    block[MG_SC_BUSY]++;
     result = mg_bionic_syscall_raw(regs);
+    block[MG_SC_BUSY]--;
 #if MG_HOST_WINDOWS
     if (made && tp[1]) {
         mg_gthread *g = (mg_gthread *)tp[1];
@@ -348,6 +351,44 @@ static bool resume_at_guard(mg_fault *f, mg_addr *jb)
 }
 
 /*
+ * The faulting thread sent on to `fn`(arg), a function of the layer's that never returns, out of the fault's handler, as
+ * resume_at_guard sends it to longjmp: below its stack pointer, aligned as a call wants it.
+ */
+static bool resume_at_call(mg_fault *f, void (*fn)(int), int arg)
+{
+    if (!f->regs || !fn) return false;
+#if MG_ARCH_X86_64
+    f->regs[7] = (mg_addr)(unsigned)arg;     /* rdi */
+    f->regs[1] = (mg_addr)(unsigned)arg;     /* rcx, for Windows' x64 calls */
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+    f->regs[MG_REG_SP] -= 40;                /* as if called, with Windows' home space */
+#elif MG_ARCH_X86
+    {
+        mg_addr *at = (mg_addr *)((f->regs[MG_REG_SP] - 256) & ~(mg_addr)15);
+        at[-2] = 0;                          /* the return address it never uses */
+        at[-1] = (mg_addr)(unsigned)arg;
+        f->regs[MG_REG_SP] = (mg_addr)(at - 2);
+    }
+#else
+    f->regs[0] = (mg_addr)(unsigned)arg;
+    f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
+#endif
+    mg_fault_resume_at(f, (mg_addr)fn);
+    return true;
+}
+
+/* The signal Linux would send for a fault: 128 and it is what a process killed by it ends with. */
+static int fault_signal(const mg_fault *f)
+{
+    switch (f->kind) {
+    case MG_FAULT_ILLEGAL: return 4;         /* SIGILL */
+    case MG_FAULT_ACCESS: return 11;         /* SIGSEGV */
+    case MG_FAULT_BREAKPOINT: return 5;      /* SIGTRAP */
+    default: return 6;                       /* SIGABRT */
+    }
+}
+
+/*
  * exit_group by number, at a patched svc's trap, an svc stopped at its hardware breakpoint or x86's int 0x80, from code
  * under a guard -- DroidGuard's VM, ending its process by its own syscall() stub: that call ends, as a fault there ends it
  * (mg_jni_exit_guard), the thread sent back to its setjmp from the fault's context, not from within this handler (as
@@ -414,6 +455,26 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
 #endif
 #if MG_ARCH_ARM32
     /*
+     * An alignment fault (STATUS_DATATYPE_MISALIGNMENT) in the app's code: an LDRD, STRD, LDM or STM at an address not
+     * aligned to four, which Linux's kernel does in the processor's place and Windows refuses (arm/mg_kuser.h,
+     * mg_kuser_align). Done here, and the thread goes on after it; any other instruction is a fault as before.
+     */
+    if (f->kind == MG_FAULT_OTHER && f->code == 0x80000002u && f->regs && f->cpsr && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) {
+        mg_addr next = 0;
+        bool thumb = (f->regs[15] & 1u) || (*f->cpsr & 0x20u);
+        if (mg_kuser_align((const u8 *)pc, thumb, f->regs, f->cpsr, &next)) {
+            static volatile i32 said;
+            if (mg_atomic_add(&said, 1) <= 3) {
+                const mg_lib *of = mg_ld_lib_of((const void *)pc);
+                const char *in = of ? mg_ld_lib_name(of) : "the app's code";
+                mg_info("an access of several words not aligned to four (LDRD, STRD, LDM or STM) in %s at %p: done in the processor's "
+                        "place, as Linux's kernel does it", in, (void *)pc);
+            }
+            mg_fault_resume_at(f, next);
+            return true;
+        }
+    }
+    /*
      * The first use of a thread-pointer read left as the file has it with no breakpoint (arm/mg_patch.c, "at its use"):
      * the read gave the host's register, a processor's number, and the load or store through it touched the first 64 KB.
      * The register is made the guest's thread pointer, and the access made again.
@@ -446,8 +507,9 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, target);
             return true;
         }
-        /* A thread-pointer read left as the file has it, stopped at its breakpoint: the guest's thread pointer. */
-        if (f->kind == MG_FAULT_BREAKPOINT && mg_patch_tp_target(pc, &reg, &target)) {
+        /* A thread-pointer read left as the file has it, stopped at its breakpoint, or one out of every island's reach made a
+           trap (udf #0xa8): the guest's thread pointer. */
+        if (mg_patch_tp_target(pc, &reg, &target)) {
             mg_atomic_add(&g_bp_tp_reads, 1);
             f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);
@@ -548,6 +610,14 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+#if MG_ARCH_ARM32
+    /*
+     * An undefined instruction in the app's code, under its SIGILL handler of the plain kind: a probe of what the processor
+     * has (OpenSSL's), whose handler longjmps back (mg_signal_illegal).
+     */
+    if (f->kind == MG_FAULT_ILLEGAL && f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_signal_illegal(f))
+        return true;
+#endif
     /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */
@@ -566,21 +636,22 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             size_t n = strlen(report);
             refused_code(f, pc, report + n, sizeof(report) - n);
         }
-        if (f->kind == MG_FAULT_ACCESS) {
-            /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
-            size_t n = strlen(report);
-            mg_ld_text_explain(f->address, pc, f->write, f->exec, report + n, sizeof(report) - n);
-        }
         if (f->kind == MG_FAULT_ACCESS && f->address < 0x100) {
             /*
              * A Gecko app's crash on purpose: MOZ_CRASH puts its reason in mozglue's gMozCrashReason and then writes to
-             * address 0 (a Rust panic in Gecko ends so too, its message the reason).
+             * address 0 (a Rust panic in Gecko ends so too, its message the reason). Before the loader's word on the page, which
+             * is long: the log's line ends at 1024 characters, and Fennec's reason was cut at its 34th (issue #93).
              */
             const char *const *reason = (const char *const *)mg_ld_sym(NULL, "gMozCrashReason");
             if (reason && can_read(reason, sizeof(*reason)) && *reason && can_read(*reason, 1)) {
                 size_t n = strlen(report);
                 snprintf(report + n, sizeof(report) - n, "\n  MOZ_CRASH: %.300s", *reason);
             }
+        }
+        if (f->kind == MG_FAULT_ACCESS) {
+            /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
+            size_t n = strlen(report);
+            mg_ld_text_explain(f->address, pc, f->write, f->exec, report + n, sizeof(report) - n);
         }
         if (lib && mg_ld_lib_of((const void *)(pc - 18)) == mg_ld_lib_of((const void *)pc)
             && mg_ld_lib_of((const void *)(pc + 16)) == mg_ld_lib_of((const void *)pc)) {
@@ -766,6 +837,24 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                     return true;
                 }
                 gt->fault_guard = jb;
+            }
+        }
+        {
+            /*
+             * A fault in guest code on a thread of one of the app's other processes -- one its native code made, or a Java
+             * thread of its classes (bionic/mg_libc_misc.c, mg_bionic_fault_process) -- ends that process alone, as the
+             * kernel's signal ends it on Android, and those who bound its services are told it died: the WebView's renderer
+             * in a process of its own ended on Chromium's out-of-memory crash, and the app's WebViews hear
+             * onRenderProcessGone. The thread goes on, out of this handler, to the process's exit. Not in the layer's own
+             * code (a module of the host's), which may hold its locks; not after the app's own clean exit.
+             */
+            char module[96];
+            mg_addr module_base = 0;
+            int pid = !g_ended_cleanly && !mg_host_module_at(pc, module, sizeof(module), &module_base) ? mg_bionic_fault_process() : 0;
+            if (pid && resume_at_call(f, mg_bionic_fault_exit, 128 + fault_signal(f))) {
+                mg_warn("fault: the process of pid %d ends with signal %d, as on Android: the thread was its own; the app runs on", pid,
+                        fault_signal(f));
+                return true;
             }
         }
         if (g_crash_hook) {

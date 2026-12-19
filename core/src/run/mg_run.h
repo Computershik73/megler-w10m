@@ -18,6 +18,8 @@ bool mg_run_active(void);
 bool mg_run_over(void);
 /* The app is not on the screen: what megler_set_paused last said. */
 bool mg_run_paused(void);
+/* The system timer's finer tick held or let go as the app is seen or heard (mg_run.c). */
+void mg_run_timer_check(void);
 const char *mg_run_last_error(void);
 void mg_run_set_error(const char *fmt, ...) MG_PRINTF(1, 2);
 void mg_run_touch(int phase, int pointer_id, float x, float y);
@@ -27,6 +29,16 @@ bool mg_run_gamepad_connected(void);
 void mg_run_gamepad_request(void);
 /* Android's axis IDs for the eight values passed to the drivers. */
 extern const int mg_gamepad_axis_ids[8];
+void mg_run_key_meta(int android_keycode, bool down, int meta_state);
+void mg_run_mouse(int what, float x, float y, float amount);
+/* megler_input_device, megler_device_key, megler_gamepad_axes: the shell's keyboards, mice and game controllers (megler.h). */
+void mg_run_input_device(int id, int kind, bool present, const char *name, int vendor, int product);
+void mg_run_device_key(int device_id, int android_keycode, bool down, int meta_state);
+void mg_run_gamepad_axes(int device_id, const float *axes);
+/* The devices said, a line each -- "id<TAB>kind<TAB>vendor<TAB>product<TAB>name" -- as a new string (free it). */
+char *mg_run_input_devices(void);
+/* A game controller's axes as last said (MEGLER_GAMEPAD_AXES of them): false where no game controller has that id. */
+bool mg_run_gamepad_axes_now(int device_id, float *axes);
 int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
@@ -117,6 +129,23 @@ void mg_battery_read(mg_battery *out);
 /* NULL: back to the answer before any call. */
 void mg_battery_set(const mg_battery *now);
 u32 mg_battery_changes(void);
+
+/*
+ * Where the phone's sound goes, as megler_set_audio_output says it (megler.h): Android's AudioDeviceInfo.TYPE_* of the
+ * output, its name, and the id Android's AudioDeviceInfo.getId gives it -- the phone's own loudspeaker 2 (as the framework
+ * has numbered it, by its type), an output plugged in or connected a new one each time, from 100 on, as Android's audio
+ * policy gives a device that comes a new port. Until it is said, the loudspeaker. mg_audio_output_changes counts the times
+ * it became another; the Java driver tells the app of each (megler.AudioOutput).
+ */
+typedef struct mg_audio_output {
+    int type;
+    int id;
+    char name[96];
+} mg_audio_output;
+void mg_audio_output_read(mg_audio_output *out);
+/* False when it is what it was already. */
+bool mg_audio_output_set(int type, const char *name);
+u32 mg_audio_output_changes(void);
 
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */
 typedef struct mg_cellular {

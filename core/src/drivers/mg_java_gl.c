@@ -20,6 +20,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_ndk.h"
 #include "../ndk/mg_gpuname.h"
 #include "../run/mg_run.h"
 
@@ -2060,6 +2061,11 @@ static bool swap(gl_surf *s, gl_ctx *x)
         return false;
     }
 #endif
+    /* ANGLE's device removed: EGL_CONTEXT_LOST, as Android's EGL after a GPU reset (mg_egl_angle_lost). */
+    if (mg_egl_angle_lost()) {
+        t_error = EGL_CONTEXT_LOST;
+        return false;
+    }
     l = s->layer;
     if (!l) return true;
     t0 = mg_time_monotonic_ns();
@@ -2994,6 +3000,203 @@ N(Native_startGL)
     }
 }
 
+/* ---------------------------------------------------------------- EGL14
+ *
+ * android.opengl.EGL14 (and EGLExt's presentation time) as Android has it: a thin layer over the native EGL, whose handles
+ * are its own. Each call is the very function an app's native code is bound to (ndk/mg_egl.c, through mg_egl_host), and
+ * an EGLDisplay, EGLConfig, EGLContext or EGLSurface of EGL14's is that function's handle: what getNativeHandle() gives
+ * native code is what native code would have made itself, and a handle native code made (eglGetCurrentContext) is one
+ * EGL14 takes. A window surface is native code's window surface on ANativeWindow_fromSurface's window of the Surface
+ * (mg_java_ndk.c): a SurfaceView's composed in the view's hole, a SurfaceTexture's frames handed to the texture, and a
+ * swap of it presents whether Java or native code asks for it.
+ *
+ * Until 0.1.0.888 EGL14 was a layer over EGL10 (MeglerEGL, megler.EGLNative) whose handles were numbers of its own (0x1000,
+ * 0x1008, ...): Spotify's Rive renderer (app.rive.core.RenderContextGL) made its display and context through EGL14 and handed
+ * their handles to its native code (librive-android.so), whose eglMakeCurrent was refused with EGL_BAD_DISPLAY, and its
+ * Wrapped story cards were never drawn. EGL10 and GLSurfaceView stay as they are (MeglerEGL).
+ */
+
+enum {
+    E14_GET_ERROR, E14_GET_DISPLAY, E14_INITIALIZE, E14_TERMINATE, E14_QUERY_STRING, E14_GET_CONFIGS, E14_CHOOSE_CONFIG,
+    E14_GET_CONFIG_ATTRIB, E14_CREATE_WINDOW_SURFACE, E14_CREATE_PBUFFER_SURFACE, E14_DESTROY_SURFACE, E14_QUERY_SURFACE,
+    E14_BIND_API, E14_QUERY_API, E14_WAIT_CLIENT, E14_RELEASE_THREAD, E14_SURFACE_ATTRIB, E14_BIND_TEX_IMAGE,
+    E14_RELEASE_TEX_IMAGE, E14_SWAP_INTERVAL, E14_CREATE_CONTEXT, E14_DESTROY_CONTEXT, E14_MAKE_CURRENT,
+    E14_GET_CURRENT_CONTEXT, E14_GET_CURRENT_SURFACE, E14_GET_CURRENT_DISPLAY, E14_QUERY_CONTEXT, E14_WAIT_GL, E14_WAIT_NATIVE,
+    E14_SWAP_BUFFERS, E14_PRESENTATION_TIME, E14_COUNT
+};
+static const char *const k_e14_names[E14_COUNT] = {
+    "eglGetError", "eglGetDisplay", "eglInitialize", "eglTerminate", "eglQueryString", "eglGetConfigs", "eglChooseConfig",
+    "eglGetConfigAttrib", "eglCreateWindowSurface", "eglCreatePbufferSurface", "eglDestroySurface", "eglQuerySurface",
+    "eglBindAPI", "eglQueryAPI", "eglWaitClient", "eglReleaseThread", "eglSurfaceAttrib", "eglBindTexImage",
+    "eglReleaseTexImage", "eglSwapInterval", "eglCreateContext", "eglDestroyContext", "eglMakeCurrent",
+    "eglGetCurrentContext", "eglGetCurrentSurface", "eglGetCurrentDisplay", "eglQueryContext", "eglWaitGL", "eglWaitNative",
+    "eglSwapBuffers", "eglPresentationTimeANDROID"
+};
+static void *g_e14[E14_COUNT];
+
+/* The native EGL's function, or NULL where this EGL has none (said once). */
+static void *e14(int id)
+{
+    void *f = g_e14[id];
+    if (f == NOT_THERE) return NULL;
+    if (f) return f;
+    f = mg_egl_host(k_e14_names[id]);
+    if (!f) mg_note_once("java: this EGL has no %s: EGL14's calls of it fail", k_e14_names[id]);
+    g_e14[id] = f ? f : NOT_THERE;
+    return f;
+}
+
+/* EGL_BAD_NATIVE_WINDOW and the like said by this layer itself, for the next eglGetError of the thread's; else the native EGL's. */
+static MG_THREAD_LOCAL i32 t_e14_error;
+enum { EGL_BAD_NATIVE_WINDOW = 0x300B };
+
+static void *e14_handle(mg_jcall *c, int k) { return (void *)(mg_addr)c->args[k].j; }
+static i64 e14_j(void *p) { return (i64)(mg_addr)p; }
+/* An int[] argument's elements (the Java side has made it the attribute list from its offset on), or NULL for null. */
+static EGLint *e14_ints(mg_jcall *c, int k) { mg_jobj *a = c->args[k].l; return a ? (EGLint *)a->u.arr.data : NULL; }
+static i32 e14_length(mg_jcall *c, int k) { mg_jobj *a = c->args[k].l; return a ? mg_dvm_array_length(a) : 0; }
+
+N(E14_getError)
+{
+    EGLint (*f)(void) = (EGLint(*)(void))e14(E14_GET_ERROR);
+    if (t_e14_error) {
+        c->ret.i = t_e14_error;
+        t_e14_error = 0;
+        return;
+    }
+    c->ret.i = f ? f() : EGL_SUCCESS;
+}
+/* (EGL_DEFAULT_DISPLAY: the app's display, the one native code is given.) */
+N(E14_getDisplay) { EGLDisplay (*f)(void *) = (EGLDisplay(*)(void *))e14(E14_GET_DISPLAY); c->ret.j = f ? e14_j(f(NULL)) : 0; }
+N(E14_initialize)
+{
+    u32 (*f)(EGLDisplay, EGLint *, EGLint *) = (u32(*)(EGLDisplay, EGLint *, EGLint *))e14(E14_INITIALIZE);
+    EGLint major = 0, minor = 0, *out = e14_ints(c, 1);
+    c->ret.z = f && f(e14_handle(c, 0), &major, &minor);
+    if (c->ret.z && out && e14_length(c, 1) >= 2) {
+        out[0] = major;
+        out[1] = minor;
+    }
+}
+N(E14_terminate) { u32 (*f)(EGLDisplay) = (u32(*)(EGLDisplay))e14(E14_TERMINATE); c->ret.z = f && f(e14_handle(c, 0)); }
+N(E14_queryString)
+{
+    const char *(*f)(EGLDisplay, EGLint) = (const char *(*)(EGLDisplay, EGLint))e14(E14_QUERY_STRING);
+    const char *s = f ? f(e14_handle(c, 0), c->args[1].i) : NULL;
+    c->ret.l = s ? mg_dvm_new_string(s) : NULL;
+}
+/* getConfigs(display, long[] configs or null, int size, int[1] num) and chooseConfig(display, int[] attribs, ...): the
+   configurations as the native EGL's handles. */
+static void configs_out(mg_jcall *c, int k, EGLConfig *got, EGLint n)
+{
+    mg_jobj *a = c->args[k].l;
+    i64 *out = a ? (i64 *)a->u.arr.data : NULL;
+    EGLint i;
+    for (i = 0; out && i < n && i < mg_dvm_array_length(a); i++) out[i] = e14_j(got[i]);
+}
+N(E14_getConfigs)
+{
+    u32 (*f)(EGLDisplay, EGLConfig *, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLConfig *, EGLint, EGLint *))e14(E14_GET_CONFIGS);
+    EGLint size = c->args[1].l ? c->args[2].i : 0, n = 0, *num = e14_ints(c, 3);
+    EGLConfig *got = size > 0 ? (EGLConfig *)mg_alloc(sizeof(EGLConfig) * (size_t)size) : NULL;
+    c->ret.z = f && f(e14_handle(c, 0), got, size, &n);
+    if (c->ret.z) configs_out(c, 1, got, n);
+    if (num) num[0] = n;
+    free(got);
+}
+N(E14_chooseConfig)
+{
+    u32 (*f)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) =
+        (u32(*)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *))e14(E14_CHOOSE_CONFIG);
+    EGLint size = c->args[2].l ? c->args[3].i : 0, n = 0, *num = e14_ints(c, 4);
+    EGLConfig *got = size > 0 ? (EGLConfig *)mg_alloc(sizeof(EGLConfig) * (size_t)size) : NULL;
+    c->ret.z = f && f(e14_handle(c, 0), e14_ints(c, 1), got, size, &n);
+    if (c->ret.z) configs_out(c, 2, got, n);
+    if (num) num[0] = n;
+    free(got);
+}
+N(E14_getConfigAttrib)
+{
+    u32 (*f)(EGLDisplay, EGLConfig, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLConfig, EGLint, EGLint *))e14(E14_GET_CONFIG_ATTRIB);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+/* createWindowSurface(display, config, Surface surface, int[] attribs): native code's window surface on the Surface's window. */
+N(E14_createWindowSurface)
+{
+    EGLSurface (*f)(EGLDisplay, EGLConfig, struct mg_nwindow *, const EGLint *) =
+        (EGLSurface(*)(EGLDisplay, EGLConfig, struct mg_nwindow *, const EGLint *))e14(E14_CREATE_WINDOW_SURFACE);
+    struct mg_nwindow *w = c->args[2].l ? mg_java_ndk_window_from_surface(c->args[2].l) : NULL;
+    EGLSurface s;
+    c->ret.j = 0;
+    if (!w) {
+        mg_note_once("java: EGL14's eglCreateWindowSurface on a Surface with no window here (neither a SurfaceView's nor a SurfaceTexture's): "
+                     "EGL_BAD_NATIVE_WINDOW");
+        t_e14_error = EGL_BAD_NATIVE_WINDOW;
+        return;
+    }
+    s = f ? f(e14_handle(c, 0), e14_handle(c, 1), w, e14_ints(c, 3)) : NULL;
+    /* (The EGL surface holds a reference of its own to the window.) */
+    mg_nwindow_release(w);
+    c->ret.j = e14_j(s);
+}
+N(E14_createPbufferSurface)
+{
+    EGLSurface (*f)(EGLDisplay, EGLConfig, const EGLint *) = (EGLSurface(*)(EGLDisplay, EGLConfig, const EGLint *))e14(E14_CREATE_PBUFFER_SURFACE);
+    c->ret.j = f ? e14_j(f(e14_handle(c, 0), e14_handle(c, 1), e14_ints(c, 2))) : 0;
+}
+N(E14_destroySurface) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_DESTROY_SURFACE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+N(E14_querySurface)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLSurface, EGLint, EGLint *))e14(E14_QUERY_SURFACE);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+N(E14_bindAPI) { u32 (*f)(u32) = (u32(*)(u32))e14(E14_BIND_API); c->ret.z = f && f((u32)c->args[0].i); }
+N(E14_queryAPI) { u32 (*f)(void) = (u32(*)(void))e14(E14_QUERY_API); c->ret.i = f ? (i32)f() : 0x30A0 /* EGL_OPENGL_ES_API */; }
+N(E14_waitClient) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_CLIENT); c->ret.z = !f || f(); }
+N(E14_releaseThread) { u32 (*f)(void) = (u32(*)(void))e14(E14_RELEASE_THREAD); c->ret.z = !f || f(); }
+N(E14_surfaceAttrib)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLint, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint, EGLint))e14(E14_SURFACE_ATTRIB);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, c->args[3].i);
+}
+N(E14_bindTexImage) { u32 (*f)(EGLDisplay, EGLSurface, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint))e14(E14_BIND_TEX_IMAGE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i); }
+N(E14_releaseTexImage) { u32 (*f)(EGLDisplay, EGLSurface, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint))e14(E14_RELEASE_TEX_IMAGE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i); }
+N(E14_swapInterval) { u32 (*f)(EGLDisplay, EGLint) = (u32(*)(EGLDisplay, EGLint))e14(E14_SWAP_INTERVAL); c->ret.z = !f || f(e14_handle(c, 0), c->args[1].i); }
+N(E14_createContext)
+{
+    EGLContext (*f)(EGLDisplay, EGLConfig, EGLContext, const EGLint *) = (EGLContext(*)(EGLDisplay, EGLConfig, EGLContext, const EGLint *))e14(E14_CREATE_CONTEXT);
+    c->ret.j = f ? e14_j(f(e14_handle(c, 0), e14_handle(c, 1), e14_handle(c, 2), e14_ints(c, 3))) : 0;
+}
+N(E14_destroyContext) { u32 (*f)(EGLDisplay, EGLContext) = (u32(*)(EGLDisplay, EGLContext))e14(E14_DESTROY_CONTEXT); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+N(E14_makeCurrent)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLSurface, EGLContext) = (u32(*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext))e14(E14_MAKE_CURRENT);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), e14_handle(c, 2), e14_handle(c, 3));
+}
+N(E14_getCurrentContext) { EGLContext (*f)(void) = (EGLContext(*)(void))e14(E14_GET_CURRENT_CONTEXT); c->ret.j = f ? e14_j(f()) : 0; }
+N(E14_getCurrentSurface) { EGLSurface (*f)(EGLint) = (EGLSurface(*)(EGLint))e14(E14_GET_CURRENT_SURFACE); c->ret.j = f ? e14_j(f(c->args[0].i)) : 0; }
+N(E14_getCurrentDisplay) { EGLDisplay (*f)(void) = (EGLDisplay(*)(void))e14(E14_GET_CURRENT_DISPLAY); c->ret.j = f ? e14_j(f()) : 0; }
+N(E14_queryContext)
+{
+    u32 (*f)(EGLDisplay, EGLContext, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLContext, EGLint, EGLint *))e14(E14_QUERY_CONTEXT);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+N(E14_waitGL) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_GL); c->ret.z = !f || f(); }
+N(E14_waitNative) { u32 (*f)(EGLint) = (u32(*)(EGLint))e14(E14_WAIT_NATIVE); c->ret.z = !f || f(c->args[0].i); }
+N(E14_swapBuffers) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_SWAP_BUFFERS); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the call is taken. */
+N(E14_presentationTime)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, i64) = (u32(*)(EGLDisplay, EGLSurface, i64))e14(E14_PRESENTATION_TIME);
+    c->ret.z = !f || f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].j);
+}
+
 /* ---------------------------------------------------------------- tables */
 
 #define G(cls, name, sig, fn) { "android/opengl/" cls, name, sig, fn }
@@ -3015,6 +3218,38 @@ static const mg_jhle k_natives[] = {
     { "megler/EGLNative", "place", "(Ljava/lang/Object;IIIII)V", EN_place },
     { "megler/EGLNative", "forget", "(Ljava/lang/Object;)V", EN_forget },
     { "megler/EGLNative", "glesVersion", "()I", EN_glesVersion },
+    /* android.opengl.EGL14 over the native EGL (above, "EGL14"). */
+    G("EGL14", "nGetError", "()I", E14_getError),
+    G("EGL14", "nGetDisplay", "()J", E14_getDisplay),
+    G("EGL14", "nInitialize", "(J[I)Z", E14_initialize),
+    G("EGL14", "nTerminate", "(J)Z", E14_terminate),
+    G("EGL14", "nQueryString", "(JI)Ljava/lang/String;", E14_queryString),
+    G("EGL14", "nGetConfigs", "(J[JI[I)Z", E14_getConfigs),
+    G("EGL14", "nChooseConfig", "(J[I[JI[I)Z", E14_chooseConfig),
+    G("EGL14", "nGetConfigAttrib", "(JJI[I)Z", E14_getConfigAttrib),
+    G("EGL14", "nCreateWindowSurface", "(JJLjava/lang/Object;[I)J", E14_createWindowSurface),
+    G("EGL14", "nCreatePbufferSurface", "(JJ[I)J", E14_createPbufferSurface),
+    G("EGL14", "nDestroySurface", "(JJ)Z", E14_destroySurface),
+    G("EGL14", "nQuerySurface", "(JJI[I)Z", E14_querySurface),
+    G("EGL14", "nBindAPI", "(I)Z", E14_bindAPI),
+    G("EGL14", "nQueryAPI", "()I", E14_queryAPI),
+    G("EGL14", "nWaitClient", "()Z", E14_waitClient),
+    G("EGL14", "nReleaseThread", "()Z", E14_releaseThread),
+    G("EGL14", "nSurfaceAttrib", "(JJII)Z", E14_surfaceAttrib),
+    G("EGL14", "nBindTexImage", "(JJI)Z", E14_bindTexImage),
+    G("EGL14", "nReleaseTexImage", "(JJI)Z", E14_releaseTexImage),
+    G("EGL14", "nSwapInterval", "(JI)Z", E14_swapInterval),
+    G("EGL14", "nCreateContext", "(JJJ[I)J", E14_createContext),
+    G("EGL14", "nDestroyContext", "(JJ)Z", E14_destroyContext),
+    G("EGL14", "nMakeCurrent", "(JJJJ)Z", E14_makeCurrent),
+    G("EGL14", "nGetCurrentContext", "()J", E14_getCurrentContext),
+    G("EGL14", "nGetCurrentSurface", "(I)J", E14_getCurrentSurface),
+    G("EGL14", "nGetCurrentDisplay", "()J", E14_getCurrentDisplay),
+    G("EGL14", "nQueryContext", "(JJI[I)Z", E14_queryContext),
+    G("EGL14", "nWaitGL", "()Z", E14_waitGL),
+    G("EGL14", "nWaitNative", "(I)Z", E14_waitNative),
+    G("EGL14", "nSwapBuffers", "(JJ)Z", E14_swapBuffers),
+    G("EGL14", "nPresentationTime", "(JJJ)Z", E14_presentationTime),
     /* The GLES natives that are no plain call. */
     G("GLES10", "_nativeClassInit", "()V", gl_nothing),
     G("GLES10Ext", "_nativeClassInit", "()V", gl_nothing),

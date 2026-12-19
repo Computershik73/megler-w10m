@@ -68,6 +68,18 @@ typedef struct cpu_rec {
     u64 cycles_at;                     /* mg_thread_cycles as last looked at */
     u32 n[CAT_COUNT];                  /* its samples since its time was last counted */
     u32 kernel_samples;
+    /*
+     * This window's, for the line of the busiest threads (say_threads): its host thread (compared, and read only while it is
+     * in the list), its name as the host knows it, its time, its samples, the waits it came out of, and the modules its
+     * stops found it in most.
+     */
+    mg_thread *h;
+    char name[24];
+    u64 w_user, w_kernel;
+    u32 w_n[CAT_COUNT];
+    u32 wakes_at, w_wakes;
+    i16 w_mod[3];
+    u16 w_mod_n[3];
 } cpu_rec;
 
 /* What a time span's threads did: ns of each kind, and the counts. */
@@ -131,6 +143,10 @@ static cpu_rec *rec_of(mg_thread *h, bool now_times)
     if (r) return r;
     r = rec_new();
     name = mg_thread_name(h);
+    r->h = h;
+    mg_strlcpy(r->name, name, sizeof(r->name));
+    r->wakes_at = mg_thread_wakes(h);
+    r->w_mod[0] = r->w_mod[1] = r->w_mod[2] = -1;
     if (!strcmp(name, "gc") || !strcmp(name, "gc marker") || !strcmp(name, "gc watch")) r->role = ROLE_GC;
     if (h == C.self) r->role = ROLE_SELF;
     if (now_times) mg_thread_cpu_parts(h, &r->user_at, &r->kernel_at);
@@ -161,7 +177,12 @@ static void account(cpu_rec *r, u64 user, u64 kernel)
     int k;
     both[0] = &C.w;
     both[1] = &C.run;
-    for (i = 0; i < CAT_COUNT; i++) sum += r->n[i];
+    for (i = 0; i < CAT_COUNT; i++) {
+        sum += r->n[i];
+        r->w_n[i] += r->n[i];
+    }
+    r->w_user += du;
+    r->w_kernel += dk;
     for (k = 0; k < 2; k++) {
         cpu_acc *a = both[k];
         a->known += du + dk;
@@ -186,10 +207,16 @@ static MG_HOSTCB void on_leave(mg_thread *h)
 {
     cpu_rec *r = (cpu_rec *)*mg_thread_note(h);
     u64 user = 0, kernel = 0;
+    u32 wakes;
     if (!r) return;
     mg_thread_cpu_parts(NULL, &user, &kernel);
+    wakes = mg_thread_wakes(h);
     mg_lock_acquire(&g_lock);
-    if (!r->dead) account(r, user, kernel);
+    if (!r->dead) {
+        account(r, user, kernel);
+        r->w_wakes += wakes - r->wakes_at;
+        r->wakes_at = wakes;
+    }
     r->dead = true;
     mg_lock_release(&g_lock);
 }
@@ -199,19 +226,91 @@ static MG_HOSTCB void close_one(mg_thread *h, void *user)
     cpu_rec *r = (cpu_rec *)*mg_thread_note(h);
     u64 us = 0, ks = 0;
     (void)user;
+    u32 wakes;
     if (!r) return;
     mg_thread_cpu_parts(h, &us, &ks);
+    wakes = mg_thread_wakes(h);
     mg_lock_acquire(&g_lock);
-    if (!r->dead) account(r, us, ks);
+    if (!r->dead) {
+        account(r, us, ks);
+        r->w_wakes += wakes - r->wakes_at;
+        r->wakes_at = wakes;
+    }
     mg_lock_release(&g_lock);
 }
 
-/* Every thread's time counted; then the records of threads that ended are free for others. */
-static void account_all(void)
+/* A thread of the window's busiest (say_threads): what of its record the line needs, copied before the record can go. */
+#define TOP_THREADS 8
+typedef struct top_thread {
+    mg_thread *h;                      /* NULL: it ended in the window */
+    char name[24];
+    u64 user, kernel;
+    u32 n[CAT_COUNT];
+    u32 wakes;
+    i16 mod;
+    bool java;
+} top_thread;
+static top_thread g_top[TOP_THREADS], g_woke[TOP_THREADS];
+static int g_ntop, g_nwoke;
+static u32 g_threads_seen, g_wakes_all;
+
+/* `t` into the `cap`-long list `list` of `*n`, kept the most first by `key`. */
+static void top_put(top_thread *list, int *n, int cap, const top_thread *t, u64 (*key)(const top_thread *))
+{
+    int i = *n < cap ? (*n)++ : cap - 1;
+    if (i == cap - 1 && *n == cap && key(&list[i]) >= key(t)) return;
+    while (i > 0 && key(&list[i - 1]) < key(t)) {
+        list[i] = list[i - 1];
+        i--;
+    }
+    list[i] = *t;
+}
+static u64 key_time(const top_thread *t) { return t->user + t->kernel; }
+static u64 key_wakes(const top_thread *t) { return t->wakes; }
+
+/* Under g_lock: the window's threads into g_top and g_woke, and their window's numbers begun again. */
+static void top_take(void)
+{
+    cpu_rec *r;
+    g_ntop = g_nwoke = 0;
+    g_threads_seen = g_wakes_all = 0;
+    for (r = C.recs; r; r = r->next) {
+        top_thread t;
+        int i, best = 0;
+        if (r->role == ROLE_SELF) continue;
+        if (r->w_user + r->w_kernel || r->w_wakes) {
+            memset(&t, 0, sizeof(t));
+            t.h = r->dead ? NULL : r->h;
+            mg_strlcpy(t.name, r->name, sizeof(t.name));
+            t.user = r->w_user;
+            t.kernel = r->w_kernel;
+            memcpy(t.n, r->w_n, sizeof(t.n));
+            t.wakes = r->w_wakes;
+            t.java = r->java != NULL;
+            for (i = 1; i < 3; i++)
+                if (r->w_mod_n[i] > r->w_mod_n[best]) best = i;
+            t.mod = r->w_mod_n[best] ? r->w_mod[best] : -1;
+            g_threads_seen++;
+            g_wakes_all += t.wakes;
+            if (t.user + t.kernel) top_put(g_top, &g_ntop, TOP_THREADS, &t, key_time);
+            if (t.wakes) top_put(g_woke, &g_nwoke, TOP_THREADS, &t, key_wakes);
+        }
+        r->w_user = r->w_kernel = 0;
+        memset(r->w_n, 0, sizeof(r->w_n));
+        r->w_wakes = 0;
+        r->w_mod[0] = r->w_mod[1] = r->w_mod[2] = -1;
+        r->w_mod_n[0] = r->w_mod_n[1] = r->w_mod_n[2] = 0;
+    }
+}
+
+/* Every thread's time counted (and with `top`, the window's busiest taken: top_take); then the records of threads that
+   ended are free for others. */
+static void account_all(bool top)
 {
     cpu_rec **p;
     mg_thread_each(close_one, NULL);
     mg_lock_acquire(&g_lock);
+    if (top) top_take();
     for (p = &C.recs; *p;) {
         cpu_rec *r = *p;
         if (r->dead) {
@@ -372,6 +471,7 @@ typedef struct pend {
     u8 cat;
     i8 kernel;
     bool coded;                        /* interpreted, its method had compiled code then */
+    bool main;                         /* the app's main thread's (mg_cpu_main_thread) */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -394,7 +494,47 @@ static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kern
     p->pc = pc;
     p->kernel = (i8)kernel;
     p->coded = false;
+    p->main = false;
     return p;
+}
+
+/*
+ * The app's main thread's native code (mg_cpu_main_thread): its samples by module and by place, a place 128 bytes of code --
+ * where the time of "their own code" in "hot: the main thread in native methods" goes: the app's library itself, or Megler's
+ * code under it (its C library, its locks, its handlers of faults), or Windows' (a fault's dispatch, a system call). Facebook's
+ * main thread spent 1.6 s in ten in its libraries' own code as a feed stalled (0.1.0.879), and nothing said whose code it was.
+ */
+static void *volatile g_main_java;
+#define MAIN_PLACES 256
+static struct {
+    u32 mod[MODS];
+    u32 samples, kernel, no_module;
+    struct {
+        mg_addr at;                    /* the place's first byte +1; 0 free */
+        u32 n;
+    } place[MAIN_PLACES];
+} g_main;
+
+void mg_cpu_main_thread(void *dvm_thread) { g_main_java = dvm_thread; }
+
+static void main_note(mg_addr pc, int kernel, int mod)
+{
+    const mg_addr at = (pc & ~(mg_addr)127) + 1;
+    u32 i = (u32)((u64)(at >> 7) * 2654435761u) & (MAIN_PLACES - 1), k;
+    g_main.samples++;
+    if (kernel > 0) {
+        g_main.kernel++;
+        return;
+    }
+    if (mod < 0) g_main.no_module++;
+    else g_main.mod[mod]++;
+    for (k = 0; k < 32; k++, i = (i + 1) & (MAIN_PLACES - 1)) {
+        if (!g_main.place[i].at) g_main.place[i].at = at;
+        if (g_main.place[i].at == at) {
+            g_main.place[i].n++;
+            return;
+        }
+    }
 }
 
 #if !MG_HOST_WINDOWS
@@ -419,6 +559,8 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
     u64 cycles;
     (void)user;
     if (r->role == ROLE_SELF || r->dead) return;
+    /* (Its name now: a thread names itself after it starts -- bionic's pthread_setname_np, the shell's.) */
+    if (!r->name[0] && mg_thread_name(h)[0]) mg_strlcpy(r->name, mg_thread_name(h), sizeof(r->name));
     if (mg_thread_waiting(h)) {
         g_round_waiting++;
         return;
@@ -482,9 +624,18 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         u64 at = mg_time_monotonic_ns();
         if (mg_thread_suspend(h, &regs)) {
             mg_thread_resume(h);
+            /*
+             * Its count read again: a thread waiting for a core when it was asked to stop ran only to stop (Windows makes it
+             * run the stop's call in the kernel), and goes back to waiting for one. Its count as it was before the stop
+             * had that run say "it ran" at the next round, which stopped it again, and so at every round while it waited:
+             * each time it got a core it could give it up to the stop again (the stops 20 to 30 ms each on average, a round
+             * every 25 ms; Facebook on the HP Elite x3, 878).
+             */
+            r->cycles_at = mg_thread_cycles(h);
             g_round_stopped_ns += mg_time_monotonic_ns() - at;
             g_round_stops++;
-            pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            pend *p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
         }
     }
 #else
@@ -493,6 +644,49 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
     if (doing == DVM_DOING_NATIVE) pend_add(r, native_cat(j->running), NULL, 0, -1);
     else pend_add(r, j || !strcmp(mg_thread_name(h), "guest") ? CAT_UNSEEN : CAT_CORE, NULL, 0, -1);
 #endif
+}
+
+/* A stop's module among the three its thread's stops found most this window (the least of them gives way). */
+static void rec_mod(cpu_rec *r, int mod)
+{
+    int i, least = 0;
+    for (i = 0; i < 3; i++)
+        if (r->w_mod[i] == mod) {
+            if (r->w_mod_n[i] < 0xFFFF) r->w_mod_n[i]++;
+            return;
+        }
+    for (i = 1; i < 3; i++)
+        if (r->w_mod_n[i] < r->w_mod_n[least]) least = i;
+    r->w_mod[least] = (i16)mod;
+    r->w_mod_n[least] = 1;
+}
+
+/*
+ * The places in the host's own modules -- Windows' DLLs, Megler.exe, the graphics driver -- the stops found threads in, this
+ * window, 16 bytes each: named at the window's end by the module's exports (mg_host_export_near). A thread in a system call
+ * is stopped at its stub in ntdll, each call an export of its own: which calls the process's threads were in, where ARM32's
+ * Windows does not say whether a stopped thread was in the kernel at all (the HP Elite x3's threads were found in ntdll at
+ * 80% of their stops, 0.1.0.886, and nothing said where).
+ */
+#define PLACES 1024
+static struct {
+    mg_addr at;                        /* +1; 0 free */
+    u32 n;
+} g_place[PLACES];
+static u32 g_places_lost;
+
+static void place_add(mg_addr pc)
+{
+    const mg_addr at = (pc & ~(mg_addr)15) + 1;
+    u32 i = (u32)((u64)(at >> 4) * 2654435761u) & (PLACES - 1), k;
+    for (k = 0; k < 32; k++, i = (i + 1) & (PLACES - 1)) {
+        if (!g_place[i].at) g_place[i].at = at;
+        if (g_place[i].at == at) {
+            g_place[i].n++;
+            return;
+        }
+    }
+    g_places_lost++;
 }
 
 /* One round: every thread looked at, then its sample put to what it is (no thread stopped by then). */
@@ -518,9 +712,12 @@ static void sample_round(void)
                 if (mod >= 0) {
                     g_mods[mod].n++;
                     g_mods[mod].n_all++;
+                    rec_mod(p->r, mod);
+                    if (!mg_ld_is_guest_code(p->pc)) place_add(p->pc);
                 }
                 if (g_pcs) pc_add(p->pc);
             }
+            if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
         }
         if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
             meth_add(g_meth, METHODS, p->m, p->cat == CAT_COMPILED, p->coded);
@@ -677,6 +874,243 @@ static void say_modules(void)
     for (i = 0; i < g_nmods; i++) g_mods[i].n = 0;
 }
 
+/*
+ * This window's places in the host's modules (place_add), by function where the module exports one at or before the place
+ * (ntdll.dll!NtWaitForAlertByThreadId+0x8), else by module and offset (Megler.exe's: the build's map names them): the most
+ * first, each at least 1% of the stops.
+ */
+static void say_places(void)
+{
+    enum { NAMED = 48 };
+    struct {
+        char name[72];
+        u32 n;
+    } named[NAMED];
+    int nn = 0, i, k;
+    u32 all = 0;
+    char line[1000];
+    size_t at;
+    for (i = 0; i < PLACES; i++) all += g_place[i].n;
+    if (all < 10) {
+        memset(g_place, 0, sizeof(g_place));
+        g_places_lost = 0;
+        return;
+    }
+    /* The busiest places first, NAMED at most, each to its function's name; places of one function add up. */
+    for (k = 0; k < 4 * NAMED; k++) {
+        u32 best = 0;
+        int b = -1, mod, q;
+        char name[72], fn[48];
+        mg_addr pc, base = 0, fat = 0;
+        for (i = 0; i < PLACES; i++)
+            if (g_place[i].n > best) {
+                best = g_place[i].n;
+                b = i;
+            }
+        if (b < 0 || best * 200 < all) break;
+        pc = g_place[b].at - 1;
+        g_place[b].n = 0;
+        mod = mod_of(pc);
+        if (mod >= 0) base = g_mods[mod].base;
+        if (mod >= 0 && mg_host_export_near(pc, fn, sizeof(fn), &fat) && pc - fat < 0x4000)
+            snprintf(name, sizeof(name), "%s!%s", g_mods[mod].name, fn);
+        else if (mod >= 0)
+            snprintf(name, sizeof(name), "%s+0x%x", g_mods[mod].name, (unsigned)(pc - base));
+        else
+            snprintf(name, sizeof(name), "0x%llx", (unsigned long long)pc);
+        for (q = 0; q < nn && strcmp(named[q].name, name); q++) {}
+        if (q == nn) {
+            if (nn == NAMED) continue;
+            mg_strlcpy(named[nn].name, name, sizeof(named[nn].name));
+            named[nn++].n = 0;
+        }
+        named[q].n += best;
+    }
+    at = (size_t)snprintf(line, sizeof(line), "cpu: the places in the host's code the stops found most, of %u stops there (16 bytes each, by "
+                                              "the module's exports):", (unsigned)all);
+    for (k = 0; k < 14 && at + 90 < sizeof(line); k++) {
+        int b = -1;
+        for (i = 0; i < nn; i++)
+            if (named[i].n && (b < 0 || named[i].n > named[b].n)) b = i;
+        if (b < 0 || named[b].n * 100 < all) break;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", named[b].name, share(named[b].n, all));
+        named[b].n = 0;
+    }
+    if (!k) at += (size_t)snprintf(line + at, sizeof(line) - at, " none above 1%%");
+    mg_info("%s", line);
+    memset(g_place, 0, sizeof(g_place));
+    g_places_lost = 0;
+}
+
+/*
+ * The exceptions raised in the window (mg_host_exception_counts), a second, with what the core's handler made of the
+ * commonest: pages flipped between writable and executable, svc instructions made traps, thread-pointer reads at their
+ * breakpoints, PLT entries entered in ARM state. Said when there were any.
+ */
+static void say_exceptions(u64 wall)
+{
+    static u32 was[MG_EXC_KINDS], was_wx, was_svc, was_tpb, was_tpu, was_plt;
+    u32 now[MG_EXC_KINDS], d[MG_EXC_KINDS], wx, svc, tpb, tpu, plt, all = 0;
+    const double secs = wall ? (double)wall / 1e9 : 1.0;
+    int i;
+    mg_host_exception_counts(now);
+    wx = mg_core_wx_flips();
+    mg_core_trap_counts(&svc, &tpb, &tpu);
+    plt = mg_core_plt_rescues();
+    for (i = 0; i < MG_EXC_KINDS; i++) {
+        d[i] = now[i] - was[i];
+        all += d[i];
+        was[i] = now[i];
+    }
+    if (all)
+        mg_info("cpu: exceptions, %.1f a second: access violations %.1f (pages flipped between writable and executable %.1f), illegal "
+                "instructions %.1f, breakpoints %.1f (svc made traps %.1f, thread-pointer reads %.1f and at their use %.1f, PLT entries in "
+                "ARM state %.1f), misaligned %.1f, C++ %.1f, interruptions back %.1f, other programs' traffic %.1f, others %.1f",
+                all / secs, d[MG_EXC_ACCESS] / secs, (wx - was_wx) / secs, d[MG_EXC_ILLEGAL] / secs, d[MG_EXC_BREAKPOINT] / secs,
+                (svc - was_svc) / secs, (tpb - was_tpb) / secs, (tpu - was_tpu) / secs, (plt - was_plt) / secs, d[MG_EXC_ALIGN] / secs,
+                d[MG_EXC_CPP] / secs, d[MG_EXC_RESUME] / secs, d[MG_EXC_TRAFFIC] / secs, d[MG_EXC_OTHER] / secs);
+    was_wx = wx;
+    was_svc = svc;
+    was_tpb = tpb;
+    was_tpu = tpu;
+    was_plt = plt;
+}
+
+/* A thread as the lines of the busiest name it: its Java name, else its host name, else its kind. */
+static void top_name(const top_thread *t, char *out, size_t cap)
+{
+    char name[48];
+    u32 id = 0;
+    name[0] = 0;
+    if (t->h && t->java && mg_dvm_thread_name_of_host(t->h, name, sizeof(name), &id) && name[0]) {
+        snprintf(out, cap, "\"%s\"", name);
+        return;
+    }
+    if (t->name[0]) snprintf(out, cap, "%s", t->name);
+    else snprintf(out, cap, "%s", t->java ? "a Java thread" : "a native thread");
+    if (!t->h) mg_strlcpy(out + strlen(out), " (ended)", cap - strlen(out));
+}
+
+/*
+ * The window's busiest threads (top_take): each its share of a core, the kernel's part of it, how many times a second it
+ * came out of a wait, and what its samples found it doing most; then the threads that woke most, with what the latest of
+ * them waits on now -- what keeps a process busy that has nothing to do. Two lines at most each.
+ */
+static void say_threads(u64 wall)
+{
+    static const char *const cats[CAT_COUNT] = { "interpreted", "compiled", "general calls", "classes", "DEX", "allocating", "JNI",
+                                                 "collector", "JIT", "app's libraries", "platform's libraries", "services' libraries",
+                                                 "Megler", "drawing", "graphics", "Windows", "no module", "not seen" };
+    char line[1000], name[64];
+    size_t at;
+    int k, part = 0;
+    const double secs = wall ? (double)wall / 1e9 : 1.0;
+    if (!g_ntop && !g_nwoke) return;
+    at = (size_t)snprintf(line, sizeof(line), "cpu: the busiest threads of %u, by their time in %.1f s:", (unsigned)g_threads_seen, secs);
+    for (k = 0; k < g_ntop; k++) {
+        const top_thread *t = &g_top[k];
+        char what[160];
+        size_t w = 0;
+        u32 all = 0, i, b1 = CAT_COUNT, b2 = CAT_COUNT;
+        if ((t->user + t->kernel) * 200 < wall) break;
+        for (i = 0; i < CAT_COUNT; i++) {
+            all += t->n[i];
+            if (t->n[i] && (b1 == CAT_COUNT || t->n[i] > t->n[b1])) b1 = i;
+        }
+        for (i = 0; i < CAT_COUNT; i++)
+            if (i != b1 && t->n[i] && (b2 == CAT_COUNT || t->n[i] > t->n[b2])) b2 = i;
+        what[0] = 0;
+        if (b1 < CAT_COUNT) w += (size_t)snprintf(what + w, sizeof(what) - w, "; %s %.0f%%", cats[b1], share(t->n[b1], all));
+        if (b2 < CAT_COUNT && t->n[b2] * 10 >= all) w += (size_t)snprintf(what + w, sizeof(what) - w, ", %s %.0f%%", cats[b2], share(t->n[b2], all));
+        if (t->mod >= 0 && t->mod < g_nmods) w += (size_t)snprintf(what + w, sizeof(what) - w, " (%s)", g_mods[t->mod].name);
+        top_name(t, name, sizeof(name));
+        if (at + strlen(name) + strlen(what) + 80 > sizeof(line)) {
+            mg_info("%s", line);
+            if (++part == 2) break;
+            at = (size_t)snprintf(line, sizeof(line), "cpu: the busiest threads, on:");
+        }
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.1f%% of a core (kernel %.1f), %.0f wakes/s%s", k ? " |" : "", name,
+                               share(t->user + t->kernel, wall), share(t->kernel, wall), (double)t->wakes / secs, what);
+    }
+    if (part < 2 && k) mg_info("%s", line);
+    at = (size_t)snprintf(line, sizeof(line), "cpu: wakes, %.0f a second on all threads; the threads that woke most:", (double)g_wakes_all / secs);
+    for (k = 0; k < g_nwoke; k++) {
+        const top_thread *t = &g_woke[k];
+        char waits[200];
+        mg_thread_wait w;
+        waits[0] = 0;
+        if ((double)t->wakes / secs < 1.0) break;
+        top_name(t, name, sizeof(name));
+        /* What it waits on now, if it is waiting: the kind, and what the waiter said or the lock's name. */
+        if (t->h) {
+            bool live;
+            char host_name[24];
+            live = mg_thread_name_if_live(t->h, host_name, sizeof(host_name));
+            if (live && mg_thread_wait_of(t->h, &w)) {
+                static const char *const kinds[] = { "-", "a lock", "a condition", "a futex", "a sleep", "a join" };
+                char mod[48];
+                mg_addr base = 0;
+                size_t q = (size_t)snprintf(waits, sizeof(waits), ", now in %s", w.kind >= 0 && w.kind <= MG_WAIT_JOIN ? kinds[w.kind] : "a wait");
+                if (w.what) q += (size_t)snprintf(waits + q, sizeof(waits) - q, " (%s)", w.what);
+                if (w.from && mg_host_module_at((mg_addr)w.from, mod, sizeof(mod), &base))
+                    snprintf(waits + q, sizeof(waits) - q, " from %s+0x%x", mod, (unsigned)((mg_addr)w.from - base));
+            }
+        }
+        if (at + strlen(name) + strlen(waits) + 60 > sizeof(line)) break;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f/s (%.1f%% of a core)%s", k ? " |" : "", name, (double)t->wakes / secs,
+                               share(t->user + t->kernel, wall), waits);
+    }
+    mg_info("%s", line);
+}
+
+/* The main thread's native code this window (main_note): by module, then the places sampled most, each module+offset. */
+static void say_main(void)
+{
+    char line[1000];
+    size_t at;
+    int i, k;
+    bool said[MODS];
+    const u32 all = g_main.samples;
+    if (all < 10) {
+        memset(&g_main, 0, sizeof(g_main));
+        return;
+    }
+    memset(said, 0, sizeof(said));
+    at = (size_t)snprintf(line, sizeof(line), "cpu: the main thread's native code, %u samples (stopped in native methods):", (unsigned)all);
+    for (k = 0; k < 8 && at + 80 < sizeof(line); k++) {
+        int best = -1;
+        for (i = 0; i < g_nmods; i++)
+            if (!said[i] && g_main.mod[i] && (best < 0 || g_main.mod[i] > g_main.mod[best])) best = i;
+        if (best < 0 || g_main.mod[best] * 100 < all) break;
+        said[best] = true;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_main.mod[best], all));
+    }
+    if (g_main.kernel) at += (size_t)snprintf(line + at, sizeof(line) - at, ", in the kernel %.0f%%", share(g_main.kernel, all));
+    if (g_main.no_module) at += (size_t)snprintf(line + at, sizeof(line) - at, ", no module %.0f%%", share(g_main.no_module, all));
+    at += (size_t)snprintf(line + at, sizeof(line) - at, "; the places sampled most (128 bytes each):");
+    for (k = 0; k < 10 && at + 90 < sizeof(line); k++) {
+        u32 best = 0;
+        int b = -1, mod;
+        for (i = 0; i < MAIN_PLACES; i++)
+            if (g_main.place[i].n > best) {
+                best = g_main.place[i].n;
+                b = i;
+            }
+        if (b < 0 || best * 100 < all) break;
+        mod = mod_of(g_main.place[b].at - 1);
+        if (mod >= 0)
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s+0x%x %.0f%%", k ? "," : "", g_mods[mod].name,
+                                   (unsigned)(g_main.place[b].at - 1 - g_mods[mod].base), share(best, all));
+        else
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s 0x%llx %.0f%%", k ? "," : "", (unsigned long long)(g_main.place[b].at - 1),
+                                   share(best, all));
+        g_main.place[b].n = 0;
+    }
+    if (!k) at += (size_t)snprintf(line + at, sizeof(line) - at, " none above 1%%");
+    mg_info("%s", line);
+    memset(&g_main, 0, sizeof(g_main));
+}
+
 /* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start. */
 static void dense_file(double seconds)
 {
@@ -727,7 +1161,7 @@ static void close_window(void)
     const u64 now = mg_time_monotonic_ns(), proc = mg_process_cpu_ns();
     cpu_acc w;
     int i;
-    account_all();
+    account_all(true);
     mg_lock_acquire(&g_lock);
     w = C.w;
     memset(&C.w, 0, sizeof(C.w));
@@ -736,6 +1170,17 @@ static void close_window(void)
         say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
         say_methods(C.dense ? 16 : 8, C.dense ? 16 : 4);
         say_modules();
+        say_places();
+        say_threads(now - C.w_began);
+        say_exceptions(now - C.w_began);
+        {
+            /* The cores' clocks as the window ends: a limit under the highest is the phone holding them back (heat, the battery). */
+            char clocks[400];
+            if (mg_host_core_clocks(clocks, sizeof(clocks))) mg_info("cpu: the cores' clocks now (now/limit/highest): %s", clocks);
+        }
+        say_main();
+    } else {
+        memset(g_place, 0, sizeof(g_place));
     }
     if (C.dense) dense_file((double)(now - C.began) / 1e9);
     C.w_began = now;
@@ -764,7 +1209,7 @@ void mg_cpu_mark(int step)
      * The first frame: the time to it, its steps, the main thread's processor time from AppRunner.run on, and the process's
      * time split as the windows' are, from the session's start.
      */
-    account_all();
+    account_all(false);
     mg_lock_acquire(&g_lock);
     C.start = C.run;
     mg_lock_release(&g_lock);
@@ -818,6 +1263,16 @@ static MG_HOSTCB void sampler(void *arg)
     u64 next;
     (void)arg;
     C.self = mg_thread_current();
+    /*
+     * Above every thread it stops: a thread outside Java is stopped while its pc is read, and stays stopped until this
+     * thread runs again to let it go. At normal priority, with the app's busy threads above normal on every core, that was
+     * a wait for a core of its own: on the HP Elite x3 (Facebook flinging its feed, 0.1.0.877) the stops added up to 50 to
+     * 87% of the time, 12 to 37 ms a stop -- the render thread in its present and the main thread in the app's native
+     * methods among the threads stopped. (A stop of a thread inside a system call lasts until the call returns; the thread
+     * loses nothing meanwhile, and is let go as soon as it has stopped.) Its own work is a few microseconds a thread every
+     * 25 ms.
+     */
+    mg_thread_set_priority(NULL, 3);
     mg_thread_set_leave_hook(on_leave);
     /* (The threads there now: their time so far is before the profile.) */
     C.seeding = true;
@@ -833,7 +1288,14 @@ static MG_HOSTCB void sampler(void *arg)
          * mg_java.c, hot_rests), and said once a minute.
          */
         const bool rests = mg_run_paused() && !mg_audio_heard_within(10000);
-        mg_sleep_ns(rests ? 1000000000ull : C.period_ns);
+        /*
+         * And a round that found no thread running is followed by the next 100 ms later, not 25 (not with cpu-profile): an idle
+         * app's process was woken forty times a second to find every thread waiting. A thread's time is shared among its own
+         * samples in their proportions (account), so rounds further apart cost the shares nothing but grain.
+         */
+        const bool quiet = !C.dense && g_npend == 0;
+        mg_run_timer_check();
+        mg_sleep_ns(rests ? 1000000000ull : quiet ? 100000000ull : C.period_ns);
         mg_lock_acquire(&g_work);
         if (C.ended || mg_run_over()) {
             run_end();

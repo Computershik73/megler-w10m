@@ -1,6 +1,7 @@
 // What a compatibility report says of the device, Windows, Megler and the app (docs/REPORTS.md): the facts the form shows
 // and the summary carries, and the device class of the compatibility table, worked out from them as the spec has it --
-// the model where Megler knows it, else the memory; the ARM64 build of Windows 10 Mobile its own class.
+// the memory, held to what the phone's Snapdragon can be in (the model, often another phone's, only where no memory is
+// known); the ARM64 build of Windows 10 Mobile its own class.
 #pragma once
 
 #include "shell/ReportJson.h"
@@ -35,11 +36,13 @@ std::string socFromGpu(const std::string& gpu);
 /// The memory as a phone is sold with it, in MB: what Windows sees rounded up to the next half GB under 1 GB, the next GB
 /// above (a 2 GB phone's 1.88 GB is 2048).
 uint64_t nominalRamMb(uint64_t ramBytes);
-/// The device class of the compatibility table: "T1" to "T4" for a phone of Windows 10 Mobile, "A64" for one on its ARM64
-/// build; "pc" for desktop Windows and "xbox" for a console, which the table has no column for.
+/// The device class of the compatibility table: "T1" to "T4" for a phone of Windows 10 Mobile -- by its memory, held to
+/// what its Adreno's Snapdragon can be in; by its model only where no memory is known, the model being often another
+/// phone's --, "A64" for one on its ARM64 build; "pc" for desktop Windows and "xbox" for a console, which the table has
+/// no column for.
 std::string tierFor(const Facts& f);
-/// What a class is, for the form: "1 GB, Snapdragon 200-400 (Lumia 550, 640, 650...)".
-std::string tierDescription(const std::string& tier, bool russian);
+/// What a class is, for the form, in Megler's language (shell/Text.h): "1 GB, Snapdragon 200-400 (Lumia 550, 640, 650...)".
+std::string tierDescription(const std::string& tier);
 
 /// What a report (report.json, protocol v1 section 4) is made of.
 struct ReportInput {

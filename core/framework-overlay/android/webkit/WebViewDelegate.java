@@ -18,10 +18,12 @@
 // original's framework (tools/build-framework.sh; docs/JAVA.md, "The WebView").
 //
 // It differs from AOSP's in what is this framework's to give:
-//  - isMultiProcessEnabled() is false. Android 15's answers true, and the WebView then runs its renderer in a sandboxed
-//    process of its own; Windows 10 Mobile lets an app start no process. With false the WebView adds no
-//    --webview-sandboxed-renderer switch and its library runs the renderer on threads of the app's process
-//    (AwMainDelegate's --single-process), as WebView did before Android 8. Its GPU work is in-process in any case.
+//  - isMultiProcessEnabled() is megler.WebViewFlags.multiProcess(): true only with the app's flag webview-multiprocess
+//    (Android 9 says true on every 64-bit phone and on a 32-bit one that is not "low RAM"; here the renderer apart is not
+//    seen on a phone yet, and an app's processes share one 2 GB of addresses on a 32-bit Megler). With true
+//    the WebView adds --webview-sandboxed-renderer and binds its SandboxedProcessService0 as an isolated process of the
+//    app's (megler.Services); with false it runs the renderer on threads of the app's process (AwMainDelegate's
+//    --single-process), as WebView did before Android 8. Its GPU work is in-process in any case.
 //  - drawWebViewFunctor draws the functor at once, on the WebView's render thread, and records the shell's picture of it
 //    (WebView.meglerDrawFunctor, drivers/mg_java_webview.c): a WebView's canvas says it is hardware-accelerated only where
 //    the platform's draw functor is there (megler.WebFunctors.on). On any other canvas it refuses, as AOSP's does for one
@@ -177,8 +179,8 @@ public final class WebViewDelegate {
      * Returns whether WebView should run in multiprocess mode.
      */
     public boolean isMultiProcessEnabled() {
-        // Megler: no process can be started here; the renderer runs in the app's process (see the top).
-        return false;
+        // Megler: the renderer apart only with the app's flag webview-multiprocess (see the top).
+        return megler.WebViewFlags.multiProcess();
     }
 
     /**

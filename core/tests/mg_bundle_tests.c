@@ -150,7 +150,7 @@ typedef struct zip_out {
         u32 crc, size, csize;
         u16 method;                    /* 0 stored; 8 deflated (zip_add_big) */
         u64 offset;
-    } e[32];
+    } e[64];
     int n;
 } zip_out;
 
@@ -169,7 +169,7 @@ static void zip_add(zip_out *z, const char *name, const u8 *data, u32 size)
     u8 h[30];
     u32 crc = (u32)crc32(crc32(0L, Z_NULL, 0), data, size);
     size_t nlen = strlen(name);
-    if (z->n >= 32) return;
+    if (z->n >= (int)MG_COUNT(z->e)) return;
     memset(h, 0, sizeof(h));
     put32(h, 0x04034b50u);
     put16(h + 4, 20);
@@ -663,6 +663,106 @@ static void big_library(u8 *head, u8 *tail, bool entry, bool gnu, bool sysv)
 }
 
 /*
+ * microG's Google Play services known by their manifest. MicroG RE 6.1.4 (app.revanced.android.gms) has no file under
+ * org/microg/, which was all that told a microG from Google's own: it was not registered as a microG of another name, and
+ * YouTube ReVanced Extended, which asks for it, had Google's own Google Play services, MicroG RE beside them as another
+ * app's services; it ended 4 s after its start ("Failed to fetch kids onboarding status"). Here APKs of a binary manifest
+ * alone: a package ending in .android.gms with a service org.microg.gms.gcm.McsService is microG's; the same package with
+ * a service of another name is not, nor is a package of another name with microG's service.
+ */
+static void axml_put(u8 *b, u32 *n, const void *data, u32 size)
+{
+    memcpy(b + *n, data, size);
+    *n += size;
+}
+static void axml_u16(u8 *b, u32 *n, u32 v) { put16(b + *n, v); *n += 2; }
+static void axml_u32(u8 *b, u32 *n, u32 v) { put32(b + *n, v); *n += 4; }
+/* An element's start: one attribute at most, a string (`name` and `value` are indexes into the pool). */
+static void axml_start(u8 *b, u32 *n, u32 tag, int nattrs, u32 name, u32 value)
+{
+    axml_u16(b, n, 0x0102), axml_u16(b, n, 16), axml_u32(b, n, 36 + 20 * (u32)nattrs), axml_u32(b, n, 1), axml_u32(b, n, 0xFFFFFFFFu);
+    axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, tag), axml_u16(b, n, 20), axml_u16(b, n, 20), axml_u16(b, n, (u32)nattrs);
+    axml_u16(b, n, 0), axml_u16(b, n, 0), axml_u16(b, n, 0);
+    if (nattrs) {
+        axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, name), axml_u32(b, n, value);
+        axml_u16(b, n, 8), b[(*n)++] = 0, b[(*n)++] = 0x03, axml_u32(b, n, value);
+    }
+}
+static void axml_end(u8 *b, u32 *n, u32 tag)
+{
+    axml_u16(b, n, 0x0103), axml_u16(b, n, 16), axml_u32(b, n, 24), axml_u32(b, n, 1), axml_u32(b, n, 0xFFFFFFFFu);
+    axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, tag);
+}
+/* An APK whose manifest is <manifest package=`package`><application><service android:name=`service`/>, and its report. */
+static char *microg_report(const char *scratch, const char *package, const char *service, bool *components)
+{
+    const char *strings[7];
+    static mg_apk_info info;
+    u8 b[2048];
+    u32 n = 0, pool_at, i;
+    char *apk = mg_sprintf("%s/microg-check.apk", scratch), *report = NULL;
+    zip_out z;
+    int ferr = 0;
+    strings[0] = "name", strings[1] = "package", strings[2] = "manifest", strings[3] = "application", strings[4] = "service";
+    strings[5] = package, strings[6] = service;
+    axml_u16(b, &n, 0x0003), axml_u16(b, &n, 8), axml_u32(b, &n, 0);
+    /* The string pool, UTF-8: each string's length twice (characters, bytes), the bytes and a zero. */
+    pool_at = n;
+    axml_u16(b, &n, 0x0001), axml_u16(b, &n, 28), axml_u32(b, &n, 0), axml_u32(b, &n, 7), axml_u32(b, &n, 0), axml_u32(b, &n, 0x100);
+    axml_u32(b, &n, 28 + 7 * 4), axml_u32(b, &n, 0);
+    {
+        u32 off = 0;
+        for (i = 0; i < 7; i++) axml_u32(b, &n, off), off += (u32)strlen(strings[i]) + 3;
+    }
+    for (i = 0; i < 7; i++) {
+        u32 len = (u32)strlen(strings[i]);
+        b[n++] = (u8)len, b[n++] = (u8)len;
+        axml_put(b, &n, strings[i], len + 1);
+    }
+    while (n & 3) b[n++] = 0;
+    put32(b + pool_at + 4, n - pool_at);
+    /* The resource map: string 0, "name", is android:name. */
+    axml_u16(b, &n, 0x0180), axml_u16(b, &n, 8), axml_u32(b, &n, 12), axml_u32(b, &n, 0x01010003u);
+    axml_start(b, &n, 2, 1, 1, 5);
+    axml_start(b, &n, 3, 0, 0, 0);
+    axml_start(b, &n, 4, 1, 0, 6);
+    axml_end(b, &n, 4), axml_end(b, &n, 3), axml_end(b, &n, 2);
+    put32(b + 4, n);
+    memset(&z, 0, sizeof(z));
+    z.f = mg_file_open(apk, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+    CHECK(z.f != NULL);
+    if (z.f) {
+        zip_add(&z, "AndroidManifest.xml", b, n);
+        zip_end(&z);
+        report = megler_apk_report(apk);
+        *components = mg_apk_read_info(apk, &info) && info.microg_components;
+        CHECK(!mg_apk_is_microg(apk));
+        say("  %s, %s: %s", package, service, report ? report : "(no report)");
+    }
+    mg_path_remove(apk, NULL);
+    free(apk);
+    return report;
+}
+static void test_microg_manifest(const char *scratch)
+{
+    char *report;
+    bool components = false;
+    say("microG known by its manifest");
+    report = microg_report(scratch, "app.revanced.android.gms", "org.microg.gms.gcm.McsService", &components);
+    CHECK(report && strstr(report, "\"package\":\"app.revanced.android.gms\"") && strstr(report, "\"microg\":true"));
+    CHECK(components);
+    megler_free(report);
+    report = microg_report(scratch, "app.revanced.android.gms", "com.google.android.gms.chimera.GmsBoundBrokerService", &components);
+    CHECK(report && strstr(report, "\"package\":\"app.revanced.android.gms\"") && !strstr(report, "\"microg\""));
+    CHECK(!components);
+    megler_free(report);
+    report = microg_report(scratch, "megler.test.notgms", "org.microg.gms.gcm.McsService", &components);
+    CHECK(report && strstr(report, "\"package\":\"megler.test.notgms\"") && !strstr(report, "\"microg\""));
+    CHECK(components);
+    megler_free(report);
+}
+
+/*
  * Whether the library an app's own activity names with android.app.lib_name is a NativeActivity's: it is looked at for
  * ANativeActivity_onCreate (core/src/apk/mg_apk.c, native_entry), for the report's note. (It decided the driver up to issue
  * #23: such an app is a Java one now either way.) 2GIS (Qt: its QtActivity, libv4android.so of 277 MB in the split
@@ -867,6 +967,130 @@ done:
     free(base);
     free(xapk);
     free(dir);
+    free(apk);
+    free(splits);
+}
+
+/*
+ * A bundle of more splits than 32: TikTok Lite 48 from Google Play comes with some twenty feature modules and their config
+ * splits, and of those past the 32nd the unpacking left the modules df_plugin_01, df_music and df_mini_bytebench out --
+ * their config splits kept -- and the app asked the Play Store for them at every start (issue #76). Here the test app's base
+ * with forty feature splits made here (an APK each, a manifest with the app's package and the split's name): every one is
+ * kept, and the app is read with all of them.
+ */
+static void many_split(u8 *b, u32 *n, const char *package, const char *split)
+{
+    const char *strings[5];
+    u32 pool_at, i, off = 0;
+    strings[0] = "package", strings[1] = "split", strings[2] = "manifest", strings[3] = package, strings[4] = split;
+    *n = 0;
+    axml_u16(b, n, 0x0003), axml_u16(b, n, 8), axml_u32(b, n, 0);
+    pool_at = *n;
+    axml_u16(b, n, 0x0001), axml_u16(b, n, 28), axml_u32(b, n, 0), axml_u32(b, n, 5), axml_u32(b, n, 0), axml_u32(b, n, 0x100);
+    axml_u32(b, n, 28 + 5 * 4), axml_u32(b, n, 0);
+    for (i = 0; i < 5; i++) axml_u32(b, n, off), off += (u32)strlen(strings[i]) + 3;
+    for (i = 0; i < 5; i++) {
+        u32 len = (u32)strlen(strings[i]);
+        b[(*n)++] = (u8)len, b[(*n)++] = (u8)len;
+        axml_put(b, n, strings[i], len + 1);
+    }
+    while (*n & 3) b[(*n)++] = 0;
+    put32(b + pool_at + 4, *n - pool_at);
+    /* <manifest package=.. split=..>, both attributes of no namespace, and its end */
+    axml_u16(b, n, 0x0102), axml_u16(b, n, 16), axml_u32(b, n, 36 + 20 * 2), axml_u32(b, n, 1), axml_u32(b, n, 0xFFFFFFFFu);
+    axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, 2), axml_u16(b, n, 20), axml_u16(b, n, 20), axml_u16(b, n, 2);
+    axml_u16(b, n, 0), axml_u16(b, n, 0), axml_u16(b, n, 0);
+    for (i = 0; i < 2; i++) {
+        axml_u32(b, n, 0xFFFFFFFFu), axml_u32(b, n, i), axml_u32(b, n, 3 + i);
+        axml_u16(b, n, 8), b[(*n)++] = 0, b[(*n)++] = 0x03, axml_u32(b, n, 3 + i);
+    }
+    axml_end(b, n, 2);
+    put32(b + 4, *n);
+}
+
+static void test_many_splits(const char *java_dir, const char *scratch)
+{
+    enum { FEATURES = 40 };
+    char *xapk = mg_sprintf("%s/splits.xapk", java_dir), *dir = mg_sprintf("%s/many", scratch);
+    char *bundle = mg_sprintf("%s/many.apks", dir), *apk = mg_sprintf("%s/many.apk", dir), *splits = mg_sprintf("%s/many.apk.splits", dir);
+    char *json = NULL, *report = NULL, *last = NULL, (*kept)[96] = (char (*)[96])mg_alloc(sizeof(*kept) * 128), name[96];
+    mg_zip src;
+    zip_out z;
+    u8 b[1024];
+    u32 size;
+    int i, n, ferr = 0;
+    say("a bundle of %d feature splits and more", FEATURES);
+    if (!exists(xapk) || !mg_zip_open(&src, xapk, name, sizeof(name))) {
+        say("  (no %s: tools/build-test-app.sh makes it; these checks are left out)", xapk);
+        goto done;
+    }
+    mg_path_mkdirs(dir);
+    memset(&z, 0, sizeof(z));
+    z.f = mg_file_open(bundle, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+    CHECK(z.f != NULL);
+    if (!z.f) {
+        mg_zip_close(&src);
+        goto done;
+    }
+    {
+        static const char *const from[] = { "megler.test.splits.apk", "config.armeabi_v7a.apk", "config.en.apk" };
+        static const char *const as[] = { "base.apk", "split_config.armeabi_v7a.apk", "split_config.en.apk" };
+        for (i = 0; i < (int)MG_COUNT(from); i++) {
+            const mg_zip_entry *e = mg_zip_find(&src, from[i]);
+            size_t got = 0;
+            u8 *data = e ? mg_zip_read(&src, e, 64u << 20, &got) : NULL;
+            CHECK(data != NULL);
+            if (data) zip_add(&z, as[i], data, (u32)got);
+            free(data);
+        }
+    }
+    mg_zip_close(&src);
+    for (i = 0; i < FEATURES; i++) {
+        /* (each an APK with its manifest alone, stored inside the bundle's entry) */
+        zip_out one;
+        char *path = mg_sprintf("%s/one.apk", dir);
+        size_t got = 0;
+        u8 *data;
+        snprintf(name, sizeof(name), "df_%02d", i);
+        many_split(b, &size, "megler.test.splits", name);
+        memset(&one, 0, sizeof(one));
+        one.f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+        if (one.f) {
+            zip_add(&one, "AndroidManifest.xml", b, size);
+            zip_end(&one);
+        }
+        data = (u8 *)mg_file_read_all(path, &got);
+        snprintf(name, sizeof(name), "split_df_%02d.apk", i);
+        CHECK(data != NULL);
+        if (data) zip_add(&z, name, data, (u32)got);
+        free(data);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+    zip_end(&z);
+    json = unpack(bundle, apk, splits, 320, "en", NULL);
+    CHECK(json && strstr(json, "\"ok\":true"));
+    n = json ? names_in(json, "splits", kept, 128) : 0;
+    say("  kept %d splits", n);
+    CHECK(n == FEATURES + 2 && has_name(kept, n, "config.armeabi_v7a") && has_name(kept, n, "df_00") && has_name(kept, n, "df_39"));
+    CHECK(json && !strstr(json, "more than"));
+    last = mg_sprintf("%s/split_df_39.apk", splits);
+    CHECK(exists(last));
+    /* The app read with every one of them, as it is run (megler_run reads its splits so). */
+    report = megler_apk_report_splits(apk, splits);
+    n = report ? names_in(report, "splits", kept, 128) : 0;
+    say("  the report names %d splits", n);
+    CHECK(n == FEATURES + 2 && has_name(kept, n, "df_39"));
+    CHECK(report && !strstr(report, "split APKs are read with an app"));
+done:
+    megler_free(json);
+    megler_free(report);
+    if (exists(dir)) remove_tree(dir);
+    free(kept);
+    free(last);
+    free(xapk);
+    free(dir);
+    free(bundle);
     free(apk);
     free(splits);
 }
@@ -1183,6 +1407,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
     test_app_bundle(java_dir, scratch, megler_data_dir(), false);
     test_app_bundle(java_dir, scratch, megler_data_dir(), true);
     test_odd_bundles(java_dir, scratch);
+    test_many_splits(java_dir, scratch);
     {
         static const char *const flutter[] = { "libflutter.so", "libapp.so" }, *const gdx[] = { "libgdx.so", "libgdx-freetype.so", "libdexprotector.so" };
         static const char *const cocos[] = { "libcocos2dcpp.so" }, *const sdl[] = { "libSDL2.so", "libmain.so" };
@@ -1265,6 +1490,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
         }
     }
     test_big_library(java_dir, scratch);
+    test_microg_manifest(scratch);
     test_data_zip(scratch);
     test_sdcard_zip(scratch);
     if (real_dir)

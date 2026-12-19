@@ -20,7 +20,7 @@ typedef struct read_dex {
 } read_dex;
 static read_dex g_read[128];
 static int g_nread;
-static mg_lock g_read_lock = MG_LOCK_INIT;
+static mg_lock g_read_lock = MG_LOCK_NAMED("the APK reads' lock");
 /* The DEX files' bytes: read into memory of the process's, and views of APKs (view_of, below). */
 static u64 g_bytes_read, g_bytes_viewed;
 

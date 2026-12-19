@@ -50,6 +50,7 @@ bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->va
 
 /* What Android's window answers once its surface has gone (status_t NO_INIT, -ENODEV): every question and every change refused. */
 #define NW_GONE (-19)
+#define NW_BAD_VALUE (-22)             /* status_t BAD_VALUE */
 
 static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return a; }
 static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
@@ -117,6 +118,22 @@ static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
 }
 static int g_nw_unlock(mg_nwindow *w) { return w && w->ops && w->ops->unlock ? w->ops->unlock(w) : -1; }
 static int g_nw_ok(mg_nwindow *w) { (void)w; return 0; }
+/*
+ * The buffers' dataspace (Android 9: ANativeWindow_setBuffersDataSpace, getBuffersDataSpace; 14: getBuffersDefaultDataSpace),
+ * kept and said back; the pictures are shown as they are. Facebook's AV1 decoder looks the setter up with dlsym and does
+ * without, but said in the log at each video that it found nothing. And what a window is told of frame rates (11, 12, 14)
+ * and asked to allocate ahead (11) changes nothing here.
+ */
+static int g_nw_set_dataspace(mg_nwindow *w, i32 dataspace)
+{
+    if (!w) return NW_BAD_VALUE;
+    if (!mg_nwindow_valid(w)) return NW_GONE;
+    w->dataspace = dataspace;
+    return 0;
+}
+static i32 g_nw_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : w->dataspace; }
+static i32 g_nw_default_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : 0; }
+static void g_nw_allocate(mg_nwindow *w) { (void)w; }
 /* (ANativeWindow_fromSurface is drivers/mg_java_ndk.c's: a driver's Surface carries its window, a SurfaceView's has one made.) */
 
 /* ================================================================= ALooper */
@@ -453,11 +470,14 @@ typedef struct g_input_event {
     i64 event_time, down_time;         /* nanoseconds, the monotonic clock */
     int action, flags, meta;
     int keycode, repeat;
-    bool gamepad;
-    float axes[8];
     int pointer_count;
     int ids[MAX_POINTERS];
     float xs[MAX_POINTERS], ys[MAX_POINTERS];
+    /* An event the framework gave whole (mg_input_queue_event): what follows is its; else a touch screen's or a keyboard's. */
+    bool full;
+    int source, device, scancode, button_state, action_button, edge_flags;
+    int tools[MAX_POINTERS];
+    float axes[MAX_POINTERS][MG_INPUT_AXES];
 } g_input_event;
 
 struct mg_input_queue {
@@ -592,7 +612,7 @@ void mg_input_queue_touch(mg_input_queue *q, int phase, int pointer_id, float x,
     mg_lock_release(&q->lock);
 }
 
-static void queue_key(mg_input_queue *q, int keycode, bool down, bool gamepad)
+void mg_input_queue_key(mg_input_queue *q, int keycode, bool down)
 {
     g_input_event *e;
     if (!q) return;
@@ -601,37 +621,63 @@ static void queue_key(mg_input_queue *q, int keycode, bool down, bool gamepad)
     e->event_time = e->down_time = (i64)mg_time_monotonic_ns();
     e->action = down ? 0 : 1;
     e->keycode = keycode;
-    e->gamepad = gamepad;
     mg_lock_acquire(&q->lock);
     queue_push_locked(q, e);
     mg_lock_release(&q->lock);
 }
 
-void mg_input_queue_key(mg_input_queue *q, int keycode, bool down) { queue_key(q, keycode, down, false); }
-void mg_input_queue_gamepad_key(mg_input_queue *q, int keycode, bool down) { queue_key(q, keycode, down, true); }
-
-void mg_input_queue_gamepad_motion(mg_input_queue *q, const float axes[8])
+void mg_input_queue_event(mg_input_queue *q, const mg_input_desc *d)
 {
-    if (!q) return;
+    g_input_event *e;
+    int i, n;
+    i64 now = (i64)mg_time_monotonic_ns();
+    if (!q || !d) return;
+    n = d->key ? 0 : d->pointer_count;
+    if (n < 0 || n > MAX_POINTERS || (!d->key && n == 0)) return;
     mg_lock_acquire(&q->lock);
-    g_input_event *last = q->count ? q->events[(q->head + q->count - 1) % MG_COUNT(q->events)] : NULL;
-    if (last && last->gamepad && last->type == EV_MOTION) {
-        last->event_time = (i64)mg_time_monotonic_ns();
-        memcpy(last->axes, axes, sizeof(last->axes));
-        last->xs[0] = axes[0];
-        last->ys[0] = axes[1];
-    } else {
-        g_input_event *e = (g_input_event *)mg_alloc(sizeof(*e));
-        e->type = EV_MOTION;
-        e->gamepad = true;
-        e->action = 2; /* ACTION_MOVE */
-        e->event_time = e->down_time = (i64)mg_time_monotonic_ns();
-        e->pointer_count = 1;
-        e->xs[0] = axes[0];
-        e->ys[0] = axes[1];
-        memcpy(e->axes, axes, sizeof(e->axes));
-        queue_push_locked(q, e);
+    if (!d->key && (d->action & 0xff) == 2 && q->count) {
+        /* A move of the same pointers of the same source while the one before is not taken yet: brought up to date (as above). */
+        g_input_event *last = q->events[(q->head + q->count - 1) % (int)MG_COUNT(q->events)];
+        bool same = last->type == EV_MOTION && last->full && last->action == 2 && last->source == d->source && last->device == d->device &&
+                    last->pointer_count == n && last->button_state == d->button_state;
+        for (i = 0; same && i < n; i++) same = last->ids[i] == d->ids[i];
+        if (same) {
+            last->event_time = now;
+            for (i = 0; i < n; i++) {
+                memcpy(last->axes[i], d->axes[i], sizeof(last->axes[i]));
+                last->xs[i] = d->axes[i][0];
+                last->ys[i] = d->axes[i][1];
+            }
+            mg_lock_release(&q->lock);
+            return;
+        }
     }
+    e = (g_input_event *)mg_alloc(sizeof(*e));
+    memset(e, 0, sizeof(*e));
+    e->type = d->key ? EV_KEY : EV_MOTION;
+    e->full = true;
+    e->event_time = now;
+    e->down_time = now - (d->down_ago_ns > 0 ? d->down_ago_ns : 0);
+    e->action = d->action;
+    e->flags = d->flags;
+    e->meta = d->meta;
+    e->source = d->source;
+    e->device = d->device;
+    e->keycode = d->keycode;
+    e->scancode = d->scancode;
+    e->repeat = d->repeat;
+    e->button_state = d->button_state;
+    e->action_button = d->action_button;
+    e->edge_flags = d->edge_flags;
+    e->pointer_count = n;
+    for (i = 0; i < n; i++) {
+        e->ids[i] = d->ids[i];
+        e->tools[i] = d->tools[i];
+        memcpy(e->axes[i], d->axes[i], sizeof(e->axes[i]));
+        e->xs[i] = d->axes[i][0];
+        e->ys[i] = d->axes[i][1];
+    }
+    queue_push_locked(q, e);
     mg_lock_release(&q->lock);
 }
 
@@ -644,6 +690,51 @@ static void g_iq_detach(mg_input_queue *q)
     if (q && t_looper) g_looper_remove_fd(t_looper, q->event_fd);
 }
 static int g_iq_has_events(mg_input_queue *q) { return q ? (q->count > 0) : -1; }
+
+/*
+ * The flag trace-input: each event as native code takes it from its queue (AInputQueue_getEvent), with what its
+ * AMotionEvent_getX and _getY answer for each pointer -- the window's pixels, as Android's -- and how long it waited there.
+ * Moves at most every 100 ms, 4000 lines at most. With megler.ViewRoot's line for the window a touch went to and the Java
+ * driver's for what the shell gave (drivers/mg_java.c), it says where a game's touch was lost or moved: Minecraft's on a
+ * Lumia 950 XL in landscape did not land where the finger was.
+ */
+static int g_trace_input = -1;
+static i64 g_trace_input_move_ns;
+static int g_trace_input_lines;
+
+static const char *motion_action_name(int action)
+{
+    static const char *const names[] = { "DOWN", "UP", "MOVE", "CANCEL", "OUTSIDE", "POINTER_DOWN", "POINTER_UP", "HOVER_MOVE",
+                                         "SCROLL", "HOVER_ENTER", "HOVER_EXIT", "BUTTON_PRESS", "BUTTON_RELEASE" };
+    action &= 0xff;
+    return action < (int)MG_COUNT(names) ? names[action] : "?";
+}
+
+static void trace_input_taken(const g_input_event *e)
+{
+    char text[600];
+    size_t n;
+    int i;
+    i64 now = (i64)mg_time_monotonic_ns();
+    if (g_trace_input < 0) g_trace_input = mg_flag("trace-input") ? 1 : 0;
+    if (!g_trace_input || g_trace_input_lines >= 4000) return;
+    if (e->type == EV_MOTION && (e->action & 0xff) == 2) {
+        if (now - g_trace_input_move_ns < 100000000) return;
+        g_trace_input_move_ns = now;
+    }
+    g_trace_input_lines++;
+    if (e->type != EV_MOTION) {
+        mg_info("input: the app took key %d %s (source 0x%x, device %d), %d ms in its queue", e->keycode, e->action == 0 ? "down" : "up",
+                e->full ? e->source : 0x101, e->full ? e->device : 1, (int)((now - e->event_time) / 1000000));
+        return;
+    }
+    n = (size_t)snprintf(text, sizeof(text), "input: the app took %s of pointer index %d (source 0x%x, device %d), %d ms in its queue:",
+                         motion_action_name(e->action), (e->action >> 8) & 0xff, e->full ? e->source : 0x1002, e->full ? e->device : 1,
+                         (int)((now - e->event_time) / 1000000));
+    for (i = 0; i < e->pointer_count && n < sizeof(text) - 40; i++)
+        n += (size_t)snprintf(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
+    mg_info("%s", text);
+}
 
 static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 {
@@ -659,6 +750,7 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
     }
     mg_lock_release(&q->lock);
     if (!e) return -1;
+    trace_input_taken(e);
     *out = e;
     return 0;
 }
@@ -666,17 +758,13 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 static int g_iq_pre_dispatch(mg_input_queue *q, g_input_event *e) { (void)q; (void)e; return 0; }
 static void g_iq_finish(mg_input_queue *q, g_input_event *e, int handled)
 {
-    if (q && e && !handled && e->type == EV_KEY && !e->gamepad && q->unhandled) q->unhandled(q->unhandled_ctx, e->keycode, e->action == 0);
+    if (q && e && !handled && e->type == EV_KEY && q->unhandled) q->unhandled(q->unhandled_ctx, e->keycode, e->action == 0);
     free(e);
 }
 
 static int g_ev_type(const g_input_event *e) { return e->type; }
-static int g_ev_device(const g_input_event *e) { return e->gamepad ? 2 : 1; }
-static int g_ev_source(const g_input_event *e)
-{
-    if (e->gamepad) return e->type == EV_MOTION ? 0x1000010 : 0x401; /* JOYSTICK, GAMEPAD */
-    return e->type == EV_MOTION ? 0x1002 : 0x101; /* TOUCHSCREEN, KEYBOARD */
-}
+static int g_ev_device(const g_input_event *e) { return e->full ? e->device : 1; }
+static int g_ev_source(const g_input_event *e) { return e->full ? e->source : e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
 static int g_mo_action(const g_input_event *e) { return e->action; }
 static int g_mo_flags(const g_input_event *e) { return e->flags; }
 static int g_mo_meta(const g_input_event *e) { return e->meta; }
@@ -689,20 +777,31 @@ static int g_mo_pointer_id(const g_input_event *e, size_t i) { return i < (size_
 /* Floats go back to the guest as it takes them: gfloat, the bits on 32-bit ARM. */
 static gfloat g_mo_x(const g_input_event *e, size_t i) { return mg_gfb(i < (size_t)e->pointer_count ? e->xs[i] : 0); }
 static gfloat g_mo_y(const g_input_event *e, size_t i) { return mg_gfb(i < (size_t)e->pointer_count ? e->ys[i] : 0); }
-static gfloat g_mo_one(const g_input_event *e, size_t i) { (void)e; (void)i; return mg_gfb(1.0f); }
-static gfloat g_mo_fzero(const g_input_event *e, size_t i) { (void)e; (void)i; return mg_gfb(0.0f); }
 static gfloat g_mo_fzero0(const g_input_event *e) { (void)e; return mg_gfb(0.0f); }
 static gfloat g_mo_fone0(const g_input_event *e) { (void)e; return mg_gfb(1.0f); }
+/* An axis of pointer i: what the framework gave, or a touch screen's finger (pressure 1, the rest 0). */
+static float axis_of(const g_input_event *e, int axis, size_t i)
+{
+    if (i >= (size_t)e->pointer_count || axis < 0) return 0.0f;
+    if (e->full) return axis < MG_INPUT_AXES ? e->axes[i][axis] : 0.0f;
+    if (axis == 0) return e->xs[i];
+    if (axis == 1) return e->ys[i];
+    return axis == 2 || axis == 3 || (axis >= 4 && axis <= 7) ? 1.0f : 0.0f;
+}
+static gfloat g_mo_pressure(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 2, i)); }
+static gfloat g_mo_size(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 3, i)); }
+static gfloat g_mo_touch_major(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 4, i)); }
+static gfloat g_mo_touch_minor(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 5, i)); }
+static gfloat g_mo_tool_major(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 6, i)); }
+static gfloat g_mo_tool_minor(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 7, i)); }
+static gfloat g_mo_orientation(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 8, i)); }
+static int g_mo_buttons(const g_input_event *e) { return e->full ? e->button_state : 0; }
+static int g_mo_action_button(const g_input_event *e) { return e->full ? e->action_button : 0; }
+static int g_mo_edges(const g_input_event *e) { return e->full ? e->edge_flags : 0; }
+static int g_key_scan(const g_input_event *e) { return e->full ? e->scancode : 0; }
 static gfloat g_mo_axis(const g_input_event *e, int axis, size_t i)
 {
-    if (e->gamepad) {
-        /* Android reports the triggers as brake and gas as well. */
-        if (axis == 23) axis = 17; /* AXIS_BRAKE -> AXIS_LTRIGGER */
-        if (axis == 22) axis = 18; /* AXIS_GAS -> AXIS_RTRIGGER */
-        for (size_t k = 0; i == 0 && k < MG_COUNT(mg_gamepad_axis_ids); ++k)
-            if (mg_gamepad_axis_ids[k] == axis) return mg_gfb(e->axes[k]);
-        return mg_gfb(0.0f);
-    }
+    if (e->full) return mg_gfb(axis_of(e, axis, i));
     if (axis == 0) return g_mo_x(e, i);
     if (axis == 1) return g_mo_y(e, i);
     return mg_gfb(axis == 2 ? 1.0f : 0.0f);        /* AXIS_PRESSURE */
@@ -711,7 +810,7 @@ static size_t g_mo_hist_size(const g_input_event *e) { (void)e; return 0; }
 static gfloat g_mo_hist_f(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_x(e, i); }
 static gfloat g_mo_hist_fy(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_y(e, i); }
 static i64 g_mo_hist_time(const g_input_event *e, size_t h) { (void)h; return e->event_time; }
-static int g_mo_tool(const g_input_event *e, size_t i) { (void)e; (void)i; return 1; }   /* TOOL_TYPE_FINGER */
+static int g_mo_tool(const g_input_event *e, size_t i) { return e->full && i < (size_t)e->pointer_count ? e->tools[i] : 1; }   /* TOOL_TYPE_FINGER */
 static int g_key_action(const g_input_event *e) { return e->action; }
 static int g_key_code(const g_input_event *e) { return e->keycode; }
 static int g_key_repeat(const g_input_event *e) { return e->repeat; }
@@ -1499,6 +1598,11 @@ static void g_st_on_commit(void *tp, void *ctx, mg_addr fn)
 }
 static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
 static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
+static void g_st_nothing2(void *t, void *a) { (void)t; (void)a; }
+static void g_st_nothing5(void *t, void *a, void *b, void *c, void *d) { (void)t; (void)a; (void)b; (void)c; (void)d; }
+/* (Android 10's setDesiredPresentTime, 12's setBufferTransform, setFrameRateWithChangeStrategy and 14's clearFrameRate, which
+   Facebook's AV1 decoder looks up: a frame is shown when it is applied, and a buffer's transform is not drawn.) */
+static void g_st_present_time(void *t, i64 when) { (void)t; (void)when; }
 static void g_st_brightness(void *t, void *sc, gfloat a, gfloat b) { (void)t; (void)sc; (void)a; (void)b; }
 static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
 
@@ -1830,6 +1934,8 @@ const mg_sym mg_tab_ndk[] = {
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
     N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_brightness),
     N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
+    N("ASurfaceTransaction_setBufferTransform", g_st_nothing3), N("ASurfaceTransaction_setDesiredPresentTime", g_st_present_time),
+    N("ASurfaceTransaction_setFrameRateWithChangeStrategy", g_st_nothing5), N("ASurfaceTransaction_clearFrameRate", g_st_nothing2),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
     N("ASurfaceTransactionStats_releaseASurfaceControls", g_stats_release_controls),
@@ -1838,6 +1944,9 @@ const mg_sym mg_tab_ndk[] = {
     N("ANativeWindow_getWidth", g_nw_width), N("ANativeWindow_getHeight", g_nw_height), N("ANativeWindow_getFormat", g_nw_format),
     N("ANativeWindow_setBuffersGeometry", g_nw_set_geometry), N("ANativeWindow_lock", g_nw_lock),
     N("ANativeWindow_unlockAndPost", g_nw_unlock), N("ANativeWindow_setBuffersTransform", g_nw_ok), N("ANativeWindow_setFrameRate", g_nw_ok),
+    N("ANativeWindow_setFrameRateWithChangeStrategy", g_nw_ok), N("ANativeWindow_clearFrameRate", g_nw_ok),
+    N("ANativeWindow_setBuffersDataSpace", g_nw_set_dataspace), N("ANativeWindow_getBuffersDataSpace", g_nw_dataspace),
+    N("ANativeWindow_getBuffersDefaultDataSpace", g_nw_default_dataspace), N("ANativeWindow_tryAllocateBuffers", g_nw_allocate),
     N("ALooper_forThread", g_looper_for_thread), N("ALooper_prepare", g_looper_prepare), N("ALooper_acquire", g_looper_acquire),
     N("ALooper_release", g_looper_release), N("ALooper_pollOnce", g_looper_poll_once), N("ALooper_pollAll", g_looper_poll_all),
     N("ALooper_wake", g_looper_wake), N("ALooper_addFd", g_looper_add_fd), N("ALooper_removeFd", g_looper_remove_fd),
@@ -1847,18 +1956,19 @@ const mg_sym mg_tab_ndk[] = {
     N("AInputQueue_getEvent", g_iq_get_event), N("AInputQueue_preDispatchEvent", g_iq_pre_dispatch), N("AInputQueue_finishEvent", g_iq_finish),
     N("AInputEvent_getType", g_ev_type), N("AInputEvent_getDeviceId", g_ev_device), N("AInputEvent_getSource", g_ev_source),
     N("AMotionEvent_getAction", g_mo_action), N("AMotionEvent_getFlags", g_mo_flags), N("AMotionEvent_getMetaState", g_mo_meta),
-    N("AMotionEvent_getButtonState", g_mo_zero), N("AMotionEvent_getEdgeFlags", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),
+    N("AMotionEvent_getButtonState", g_mo_buttons), N("AMotionEvent_getEdgeFlags", g_mo_edges), N("AMotionEvent_getActionButton", g_mo_action_button),
+    N("AMotionEvent_getClassification", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),
     N("AMotionEvent_getEventTime", g_mo_event_time), N("AMotionEvent_getPointerCount", g_mo_count), N("AMotionEvent_getPointerId", g_mo_pointer_id),
     N("AMotionEvent_getToolType", g_mo_tool), N("AMotionEvent_getX", g_mo_x), N("AMotionEvent_getY", g_mo_y),
-    N("AMotionEvent_getRawX", g_mo_x), N("AMotionEvent_getRawY", g_mo_y), N("AMotionEvent_getPressure", g_mo_one),
-    N("AMotionEvent_getSize", g_mo_one), N("AMotionEvent_getTouchMajor", g_mo_one), N("AMotionEvent_getTouchMinor", g_mo_one),
-    N("AMotionEvent_getToolMajor", g_mo_one), N("AMotionEvent_getToolMinor", g_mo_one), N("AMotionEvent_getOrientation", g_mo_fzero),
+    N("AMotionEvent_getRawX", g_mo_x), N("AMotionEvent_getRawY", g_mo_y), N("AMotionEvent_getPressure", g_mo_pressure),
+    N("AMotionEvent_getSize", g_mo_size), N("AMotionEvent_getTouchMajor", g_mo_touch_major), N("AMotionEvent_getTouchMinor", g_mo_touch_minor),
+    N("AMotionEvent_getToolMajor", g_mo_tool_major), N("AMotionEvent_getToolMinor", g_mo_tool_minor), N("AMotionEvent_getOrientation", g_mo_orientation),
     N("AMotionEvent_getAxisValue", g_mo_axis), N("AMotionEvent_getXOffset", g_mo_fzero0), N("AMotionEvent_getYOffset", g_mo_fzero0),
     N("AMotionEvent_getXPrecision", g_mo_fone0), N("AMotionEvent_getYPrecision", g_mo_fone0), N("AMotionEvent_getHistorySize", g_mo_hist_size),
     N("AMotionEvent_getHistoricalX", g_mo_hist_f), N("AMotionEvent_getHistoricalY", g_mo_hist_fy),
     N("AMotionEvent_getHistoricalEventTime", g_mo_hist_time),
     N("AKeyEvent_getAction", g_key_action), N("AKeyEvent_getKeyCode", g_key_code), N("AKeyEvent_getRepeatCount", g_key_repeat),
-    N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_mo_zero),
+    N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_key_scan),
     N("AKeyEvent_getDownTime", g_mo_down_time), N("AKeyEvent_getEventTime", g_mo_event_time),
     N("AAssetManager_open", g_am_open), N("AAssetManager_openDir", g_am_open_dir),
     N("AAsset_close", g_asset_close), N("AAsset_read", g_asset_read), N("AAsset_seek", g_asset_seek), N("AAsset_seek64", g_asset_seek64),

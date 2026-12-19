@@ -124,6 +124,9 @@ bool mg_dvm_running(void);
 bool mg_dvm_add_dex(const void *data, size_t size, const char *label);
 /* The same for a .dex file read whole. */
 bool mg_dvm_add_dex_file(const char *path);
+/* The same for a shared library's .dex file the app has on its class path (android.test.base), which the class scopes of the
+   app's other processes then have too (mg_dvm_add_app_libraries_scope). */
+bool mg_dvm_add_app_library_file(const char *path);
 /* While on, a DEX file added gives its interfaces the place of earlier ones of their names that declare no method (Megler's
    generated stand-ins), and its classes that are not abstract the place of earlier abstract ones with no instance field,
    where those are not linked yet: for an app of the platform's own, whose Android 9 framework's interfaces and hidden
@@ -217,6 +220,7 @@ typedef struct mg_dvm_gc_result {
     u64 freed_objects, freed_bytes;
     u32 cleared, enqueued, to_finalize;      /* references cleared, of them enqueued; objects found to finalize */
     u32 threads_stopped;
+    u32 threads_held;                  /* of them, held where they wait in wait(), not woken (mg_dvm_thread.parked) */
     u32 markers, sweepers;                   /* threads that marked at once, at the most; that swept */
     u64 stop_ns, mark_ns, sweep_ns;
     u64 locks_ns;                            /* before the stop, the wait for the runtime's locks (the app running) */
@@ -277,6 +281,8 @@ void mg_dvm_gc_app_frozen(bool frozen);
 void mg_dvm_gc_native(i64 bytes);
 /* Collections made so far and the time they took, for the frame meter. */
 void mg_dvm_gc_totals(u64 *collections, u64 *pause_ns);
+/* The collections that marked alongside the app so far (tests). */
+u64 mg_dvm_gc_alongside_count(void);
 /* Whether a collection is under way now (the world stopped, or the heap being swept): for the main thread's sampler. */
 bool mg_dvm_gc_busy(void);
 /*
@@ -286,10 +292,41 @@ bool mg_dvm_gc_busy(void);
  */
 void mg_dvm_gc_set_alongside(bool on);
 void mg_dvm_gc_alongside_wait(void);
+/*
+ * What the stops of the collections alongside the app took, part by part, summed over every one since the start (the
+ * collection's line in the log says them for each): for the tests' measurements, which take the difference of two reads.
+ */
+typedef struct mg_dvm_gc_stops {
+    u32 collections;
+    u64 first_ns, second_ns;                 /* the two stops (what Windows froze of them not counted) */
+    u64 first_most_ns, second_most_ns;       /* the longest of each since the last call (not summed) */
+    u64 first_roots_ns, second_roots_ns;     /* the classes' statics and the interned strings at the first, the classes' at the second */
+    u64 stacks_ns;                           /* the stacks' scans at both */
+    u64 written_ns, written_pages;           /* at the second: the marked objects on the pages written meanwhile, and the pages */
+    u64 references_ns;                       /* at the second: the references decided about */
+    u64 alongside_roots_ns;                  /* between them, the app running: the classes and strings read (and what they reach marked) */
+    u64 precleaned_pages, preclean_ns;       /* the written pages looked at again before the second stop, the app running */
+    u32 preclean_passes;
+    u64 references_ahead;                    /* references decided about before the second stop, the app running */
+} mg_dvm_gc_stops;
+void mg_dvm_gc_stops_sum(mg_dvm_gc_stops *out);
+/*
+ * For the tests: whether the classes' statics and the interned strings are read alongside the app instead of at the first
+ * stop, and whether the pages written while it marks are looked at again, and the references found decided about, before
+ * the second stop (-1 as the flags gc-roots-at-stop and no-gc-preclean say, 0 not, 1 so).
+ */
+void mg_dvm_gc_set_stop_ways(int roots_alongside, int preclean);
+/* How long the calling thread has waited so far for collections alongside the app to end (an allocation that made too much). */
+u64 mg_dvm_gc_waited_self(void);
 /* The calling thread is the app's main thread (megler.Native.mainStarted): it waits for a collection alongside the app later. */
 void mg_dvm_gc_main_thread(void);
 /* Where objects were made since the last call, sampled every 256 KB each thread makes: a line in the log, and the samples forgotten. */
 void mg_dvm_made_say(void);
+/*
+ * The threads Java started since the last call (Thread.start): how many, how long from start() to their run(), and the
+ * slowest's steps and what held it up -- a line in the log ("threads: ... started by Java"), nothing when none started.
+ */
+void mg_dvm_thread_starts_say(void);
 /* Bytes of the objects in the heap now (live since the last collection, and what was made after it). */
 u64 mg_dvm_live_bytes(void);
 /* Returns once the objects found to finalize so far have been finalized (Runtime.runFinalization), or after ten seconds. */
@@ -389,6 +426,8 @@ typedef struct mg_dvm_stats {
        vtables, the DEX files' own tables (each index's cache), and names (interned, and the lazily viewed files' pools). */
     u64 meta_classes, meta_methods, meta_fields, meta_vtables, meta_dex, meta_names;
     u64 meta_pools;                    /* the class names of DEX files registered and not viewed yet, copied */
+    u64 meta_dex_caches;               /* of meta_dex, the caches of what each index resolved to (their tables and pages) */
+    u32 meta_chunks, meta_chunks_fitted; /* the runtime's own chunks of 1 MB its tables are laid in (mg_dvm_dex.c), and those in the smaller free stretches */
     u32 strings_interned;
 } mg_dvm_stats;
 void mg_dvm_get_stats(mg_dvm_stats *out);

@@ -50,7 +50,8 @@ public class ConnectivityManager {
     public Network[] getAllNetworks() { Network n = now().network(); return n != null ? new Network[] { n } : new Network[0]; }
     /* Of a network that is there; null for one that went, as Android's. */
     public NetworkCapabilities getNetworkCapabilities(Network n) { megler.Connectivity.State s = now(); return s.is(n) ? s.capabilities() : null; }
-    public LinkProperties getLinkProperties(Network n) { return now().is(n) ? new LinkProperties() : null; }
+    /* The network's, its interface's addresses and routes and the phone's name servers (megler.Connectivity: issue #86). */
+    public LinkProperties getLinkProperties(Network n) { megler.Connectivity.State s = now(); return s.is(n) ? s.linkProperties() : null; }
     /* With no network, metered: Android's "most conservative value". */
     public boolean isActiveNetworkMetered() { megler.Connectivity.State s = now(); return !s.connected() || s.metered; }
     public boolean isDefaultNetworkActive() { return now().connected(); }
@@ -236,7 +237,7 @@ public class ConnectivityManager {
     public android.net.SocketKeepalive createSocketKeepalive(android.net.Network p0, java.net.Socket p1, java.util.concurrent.Executor p2, android.net.SocketKeepalive.Callback p3) { return null; }
     public void declareNetworkRequestUnfulfillable(android.net.NetworkRequest p0) {}
     public void factoryReset() {}
-    public android.net.LinkProperties getActiveLinkProperties() { return null; }
+    public android.net.LinkProperties getActiveLinkProperties() { return now().linkProperties(); }
     public android.net.Network getActiveNetworkForUid(int p0) { return null; }
     public android.net.Network getActiveNetworkForUid(int p0, boolean p1) { return null; }
     public android.net.NetworkInfo getActiveNetworkInfoForUid(int p0) { return null; }

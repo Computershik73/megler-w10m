@@ -62,6 +62,9 @@ static MEGLER_CB bool connection_fn(void *user, megler_wifi_network *out)
     (void)user;
     if (g_state != MEGLER_WIFI_ON || g_joined < 0) return false;
     fill(out, (int)g_joined, 0);
+    /* (and the link's rates, as Windows' WLAN service says them of the association) */
+    out->rx_mbps = 144;
+    out->tx_mbps = 130;
     return true;
 }
 

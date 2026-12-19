@@ -205,6 +205,11 @@ void megler_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, fl
 {
     mg_run_gamepad(buttons, lx, ly, rx, ry, lt, rt);
 }
+void megler_key_meta(int android_keycode, bool down, int meta_state) { mg_run_key_meta(android_keycode, down, meta_state); }
+void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what, x, y, amount); }
+void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }
+void megler_device_key(int device_id, int android_keycode, bool down, int meta_state) { mg_run_device_key(device_id, android_keycode, down, meta_state); }
+void megler_gamepad_axes(int device_id, const float *axes) { mg_run_gamepad_axes(device_id, axes); }
 int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms); }
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }
@@ -331,6 +336,32 @@ void megler_set_network(const megler_network *now)
     if (n.access == MEGLER_NETWORK_NONE) mg_info("phone: no network: the %s one (netId %d) is gone", over[n.transport], n.net_id);
     else mg_info("phone: a %s network (netId %d) that reaches %s, %s%s%s", over[n.transport], n.net_id, reach[n.access], n.metered ? "metered" : "not metered",
                  n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
+}
+
+void megler_set_audio_output(int type, const char *name)
+{
+    static const struct {
+        int type;
+        const char *said;
+    } kinds[] = {
+        { MEGLER_AUDIO_OUT_SPEAKER, "the loudspeaker" }, { MEGLER_AUDIO_OUT_WIRED_HEADSET, "a wired headset" },
+        { MEGLER_AUDIO_OUT_WIRED_HEADPHONES, "wired headphones" }, { MEGLER_AUDIO_OUT_LINE, "a line output" },
+        { MEGLER_AUDIO_OUT_BLUETOOTH_SCO, "a Bluetooth headset (hands-free)" }, { MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Bluetooth audio (A2DP)" },
+        { MEGLER_AUDIO_OUT_HDMI, "HDMI" }, { MEGLER_AUDIO_OUT_USB_DEVICE, "a USB audio device" }, { MEGLER_AUDIO_OUT_USB_HEADSET, "a USB headset" },
+    };
+    const char *said = NULL;
+    mg_audio_output now;
+    size_t k;
+    for (k = 0; k < MG_COUNT(kinds); k++)
+        if (kinds[k].type == type) said = kinds[k].said;
+    if (!said) {
+        type = MEGLER_AUDIO_OUT_SPEAKER;
+        said = kinds[0].said;
+    }
+    if (!mg_audio_output_set(type, name)) return;
+    mg_audio_output_read(&now);
+    mg_info("audio: the sound goes to %s%s%s%s (Android's device type %d, id %d)", said, now.name[0] ? ", \"" : "", now.name, now.name[0] ? "\"" : "",
+            now.type, now.id);
 }
 
 void megler_set_battery(const megler_battery *now)

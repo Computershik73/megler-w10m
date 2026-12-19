@@ -38,6 +38,8 @@ public class ContentResolver {
         /* the phone's text messages and calls that came while the app ran (megler.Phone) */
         if ("sms".equals(a)) return megler.Phone.SMS;
         if ("call_log".equals(a)) return megler.Phone.CALL_LOG;
+        /* the phone's contacts, as ContactsProvider2 keeps them for an app (megler.ContactsProvider) */
+        if (megler.ContactsProvider.AUTHORITY.equals(a)) return megler.ContactsProvider.INSTANCE;
         /* the WebView's developer-mode flags, which the WebView DevTools app would provide (megler.WebViewFlags) */
         ContentProvider web = megler.WebViewFlags.provider(a);
         if (web != null) return web;

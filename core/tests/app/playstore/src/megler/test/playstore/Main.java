@@ -15,7 +15,7 @@ public class Main extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        Log.i(T, "onCreate");
+        Log.i(T, "onCreate" + (getIntent() != null && getIntent().hasExtra("confirm_session") ? " confirm_session=" + getIntent().getIntExtra("confirm_session", 0) : ""));
         TextView v = new TextView(this);
         v.setText("Play Store");
         setContentView(v);
