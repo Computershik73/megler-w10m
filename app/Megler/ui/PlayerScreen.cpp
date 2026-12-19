@@ -1855,6 +1855,25 @@ private:
                                device.c_str(), transform.c_str()));
     }
 
+    /// With the flag trace-input, each move Windows gives (the first 200 of a run): from the touch layer or the window, whether
+    /// this source took the finger, the point's time, place and contact, and the points gathered with it.
+    void traceMove(uint32_t pointer, winrt::Windows::Foundation::Collections::IVector<winrt::Windows::UI::Input::PointerPoint> const& points,
+                   winrt::Windows::UI::Input::PointerPoint const& current, bool fromWindow, bool taken) {
+        if (!traceInputAxes() || movesTraced_ >= 200) return;
+        ++movesTraced_;
+        std::string gathered;
+        try {
+            if (points)
+                for (const auto& q : points)
+                    gathered += format(" %llu@%.1f,%.1f", (unsigned long long)q.Timestamp(), double(q.Position().X), double(q.Position().Y));
+        } catch (const hresult_error&) {
+            gathered = " (not had)";
+        }
+        shellLog::write(format("player: move of pointer %u from the %s (%s): %llu at %.1f,%.1f, in contact %d; gathered:%s", pointer,
+                               fromWindow ? "window" : "touch layer", taken ? "taken" : "not this source's", (unsigned long long)current.Timestamp(),
+                               double(current.Position().X), double(current.Position().Y), current.IsInContact() ? 1 : 0, gathered.c_str()));
+    }
+
     bool traceInputAxes() {
         if (traceInputAxes_ < 0) traceInputAxes_ = files::exists(platform::localStateDirectory() + L"\\flags\\trace-input") ? 1 : 0;
         return traceInputAxes_ > 0;
@@ -1884,6 +1903,9 @@ private:
     /// A finger down (Windows' `pointer`, at `position` on the touch layer or the window): the lowest Android id no finger
     /// is using, the first finger 0 as Android numbers them. False where that finger is already down (the other source saw it).
     bool fingerDown(uint32_t pointer, Point position, bool fromWindow) {
+        if (traceInputAxes() && movesTraced_ < 200)
+            shellLog::write(format("player: down of pointer %u from the %s at %.1f,%.1f%s", pointer, fromWindow ? "window" : "touch layer",
+                                   double(position.X), double(position.Y), touches_.count(pointer) ? " (the other source has it)" : ""));
         if (touches_.count(pointer)) return false;
         int id = 0;
         auto used = [this](int candidate) {
@@ -1910,6 +1932,7 @@ private:
     bool fingerMovedAll(uint32_t pointer, winrt::Windows::Foundation::Collections::IVector<winrt::Windows::UI::Input::PointerPoint> const& points,
                         winrt::Windows::UI::Input::PointerPoint const& current, bool fromWindow) {
         auto it = touches_.find(pointer);
+        traceMove(pointer, points, current, fromWindow, it != touches_.end() && fromWindow_.count(pointer) == (fromWindow ? 1u : 0u));
         if (it == touches_.end() || fromWindow_.count(pointer) != (fromWindow ? 1u : 0u)) return false;
         std::vector<std::pair<uint64_t, Point>> fresh;
         uint64_t& last = lastMoveStamp_[pointer];
@@ -1947,6 +1970,9 @@ private:
     }
 
     bool fingerUp(uint32_t pointer, int phase, Point position, bool fromWindow) {
+        if (traceInputAxes() && movesTraced_ < 200)
+            shellLog::write(format("player: %s of pointer %u from the %s at %.1f,%.1f", phase == 2 ? "up" : "cancel", pointer,
+                                   fromWindow ? "window" : "touch layer", double(position.X), double(position.Y)));
         auto it = touches_.find(pointer);
         if (it == touches_.end() || fromWindow_.count(pointer) != (fromWindow ? 1u : 0u)) return false;
         const int id = it->second;
@@ -2283,6 +2309,7 @@ private:
     std::map<uint32_t, uint64_t> lastMoveStamp_; // the newest point of each finger given the app (fingerMovedAll)
     std::map<uint32_t, Point> lastMovePoint_;    // where that point was: a move of no newer time is given where it moved
     uint64_t movesTaken_ = 0, movesGathered_ = 0, pointsGiven_ = 0, movesUntimed_ = 0;
+    int movesTraced_ = 0;
     std::set<int> axesNoted_;                   // the display's rotations noteInputAxes has said Windows' axes for
     int traceInputAxes_ = -1;
     std::set<uint32_t> fromWindow_;             // fingers taken from the window itself (wireWindowTouches), not the touch layer
