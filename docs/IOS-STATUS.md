@@ -192,3 +192,24 @@ Seen on the iPad 2:
   when the visit was let go.
 - iOS 6 traps: the device locks while an app no longer keeps it on, and an app opened then starts in the background
   (tools: Activator's libactivator.lockscreen.dismiss unlocks it).
+
+## 2026-12-19: one repository, one core
+
+Megler for iOS is built from this repository now, from the core every other platform has (codex c7c3af7f with the iOS
+changes on it, each a commit of its own), and no longer from a copy that fell behind (megler-ios). Seen on the iPad 2
+with it:
+
+- The core's tests: **11743 checks, 0 failed** -- the first run with the Dalvik tests' DEX fixtures, which megler-ios
+  never had, and which found two things:
+  - Java's remainder of doubles was wrong: iOS 6's fmod(x, x) is not 0 for an x near DBL_MAX. fmod is the core's own on
+    iOS (core/src/host/mg_ios_libm.c), for the interpreter, the JIT and Android code alike.
+  - The JIT cache's checks of a file changed under the run expect code run from the file's view, which iOS has none of
+    (mg_file_map_code): left out there.
+- The stubs' blob (core/src/arm/mg_stubs_blob.h) had been left as the core had it before the iOS port: the 64-bit
+  division stubs kept no r9, and guest code that held a value in r9 across a division lost it (the AAudio test faulted
+  with r9 = 0). Assembled again from mg_stubs.S (tools/gen-stubs.sh).
+- The app, package 0.1.0-60, built by tools/build-ios.sh from this tree, with this tree's framework
+  (tools/build-framework.sh, then tools/ios-android-root.sh): AIDA64 shows its System page, the demo draws at 60 frames
+  a second, Cool Reader opens its reader and turns the iPad upright; no fault, no crash report.
+- The same tree on the other systems: tools/build-tests.sh win and arm pass; the touched core files compile for Linux
+  (gcc), Android (clang, API 19) and QNX (qcc).
