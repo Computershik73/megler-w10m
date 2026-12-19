@@ -730,6 +730,7 @@
   "separate.readingApk": "APK wird gelesen…",
   "separate.notInLibrary": "Sie ist nicht mehr in der Bibliothek von Megler.",
   "separate.making": "Paket wird erstellt…",
+  "separate.compiling": "Der Code der App wird vorab kompiliert, wie Android es bei der Installation tut…",
   "separate.accessDenied.below": "„Paket öffnen“ (unten): Das Installationsprogramm von Windows installiert es.",
   "separate.untrusted.phone": "Windows vertraut dem Zertifikat nicht, mit dem Megler die Pakete der Apps signiert: Öffnen Sie das Zertifikat (unten), lassen Sie Windows es installieren und installieren Sie die App erneut.",
   "separate.untrusted.pc": "Windows vertraut dem Zertifikat nicht, mit dem Megler die Pakete der Apps signiert. Vertrauen Sie ihm einmal als Administrator: „Befehl kopieren“ (unten) und in einer als Administrator ausgeführten PowerShell ausführen -- {command} -- oder „Zertifikat zeigen“, es öffnen, „Zertifikat installieren“, „Lokaler Computer“, „Vertrauenswürdige Personen“. Installieren Sie die App dann erneut.",

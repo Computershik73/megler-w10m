@@ -707,6 +707,7 @@
   "separate.readingApk": "正在读取 APK…",
   "separate.notInLibrary": "它已不在 Megler 的应用库中。",
   "separate.making": "正在生成安装包…",
+  "separate.compiling": "正在预先编译应用的代码，如同 Android 在安装时所做…",
   "separate.accessDenied.below": "「打开安装包」（见下方）：由 Windows 自己的安装程序进行安装。",
   "separate.untrusted.phone": "Windows 不信任 Megler 用来签名应用安装包的证书：请打开证书（见下方），让 Windows 安装它，然后重新安装该应用。",
   "separate.untrusted.pc": "Windows 不信任 Megler 用来签名应用安装包的证书。请以管理员身份信任它一次：点击「复制命令」（见下方），在以管理员身份运行的 PowerShell 中运行它——{command}——或者点击「显示证书」，打开它，选择「安装证书」、「本地计算机」、「受信任人」。然后重新安装该应用。",

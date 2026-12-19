@@ -707,6 +707,7 @@
   "separate.readingApk": "Đang đọc APK…",
   "separate.notInLibrary": "Nó không còn trong thư viện của Megler.",
   "separate.making": "Đang tạo gói…",
+  "separate.compiling": "Đang biên dịch trước mã của ứng dụng, như Android làm khi cài đặt…",
   "separate.accessDenied.below": "“Mở gói” (bên dưới): trình cài đặt của chính Windows sẽ cài nó.",
   "separate.untrusted.phone": "Windows không tin cậy chứng chỉ mà Megler dùng để ký gói ứng dụng: hãy mở chứng chỉ (bên dưới), để Windows cài đặt nó, rồi cài lại ứng dụng.",
   "separate.untrusted.pc": "Windows không tin cậy chứng chỉ mà Megler dùng để ký gói ứng dụng. Hãy tin cậy nó một lần, với quyền quản trị viên: “Sao chép lệnh” (bên dưới) và chạy nó trong PowerShell với quyền quản trị viên -- {command} -- hoặc “Hiện chứng chỉ”, mở nó, Install Certificate, Local Machine, Trusted People. Sau đó cài lại ứng dụng.",

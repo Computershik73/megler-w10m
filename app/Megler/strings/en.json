@@ -730,6 +730,7 @@
   "separate.readingApk": "Reading the APK…",
   "separate.notInLibrary": "It is no longer in Megler's library.",
   "separate.making": "Making the package…",
+  "separate.compiling": "Compiling the app's code ahead of time, as Android does at an install…",
   "separate.accessDenied.below": "Open the Package (below): Windows's own installer installs it.",
   "separate.untrusted.phone": "Windows does not trust the certificate Megler signs apps' packages with: open the certificate (below), let Windows install it, and install the app again.",
   "separate.untrusted.pc": "Windows does not trust the certificate Megler signs apps' packages with. Trust it once, as administrator: Copy the Command (below) and run it in PowerShell run as administrator -- {command} -- or Show the Certificate, open it, Install Certificate, Local Machine, Trusted People. Then install the app again.",

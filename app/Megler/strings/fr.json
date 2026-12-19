@@ -730,6 +730,7 @@
   "separate.readingApk": "Lecture de l'APK…",
   "separate.notInLibrary": "Elle n'est plus dans la bibliothèque de Megler.",
   "separate.making": "Création du package…",
+  "separate.compiling": "Compilation anticipée du code de l'application, comme Android le fait à l'installation…",
   "separate.accessDenied.below": "« Ouvrir le package » (ci-dessous) : le programme d'installation de Windows l'installe.",
   "separate.untrusted.phone": "Windows ne fait pas confiance au certificat avec lequel Megler signe les packages des applications : ouvrez le certificat (ci-dessous), laissez Windows l'installer, puis réinstallez l'application.",
   "separate.untrusted.pc": "Windows ne fait pas confiance au certificat avec lequel Megler signe les packages des applications. Faites-lui confiance une fois, en tant qu'administrateur : « Copier la commande » (ci-dessous) et exécutez-la dans PowerShell lancé en tant qu'administrateur -- {command} -- ou « Afficher le certificat », ouvrez-le, « Installer un certificat », « Ordinateur local », « Personnes autorisées ». Puis réinstallez l'application.",

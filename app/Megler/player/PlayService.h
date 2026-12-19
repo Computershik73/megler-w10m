@@ -36,6 +36,9 @@ namespace megler::app::playService {
 
 /// The name of the app service every package of Megler's declares (Package.appxmanifest).
 constexpr const wchar_t* serviceName = L"megler.play";
+/// The request for which a package is started only to compile its app's code ahead of time (megler_compile_ahead_only), as
+/// Android's installd runs dex2oat when an app is installed: none of the app's own code runs, and the process ends.
+constexpr const char* aotRequest = "megler.Aot";
 
 /// The waits, in one place (docs/PLAY-LICENSING.md, "The waits"). The package asked: from its activation to the request
 /// (the request is the connection's first message: this is for a connection that never says it), and the longest a
@@ -58,6 +61,12 @@ void waitForHeadlessEnd(const std::string& package);
 /// App's own start, given to this before any activation: what makes the core and reads the library without a window (the
 /// first steps of App::ensureContent), for a package started for a request alone.
 void setCoreStarter(std::function<void()> start);
+
+/// `package`'s app's code compiled ahead of time in its own package's process, started out of sight for that alone (aotRequest),
+/// waited for: Megler's install and Update All (ui/SeparateApps.cpp), as Android compiles an app when it installs it. Empty
+/// when it went (or there was nothing to compile: the app does not run on ART); else why not. A worker thread: it takes
+/// as long as dex2oat does (TikTok Lite's, 31 s on the HP Elite x3).
+std::string compileAhead(const std::string& package);
 
 /// App::OnBackgroundActivated: a connection to megler.play. False for any other task.
 bool backgroundActivated(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& task);
