@@ -2472,16 +2472,26 @@ static void lazy_set(lazy_map *m, size_t i)
     }
 }
 
-/* Whether a private mapping of `fd` with `prot` may be filled as touched: the host path of its file (malloc'd), or NULL. */
+/*
+ * Whether a mapping of `fd` with `prot` may be filled as touched: the host path of its file (malloc'd), or NULL. A private
+ * one not written; and a shared one with MAP_FIXED, read-only, of ART's compiled files alone (a vdex: ART maps it shared
+ * over the place its oat file keeps for it), which nothing writes while it is mapped -- not a database's file another
+ * mapping writes, which a shared mapping here is kept in step with (fixed_file_join).
+ */
 static char *lazy_wanted(int fd, size_t len, int prot, int flags, u64 offset)
 {
     char *guest, *host;
     mg_stat st;
-    if (len < LAZY_MIN || (flags & (G_MAP_SHARED | G_MAP_ANONYMOUS)) || (prot & G_PROT_WRITE) || !(prot & G_PROT_READ)) return NULL;
+    if (len < LAZY_MIN || (flags & G_MAP_ANONYMOUS) || (prot & G_PROT_WRITE) || !(prot & G_PROT_READ)) return NULL;
+    if ((flags & G_MAP_SHARED) && !(flags & G_MAP_FIXED)) return NULL;
     if (offset & (MG_PAGE - 1)) return NULL;
     if (g_lazy_on < 0) g_lazy_on = mg_flag("no-lazy-maps") ? 0 : 1;
     if (!g_lazy_on || mg_fd_shm_prot(fd) >= 0) return NULL;
     if (!(guest = mg_fd_file_path(fd, NULL))) return NULL;
+    if ((flags & G_MAP_SHARED) && (strlen(guest) < 5 || strcmp(guest + strlen(guest) - 5, ".vdex"))) {
+        free(guest);
+        return NULL;
+    }
     host = mg_fs_host_path(guest);
     free(guest);
     if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > offset) return host;
