@@ -13,6 +13,21 @@
 extern "C" {
 #endif
 
+/*
+ * A shader of a shell's own that draws through the stand-in (the BB10 player's gradients, app/bb10/gfx.c): what its
+ * shader functions return in place of the stand-in's, this at its start. `color` is the colour the stand-in's own rules
+ * give it (a gradient's first colour, premultiplied), for a call that takes one colour; `at` is its colour, premultiplied,
+ * at a point of the drawing's coordinates (where the canvas's matrix takes the pixel's centre from), which every pixel a
+ * call paints gets -- the paint's alpha, its colour filter and the layers' alpha applied over it as over `color`.
+ * `same_along_x`: the colour does not change along the drawing's x (a vertical gradient), so that a row of a canvas
+ * without a turn is one colour. The stand-in's own shaders have `at` NULL.
+ */
+typedef struct mg_gfx_standin_shader {
+    uint32_t color;
+    uint32_t (*at)(const struct mg_gfx_standin_shader *self, double x, double y);
+    bool same_along_x;
+} mg_gfx_standin_shader;
+
 /* The host, every function of it filled in but `present`; `user` is not used. */
 const megler_gfx_host *mg_gfx_standin(void);
 

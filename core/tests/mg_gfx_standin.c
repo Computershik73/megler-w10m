@@ -58,6 +58,10 @@
  */
 #include <math.h>
 #include <stdio.h>
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define STANDIN_NEON 1
+#endif
 
 #include "zlib.h"
 
@@ -92,9 +96,8 @@ typedef struct scanvas {
     i32 box[4];                        /* the part of the mask that may be set */
 } scanvas;
 
-typedef struct sshader {
-    u32 color;                         /* premultiplied */
-} sshader;
+/* A shader: the stand-in's own is one colour (premultiplied); a shell's own has its colour at each point (mg_gfx_standin.h). */
+typedef mg_gfx_standin_shader sshader;
 
 /* The corners of figures, each figure closed or open. */
 typedef struct spoints {
@@ -799,6 +802,31 @@ static void fill_rows(scanvas *v, i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
     }
 }
 
+/*
+ * A translucent colour over [x0, x1) of a row by SRC_OVER, to the bit as blended() makes it: four pixels at a time where
+ * the processor has NEON (S + D * (255 - Sa) / 255 rounded as mul255 does: (t + 128 + ((t + 128) >> 8)) >> 8 is
+ * vrshrn(t + vrshr(t, 8), 8)). A 720x840 one, the shade TikTok lays over its videos, took 18-31 ms on the Leap pixel by
+ * pixel and 6-9 ms so.
+ */
+static void over_row(u8 *row, i32 x0, i32 x1, u32 c)
+{
+    i32 x = x0;
+#if STANDIN_NEON
+    if (x1 - x0 >= 4) {
+        const uint8x8_t k = vdup_n_u8((uint8_t)(255 - (c >> 24)));
+        const uint8x16_t src = vreinterpretq_u8_u32(vdupq_n_u32(c));
+        for (; x + 4 <= x1; x += 4) {
+            uint8x16_t d = vld1q_u8(row + 4 * (size_t)x);
+            uint16x8_t lo = vmull_u8(vget_low_u8(d), k), hi = vmull_u8(vget_high_u8(d), k);
+            lo = vaddq_u16(lo, vrshrq_n_u16(lo, 8));
+            hi = vaddq_u16(hi, vrshrq_n_u16(hi, 8));
+            vst1q_u8(row + 4 * (size_t)x, vaddq_u8(src, vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8))));
+        }
+    }
+#endif
+    for (; x < x1; x++) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
+}
+
 /* The same, by a blend mode, the cut-out rectangles left alone. */
 static void blend_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 y1, u32 c, int blend)
 {
@@ -806,6 +834,10 @@ static void blend_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 
     if (blend == MEGLER_GFX_BLEND_DST || (blend == MEGLER_GFX_BLEND_SRC_OVER && !c)) return;
     if (!s->cuts && (blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || (blend == MEGLER_GFX_BLEND_SRC_OVER && (c >> 24) == 255))) {
         fill_rows(v, x0, y0, x1, y1, blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c);
+        return;
+    }
+    if (!s->cuts && blend == MEGLER_GFX_BLEND_SRC_OVER) {
+        for (y = y0; y < y1; y++) over_row(v->px + (size_t)y * (size_t)v->stride, x0, x1, c);
         return;
     }
     for (y = y0; y < y1; y++) {
@@ -824,6 +856,66 @@ static u32 source_of(scanvas *v, const megler_gfx_paint *p, const sshader *shade
     if (shader) c = faded(shader->color, p->color >> 24);
     if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
     return faded(c, state(v)->alpha);
+}
+
+/*
+ * A shell's own shader (mg_gfx_standin.h): its colour at a pixel's centre, mapped back through the canvas's matrix to the
+ * drawing's coordinates, with the paint's alpha and filter and the layers' alpha over it, as source_of gives one colour.
+ */
+static u32 shade_of(scanvas *v, const megler_gfx_paint *p, const sshader *sh, double px, double py)
+{
+    const float *m = state(v)->m;
+    double det = (double)m[0] * m[4] - (double)m[1] * m[3], dx = px - m[2], dy = py - m[5], x, y;
+    u32 c;
+    if (!(fabs(det) > 1e-30)) return 0;
+    x = (m[4] * dx - m[1] * dy) / det;
+    y = (m[0] * dy - m[3] * dx) / det;
+    c = faded(sh->at(sh, x, y), p->color >> 24);
+    if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
+    return faded(c, state(v)->alpha);
+}
+
+/* Whether a call paints with a shell's own shader, pixel by pixel. */
+static bool shaded(const void *shader) { return shader && ((const sshader *)shader)->at; }
+
+/* [x0, x1) x [y0, y1) painted with such a shader: a row at a time in one colour where it is the same along x, no turn. */
+static void shade_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 y1, const megler_gfx_paint *p, const sshader *sh)
+{
+    i32 x, y;
+    const bool rows = sh->same_along_x && s->m[1] == 0 && s->m[3] == 0;
+    for (y = y0; y < y1; y++) {
+        u8 *row = v->px + (size_t)y * (size_t)v->stride;
+        if (rows) {
+            blend_rows(v, s, x0, y, x1, y + 1, shade_of(v, p, sh, x0 + 0.5, y + 0.5), p->blend);
+            continue;
+        }
+        for (x = x0; x < x1; x++) {
+            if (s->cuts && cut_out(s, x, y)) continue;
+            mg_wr32(row + 4 * (size_t)x, blended(p->blend, shade_of(v, p, sh, x + 0.5, y + 0.5), mg_rd32(row + 4 * (size_t)x)));
+        }
+    }
+}
+
+/* The mask's pixels painted with such a shader (as mask_paint paints one colour), the mask cleared. */
+static void mask_shade(scanvas *v, const megler_gfx_paint *p, const sshader *sh)
+{
+    const sstate *s = state(v);
+    const bool rows = sh->same_along_x && s->m[1] == 0 && s->m[3] == 0;
+    i32 x, y;
+    if (!v->mask) return;
+    for (y = v->box[1]; y < v->box[3]; y++) {
+        u8 *m = v->mask + (size_t)y * (size_t)v->w, *row = v->px + (size_t)y * (size_t)v->stride;
+        u32 c = rows ? shade_of(v, p, sh, v->box[0] + 0.5, y + 0.5) : 0;
+        for (x = v->box[0]; x < v->box[2]; x++) {
+            if (!m[x]) continue;
+            m[x] = 0;
+            if (s->cuts && cut_out(s, x, y)) continue;
+            mg_wr32(row + 4 * (size_t)x, blended(p->blend, rows ? c : shade_of(v, p, sh, x + 0.5, y + 0.5), mg_rd32(row + 4 * (size_t)x)));
+        }
+    }
+    v->box[0] = v->w;
+    v->box[1] = v->h;
+    v->box[2] = v->box[3] = 0;
 }
 
 /* How wide a stroke is in the drawing's coordinates: the paint's width, or for a hairline what comes to a pixel. */
@@ -845,7 +937,8 @@ static void draw_points(scanvas *v, spoints *p, int rule, const megler_gfx_paint
         mask_fill(v, &outline, MEGLER_GFX_WINDING);
         points_free(&outline);
     }
-    mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
+    if (shaded(shader)) mask_shade(v, paint, (const sshader *)shader);
+    else mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
     points_free(p);
 }
 
@@ -863,7 +956,10 @@ static MEGLER_CB void s_draw_rect(void *user, void *canvas, float left, float to
         if (box[1] < st->clip[1]) box[1] = st->clip[1];
         if (box[2] > st->clip[2]) box[2] = st->clip[2];
         if (box[3] > st->clip[3]) box[3] = st->clip[3];
-        if (box[0] < box[2] && box[1] < box[3]) blend_rows(v, st, box[0], box[1], box[2], box[3], source_of(v, paint, (const sshader *)shader), paint->blend);
+        if (box[0] < box[2] && box[1] < box[3]) {
+            if (shaded(shader)) shade_rows(v, st, box[0], box[1], box[2], box[3], paint, (const sshader *)shader);
+            else blend_rows(v, st, box[0], box[1], box[2], box[3], source_of(v, paint, (const sshader *)shader), paint->blend);
+        }
         return;
     }
     memset(&p, 0, sizeof(p));
@@ -986,11 +1082,21 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
         i32 stack_cols[1024], *cols = box[2] - box[0] <= 1024 ? stack_cols : (i32 *)malloc(sizeof(i32) * (size_t)(box[2] - box[0]));
         const bool plain = alpha == 255 && paint->filter_mode < 0 && s->alpha >= 255 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER;
         if (cols) {
+            /*
+             * (A plain paint with no cut-outs, every column of the box in `dst`: a row whose source pixels were all opaque
+             * is the source row's pixels alone, so the next row of the same source row -- a picture made larger, a video's
+             * 1024 rows on 1280 -- is a copy of it; and opaque pixels four at a time. 576x1024 on 720x1280: 9-16 ms -> 6-12
+             * ms on the Leap, TikTok Lite's videos' every frame.)
+             */
+            bool every = !s->cuts && plain, row_whole = false;
+            i32 last_sy = -1;
+            const u8 *last_row = NULL;
             for (x = box[0]; x < box[2]; x++) {
                 dx = (double)x + 0.5 - m[2];
                 lx = (m[4] * dx - m[1] * 0.0) / det;
                 if (!(lx >= dst[0] && lx < dst[2])) {
                     cols[x - box[0]] = -1;
+                    every = false;
                     continue;
                 }
                 sx = pixel_at(floor(src[0] + (lx - dst[0]) * ((double)src[2] - src[0]) / ((double)dst[2] - dst[0])));
@@ -1006,6 +1112,39 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                 if (sy < sy0) sy = sy0;
                 if (sy > sy1) sy = sy1;
                 from = (const u8 *)image->pixels + (size_t)sy * (size_t)image->stride;
+                if (every) {
+                    if (row_whole && sy == last_sy) {
+                        memcpy(row + 4 * (size_t)box[0], last_row + 4 * (size_t)box[0], 4 * (size_t)(box[2] - box[0]));
+                        last_row = row;
+                        continue;
+                    }
+                    row_whole = true;
+                    for (x = box[0]; x + 4 <= box[2]; x += 4) {
+                        const i32 *cx4 = cols + (x - box[0]);
+                        const u32 c0 = mg_rd32(from + 4 * (size_t)cx4[0]), c1 = mg_rd32(from + 4 * (size_t)cx4[1]);
+                        const u32 c2 = mg_rd32(from + 4 * (size_t)cx4[2]), c3 = mg_rd32(from + 4 * (size_t)cx4[3]);
+                        if ((c0 & c1 & c2 & c3) >> 24 == 255) {
+                            mg_wr32(row + 4 * (size_t)x, c0);
+                            mg_wr32(row + 4 * (size_t)x + 4, c1);
+                            mg_wr32(row + 4 * (size_t)x + 8, c2);
+                            mg_wr32(row + 4 * (size_t)x + 12, c3);
+                            continue;
+                        }
+                        break;
+                    }
+                    /* (the rest of the row, or from where a pixel was not opaque, one by one) */
+                    for (; x < box[2]; x++) {
+                        c = mg_rd32(from + 4 * (size_t)cols[x - box[0]]);
+                        if ((c >> 24) == 255) mg_wr32(row + 4 * (size_t)x, c);
+                        else {
+                            row_whole = false;
+                            if (c) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
+                        }
+                    }
+                    last_sy = sy;
+                    last_row = row;
+                    continue;
+                }
                 for (x = box[0]; x < box[2]; x++) {
                     const i32 cx = cols[x - box[0]];
                     if (cx < 0 || (s->cuts && cut_out(s, x, y))) continue;
@@ -1140,7 +1279,8 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
     for (i = 0; i < count; i++)
         if (inked(text[i])) points_rect(&p, x + (float)i * advance, y - 0.7f * paint->text_size, x + (float)i * advance + box_width(paint), y);
     mask_fill(v, &p, MEGLER_GFX_WINDING);
-    mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
+    if (shaded(shader)) mask_shade(v, paint, (const sshader *)shader);
+    else mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
     points_free(&p);
 }
 
@@ -1208,6 +1348,8 @@ static void *shader_new(u32 premultiplied_color)
 {
     sshader *s = (sshader *)mg_alloc(sizeof(*s));
     s->color = premultiplied_color;
+    s->at = NULL;
+    s->same_along_x = false;
     return s;
 }
 
@@ -1674,6 +1816,7 @@ void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, 
             u32 cov = m[i - x];
             if (!cov) continue;
             if (s->cuts && cut_out(s, i, j)) continue;
+            if (shaded(shader)) c = shade_of(v, paint, (const sshader *)shader, i + 0.5, j + 0.5);
             mg_wr32(row + 4 * (size_t)i, blended(paint->blend, cov == 255 ? c : faded(c, cov), mg_rd32(row + 4 * (size_t)i)));
         }
     }
