@@ -3,6 +3,7 @@
 #import "MGAppViewController.h"
 #import "MGCore.h"
 #import "MGGoogle.h"
+#import "MGPlatformApps.h"
 #import "MGPhoneApps.h"
 #import "MGSeparateApps.h"
 #import "MGSettings.h"
@@ -120,6 +121,11 @@
     MGSeparateSync(apps, ^{ [self.tableView reloadData]; });
     /* Google Play: the question at the first start, then Google Play services and Play Store taken in (MGGoogle.h). */
     [self googlePlayTick];
+    /* Android's Settings, once (MGPlatformApps.h). */
+    {
+        __weak MGLibraryViewController *me = self;
+        MGPlatformAppsTick(^{ [me reload]; });
+    }
 }
 
 - (void)googlePlayTick

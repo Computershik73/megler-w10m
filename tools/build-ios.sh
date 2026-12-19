@@ -18,7 +18,8 @@
 # (--microg), in Megler.app/bundled under the names the library looks for
 # (PrebuiltGmsCore.apk, GoogleServicesFramework.apk, Phonesky.apk,
 # MicroGGmsCore.apk). The library asks at its first start whether to install
-# Google Play (app/ios/MGGoogle.h); apps run with microG meanwhile.
+# Google Play (app/ios/MGGoogle.h); apps run with microG meanwhile. Android's own
+# Settings (build/android9/apps/android-settings.apk) go in Megler.app/platform-apps.
 #
 # The build number (app/ios/build-number.txt) grows with each package, so that
 # dpkg and SpringBoard take every package for a new one.
@@ -116,6 +117,13 @@ sed "s/@BUILD@/$BUILD/" app/ios/Info.plist > "$APP/Info.plist"
 mkdir -p "$APP/strings"
 cp app/Megler/strings/*.json "$APP/strings/"
 [ -d app/ios/strings ] && cp app/ios/strings/*.json "$APP/strings/"
+# Android's own Settings (AOSP 9's: tools/android9-unpack.sh settings), which the library puts in once (app/ios/MGPlatformApps.h).
+if [ -f build/android9/apps/android-settings.apk ]; then
+  mkdir -p "$APP/platform-apps"
+  cp build/android9/apps/android-settings.apk "$APP/platform-apps/AndroidSettings.apk"
+else
+  echo "    (no build/android9/apps/android-settings.apk -- tools/android9-unpack.sh settings: no Android Settings in the package)"
+fi
 if [ -n "$BITGAPPS" ]; then
   mkdir -p "$APP/bundled"
   python3 tools/bitgapps-extract.py "$BITGAPPS" "$APP/bundled"
