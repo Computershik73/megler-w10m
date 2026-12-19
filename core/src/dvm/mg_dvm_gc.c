@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 #include "../mg_core.h"
 
@@ -41,6 +42,7 @@ static volatile i32 g_nroots;
 
 void mg_dvm_add_root(mg_jobj **slot)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_add_root(slot));
     i32 i, n = g_nroots;
     for (i = 0; i < n; i++)
         if (g_roots[i] == slot) return;
@@ -1747,6 +1749,7 @@ u64 mg_dvm_gc_budget(void) { return g_budget; }
 
 void mg_dvm_gc_totals(u64 *collections, u64 *pause_ns)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_gc_totals(collections, pause_ns));
     if (collections) *collections = (u64)(u32)g_collections;
     if (pause_ns) *pause_ns = g_pause_ns;
 }

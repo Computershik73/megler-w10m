@@ -8,6 +8,15 @@
 #include "../ndk/mg_egl.h"
 #include "../zip/mg_zip.h"
 
+/* Where the function this is written in returns to: called by a guest, an address in the guest's code (as mg_libc_mem.c's). */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+#define DL_CALLER() _ReturnAddress()
+#else
+#define DL_CALLER() __builtin_return_address(0)
+#endif
+
 /* What dlopen returns for a system library: its symbols are the shims'. */
 static int g_system_handle;
 #define SYSTEM_HANDLE ((void *)&g_system_handle)
@@ -99,7 +108,19 @@ char *mg_dl_own_library(const char *path, bool *other)
     return host;
 }
 
-static void *g_dlopen(const char *name, int flags)
+/*
+ * `caller`: where in guest code it was asked from. Asked by name from one of the runtime's own libraries (Android's ART, whose
+ * libraries are the runtime's here: artvm/mg_artvm.c), the runtime's library of the name, as Android's linker finds it in the
+ * caller's namespace: libart opens libjavacore.so and libopenjdk.so so, and libcore's System.loadLibrary("javacrypto") by
+ * its path in /system/lib. Any other, and any other path, are the app's, as before (an app's own libcrypto.so, which ART
+ * opens by its path, stays the app's).
+ */
+static void *open_from(const char *name, int flags, const void *caller);
+int mg_dvm_service_apk_scope(const char *apk);
+
+static void *g_dlopen(const char *name, int flags) { return open_from(name, flags, DL_CALLER()); }
+
+static void *open_from(const char *name, int flags, const void *caller)
 {
     const char *base;
     mg_lib *lib;
@@ -127,6 +148,39 @@ static void *g_dlopen(const char *name, int flags)
             return NULL;
         }
         return SYSTEM_HANDLE;
+    }
+    if ((base == name || !strncmp(name, "/system/", 8)) && caller && mg_ld_lib_is_runtime(mg_ld_lib_of(caller))) {
+        lib = mg_ld_find_runtime_lib(base);
+        if (!lib && mg_ld_has_runtime_lib(base)) lib = mg_ld_load_runtime(base);
+        if (lib) {
+            if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
+            mg_ld_init(lib);
+            return lib;
+        }
+    }
+    /*
+     * A path into a service APK, "<apk>!/lib/<abi>/<name>", from a loader the linker's scope does not know: that APK's
+     * scope's library. Under ART a module's DelegateLastClassLoader over Google Play services' APK (Cronet's,
+     * cronet_dynamite) is no scope of its own, so its System.loadLibrary came here in the app's scope, which has no
+     * libcronet: "not found", and Authenticator saw no network (Starkka15's Anuwp 0.1.0.249).
+     */
+    {
+        const char *bang = strstr(name, "!/");
+        int scope = 0, previous;
+        if (bang && bang > name && (size_t)(bang - name) < 512) {
+            char apk[512];
+            memcpy(apk, name, (size_t)(bang - name));
+            apk[bang - name] = 0;
+            scope = mg_dvm_service_apk_scope(apk);
+        }
+        if (scope > 0 && scope != mg_ld_scope()) {
+            previous = mg_ld_set_scope(scope);
+            lib = open_from(bang + 2, flags, caller);
+            mg_ld_set_scope(previous);
+            if (lib) return lib;
+            set_error("dlopen failed: library \"%s\" not found", name);
+            return NULL;
+        }
     }
     lib = mg_ld_find_lib(base);
     if (!lib && (own = mg_dl_own_library(name, NULL)) != NULL) {
@@ -199,11 +253,12 @@ static bool relro_of(const mg_lib *lib, u8 **start, size_t *size)
  */
 static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
 {
+    const void *caller = DL_CALLER();
     const g_dlextinfo *x = (const g_dlextinfo *)info;
     const char *base;
     char why[200];
     mg_lib *lib;
-    if (!x || !name || !(x->flags & (DLEXT_RESERVED_ADDRESS | DLEXT_RESERVED_ADDRESS_HINT | DLEXT_WRITE_RELRO | DLEXT_USE_RELRO))) return g_dlopen(name, flags);
+    if (!x || !name || !(x->flags & (DLEXT_RESERVED_ADDRESS | DLEXT_RESERVED_ADDRESS_HINT | DLEXT_WRITE_RELRO | DLEXT_USE_RELRO))) return open_from(name, flags, caller);
     mg_trace("android_dlopen_ext(%s, flags 0x%x, at %p, %u bytes, relro fd %d)", name, (unsigned)x->flags, x->reserved_addr,
              (unsigned)x->reserved_size, (int)x->relro_fd);
     if (x->flags & ~(u64)DLEXT_VALID) {
@@ -215,7 +270,7 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
         mg_note_once("android_dlopen_ext: flags 0x%x besides the reserved address and RELRO are not done; the library is loaded by its name", (unsigned)x->flags);
     base = strrchr(name, '/');
     base = base ? base + 1 : name;
-    if (mg_bionic_is_system_lib(base)) return g_dlopen(name, flags);
+    if (mg_bionic_is_system_lib(base)) return open_from(name, flags, caller);
     lib = mg_ld_find_lib(base);
     if (!lib && (x->flags & (DLEXT_RESERVED_ADDRESS | DLEXT_RESERVED_ADDRESS_HINT)) && x->reserved_addr) {
         if (!mg_ld_has_lib(base)) {
@@ -229,7 +284,7 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
             return NULL;
         }
     } else if (!lib) {
-        return g_dlopen(name, flags);
+        return open_from(name, flags, caller);
     }
     if ((x->flags & DLEXT_WRITE_RELRO) && x->relro_fd >= 0) {
         u8 *start;
@@ -371,6 +426,15 @@ static int g_target_sdk(void) { return 28; }
 static void g_set_target_sdk(int v) { (void)v; }
 static void *g_android_get_exported_namespace(const char *name) { (void)name; return NULL; }
 static void g_android_update_ld_library_path(const char *path) { (void)path; }
+/*
+ * Where an app's own libraries are looked for by name, as the linker's own search path would say: libcore's System.c asks
+ * for java.library.path. libdl's on Android 9; Megler's own runtime answered it alone (dvm/mg_dvm_jvm.c), and under ART,
+ * which leaves libcore's natives to ask libdl, nothing did.
+ */
+static void g_android_get_ld_library_path(char *buf, size_t n)
+{
+    if (n) mg_strlcpy(buf, "/system/lib", n);
+}
 
 /*
  * The linker's own entry points, which Android 8 and later's libdl.so calls (ld-android.so, bionic/linker/dlfcn.cpp): dlopen,
@@ -379,7 +443,7 @@ static void g_android_update_ld_library_path(const char *path) { (void)path; }
  * (AppStateLoggerNative.registerSelfSigkillHandlers) threw "Could not find __loader_dlopen from libdl.so" and ended the app's
  * start. There are no namespaces here, so the caller changes nothing.
  */
-static void *g_loader_dlopen(const char *name, int flags, const void *caller) { (void)caller; return g_dlopen(name, flags); }
+static void *g_loader_dlopen(const char *name, int flags, const void *caller) { return open_from(name, flags, caller); }
 static void *g_loader_android_dlopen_ext(const char *name, int flags, const void *info, const void *caller)
 {
     (void)caller;
@@ -412,6 +476,7 @@ const mg_sym mg_tab_dl[] = {
     MG_WRAP("android_get_device_api_level", mg_sdk_level),
     MG_WRAP("android_get_exported_namespace", g_android_get_exported_namespace),
     MG_WRAP("android_update_LD_LIBRARY_PATH", g_android_update_ld_library_path),
+    MG_WRAP("android_get_LD_LIBRARY_PATH", g_android_get_ld_library_path),
     MG_WRAP("__loader_dlopen", g_loader_dlopen),
     MG_WRAP("__loader_android_dlopen_ext", g_loader_android_dlopen_ext),
     MG_WRAP("__loader_dlsym", g_loader_dlsym),

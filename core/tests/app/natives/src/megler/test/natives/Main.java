@@ -302,7 +302,10 @@ public class Main extends Activity {
         step("configuration", () -> {
             DisplayMetrics dm = getResources().getDisplayMetrics();
             String told = Lib.configuration(getAssets());
-            String want = "density=" + dm.densityDpi + " sdk=" + Build.VERSION.SDK_INT + " orientation=" + (dm.widthPixels >= dm.heightPixels ? 2 : 1) + " w="
+            /* Native code's level: Java's SDK_INT, or under ART 28, ART 9's, whose structures it may read (mg_java.c). */
+            String sdk = String.valueOf(Build.VERSION.SDK_INT);
+            if (told.contains(" sdk=28 ") && Build.VERSION.SDK_INT > 28) sdk = "28";
+            String want = "density=" + dm.densityDpi + " sdk=" + sdk + " orientation=" + (dm.widthPixels >= dm.heightPixels ? 2 : 1) + " w="
                     + dm.widthPixels * 160 / dm.densityDpi + " h=" + dm.heightPixels * 160 / dm.densityDpi + " lang=en";
             detail = told + " for " + want;
             return want.equals(told);
@@ -602,7 +605,7 @@ public class Main extends Activity {
         });
         step("art-dexfile", () -> {
             /*
-             * DexFile.mCookie as Android 9 has it: [0] the oat file (none here), [1] the art::DexFile of the APK's classes.dex,
+             * DexFile.mCookie as Android 9 has it: [0] the oat file (the app's code compiled ahead of time, or none), [1] the art::DexFile of the APK's classes.dex,
              * whose fields native code reads (AppGuard, Ark ReCode's protection); and the same cookie through reflection.
              */
             String apk = getPackageCodePath();

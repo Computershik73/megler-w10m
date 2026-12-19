@@ -9,6 +9,7 @@
  * that lock. What went wrong is carried out in a link_error and thrown once
  * the lock is released.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 
 #include <stdio.h>
@@ -413,6 +414,7 @@ void mg_dvm_register_fallback(const mg_jhle *table)
 
 void mg_dvm_register(const mg_jhle *table)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_register(table));
     mg_dvm_lock();
     if (g_ntables < (int)MG_COUNT(g_tables)) g_tables[g_ntables++] = table;
     else mg_err("dvm: too many tables of native methods");
@@ -779,6 +781,7 @@ static int stub_cmp(const void *a, const void *b)
 
 bool mg_dvm_stubs_load(const char *path)
 {
+    MG_ART_ROUTE(((void)path, true));
     size_t size = 0, n = 0, cap = 0;
     const char *line, *end, *stop;
     u8 *text = mg_file_read_all(path, &size);

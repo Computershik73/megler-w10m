@@ -131,6 +131,8 @@
  *       in the data folder, or ten minutes
  *   mg_tests --adbd-tests <scratch dir>
  *       only the adb daemon's tests (mg_adbd_tests.c), which the first form runs with the rest
+ *   mg_tests --art <art libs> <natives> <android root> <data dir> <dex> <class> [argument...]
+ *       Android's own runtime, ART, loaded as guest code and run on one class's main (mg_art_mode.c, docs/ART-PLAN.md)
  *   mg_tests --load <dir> <library>...
  *       load real Android libraries from a folder, say what each needed and what was done to it,
  *       run their constructors, and try the few functions known by name (OpenSSL's); with MG_TESTS_LOAD_LIBS=<apk>, from
@@ -155,6 +157,7 @@
 #include "../src/ndk/mg_sensors.h"
 #include "../src/run/mg_bluetooth.h"
 #include "mg_adbd_tests.h"
+#include "mg_art_mode.h"
 #include "mg_codec_tests.h"
 #include "mg_gfx_record.h"
 #include "mg_gfx_scenes.h"
@@ -2376,6 +2379,8 @@ int main(int argc, char **argv)
     }
 #if MG_GUEST_CODE
     if (argc >= 4 && !strcmp(argv[1], "--load")) return load_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "--art")) return mg_art_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "--dex2oat")) return mg_dex2oat_mode(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "--run")) {
         megler_config config;
         memset(&config, 0, sizeof(config));

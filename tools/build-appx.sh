@@ -1148,6 +1148,26 @@ echo "    staged $(find "$STAGE" -type f | wc -l) files, $(du -sk "$STAGE" | cut
 if [ "$PACK" = 1 ]; then
   # (ARCHNAME: the stage's, above.)
   PKG="$OUT/Megler_${VERSION}_${ARCHNAME}.appx"
+  # MEGLER_FROM_RELEASE=<a released Megler ARM .appx>: what this build could not make here, taken finished
+  # from that package -- ANGLE (libEGL.dll, libGLESv2.dll and mozglue.dll as the phone needs them, already through the
+  # steps of "ANGLE" above), the app-local C runtime, the api-set forwarders, Google's apps (bitgapps/) and the
+  # platform's apps (platform-apps/) -- each only where the stage has no file of that name. For a PC without
+  # gecko-w10m's object directory (tools/build-angle.py needs it) or the Google apps' ZIP.
+  if [ -n "${MEGLER_FROM_RELEASE:-}" ]; then
+    [ -f "$MEGLER_FROM_RELEASE" ] || { echo "MEGLER_FROM_RELEASE: no such package: $MEGLER_FROM_RELEASE" >&2; exit 1; }
+    echo "=== from $(basename "$MEGLER_FROM_RELEASE") ==="
+    taken=0
+    while IFS= read -r f; do
+      case "$f" in
+        libEGL.dll|libGLESv2.dll|mozglue.dll|msvcp140.dll|vcruntime140.dll|api-ms-win-*.dll|bitgapps/*.apk|platform-apps/*.apk) ;;
+        *) continue ;;
+      esac
+      [ -e "$STAGE/$f" ] && continue
+      mkdir -p "$STAGE/$(dirname "$f")"
+      unzip -p "$MEGLER_FROM_RELEASE" "$f" > "$STAGE/$f" && taken=$((taken + 1))
+    done < <(unzip -Z1 "$MEGLER_FROM_RELEASE" | tr -d '\r')
+    echo "    $taken files taken"
+  fi
   echo "=== pack ==="
   rm -f "$PKG"
   "$SDKBIN/makeappx.exe" pack /d "$(w "$STAGE")" /p "$(w "$PKG")" /o /nv > /dev/null

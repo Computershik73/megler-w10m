@@ -98,7 +98,14 @@ public class SurfaceView extends View {
     /** The size an EGL window surface on this view gets: the fixed size, else the view's. */
     public int[] meglerSurfaceSize() { int w = mSurfaceW > 0 ? mSurfaceW : getWidth(), h = mSurfaceH > 0 ? mSurfaceH : getHeight(); return new int[] { w > 0 ? w : megler.Native.screenWidth(), h > 0 ? h : megler.Native.screenHeight() }; }
     /** EGL draws on this view: it keeps its area clear for the frame under the window. */
-    public void meglerSetGL(boolean gl) { mGL = gl; postInvalidate(); }
+    public void meglerSetGL(boolean gl) {
+        mGL = gl;
+        // The hole itself changes on the view's thread, with the view invalidated there: set from EGL's thread, a frame
+        // drawn in part between the two would draw a hole the dirty region did not have (or the other way round).
+        post(() -> { if (mGLHole != mGL) { mGLHole = mGL; invalidate(); } });
+    }
+    /** What onDraw draws by: mGL as the view's own thread last took it (meglerSetGL). */
+    private boolean mGLHole;
     public void setZOrderOnTop(boolean onTop) { meglerSubLayer(onTop ? 1 : -2); }
     public void setZOrderMediaOverlay(boolean o) { meglerSubLayer(o ? -1 : -2); }
     public boolean isZOrderedOnTop() { return mSubLayer > 0; }
@@ -157,7 +164,7 @@ public class SurfaceView extends View {
         if (!mCreated) return;
         for (SurfaceHolder.Callback c : callbacks()) c.surfaceDestroyed(mHolder);
         // Told whether or not EGL drew on it: the windows native code has of the surface go with it (core/src/drivers/mg_java_ndk.c).
-        mGL = false;
+        mGL = mGLHole = false;
         megler.EGLNative.forget(this);
         // The shell's copy of MediaCodec's pictures for the surface let go (a 1080p picture is some 8 MB there).
         int gpu;
@@ -251,7 +258,7 @@ public class SurfaceView extends View {
     }
     @Override protected void onDraw(Canvas c) {
         int gpu = mGpuId;
-        if (gpu != 0 && mGpuAt != 0 && !mGL) {
+        if (gpu != 0 && mGpuAt != 0 && !mGLHole) {
             int w = getWidth(), h = getHeight(), vw = mGpuW, vh = mGpuH;
             if (mGpuScaling == android.media.MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING && vw > 0 && vh > 0) {
                 float sc = Math.max((float) w / vw, (float) h / vh), sw = vw * sc, sh = vh * sc;
@@ -266,7 +273,7 @@ public class SurfaceView extends View {
             return;
         }
         synchronized (mLock) {
-            if (mHasFrame && mFront != null && !mGL) {
+            if (mHasFrame && mFront != null && !mGLHole) {
                 if (mFront.getWidth() == getWidth() && mFront.getHeight() == getHeight()) c.drawBitmap(mFront, 0, 0, mBlit);
                 else c.drawBitmap(mFront, null, new Rect(0, 0, getWidth(), getHeight()), mBlit);
                 mDrawn = true;
@@ -276,7 +283,7 @@ public class SurfaceView extends View {
         // A surface EGL draws on under the window lets what is under it show through (the frame is there, under it). One that
         // nothing has drawn yet -- a GLSurfaceView whose renderer never started, a software one before its first frame -- is no
         // hole, as on Android: the views behind it are seen. One on top of the window makes no hole: its frame is over the views.
-        if (mGL) {
+        if (mGLHole) {
             if (mSubLayer < 0) c.drawRect(0, 0, getWidth(), getHeight(), mClear);
             // And the core is told where it is, as this picture of the views has it, and how: the frame goes there.
             getLocationOnScreen(mPlace);

@@ -11,6 +11,7 @@
  *   - window surfaces native code makes with EGL on a SurfaceView's window (mg_java_ndk.c), the same as those of Java;
  *   - the GL thread of a GLSurfaceView (megler.Native.startGL).
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_java_gl.h"
 
 #include <stdio.h>
@@ -114,7 +115,30 @@ static bool buffer_at(mg_jobj *b, void **out, size_t *left)
     *out = NULL;
     if (left) *left = 0;
     if (!b) return true;
-    if (!b->dvm || !buffer_fields()) return mg_dvm_throw("java/lang/IllegalArgumentException", "Must use a native order direct Buffer");
+    if (!MG_RUNTIME_OBJ(b)) return mg_dvm_throw("java/lang/IllegalArgumentException", "Must use a native order direct Buffer");
+#if MG_ARCH_ARM32
+    if (mg_artvm_routed()) {
+        /* ART's: the fields by name (their IDs kept), the address of a direct one or of its array's elements. */
+        mg_jvalue v;
+        void *base;
+        i64 capacity;
+        v.j = 0; mg_dvm_get_field(b, "position", &v); position = v.i;
+        v.j = 0; mg_dvm_get_field(b, "limit", &v); limit = v.i;
+        v.j = 0; mg_dvm_get_field(b, "_elementSizeShift", &v); shift = v.i;
+        if (left) *left = limit > position ? (size_t)(limit - position) << shift : 0;
+        if ((base = mg_artvm_direct_buffer(b, &capacity)) != NULL) {
+            *out = (u8 *)base + ((size_t)position << shift);
+            return true;
+        }
+        if (mg_dvm_get_field(b, "hb", &hb) && hb.l && mg_dvm_get_field(b, "offset", &offset) && (base = mg_artvm_array_address(hb.l)) != NULL) {
+            *out = (u8 *)base + ((size_t)(offset.i + position) << shift);
+            return true;
+        }
+        mg_dvm_clear_pending();
+        return mg_dvm_throw("java/lang/IllegalArgumentException", "Must use a native order direct Buffer");
+    }
+#endif
+    if (!buffer_fields()) return mg_dvm_throw("java/lang/IllegalArgumentException", "Must use a native order direct Buffer");
     slots = mg_dvm_slots(b);
     address = slots[BF.address].j;
     position = slots[BF.position].i;

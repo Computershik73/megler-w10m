@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
@@ -211,7 +212,10 @@ static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
     sw_pixels *p;
     mg_jvalue v;
     (void)env;
-    if (!java_canvas || !java_canvas->dvm || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) return NULL;
+    /* Chromium hands over its own JNI reference: under ART one of ART's, made a handle here (Megler's runtime's are its
+       objects already). */
+    if (mg_artvm_routed()) java_canvas = mg_artvm_handle((void *)java_canvas);
+    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) return NULL;
     v.j = 0;
     if (!mg_dvm_get_field(java_canvas, "mNative", &v)) {
         mg_dvm_clear_pending();

@@ -151,7 +151,8 @@ public final class AppRunner {
     public static ClassLoader classLoader() { return sLoader != null ? sLoader : AppRunner.class.getClassLoader(); }
     private static void installClassLoader() {
         try {
-            StringBuilder path = new StringBuilder(Native.apkPath());
+            String libraries = Native.appLibraryPaths();
+            StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
             String[] splits = Native.splitPaths();
             // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
             if (splits != null && !Splits.isolated()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);

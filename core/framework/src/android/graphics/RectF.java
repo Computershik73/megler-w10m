@@ -6,9 +6,9 @@ public class RectF implements android.os.Parcelable {
     public RectF(float l, float t, float r, float b) { set(l, t, r, b); }
     public RectF(RectF o) { if (o != null) set(o); }
     public RectF(Rect o) { if (o != null) set(o); }
-    public final void set(float l, float t, float r, float b) { left = l; top = t; right = r; bottom = b; }
-    public final void set(RectF o) { set(o.left, o.top, o.right, o.bottom); }
-    public final void set(Rect o) { set(o.left, o.top, o.right, o.bottom); }
+    public void set(float l, float t, float r, float b) { left = l; top = t; right = r; bottom = b; }
+    public void set(RectF o) { set(o.left, o.top, o.right, o.bottom); }
+    public void set(Rect o) { set(o.left, o.top, o.right, o.bottom); }
     public void setEmpty() { left = top = right = bottom = 0; }
     public final float width() { return right - left; }
     public final float height() { return bottom - top; }

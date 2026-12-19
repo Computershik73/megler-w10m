@@ -614,6 +614,16 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
     }
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
+    /*
+     * The creator's signal mask, as a new thread has it on Linux. ART blocks SIGQUIT and SIGUSR1 as it starts and leaves
+     * its signal catcher to sigwait for them with the mask it was born with; unblocked there, the SIGQUIT that stops it at
+     * shutdown found no handler and was dropped, and the runtime waited for that thread for ever.
+     */
+    {
+        const mg_gthread *self = mg_gthread_self();
+        t->sig_blocked = self->sig_blocked;
+        t->sig_blocked_rt = self->sig_blocked_rt;
+    }
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */
     *out = t;
@@ -857,8 +867,12 @@ static int g_sched_setparam(int pid, const void *param) { (void)pid; (void)param
 static int g_sched_getscheduler(int pid) { (void)pid; return 0; }
 static int g_sched_getparam(int pid, i32 *param) { (void)pid; if (param) *param = 0; return 0; }
 
-/* The futex system call, for the code that makes it directly (libc++'s atomic waits, some engines' own locks). */
-long mg_g_futex(volatile i32 *addr, int op, int val, const g_timespec *timeout)
+/*
+ * The futex system call, for the code that makes it directly (libc++'s atomic waits, some engines' own locks, ART's
+ * mutexes and condition variables). `addr2` and `val3` are the call's fifth and sixth arguments, which only the requeue
+ * operations read.
+ */
+long mg_g_futex(volatile i32 *addr, int op, int val, const g_timespec *timeout, volatile i32 *addr2, int val3)
 {
     switch (op & 0x7F) {
     case 0: /* FUTEX_WAIT */
@@ -881,6 +895,23 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const g_timespec *timeout)
     case 10: /* FUTEX_WAKE_BITSET */
         mg_futex_wake(addr, val > 1);
         return val > 1 ? val : 1;
+    case 4:  /* FUTEX_CMP_REQUEUE: as FUTEX_REQUEUE, once the word still holds val3 (EAGAIN when it does not) */
+        if (*addr != val3) {
+            mg_set_errno(GE_AGAIN);
+            return -1;
+        }
+        /* fall through */
+    case 3:  /* FUTEX_REQUEUE */
+        /*
+         * Wake `val` of the waiters on `addr` and move up to `timeout` (here a count) of the rest to wait on `addr2`. A condition
+         * variable's broadcast makes it -- ART's ConditionVariable::Broadcast, wake 0, requeue all onto its mutex -- so that
+         * the waiters wake one at a time as the mutex is let go of, not all at once. Every waiter is woken here instead:
+         * each finds its condition again and waits again where it must, as after any wake a futex's user allows for (a
+         * broadcast wakes them all in any case), and nobody is left asleep on a word nobody wakes.
+         */
+        (void)addr2;
+        mg_futex_wake(addr, true);
+        return 0;
     default:
         mg_note_once("futex operation %d is not supported", op & 0x7F);
         mg_set_errno(GE_NOSYS);

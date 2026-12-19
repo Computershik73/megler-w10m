@@ -6522,6 +6522,35 @@ static int run_gc(void)
     return g_failed;
 }
 
+/* ------------------------------------------------------------------ jit */
+
+/*
+ * `jit`: ART's JIT as an app meets it (core/tests/app/jit; docs/ART-PLAN.md, milestone 6; run under ART by
+ * tools/android9-art-app.sh jit). Methods made hot until the JIT compiles them, their answers the interpreter's; null, an
+ * index out of bounds and a stack too deep thrown from compiled code; a class loaded after a method was compiled seen by it;
+ * four threads at once; the compiled rounds faster than the first.
+ */
+static int run_jit(void)
+{
+    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "bounds", "stack",
+                                         "throw", "deopt", "threads", "speed" };
+    int at = -1, i, tries;
+    char text[120];
+    expect_line("I/JitTest: onCreate", &at, 120);
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        snprintf(text, sizeof(text), "I/JitTest: %s ok", steps[i]);
+        expect_line(text, &at, 900);
+    }
+    snprintf(text, sizeof(text), "I/JitTest: done ok=%d failed=0", (int)MG_COUNT(steps));
+    expect_line(text, &at, 120);
+    for (i = 0; i < g_nlines; i++)
+        if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(g_exited && g_status == 0);
+    say_app_lines("/JitTest: ");
+    return g_failed;
+}
+
 /* ------------------------------------------------------------------ crash */
 
 /*
@@ -8631,6 +8660,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "crash")) run_crash();
         else if (!strcmp(which, "data")) run_data();
         else if (!strcmp(which, "gc")) run_gc();
+        else if (!strcmp(which, "jit")) run_jit();
         else if (!strcmp(which, "gl")) run_gl();
         else if (!strcmp(which, "webview")) run_webview();
         else if (!strcmp(which, "camera")) run_camera();
