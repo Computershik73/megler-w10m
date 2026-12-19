@@ -55,6 +55,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_BAD_CONTEXT 0x3006
 #define EGL_BAD_DISPLAY 0x3008
 #define EGL_BAD_MATCH 0x3009
+#define EGL_BAD_DEVICE_EXT 0x322B
 #define EGL_BAD_NATIVE_WINDOW 0x300B
 #define EGL_BAD_PARAMETER 0x300C
 #define EGL_BAD_SURFACE 0x300D
@@ -314,6 +315,21 @@ static EGLBoolean e_QueryDisplayAttribEXT(void *d, EGLint attribute, intptr_t *v
     return 1;
 }
 
+/*
+ * EGL_EXT_device_query's third function: the device's own extensions -- none (it is EAGL's sharegroup, no Direct3D or DRM
+ * device). Chromium's WebView asks for it once it has the display's device, and called through nothing where there was
+ * none (the iPad 2, 2026-12-19).
+ */
+static const char *e_QueryDeviceStringEXT(void *device, EGLint name)
+{
+    if (!device) {
+        set_error(EGL_BAD_DEVICE_EXT);
+        return NULL;
+    }
+    if (name == EGL_EXTENSIONS) return "";
+    set_error(EGL_BAD_PARAMETER);
+    return NULL;
+}
 static EGLBoolean e_QueryDeviceAttribEXT(void *device, EGLint attribute, intptr_t *value)
 {
     if (attribute != EGL_D3D11_DEVICE_ANGLE) {
@@ -635,6 +651,22 @@ static EGLBoolean e_QuerySurface(void *d, void *surface, EGLint name, EGLint *va
 }
 
 static EGLBoolean e_SurfaceAttrib(void *d, void *surface, EGLint name, EGLint value) { return 1; }
+/*
+ * A pbuffer bound to a texture: no surface here can be (its colour is a renderbuffer, and every configuration says
+ * EGL_BIND_TO_TEXTURE_RGB(A) false), so EGL_BAD_MATCH, as EGL says for a surface whose EGL_TEXTURE_FORMAT is
+ * EGL_NO_TEXTURE. Asked for at all: the ANGLE inside Chromium's WebView loads EGL 1.4's every function and gives up on
+ * EGL where one is missing -- its GPU thread then aborted the process (Google's sign-in page on the iPad 2, 2026-12-19).
+ */
+static EGLBoolean e_BindTexImage(void *d, void *surface, EGLint buffer)
+{
+    set_error(surface ? EGL_BAD_MATCH : EGL_BAD_SURFACE);
+    return 0;
+}
+static EGLBoolean e_ReleaseTexImage(void *d, void *surface, EGLint buffer)
+{
+    set_error(surface ? EGL_BAD_MATCH : EGL_BAD_SURFACE);
+    return 0;
+}
 static EGLBoolean e_QuerySurfacePointerANGLE(void *d, void *surface, EGLint name, void **value)
 {
     set_error(EGL_BAD_PARAMETER);
@@ -1214,6 +1246,7 @@ static const struct {
     { "eglQueryString", (void *)e_QueryString },
     { "eglQueryDisplayAttribEXT", (void *)e_QueryDisplayAttribEXT },
     { "eglQueryDeviceAttribEXT", (void *)e_QueryDeviceAttribEXT },
+    { "eglQueryDeviceStringEXT", (void *)e_QueryDeviceStringEXT },
     { "eglGetConfigs", (void *)e_GetConfigs },
     { "eglChooseConfig", (void *)e_ChooseConfig },
     { "eglGetConfigAttrib", (void *)e_GetConfigAttrib },
@@ -1223,6 +1256,8 @@ static const struct {
     { "eglDestroySurface", (void *)e_DestroySurface },
     { "eglQuerySurface", (void *)e_QuerySurface },
     { "eglSurfaceAttrib", (void *)e_SurfaceAttrib },
+    { "eglBindTexImage", (void *)e_BindTexImage },
+    { "eglReleaseTexImage", (void *)e_ReleaseTexImage },
     { "eglQuerySurfacePointerANGLE", (void *)e_QuerySurfacePointerANGLE },
     { "eglCreateContext", (void *)e_CreateContext },
     { "eglDestroyContext", (void *)e_DestroyContext },
