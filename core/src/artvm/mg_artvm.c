@@ -1626,6 +1626,22 @@ static void compile_app(const char *boot_option, const char *locations_option)
     }
     before = mg_file_read_all(stamp_path, &before_size);
     if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
+        /* A compile of this APK that began and never ended: the app was ended during it (dex2oat in the app's own
+           process runs out of the 32-bit address space on a very large app: Facebook's 236 MB APK, 0.1.0.929). Its
+           files, maybe cut short, go; the app runs interpreted and by the JIT, and the compile is not tried again for
+           this APK, which every start did before, and the app never came to a frame. */
+        if (before_size >= 9 && !memcmp(before + before_size - 9, ": started", 9)) {
+            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
+            mg_path_remove(host_oat, NULL);
+            mg_path_remove(vdex, NULL);
+            mg_file_write_all(stamp_path, line, strlen(line));
+            mg_warn("art: the app's code was being compiled ahead of time when the app ended last: it runs interpreted and by "
+                    "the JIT, not compiled again for this APK");
+            free(vdex);
+            free(line);
+            goto out;
+        }
         mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
         goto out;
     }
@@ -1669,11 +1685,21 @@ static void compile_app(const char *boot_option, const char *locations_option)
                          /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard,
                             Ark ReCode's protection: the test app natives, "art-dexfile") and knows "dex\n" alone. */
                          (char *)"--compact-dex-level=none",
+                         /* A very large app's DEX (64 MB and more of it) only verified, as Android's
+                            dalvik.vm.dex2oat-very-large does: compiling all of it took Facebook's in-process dex2oat past
+                            the 32-bit address space (std::bad_alloc after 6 minutes, the app ended). */
+                         (char *)"--very-large-app-threshold=64000000",
                          (char *)"--no-generate-debug-info", (char *)"--no-generate-mini-debug-info", (char *)"--avoid-storing-invocation",
                          (char *)"--runtime-arg", (char *)boot_option, (char *)"--runtime-arg", (char *)locations_option,
                          (char *)"--runtime-arg", (char *)"-Xnorelocate", (char *)"--runtime-arg", (char *)"-Xms64m",
                          (char *)"--runtime-arg", (char *)"-Xmx512m", NULL };
         int argc = (int)MG_COUNT(argv) - 1;
+        /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
+        {
+            char *line = mg_sprintf("%s: started", stamp);
+            mg_file_write_all(stamp_path, line, strlen(line));
+            free(line);
+        }
         mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
         t0 = mg_time_monotonic_ns();
         rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
