@@ -3521,6 +3521,14 @@ static void memory_look(u64 now)
        iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. At
        most twice a minute, mg_host_address_map.) */
     if (addresses && P.test_free < 0 && free_mb < 64) mg_host_address_map("addresses nearly gone", false);
+    /*
+     * And in a process of 1 GB of addresses or less (iOS), the reserve given back when fewer than 48 MB are free, to whoever
+     * comes next: there what runs out is the whole, cut into small pieces -- 31 MB free in stretches of 2 MB at most when
+     * Google's sign-in ended on the iPad 2 -- and what then needs a stretch is iOS's own, which no reserve can be given to:
+     * malloc's next region (8 MB), CoreGraphics' bitmaps. The one reserve kept there (run/mg_run.c) is that stretch.
+     */
+    if (addresses && P.test_free < 0 && free_mb < 48 && free_mb + reserved + committed <= 1100 && mg_host_reserve_held(NULL))
+        mg_host_reserve_free_for(1, "the addresses nearly gone, for iOS's own allocations: a stretch of them in one piece");
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
         P.refused = refused;

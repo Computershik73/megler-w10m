@@ -1107,17 +1107,18 @@ bool mg_run_start(const megler_run_config *config)
      * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
      * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
      *
-     * On iOS none unless that flag asks: a 32-bit process there has 1 GB of addresses, the system's shared cache a quarter of
-     * them, and what runs out is the whole, not a stretch long enough -- and then it is iOS's own allocations that fail, which
-     * no reserve can be given to: a thread's stack (pthread_create), CoreFoundation's and the core's malloc. Chromium's WebView
-     * in Google's sign-in on the iPad 2 could start no thread with 9 MB free beside the two reserves of 48 MB, and the process
-     * ended in CoreFoundation (2026-12-19).
+     * On iOS one of 32 MB: a 32-bit process there has 1 GB of addresses, the system's shared cache a quarter of them, and
+     * what fails as they run out is iOS's own -- a thread's stack (pthread_create), CoreFoundation's and the core's malloc --
+     * which no reserve can be given to. Chromium's WebView in Google's sign-in on the iPad 2 could start no thread with 9 MB
+     * free beside the two reserves of 48 MB, and the process ended in CoreFoundation (2026-12-19). So the one there is given
+     * back to whoever comes next once fewer than 48 MB are free (drivers/mg_java.c, memory_look): a stretch in one piece
+     * where the rest is cut small -- the sign-in ended later with 31 MB free in stretches of 2 MB at most.
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
 #if defined(__APPLE__)
-        int mb = 48, count = 0;
+        int mb = 32, count = 1;
 #else
         int mb = 48, count = 2;
 #endif
