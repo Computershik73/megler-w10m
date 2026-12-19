@@ -1234,8 +1234,11 @@ static void path_transform(gpath *p, const float *m)
 
 enum {
     OP_MOVE, OP_LINE, OP_QUAD, OP_CUBIC, OP_CLOSE, OP_ARC, OP_RECT, OP_OVAL, OP_RRECT, OP_TRANSFORM, OP_RMOVE, OP_RLINE, OP_RQUAD, OP_RCUBIC, OP_RRECT8,
-    OP_COUNT
+    OP_SUB, OP_COUNT
 };
+
+/* How deep paths added to paths are built as their own (OP_SUB); deeper, a sub-path's stream is taken as this one's. */
+#define SUB_DEPTH 32
 
 /*
  * The framework's stream of operations into figures. It follows the original
@@ -1244,10 +1247,24 @@ enum {
  * oval leaves it alone, and the direction flags of the oval and the round
  * rectangles are not used. A stream that ends in the middle of an operation,
  * or holds a number that is no operation, ends there.
+ *
+ * A transform (Path.transform, offset) maps everything built before it. A path
+ * added to this one with a matrix or an offset, or one that was transformed
+ * itself, is a sub-path (OP_SUB, its length, its own stream): built on its own,
+ * its transforms its own, and its figures put after this one's, the current
+ * point and figure from there on its. Path.addPath put the added path's stream
+ * and its transform after this one's, and the transform moved this one's
+ * figures too: Lottie puts a group's shapes into one path with the group's
+ * matrix, and VK's pause button had its first bar moved by the group's offset
+ * twice (one bar where it belongs, the other below it and to its right).
  */
-static void path_build(gpath *p, const float *f, i32 n)
+static void path_build_at(gpath *p, const float *f, i32 n, int depth);
+
+static void path_build(gpath *p, const float *f, i32 n) { path_build_at(p, f, n, 0); }
+
+static void path_build_at(gpath *p, const float *f, i32 n, int depth)
 {
-    static const int operands[OP_COUNT] = { 2, 2, 4, 6, 0, 7, 5, 5, 7, 6, 2, 2, 4, 6, 13 };
+    static const int operands[OP_COUNT] = { 2, 2, 4, 6, 0, 7, 5, 5, 7, 6, 2, 2, 4, 6, 13, 1 };
     float lx = 0, ly = 0, ox, oy, rad[8];
     i32 i = 0;
     int op, k;
@@ -1256,6 +1273,30 @@ static void path_build(gpath *p, const float *f, i32 n)
         if (!(f[i] >= 0 && f[i] < OP_COUNT)) break;
         op = (int)f[i++];
         if (i + operands[op] > n) break;
+        if (op == OP_SUB) {
+            const float len = f[i];
+            gpath q;
+            if (!(len >= 0 && len <= (float)(n - i - 1))) break;
+            if (depth >= SUB_DEPTH) {
+                /* (Too deep: its stream goes on as this one's.) */
+                i++;
+                continue;
+            }
+            path_build_at(&q, f + i + 1, (i32)len, depth + 1);
+            if (q.any) {
+                path_append(p, &q);
+                p->sx = q.sx;
+                p->sy = q.sy;
+                p->cx = lx = q.cx;
+                p->cy = ly = q.cy;
+                p->any = true;
+                p->open = q.open;
+                p->segments = q.segments;
+            }
+            path_free(&q);
+            i += 1 + (i32)len;
+            continue;
+        }
         ox = op >= OP_RMOVE && op <= OP_RCUBIC ? lx : 0;
         oy = op >= OP_RMOVE && op <= OP_RCUBIC ? ly : 0;
         switch (op) {
