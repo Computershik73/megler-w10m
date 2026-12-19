@@ -1666,6 +1666,24 @@ static u64 apk_dex_id(const char *host_apk)
     return h;
 }
 
+/* The compiled code of the app's splits (compile_app) taken away: a compile of them that never ended. */
+static void remove_split_oats(const char *pkg)
+{
+    int k;
+    for (k = 0; k < P.nsplits; k++) {
+        char *oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
+        char *host = mg_fs_host_path(oat);
+        if (host) {
+            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host) - 4), host);
+            mg_path_remove(host, NULL);
+            mg_path_remove(vdex, NULL);
+            free(vdex);
+            free(host);
+        }
+        free(oat);
+    }
+}
+
 /* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
 static void aot_wanted(const char *pkg)
 {
@@ -1817,6 +1835,16 @@ stamped:
             free(line);
             goto out;
         } else {
+            /* The base compiled, and its splits begun and never ended (dex2oat ended the process): theirs go, maybe cut
+               short; they run by the JIT. */
+            if (tail_n >= 16 && !memcmp(tail + tail_n - 16, "; splits started", 16)) {
+                char *line = mg_sprintf("%.*s; the splits' compile ended unfinished\n", (int)(before_size - (size_t)((const char *)before + before_size - (tail + tail_n)) - 16),
+                                        (const char *)before);
+                remove_split_oats(pkg);
+                mg_file_write_all(stamp_path, line, strlen(line));
+                mg_warn("art: the app's splits were being compiled ahead of time when the process ended: their code goes, they run by the JIT");
+                free(line);
+            }
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
@@ -1907,9 +1935,13 @@ stamped:
      */
     if (result == MEGLER_COMPILED && P.nsplits) {
         const u64 ts = mg_time_monotonic_ns();
-        char *on_loader = mg_strdup("base.apk");
+        char *on_loader = mg_strdup("base.apk"), *base_line;
         int compiled = 0, tried = 0, k;
         mg_fs_mount("/data/megler-aot/base.apk", host_apk);
+        /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
+        base_line = mg_sprintf("%s: %s; splits started", stamp, said);
+        mg_file_write_all(stamp_path, base_line, strlen(base_line));
+        free(base_line);
         for (k = 0; k < P.nsplits; k++) {
             char *file, *guest, *location, *split_oat, *split_ctx;
             i32 split_rc;
@@ -1937,6 +1969,11 @@ stamped:
                 size_t n = strlen(said);
                 if (n < said_size) snprintf(said + n, said_size - n, "; %d of %d splits", compiled, tried);
             }
+        }
+        {
+            char *line = mg_sprintf("%s: %s\n", stamp, said);
+            mg_file_write_all(stamp_path, line, strlen(line));
+            free(line);
         }
         free(on_loader);
     }

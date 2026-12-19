@@ -787,3 +787,16 @@ patch('runtime/jit/jit_code_cache.cc', [
     }
   }''', 'replace'),
 ])
+
+# dex2oat run more than once in one process (compile_app: an app's base, then each of its splits, as installd runs one
+# dex2oat for each): the compiler's tables of what it may run before the runtime is started are made once and kept, not
+# made again by the second run, which ART took for a bug (Check failed: !tables_initialized_, the process aborted).
+patch('runtime/interpreter/unstarted_runtime.cc', [
+    ('unstartedonce', '''void UnstartedRuntime::Initialize() {
+  CHECK(!tables_initialized_);
+''', '''void UnstartedRuntime::Initialize() {
+  if (tables_initialized_) {  // MEGLER: unstartedonce
+    return;
+  }
+''', 'replace'),
+])
