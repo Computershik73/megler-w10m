@@ -101,6 +101,9 @@ typedef struct sl_object {
     u32 play_mask;
     bool prefetch_told;
     u32 stream_type, performance;      /* a player's SL_ANDROID_KEY_STREAM_TYPE and SL_ANDROID_KEY_PERFORMANCE_MODE */
+    /* A buffer-queue player's: the mixer's thread is in its queue's callback, and that thread (under file_lock; see voice_done). */
+    bool in_callback;
+    u32 callback_thread;
 } sl_object;
 
 #define FILE_BUFS 8
@@ -195,6 +198,13 @@ static void obj_Destroy(sl_itf *self)
     if (o->voice) mg_voice_destroy(o->voice);
     /* The object itself stays: the mixer may be inside this player's callback, which holds its queue interface. */
     o->voice = NULL;
+    if (o->kind == OBJ_PLAYER) {
+        /* (No callback is begun after this; one running is waited for, unless this is it: voice_done.) */
+        mg_lock_acquire(&o->file_lock);
+        o->file_dead = true;
+        while (o->in_callback && o->callback_thread != mg_thread_self_id()) mg_cond_wait(&o->file_cond, &o->file_lock);
+        mg_lock_release(&o->file_lock);
+    }
 }
 
 static const void *const g_object_table[] = {
@@ -291,7 +301,26 @@ static void voice_done(mg_voice *v, void *user)
         if (at_end && o->play_cb && (o->play_mask & 1u)) MG_GFN(void (*)(sl_itf *, void *, u32), o->play_cb)(&o->play, o->play_ctx, 1u);
         return;
     }
-    if (o->queue_cb) MG_GFN(void (*)(sl_itf *, void *), o->queue_cb)(&o->queue, o->queue_ctx);
+    /*
+     * The queue's callback, unless the player has been destroyed: Destroy returns once the callback is not running (but on
+     * this thread), as Android's does (libwilhelm waits for its callback to exit), for the app frees what the callback uses
+     * then -- Oboe deletes its stream once closed, and Spotify closes and opens streams as it plays. The mixer takes a
+     * buffer's end, then calls the callback outside its lock, so a player paused and destroyed in between was called after
+     * its Destroy had returned.
+     */
+    mg_lock_acquire(&o->file_lock);
+    if (o->file_dead || !o->queue_cb) {
+        mg_lock_release(&o->file_lock);
+        return;
+    }
+    o->in_callback = true;
+    o->callback_thread = mg_thread_self_id();
+    mg_lock_release(&o->file_lock);
+    MG_GFN(void (*)(sl_itf *, void *), o->queue_cb)(&o->queue, o->queue_ctx);
+    mg_lock_acquire(&o->file_lock);
+    o->in_callback = false;
+    mg_cond_broadcast(&o->file_cond);
+    mg_lock_release(&o->file_lock);
 }
 
 /* A file player's prefetch is done at once (the file is read whole): its callback told so, once, when it has one. */
