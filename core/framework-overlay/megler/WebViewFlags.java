@@ -79,6 +79,9 @@ public final class WebViewFlags {
                 final boolean few = addresses > 0 && addresses <= 1100;
                 s.put("force-gpu-mem-available-mb", few ? "16" : "64");
                 s.put("force-gpu-mem-discardable-limit-mb", few ? "8" : "32");
+                /* (And there a thread that names no stack size gets 512 KB, core/src/bionic/mg_pthread.c: V8, which counts on
+                   984 KB below where it starts, is told 400, so that deep JavaScript ends in a RangeError, not past the stack.) */
+                if (few) s.put("js-flags", "--stack-size=400");
             }
             sSwitches = s;
         }
