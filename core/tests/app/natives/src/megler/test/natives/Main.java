@@ -540,6 +540,18 @@ public class Main extends Activity {
             detail = "version=" + v;
             return v == 60;
         });
+        step("system-sound", () -> {
+            /*
+             * The system's libraries opened by name from the app's code, a function found in each (libvulkan.so is said not to be
+             * there), and sound through AAudio and through OpenSL ES as Oboe opens it from API 28 on: alike on Megler's runtime
+             * and on ART, whose native code is told API 28 (Spotify's Oboe took OpenSL ES there and its stream's open failed).
+             */
+            int[] r = new int[5];
+            Lib.systemSound(r);
+            detail = "opened=0x" + Integer.toHexString(r[0]) + " found=0x" + Integer.toHexString(r[1]) + " aaudio-callbacks=" + r[2]
+                    + " opensl-failed-step=" + r[3] + " opensl-callbacks=" + r[4];
+            return r[0] == 0x7F && r[1] == 0x7F && r[2] >= 10 && r[3] == 0 && r[4] >= 10;
+        });
         step("abi", () -> {
             /*
              * What SoLoader asks to choose an app's libraries: the hidden ApplicationInfo.primaryCpuAbi by reflection, then

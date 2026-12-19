@@ -12542,6 +12542,52 @@ static void test_gpu_name_guest(const char *libdir)
     mg_egl_set_provider(NULL);
 }
 
+/*
+ * OpenSL ES as Oboe 1.9 drives it from API 28 on (core/tests/guest/t_opensl_oboe_run says what each result is): the stream's
+ * open, which needs the performance mode told back after Realize -- Spotify under ART, told API 28, gave its stream up there
+ * and played nothing (0.1.0.934) -- and then a float player fed one buffer at a time from its callback, which the mix must
+ * hear: its frames of 0.25 are counted as the mixer gives them out. And its Destroy in the middle of a callback, which waits
+ * for it as Android's does.
+ */
+static volatile i32 g_sl_heard;
+static void sl_heard_tap(void *user, const float *mix, int frames)
+{
+    int k, n = 0;
+    (void)user;
+    for (k = 0; k < frames; k++) n += mix[2 * k] > 0.24f && mix[2 * k] < 0.26f && mix[2 * k + 1] > 0.24f && mix[2 * k + 1] < 0.26f;
+    mg_atomic_add(&g_sl_heard, n);
+}
+
+static void test_opensl_oboe(mg_lib *aa)
+{
+    int r[16];
+    say("guest library: an OpenSL ES float player driven as Oboe drives it");
+    mg_atomic_xchg(&g_sl_heard, 0);
+    mg_audio_tap(sl_heard_tap, NULL);
+    CHECK_INT(FN(aa, int (*)(int *), "t_opensl_oboe_run")(r), 1);
+    mg_audio_tap(NULL, NULL);
+    say("  %d callbacks of 192 frames in 300 ms, %d after the stop; %d frames of it heard", r[9], r[12], (int)g_sl_heard);
+    CHECK_INT(r[0], 1);
+    CHECK_INT(r[1], 0);
+    CHECK_INT(r[2], 4);
+    CHECK_INT(r[3], 3);
+    CHECK_INT(r[4], 7);
+    CHECK_INT(r[5], 2);
+    CHECK_INT(r[6], 2);
+    CHECK_INT(r[7], 0);
+    CHECK_INT(r[8], 0);
+    CHECK(r[9] >= 10);
+    CHECK_INT(r[10], 0);
+    CHECK_INT(r[11], 1);
+    CHECK(r[12] <= 1);
+    CHECK_INT(r[13], 0);
+    /* Destroyed in the middle of its callback: it returns once the callback has (libwilhelm's wait), and none begins after. */
+    CHECK_INT(r[14], 0);
+    CHECK_INT(r[15], 0);
+    /* (Most of 300 ms at 44.1 kHz, 13230 frames; the first chunk and the last may have some of it.) */
+    CHECK(g_sl_heard >= 4410);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -12902,6 +12948,7 @@ static void test_guest(const char *libdir, const char *scratch)
             CHECK_INT(r[17], 3);
             CHECK_INT(r[18], 0);
             CHECK_INT(r[19], 1);
+            test_opensl_oboe(aa);
         }
     }
 #if !MG_ARCH_X86
