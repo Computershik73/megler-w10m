@@ -2440,8 +2440,15 @@ static void art_hold_give(const u8 *addr, size_t len)
  * compiled code with it, and every page of it committed whether the app ran it or not. The pages are left uncommitted;
  * the fault at a page's first touch reads it from the file (FILL_CHUNK at a time, the pages around it that are not in yet)
  * and gives it the mapping's access (lazy_fill, first in fix_fault). mprotect, madvise and mremap of such pages fill them
- * first and leave them to the layer as before (lazy_settle); munmap forgets them (lazy_forget). The flag no-lazy-maps:
- * read in whole, as before.
+ * first and leave them to the layer as before (lazy_settle); munmap forgets them (lazy_forget).
+ *
+ * Off unless the flag lazy-maps is there. On the HP Elite x3 (0.1.0.933) it cost more than it saved and broke ART:
+ * TikTok Lite's first frame came at 4.73 s with it and 2.92 s without (one start each), and one start ended in ART's
+ * "Check failed: dex_pc < accessor.InsnsSizeInCodeUnits() (dex_pc=4294967295)" -- a stack map read as the pages it was in
+ * were being filled. From the commit of a page until its bytes are copied in, every other thread sees it without a fault
+ * of its own: the filler cannot make the bytes appear at once, where Windows 10 Mobile has no placeholders to map a
+ * filled view into the middle of a reservation (ld/mg_ld_text.c fills a section through another view instead, which only
+ * a library's own placement allows). Under qemu the threads never met there.
  */
 #define LAZY_MIN ((size_t)256 << 10)
 #define FILL_CHUNK ((size_t)64 << 10)
@@ -2485,7 +2492,7 @@ static char *lazy_wanted(int fd, size_t len, int prot, int flags, u64 offset)
     if (len < LAZY_MIN || (flags & G_MAP_ANONYMOUS) || (prot & G_PROT_WRITE) || !(prot & G_PROT_READ)) return NULL;
     if ((flags & G_MAP_SHARED) && !(flags & G_MAP_FIXED)) return NULL;
     if (offset & (MG_PAGE - 1)) return NULL;
-    if (g_lazy_on < 0) g_lazy_on = mg_flag("no-lazy-maps") ? 0 : 1;
+    if (g_lazy_on < 0) g_lazy_on = mg_flag("lazy-maps") ? 1 : 0;
     if (!g_lazy_on || mg_fd_shm_prot(fd) >= 0) return NULL;
     if (!(guest = mg_fd_file_path(fd, NULL))) return NULL;
     if ((flags & G_MAP_SHARED) && (strlen(guest) < 5 || strcmp(guest + strlen(guest) - 5, ".vdex"))) {
@@ -2516,7 +2523,7 @@ static void lazy_add(u8 *p, size_t size, mg_file *f, u64 offset, u64 file_size, 
     mg_lock_release(&g_lazy_lock);
     if (mg_atomic_add(&g_lazy_maps, 1) == 1)
         mg_info("mmap: a private mapping of a file not written through it is filled as it is touched (%u KB at %p), not read in whole "
-                "(the flag no-lazy-maps: read in whole)", (unsigned)(size >> 10), (void *)p);
+                "(the flag lazy-maps)", (unsigned)(size >> 10), (void *)p);
 }
 
 /*
