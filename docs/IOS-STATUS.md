@@ -213,3 +213,30 @@ with it:
   a second, Cool Reader opens its reader and turns the iPad upright; no fault, no crash report.
 - The same tree on the other systems: tools/build-tests.sh win and arm pass; the touched core files compile for Linux
   (gcc), Android (clang, API 19) and QNX (qcc).
+
+## 2026-12-19, evening: the library as the other platforms have it
+
+Seen on the iPad 2 (package 0.1.0.0-68, a development build):
+
+- Google Play (MGGoogle.h): asked at the library's first start, in Russian; answered yes, Google Play services
+  (26.41.31, armeabi-v7a) and Google Play Store (53.7.23) were taken into the library and made apps of their own. Play
+  Store ran with Google's own Google Play services hosted and showed its front page; Sign In started the account's flow:
+  the check-in succeeded (an Android ID) and AccountIntroActivity came up. There the iPad ran out of memory -- the process
+  had 208 MB, with Play Store's second process (quick_launch) in it -- before the sign-in page (Chromium's WebView,
+  tools/ios-android-root.sh --webview); iOS hung for minutes and usbmuxd went away. Signing in with Google needs more
+  memory than an iPad 2 has, or a lighter way there; untried on a device with 1 GB.
+- The library itself was ended by iOS (150 MB) as it read its APKs' reports with Google's apps in it: the reports are
+  kept on disk now (MGCore.m), and a second start read none.
+- Update All: a new build of Megler made all eight apps of their own again (their stamp has its build); the library's
+  Google apps are the same files as Megler's, so nothing of theirs was read.
+- Android Settings (MGPlatformApps.h): put in the library once, made an app of its own; it opened its main page in
+  Russian, with the device's battery (85 %) and storage (46.87 GB free).
+- Updates (MGOta.h): Check Now reached api.github.com with iOS 6's own TLS (302 KB of releases) and said GitHub has no
+  Megler for iOS yet; a release asset (Megler.cer) came through GitHub's redirect to its storage, its size and SHA-256
+  GitHub's; the helper's update mode installed this package over itself as mobile, and refused a file outside
+  <data>/ota, another name and a path with "..". Not tried: an offer and its install from a real iOS release (none yet).
+  The device has no curl: the fallback was not needed.
+- App Permissions (MGPermissions.h): MAX's page lists its groups and who decides each; the hosts test app's request
+  asked the microphone and the camera in Russian with the app's name (Allow kept, the camera's second no for good), and
+  the page then said so. A question in an app of its own had come up as its keys until Megler's files were looked for in
+  Megler.app itself (MGMeglerFolder).
