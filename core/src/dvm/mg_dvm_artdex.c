@@ -76,7 +76,7 @@ static const u8 *whole_bytes(mg_dvm_dex *d)
     if (!d->hole_hi) return d->b;
     if (d->art_whole) return d->art_whole;
     f = d->map_path ? mg_file_open(d->map_path, MG_O_READ, &err) : NULL;
-    b = f ? (const u8 *)mg_file_map(f, d->map_at, d->size, &base, &mapped) : NULL;
+    b = f ? (const u8 *)mg_file_read_view(f, d->map_at, d->size, &base, &mapped) : NULL;
     if (f) mg_file_close(f);
     if (!b || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum) {
         mg_warn("dvm: %s: the art::DexFile an app asked for could not view the file whole (%s at %llu)", d->name,

@@ -320,11 +320,25 @@ static int priority_of_nice(int nice)
  */
 static mg_thread *volatile g_ui_host;
 
-void mg_gthread_set_ui(mg_gthread *t) { g_ui_host = t ? t->sig_thread : NULL; }
+/*
+ * On QNX, whose priorities are strict and whose threads of one priority take turns of 4 ms, the UI thread at nice 0 to 9 is
+ * above normal, as the app in front's is on Android: the app's other threads at normal stay out of its way
+ * (mg_thread_set_priority in mg_host_posix.c).
+ */
+void mg_gthread_set_ui(mg_gthread *t)
+{
+    g_ui_host = t ? t->sig_thread : NULL;
+#if defined(__QNXNTO__)
+    if (t && t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(g_ui_host, t->nice));
+#endif
+}
 
 int mg_gthread_level_of_nice(const mg_thread *host, int nice)
 {
     const int level = priority_of_nice(nice);
+#if defined(__QNXNTO__)
+    if (host && host == g_ui_host && nice < 10 && level < 1) return 1;
+#endif
     return host && host == g_ui_host && nice < 10 && level < 0 ? 0 : level;
 }
 

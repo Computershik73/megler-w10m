@@ -1113,7 +1113,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
         text_free(t);
         return true;
     }
-    t->sec = mg_section_create(size);
+    t->sec = mg_section_create_code(size);
     if (!eager) {
         t->file = mg_file_open(src->path, MG_O_READ, &err);
         t->file_at = src->file ? 0 : src->at;

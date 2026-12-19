@@ -107,7 +107,12 @@ typedef struct spoints {
 
 /* ---------------------------------------------------------------- colours */
 
-static u32 mul255(u32 a, u32 b) { return (a * b + 127) / 255; }
+/* a * b / 255, rounded, without a division (a processor with none, ARMv7-A's, makes each one a call). Exact for 0..255. */
+static inline u32 mul255(u32 a, u32 b)
+{
+    u32 t = a * b + 128;
+    return (t + (t >> 8)) >> 8;
+}
 
 static u32 premultiplied(u32 c)
 {
@@ -164,7 +169,18 @@ static u32 blend_channel(int mode, u32 s, u32 d, u32 sa, u32 da)
 static u32 blended(int mode, u32 s, u32 d)
 {
     u32 sa = s >> 24, da = d >> 24;
-    if (mode == MEGLER_GFX_BLEND_SRC_OVER && sa == 255) return s;
+    if (mode == MEGLER_GFX_BLEND_SRC_OVER) {
+        /* (What nearly everything is drawn with: S + D * (1 - Sa), channel by channel, at once.) */
+        u32 k = 255 - sa, rb, ag;
+        if (sa == 255) return s;
+        if (!sa && !(s & 0xffffff)) return d;
+        rb = (d & 0x00ff00ffu) * k + 0x00800080u;
+        rb = ((rb + ((rb >> 8) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu;
+        ag = ((d >> 8) & 0x00ff00ffu) * k + 0x00800080u;
+        ag = (ag + ((ag >> 8) & 0x00ff00ffu)) & 0xff00ff00u;
+        return s + (rb | ag);
+    }
+    if (mode == MEGLER_GFX_BLEND_SRC) return s;
     return blend_channel(mode, sa, da, sa, da) << 24 | blend_channel(mode, (s >> 16) & 255, (d >> 16) & 255, sa, da) << 16 |
            blend_channel(mode, (s >> 8) & 255, (d >> 8) & 255, sa, da) << 8 | blend_channel(mode, s & 255, d & 255, sa, da);
 }
@@ -768,6 +784,39 @@ static void mask_paint(scanvas *v, u32 color, int blend)
     v->box[2] = v->box[3] = 0;
 }
 
+/* [x0, x1) x [y0, y1) of the canvas (inside the bitmap) set to a premultiplied colour, a row at a time. */
+static void fill_rows(scanvas *v, i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
+{
+    i32 x, y;
+    for (y = y0; y < y1; y++) {
+        u8 *row = v->px + (size_t)y * (size_t)v->stride + 4 * (size_t)x0;
+        if (!((mg_addr)row & 3)) {
+            u32 *q = (u32 *)row;
+            for (x = x0; x < x1; x++) *q++ = c;
+        } else {
+            for (x = x0; x < x1; x++, row += 4) mg_wr32(row, c);
+        }
+    }
+}
+
+/* The same, by a blend mode, the cut-out rectangles left alone. */
+static void blend_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 y1, u32 c, int blend)
+{
+    i32 x, y;
+    if (blend == MEGLER_GFX_BLEND_DST || (blend == MEGLER_GFX_BLEND_SRC_OVER && !c)) return;
+    if (!s->cuts && (blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || (blend == MEGLER_GFX_BLEND_SRC_OVER && (c >> 24) == 255))) {
+        fill_rows(v, x0, y0, x1, y1, blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c);
+        return;
+    }
+    for (y = y0; y < y1; y++) {
+        u8 *row = v->px + (size_t)y * (size_t)v->stride;
+        for (x = x0; x < x1; x++) {
+            if (s->cuts && cut_out(s, x, y)) continue;
+            mg_wr32(row + 4 * (size_t)x, blended(blend, c, mg_rd32(row + 4 * (size_t)x)));
+        }
+    }
+}
+
 /* The colour a call draws with: the paint's, or the shader's with the paint's alpha and filter, and the layers' alpha over all of it. */
 static u32 source_of(scanvas *v, const megler_gfx_paint *p, const sshader *shader)
 {
@@ -803,7 +852,20 @@ static void draw_points(scanvas *v, spoints *p, int rule, const megler_gfx_paint
 static MEGLER_CB void s_draw_rect(void *user, void *canvas, float left, float top, float right, float bottom, const megler_gfx_paint *paint, void *shader)
 {
     spoints p;
+    scanvas *v = (scanvas *)canvas;
+    const sstate *st = state(v);
     (void)user;
+    /* A filled rectangle under a matrix that keeps it one (no turn): its pixels straight, no mask. */
+    if (paint->style == MEGLER_GFX_FILL && st->m[1] == 0 && st->m[3] == 0) {
+        i32 box[4];
+        pixel_box(st->m, left, top, right, bottom, box);
+        if (box[0] < st->clip[0]) box[0] = st->clip[0];
+        if (box[1] < st->clip[1]) box[1] = st->clip[1];
+        if (box[2] > st->clip[2]) box[2] = st->clip[2];
+        if (box[3] > st->clip[3]) box[3] = st->clip[3];
+        if (box[0] < box[2] && box[1] < box[3]) blend_rows(v, st, box[0], box[1], box[2], box[3], source_of(v, paint, (const sshader *)shader), paint->blend);
+        return;
+    }
     memset(&p, 0, sizeof(p));
     points_rect(&p, left, top, right, bottom);
     draw_points((scanvas *)canvas, &p, MEGLER_GFX_WINDING, paint, shader);
@@ -870,6 +932,12 @@ static MEGLER_CB void s_draw_color(void *user, void *canvas, uint32_t color, int
     u32 c = faded(premultiplied(color), s->alpha);
     i32 x, y;
     (void)user;
+    /* (Nothing to do: drawing nothing over, or the destination kept.) */
+    if (blend == MEGLER_GFX_BLEND_DST || (blend == MEGLER_GFX_BLEND_SRC_OVER && !c)) return;
+    if (!s->cuts && (blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || (blend == MEGLER_GFX_BLEND_SRC_OVER && (c >> 24) == 255))) {
+        fill_rows(v, s->clip[0], s->clip[1], s->clip[2], s->clip[3], blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c);
+        return;
+    }
     for (y = s->clip[1]; y < s->clip[3]; y++) {
         u8 *row = v->px + (size_t)y * (size_t)v->stride;
         for (x = s->clip[0]; x < s->clip[2]; x++) {
@@ -1571,6 +1639,45 @@ bool mg_gfx_standin_pixels(void *canvas, const void **pixels, int *width, int *h
 }
 
 /* ---------------------------------------------------------------- the host */
+
+/* The canvas's matrix (x' = m0 x + m1 y + m2, y' = m3 x + m4 y + m5), for a shell that draws some things itself. */
+bool mg_gfx_standin_matrix(void *canvas, float *m)
+{
+    scanvas *v = (scanvas *)canvas;
+    if (!v) return false;
+    memcpy(m, state(v)->m, sizeof(float) * 6);
+    return true;
+}
+
+/*
+ * A coverage mask -- `mw` x `mh` bytes, `pitch` apart, 255 all covered -- drawn with its top left at pixel (x, y) in the
+ * paint's colour (or the shader's), by the paint's blend, through the clip, the cut-out rectangles and the layers' alpha:
+ * a shell's glyphs, rendered smooth (app/bb10/gfx.c).
+ */
+void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, int pitch, int x, int y, const megler_gfx_paint *paint, void *shader)
+{
+    scanvas *v = (scanvas *)canvas;
+    const sstate *s;
+    u32 c;
+    i32 i, j, x0, y0, x1, y1;
+    if (!v || !mask) return;
+    s = state(v);
+    c = source_of(v, paint, (const sshader *)shader);
+    x0 = x < s->clip[0] ? s->clip[0] : x;
+    y0 = y < s->clip[1] ? s->clip[1] : y;
+    x1 = x + mw > s->clip[2] ? s->clip[2] : x + mw;
+    y1 = y + mh > s->clip[3] ? s->clip[3] : y + mh;
+    for (j = y0; j < y1; j++) {
+        const u8 *m = mask + (size_t)(j - y) * (size_t)pitch;
+        u8 *row = v->px + (size_t)j * (size_t)v->stride;
+        for (i = x0; i < x1; i++) {
+            u32 cov = m[i - x];
+            if (!cov) continue;
+            if (s->cuts && cut_out(s, i, j)) continue;
+            mg_wr32(row + 4 * (size_t)i, blended(paint->blend, cov == 255 ? c : faded(c, cov), mg_rd32(row + 4 * (size_t)i)));
+        }
+    }
+}
 
 const megler_gfx_host *mg_gfx_standin(void)
 {
