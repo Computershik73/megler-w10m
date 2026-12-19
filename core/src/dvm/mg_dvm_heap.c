@@ -717,6 +717,21 @@ void mg_dvm_heap_watch_restart(void)
     free(arenas);
 }
 
+/*
+ * Every arena's watch let go, every page taken for written until mg_dvm_heap_watch_restart: after the second stop, before
+ * the sweep, which writes nearly every page of the heap (the marks cleared, the free cells linked), and before the app's
+ * own writes between collections -- where the watch is made of page protection each was a fault into the host. Nobody asks
+ * what was written from here to the next first stop. With the heap's lock held (the arenas stay as they are).
+ */
+void mg_dvm_heap_watch_open(void)
+{
+    u32 i;
+    if (!g_watch) return;
+    g_all_written = true;
+    for (i = 0; i < g_narenas; i++)
+        if (!((block *)(void *)g_arenas[i])->unwatched) mg_mem_watch_open(g_arenas[i], ARENA_SIZE);
+}
+
 /* The marked objects of block `b` any of whose bytes lie in [lo, hi). */
 static void marked_in(block *b, u8 *lo, u8 *hi, void (*fn)(void *o))
 {

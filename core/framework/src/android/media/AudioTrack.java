@@ -245,21 +245,45 @@ public class AudioTrack implements AudioRouting {
         if (data == null || off < 0 || size < 0 || off + size > data.length) return ERROR_BAD_VALUE;
         return megler.Audio.trackWriteFloat(mId, data, off, size, mode == WRITE_BLOCKING);
     }
+    /*
+     * A ByteBuffer's bytes go through an array of the writing thread's own, kept for its next write: one made at every write
+     * was most of what ExoPlayer's playback thread made (VK's music, a third of the app's garbage while it played), and a
+     * thread that makes something waits while the collector sweeps with the heap locked.
+     */
+    private static final int SCRATCH_MAX = 1 << 20;
+    private static final ThreadLocal<byte[]> sBytes = new ThreadLocal<>();
+    private static final ThreadLocal<float[]> sFloats = new ThreadLocal<>();
+    private static byte[] bytesOf(int n) {
+        byte[] b = sBytes.get();
+        if (b != null && b.length >= n) return b;
+        b = new byte[Math.max(n, 16384)];
+        if (b.length <= SCRATCH_MAX) sBytes.set(b);
+        return b;
+    }
+    private static float[] floatsOf(int n) {
+        float[] f = sFloats.get();
+        if (f != null && f.length >= n) return f;
+        f = new float[Math.max(n, 4096)];
+        if (f.length * 4 <= SCRATCH_MAX) sFloats.set(f);
+        return f;
+    }
     public int write(ByteBuffer data, int size, int mode) {
         if (data == null || size < 0 || size > data.remaining()) return ERROR_BAD_VALUE;
         int pos = data.position();
         if (TRACE) mWritten += size;
         if (mEncoding == AudioFormat.ENCODING_PCM_FLOAT) {          /* float PCM comes as bytes in a ByteBuffer too (ExoPlayer's float output) */
             int n = size / 4;
-            float[] f = new float[n];
-            data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().get(f);
+            float[] f = floatsOf(n);
+            data.duplicate().order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().get(f, 0, n);
             int w = write(f, 0, n, mode);
             data.position(pos + Math.max(0, w) * 4);
             return w < 0 ? w : w * 4;
         }
-        byte[] b = new byte[size];
-        data.get(b);
-        int w = write(b, 0, size, mode);
+        byte[] b;
+        int off;
+        if (data.hasArray()) { b = data.array(); off = data.arrayOffset() + pos; }
+        else { b = bytesOf(size); off = 0; data.duplicate().get(b, 0, size); }
+        int w = write(b, off, size, mode);
         data.position(pos + Math.max(0, w));
         return w;
     }

@@ -946,6 +946,13 @@ void mg_mem_fit_window(void *lo, void *hi)
     ReleaseSRWLockExclusive(&g_fit_lock);
 }
 
+/* (A store into a page Windows watches costs nothing: the watch stays as it is, and the caller takes every page for written.) */
+void mg_mem_watch_open(void *p, size_t size)
+{
+    (void)p;
+    (void)size;
+}
+
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
     enum { CHUNK = 256 };
