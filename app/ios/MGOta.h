@@ -24,3 +24,6 @@ BOOL MGOtaBusy(void);
 NSString *MGOtaSummary(void);
 /* This Megler's version, as releases name versions. */
 NSString *MGOtaVersion(void);
+/* An unattended check of the way a package comes: the asset `name` of the newest release that has it downloaded and checked
+   as an update is, then removed; what it came to said to `status` (autocheck ota-asset:<name>). */
+void MGOtaFetchAsset(NSString *name, void (^status)(NSString *summary));

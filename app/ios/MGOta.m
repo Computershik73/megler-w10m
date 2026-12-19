@@ -238,6 +238,50 @@ static void install(NSDictionary *found, void (^status)(NSString *))
 }
 @end
 
+/*
+ * For an unattended check of the way a package comes (autocheck ota-asset:<name>): that asset of the newest release that has
+ * it downloaded into <data>/ota as an update is -- GitHub's redirect to its storage, the size and the SHA-256 checked -- and
+ * removed again; nothing installed.
+ */
+void MGOtaFetchAsset(NSString *asset, void (^status)(NSString *summary))
+{
+    NSString *list = [ota_folder() stringByAppendingPathComponent:@"releases.json"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:ota_folder() withIntermediateDirectories:YES attributes:nil error:NULL];
+    fetch(k_releases, list, nil, ^(BOOL ok, NSString *why) {
+        id releases = ok ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:list] ?: [NSData data] options:0 error:NULL] : nil;
+        NSDictionary *found = nil;
+        for (NSDictionary *r in [releases isKindOfClass:[NSArray class]] ? releases : @[]) {
+            for (NSDictionary *a in [r isKindOfClass:[NSDictionary class]] && [r[@"assets"] isKindOfClass:[NSArray class]] ? r[@"assets"] : @[])
+                if ([a isKindOfClass:[NSDictionary class]] && [a[@"name"] isEqual:asset]) {
+                    found = a;
+                    break;
+                }
+            if (found) break;
+        }
+        if (!found) {
+            say([NSString stringWithFormat:@"asset %@: not found (%@)", asset, why ?: @"no release has it"], status);
+            return;
+        }
+        {
+            NSString *dest = [ota_folder() stringByAppendingPathComponent:asset];
+            NSString *digest = [found[@"digest"] isKindOfClass:[NSString class]] ? found[@"digest"] : @"";
+            CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+            fetch(found[@"browser_download_url"], dest, nil, ^(BOOL got, NSString *why2) {
+                NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:dest error:NULL];
+                NSString *sha = got ? sha256_of(dest) : nil;
+                BOOL size_ok = (long long)a.fileSize == [found[@"size"] longLongValue];
+                BOOL sha_ok = [digest hasPrefix:@"sha256:"] && [[digest substringFromIndex:7] isEqualToString:sha];
+                [[NSFileManager defaultManager] removeItemAtPath:dest error:NULL];
+                say([NSString stringWithFormat:@"asset %@: %@, %llu bytes in %.1f s (GitHub's %@: %@), SHA-256 %@", asset,
+                                               got ? @"downloaded" : [@"not downloaded: " stringByAppendingString:why2 ?: @"?"], a.fileSize,
+                                               CFAbsoluteTimeGetCurrent() - t0, found[@"size"], size_ok ? @"the same" : @"ANOTHER",
+                                               sha_ok ? @"GitHub's" : @"NOT GitHub's"],
+                    status);
+            });
+        }
+    });
+}
+
 /* --------------------------------------------------------------------------------------------------------- asking */
 
 void MGOtaCheck(BOOL asked, void (^status)(NSString *summary))

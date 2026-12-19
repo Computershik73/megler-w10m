@@ -4,6 +4,7 @@
 #import "MGCore.h"
 #import "MGGoogle.h"
 #import "MGOta.h"
+#import "MGPermissions.h"
 #import "MGPlatformApps.h"
 #import "MGPhoneApps.h"
 #import "MGSeparateApps.h"
@@ -380,6 +381,25 @@
                       atScrollPosition:UITableViewScrollPositionBottom animated:NO];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self shootWindow:@"settings-end"]; });
         });
+        return;
+    }
+    if ([name isEqualToString:@"ota"]) {
+        /* Settings > Updates > Check Now, unattended: what it comes to is in the log (MGOta.h). */
+        MGOtaCheck(YES, ^(NSString *summary) { MGLog(@"autocheck: updates: %@", summary); });
+        return;
+    }
+    if ([name hasPrefix:@"ota-asset:"]) {
+        MGOtaFetchAsset([name substringFromIndex:10], ^(NSString *summary) { MGLog(@"autocheck: %@", summary); });
+        return;
+    }
+    if ([name hasPrefix:@"permissions:"]) {
+        /* An app's App Permissions (MGPermissions.h), its page written a few seconds after. */
+        NSString *path = [MGApkFolder() stringByAppendingPathComponent:[name substringFromIndex:12]];
+        NSDictionary *report = MGApkReport(path);
+        [self.navigationController pushViewController:[[MGPermissionsViewController alloc] initWithPackage:report[@"package"]
+                                                                                                      label:report[@"label"] report:report]
+                                             animated:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self shootWindow:@"permissions"]; });
         return;
     }
     if ([name isEqualToString:@"library"]) {
