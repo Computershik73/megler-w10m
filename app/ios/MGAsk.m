@@ -3,8 +3,10 @@
 #import <CoreLocation/CoreLocation.h>
 
 #import "MGCore.h"
+#import "MGPermissions.h"
 #import "MGPhoneApps.h"
 #import "MGSeparateApps.h"
+#import "MGStrings.h"
 
 /* ------------------------------------------------------------- questions */
 
@@ -109,18 +111,73 @@ static int gms_location_permission(bool ask)
     return (int)kept;
 }
 
+/* "Ask every time": the answer of this run, by group (the process is one app's run). */
+static NSMutableDictionary *g_this_run;
+
+/* Megler's own question of the group, Allow or Don't allow: 1, 0, or -1 when it was put away unanswered. */
+static int megler_question(NSString *group)
+{
+    NSInteger i = MGAskUser(MGTf([NSString stringWithFormat:@"permission.%@.question", group], @{ @"app": app_name() }),
+                            MGT([NSString stringWithFormat:@"permission.%@.explanation", group]), @[ MGT(@"permissions.allow"), MGT(@"permissions.deny") ]);
+    return i == 0 ? 1 : i == 1 ? 0 : -1;
+}
+
+static BOOL flag_allow_permissions(void)
+{
+    return [[NSFileManager defaultManager] fileExistsAtPath:[MGDataFolder() stringByAppendingPathComponent:@"flags/allow-permissions"]];
+}
+
+/* As MGPermissions.h says: the user's choice for the app, else the group's decider -- iOS's, Megler's question, or none. */
+static int group_permission(NSString *g, bool ask)
+{
+    NSString *choice = MGPermissionChoice(g_package, g), *decider = MGPermissionDecider(g);
+    BOOL ios = [decider isEqualToString:@"ios"];
+    int q;
+    if ([choice isEqualToString:@"denied-fixed"]) return MEGLER_PERMISSION_DENIED_FIXED;
+    if (flag_allow_permissions() && !ios) return MEGLER_PERMISSION_GRANTED;
+    if ([choice isEqualToString:@"ask"]) {
+        NSNumber *said;
+        @synchronized([MGAskBox class]) {
+            said = g_this_run[g];
+        }
+        if (!said) {
+            if (!ask) return MEGLER_PERMISSION_UNDECIDED;
+            q = megler_question(g);
+            if (q < 0) return MEGLER_PERMISSION_UNDECIDED;
+            said = @(q);
+            @synchronized([MGAskBox class]) {
+                if (!g_this_run) g_this_run = [NSMutableDictionary dictionary];
+                g_this_run[g] = said;
+            }
+        }
+        if (![said boolValue]) return MEGLER_PERMISSION_DENIED;
+        return ios ? location_permission(ask) : MEGLER_PERMISSION_GRANTED;
+    }
+    if (ios) return location_permission(ask);
+    if ([decider isEqualToString:@"none"] || [choice isEqualToString:@"granted"]) return MEGLER_PERMISSION_GRANTED;
+    /* Megler's question, by default: at the app's first request; a no once may be asked again, a second no is for good. */
+    if (!ask) return [choice isEqualToString:@"denied"] ? MEGLER_PERMISSION_DENIED : MEGLER_PERMISSION_UNDECIDED;
+    q = megler_question(g);
+    if (q < 0) return [choice isEqualToString:@"denied"] ? MEGLER_PERMISSION_DENIED : MEGLER_PERMISSION_UNDECIDED;
+    if (q) {
+        MGPermissionSetChoice(g_package, g, @"granted");
+        return MEGLER_PERMISSION_GRANTED;
+    }
+    if ([choice isEqualToString:@"denied"]) {
+        MGPermissionSetChoice(g_package, g, @"denied-fixed");
+        return MEGLER_PERMISSION_DENIED_FIXED;
+    }
+    MGPermissionSetChoice(g_package, g, @"denied");
+    return MEGLER_PERMISSION_DENIED;
+}
+
 int MGAskPermission(void *user, const char *group, bool ask)
 {
     NSString *g = [NSString stringWithUTF8String:group ?: ""];
-    NSString *key = [NSString stringWithFormat:@"permission-%@@%@", g, g_package ?: @""];
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     int answer;
     (void)user;
-    /* What the user set for the app in Settings comes first: refused (3), or asked each run (0) where nothing else says. */
-    if ([d objectForKey:key] && [d integerForKey:key] == MEGLER_PERMISSION_DENIED_FIXED) answer = MEGLER_PERMISSION_DENIED_FIXED;
-    else if ([g isEqualToString:@"location"]) answer = location_permission(ask);
-    else if ([g isEqualToString:@"gms_location"]) answer = gms_location_permission(ask);
-    else answer = MEGLER_PERMISSION_GRANTED;
+    if ([g isEqualToString:@"gms_location"]) answer = gms_location_permission(ask);
+    else answer = group_permission(g, ask);
     MGLog(@"permission: %@ %@%@", g, answer == MEGLER_PERMISSION_GRANTED ? @"granted" : answer == MEGLER_PERMISSION_DENIED ? @"denied"
                                      : answer == MEGLER_PERMISSION_DENIED_FIXED ? @"denied for good" : @"not decided",
           ask ? @" (asked)" : @"");

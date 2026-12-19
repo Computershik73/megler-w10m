@@ -1,5 +1,6 @@
 {
   "googlePlay.slow": "An iPad or iPhone has 256 MB to 1 GB of memory: Google Play services and Google Play Store take much of it, and iOS may close them, or the app that uses them, for want of it. A store such as Aurora Store installs apps from Google Play without Play Store.",
   "googlePlay.install": "Install",
-  "googlePlay.microg": "Use microG"
+  "googlePlay.microg": "Use microG",
+  "permissions.iosDecides": "iOS decides: Settings > Privacy > Location Services, for the whole of Megler"
 }
