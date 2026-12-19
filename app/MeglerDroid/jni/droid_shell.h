@@ -61,6 +61,9 @@ void droid_gfx_show_again(void *canvas);
 /* ----------------------------------------------------------------- sound */
 
 megler_audio_host droid_audio_host(void);
+/* The device's own MediaCodec for an app's AAC and MP3 (droid_codec.c): looked up once, on the thread that loads the library. */
+bool droid_codec_init(JNIEnv *env);
+megler_codec_host droid_codec_host(void);
 void droid_audio_pause(bool paused);
 
 /* Pixels: Megler's are B, G, R, A in memory; Android's ARGB_8888 R, G, B, A. Both premultiplied. */

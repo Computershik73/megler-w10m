@@ -1124,12 +1124,22 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *descriptor, int scope)
     char name[512];
     size_t n = strlen(descriptor);
     u8 was;
-    /* (An array's descriptor is its name; a class's is its name between L and ;. Found before: no lock, as known_class.) */
+    /*
+     * (An array's descriptor is its name; a class's is its name between L and ;; a primitive's a letter for its name. Found
+     * before: no lock, as known_class. A primitive's took the runtime's lock every time: each Field of an int, a long or a
+     * boolean that reflection made (Class.getFields, Gson's, Kotlin's) stopped every thread that loaded a class meanwhile
+     * -- VK's main thread waited a quarter of its time for the lock so held.)
+     */
     if (descriptor[0] == '[') c = known_class(descriptor, scope);
     else if (descriptor[0] == 'L' && n > 2 && n - 2 < sizeof(name) && descriptor[n - 1] == ';') {
         memcpy(name, descriptor + 1, n - 2);
         name[n - 2] = 0;
         c = known_class(name, scope);
+    } else if (n == 1) {
+        static const char letters[] = "IJFDZBCSV";
+        static const char *const prims[] = { "int", "long", "float", "double", "boolean", "byte", "char", "short", "void" };
+        const char *at = strchr(letters, descriptor[0]);
+        if (at) c = known_class(prims[at - letters], 0);
     }
     if (c) return c;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);

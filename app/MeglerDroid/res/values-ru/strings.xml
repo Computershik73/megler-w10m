@@ -114,4 +114,9 @@
     <string name="choice_permissions_deny">Запрещать все</string>
     <string name="field_flags">Флаги Megler</string>
     <string name="hint_flags">Любые флаги ядра, по одному в строке (docs/STATUS.md): no-concurrent-gc, malloc-guard, trace-calls-&lt;класс&gt;…</string>
+    <!-- The notification of an app that plays out of sight (MediaKeeper). -->
+    <string name="media_previous">Назад</string>
+    <string name="media_play">Играть</string>
+    <string name="media_pause">Пауза</string>
+    <string name="media_next">Вперёд</string>
 </resources>

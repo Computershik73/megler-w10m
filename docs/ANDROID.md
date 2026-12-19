@@ -269,6 +269,23 @@ repository's main checkout for a worktree, or `MEGLER_ANDROID_ROOTS`.
 On the phone: install `MeglerDroid-<abi>.apk` of its ABI (`adb shell getprop ro.product.cpu.abi`), start Megler and let
 it unpack its root and install what it brings; Google Play Store is then in its library, and Add app takes any other.
 
+**Sound and the app's media out of sight.** The core's mix goes to OpenSL ES (`jni/droid_audio.c`). An app's AAC and MP3
+are decoded by the phone's own MediaCodec (`megler_codec_host`: `jni/droid_codec.c`, `HostCodec.java`; the core's own
+decodes some AAC alone, and MP3 not at all, so VK's music played silent before). Out of sight -- another app in front,
+the screen off -- the app plays on, as on Android: the player rests only once it has been silent there for 3 s, and plays
+again with its first sound (it was paused with the activity, and the music stopped). While the app's media session says
+it plays (`megler_media_session_host`), a foreground service in its slot's process (`MediaKeeper`) shows what plays with
+the buttons the session allows, and holds a partial wake lock and a Wi-Fi lock: Android ranks the process as one the
+user hears, not a cached one it ends first when memory is short (VK holds 700 MB). Its buttons reach the app as media
+keys; its notification brings the app's window back.
+
+**The collector alongside the app.** The core's collector marks while the app runs where the host watches the Java
+heap's pages for writes (Windows' write watch). A phone's kernel (3.4 on the Xperia) has neither soft-dirty bits nor
+userfaultfd, so the watch is made of page protection here, as QNX's (`core/src/host/mg_host_posix.c`,
+`MG_WATCH_BY_PROTECTION`): a page is read-only until it is written, the fault notes it and opens it. Without it each
+collection of VK's 155 MB stopped the app for 350 to 400 ms, about once a second as it ran. Should the kernel refuse a
+page (`vm.max_map_count`), the region is opened whole and taken for written: nothing is missed.
+
 ## Proven
 
 | What | State |
@@ -283,7 +300,8 @@ it unpack its root and install what it brings; Google Play Store is then in its 
 | A Java app through it on that phone (the demo Hello): its views drawn by the phone's Skia, its SurfaceView, the window, a touch on its button | **runs**: its first frame 1.49 s after its start, the JIT at work. A fresh slot's process ended at once before: a native method called before the core was loaded (`PlayerActivity` loads it first now) |
 | Google Play Store 53.7 (`minSdk` 34) on that phone, with Google's own Google Play services 26.41 and Google Services Framework | **comes to its sign-in page**, in the phone's language; signing in not tried |
 | VK 10.3 (`minSdk` 28), added from its APK: its sign-in screen | **as on Android**: its frosted field (COLOR_DODGE), its buttons' light (a blurred layer), the field's hint and text, the network. It found five things: the resolver, the BlendModes, the blur, and two of the framework's own -- its layouts read their paddings through getters an app may override (`LinearLayout`, `FrameLayout`, `RelativeLayout`...: VK's field row hands its padding to its field, which was then squeezed to 48 px) and TextView clipped its text to the box inside its paddings, where Android clips from its top. Signing in not tried |
-| Sound, the keyboard's own languages, OpenGL ES, other apps | **not tried yet** |
+| VK signed in, started again: its feed, its music | **plays**, through the phone's AAC decoder (`OMX.google.aac.decoder`). It found: `Parcel.marshall`'s bytes held their objects only as this process's (VK keeps its account's UserId so, in a file, and read null for it once started again: they carry them written out now, `megler.Flat`); `PathMeasure` measured lengths alone (Lottie moves its player's buttons along paths and trims them by it: the arrows were missing); `Path.op` intersected and subtracted only rectangles (Lottie merges shapes so: exact now, `PathOps`); Android 5's `Paint.reset()` keeps the letter spacing (titles were cut at both sides); the player was paused with the activity; a primitive's class was looked up under the runtime's lock (each `Field` of an int that reflection made: VK's main thread waited a quarter of its time); and the collector stopped the app for 400 ms each time (the write watch above). Left: the pause button's Lottie morph stops half way. VK pauses its music out of sight itself, without a subscription (`music_background_restriction_dates` in its preferences), and says so in a notification the shell does not show yet |
+| The keyboard's own languages, OpenGL ES, other apps | **not tried yet** |
 
 ## What is left
 
@@ -291,9 +309,9 @@ it unpack its root and install what it brings; Google Play Store is then in its 
   (above). A GL view's window surface should be a SurfaceView of the shell's of its own, placed where `gl_place` says,
   and a NativeActivity's the window's own `ANativeWindow`: nothing read back. And whether the core's Mesa path holds
   on a phone's EGL -- its pbuffers, the rows' order of what it reads -- is **not run yet**.
-- **Codecs, cameras, sensors, location, the microphone**: each a `megler_*_host` the phone's own Android has an API
-  for (MediaCodec from 4.1, Camera, SensorManager, LocationManager, AudioRecord). None is given yet: the app is told the
-  phone has none.
+- **Video codecs, cameras, sensors, location, the microphone**: each a `megler_*_host` the phone's own Android has an
+  API for (MediaCodec's H.264 and H.265 decoders from 4.1, Camera, SensorManager, LocationManager, AudioRecord). Sound's
+  decoders are given (above); the rest not yet: the app is told the phone has none.
 - **The file picker** (`megler_system_host.pick`): the phone's `ACTION_GET_CONTENT`, its files copied into the app's
   storage.
 - **Installs from inside an app in several APKs** (a session's folder): only a single APK is taken now.

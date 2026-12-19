@@ -18,6 +18,7 @@
 #include <android/log.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,11 +27,12 @@
 /*
  * The flag trace-gfx-host (a file of that name in the app's data folder's flags, the profile's "flags"): every call the
  * core makes here said in logcat (tag MeglerGfx), with what it is given -- canvases, matrices, clips, paints, shaders,
- * images -- up to 20000 lines, to compare a picture that comes out wrong with what the app asked for.
+ * images, a path's numbers (its first 96) -- up to 200000 lines, to compare a picture that comes out wrong with what the app
+ * asked for.
  */
 bool mg_flag(const char *name); /* (the core's) */
 static int g_trace = -1;
-static volatile int g_trace_left = 20000;
+static volatile int g_trace_left = 200000;
 
 static bool tracing(void)
 {
@@ -473,6 +475,13 @@ static void MEGLER_CB draw_path(void *user, void *canvas, const float *path, int
     jfloatArray a = float_array(env, path, count);
     (void)user;
     T("draw_path %p %d numbers fill %d " TP_FMT " shader %p", canvas, count, fill, TP(p), shader);
+    if (tracing()) {
+        char numbers[96 * 9 + 8];
+        int at = 0, i;
+        for (i = 0; i < count && i < 96 && at < (int)sizeof(numbers) - 12; i++)
+            at += snprintf(numbers + at, sizeof(numbers) - (size_t)at, i ? " %.1f" : "%.1f", path[i]);
+        T("  path %s%s", numbers, count > 96 ? " ..." : "");
+    }
     if (!a) return;
     (*env)->CallStaticVoidMethod(env, g_gfx, m_draw_path, C(canvas), a, (jint)count, (jint)fill, PAINT_ARGS(p), (jobject)shader);
     droid_check(env, "drawPath");

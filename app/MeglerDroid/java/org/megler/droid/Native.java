@@ -137,6 +137,15 @@ final class Native {
         return h != null ? h.permission(group, ask) : 1;
     }
 
+    /** The app's media session: what keeps it playing out of sight (MediaKeeper), whatever activity shows it. */
+    static void onMediaState(int state, long actions) {
+        MediaKeeper.state(state, actions);
+    }
+
+    static void onMediaMetadata(String title, String artist, String album, int[] art, int w, int h) {
+        MediaKeeper.metadata(title, artist, album, art, w, h);
+    }
+
     static void onExit(int status, String reason) {
         Host h = host;
         if (h != null) h.exited(status, reason);

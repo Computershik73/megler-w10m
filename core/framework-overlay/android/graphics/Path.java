@@ -14,7 +14,10 @@
 // And in getPathIterator, which gave null: now an iterator over the segments megler.Gfx draws (PathIterator's overlay),
 // which Compose walks paths with on Android 14 and later. And in op, which did UNION alone and left the path as it was for
 // the rest: DIFFERENCE, REVERSE_DIFFERENCE, XOR and INTERSECT as the even-odd rule does them (see op). And meglerSetOutlines,
-// for Paint.getTextPath: the path made of the glyphs' outlines alone. Everything else is the original's, unchanged.
+// for Paint.getTextPath: the path made of the glyphs' outlines alone. And op's DIFFERENCE, REVERSE_DIFFERENCE, XOR and
+// INTERSECT of any two paths done exactly (PathOps: the even-odd sum, or the path left as it was, is only where that cannot
+// be): Lottie merges its shapes so, and VK's player's pause button came out as one bar and a piece of the other.
+// Everything else is the original's, unchanged.
 package android.graphics;
 
 /** A path, kept as the op stream megler.Gfx draws (see core/src/drivers/mg_java_gfx.c: OP_*). */
@@ -142,12 +145,14 @@ public class Path {
         case DIFFERENCE:
             if (a != null && b != null && !RectF.intersects(a, b)) return true;
             if (a != null && isRectShape(p) && b.contains(a)) { reset(); return true; }
+            if (exactly(p, op)) return true;
             if (!(isRectShape(this) && b != null && a.contains(b))) saidInexact(op);
             evenOddSum(p);
             return true;
         case REVERSE_DIFFERENCE: {
             if (a != null && b != null && !RectF.intersects(a, b)) { set(p); return true; }
             if (b != null && isRectShape(this) && a.contains(b)) { reset(); return true; }
+            if (exactly(p, op)) return true;
             if (!(isRectShape(p) && a != null && b.contains(a))) saidInexact(op);
             Path out = new Path(p);
             out.evenOddSum(this);
@@ -155,6 +160,7 @@ public class Path {
             return true;
         }
         case XOR:
+            if (exactly(p, op)) return true;
             if (a == null || b == null) saidInexact(op);
             evenOddSum(p);
             return true;
@@ -162,6 +168,7 @@ public class Path {
             if (a != null && b != null && !RectF.intersects(a, b)) { reset(); return true; }
             if (isRectShape(this) && b != null && a.contains(b)) { set(p); return true; }
             if (isRectShape(p) && a != null && b.contains(a)) return true;
+            if (exactly(p, op)) return true;
             saidInexact(op);
             return false;
         default:
@@ -172,6 +179,18 @@ public class Path {
         Path second = b == this ? new Path(b) : b;
         set(a);
         return op(second, op);
+    }
+    /** This op `p` done exactly (PathOps) and made this path: false where it cannot be, this path as it was. */
+    private boolean exactly(Path p, Op op) {
+        Path out;
+        try {
+            out = PathOps.op(this, p, op);
+        } catch (RuntimeException e) {
+            out = null;
+        }
+        if (out == null) return false;
+        set(out);
+        return true;
     }
     /** This and `p` as one path with the even-odd rule: what one covers and the other does not. */
     private void evenOddSum(Path p) {

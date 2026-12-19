@@ -114,4 +114,9 @@
     <string name="choice_permissions_deny">Deny every one</string>
     <string name="field_flags">Megler\'s flags</string>
     <string name="hint_flags">Any of the core\'s flags, one a line (docs/STATUS.md): no-concurrent-gc, malloc-guard, trace-calls-&lt;class&gt;…</string>
+    <!-- The notification of an app that plays out of sight (MediaKeeper). -->
+    <string name="media_previous">Previous</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_next">Next</string>
 </resources>

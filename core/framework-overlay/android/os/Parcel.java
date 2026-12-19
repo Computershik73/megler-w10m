@@ -20,6 +20,9 @@
 // And the bytes marshall gives carry the table of objects with them, and unmarshall gives a parcel its table back (see
 // marshall): Facebook keeps an activity's Parcelables as their marshalled bytes, and Messenger, restoring one in a parcel of
 // its own, read null for every object in it and ended.
+// And those bytes carry their objects written out as well (megler.Flat.objects), which a parcel unmarshalled in another
+// process, or in the app run again, makes them from: VK keeps its account's UserId as such bytes in a file, read null for it
+// once started again, and ended (SessionManagementInitTaskLogic).
 // And a parcel's bytes and its table can be taken apart and put together again (meglerBytes, meglerObjects, meglerRestore):
 // megler.Flat writes a Parcelable for another app's process so, its table's objects each written out in turn.
 // And a Serializable of the app's classes is read as the reader's class where another class scope reads it (adaptSerializable).
@@ -68,12 +71,21 @@ public final class Parcel {
      * keeps an activity's Parcelables as their marshalled bytes (com.facebook.base.activity.parcel.OpaqueParcelable,
      * restored by unmarshall and its creator), and Messenger, opening a conversation, read null for the list a photo
      * editor's layers had been written as, "Failed to restore", and ended ("Required value was null", in its composer's
-     * camera configuration, 0.1.0.673). Bytes kept past the process (a file) find no table; their objects read as nulls,
-     * as before. The tables kept hold what they name (a bundle, a bitmap written into the parcel) for as long as they are
-     * kept: 2048 of them, the last used, which an activity's state saved and restored is well within, so that an app that
-     * marshalls all the time keeps no more than that alive on a phone allowed 390 MB.
+     * camera configuration, 0.1.0.673). The tables kept hold what they name (a bundle, a bitmap written into the parcel) for
+     * as long as they are kept: 2048 of them, the last used, which an activity's state saved and restored is well within, so
+     * that an app that marshalls all the time keeps no more than that alive on a phone allowed 390 MB.
+     *
+     * Bytes kept past the process (a file) find no table there, so the objects go with them as well, written out
+     * (megler.Flat.objects: a Parcelable as its class's name and what its writeToParcel writes, lists, maps, bundles,
+     * strings, Serializables), between the data and a trailer of 24 bytes: a mark, this run's number, the table's number,
+     * the objects' count, the length of what they were written as, a mark. Unmarshalled where the run is this one and its
+     * table still kept, the objects are the same ones; anywhere else they are made again from what was written (by the
+     * classes of the app that unmarshalls), and one that could not be written (a Binder, a descriptor) is null. VK keeps its
+     * account's UserId so, in a file, and read null for it once started again. Bytes of the trailer of 16 (marshalled
+     * before) still give the table they name, when it is kept.
      */
-    private static final int MARSHALL_MARK = 0x8C0FFEE2, MARSHALL_END = 0x726C676D, MARSHALLED_KEPT = 2048;
+    private static final int MARSHALL_MARK = 0x8C0FFEE2, MARSHALL_FLAT = 0x8C0FFEE3, MARSHALL_END = 0x726C676D, MARSHALLED_KEPT = 2048;
+    private static final int MARSHALL_RUN = new java.util.Random().nextInt();
     private static final java.util.LinkedHashMap<Integer, Object[]> MARSHALLED = new java.util.LinkedHashMap<Integer, Object[]>(64, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Integer, Object[]> e) { return size() > MARSHALLED_KEPT; }
     };
@@ -82,16 +94,22 @@ public final class Parcel {
     private static void putWord(byte[] b, int at, int v) { b[at] = (byte) v; b[at + 1] = (byte) (v >> 8); b[at + 2] = (byte) (v >> 16); b[at + 3] = (byte) (v >> 24); }
     public byte[] marshall() {
         if (mObjects.isEmpty()) return java.util.Arrays.copyOf(mBuf, mSize);
+        Object[] objects = mObjects.toArray();
         int key;
         synchronized (MARSHALLED) {
             key = ++sMarshalls;
-            MARSHALLED.put(key, mObjects.toArray());
+            MARSHALLED.put(key, objects);
         }
-        byte[] out = java.util.Arrays.copyOf(mBuf, mSize + 16);
-        putWord(out, mSize, MARSHALL_MARK);
-        putWord(out, mSize + 4, key);
-        putWord(out, mSize + 8, mObjects.size());
-        putWord(out, mSize + 12, MARSHALL_END);
+        byte[] flat = megler.Flat.objects(objects);
+        int at = mSize + flat.length;
+        byte[] out = java.util.Arrays.copyOf(mBuf, at + 24);
+        System.arraycopy(flat, 0, out, mSize, flat.length);
+        putWord(out, at, MARSHALL_FLAT);
+        putWord(out, at + 4, MARSHALL_RUN);
+        putWord(out, at + 8, key);
+        putWord(out, at + 12, objects.length);
+        putWord(out, at + 16, flat.length);
+        putWord(out, at + 20, MARSHALL_END);
         return out;
     }
     public void marshall(java.nio.ByteBuffer b) { b.put(marshall()); }
@@ -100,7 +118,20 @@ public final class Parcel {
     /* The table of the bytes just unmarshalled: what their trailer names, the trailer taken off; none without one. */
     private void unmarshalled() {
         mObjects.clear();
-        if (mSize < 16 || word(mBuf, mSize - 4) != MARSHALL_END || word(mBuf, mSize - 16) != MARSHALL_MARK) return;
+        if (mSize < 16 || word(mBuf, mSize - 4) != MARSHALL_END) return;
+        if (mSize >= 24 && word(mBuf, mSize - 24) == MARSHALL_FLAT) {
+            int run = word(mBuf, mSize - 20), key = word(mBuf, mSize - 16), n = word(mBuf, mSize - 12), length = word(mBuf, mSize - 8);
+            int data = mSize - 24 - length;
+            if (length >= 0 && data >= 0 && n >= 0) {
+                Object[] objects = null;
+                if (run == MARSHALL_RUN) synchronized (MARSHALLED) { objects = MARSHALLED.get(key); }
+                if (objects == null || objects.length != n) objects = megler.Flat.objects(mBuf, data, length, dalvik.system.VMStack.getClosestUserClassLoader());
+                mSize = data;
+                if (objects != null && objects.length == n) mObjects.addAll(java.util.Arrays.asList(objects));
+                return;
+            }
+        }
+        if (word(mBuf, mSize - 16) != MARSHALL_MARK) return;
         int key = word(mBuf, mSize - 12), n = word(mBuf, mSize - 8);
         mSize -= 16;
         Object[] objects;

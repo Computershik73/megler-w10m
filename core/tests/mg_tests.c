@@ -152,6 +152,51 @@ static MG_HOSTCB void pread_racer(void *arg)
     }
 }
 
+/*
+ * The host's write watch (mg_mem_alloc_watched), where it has one -- Windows' own, QNX's and Android's made of page
+ * protection: none written once the watch is started again; then the pages stored into and
+ * the page a read of a file filled (the system's write, opened first), and nothing else. Elsewhere nothing to watch.
+ */
+static void test_write_watch(const char *scratch)
+{
+    const size_t size = 16 * MG_PAGE;
+    u8 *p = (u8 *)mg_mem_alloc_watched(size);
+    u32 pages[16];
+    char *path;
+    mg_file *f;
+    int n, err = 0;
+    say("memory: the write watch, its pages written by stores and by a read of a file");
+    if (!p) {
+        say("  no write watch on this host");
+        return;
+    }
+    /* (Fresh: every page for written here, none written on Windows; the watch started again either way.) */
+    n = mg_mem_written_pages(p, size, pages, 16, true);
+    CHECK(n >= 0 && n <= 16);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 0);
+    p[3 * MG_PAGE + 17] = 1;
+    p[3 * MG_PAGE + 99] = 2;
+    p[9 * MG_PAGE] = 3;
+    path = mg_sprintf("%s/watch.bin", scratch);
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, "watched", 7, &err) == 7);
+    if (f) mg_file_close(f);
+    f = mg_file_open(path, MG_O_READ, &err);
+    CHECK(f && mg_file_read(f, p + 12 * MG_PAGE + 5, 7, &err) == 7);
+    if (f) mg_file_close(f);
+    CHECK(!memcmp(p + 12 * MG_PAGE + 5, "watched", 7) && p[3 * MG_PAGE + 17] == 1 && p[9 * MG_PAGE] == 3);
+    n = mg_mem_written_pages(p, size, pages, 16, true);
+    CHECK(n == 3 && pages[0] == 3 && pages[1] == 9 && pages[2] == 12);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 0 && p[3 * MG_PAGE + 99] == 2);
+    p[15 * MG_PAGE + MG_PAGE - 1] = 4;
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 1 && pages[0] == 15);
+    mg_mem_release(p, size);
+    free(path);
+}
+
 static void test_pread_threads(const char *scratch)
 {
     char *path = mg_sprintf("%s/pread-race.bin", scratch);
@@ -14226,6 +14271,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("fault_races_apart", test_fault_races_apart());
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
+    GROUP("write_watch", test_write_watch(scratch));
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));

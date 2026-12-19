@@ -286,8 +286,11 @@ final class HostGfx {
         p.setTextAlign(ALIGNS[align < 0 || align > 2 ? 0 : align]);
         p.setTextScaleX(scaleX);
         p.setTextSkewX(skewX);
-        // (Letter spacing has a setter from Android 5.0; before it the runs are drawn without it.)
-        if (spacing != 0 && Build.VERSION.SDK_INT >= 21) p.setLetterSpacing(spacing);
+        // (Letter spacing has a setter from Android 5.0; before it the runs are drawn without it.) Set every time, 0 too: Android
+        // 5's reset() leaves the native paint's letter spacing as it was (it is not SkPaint's), so a run without spacing was
+        // measured and drawn with the last spaced run's on this thread -- VK's titles and chips wider than the width they were
+        // measured at, cut off at both sides when centred.
+        if (Build.VERSION.SDK_INT >= 21) p.setLetterSpacing(spacing);
         if (blend >= 18 && blend <= 28 && !SOFT) Api29.blend(p, blend);
         else if (blend != 3 && !advanced(blend)) p.setXfermode(XFERMODES[blend >= 0 && blend < XFERMODES.length ? blend : 3]);
         if (advanced(filterMode)) {

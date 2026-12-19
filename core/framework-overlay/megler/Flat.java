@@ -15,6 +15,9 @@
 //
 // Total Commander showed the need: it hands its Wi-Fi plug-in the files to send as an Intent with an action, a type, a
 // category and a list of Uris among the extras, of which the plug-in got the activity's class alone.
+//
+// And a parcel's table of objects is written the same way (objects), for the bytes Parcel.marshall gives: an app keeps them
+// in a file, and the app run again reads them back (VK keeps its account's UserId so, and read null for it, and ended).
 package megler;
 
 import android.content.ClipData;
@@ -50,6 +53,19 @@ public final class Flat {
         SPARSE = 29, SERIALIZABLE = 30, PARCELABLE = 31;
     /* Read: a value the receiver cannot have (a Parcelable of a class it lacks): left out of what held it. */
     private static final Object DROPPED = new Object();
+    /*
+     * Written for a parcel's table (objects): a value that cannot go is null there, as every one was before, and said once
+     * for its class (UNWRITTEN, the first 64 classes) -- an app marshalls its saved state, a Binder in it, again and again.
+     */
+    private static final ThreadLocal<Boolean> QUIET = new ThreadLocal<>();
+    private static final java.util.Set<String> UNWRITTEN = new java.util.HashSet<>();
+    private static void unwritten(Object v, String why) {
+        String cls = v == null ? "null" : v.getClass().getName();
+        synchronized (UNWRITTEN) {
+            if (UNWRITTEN.size() >= 64 || !UNWRITTEN.add(cls)) return;
+        }
+        Log.w(TAG, "parcel: a " + cls + " in marshalled bytes is this process's alone (" + why + "): read in another process or run, it is null");
+    }
     /* Written: a value that cannot go to another process. */
     private static final class NotFlat extends Exception {
         NotFlat(String why) { super(why, null, false, false); }
@@ -79,6 +95,65 @@ public final class Flat {
             return readIntent(in, l != null ? l : Flat.class.getClassLoader(), 0);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "an intent from another app cannot be read: " + e);
+            return null;
+        }
+    }
+
+    // ---- a parcel's table of objects, for the bytes Parcel.marshall gives
+
+    private static final int TABLE = 0x4D675442;
+
+    /**
+     * The objects of a parcel's table as bytes another process -- or this app run again, reading a file -- makes them from:
+     * each written apart, as an Intent's values are, and one that cannot go (a Binder, a descriptor, this process's
+     * PendingIntent, a class nothing writes out) as null, which every one of them was there before. Never null.
+     */
+    public static byte[] objects(Object[] table) {
+        boolean outer = QUIET.get() == null;
+        if (outer) QUIET.set(Boolean.TRUE);
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(64 + 32 * table.length);
+            DataOutputStream out = new DataOutputStream(bytes);
+            out.writeInt(TABLE);
+            out.writeInt(VERSION);
+            out.writeInt(table.length);
+            ByteArrayOutputStream one = new ByteArrayOutputStream(64);
+            for (Object o : table) {
+                one.reset();
+                try {
+                    writeValue(new DataOutputStream(one), o, 0);
+                    one.writeTo(out);
+                } catch (NotFlat | RuntimeException e) {
+                    unwritten(o, e instanceof NotFlat ? e.getMessage() : e.toString());
+                    out.writeByte(NULL);
+                }
+            }
+            out.flush();
+            return bytes.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);   // (a stream in memory does not fail)
+        } finally {
+            if (outer) QUIET.remove();
+        }
+    }
+
+    /**
+     * The objects those bytes (objects(Object[])'s) are, made by `l`'s classes; null for one of a class it lacks, and null for
+     * bytes that are not a table's.
+     */
+    public static Object[] objects(byte[] b, int off, int len, ClassLoader l) {
+        try {
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(b, off, len));
+            if (in.readInt() != TABLE || in.readInt() != VERSION) return null;
+            Object[] table = new Object[count(in)];
+            ClassLoader loader = l != null ? l : Flat.class.getClassLoader();
+            for (int k = 0; k < table.length; k++) {
+                Object x = readValue(in, loader, 0);
+                table[k] = x == DROPPED ? null : x;
+            }
+            return table;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "parcel: the objects of bytes marshalled by another run cannot be read: " + e);
             return null;
         }
     }
@@ -165,22 +240,46 @@ public final class Flat {
     // ---- a bundle: each value written apart, so that one that cannot go leaves the others whole
 
     private static void writeBundle(DataOutputStream out, BaseBundle b, int depth) throws IOException {
-        ArrayList<String> keys = new ArrayList<>();
-        ArrayList<byte[]> values = new ArrayList<>();
+        // (Values that always go -- strings, numbers and their arrays -- straight into the body; the others each apart first.)
+        ByteArrayOutputStream body = new ByteArrayOutputStream(256);
+        DataOutputStream to = new DataOutputStream(body);
+        ByteArrayOutputStream one = null;
+        int n = 0;
         for (String key : new ArrayList<>(b.keySet())) {
             Object v = b.get(key);
-            ByteArrayOutputStream one = new ByteArrayOutputStream(64);
+            if (plain(v)) {
+                str(to, key);
+                try {
+                    writeValue(to, v, depth);
+                } catch (NotFlat e) {
+                    throw new IllegalStateException(e);   // (a plain value always goes)
+                }
+                n++;
+                continue;
+            }
+            if (one == null) one = new ByteArrayOutputStream(64);
+            one.reset();
             try {
                 writeValue(new DataOutputStream(one), v, depth);
             } catch (NotFlat e) {
-                Log.w(TAG, "an intent for another app: its extra " + key + " (" + v.getClass().getName() + ") stays here: " + e.getMessage());
+                if (QUIET.get() == null) Log.w(TAG, "an intent for another app: its extra " + key + " (" + v.getClass().getName() + ") stays here: " + e.getMessage());
+                else unwritten(v, e.getMessage());
                 continue;
             }
-            keys.add(key);
-            values.add(one.toByteArray());
+            str(to, key);
+            one.writeTo(to);
+            n++;
         }
-        out.writeInt(keys.size());
-        for (int k = 0; k < keys.size(); k++) { str(out, keys.get(k)); out.write(values.get(k)); }
+        out.writeInt(n);
+        body.writeTo(out);
+    }
+
+    /* A value writeValue always writes: nothing in it can be one that cannot go. */
+    private static boolean plain(Object v) {
+        return v == null || v instanceof String || v instanceof Integer || v instanceof Long || v instanceof Boolean || v instanceof Double
+            || v instanceof Float || v instanceof Short || v instanceof Byte || v instanceof Character || v instanceof byte[] || v instanceof int[]
+            || v instanceof long[] || v instanceof boolean[] || v instanceof double[] || v instanceof float[] || v instanceof short[]
+            || v instanceof char[] || v instanceof String[];
     }
 
     private static void readBundle(DataInputStream in, BaseBundle b, ClassLoader l, int depth) throws IOException {
@@ -352,7 +451,7 @@ public final class Flat {
             }) {
                 return o.readObject();
             } catch (Exception | LinkageError e) {
-                Log.w(TAG, "an intent from another app: a Serializable of it cannot be read here (" + e + ")");
+                Log.w(TAG, "a value from another process or run: a Serializable of it cannot be read here (" + e + ")");
                 return DROPPED;
             }
         }
@@ -378,7 +477,7 @@ public final class Flat {
                 : ((Parcelable.Creator<?>) creator).createFromParcel(p);
         } catch (Throwable t) {
             // (as on Android, where the receiver's unparcelling of a class it lacks fails)
-            Log.w(TAG, "an intent from another app: its " + cls + " cannot be read here (" + t + ") and is left out");
+            Log.w(TAG, "a value from another process or run: its " + cls + " cannot be read here (" + t + ") and is left out");
             return DROPPED;
         } finally {
             p.recycle();
