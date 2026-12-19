@@ -1092,6 +1092,15 @@ static void media_sound_check(const char *dir, const char *file, int *checks, in
 }
 #endif
 
+#if defined(MG_CODEC_WINDOWS) && defined(MG_GFX_WINDOWS)
+/* The graphics processor's device taken as lost, each loss the first of a row, so that the next call makes a new one at once. */
+static void codec_lose_device(void)
+{
+    mg_gfx_windows_recovery_delays(1000);
+    mg_gfx_windows_lose_device();
+}
+#endif
+
 static int codec_windows_mode(int argc, char **argv)
 {
 #ifdef MG_CODEC_WINDOWS
@@ -1125,6 +1134,8 @@ static int codec_windows_mode(int argc, char **argv)
         if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_run(argv[2], mg_codec_windows_host(), gfx, NULL, NULL, &checks);
         else printf("  (no graphics processor to draw on here: pictures decoded on it are not tried)\n");
         if (argc >= 5 && mg_gfx_windows_on_gpu()) failed += mg_codec_speed_run(argv[4], mg_codec_windows_host(), NULL, NULL, &checks);
+        /* And its device lost and made again under the decoders (GfxHost.h, "A lost device"): last, as the losses change the device. */
+        if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_lost_run(argv[2], mg_codec_windows_host(), gfx, codec_lose_device, NULL, NULL, &checks);
     }
 #endif
     /* A decoder that does not come back from a call (the phone's HEVCVideoExtension did not, from its first sample): the

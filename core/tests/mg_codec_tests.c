@@ -803,6 +803,110 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
     return g_failed;
 }
 
+/* avc.mgau decoded whole by `c` (end of stream at its last unit), each picture shown as texture ID by `cv` and read back: how
+   many came, were on the graphics processor, were shown and read back as they should be, and whether they came in order. */
+static void gpu_decode(const stream *s, mg_mcodec *c, const struct megler_gfx_host *gfx, void *cv, int side, u32 *px, int counts[4], bool *ordered)
+{
+    enum { ID = 7 };
+    int i, last = -1;
+    i64 info[3];
+    memset(counts, 0, 4 * sizeof(int));
+    *ordered = true;
+    for (i = 0; c && cv && i < s->nsamples; i++) {
+        mg_mframe *f;
+        mg_mcodec_decode(c, s->samples[i].data, s->samples[i].size, s->samples[i].time_us, i == s->nsamples - 1 ? 4 : 0);
+        while ((f = mg_mcodec_next_frame(c, info)) != NULL) {
+            int number = picture_number(info[0]), want = (298 * (16 + 8 * number - 16) + 128) >> 8;
+            const megler_codec_picture *p;
+            counts[0]++;
+            if (number <= last) *ordered = false;
+            last = number;
+            if (mg_mcodec_frame_on_gpu(f)) {
+                counts[1]++;
+                if (mg_mcodec_frame_show(f, ID)) {
+                    u32 mid;
+                    gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+                    gfx->draw_texture(gfx->user, cv, ID, 0, 0, (float)side, (float)side, 255);
+                    gfx->flush(gfx->user, cv);
+                    mid = px[(side / 2) * side + side / 2];
+                    if (abs((int)(mid >> 16 & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid & 255) - want) <= 8) counts[2]++;
+                }
+            }
+            p = mg_mcodec_frame_picture(f);
+            if (p && p->format != MEGLER_CODEC_NV12) {
+                u32 mid;
+                memcpy(&mid, p->data + (size_t)(p->height / 2) * (size_t)p->stride + (size_t)(p->width / 2) * 4, 4);
+                if (abs((int)(mid & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid >> 16 & 255) - want) <= 8) counts[3]++;
+            }
+            mg_mcodec_free_frame(f);
+        }
+    }
+    gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
+}
+
+int mg_codec_gpu_lost_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, void (*lose)(void), mg_test_sink sink,
+                          void *user, int *checks)
+{
+    enum { SIDE = 64 };
+    static const char *const ways[4] = { "before the loss", "the device lost after a flush: moved at its next sample",
+                                         "the device lost before a flush: moved at the flush", "a decoder opened after the losses" };
+    stream s;
+    mg_mcodec *c, *d = NULL;
+    u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
+    void *cv;
+    int way, counts[4];
+    bool ordered;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    mg_java_media_set_host(host);
+    say("pictures decoded on the graphics processor, its device lost and made again between the decodes (avc.mgau)");
+    if (!stream_read(&s, streams, "avc.mgau")) {
+        CHECK(!"avc.mgau can be read");
+        mg_java_media_set_host(NULL);
+        free(px);
+        *checks += g_checks;
+        return g_failed;
+    }
+    cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
+    c = open_pictures(&s, CSD);
+    CHECK(c != NULL && cv != NULL);
+    for (way = 0; c && cv && way < 4; way++) {
+        if (way == 1) {
+            mg_mcodec_flush(c);
+            lose();
+            /* (The next call of a canvas makes the new device.) */
+            gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        } else if (way == 2) {
+            lose();
+            gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            mg_mcodec_flush(c);
+        } else if (way == 3) {
+            d = open_pictures(&s, CSD);
+            CHECK(d != NULL);
+        }
+        gpu_decode(&s, way == 3 ? d : c, gfx, cv, SIDE, px, counts, &ordered);
+        say("  %s: %d pictures, %d on the graphics processor, %d shown from there and %d read back as they should be%s", ways[way], counts[0], counts[1],
+            counts[2], counts[3], ordered ? "" : ", NOT in order");
+        if (!way && !counts[1]) {
+            say("  (this host's pictures are not on the graphics processor: nothing more to check)");
+            break;
+        }
+        CHECK(counts[0] == s.nsamples && ordered);
+        CHECK(counts[1] == counts[0]);
+        CHECK(counts[2] == counts[0]);
+        CHECK(counts[3] == counts[0]);
+    }
+    if (d) mg_mcodec_destroy(d);
+    if (c) mg_mcodec_destroy(c);
+    if (cv) gfx->canvas_free(gfx->user, cv);
+    stream_free(&s);
+    free(px);
+    mg_java_media_set_host(NULL);
+    *checks += g_checks;
+    return g_failed;
+}
+
 int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host, mg_test_sink sink, void *user, int *checks)
 {
     g_checks = g_failed = 0;
