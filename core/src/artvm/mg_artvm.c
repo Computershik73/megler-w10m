@@ -151,6 +151,10 @@ static struct {
     jref m_get_declared_methods, m_method_name, m_method_modifiers, m_method_params, m_method_return, m_is_static_field;
 } A = { .lock = MG_LOCK_NAMED("ART's handles lock") };
 
+/* The app's shared libraries ahead of its APK on its class loader (mg_artvm_add_app_library): their guest paths joined by
+   ':', as the class loader has them, and their host paths, one a line. */
+static char *g_app_libraries, *g_app_library_hosts;
+
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
@@ -1684,6 +1688,31 @@ static void remove_split_oats(const char *pkg)
     }
 }
 
+/* The app's shared libraries (g_app_library_hosts) by content: a DEX file by its header's checksum, an archive by its DEX
+   files' CRC-32s. */
+static u64 app_libraries_id(void)
+{
+    u64 h = 0xcbf29ce484222325ull;
+    const char *at = g_app_library_hosts;
+    while (at && *at) {
+        const char *end = strchr(at, '\n');
+        size_t n = end ? (size_t)(end - at) : strlen(at);
+        char *path = mg_sprintf("%.*s", (int)n, at);
+        u8 head[12];
+        int err = 0;
+        mg_file *f = mg_file_open(path, MG_O_READ, &err);
+        if (f && mg_file_read(f, head, sizeof(head), &err) == (i64)sizeof(head) && !memcmp(head, "dex\n", 4)) h = fnv64(h, head, sizeof(head));
+        else {
+            u64 one = apk_dex_id(path);
+            h = fnv64(h, &one, sizeof(one));
+        }
+        if (f) mg_file_close(f);
+        free(path);
+        at = end ? end + 1 : at + n;
+    }
+    return h;
+}
+
 /* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
 static void aot_wanted(const char *pkg)
 {
@@ -1763,8 +1792,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 splits = fnv64(splits, P.split_names[k], strlen(P.split_names[k]));
                 splits = fnv64(splits, &one, sizeof(one));
             }
-            stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
-                               (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
+            stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx libraries %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
+                               (unsigned long long)dex, P.nsplits, (unsigned long long)splits, (unsigned long long)app_libraries_id(),
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
             free(id);
             goto stamped;
@@ -1871,7 +1900,10 @@ stamped:
         result = MEGLER_COMPILE_FAILED;
         goto out;
     }
-    ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
+    /* The context the app's class loader gives its base at run time: its shared libraries ahead of it (absolute, as the
+       loader names them: android.test.base, Apache's HTTP client), then Megler's framework, its parent's. Without the
+       libraries ART took the code for another context's and ran the app's DEX without it (the test app splits). */
+    ctx = mg_sprintf("--class-loader-context=PCL[%s];PCL[", g_app_libraries ? g_app_libraries : "");
     for (i = 0; i < (size_t)P.npaths; i++) {
         char *c = mg_sprintf("%s%s%s", ctx, i ? ":" : "", P.paths[i]);
         free(ctx);
@@ -1935,7 +1967,7 @@ stamped:
      */
     if (result == MEGLER_COMPILED && P.nsplits) {
         const u64 ts = mg_time_monotonic_ns();
-        char *on_loader = mg_strdup("base.apk"), *base_line;
+        char *on_loader = g_app_libraries ? mg_sprintf("%s:base.apk", g_app_libraries) : mg_strdup("base.apk"), *base_line;
         int compiled = 0, tried = 0, k;
         mg_fs_mount("/data/megler-aot/base.apk", host_apk);
         /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
@@ -2073,7 +2105,6 @@ void mg_artvm_app_follows(void) { P.app = true; }
  * APK, as Android's package manager puts it (the framework's megler.AppRunner asks for them: Native.appLibraryPaths), not
  * on the framework's class path -- the library's classes are the app's loader's.
  */
-static char *g_app_libraries;
 
 bool mg_artvm_add_app_library(const char *host_path)
 {
@@ -2086,6 +2117,11 @@ bool mg_artvm_add_app_library(const char *host_path)
     mg_fs_mount_host_file(guest, host_path);
     joined = g_app_libraries ? mg_sprintf("%s:%s", g_app_libraries, guest) : mg_strdup(guest);
     free(g_app_libraries);
+    {
+        char *hosts = g_app_library_hosts ? mg_sprintf("%s\n%s", g_app_library_hosts, host_path) : mg_strdup(host_path);
+        free(g_app_library_hosts);
+        g_app_library_hosts = hosts;
+    }
     free(guest);
     g_app_libraries = joined;
     return true;
