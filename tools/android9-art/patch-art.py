@@ -737,6 +737,24 @@ class Dex2Oat FINAL {''', 'replace'),
 extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, char** argv) {''', 'replace'),
 ])
 
+# An app's own profile (the baseline profile in its APK, assets/dexopt/baseline.prof, Android 9's format) names its DEX
+# files as the build had them, "classes.dex", "classes2.dex", not by the path dex2oat opens them by: as installd has
+# profman do for an app's profile (--copy-and-update-profile-key), the keys are made the opened files' own, each matched
+# by its checksum and its number of methods (ProfileCompilationInfo::UpdateProfileKeys), before anything reads them.
+patch('dex2oat/dex2oat.cc', [
+    ('profilekeys', '''    dex_files_ = MakeNonOwningPointerVector(opened_dex_files_);
+
+    // If we need to downgrade the compiler-filter for size reasons.''', '''    dex_files_ = MakeNonOwningPointerVector(opened_dex_files_);
+
+    if (profile_compilation_info_ != nullptr && !profile_compilation_info_->IsEmpty()) {  // MEGLER: profilekeys
+      if (!profile_compilation_info_->UpdateProfileKeys(opened_dex_files_)) {
+        LOG(WARNING) << "Megler: the profile's DEX files could not be named as the dex files opened";
+      }
+    }
+
+    // If we need to downgrade the compiler-filter for size reasons.''', 'replace'),
+])
+
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
 # Android 9 makes the whole cache (16 MB of -Xjitmaxsize:32m) writable for each method it commits and executable again
 # after, by mprotect: under Megler each such pair committed the cache's every page, set its access twice, walked it for
