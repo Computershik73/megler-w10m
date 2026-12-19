@@ -491,6 +491,7 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
     if (FAILED(hr)) {
         ++presentsFailed_;
         lastFailure_ = hr;
+        deviceFailed(hr);
         // Said once per kind of failure, not sixty times a second.
         if (hr != lastPresentError_) {
             lastPresentError_ = hr;
@@ -504,6 +505,14 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
     }
     afterPresent(false, presenting - copying, presented - presenting);
     return hr;
+}
+
+// A Present failed with `hr`: where that is the device lost, a Java app's next picture makes the device again (checkDevice),
+// and GfxHost is told of its own device, which it makes again itself.
+void WindowHost::deviceFailed(HRESULT hr) {
+    if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET && hr != DXGI_ERROR_DEVICE_HUNG) return;
+    if (sharedDevice_) GfxHost::shared().deviceFailed("IDXGISwapChain::Present", long(hr), device_.get());
+    else if (ownDeviceState_ > 0) deviceGone_ = true;
 }
 
 void WindowHost::checkGpu() {
@@ -673,6 +682,9 @@ bool WindowHost::makeOwnDevice(unsigned width, unsigned height) {
     // shown from there (gfxWindow), and the ones that come through memory go up to the same texture.
     doneQuery_ = nullptr;
     queryIssued_ = queryFailed_ = false;
+    deviceGone_ = false;
+    // (The generation first: should GfxHost make another device in between, the next picture finds it changed.)
+    gfxGeneration_ = GfxHost::shared().deviceGeneration();
     if (ID3D11Device* drawing = GfxHost::shared().device()) {
         device_.copy_from(drawing);
         device_->GetImmediateContext(context_.put());
@@ -710,11 +722,24 @@ bool WindowHost::makeOwnDevice(unsigned width, unsigned height) {
     return createSwapChain(width, height);
 }
 
-// The device was GfxHost's and is gone: the swap chain, the texture and the
-// device go with it, and the next picture, which comes through memory now,
-// makes a device of this class's own (makeOwnDevice) and a swap chain on it.
-void WindowHost::leaveLostDevice() {
-    shellLog::write("window: the device the app's views were drawn on is lost: the pictures go on a device of the shell's own");
+// Before a Java app's picture, under pixelsMutex_: GfxHost's device lost (the next picture, which comes through memory now,
+// makes a device of this class's own), or replaced by a new one after a loss (the next picture's swap chain goes on that
+// one, the views' pictures shown from there again), or this class's own lost (a new one made for the next picture).
+void WindowHost::checkDevice() {
+    GfxHost& gfx = GfxHost::shared();
+    if (sharedDevice_) {
+        if (!gfx.device())
+            leaveDevice("window: the device the app's views were drawn on is lost: the pictures go on a device of the shell's own until it is made again");
+        else if (gfx.deviceGeneration() != gfxGeneration_)
+            leaveDevice("window: the app's views are drawn on a new device of the graphics processor's (the one before was lost): the swap chain goes on it");
+    } else if (ownDeviceState_ > 0 && deviceGone_) {
+        leaveDevice("window: the shell's own device is lost: a new one is made for the next picture");
+    }
+}
+
+// The device goes, and the swap chain and the texture with it; the next picture makes a device again (makeOwnDevice).
+void WindowHost::leaveDevice(const char* line) {
+    shellLog::write(line);
     target_ = nullptr;
     backBuffer_ = nullptr;
     swapChain2_ = nullptr;
@@ -730,6 +755,8 @@ void WindowHost::leaveLostDevice() {
     bufferWidth_ = bufferHeight_ = 0;
     ownDeviceState_ = 0;
     swapChainState_ = 0;
+    gfxGeneration_ = 0;
+    deviceGone_ = false;
 }
 
 ID3D11Texture2D* WindowHost::gfxTarget(void* user, int width, int height) { return static_cast<WindowHost*>(user)->pictureTarget(width, height); }
@@ -742,7 +769,12 @@ void WindowHost::gfxShow(void* user) { static_cast<WindowHost*>(user)->showTarge
 ID3D11Texture2D* WindowHost::pictureTarget(int width, int height) {
     if (width <= 0 || height <= 0) return nullptr;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+    checkDevice();
+    // (GfxHost draws on the graphics processor again, a lost device made again, while the pictures were on one of this
+    // class's own: the swap chain goes back on GfxHost's.)
+    if (!sharedDevice_ && ownDeviceState_ != 0 && GfxHost::shared().device())
+        leaveDevice("window: the app's views are drawn on the graphics processor again: the swap chain goes back on that device, the pictures shown "
+                    "from there");
     if (!ownDeviceState_) {
         shellLog::write(format("window: the app draws its views on the graphics processor (its first picture is %dx%d): its swap chain goes on that device", width, height));
         ownDeviceState_ = makeOwnDevice(unsigned(width), unsigned(height)) ? 1 : -1;
@@ -785,7 +817,8 @@ ID3D11Texture2D* WindowHost::backTarget(int width, int height, int* age) {
     *age = 0;
     if (directOff_ || width <= 0 || height <= 0) return nullptr;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
-    if (ownDeviceState_ <= 0 || !sharedDevice_ || noPresent_ || !GfxHost::shared().device()) return nullptr;
+    if (ownDeviceState_ <= 0 || !sharedDevice_ || noPresent_ || !GfxHost::shared().device() || GfxHost::shared().deviceGeneration() != gfxGeneration_)
+        return nullptr;
     if (!swapChain_ || !backBuffer_ || bufferWidth_ != unsigned(width) || bufferHeight_ != unsigned(height)) return nullptr;
     *age = directAge_.load();
     return backBuffer_.get();
@@ -821,6 +854,7 @@ void WindowHost::showBackBuffer() {
     if (FAILED(hr)) {
         ++presentsFailed_;
         lastFailure_ = hr;
+        deviceFailed(hr);
         if (hr != lastPresentError_) {
             lastPresentError_ = hr;
             shellLog::write(format("window: Present failed, 0x%08X%s%s", unsigned(hr),
@@ -841,7 +875,7 @@ void WindowHost::showPixels(const void* pixels, int width, int height, int strid
     if (!pixels || width <= 0 || height <= 0 || stride < width * 4) return;
     std::lock_guard<std::mutex> lock(pixelsMutex_);
     came(way, width, height);
-    if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+    checkDevice();
     if (!ownDeviceState_) {
         shellLog::write(format("window: the app draws its views in memory, not with OpenGL (its first picture is %dx%d)", width, height));
         ownDeviceState_ = makeOwnDevice(unsigned(width), unsigned(height)) ? 1 : -1;
@@ -897,7 +931,7 @@ void WindowHost::showPixelsPart(const void* pixels, int width, int height, int s
     if (right <= left || bottom <= top) return;
     {
         std::unique_lock<std::mutex> lock(pixelsMutex_);
-        if (sharedDevice_ && !GfxHost::shared().device()) leaveLostDevice();
+        checkDevice();
         // (The kept copy may be stale, GfxHost having drawn into the texture since: the texture is the last picture all the
         // same, and only the screenshot reads the copy, which knows.)
         const bool kept = ownDeviceState_ > 0 && target_ && showsPixels_ && surfaceWidth_.load() == width && surfaceHeight_.load() == height &&
