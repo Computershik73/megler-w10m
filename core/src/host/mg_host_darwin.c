@@ -3,7 +3,7 @@
  * lets a program run code it wrote itself).
  *
  * Compiled with the rest of the core to Android's calling convention
- * (docs/ABI.md). It calls iOS directly wherever the two conventions agree --
+ * (docs/IOS-ABI.md). It calls iOS directly wherever the two conventions agree --
  * 32-bit arguments, structures with no 64-bit members out of their AAPCS
  * places -- and through host/darwin/mg_darwin_sys.c wherever they do not
  * (an off_t, a struct stat). Close to mg_host_posix.c, which it was made from;

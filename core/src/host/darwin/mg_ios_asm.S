@@ -1,4 +1,4 @@
-@ What the core needs on iOS that C cannot say (docs/ABI.md).
+@ What the core needs on iOS that C cannot say (docs/IOS-ABI.md).
 @
 @ Linked into the program like any other object: unlike core/src/arm/mg_stubs.S
 @ these are not copied anywhere at run time, so they need no executable memory

@@ -97,7 +97,7 @@ const char *t_hello(void) { return "hello from guest"; }
 
 /*
  * r9 across calls into the system: AAPCS has a function keep it for its caller, and Android code keeps values there. On
- * iOS every function may change it, so the layer saves it around each call into the host (docs/ABI.md in megler-ios): a
+ * iOS every function may change it, so the layer saves it around each call into the host (docs/IOS-ABI.md): a
  * value is put in r9, malloc and free are called through the PLT, and r9 must hold the value after. 1 when it does.
  */
 __attribute__((naked)) int t_r9_kept(void)

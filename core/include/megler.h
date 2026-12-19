@@ -56,7 +56,7 @@ extern "C" {
 /*
  * A 64-bit member of a structure the shell and the core share, at the place AAPCS gives it (an offset that is a multiple
  * of 8). On iOS the core is built to AAPCS and the shell to Apple's convention, which puts such a member at the next
- * multiple of 4 (megler-ios docs/ABI.md; tools/check-api-layout.sh checks every structure here). Elsewhere it changes
+ * multiple of 4 (docs/IOS-ABI.md; tools/ios-check-api-layout.sh checks every structure here). Elsewhere it changes
  * nothing.
  */
 #if defined(__GNUC__) || defined(__clang__)
@@ -102,7 +102,7 @@ MEGLER_API bool megler_init(const megler_config *config);
 MEGLER_API const char *megler_version(void);
 /*
  * Where EGL and OpenGL ES come from, by name, instead of ANGLE's DLLs: iOS has no EGL, and the shell makes one of EAGL
- * (megler-ios app/ios/MGEGL.m). Call before megler_run. The window host's acquire_target then returns what that EGL's
+ * (app/ios/MGEGL.m). Call before megler_run. The window host's acquire_target then returns what that EGL's
  * eglCreatePbufferFromClientBuffer takes for EGL_D3D_TEXTURE_ANGLE (on iOS, a CAEAGLLayer), and present shows it.
  */
 MEGLER_API void megler_set_gl_provider(void *(*resolve)(const char *name));

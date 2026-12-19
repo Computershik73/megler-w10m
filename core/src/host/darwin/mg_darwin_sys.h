@@ -2,7 +2,7 @@
  * The calls into iOS that iOS's calling convention and Android's lay out
  * differently, made from code compiled the way iOS expects
  * (mg_darwin_sys.c, SYS_CFLAGS in tools/ios-env.sh) for the core, which is
- * compiled the way Android expects (docs/ABI.md).
+ * compiled the way Android expects (docs/IOS-ABI.md).
  *
  * The two conventions differ only in where a 64-bit value goes: AAPCS puts it
  * in an even pair of registers, at an 8-aligned place on the stack and at an
