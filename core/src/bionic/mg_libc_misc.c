@@ -19,10 +19,18 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout);
 
 static uintptr_t g_stack_chk_guard;
 
+/* (This function's return address: MSVC's intrinsic where GCC's and clang's builtin is not.) */
+#ifdef _MSC_VER
+#include <intrin.h>
+#define MG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define MG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+
 /* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
 static void g_stack_chk_fail(void)
 {
-    const void *lr = __builtin_return_address(0);
+    const void *lr = MG_RETURN_ADDRESS();
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
