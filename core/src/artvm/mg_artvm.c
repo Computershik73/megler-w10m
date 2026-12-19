@@ -1793,8 +1793,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 splits = fnv64(splits, P.split_names[k], strlen(P.split_names[k]));
                 splits = fnv64(splits, &one, sizeof(one));
             }
-            stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx libraries %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
-                               (unsigned long long)dex, P.nsplits, (unsigned long long)splits, (unsigned long long)app_libraries_id(),
+            /* ("ctx2": splits compiled against their loader's paths, see below; those compiled before are compiled again.) */
+            stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
+                               (unsigned long long)dex, P.nsplits, (unsigned long long)splits, P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
             free(id);
             goto stamped;
@@ -1961,16 +1962,21 @@ stamped:
     }
     /*
      * The app's splits with code on its class loader after its base (mg_artvm_note_split), each as Android's installd
-     * compiles a split: against the base and the splits before it on the loader (a class loader context relative to
-     * the APKs' folder, which ART matches by the names alone), into the dalvik cache under its own path. Without, ART
-     * ran dex2oat for each as the app loaded it -- execv, which fails here -- and verified its classes in the app's
-     * start (TikTok Lite's 7 feature splits, 0.1.0.929).
+     * compiles a split: against the base and the splits before it on the loader, into the dalvik cache under its own
+     * path. Without, ART ran dex2oat for each as the app loaded it -- execv, which fails here -- and verified its classes
+     * in the app's start (TikTok Lite's 7 feature splits, 0.1.0.929). The context names them by the paths the loader has
+     * them by, mounted for the compile: named relative to their folder (--classpath-dir), ART matched "base.apk" but not
+     * "base.apk!classes2.dex" against the loader's ".../base.apk!classes2.dex" (OatFile::ResolveRelativeEncodedDexLocation
+     * compares the base alone with the whole path), and took each split's code only after a check of every class for
+     * collisions (0.1.0.934).
      */
     if (result == MEGLER_COMPILED && P.nsplits) {
         const u64 ts = mg_time_monotonic_ns();
-        char *on_loader = g_app_libraries ? mg_sprintf("%s:base.apk", g_app_libraries) : mg_strdup("base.apk"), *base_line;
+        char *base_path = mg_sprintf("/data/app/%s-1/base.apk", pkg);
+        char *on_loader = g_app_libraries ? mg_sprintf("%s:%s", g_app_libraries, base_path) : mg_strdup(base_path), *base_line;
         int compiled = 0, tried = 0, k;
-        mg_fs_mount("/data/megler-aot/base.apk", host_apk);
+        mg_fs_mount(base_path, host_apk);
+        free(base_path);
         /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
         base_line = mg_sprintf("%s: %s; splits started", stamp, said);
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
@@ -1980,17 +1986,17 @@ stamped:
             i32 split_rc;
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
-            guest = mg_sprintf("/data/megler-aot/%s", file);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
+            guest = mg_strdup(location);
             split_oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@%s@classes.dex", pkg, file);
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
-            split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, "/data/megler-aot", filter, boot_option, locations_option);
+            split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, filter, boot_option, locations_option);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
             {
-                char *more = mg_sprintf("%s:%s", on_loader, file);
+                char *more = mg_sprintf("%s:%s", on_loader, location);
                 free(on_loader);
                 on_loader = more;
             }
