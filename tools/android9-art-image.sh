@@ -117,5 +117,7 @@ if [ -n "$FRAMEWORK" ] && [ "$MADE" = 1 ]; then echo "$FRAMEWORK_INPUTS" > "$A9/
 # What an app's code compiled ahead of time is compiled against, by content: the boot image and the framework's DEX and
 # odex. The core's stamp of an app's compile names it (artvm/mg_artvm.c, compile_app), so that an update of Megler's with
 # none of these changed compiles no app again (their files' times are the new install's).
-(cd "$A9/image/arm" && sha256sum boot.art boot.oat boot.vdex; cd ../oat/arm && sha256sum *.odex *.vdex 2>/dev/null; sha256sum "$ROOT/$A9/root/framework/"megler-framework*.dex | sed "s|  .*/|  |") > "$A9/image/arm/boot.id"
+# (By the files' names alone, not where this checkout is: two checkouts' builds of the same files name the same.)
+(cd "$A9/image/arm" && sha256sum boot.art boot.oat boot.vdex; cd ../oat/arm && sha256sum *.odex *.vdex 2>/dev/null) > "$A9/image/arm/boot.id"
+(cd "$A9/root/framework" && sha256sum megler-framework*.dex) >> "$A9/image/arm/boot.id"
 ls -la "$A9/image/arm" "$A9/image/oat/arm"
