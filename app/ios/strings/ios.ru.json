@@ -2,5 +2,11 @@
   "googlePlay.slow": "У iPad и iPhone от 256 МБ до 1 ГБ памяти: сервисы Google Play и Google Play Маркет занимают большую её часть, и iOS может закрыть их или приложение, которое ими пользуется, из-за нехватки памяти. Магазин вроде Aurora Store устанавливает приложения из Google Play без Маркета.",
   "googlePlay.install": "Установить",
   "googlePlay.microg": "microG",
-  "permissions.iosDecides": "Решает iOS: Настройки > Приватность > Службы геолокации, для всего Megler"
+  "permissions.iosDecides": "Решает iOS: Настройки > Приватность > Службы геолокации, для всего Megler",
+  "ota.offer.title.ios": "Megler {version}",
+  "ota.offer.ios": "На GitHub есть более новый Megler: {version} (этот — {current}). Его пакет для iOS занимает {size}: Megler скачает его, сверит с SHA-256, который даёт GitHub, установит и закроется; после этого откройте его снова.",
+  "ota.install.ios": "Установить",
+  "ota.summary.none.ios": "На GitHub пока нет Megler для iOS",
+  "ota.notGithubs.ios": "файл не тот, что на GitHub (другой размер или SHA-256)",
+  "settings.updates.footer.ios": "Новые версии Megler берутся из его выпусков на GitHub (Computershik73/megler-w10m): этот Megler берёт Megler_<версия>_iOS.deb, сверяет его с SHA-256, который даёт GitHub, и устанавливает поверх себя."
 }

@@ -7,6 +7,7 @@
 
 #import "MGCore.h"
 #import "MGGoogle.h"
+#import "MGOta.h"
 #import "MGStorage.h"
 #import "MGStrings.h"
 #import "MGTextViewController.h"
@@ -93,7 +94,7 @@ static BOOL tag_ok(NSString *tag)
     return YES;
 }
 
-enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, S_ABOUT };
+enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_UPDATES, S_STORAGE, S_ABOUT };
 
 @interface MGSettingsViewController () <UIAlertViewDelegate> {
     NSString *_package;
@@ -109,7 +110,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
         _package = [package copy];
         self.title = package ? (label ?: package) : @"Settings";
         _sections = package ? @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_GOOGLE) ]
-                            : @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_GOOGLE), @(S_STORAGE), @(S_ABOUT) ];
+                            : @[ @(S_SURFACE), @(S_LOCALE), @(S_LOCATION), @(S_THEME), @(S_ACCENT), @(S_GOOGLE), @(S_UPDATES), @(S_STORAGE), @(S_ABOUT) ];
     }
     return self;
 }
@@ -122,7 +123,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
     NSMutableArray *rows = [NSMutableArray array];
     CGSize screen = [UIScreen mainScreen].bounds.size;
     CGFloat scale = [UIScreen mainScreen].scale;
-    if (_package && kind <= S_GOOGLE) [rows addObject:@[ MGT(@"settings.asInMegler") ]];
+    if (_package && kind <= S_UPDATES) [rows addObject:@[ MGT(@"settings.asInMegler") ]];
     switch (kind) {
     case S_SURFACE:
         [rows addObject:@[ [NSString stringWithFormat:@"The screen's own (%.0f x %.0f)", MAX(screen.width, screen.height) * scale,
@@ -161,6 +162,12 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
         [rows addObject:@[ MGGoogleServicesInstalled() ? MGT(@"settings.services.google.detail") : MGT(@"settings.services.google.missing"), @"google" ]];
         [rows addObject:@[ MGT(@"settings.services.microg.detail"), @"microg" ]];
         break;
+    case S_UPDATES:
+        /* (Megler's updates from GitHub: MGOta.h, the W10M shell's Settings > Updates.) */
+        [rows addObject:@[ MGT(@"settings.updates.atStart.detail"), @"start" ]];
+        [rows addObject:@[ MGT(@"settings.updates.whenAsked.detail"), @"asked" ]];
+        [rows addObject:@[ MGT(@"settings.updates.checkNow"), @"?ota" ]];
+        break;
     case S_STORAGE:
         for (NSArray *link in MGStorageLinks())
             [rows addObject:@[ [NSString stringWithFormat:@"/sdcard/%@: %@%@", link[0], link[1], [link[2] boolValue] ? @"" : @" (read only)"], [NSNull null] ]];
@@ -184,6 +191,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
     case S_THEME: return MGSettingTheme;
     case S_ACCENT: return MGSettingAccent;
     case S_GOOGLE: return @"megler.googleServices";
+    case S_UPDATES: return @"megler.ota";
     default: return nil;
     }
 }
@@ -191,9 +199,9 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
 - (NSString *)chosen:(int)kind
 {
     NSString *v;
-    static NSString *const defaults[] = { @"1280", @"device", @"phone", @"light", @"FF3DDC84", @"google" };
+    static NSString *const defaults[] = { @"1280", @"device", @"phone", @"light", @"FF3DDC84", @"google", @"start" };
     /* (The sections that are no choice have no key: asked for one, the user defaults ended Megler.) */
-    if (kind > S_GOOGLE) return nil;
+    if (kind > S_UPDATES) return nil;
     v = MGSettingOwn([self keyOf:kind], _package);
     if (_package || v) return v;
     return defaults[kind];
@@ -204,8 +212,9 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s
 {
-    static NSString *const titles[] = { @"Surface", @"Language and region", @"Location", @"Look", @"Accent colour", nil, @"Android storage", @"Megler" };
+    static NSString *const titles[] = { @"Surface", @"Language and region", @"Location", @"Look", @"Accent colour", nil, nil, @"Android storage", @"Megler" };
     if ([self kind:s] == S_GOOGLE) return MGT(@"settings.services");
+    if ([self kind:s] == S_UPDATES) return MGT(@"settings.updates");
     return titles[[self kind:s]];
 }
 
@@ -216,6 +225,9 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
     case S_LOCATION: return @"A place set here is what apps are told, as if found by satellites: for trying an app somewhere else.";
     case S_ACCENT: return @"An app takes these when it starts.";
     case S_GOOGLE: return MGT(@"settings.services.footer");
+    case S_UPDATES:
+        return MGOtaSummary() ? [NSString stringWithFormat:@"%@\n\n%@ (%@)", MGOtaSummary(), MGT(@"settings.updates.footer.ios"), MGOtaVersion()]
+                              : [NSString stringWithFormat:@"%@ (%@)", MGT(@"settings.updates.footer.ios"), MGOtaVersion()];
     case S_STORAGE: return @"The device's folders in every app's shared storage. iFunBox, iTools and Filza reach /var/mobile/Media/Megler.";
     default: return nil;
     }
@@ -231,7 +243,7 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
     cell.textLabel.text = row[0];
     cell.textLabel.font = [UIFont systemFontOfSize:15];
     cell.textLabel.adjustsFontSizeToFitWidth = YES;
-    if (kind <= S_GOOGLE) {
+    if (kind <= S_UPDATES) {
         BOOL on = value ? [chosen isEqualToString:value] || ([value isEqualToString:@"?locale"] && chosen && ![chosen isEqualToString:@"device"] &&
                                                               ![chosen isEqualToString:@"en-US"])
                         : chosen == nil;
@@ -281,6 +293,11 @@ enum { S_SURFACE, S_LOCALE, S_LOCATION, S_THEME, S_ACCENT, S_GOOGLE, S_STORAGE, 
     if ([value isEqual:@"set"]) {
         [self ask:@"A place" message:@"Latitude and longitude in degrees, as 55.751244,37.618423."
              text:MGSettingGet(MGSettingPlace, _package) ?: @"55.751244,37.618423" tag:2];
+        return;
+    }
+    if ([value isEqual:@"?ota"]) {
+        __weak UITableView *table = tv;
+        MGOtaCheck(YES, ^(NSString *summary) { [table reloadData]; });
         return;
     }
     if ([value isEqual:@"?check"] || [value isEqual:@"?about"] || [value isEqual:@"?log"]) {

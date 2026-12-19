@@ -3,6 +3,7 @@
 #import "MGAppViewController.h"
 #import "MGCore.h"
 #import "MGGoogle.h"
+#import "MGOta.h"
 #import "MGPlatformApps.h"
 #import "MGPhoneApps.h"
 #import "MGSeparateApps.h"
@@ -15,6 +16,7 @@
     NSMutableDictionary *_icons;       /* path -> UIImage, or NSNull */
     NSMutableDictionary *_unpacking;   /* a bundle's path -> the part done (NSNumber), or why it could not be unpacked (NSString) */
     dispatch_queue_t _reader, _unpacker;
+    NSString *_googlePending, *_otaText;  /* what the header above the list says (showHeader) */
 }
 @end
 
@@ -56,8 +58,11 @@
 
 - (void)viewDidAppear:(BOOL)animated
 {
+    __weak MGLibraryViewController *me = self;
     [super viewDidAppear:animated];
     [self googlePlayTick];
+    /* A newer Megler on GitHub, at most once an hour unless asked (MGOta.h). */
+    MGOtaCheck(NO, ^(NSString *summary) { [me showOta:summary]; });
 }
 
 - (void)pulled
@@ -138,7 +143,22 @@
 /* What waits to be done above the list (Google Play chosen and not all of it in the library yet), or nothing. */
 - (void)showPending:(NSString *)text
 {
+    _googlePending = [text copy];
+    [self showHeader];
+}
+
+/* Megler's update, while it is downloaded and installed (MGOta.h). */
+- (void)showOta:(NSString *)text
+{
+    _otaText = MGOtaBusy() ? [text copy] : nil;
+    [self showHeader];
+}
+
+- (void)showHeader
+{
     UILabel *label;
+    NSString *text = _otaText.length && _googlePending.length ? [NSString stringWithFormat:@"%@\n\n%@", _otaText, _googlePending]
+                                                              : _otaText.length ? _otaText : _googlePending;
     if (!text.length) {
         self.tableView.tableHeaderView = nil;
         return;

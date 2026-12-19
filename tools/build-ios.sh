@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Megler.app and its Cydia package, inside WSL:
-#   bash tools/build-ios.sh [--install] [--bitgapps ZIP [--gms APK] [--play-store APK] [--microg APK]]
+#   bash tools/build-ios.sh [--install] [--version X.Y.Z.N] [--bitgapps ZIP [--gms APK] [--play-store APK] [--microg APK]]
 #
 # The core (core/src, to AAPCS) and the shell (app/ios, Objective-C, the way
 # iOS expects) are compiled here (tools/ios-env.sh says how each, docs/IOS-ABI.md
@@ -21,16 +21,22 @@
 # Google Play (app/ios/MGGoogle.h); apps run with microG meanwhile. Android's own
 # Settings (build/android9/apps/android-settings.apk) go in Megler.app/platform-apps.
 #
+# --version: the release's version (0.1.0.903), which Megler's updates compare
+# with the releases on GitHub (app/ios/MGOta.h): the package to publish is then
+# Megler_<version>_iOS.deb. Without it the package is a development build,
+# 0.1.0.0, which asks GitHub for updates only when asked (Info.plist MeglerDevBuild).
+#
 # The build number (app/ios/build-number.txt) grows with each package, so that
 # dpkg and SpringBoard take every package for a new one.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${MEGLER_IOS_BUILD:-$HOME/megler-ios-build}/app"
 INSTALL=0
-BITGAPPS="" GMS_APK="" PLAY_STORE_APK="" MICROG_APK=""
+BITGAPPS="" GMS_APK="" PLAY_STORE_APK="" MICROG_APK="" VERSION=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --install) INSTALL=1 ;;
+    --version) VERSION="$2"; shift ;;
     --bitgapps) BITGAPPS="$2"; shift ;;
     --gms) GMS_APK="$2"; shift ;;
     --play-store) PLAY_STORE_APK="$2"; shift ;;
@@ -45,6 +51,9 @@ if [ -n "$BITGAPPS" ]; then
 elif [ -n "$GMS_APK$PLAY_STORE_APK$MICROG_APK" ]; then
   echo "--gms, --play-store and --microg go with --bitgapps (whose Google Services Framework is used)" >&2; exit 2
 fi
+DEV=0
+if [ -z "$VERSION" ]; then VERSION=0.1.0.0; DEV=1; fi
+echo "$VERSION" | grep -qE '^[0-9]+(\.[0-9]+){3}$' || { echo "--version: X.Y.Z.N, as a release names it (0.1.0.903)" >&2; exit 2; }
 cd "$ROOT"
 . tools/ios-env.sh
 mkdir -p "$OUT/obj" "$ROOT/packages"
@@ -113,7 +122,9 @@ python3 tools/ios-check-imports.py "$APP/Megler" "$TC/nm"
 [ -f "$APP/megler-helper" ] || { echo "the helper did not link"; exit 1; }
 "$LDID" -S "$APP/megler-helper"
 
-sed "s/@BUILD@/$BUILD/" app/ios/Info.plist > "$APP/Info.plist"
+sed -e "s/@BUILD@/$BUILD/" -e "s/@VERSION@/$VERSION/" app/ios/Info.plist > "$APP/Info.plist"
+# (A development build says so: its updates are asked for only by Check Now.)
+[ "$DEV" = 1 ] && sed -i 's|^</dict>|\t<key>MeglerDevBuild</key>\n\t<true/>\n</dict>|' "$APP/Info.plist"
 mkdir -p "$APP/strings"
 cp app/Megler/strings/*.json "$APP/strings/"
 [ -d app/ios/strings ] && cp app/ios/strings/*.json "$APP/strings/"
@@ -139,17 +150,18 @@ cp build/guest/armeabi-v7a/runtime/*.so "$APP/selftest/runtime/" 2>/dev/null || 
 cp build/guest/armeabi-v7a/native-test.apk "$APP/selftest/" 2>/dev/null || true
 [ -f build/guest/demo/megler-demo.apk ] && cp build/guest/demo/megler-demo.apk "$APP/megler-demo.apk"
 
-sed "s/@BUILD@/$BUILD/" app/ios/control > "$OUT/stage/DEBIAN/control"
+sed -e "s/@BUILD@/$BUILD/" -e "s/@VERSION@/$VERSION/" app/ios/control > "$OUT/stage/DEBIAN/control"
 cp app/ios/postinst "$OUT/stage/DEBIAN/postinst"
 cp app/ios/prerm "$OUT/stage/DEBIAN/prerm"
 chmod 755 "$OUT/stage/DEBIAN/postinst" "$OUT/stage/DEBIAN/prerm" "$APP/Megler"
 chmod 4755 "$APP/megler-helper"
 find "$OUT/stage" -type d -exec chmod 755 {} +
-DEB="megler_0.1.0-${BUILD}_iphoneos-arm.deb"
+DEB="megler_${VERSION}-${BUILD}_iphoneos-arm.deb"
 # gzip: the dpkg of iOS 6's Cydia reads nothing newer.
 dpkg-deb -Zgzip --root-owner-group -b "$OUT/stage" "$ROOT/packages/$DEB" > /dev/null
 echo "$BUILD" > app/ios/build-number.txt
 echo "built packages/$DEB ($(du -h "$ROOT/packages/$DEB" | cut -f1))"
+[ "$DEV" = 1 ] || echo "  for the release: publish it as Megler_${VERSION}_iOS.deb (docs/RELEASES.md)"
 
 if [ "$INSTALL" = 1 ]; then
   . tools/ios-device.sh
