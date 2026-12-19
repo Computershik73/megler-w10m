@@ -736,3 +736,54 @@ class Dex2Oat FINAL {''', 'replace'),
 
 extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, char** argv) {''', 'replace'),
 ])
+
+# The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
+# Android 9 makes the whole cache (16 MB of -Xjitmaxsize:32m) writable for each method it commits and executable again
+# after, by mprotect: under Megler each such pair committed the cache's every page, set its access twice, walked it for
+# system calls written there (bionic/mg_libc_mem.c, mprotect to executable: mg_patch_code_written) and flushed it, on the
+# JIT's thread while the app's threads ran. Writable and executable at once is how the layer has it where the phone
+# allows (mg_mem_rwx; the HP Elite x3 does); elsewhere the layer turns each page by its faults, only the pages being
+# written. The cross-core barrier ART takes from a one-page mprotect (only_for_tlb_shootdown) is kept so: that page
+# executable alone and writable again.
+patch('runtime/jit/jit_code_cache.cc', [
+    ('jitrwxcreate', '''  CheckedCall(mprotect,
+              "mprotect jit code cache",
+              code_map_->Begin(),
+              code_map_->Size(),
+              memmap_flags_prot_code_);''', '''  CheckedCall(mprotect,
+              "mprotect jit code cache",
+              code_map_->Begin(),
+              code_map_->Size(),
+              memmap_flags_prot_code_ | PROT_WRITE);  // MEGLER: jitrwxcreate''', 'replace'),
+    ('jitrwxscope', '''    ScopedTrace trace("mprotect all");
+    CheckedCall(
+        mprotect,
+        "make code writable",
+        code_cache_->code_map_->Begin(),
+        only_for_tlb_shootdown_ ? kPageSize : code_cache_->code_map_->Size(),
+        code_cache_->memmap_flags_prot_code_ | PROT_WRITE);
+  }
+
+  ~ScopedCodeCacheWrite() {
+    ScopedTrace trace("mprotect code");
+    CheckedCall(
+        mprotect,
+        "make code protected",
+        code_cache_->code_map_->Begin(),
+        only_for_tlb_shootdown_ ? kPageSize : code_cache_->code_map_->Size(),
+        code_cache_->memmap_flags_prot_code_);
+  }''', '''    // MEGLER: jitrwxscope -- the cache is writable and executable for good (above); a barrier alone where one was asked.
+    if (only_for_tlb_shootdown_) {
+      ScopedTrace trace("mprotect barrier");
+      CheckedCall(mprotect, "make a page executable alone", code_cache_->code_map_->Begin(), kPageSize,
+                  code_cache_->memmap_flags_prot_code_);
+    }
+  }
+
+  ~ScopedCodeCacheWrite() {
+    if (only_for_tlb_shootdown_) {
+      CheckedCall(mprotect, "make the page writable again", code_cache_->code_map_->Begin(), kPageSize,
+                  code_cache_->memmap_flags_prot_code_ | PROT_WRITE);
+    }
+  }''', 'replace'),
+])
