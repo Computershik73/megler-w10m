@@ -117,8 +117,11 @@ static NSMutableDictionary *g_this_run;
 /* Megler's own question of the group, Allow or Don't allow: 1, 0, or -1 when it was put away unanswered. */
 static int megler_question(NSString *group)
 {
-    NSInteger i = MGAskUser(MGTf([NSString stringWithFormat:@"permission.%@.question", group], @{ @"app": app_name() }),
-                            MGT([NSString stringWithFormat:@"permission.%@.explanation", group]), @[ MGT(@"permissions.allow"), MGT(@"permissions.deny") ]);
+    NSInteger i;
+    MGLog(@"permission: %@ asked of the user", group);
+    i = MGAskUser(MGTf([NSString stringWithFormat:@"permission.%@.question", group], @{ @"app": app_name() }),
+                  MGT([NSString stringWithFormat:@"permission.%@.explanation", group]), @[ MGT(@"permissions.allow"), MGT(@"permissions.deny") ]);
+    MGLog(@"permission: %@: the user said %@", group, i == 0 ? @"allow" : i == 1 ? @"don't allow" : @"nothing");
     return i == 0 ? 1 : i == 1 ? 0 : -1;
 }
 
