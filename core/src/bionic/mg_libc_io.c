@@ -1853,6 +1853,7 @@ typedef struct gobj {
     bool shm;
     int shm_prot;
     int shm_seals;                 /* memfd's F_ADD_SEALS */
+    bool shm_written;              /* written, or mapped shared and writable, since it was made: else all zero (mg_fd_shm_zero) */
     /*
      * Its pages: a section of the host's (mg_section), of which every mmap is a view (mg_fd_shm_map), all the same memory,
      * as Linux's mappings of an ashmem region or a memfd are. `capacity` is what the section holds; NULL while the size is
@@ -3019,6 +3020,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             mg_set_errno(GE_NOMEM);
             return -1;
         }
+        if (n) o->shm_written = true;
         if (!positioned) o->pos += n;
         return (i32)n;
     }
@@ -3559,6 +3561,7 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
         p = code ? mg_section_map_code(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), base) : NULL;
         if (p) *writable = false;
         else p = mg_section_map(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), *writable, base);
+        if (p && *writable) o->shm_written = true;
         if (!p) mg_set_errno(GE_NOMEM);
         else *mapped = MG_ALIGN_UP(len, MG_PAGE) + (size_t)((u8 *)p - (u8 *)*base);
     }
@@ -5725,6 +5728,14 @@ int mg_fd_shm_prot(int fd)
 {
     gobj *o = fd_get(fd);
     int r = o && o->type == OBJ_MEM && o->shm ? o->shm_prot : -1;
+    if (o) fd_put(o);
+    return r;
+}
+
+bool mg_fd_shm_zero(int fd)
+{
+    gobj *o = fd_get(fd);
+    bool r = o && o->type == OBJ_MEM && o->shm && !o->shm_written;
     if (o) fd_put(o);
     return r;
 }

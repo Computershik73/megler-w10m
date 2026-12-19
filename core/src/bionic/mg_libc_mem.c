@@ -2668,7 +2668,14 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         mg_lock_release(&g_region_lock);
     }
     if (!(flags & G_MAP_ANONYMOUS)) {
-        size_t got = 0;
+        /*
+         * A private mapping of shared memory never written since it was made is all zero, as the pages here already are
+         * (committed fresh, or zeroed over what was there): nothing read into them. ART maps each of its spaces so, a new
+         * ashmem region mapped MAP_PRIVATE: its 256 MB heap was read in whole, twice, at every start -- 512 MB of the
+         * section's and the copy's pages touched for zeros, most of ART's 1.9 s before its heap was made (TikTok Lite on
+         * the HP Elite x3, 0.1.0.929).
+         */
+        size_t got = private_shm && mg_fd_shm_zero(fd) ? len : 0;
         while (got < len) {
             i32 n = mg_fd_pread(fd, p + got, (u32)(len - got), offset + got);
             if (n <= 0) break;

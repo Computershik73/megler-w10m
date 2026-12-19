@@ -194,7 +194,7 @@ void mg_trace(const char *fmt, ...)
     va_end(ap);
     if (g_trace_live < 0 && megler_data_dir()[0]) g_trace_live = mg_flag("trace-live") ? 1 : 0;
     if (g_trace_live > 0 && mg_atomic_add(&g_trace_live_lines, 1) <= 30000)
-        mg_info("live: %u %s", (unsigned)g_trace[slot].thread, g_trace[slot].text);
+        mg_info("live: %u ms %u %s", (unsigned)g_trace[slot].ms, (unsigned)g_trace[slot].thread, g_trace[slot].text);
 }
 
 void mg_trace_dump(int level, int newest)

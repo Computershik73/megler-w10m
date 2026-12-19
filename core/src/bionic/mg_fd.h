@@ -101,6 +101,11 @@ int mg_fd_shm_set_prot(int fd, int prot);
 int mg_fd_shm_prot(int fd);
 /* Its size, or -1. */
 i64 mg_fd_shm_size(int fd);
+/*
+ * Whether it is shared memory never written nor mapped shared and writable since it was made: all zero, as it was made.
+ * A private mapping of it (mmap) is then fresh memory, with nothing to copy into it.
+ */
+bool mg_fd_shm_zero(int fd);
 
 /* A descriptor whose object another module implements. Each call may be NULL. */
 typedef struct mg_fd_ops {
