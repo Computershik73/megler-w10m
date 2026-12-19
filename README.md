@@ -55,6 +55,10 @@ And on **Android itself, 4.4 and later** (new, not yet run on a phone): the same
 and C library standing in for the phone's old ones, each app with a profile of its own (the Android and the device it is
 told of, its resolution, its runtime's flags) ([docs/ANDROID.md](docs/ANDROID.md)).
 
+And on **iOS 6 and later** (jailbroken, 32-bit ARM: iPhone 3GS to 5c, iPad 2 to 4, iPod touch 4 and 5): the same core
+in `app/ios`, run on an iPad 2 with iOS 6.1 -- apps such as AIDA64, Cool Reader and MobiOffice, each APK an app of its
+own on the home screen beside a library ([docs/IOS.md](docs/IOS.md)).
+
 On each, Megler runs the Android code of that processor as it is: an app must carry native code for it (most apps do
 for `armeabi-v7a` and `arm64-v8a`, many for `x86_64` and `x86`), while an app that is Java and Kotlin alone runs
 everywhere. [docs/STATUS.md](docs/STATUS.md) says exactly what has been seen working and where;

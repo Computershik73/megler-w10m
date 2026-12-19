@@ -19,7 +19,7 @@
 #pragma intrinsic(_ReturnAddress)
 #define CALLER() _ReturnAddress()
 #else
-#define CALLER() __builtin_return_address(0)
+#define CALLER() MG_HOST_CALLER()
 #endif
 
 /* ------------------------------------------------------------- the source */
@@ -3970,7 +3970,9 @@ static const void *guest_return(const void *pc)
     const turn_thread *t = &t_turn;
     const u8 *at = (const u8 *)((mg_addr)pc & ~(mg_addr)1);
     const size_t size = (TURN_ENTRIES_AT + (TURN_GUEST + TURN_HOST) * TURN_ENTRY + MG_PAGE - 1) & ~(size_t)(MG_PAGE - 1);
-    if (g_turn_code && at >= g_turn_code && at < g_turn_code + size && t->depth > 0 && t->depth <= TURN_DEPTH) return (const void *)t->lr[t->depth - 1];
+    /* (The turn's thunk was called through a host entry where there are such: its caller then the entry's.) */
+    if (g_turn_code && at >= g_turn_code && at < g_turn_code + size && t->depth > 0 && t->depth <= TURN_DEPTH)
+        return mg_host_caller((const void *)t->lr[t->depth - 1]);
 #endif
     return pc;
 }
@@ -7525,7 +7527,14 @@ void *mg_egl_resolve(const char *name)
     static int tracing = -1;
     void *fn = resolve(name);
     if (tracing < 0) tracing = mg_flag("trace-gl") ? 1 : 0;
-    return turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false);
+    void *made = turn_thunk(name, tracing && fn ? traced(name, fn) : fn, false);
+    /*
+     * As the address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9 across the turn's thunk too).
+     * The turn's thunk and the traced call are code made here, which mg_host_entry would take for no host function's and
+     * give as they are: then iOS's OpenGL ES changed r9 under the app (a native activity's glue found GL_INVALID_ENUM,
+     * 0x500, where it kept its condition variable's address, and broadcast it).
+     */
+    return made != fn ? mg_host_entry_made(made) : mg_host_entry(made);
 }
 
 void *mg_egl_host(const char *name)

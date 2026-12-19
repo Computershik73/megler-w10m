@@ -178,7 +178,8 @@ static void *art_open_common(const u8 *base, size_t size, const char *location, 
 
 void *mg_dvm_art_private(const char *name)
 {
-    if (!strcmp(name, "art_open_common")) return (void *)art_open_common;
+    /* (As guest code calls it: mg_host_entry, on iOS a stub that keeps the guest's r9.) */
+    if (!strcmp(name, "art_open_common")) return mg_host_entry((void *)art_open_common);
     return NULL;
 }
 

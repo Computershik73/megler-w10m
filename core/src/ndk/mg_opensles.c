@@ -1137,27 +1137,51 @@ static const void *const g_rec_config_table[] = {
     (void *)unsupported,        /* ReleaseJavaProxy */
 };
 
+/*
+ * The tables as guest code is given them: each function as the address it may call (mg_host_entry; on iOS one that keeps
+ * the guest's r9, elsewhere the function itself). Made once, on first use; the tables above stay as the compiler wrote them.
+ */
+static const void *const *g_object_entries, *const *g_engine_entries, *const *g_play_entries, *const *g_queue_entries,
+    *const *g_volume_entries, *const *g_config_entries, *const *g_record_entries, *const *g_seek_entries, *const *g_prefetch_entries,
+    *const *g_rec_queue_entries, *const *g_rec_config_entries;
+
+static const void *const *guest_table(const void *const *table, size_t n, const void *const **made)
+{
+    const void *const *have = (const void *const *)mg_atomic_cas_ptr((void *volatile *)made, NULL, NULL);
+    const void **t;
+    size_t i;
+    if (have) return have;
+    t = (const void **)mg_alloc(n * sizeof(*t));
+    for (i = 0; i < n; i++) t[i] = mg_host_entry((void *)table[i]);
+    have = (const void *const *)mg_atomic_cas_ptr((void *volatile *)made, NULL, (void *)t);
+    if (have) {
+        free(t);
+        return have;
+    }
+    return (const void *const *)t;
+}
+
 static sl_object *new_object(int kind)
 {
     sl_object *o = (sl_object *)mg_alloc(sizeof(*o));
     o->kind = kind;
     o->play_state = 1;                 /* SL_PLAYSTATE_STOPPED */
-    o->object.table = g_object_table;
-    o->engine.table = g_engine_table;
-    o->play.table = g_play_table;
-    o->queue.table = g_queue_table;
-    o->volume.table = g_volume_table;
-    o->config.table = g_config_table;
-    o->record.table = g_record_table;
-    o->seek.table = g_seek_table;
-    o->prefetch.table = g_prefetch_table;
+    o->object.table = guest_table(g_object_table, MG_COUNT(g_object_table), &g_object_entries);
+    o->engine.table = guest_table(g_engine_table, MG_COUNT(g_engine_table), &g_engine_entries);
+    o->play.table = guest_table(g_play_table, MG_COUNT(g_play_table), &g_play_entries);
+    o->queue.table = guest_table(g_queue_table, MG_COUNT(g_queue_table), &g_queue_entries);
+    o->volume.table = guest_table(g_volume_table, MG_COUNT(g_volume_table), &g_volume_entries);
+    o->config.table = guest_table(g_config_table, MG_COUNT(g_config_table), &g_config_entries);
+    o->record.table = guest_table(g_record_table, MG_COUNT(g_record_table), &g_record_entries);
+    o->seek.table = guest_table(g_seek_table, MG_COUNT(g_seek_table), &g_seek_entries);
+    o->prefetch.table = guest_table(g_prefetch_table, MG_COUNT(g_prefetch_table), &g_prefetch_entries);
     o->object.obj = o->engine.obj = o->play.obj = o->queue.obj = o->volume.obj = o->config.obj = o->record.obj = o;
     o->seek.obj = o->prefetch.obj = o;
     mg_lock_init(&o->file_lock);
     mg_cond_init(&o->file_cond);
     if (kind == OBJ_RECORDER) {
-        o->queue.table = g_rec_queue_table;
-        o->config.table = g_rec_config_table;
+        o->queue.table = guest_table(g_rec_queue_table, MG_COUNT(g_rec_queue_table), &g_rec_queue_entries);
+        o->config.table = guest_table(g_rec_config_table, MG_COUNT(g_rec_config_table), &g_rec_config_entries);
     }
     return o;
 }

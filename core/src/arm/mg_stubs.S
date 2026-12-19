@@ -41,12 +41,14 @@ mg_stub_longjmp:
     bx      lr
 
 @ __aeabi_uldivmod: r0:r1 / r2:r3 -> quotient in r0:r1, remainder in r2:r3.
-@ Calls u64 mg_aeabi_uldivmod(u64 n, u64 d, u64 *rem).
+@ Calls u64 mg_aeabi_uldivmod(u64 n, u64 d, u64 *rem). r9 is kept across the
+@ call, as the caller expects: on iOS a host function may change it (r5 only
+@ keeps the stack aligned to 8).
     .align 2
     .global mg_stub_uldivmod
     .thumb_func
 mg_stub_uldivmod:
-    push    {r4, lr}
+    push    {r4, r5, r9, lr}
     sub     sp, sp, #16
     add     r4, sp, #8
     str     r4, [sp]
@@ -54,7 +56,7 @@ mg_stub_uldivmod:
     blx     r4
     ldrd    r2, r3, [sp, #8]
     add     sp, sp, #16
-    pop     {r4, pc}
+    pop     {r4, r5, r9, pc}
     .align 2
     .global mg_slot_uldivmod
 mg_slot_uldivmod:
@@ -65,7 +67,7 @@ mg_slot_uldivmod:
     .global mg_stub_ldivmod
     .thumb_func
 mg_stub_ldivmod:
-    push    {r4, lr}
+    push    {r4, r5, r9, lr}
     sub     sp, sp, #16
     add     r4, sp, #8
     str     r4, [sp]
@@ -73,7 +75,7 @@ mg_stub_ldivmod:
     blx     r4
     ldrd    r2, r3, [sp, #8]
     add     sp, sp, #16
-    pop     {r4, pc}
+    pop     {r4, r5, r9, pc}
     .align 2
     .global mg_slot_ldivmod
 mg_slot_ldivmod:

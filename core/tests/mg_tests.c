@@ -28,6 +28,7 @@
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <time.h>
@@ -1655,6 +1656,10 @@ static void test_host(const char *scratch)
             rest[0] = 0x22;
             CHECK(mg_mem_protect(rest, REST, MG_PROT_RX));
             CHECK(v[0] == 0x11 && v[VIEW - 1] == 0x11);
+            /* What is written to the section after the view was made, the view shows (the loader fills a text so): a
+               page the view has not written into is the section's. */
+            w[100] = 0x77;
+            CHECK(v[100] == 0x77);
             /* Writable, over both: every page of each, at once. */
             CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RW));
             CHECK(mg_mem_writable(v) == 1 && mg_mem_writable(v + VIEW - 1) == 1 && mg_mem_writable(rest + REST - 1) == 1);
@@ -1666,6 +1671,12 @@ static void test_host(const char *scratch)
             CHECK(mg_mem_protect(v, VIEW + REST, MG_PROT_RX));
             CHECK(mg_mem_writable(v) == 0 && mg_mem_writable(rest) == 0);
             CHECK(v[VIEW - 1] == 0x33 && rest[0] == 0x44 && v[0] == 0x11 && w[VIEW - 1] == 0x11);
+#if defined(__APPLE__)
+            /* (iOS: made its own as it was given write access, every page of it, written or not -- what the section is
+               given later is not the view's. Linux and Windows go on showing the section in a page not written.) */
+            w[200] = 0x55;
+            CHECK(v[100] == 0x77 && v[200] == 0x11);
+#endif
         }
         if (rest) mg_mem_release(rest, REST);
         if (v) mg_section_unmap(v, VIEW);
@@ -5568,6 +5579,22 @@ static int rounding_doubles(u64 *out)
     return n;
 }
 
+#if defined(__APPLE__)
+/*
+ * iOS 6's libm as the reference, but where it is wrong (an iPad 2 with iOS 6.1.3, FPSCR's FZ off): its floor and ceil make
+ * a denormal number zero first (floorf of the smallest negative one -0, not -1), and its rint and nearbyint lose the sign
+ * of a negative number that rounds to zero (rintf(-0.3) +0). The answers C asks for, where it is.
+ */
+static float ios_floorf(float x) { return x != 0 && fabsf(x) < FLT_MIN ? (x < 0 ? -1.0f : 0.0f) : floorf(x); }
+static float ios_ceilf(float x) { return x != 0 && fabsf(x) < FLT_MIN ? (x > 0 ? 1.0f : -0.0f) : ceilf(x); }
+static float ios_rintf(float x) { float r = rintf(x); return r == 0 ? copysignf(0.0f, x) : r; }
+static float ios_nearbyintf(float x) { float r = nearbyintf(x); return r == 0 ? copysignf(0.0f, x) : r; }
+static double ios_floor(double x) { return x != 0 && fabs(x) < DBL_MIN ? (x < 0 ? -1.0 : 0.0) : floor(x); }
+static double ios_ceil(double x) { return x != 0 && fabs(x) < DBL_MIN ? (x > 0 ? 1.0 : -0.0) : ceil(x); }
+static double ios_rint(double x) { double r = rint(x); return r == 0 ? copysign(0.0, x) : r; }
+static double ios_nearbyint(double x) { double r = nearbyint(x); return r == 0 ? copysign(0.0, x) : r; }
+#endif
+
 static void test_libm_rounding(void)
 {
     typedef gfloat (*ff_fn)(gfloat);
@@ -5578,8 +5605,13 @@ static void test_libm_rounding(void)
     typedef i64 (*lld_fn)(gdouble);
     static const char *const fnames[] = { "floorf", "ceilf", "truncf", "roundf", "rintf", "nearbyintf" };
     static const char *const dnames[] = { "floor", "ceil", "trunc", "round", "rint", "nearbyint" };
+#if defined(__APPLE__)
+    float (*const fref[])(float) = { ios_floorf, ios_ceilf, truncf, roundf, ios_rintf, ios_nearbyintf };
+    double (*const dref[])(double) = { ios_floor, ios_ceil, trunc, round, ios_rint, ios_nearbyint };
+#else
     float (*const fref[])(float) = { floorf, ceilf, truncf, roundf, rintf, nearbyintf };
     double (*const dref[])(double) = { floor, ceil, trunc, round, rint, nearbyint };
+#endif
     u32 *fv = (u32 *)mg_alloc(sizeof(u32) * 20000);
     u64 *dv = (u64 *)mg_alloc(sizeof(u64) * 70000);
     int nf = rounding_floats(fv), nd = rounding_doubles(dv), i, f;
@@ -9666,6 +9698,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* Relocations, data, constructors. */
     CHECK_INT(FN(lib, int (*)(void), "t_ctor_ran")(), 1234);
     CHECK_INT(FN(lib, int (*)(int, int), "t_add")(40, 2), 42);
+    /* r9 the guest keeps across calls into the host: on iOS only the entries of mg_host_entry keep it (docs/IOS-ABI.md). */
+    CHECK_INT(FN(lib, int (*)(void), "t_r9_kept")(), 1);
     counter = FN(lib, int *(*)(void), "t_counter_ptr")();
     CHECK(counter && *counter == 5);
     CHECK(!strcmp(FN(lib, const char *(*)(int), "t_name")(2), "two"));
@@ -10223,9 +10257,17 @@ static void test_go_stack(void)
     CHECK_INT(FN(go, long (*)(long), "t_go_nonzero")(1), 0);
     mg_mmap_given_back(&given, &again);
     CHECK(again == again0);
+#if defined(__APPLE__)
+    /* (Given back by other code, on iOS: fresh zero pages in their place, with their access -- no fault takes them back,
+       and a goroutine put on them runs. A fault there would end the process: host/mg_host_darwin.c, mg_mem_discard.) */
+    CHECK_INT(FN(go, long (*)(long), "t_go_give_back")(2), 0);
+    CHECK_INT(FN(go, long (*)(long), "t_go_nonzero")(0), 0);
+    CHECK_INT(FN(go, long (*)(long), "t_go_run")(5), 18);
+    mg_mmap_given_back(&given, &again0);
+    CHECK(again0 == again);
     /* (Not on QNX: its libc has no SA_ONSTACK, so there is no stack for faults to repair a goroutine's touch of its own
        decommitted stack on -- the signal's frame itself would go on that page. Go's own giving back is kept, above.) */
-#if !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__QNXNTO__)
+#elif !defined(_WIN32) && !defined(MG_CORE_ELF) && !defined(__QNXNTO__)
     CHECK_INT(FN(go, long (*)(long), "t_go_give_back")(2), 0);
     mg_mmap_usage(&anon, NULL);
     CHECK(anon0 - anon == STACK);
@@ -11294,6 +11336,11 @@ static void test_shared_text(const char *libdir, const char *scratch)
     bool charged = mg_mem_commit_charge(&commit[0][0], &commit[0][1]);
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
     say("guest library: libt_text.so's code shared by its copies in two scopes");
+    if (!mg_section_code_views()) {
+        /* (iOS: a view of vm_map's copy is the section as it was when made, and a text is filled after its views are.) */
+        say("  (not here: the host has no copy-on-write views of a section that show what is written to it later)");
+        goto out;
+    }
     if (!file) {
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
         goto out;
@@ -11539,6 +11586,10 @@ static void test_text_gap(const char *libdir, const char *scratch)
     u8 *file = mg_file_read_all(path, &size);
     int k;
     say("guest library: libt_text16k.so, linked for 16 KB pages, pages of no segment's in the code its copies share");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code, test_shared_text)");
+        goto out;
+    }
     if (!file) {
         say("  (no libt_text16k.so in %s: tools/build-guest.sh makes it)", libdir);
         CHECK(file != NULL);

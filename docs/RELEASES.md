@@ -68,6 +68,7 @@ Megler takes neither. Its assets:
 | `Megler_X.Y.Z.N_x86.appx` | desktop Windows 10 and 11 on 32-bit x86 |
 | `Megler_X.Y.Z.N_Xbox_x64.appx` | an Xbox One or Xbox Series X\|S in Developer Mode (`tools/build-appx.sh x64 --xbox`, docs/XBOX.md) |
 | `Megler_X.Y.Z.N_RT_ARM.appx` | desktop Windows 10 on 32-bit ARM: build 15035 on Windows RT's tablets (Surface RT, Surface 2) and on Lumias ([RT.md](RT.md)) |
+| `Megler_X.Y.Z.N_iOS.deb` | iOS 6 and later, jailbroken, 32-bit ARM: Cydia's package (`tools/build-ios.sh`, [IOS.md](IOS.md)) |
 | `Megler.cer` | the certificate every package is signed with (the same one for all) |
 
 - `_ARM.appx` is Windows 10 Mobile's alone. A 32-bit ARM package of any other Windows has its Windows in its name:
@@ -83,6 +84,9 @@ Megler takes neither. Its assets:
   an Xbox (the device family `Windows.Xbox`), `_Xbox_x64`, which it installs through the console's Device Portal, and
   never the PC's `_x64`, whose manifest is not the Xbox's.
 - `.msix` in place of `.appx` is taken too, for the day the desktop's packages are MSIX.
+- Packages of other systems end otherwise, so that Windows' Megler, which takes only `Megler_X.Y.Z.N_<suffix>.appx` or
+  `.msix` (`app/Megler/ui/Ota.cpp`, newestFor), never takes them: `_iOS.deb` (iOS), `_BB10.bar` (BlackBerry 10, whose
+  Megler takes that one alone).
 - A release need not have every package: a phone's Megler skips a release without `_ARM.appx` and takes the newest
   release that has one. Packages of one version for several Windows go into the one release of that version.
 - An asset's name is exactly that: no other words in it, no copies with other names (`Megler_X.Y.Z.N_ARM (1).appx`).

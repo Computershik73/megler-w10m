@@ -747,7 +747,13 @@ static bool debugging_on(void)
         mg_atomic_xchg(&g_setting_changed, 0);
         return on = false;
     }
-    if (read_once && !mg_atomic_xchg(&g_setting_changed, 0) && st.size == seen.size && st.mtime_ns == seen.mtime_ns && st.id == seen.id) return on;
+    /*
+     * (A time of the last two seconds says nothing: a file system that keeps times to the second -- iOS 6's HFS+ -- gives two
+     * writes of the same size within one second the same one, and "adb_enabled=0" is as long as "adb_enabled=1".)
+     */
+    if (read_once && !mg_atomic_xchg(&g_setting_changed, 0) && st.size == seen.size && st.mtime_ns == seen.mtime_ns && st.id == seen.id &&
+        (i64)(mg_time_realtime_ns() - (u64)st.mtime_ns) > 2000000000ll)
+        return on;
     seen = st;
     read_once = true;
     text = mg_file_read_all(D.opt.enabled_file, &size);

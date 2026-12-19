@@ -95,6 +95,30 @@ const char *t_name(int i) { return g_names[i]; }
 int t_ctor_ran(void) { return g_ctor_ran; }
 const char *t_hello(void) { return "hello from guest"; }
 
+/*
+ * r9 across calls into the system: AAPCS has a function keep it for its caller, and Android code keeps values there. On
+ * iOS every function may change it, so the layer saves it around each call into the host (docs/IOS-ABI.md): a
+ * value is put in r9, malloc and free are called through the PLT, and r9 must hold the value after. 1 when it does.
+ */
+__attribute__((naked)) int t_r9_kept(void)
+{
+    __asm__ volatile(
+        "push {r4, r5, r9, lr}\n"
+        "movw r9, #0x5a5a\n"
+        "movt r9, #0xa5c3\n"
+        "movs r0, #64\n"
+        "bl malloc\n"
+        "mov r4, r0\n"
+        "bl free\n"
+        "movw r1, #0x5a5a\n"
+        "movt r1, #0xa5c3\n"
+        "movs r0, #0\n"
+        "cmp r9, r1\n"
+        "it eq\n"
+        "moveq r0, #1\n"
+        "pop {r4, r5, r9, pc}\n");
+}
+
 /* --------------------------------------------------------- floating point */
 
 /* Arguments and results cross in integer registers (softfp). */
