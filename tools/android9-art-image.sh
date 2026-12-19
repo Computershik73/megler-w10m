@@ -110,6 +110,42 @@ for f in $FRAMEWORK; do
     cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/oat/arm/'" \
     2>&1 | tee -a "$A9/art-image.log"
 done
+# And what else runs in an app's process from the root with no compiled code of its own -- the WebView's Java
+# (app/webview/webview.apk, which megler.ServiceClassLoader loads) and Apache's legacy HTTP client
+# (framework/org.apache.http.legacy.dex) -- compiled against the boot image with Megler's framework as their loader's parent,
+# into image/extra/<their folder>/oat/arm, which tools/dvm-android-root.sh puts beside them in the root: ART takes an APK's
+# odex from oat/<isa> beside it. Without, their classes were verified as they were first used, at every start of every app.
+# Made again only when they, the boot image or the framework changed (image/extra/.inputs).
+EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" 2>/dev/null) | sha256sum | cut -c1-64)
+if [ -f "$A9/root/app/webview/webview.apk" ] && [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
+  rm -rf "$A9/image/extra"
+  mkdir -p "$A9/image/extra/app/webview/oat/arm" "$A9/image/extra/framework/oat/arm"
+  FWCP=""
+  for f in "$A9/root/framework/"megler-framework*.dex; do FWCP="$FWCP${FWCP:+:}/system/megler-art/$(basename "$f")"; done
+  WARGS="--boot-image=/system/framework/boot.art '--class-loader-context=PCL[];PCL[$FWCP]' --instruction-set=arm"
+  WARGS="$WARGS --instruction-set-variant=cortex-a7 --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
+  WARGS="$WARGS --compact-dex-level=none --no-generate-debug-info --no-generate-mini-debug-info --avoid-storing-invocation"
+  WARGS="$WARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
+  WARGS="$WARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
+  EXTRA_MADE=1
+  for spec in "app/webview/webview.apk:app/webview:webview" "framework/org.apache.http.legacy.dex:framework:org.apache.http.legacy"; do
+    rel=${spec%%:*}; rest=${spec#*:}; folder=${rest%%:*}; name=${rest#*:}
+    [ -f "$A9/root/$rel" ] || continue
+    MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+      mkdir -p $WB/android-root/megler-art $WB/android-root/$folder $OUT/oat/arm
+      cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/megler-art/
+      cp -u '$R/$A9/root/$rel' $WB/android-root/$rel
+      echo '=== $rel, against the boot image and the framework ==='
+      cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
+          $WB/android-root $OUT --dex-file=/system/$rel --dex-location=/system/$rel --oat-file=/data/oat/arm/$name.odex $WARGS
+      cp $OUT/oat/arm/$name.odex $OUT/oat/arm/$name.vdex '$R/$A9/image/extra/$folder/oat/arm/'" \
+      2>&1 | tee -a "$A9/art-image.log"
+    [ -f "$A9/image/extra/$folder/oat/arm/$name.odex" ] || EXTRA_MADE=0
+  done
+  [ "$EXTRA_MADE" = 1 ] && echo "$EXTRA_INPUTS" > "$A9/image/extra/.inputs"
+else
+  echo "=== the WebView's and Apache's odex are up to date (or there is no WebView): kept ==="
+fi
 [ -f "$A9/image/arm/boot.oat" ] || die "no boot image was made ($A9/art-image.log says why)"
 MADE=1
 for f in $FRAMEWORK; do [ -f "$A9/image/oat/arm/$f.odex" ] || MADE=0; done

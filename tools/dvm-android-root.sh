@@ -250,6 +250,9 @@ if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-
     mkdir -p "$OUT/framework/oat/arm"
     cp "$A9/image/oat/arm/"* "$OUT/framework/oat/arm/"
   fi
+  # And the WebView's and Apache's legacy HTTP client's odex beside them (tools/android9-art-image.sh, image/extra).
+  rm -rf "$OUT/app/webview/oat"
+  for d in app framework; do [ -d "$A9/image/extra/$d" ] && mkdir -p "$OUT/$d" && cp -r "$A9/image/extra/$d/." "$OUT/$d/"; done
   echo "  ART: lib-art ($(ls "$OUT/lib-art" | wc -l) libraries), framework/art ($(ls "$OUT/framework/art" | wc -l) jars)$([ -f "$OUT/framework/arm/boot.oat" ] && echo ", its boot image")$(ls "$OUT/framework/oat/arm/"*.odex 2>/dev/null | wc -l | sed 's/^0$//; s/^[1-9].*/, & framework odex/')"
 fi
 # The system's libraries whose functions the core answers itself, each named in lib by a file that says so, as Android has
