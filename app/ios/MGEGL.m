@@ -437,6 +437,7 @@ static int by_egl_order(const void *x, const void *y)
 static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs, EGLint size, EGLint *count)
 {
     const mgconfig *found[NCONFIGS];
+    const EGLint *a;
     int i, n = 0;
     if (!good_display(d)) {
         set_error(EGL_BAD_DISPLAY);
@@ -444,7 +445,6 @@ static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs,
     }
     for (i = 0; i < NCONFIGS; i++) {
         const mgconfig *c = &g_configs[i];
-        const EGLint *a;
         bool ok = true;
         for (a = attribs; a && a[0] != EGL_NONE && ok; a += 2) {
             EGLint have = 0, want = a[1];
@@ -477,6 +477,15 @@ static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs,
             }
         }
         if (ok) found[n++] = c;
+    }
+    if (!n) {
+        /* (Said, a few times: what was asked that no configuration has -- Chromium's ANGLE found none on the iPad 2.) */
+        static int said;
+        if (said++ < 8) {
+            NSMutableString *what = [NSMutableString string];
+            for (a = attribs; a && a[0] != EGL_NONE; a += 2) [what appendFormat:@" 0x%x=0x%x", (unsigned)a[0], (unsigned)a[1]];
+            MGLog(@"egl-eagl: eglChooseConfig: no configuration has%@", what);
+        }
     }
     g_sort_attribs = attribs;
     pthread_mutex_lock(&g_lock);
