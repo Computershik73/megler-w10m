@@ -8,6 +8,8 @@
 # tools/ios.entitlements, and put with the guest libraries of the
 # self-test into packages/megler_<version>_iphoneos-arm.deb. --install puts the
 # package on the device on USB (tools/ios-device.sh) and installs it with dpkg.
+# Megler's words in every language it has go in too (app/Megler/strings, with the
+# iOS shell's own over them: app/ios/strings; app/ios/MGStrings.h).
 #
 # The build number (app/ios/build-number.txt) grows with each package, so that
 # dpkg and SpringBoard take every package for a new one.
@@ -85,6 +87,9 @@ python3 tools/ios-check-imports.py "$APP/Megler" "$TC/nm"
 "$LDID" -S "$APP/megler-helper"
 
 sed "s/@BUILD@/$BUILD/" app/ios/Info.plist > "$APP/Info.plist"
+mkdir -p "$APP/strings"
+cp app/Megler/strings/*.json "$APP/strings/"
+[ -d app/ios/strings ] && cp app/ios/strings/*.json "$APP/strings/"
 python3 tools/ios-make-icons.py "$APP"
 cp build/guest/armeabi-v7a/*.so "$APP/selftest/" 2>/dev/null || echo "(no guest libraries: the self-test in the app will say so; tools/build-guest.sh makes them)"
 cp build/guest/armeabi-v7a/runtime/*.so "$APP/selftest/runtime/" 2>/dev/null || true
