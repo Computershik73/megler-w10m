@@ -403,7 +403,7 @@ if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
-  bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
+  MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
   [ -f "$ROOT/build/desktop-$ARCH/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
   if [ -n "$ARM64_RUNTIME_DLL" ]; then
     echo "=== ARM64 core for translation ==="
@@ -639,6 +639,10 @@ if [ "$XBOX" = 1 ]; then
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
+text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
+assert n == 1, "Xbox package identity"
+text, n = re.subn(r'(<Identity\b[^>]*?\sPublisher=")[^"]*"', r'\g<1>CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US, C=BR"', text)
+assert n == 1, "Xbox package publisher"
 families = re.findall(r'^[ \t]*<TargetDeviceFamily [^>]*/>\r?\n', text, re.M)
 assert families, "no TargetDeviceFamily"
 text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
@@ -1209,7 +1213,7 @@ PRI_PLACEHOLDER="MeglerApp.00000000000000000000000000000000000000Xy"
 PRI_PROBE="MeglerApp.10000000000000000000000000000000000000Xy"
 make_pri() {  # <folder> <identity name> <out>
   rm -rf "$1" && mkdir -p "$1/Assets"
-  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "0,/Name=\"Megler\"/s//Name=\"$2\"/" > "$1/AppxManifest.xml"
+  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "/<Identity[[:space:]]*$/,/\/>/s/Name=\"[^\"]*\"/Name=\"$2\"/" > "$1/AppxManifest.xml"
   cp "$STAGE/Assets/"* "$1/Assets/"
   "$SDKBIN/makepri.exe" createconfig /cf "$(w "$1/priconfig.xml")" /dq en-US /pv 10.0.0 /o > /dev/null
   "$SDKBIN/makepri.exe" new /pr "$(w "$1")" /cf "$(w "$1/priconfig.xml")" /mn "$(w "$1/AppxManifest.xml")" /of "$(w "$3")" /o > /dev/null

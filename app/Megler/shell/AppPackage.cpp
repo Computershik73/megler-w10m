@@ -2085,12 +2085,13 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
     }
     gPortalWantsSignIn = false;
     // Each package's full name is "<name>_<version>_<processor>_<resource>_<publisher id>": an app's own package's name is
-    // "MeglerApp." and more (mg_appx_manifest.c), its publisher Megler's.
+    // Recognize legacy Xbox packages as well. Require the generated length and our publisher for the new prefix.
     const std::string publisherId = narrow(Package::Current().Id().PublisherId());
     for (const devicePortal::Package& p : packages) {
         const std::string& full = p.fullName;
         const size_t first = full.find('_'), second = first == std::string::npos ? std::string::npos : full.find('_', first + 1);
-        if (second == std::string::npos || full.compare(0, 10, "MeglerApp.") != 0) continue;
+        if (second == std::string::npos) continue;
+        if (full.rfind("MeglerApp.", 0) != 0 && !(first == 50 && full.rfind("Microsoft.MicrosoftEdge.", 0) == 0)) continue;
         if (full.size() < publisherId.size() || full.compare(full.size() - publisherId.size(), publisherId.size(), publisherId) != 0) continue;
         const std::string version = full.substr(first + 1, second - first - 1);
         out.push_back({full.substr(0, first), madeByVersion(version), full, version});

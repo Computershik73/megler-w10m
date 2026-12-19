@@ -162,6 +162,7 @@ if [ "$WHAT" = app ]; then
   # As the phone's package compiles the core: for an app container, whose headers show what an app may call.
   COFF_FLAGS+=(/DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG /Z7)
   COFF_OUT="$OUT/app/coff"
+  if [ "${MEGLER_APPX_XBOX:-0}" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
 fi
 rm -f "$COFF_OUT/"*.obj
 objs=()

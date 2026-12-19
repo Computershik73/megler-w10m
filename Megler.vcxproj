@@ -56,7 +56,10 @@
     <IntDir>$(MeglerOutput)\vs\</IntDir>
     <TargetName>Megler</TargetName>
     <MeglerStage Condition="'$(MeglerStage)' == ''">$(MeglerOutput)\stage</MeglerStage>
-    <LayoutDir>$(MeglerStage)\</LayoutDir>
+    <!-- Visual Studio may clean the deployment layout before copying the staged files. -->
+    <LayoutDir>$(MeglerOutput)\layout\</LayoutDir>
+    <!-- Local registration reports InstallLocation without a trailing separator. -->
+    <LayoutDir Condition="'$(Configuration)' == 'Desktop'">$(MeglerOutput)\layout</LayoutDir>
     <FinalAppxPackageRecipe>$(OutDir)Megler.appxrecipe</FinalAppxPackageRecipe>
     <AppxPackageRecipe>$(OutDir)Megler.build.appxrecipe</AppxPackageRecipe>
     <DebuggerFlavor>AppHostLocalDebugger</DebuggerFlavor>
@@ -67,6 +70,9 @@
     <DebuggerLaunchApplication>true</DebuggerLaunchApplication>
     <DebuggerRequireAuthentication Condition="'$(Configuration)' != 'Desktop'">Universal</DebuggerRequireAuthentication>
     <RemoteDeploymentType Condition="'$(Configuration)' != 'Desktop'">CopyToDevice</RemoteDeploymentType>
+    <!-- Let MSBuild check Java, native sources and staged files on every Deploy/F5. -->
+    <MeglerCheck>python tools/vs-build-state.py</MeglerCheck>
+    <MeglerCheckArgs>&quot;$(MeglerOutput)&quot; &quot;$(MeglerStage)&quot; $(MeglerArchitecture) &quot;$(Configuration)&quot; $(WindowsTargetPlatformVersion)</MeglerCheckArgs>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
   <ItemGroup>
@@ -81,22 +87,42 @@
   <Target Name="Build" DependsOnTargets="BuildMegler;PrepareMeglerLayout" />
   <Target Name="Rebuild" DependsOnTargets="Clean;Build" />
   <Target Name="Clean">
-    <Delete Files="$(FinalAppxPackageRecipe);$(AppxPackageRecipe)" />
+    <PropertyGroup>
+      <MeglerCleanOption>--clean</MeglerCleanOption>
+    </PropertyGroup>
+    <Delete Files="$(FinalAppxPackageRecipe);$(AppxPackageRecipe);$(MeglerOutput)\vs\build.state" />
   </Target>
-  <Target Name="BuildMegler">
-    <Error Condition="!Exists('$(MeglerBash)')" Text="Git Bash was not found. Set MeglerBash to its full path." />
-    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(MeglerBash)&quot; tools/build-appx.sh $(MeglerArchitecture) $(MeglerBuildOption) --java --no-pack" EnvironmentVariables="$(MeglerBuildEnvironment)" />
+  <Target Name="CheckMeglerBuild">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="$(MeglerCheck) check $(MeglerCheckArgs)" EnvironmentVariables="$(MeglerBuildEnvironment)" ConsoleToMSBuild="true" StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="MeglerState" />
+    </Exec>
+    <Message Condition="'$(MeglerState)' == 'current'" Importance="High" Text="Megler $(Configuration)|$(Platform) is up to date. Reusing staged files." />
   </Target>
-  <Target Name="PrepareMeglerLayout" DependsOnTargets="_GetAppxManifestSchemaItems">
-    <Error Condition="!Exists('$(LayoutDir)AppxManifest.xml')" Text="The staged AppxManifest.xml is missing. Build Megler first." />
+  <Target Name="BuildMegler" DependsOnTargets="CheckMeglerBuild">
+    <PropertyGroup>
+      <MeglerNeedsBuild Condition="'$(MeglerState)' != 'current'">true</MeglerNeedsBuild>
+    </PropertyGroup>
+    <Error Condition="'$(MeglerNeedsBuild)' == 'true' and !Exists('$(MeglerBash)')" Text="Git Bash was not found. Set MeglerBash to its full path." />
+    <Exec Condition="'$(MeglerNeedsBuild)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(MeglerBash)&quot; tools/build-appx.sh $(MeglerArchitecture) $(MeglerBuildOption) $(MeglerCleanOption) --java --no-pack" EnvironmentVariables="$(MeglerBuildEnvironment)" />
+    <Exec Condition="'$(MeglerNeedsBuild)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)" Command="$(MeglerCheck) save $(MeglerCheckArgs)" />
+  </Target>
+  <Target Name="PrepareMeglerLayout" DependsOnTargets="_GetAppxManifestSchemaItems" Condition="'$(MeglerState)' != 'current' or !Exists('$(FinalAppxPackageRecipe)') or !Exists('$(AppxPackageRecipe)')">
+    <Error Condition="!Exists('$(MeglerStage)\AppxManifest.xml')" Text="The staged AppxManifest.xml is missing. Build Megler first." />
     <MakeDir Directories="$(OutDir);$(IntDir)" />
     <ItemGroup>
-      <_MeglerPayload Include="$(LayoutDir)**\*" Exclude="$(LayoutDir)AppxManifest.xml" />
+      <_MeglerPayload Include="$(MeglerStage)\**\*" Exclude="$(MeglerStage)\AppxManifest.xml" />
       <_MeglerPayload Update="@(_MeglerPayload)">
         <TargetPath>%(_MeglerPayload.RecursiveDir)%(_MeglerPayload.Filename)%(_MeglerPayload.Extension)</TargetPath>
       </_MeglerPayload>
     </ItemGroup>
-    <GenerateAppxPackageRecipe AppxManifestXml="$(LayoutDir)AppxManifest.xml" SourceAppxManifest="app\Megler\Package.appxmanifest" PayloadFiles="@(_MeglerPayload)" SolutionConfiguration="$(Configuration)|$(Platform)" RecipeFile="$(AppxPackageRecipe)" PackageArchitecture="$(Platform)" ProjectDir="$(ProjectDir)" IntermediateOutputPath="$(IntDir)" TargetPlatformIdentifier="$(TargetPlatformIdentifier)" TargetPlatformVersion="$(TargetPlatformVersion)" RemoteDeploymentType="$(RemoteDeploymentType)" LayoutDir="$(LayoutDir)" WindowsSdkPath="$(WindowsSdkDir)" DisableAppxManifestItemPackageContentValidation="true" AppxContentGroupMap="$(RecipeContentGroupMap)" AppxBundleManifestXml="$(FinalAppxBundleManifestName)" FrameworkSdkPackages="@(FrameworkSdkPackage)" SystemBinaries="@(AppxSystemBinary)" ReservedFileNames="@(AppxReservedFileName)" AppxManifestSchemas="@(AppxManifestSchema)" ManifestFileNameQueries="@(AppxManifestFileNameQuery)" ManifestImageFileNameQueries="@(AppxManifestImageFileNameQuery)" AdditionalReRegisterAppIfChangedTargetPaths="@(AdditionalReRegisterAppIfChangedTargetPaths)" MakePriExtensionPath="$(InProcessMakePriExtensionPath)" PlatformVersionDescriptions="@(PlatformVersionDescription)" IndexedPayloadFiles="@(IndexedPayloadFiles)" MrmSupportLibraryPath="$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\$(MeglerToolArchitecture)\MrmSupport.dll" UseResourceIndexerApi="true" PackageRegistrationPath="$(PackageRegistrationPath)" RemoveNonLayoutFiles="false" OptionalProjectRecipeFiles="@(BundleMappingRecipes)" DeployOptionalPackages="false" VsTelemetrySession="$(VsTelemetrySession)" />
+    <GenerateAppxPackageRecipe AppxManifestXml="$(MeglerStage)\AppxManifest.xml" SourceAppxManifest="app\Megler\Package.appxmanifest" PayloadFiles="@(_MeglerPayload)" SolutionConfiguration="$(Configuration)|$(Platform)" RecipeFile="$(AppxPackageRecipe)" PackageArchitecture="$(Platform)" ProjectDir="$(ProjectDir)" IntermediateOutputPath="$(IntDir)" TargetPlatformIdentifier="$(TargetPlatformIdentifier)" TargetPlatformVersion="$(TargetPlatformVersion)" RemoteDeploymentType="$(RemoteDeploymentType)" LayoutDir="$(LayoutDir)" WindowsSdkPath="$(WindowsSdkDir)" DisableAppxManifestItemPackageContentValidation="true" AppxContentGroupMap="$(RecipeContentGroupMap)" AppxBundleManifestXml="$(FinalAppxBundleManifestName)" FrameworkSdkPackages="@(FrameworkSdkPackage)" SystemBinaries="@(AppxSystemBinary)" ReservedFileNames="@(AppxReservedFileName)" AppxManifestSchemas="@(AppxManifestSchema)" ManifestFileNameQueries="@(AppxManifestFileNameQuery)" ManifestImageFileNameQueries="@(AppxManifestImageFileNameQuery)" AdditionalReRegisterAppIfChangedTargetPaths="@(AdditionalReRegisterAppIfChangedTargetPaths)" MakePriExtensionPath="$(InProcessMakePriExtensionPath)" PlatformVersionDescriptions="@(PlatformVersionDescription)" IndexedPayloadFiles="@(IndexedPayloadFiles)" MrmSupportLibraryPath="$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\$(MeglerToolArchitecture)\MrmSupport.dll" UseResourceIndexerApi="true" PackageRegistrationPath="$(PackageRegistrationPath)" RemoveNonLayoutFiles="false" OptionalProjectRecipeFiles="@(BundleMappingRecipes)" DeployOptionalPackages="false" VsTelemetrySession="$(VsTelemetrySession)" />
+    <!-- The SDK can prefer PhoneProductId over Identity/@Name. Desktop and Xbox
+         look up the registered package by its actual manifest identity. -->
+    <XmlPeek Condition="'$(Platform)' == 'x64'" XmlInputPath="$(MeglerStage)\AppxManifest.xml" Query="/*[local-name()='Package']/*[local-name()='Identity']/@Name">
+      <Output TaskParameter="Result" PropertyName="MeglerPackageName" />
+    </XmlPeek>
+    <Error Condition="'$(Platform)' == 'x64' and '$(MeglerPackageName)' == ''" Text="Missing package identity in staged manifest." />
+    <XmlPoke Condition="'$(Platform)' == 'x64'" XmlInputPath="$(AppxPackageRecipe)" Query="/*[local-name()='Project']/*[local-name()='PropertyGroup']/*[local-name()='PackageIdentityName']" Value="$(MeglerPackageName)" />
     <Copy SourceFiles="$(AppxPackageRecipe)" DestinationFiles="$(FinalAppxPackageRecipe)" />
   </Target>
 </Project>
