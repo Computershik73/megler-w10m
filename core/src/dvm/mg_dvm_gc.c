@@ -1360,12 +1360,26 @@ static void outer_stacks_scanned(marker *k, mg_dvm_thread *t)
     scanning(k, KEPT_NONE, NULL, 0);
 }
 
+/*
+ * Where the collecting thread's own stack is scanned from: the frame of the call that collects on it (mg_dvm_gc,
+ * mg_dvm_gc_census), with the registers its callers left there by setjmp -- not the collector's own frames below that.
+ * Those hold nothing of the app's, but their words were scanned as roots all the same, buffers never written whole among
+ * them (collect's text of the large objects and classes, 1.5 KB; gc_here's line of roots): words left there by earlier
+ * calls kept whatever they happened to point into. The natives app's loose-words step had one of its 4 MB int[] kept so,
+ * by a word 1.0 to 1.6 KB into the main thread's stack in System.gc, through every collection after (the arm suite, 4 runs
+ * in 5 on 2026-12-19, once megler.Preload's allocations beside the step moved where the arrays were made). 0 where no such
+ * call is under way on the thread: scanned from scan_own_stack's own frame, as before.
+ */
+static MG_THREAD_LOCAL mg_addr t_own_from;
+
 static MG_NOINLINE void scan_own_stack(void)
 {
     volatile mg_addr here = 0;
     mg_dvm_thread *t = g_collector;
-    scanning(&G.main, KEPT_OWN, t, (mg_addr)&here);
-    if (t && t->stack_hi) scan_words(&G.main, (mg_addr)&here, t->stack_hi);
+    mg_addr from = (mg_addr)&here;
+    if (t && t_own_from > from && t_own_from < t->stack_hi) from = t_own_from;
+    scanning(&G.main, KEPT_OWN, t, from);
+    if (t && t->stack_hi) scan_words(&G.main, from, t->stack_hi);
     scanning(&G.main, KEPT_NONE, NULL, 0);
     if (t) outer_stacks_scanned(&G.main, t);
 }
@@ -2090,8 +2104,15 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
 
 bool mg_dvm_gc_census(mg_dvm_gc_result *out)
 {
+    jmp_buf registers;
+    const mg_addr outer = t_own_from;
+    bool ok;
     mg_dvm_gc_alongside_wait();
-    return collect("census", false, out);
+    /* (As mg_dvm_gc: the collector's own stack scanned from this frame up.) */
+    if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
+    ok = collect("census", false, out);
+    t_own_from = outer;
+    return ok;
 }
 
 /* ------------------------------------------------- marking alongside the app */
@@ -3406,8 +3427,14 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out);
 /* (The collector's work on a thread of the runtime's, for the processor's profile: its own threads are known by their names.) */
 bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
 {
+    jmp_buf registers;
+    const mg_addr outer = t_own_from;
     const u8 was = mg_dvm_doing_self(DVM_DOING_GC);
-    const bool ok = gc_here(reason, out);
+    bool ok;
+    /* (Its callers' registers onto its frame: the collector's own stack is scanned from here up, t_own_from.) */
+    if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
+    ok = gc_here(reason, out);
+    t_own_from = outer;
     mg_dvm_done_self(was);
     return ok;
 }

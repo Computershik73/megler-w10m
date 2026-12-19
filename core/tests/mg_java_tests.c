@@ -230,6 +230,22 @@ static void expect_line(const char *text, int *at, int seconds)
     }
 }
 
+/*
+ * The app's line `text`, said as its activity resumed, looked for after line `from` (where the pause was said) as
+ * expect_line looks; *said is where it was. The gl app says "onResume" after glView.onResume() has let its GL thread go,
+ * as an app does, so what that thread says next may come before it in the log: the thread's own lines are looked for from
+ * the pause on, not from the resume. resumed_end then takes `*at` past both.
+ */
+static void expect_resumed(const char *text, int from, int *said)
+{
+    *said = from;
+    expect_line(text, said, 30);
+}
+static void resumed_end(int *at, int said)
+{
+    if (said > *at) *at = said;
+}
+
 /* "…name=x,y,WxH…" of a line: the four numbers. */
 static bool rect_in(const char *line, const char *name, int r[4])
 {
@@ -6644,7 +6660,7 @@ static bool gl_swapped_since(u64 before)
  */
 static int run_gl(void)
 {
-    int at = -1, line, gl[4], label[4], egl[4], tries;
+    int at = -1, said = -1, line, gl[4], label[4], egl[4], tries;
     long ms = -1;
     char text[200];
     mg_java_gl_stats st0, st1;
@@ -6784,9 +6800,10 @@ static int run_gl(void)
     mg_java_gl_get_stats(&st1);
     CHECK(st1.swaps == st0.swaps);
     megler_set_paused(false);
-    expect_line("I/GlTest: onResume", &at, 30);
+    expect_resumed("I/GlTest: onResume", at, &said);
     expect_line("I/GlTest: created 2 thread=GLThread ", &at, 60);
     expect_line("I/GlTest: changed ", &at, 30);
+    resumed_end(&at, said);
     for (tries = 0; tries < 1000 && st1.swaps == st0.swaps && running(); tries++) {
         mg_sleep_ns(10000000ull);
         mg_java_gl_get_stats(&st1);
@@ -6812,8 +6829,9 @@ static int run_gl(void)
         mg_sleep_ns(300000000ull);
         before = gl_swaps();
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 3 keeps-context=true", &at, 30);
+        expect_resumed("I/GlTest: onResume 3 keeps-context=true", at, &said);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         CHECK(find_line("I/GlTest: created 3", 0) < 0 && find_line("has no surface to draw on", 0) < 0);
         megler_set_paused(true);
@@ -6822,13 +6840,14 @@ static int run_gl(void)
         before = gl_swaps();
         mg_gl_standin_refuse_surfaces(1, sw, sh);
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 4", &at, 30);
+        expect_resumed("I/GlTest: onResume 4", at, &said);
         expect_line("egl: eglCreatePbufferSurface was refused (EGL error 0x3003)", &at, 30);
         expect_line("egl: as it was refused, the Direct3D device is not known; memory: ", &at, 30);
         expect_line("java: GLThread 1 has no surface to draw on beside what its context holds: the context is lost", &at, 30);
         expect_line("I/GlTest: created 3 thread=GLThread ", &at, 60);
         CHECK(strstr(line_at(at), "current=true version=2") != NULL);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         mg_gl_standin_stats_get(&sb);
         CHECK(sb.refused_surfaces == 1 && find_line("asks again every second", 0) < 0);
@@ -6838,12 +6857,13 @@ static int run_gl(void)
         before = gl_swaps();
         mg_gl_standin_refuse_surfaces(2, sw, sh);
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 5", &at, 30);
+        expect_resumed("I/GlTest: onResume 5", at, &said);
         expect_line("java: GLThread 1 has no surface to draw on beside what its context holds: the context is lost", &at, 30);
         expect_line("java: GLThread 1 has no surface to draw on; it goes on without one and asks again every second", &at, 30);
         expect_line("java: GLThread 1 has a surface again", &at, 30);
         expect_line("I/GlTest: created 4 thread=GLThread ", &at, 60);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         mg_gl_standin_stats_get(&sb);
         CHECK(sb.refused_surfaces == 3 && count_lines("the context is lost") == 2 && find_line("I/GlTest: created 5", 0) < 0);

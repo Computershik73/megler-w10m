@@ -482,10 +482,7 @@ public class Main extends Activity {
             }
             Thread.sleep(200);
             int alive = 0;
-            // (Forty rounds, about 4 s: a thread of the runtime's own running Java beside the test -- megler.Preload reads the
-            // system's trusted certificates for a second at the start, longer under load -- is scanned word by word, and a
-            // stale word of its stack kept one array through ten rounds now and then. It holds none once it is done.)
-            for (int round = 0; round < 40; round++) {
+            for (int round = 0; round < 10; round++) {
                 System.gc();
                 System.runFinalization();
                 alive = 0;
