@@ -427,6 +427,24 @@ puts one on ART elsewhere (the qemu test runs, Android, BB10, iOS).
 - Left: faults delivered to ART (then implicit checks back on); full TikTok's window is hidden about 5 s after its
   `libmetasec_ov.so` loads.
 
+**In Megler's own tree (0.1.0.929 on).** Measured on the HP Elite x3 with TikTok Lite (929): the compile at the first start
+took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 s), ART's own start 3 s of it.
+- The compile is Megler's at install, as Android's installd does it: after each install and each of Update All's, the
+  app's package is started out of sight with the request `megler.Aot` (player/PlayService.h, ui/SeparateApps.cpp), whose
+  process only compiles (`megler_compile_ahead_only`) and ends. An app's own start never compiles: without compiled code
+  it runs by the JIT and leaves `<shared>/aot/<package>.wanted`, which Megler compiles once it has listed its apps. A
+  compile out of sight that Windows ended is tried once more. The flag `art-aot-at-start` compiles at the start as before;
+  `art-compile-only` runs the compile alone (the qemu test runs).
+- The splits on the app's class loader are compiled with the base (context `PCL[base.apk:...]`, relative, with
+  `--classpath-dir`), and ART runs no dex2oat of its own (`-Xnodex2oat`): it forked and exec'd a dex2oat that is not there
+  for each of TikTok Lite's feature splits.
+- The stamp is by content: `framework/arm/boot.id` (tools/android9-art-image.sh: the boot image's and the framework's
+  SHA-256s) and the APK's and splits' DEX CRC-32s, so an update of Megler's that changed neither compiles no app again; the
+  boot image and the framework's odex are made again only from other files (`image/arm/.inputs`, `image/oat/arm/.inputs`).
+  The framework's DEX changes with most builds, and then every app is compiled again.
+- The JIT's code cache stays writable and executable (patch `jitrwxcreate`, `jitrwxscope`): Android 9 turned the whole
+  16 MB of it for each method committed, which under Megler committed, walked and flushed all of it each time.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
