@@ -1782,7 +1782,9 @@ private:
     /// layer (on the Lumia 950 XL only the half by the earpiece answered). There the fingers are also taken from the window
     /// itself, which hit-tests nothing; each finger is the source's that saw it first, so none comes twice.
     void wireWindowTouches() {
-        if (!touchTurnOn()) return;
+        // (With trace-input too, so that the window's own moves are said beside the touch layer's: the touch layer is the
+        // first to take a finger, and the window's then only say what Windows gave it.)
+        if (!touchTurnOn() && !traceInputAxes()) return;
         try {
             auto core = Window::Current().CoreWindow();
             using winrt::Windows::UI::Core::PointerEventArgs;
