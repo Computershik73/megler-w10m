@@ -100,6 +100,7 @@ typedef struct sl_object {
     void *play_ctx, *prefetch_ctx;
     u32 play_mask;
     bool prefetch_told;
+    u32 stream_type, performance;      /* a player's SL_ANDROID_KEY_STREAM_TYPE and SL_ANDROID_KEY_PERFORMANCE_MODE */
 } sl_object;
 
 #define FILE_BUFS 8
@@ -732,9 +733,73 @@ static const void *const g_volume_table[] = {
     (void *)vol_GetZero,        /* GetStereoPosition */
 };
 
+/*
+ * SLAndroidConfigurationItf of a player: its stream type (AudioManager's STREAM_* numbers, SL_ANDROID_STREAM_MEDIA when
+ * made: the stream whose volume it plays at) and its performance mode (SL_ANDROID_PERFORMANCE_LATENCY when made), kept and
+ * told back as Android's player has them (libwilhelm's android_audioPlayer_setConfig and _getConfig): a value asked for with
+ * no room for it is its size, a key a player does not have SL_RESULT_PARAMETER_INVALID.
+ *
+ * Oboe's OpenSL ES stream asks the mode back once the player is made (AudioStreamOpenSLES::updateStreamParameters) and, on
+ * an Android of API 28 or later, gives the stream up where that fails. Here GetConfiguration said "not supported", and
+ * Spotify under ART -- whose native code is told API 28, and which takes OpenSL ES there -- opened a stream two at a time
+ * every 15 to 30 seconds and played no sound (0.1.0.934).
+ */
+static u32 *player_config_value(sl_object *o, const char *key, u32 *max)
+{
+    if (!strcmp(key, "androidPlaybackStreamType")) {
+        *max = 5;                      /* SL_ANDROID_STREAM_NOTIFICATION */
+        return &o->stream_type;
+    }
+    if (!strcmp(key, "androidPerformanceMode")) {
+        *max = 3;                      /* SL_ANDROID_PERFORMANCE_POWER_SAVING */
+        return &o->performance;
+    }
+    return NULL;
+}
+
+static u32 cfg_SetConfiguration(sl_itf *self, const char *key, const void *value, u32 size)
+{
+    sl_object *o = self->obj;
+    u32 v, max = 0, *kept;
+    if (!key || !value) return SL_PARAMETER_INVALID;
+    kept = player_config_value(o, key, &max);
+    if (!kept) {
+        SL_SAY("SetConfiguration(%.40s): a key a player does not have", key);
+        return SL_PARAMETER_INVALID;
+    }
+    if (size < 4) return SL_BUFFER_INSUFFICIENT;
+    memcpy(&v, value, 4);
+    SL_SAY("SetConfiguration(%s, %u)%s", key, (unsigned)v, v > max ? ": no such value" : "");
+    if (v > max) return SL_PARAMETER_INVALID;
+    *kept = v;
+    /* (The stream's volume, as Android's Settings set it, is the mixer's gain of its voices: mg_audio.h.) */
+    if (kept == &o->stream_type && o->voice) mg_voice_set_stream(o->voice, (int)v);
+    return SL_OK;
+}
+
+static u32 cfg_GetConfiguration(sl_itf *self, const char *key, u32 *size, void *value)
+{
+    u32 max = 0, *kept;
+    if (!key || !size) return SL_PARAMETER_INVALID;
+    kept = player_config_value(self->obj, key, &max);
+    if (!kept) {
+        SL_SAY("GetConfiguration(%.40s): a key a player does not have", key);
+        return SL_PARAMETER_INVALID;
+    }
+    if (value) {
+        if (*size < 4) {
+            *size = 4;
+            return SL_BUFFER_INSUFFICIENT;
+        }
+        memcpy(value, kept, 4);
+    }
+    *size = 4;
+    return SL_OK;
+}
+
 static const void *const g_config_table[] = {
-    (void *)ok0,                /* SetConfiguration */
-    (void *)unsupported,        /* GetConfiguration */
+    (void *)cfg_SetConfiguration,
+    (void *)cfg_GetConfiguration,
     (void *)unsupported,        /* AcquireJavaProxy */
     (void *)unsupported,        /* ReleaseJavaProxy */
 };
@@ -1166,6 +1231,8 @@ static sl_object *new_object(int kind)
     sl_object *o = (sl_object *)mg_alloc(sizeof(*o));
     o->kind = kind;
     o->play_state = 1;                 /* SL_PLAYSTATE_STOPPED */
+    o->stream_type = 3;                /* SL_ANDROID_STREAM_MEDIA */
+    o->performance = 1;                /* SL_ANDROID_PERFORMANCE_LATENCY */
     o->object.table = guest_table(g_object_table, MG_COUNT(g_object_table), &g_object_entries);
     o->engine.table = guest_table(g_engine_table, MG_COUNT(g_engine_table), &g_engine_entries);
     o->play.table = guest_table(g_play_table, MG_COUNT(g_play_table), &g_play_entries);
