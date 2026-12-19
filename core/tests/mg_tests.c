@@ -158,6 +158,83 @@ static MG_HOSTCB void pread_racer(void *arg)
  * protection: none written once the watch is started again; then the pages stored into and
  * the page a read of a file filled (the system's write, opened first), and nothing else. Elsewhere nothing to watch.
  */
+/*
+ * A thread stopped by the collector while it holds the write watch's lock: one that writes a watched page and starts the
+ * watch again, over and over, is stopped and let go many times, and each time another thread asks for the written pages
+ * while it is stopped. 32-bit bionic's sigset_t held back none of the real-time signals, the stop's among them: stopped
+ * holding the lock, it kept the asker waiting until it was let go (VK's second stops on the Xperia given up after 5 s).
+ */
+typedef struct ww_toucher {
+    u8 *p;
+    volatile i32 stop;
+    volatile u32 rounds;
+} ww_toucher;
+
+static MG_HOSTCB void ww_touch_main(void *arg)
+{
+    ww_toucher *w = (ww_toucher *)arg;
+    u32 pages[16], i = 0;
+    while (!w->stop) {
+        w->p[(i % 16) * MG_PAGE + 1] = (u8)i;
+        mg_mem_written_pages(w->p, 16 * MG_PAGE, pages, 16, true);
+        i++;
+        w->rounds = i;
+    }
+}
+
+typedef struct ww_asker {
+    u8 *p;
+    volatile i32 done;
+} ww_asker;
+
+static MG_HOSTCB void ww_ask_main(void *arg)
+{
+    ww_asker *a = (ww_asker *)arg;
+    u32 pages[16];
+    mg_mem_written_pages(a->p, 16 * MG_PAGE, pages, 16, false);
+    mg_atomic_xchg(&a->done, 1);
+}
+
+static void test_write_watch_stopped(void)
+{
+    const size_t size = 16 * MG_PAGE;
+    ww_toucher w;
+    mg_thread *th;
+    int k, waited = 0, stuck = 0;
+    memset(&w, 0, sizeof(w));
+    w.p = (u8 *)mg_mem_alloc_watched(size);
+    if (!w.p) return;
+    say("memory: the write watch asked while a thread stopped in the middle of its writes and watches");
+    th = mg_thread_start(ww_touch_main, &w, (size_t)64 << 10, "watch toucher");
+    CHECK(th != NULL);
+    if (!th) {
+        mg_mem_release(w.p, size);
+        return;
+    }
+    while (w.rounds < 100 && waited++ < 2000) mg_sleep_ns(1000000);
+    for (k = 0; k < 200 && !stuck; k++) {
+        mg_thread_regs regs;
+        ww_asker a;
+        mg_thread *ask;
+        u64 until;
+        if (!mg_thread_suspend(th, &regs)) continue;
+        memset(&a, 0, sizeof(a));
+        a.p = w.p;
+        ask = mg_thread_start(ww_ask_main, &a, (size_t)64 << 10, "watch asker");
+        until = mg_time_monotonic_ns() + 2000000000ull;
+        while (ask && !a.done && mg_time_monotonic_ns() < until) mg_sleep_ns(200000);
+        if (ask && !a.done) stuck = k + 1;
+        mg_thread_resume(th);
+        if (ask) mg_thread_join(ask);
+    }
+    if (stuck) say("  the asker waited 2 s for the lock of a stopped thread, at stop %d", stuck);
+    CHECK(!stuck);
+    say("  %d stops, the writer %u rounds", k, (unsigned)w.rounds);
+    w.stop = 1;
+    mg_thread_join(th);
+    mg_mem_release(w.p, size);
+}
+
 static void test_write_watch(const char *scratch)
 {
     const size_t size = 16 * MG_PAGE;
@@ -194,6 +271,27 @@ static void test_write_watch(const char *scratch)
     p[15 * MG_PAGE + MG_PAGE - 1] = 4;
     n = mg_mem_written_pages(p, size, pages, 16, false);
     CHECK(n == 1 && pages[0] == 15);
+    /*
+     * The watch let go (mg_mem_watch_open): where it is made of page protection every page but a decommitted one is writable
+     * and written now; where stores cost nothing (Windows) it is as it was. Started again, it notes the next store.
+     */
+    say("memory: the write watch let go until it is started again, a decommitted page left so");
+    CHECK(mg_mem_decommit(p + 7 * MG_PAGE, MG_PAGE));
+    mg_mem_watch_open(p, size);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 1 || n == 15);
+    if (n == 15) {
+        int k;
+        for (k = 0; k < 15; k++) CHECK(pages[k] == (u32)(k < 7 ? k : k + 1));
+    }
+    p[5 * MG_PAGE] = 5;
+    CHECK(p[3 * MG_PAGE + 17] == 1 && p[15 * MG_PAGE + MG_PAGE - 1] == 4);
+    mg_mem_written_pages(p, size, pages, 16, true);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 0);
+    p[2 * MG_PAGE + 1] = 6;
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 1 && pages[0] == 2);
     mg_mem_release(p, size);
     free(path);
 }
@@ -14325,7 +14423,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("fault_races_apart", test_fault_races_apart());
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
-    GROUP("write_watch", test_write_watch(scratch));
+    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped());
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));

@@ -1438,6 +1438,8 @@ void mg_dvm_gc_has_fields(mg_jobj *o);
 void mg_dvm_gc_fields_gone(mg_jobj *o);
 bool mg_dvm_heap_watched(void);
 void mg_dvm_heap_watch_restart(void);
+/* The watch let go until it is next started again, every page taken for written: before a sweep (mg_mem_watch_open). With the heap's lock held. */
+void mg_dvm_heap_watch_open(void);
 u32 mg_dvm_heap_each_written(void (*fn)(void *o));
 /* The same an arena at a time, for the collector's threads to share (mg_dvm_heap.c); how many pages. */
 u32 mg_dvm_heap_arenas(void);
