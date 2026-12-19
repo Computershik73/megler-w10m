@@ -2046,6 +2046,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     mg_dvm_unlock();
     /* The others go on; the heap stays locked while what nothing reached is freed, so nothing is made meanwhile. */
     if (ok && sweep) {
+        mg_dvm_heap_watch_open();
         out->sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &out->freed_objects, &out->freed_bytes);
         t3 = mg_time_monotonic_ns();
         out->sweep_ns = t3 - t2;
@@ -3164,6 +3165,8 @@ static void collect_alongside(void)
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
+    /* The written pages were looked at: the watch let go until the next collection, before the sweep writes the heap over. */
+    mg_dvm_heap_watch_open();
     g_soft_kept = false;
     /* The phantom references, the threads running, before the sweep and while the marks stand (phantoms_cleared). */
     if (phantoms_after) phantoms_cleared(true);

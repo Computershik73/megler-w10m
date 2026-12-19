@@ -624,19 +624,45 @@ static pthread_mutex_t g_watch_mx = PTHREAD_MUTEX_INITIALIZER;
 #define WCLR(a, i) ((a)[(i) >> 5] &= ~(1u << ((i) & 31)))
 
 /*
+ * The signals a thread holds back while it has the watch's lock: every one, the collector's stop among them. On 32-bit
+ * bionic before API 28 sigset_t is 32 bits and pthread_sigmask holds back none of the real-time signals past it -- the
+ * stop's (SUSPEND_SIGNAL, bionic's SIGRTMIN being 35) among them: a thread was stopped holding the lock, and the
+ * collector's helpers, asking for the written pages at the second stop, waited for it until the stop's watch gave the
+ * stop up 5 s later, the app standing still (VK starting on the Xperia Z Ultra, every other start). There the kernel's
+ * own mask of 64 signals is set (rt_sigprocmask).
+ */
+#if defined(__BIONIC__) && !defined(__LP64__)
+typedef struct { unsigned long w[2]; } watch_mask;
+static void watch_mask_block(watch_mask *old)
+{
+    watch_mask all;
+    all.w[0] = all.w[1] = ~0ul;
+    syscall(__NR_rt_sigprocmask, SIG_BLOCK, &all, old, sizeof(all));
+}
+static void watch_mask_set(const watch_mask *old) { syscall(__NR_rt_sigprocmask, SIG_SETMASK, old, NULL, sizeof(*old)); }
+#else
+typedef sigset_t watch_mask;
+static void watch_mask_block(watch_mask *old)
+{
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, old);
+}
+static void watch_mask_set(const watch_mask *old) { pthread_sigmask(SIG_SETMASK, old, NULL); }
+#endif
+
+/*
  * Signals blocked only once the lock is had: a thread that waits for it stays open to the collector's stop meanwhile (with
  * them blocked while it waited, a stop of Play Store's waited 445 ms for one). Tried with them blocked, and if it is held,
  * let go and waited for a little.
  */
-static void watch_lock(sigset_t *old)
+static void watch_lock(watch_mask *old)
 {
-    sigset_t all;
     int tries = 0;
-    sigfillset(&all);
     for (;;) {
-        pthread_sigmask(SIG_BLOCK, &all, old);
+        watch_mask_block(old);
         if (pthread_mutex_trylock(&g_watch_mx) == 0) return;
-        pthread_sigmask(SIG_SETMASK, old, NULL);
+        watch_mask_set(old);
         /* (Never the lock itself with signals open: a thread stopped holding it would stop the collector.) */
         if (++tries < 20) {
             sched_yield();
@@ -647,10 +673,10 @@ static void watch_lock(sigset_t *old)
     }
 }
 
-static void watch_unlock(const sigset_t *old)
+static void watch_unlock(const watch_mask *old)
 {
     pthread_mutex_unlock(&g_watch_mx);
-    pthread_sigmask(SIG_SETMASK, old, NULL);
+    watch_mask_set(old);
 }
 
 /* The region holding p (unlocked: looked at again under the lock before use). */
@@ -697,7 +723,7 @@ static bool watch_overlaps(const void *p, size_t size)
 /* What the system is about to write into: its watched pages not yet written opened, as a store there would. */
 static void watch_system_write(void *p, size_t size)
 {
-    sigset_t old;
+    watch_mask old;
     i32 i, n;
     const u8 *a = (const u8 *)p, *e = a + size;
     if (!g_nwatched || !size || !watch_overlaps(p, size)) return;
@@ -725,11 +751,29 @@ static void watch_system_write(void *p, size_t size)
     watch_unlock(&old);
 }
 
+/* Under the lock: every read-only run of pages [k0, k1) of `r` made writable and written, each run one mprotect (a mapping). */
+static void watch_open_locked(watch_region *r, size_t k0, size_t k1)
+{
+    size_t k, run;
+    for (k = k0; k < k1;) {
+        if (!WBIT(r->ro, k)) {
+            k++;
+            continue;
+        }
+        for (run = k; k < k1 && WBIT(r->ro, k); k++) {}
+        if (mprotect(r->base + run * MG_PAGE, (k - run) * MG_PAGE, PROT_READ | PROT_WRITE) == 0)
+            for (; run < k; run++) {
+                WCLR(r->ro, run);
+                WSET(r->written, run);
+            }
+    }
+}
+
 /* A fault at `a`: a store into a watched page not yet written -- noted, the page made writable, the store done again. */
 static bool watch_fault(mg_addr a)
 {
     watch_region *r = watch_find((const void *)a);
-    sigset_t old;
+    watch_mask old;
     bool done = false;
     if (!r) return false;
     watch_lock(&old);
@@ -746,19 +790,7 @@ static bool watch_fault(mg_addr a)
                  * read-only ones takes two. Every read-only run of the region is opened instead, each a whole mapping,
                  * which merges them, and taken for written: the collector looks at them all, and nothing is missed.)
                  */
-                size_t j, run, pages = r->size / MG_PAGE;
-                for (j = 0; j < pages;) {
-                    if (!WBIT(r->ro, j)) {
-                        j++;
-                        continue;
-                    }
-                    for (run = j; j < pages && WBIT(r->ro, j); j++) {}
-                    if (mprotect(r->base + run * MG_PAGE, (j - run) * MG_PAGE, PROT_READ | PROT_WRITE) == 0)
-                        for (; run < j; run++) {
-                            WCLR(r->ro, run);
-                            WSET(r->written, run);
-                        }
-                }
+                watch_open_locked(r, 0, r->size / MG_PAGE);
                 done = !WBIT(r->ro, k);
             }
         } else {
@@ -772,7 +804,7 @@ static bool watch_fault(mg_addr a)
 
 static void watch_forget(void *p)
 {
-    sigset_t old;
+    watch_mask old;
     i32 i;
     if (!g_nwatched) return;
     watch_lock(&old);
@@ -793,7 +825,7 @@ bool mg_mem_commit(void *p, size_t size, int prot)
     exec_abilities_once();
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
-        sigset_t old;
+        watch_mask old;
         bool ok;
         watch_lock(&old);
         ok = mprotect(p, size, prot_of(prot)) == 0;
@@ -817,7 +849,7 @@ bool mg_mem_decommit(void *p, size_t size)
     void *q;
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
-        sigset_t old;
+        watch_mask old;
         watch_lock(&old);
         q = mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
         if (q != MAP_FAILED) watch_mark_locked(p, size, false);
@@ -904,7 +936,7 @@ void *mg_mem_alloc_watched(size_t size)
 #if MG_WATCH_BY_PROTECTION
     size_t pages = size / MG_PAGE, words = (pages + 31) / 32;
     u32 *written, *ro;
-    sigset_t old;
+    watch_mask old;
     i32 i;
     void *p;
     if (!size || size % MG_PAGE) return NULL;
@@ -962,7 +994,7 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
 #if MG_WATCH_BY_PROTECTION
     watch_region *r = g_nwatched ? watch_find(p) : NULL;
-    sigset_t old;
+    watch_mask old;
     size_t k, k0, k1, run;
     int n = 0;
     if (!r) return -1;
@@ -1001,6 +1033,31 @@ int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
     (void)max;
     (void)reset;
     return -1;
+#endif
+}
+
+/*
+ * The watch let go: the read-only pages of [p, p + size) made writable and written, a run at a time. VK's sweeps on the
+ * Xperia Z Ultra wrote some 35,000 pages of its 140 MB heap, each a fault, two changes of the signal mask and an mprotect
+ * that split a mapping, the four sweepers taking turns on the watch's lock and the kernel's: 0.5 s with the heap locked,
+ * the app's threads waiting for it to make anything -- ExoPlayer's among them, and its track of 250 ms ran dry: a gap in
+ * the music at every collection.
+ */
+void mg_mem_watch_open(void *p, size_t size)
+{
+#if MG_WATCH_BY_PROTECTION
+    watch_region *r = g_nwatched ? watch_find(p) : NULL;
+    watch_mask old;
+    if (!r) return;
+    watch_lock(&old);
+    if (r->base && (u8 *)p >= r->base && (u8 *)p + size <= r->base + r->size) {
+        const size_t k0 = (size_t)((u8 *)p - r->base) / MG_PAGE;
+        watch_open_locked(r, k0, k0 + (size + MG_PAGE - 1) / MG_PAGE);
+    }
+    watch_unlock(&old);
+#else
+    (void)p;
+    (void)size;
 #endif
 }
 

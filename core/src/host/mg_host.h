@@ -125,6 +125,15 @@ MG_HOSTAPI u32 mg_host_last_error(void);
  */
 MG_HOSTAPI int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset);
 /*
+ * The watch of watched [p, p + size) let go until it is next started again (mg_mem_written_pages' reset): every page taken
+ * for written, and a store no longer costs anything to note. Where a watch is made of page protection (QNX, Android) each
+ * first store into a page after the watch was started again faults into the host and changes the page's protection; nobody
+ * asks what was written between the collector's second stop and its next first one, so the collector lets go of the watch
+ * there, before its sweep, which writes nearly every page of the heap. Nothing where a store into a watched page costs
+ * nothing (Windows' MEM_WRITE_WATCH).
+ */
+MG_HOSTAPI void mg_mem_watch_open(void *p, size_t size);
+/*
  * Every processor that runs a thread of this process made to finish the stores it has under way (Windows'
  * FlushProcessWriteBuffers): a store a thread made before a watch was started again, still on its way to memory then, is
  * seen by whoever reads after this. False where the host has no such call (nothing was done).
