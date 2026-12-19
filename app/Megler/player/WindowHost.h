@@ -207,6 +207,9 @@ private:
     /// Before a Present: whether the graphics processor has finished the picture before (counted), and then the marker
     /// for the next one to ask about (markShown), which the Present hands over with the picture.
     void checkGpu();
+    /// A Present failed with `hr`: where that says the device is lost, GfxHost is told of its own device, and this class's
+    /// own is made again for the next picture (checkDevice).
+    void deviceFailed(HRESULT hr);
     void markShown();
     /// From `from`, or the target when null.
     void writeScreenshot(const std::wstring& path, ID3D11Texture2D* from = nullptr);
@@ -231,8 +234,12 @@ private:
     void showTarget();
     ID3D11Texture2D* backTarget(int width, int height, int* age);
     void showBackBuffer();
-    /// The device was GfxHost's and is lost: everything made on it goes, and the next picture makes a device of this class's own.
-    void leaveLostDevice();
+    /// Before a Java app's picture: the device its swap chain is on let go of where it is gone -- GfxHost's lost, or replaced by
+    /// a new one (GfxHost::deviceGeneration), or this class's own lost (a Present said so) -- for the picture to make one again.
+    void checkDevice();
+    /// Everything made on the device goes (`line` says why, in the log), and the next picture makes a device again
+    /// (makeOwnDevice): GfxHost's where it draws on the graphics processor, else one of this class's own.
+    void leaveDevice(const char* line);
     struct DeviceLock;
 
     winrt::Windows::UI::Xaml::Controls::SwapChainPanel panel_{nullptr};
@@ -291,6 +298,8 @@ private:
     int flippedWidth_ = 0, flippedHeight_ = 0;
     bool flippedStale_ = false;             // GfxHost drew into the texture since: flipped_ is not the picture any more
     bool sharedDevice_ = false;             // the device is GfxHost's: its context is used under Direct2D's lock
+    unsigned gfxGeneration_ = 0;            // ... and which of GfxHost's (GfxHost::deviceGeneration)
+    std::atomic<bool> deviceGone_{false};   // a Present on this class's own device said the device was lost
     uint64_t picturesDropped_ = 0;
 
     // GfxHost's pictures straight into the back buffer (backTarget).

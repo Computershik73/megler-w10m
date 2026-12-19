@@ -787,6 +787,10 @@ MG_HOSTAPI const megler_gfx_host *mg_gfx_windows_host(void (MEGLER_CB *line)(con
 MG_HOSTAPI void mg_gfx_windows_counts(char *out, size_t size);
 MG_HOSTAPI int mg_gfx_windows_on_gpu(void);
 MG_HOSTAPI void mg_gfx_windows_lose_device(void);
+MG_HOSTAPI void mg_gfx_windows_recovery_delays(unsigned unit_ms);
+MG_HOSTAPI unsigned mg_gfx_windows_generation(void);
+MG_HOSTAPI int mg_gfx_windows_gave_up(void);
+MG_HOSTAPI int mg_gfx_windows_check_recovery(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_present(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_gl(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_canvas(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
@@ -805,21 +809,31 @@ static int gfx_loss_pixel(const u32 *px, int x, int y, u32 want, const char *wha
 
 /*
  * The graphics processor's device lost under canvases that are in use, which
- * a phone does when its driver resets: the memory keeps what the last flush
- * put there, a canvas draws on in memory, a layer that was open is put on at
- * its restore with what was drawn into it after the loss, and a shader and a
- * bitmap made before the loss still draw. Last in a run: the loss is for good.
+ * a phone does when its driver resets, and made again (GfxHost.h, "A lost
+ * device"): the memory keeps what the last flush put there, a canvas whose
+ * layer was open draws on in memory and the layer is put on at its restore
+ * with what was drawn into it after the loss, and from its next call with no
+ * layer open the canvas is drawn on the new device, made at once at the first
+ * call after the loss; a shader and a bitmap made before the loss still draw.
+ * Then losses in a row, each soon after the device was made: the next device
+ * is made only after a wait that grows (1, 4, 16 units), and the fifth loss in
+ * a row gives the graphics processor up -- drawn in memory for good, a canvas
+ * made after it too. Last in a run: the loss is for good then.
  */
 static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
 {
     static const u32 two[2] = { 0xFF00FF00u, 0xFF00FF00u };
     static const float ends[2] = { 0, 1 };
-    static u32 px[32 * 32], picture[4 * 4], later[32 * 32];
+    static const unsigned waits[3] = { 1, 4, 16 };
+    static const char *const nth[3] = { "2nd", "3rd", "4th" };
+    enum { UNIT_MS = 40 };
+    static u32 px[32 * 32], picture[4 * 4], later[32 * 32], small[4 * 4];
     megler_gfx_paint p;
     megler_gfx_image image;
-    void *cv, *after, *shader;
+    void *cv, *after, *shader, *touch;
     float src[4] = { 0, 0, 4, 4 }, dst[4] = { 24, 24, 28, 28 }, corner[4] = { 28, 28, 32, 32 };
-    int failed = 0, i;
+    unsigned generation;
+    int failed = 0, i, waited_right = 1, made_right = 1;
     memset(&p, 0, sizeof(p));
     p.color = 0xFFFF0000u;
     p.miter_limit = 4;
@@ -834,7 +848,9 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     image.stride = 16;
     image.id = 0x7FFFFFF0u;
     image.version = 1;
-    printf("  the graphics processor's device lost under a canvas in use\n");
+    printf("  the graphics processor's device lost under a canvas in use, and made again\n");
+    /* (The waits in units of 40 ms, and the losses in a row counted from none: the check before this one lost the device too.) */
+    mg_gfx_windows_recovery_delays(UNIT_MS);
     cv = h->canvas_new(h->user, px, 32, 32, 128);
     if (!cv) {
         printf("  FAIL: no canvas\n");
@@ -848,6 +864,7 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     h->flush(h->user, cv);
     h->save_layer(h->user, cv, NULL, 255, MEGLER_GFX_BLEND_SRC_OVER);
     h->draw_rect(h->user, cv, 16, 16, 24, 24, &p, NULL);
+    generation = mg_gfx_windows_generation();
     mg_gfx_windows_lose_device();
     p.color = 0xFF0000FFu;
     h->draw_rect(h->user, cv, 16, 0, 32, 8, &p, NULL);
@@ -861,23 +878,55 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     failed += gfx_loss_pixel(px, 20, 4, 0xFF0000FFu, "what was drawn into the open layer after the loss");
     failed += gfx_loss_pixel(px, 20, 10, 0xFF00FF00u, "a shader made before the loss");
     failed += gfx_loss_pixel(px, 20, 30, 0xFFFFFFFFu, "the background");
+    if (mg_gfx_windows_generation() != generation + 1 || !mg_gfx_windows_on_gpu()) {
+        printf("  FAIL after the device was lost: no new device was made at the next call (devices %u, then %u)\n", generation, mg_gfx_windows_generation());
+        failed++;
+    }
     h->canvas_free(h->user, cv);
     h->shader_free(h->user, shader);
-    /* A canvas made after the loss draws in memory from the start. */
+    /* Losses in a row, each soon after its device was made: the next device only after its wait, which grows. */
+    touch = h->canvas_new(h->user, small, 4, 4, 16);
+    for (i = 0; touch && i < 3; i++) {
+        unsigned was = mg_gfx_windows_generation();
+        mg_gfx_windows_lose_device();
+        h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        if (mg_gfx_windows_generation() != was || mg_gfx_windows_on_gpu()) {
+            printf("  FAIL: the device lost the %s time in a row was made again before its wait of %u ms\n", nth[i], waits[i] * UNIT_MS);
+            waited_right = 0;
+        }
+        mg_sleep_ns((u64)(waits[i] * UNIT_MS + 60) * 1000000u);
+        h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        if (mg_gfx_windows_generation() != was + 1 || !mg_gfx_windows_on_gpu()) {
+            printf("  FAIL: the device lost the %s time in a row was not made again after its wait of %u ms\n", nth[i], waits[i] * UNIT_MS);
+            made_right = 0;
+        }
+    }
+    failed += !waited_right + !made_right + !touch;
+    /* The fifth in a row: given up, for good. */
+    generation = mg_gfx_windows_generation();
+    mg_gfx_windows_lose_device();
+    mg_sleep_ns((u64)(20 * UNIT_MS) * 1000000u);
+    if (touch) h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+    if (!mg_gfx_windows_gave_up() || mg_gfx_windows_on_gpu() || mg_gfx_windows_generation() != generation) {
+        printf("  FAIL: the fifth loss in a row did not give the graphics processor up (devices %u, then %u)\n", generation, mg_gfx_windows_generation());
+        failed++;
+    }
+    if (touch) h->canvas_free(h->user, touch);
+    /* A canvas made after that draws in memory from the start. */
     after = h->canvas_new(h->user, later, 32, 32, 128);
     if (after) {
         h->draw_color(h->user, after, 0xFF102030u, MEGLER_GFX_BLEND_SRC);
         h->draw_rect(h->user, after, 8, 8, 16, 16, &p, NULL);
         h->flush(h->user, after);
-        failed += gfx_loss_pixel(later, 10, 10, 0xFF0000FFu, "a canvas made after the loss");
+        failed += gfx_loss_pixel(later, 10, 10, 0xFF0000FFu, "a canvas made after the graphics processor was given up");
         failed += gfx_loss_pixel(later, 2, 2, 0xFF102030u, "its background");
         h->canvas_free(h->user, after);
     } else {
-        printf("  FAIL: no canvas after the device was lost\n");
+        printf("  FAIL: no canvas after the graphics processor was given up\n");
         failed++;
     }
     h->bitmap_gone(h->user, image.id);
-    *checks += 9;
+    *checks += 13;
     return failed;
 }
 #endif
@@ -906,6 +955,7 @@ static int gfx_windows_mode(int argc, char **argv)
         failed += mg_gfx_windows_check_gl(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_video(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_texture_9_3(config.host, print_line, &checks);
+        failed += mg_gfx_windows_check_recovery(config.host, print_line, &checks);
         failed += gfx_windows_loss(config.host, &checks);
     } else if (config.host->present) {
         /* Drawn in memory there is no picture of the shell's own to show: the layer is told no, and flushes as before. */
@@ -1042,6 +1092,15 @@ static void media_sound_check(const char *dir, const char *file, int *checks, in
 }
 #endif
 
+#if defined(MG_CODEC_WINDOWS) && defined(MG_GFX_WINDOWS)
+/* The graphics processor's device taken as lost, each loss the first of a row, so that the next call makes a new one at once. */
+static void codec_lose_device(void)
+{
+    mg_gfx_windows_recovery_delays(1000);
+    mg_gfx_windows_lose_device();
+}
+#endif
+
 static int codec_windows_mode(int argc, char **argv)
 {
 #ifdef MG_CODEC_WINDOWS
@@ -1075,6 +1134,8 @@ static int codec_windows_mode(int argc, char **argv)
         if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_run(argv[2], mg_codec_windows_host(), gfx, NULL, NULL, &checks);
         else printf("  (no graphics processor to draw on here: pictures decoded on it are not tried)\n");
         if (argc >= 5 && mg_gfx_windows_on_gpu()) failed += mg_codec_speed_run(argv[4], mg_codec_windows_host(), NULL, NULL, &checks);
+        /* And its device lost and made again under the decoders (GfxHost.h, "A lost device"): last, as the losses change the device. */
+        if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_lost_run(argv[2], mg_codec_windows_host(), gfx, codec_lose_device, NULL, NULL, &checks);
     }
 #endif
     /* A decoder that does not come back from a call (the phone's HEVCVideoExtension did not, from its first sample): the

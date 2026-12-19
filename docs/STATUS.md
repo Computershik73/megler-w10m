@@ -1059,6 +1059,21 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   for the window. Not yet seen on the phone: 0.1.0.203's window path and
   0.1.0.205's GL composition.
 
+  **A lost device made again** (2026-12-20; docs/ARCHITECTURE.md, "A lost
+  device is made again"): after the HP Elite x3 lost its device under TikTok
+  Lite (0.1.0.933, `DXGI_ERROR_DEVICE_HUNG`), the app was drawn in memory and
+  every H.265 decoder after refused the dead device for half an hour. Now the
+  shell makes a new device at the next call of a canvas, the canvases, the
+  window's swap chain and the decoders move to it, and a device lost again and
+  again is given up on after four tries in a row with growing waits. On the PC
+  (`tools/build-tests.sh win`, the loss taken by a test's hook): the canvases,
+  the window composed with an OpenGL ES view's frame, a video's picture, the
+  window host's swap chain (memory's way while lost, back on the new device
+  after) and the decoders (moved at a sample, at a flush, a new one) all on the
+  new device, on the RTX 3090 and on WARP. Not yet seen on the phone: a real
+  device loss cannot be made on the PC, and ANGLE's own lost device is not made
+  again (its display stays lost until it is terminated).
+
   Four faults found on the way were the framework's own, each fixed in a copy
   of one file under `core/framework-overlay` (the framework's own files in
   `core/framework` have them still): a list that no longer answers a finger once its Activity has been

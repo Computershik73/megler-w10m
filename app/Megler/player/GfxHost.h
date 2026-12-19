@@ -119,11 +119,25 @@
 // (CoIncrementMTAUsage), and a thread that never initialised COM is then in
 // it.
 //
-// A device that is lost (DXGI_ERROR_DEVICE_REMOVED, D2DERR_RECREATE_TARGET)
-// is said once in the log, and from then on everything is drawn in memory:
-// a canvas goes over to it at its next call, keeping what its last flush
-// put into the memory (what was drawn since is lost, as Android loses a
-// window's drawing with its surface).
+// A lost device. A device that is lost (DXGI_ERROR_DEVICE_REMOVED,
+// DXGI_ERROR_DEVICE_HUNG, D2DERR_RECREATE_TARGET) is said once in the log,
+// and everything is drawn in memory until a new one is made: a canvas goes
+// over to memory at its next call, keeping what its last flush put into the
+// memory (what was drawn since is lost, as Android loses a window's drawing
+// with its surface). The next call of any canvas after that makes a new
+// device -- at once after the first loss, the others drawing in memory
+// meanwhile -- and every canvas comes back to it at its next call with no
+// layer open, the memory going up before its next drawing; what was kept on
+// the lost device (bitmaps, shadows, a shader's brushes, the window's
+// composition, the pictures kept for views) is made again on the new one as
+// it is next drawn. The window host and the decoders see the device change
+// by deviceGeneration and move to it themselves. A device lost again soon
+// after it was made is made again after a wait that grows (1, 4, 16 s), and
+// after the fourth such loss in a row, or a loss after eight devices made
+// again in a run, everything is drawn in memory for good, said in the log:
+// a device that hangs the graphics processor again and again is not made
+// without end. A lost device is kept, what this file kept of it let go of,
+// for whatever still holds an object of it.
 //
 // d2d1.dll and dwrite.dll are delay-loaded (tools/build-appx.sh) and first
 // called under a guard, so a device without one gets a sentence in the log
@@ -178,8 +192,24 @@ public:
     void setCopying(bool copying);
 
     /// For a test: the graphics processor's device is taken as lost from
-    /// now on, as if Direct3D had said DXGI_ERROR_DEVICE_REMOVED.
+    /// now on, as if Direct3D had said DXGI_ERROR_DEVICE_REMOVED; a new one
+    /// is made as for a real loss ("A lost device" above).
     void loseDevice();
+    /// For a test: the waits between tries at a new device after losses in
+    /// a row are in units of this many milliseconds (1000 by default), and
+    /// the losses in a row are counted from none again.
+    void setRecoveryDelays(unsigned unitMs);
+    /// Which device canvases are drawn with: 1 for the first, one more for
+    /// each made after a loss; 0 before the first and where there is none.
+    /// While the device is lost it is the lost one's (device() is null).
+    /// What made something on device() makes it again once this changes.
+    unsigned deviceGeneration();
+    /// Something of the window host's or the decoders' on device() failed
+    /// with `hr` (`what`, for the log): the device is taken as lost where it
+    /// says it is gone (GetDeviceRemovedReason) or the result is one of a
+    /// device gone, as Direct2D's own failures are. Nothing for another
+    /// device than device().
+    void deviceFailed(const char* what, long hr, ID3D11Device* on);
     /// The flag gfx-profile: every call timed, the drawing flushed after each one, and the calls by their time in the log
     /// every five seconds (GfxHost.cpp, "The calls profiled"). The drawing is slower meanwhile.
     void setProfiling(bool on);
@@ -227,9 +257,11 @@ public:
     void releaseWindowBack();
 
     /// The Direct3D device canvases are drawn on: null while they are drawn
-    /// in memory, before the first drawing, and once the device is lost. A
+    /// in memory, before the first drawing, and while the device is lost. A
     /// window host makes its swap chain on it, to be handed pictures there.
-    /// It lives as long as the process.
+    /// Another one once a lost one is replaced (deviceGeneration); a device
+    /// is never freed, so a pointer to it stays good, but whoever keeps it
+    /// takes a reference of its own.
     ID3D11Device* device();
     /// Direct2D's lock on that device (ID2D1Multithread), which whoever
     /// else uses the device's immediate context holds meanwhile. It nests.
@@ -302,7 +334,9 @@ public:
         bool copying = false;      // canvases are copied in and out
         // On the graphics processor:
         bool gpu = false;          // canvases are made there
-        bool gpuLost = false;      // ... and the device has been lost since
+        bool gpuLost = false;      // ... and the device is lost now (a new one not yet made)
+        bool gaveUp = false;       // ... lost too often: drawn in memory for good
+        unsigned generation = 0;   // which device (deviceGeneration)
         uint64_t uploads = 0;      // times memory was uploaded to a canvas's picture
         uint64_t readBacks = 0;    // ... and read back from it
         uint64_t windowReadBacks = 0; // ... of them, from a canvas whose pictures are shown without the memory

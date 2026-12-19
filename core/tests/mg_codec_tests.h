@@ -29,6 +29,15 @@ MEGLER_API int mg_codec_tests_run(const char *streams, const struct megler_codec
  */
 int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
                      int *checks);
+/*
+ * The same with the graphics processor's device lost between the decodes, and made again (`lose` takes it as lost; the next
+ * call of a canvas makes the new one): a decoder whose device was lost moves to the new device at its next sample, and at
+ * a flush; a decoder opened after is on the new one; every picture of each decode of avc.mgau is on the graphics processor,
+ * shown from there by the new device's canvas and read back right. (On the lost device a picture is not shown: the shell
+ * refuses it.)
+ */
+int mg_codec_gpu_lost_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, void (*lose)(void), mg_test_sink sink,
+                          void *user, int *checks);
 /* Only the tests of H.265, Main and Main 10 (`how` says in their names what is different about the host this time). */
 int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host *host, const char *how, mg_test_sink sink, void *user, int *checks);
 

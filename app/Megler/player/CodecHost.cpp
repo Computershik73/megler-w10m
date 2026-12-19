@@ -262,8 +262,12 @@ std::string subtypeName(const GUID& g) {
 /// a picture from there (GfxHost::showVideoFrame); only where an app wants it in memory is it read back (read_picture).
 /// The device's immediate context is Direct2D's too: every call that may use it is made under GfxHost's lock, and the
 /// device is multithread-protected for what the decoder does on threads of its own.
+/// One for each of GfxHost's devices (GfxHost::deviceGeneration): a lost one is replaced by a new one (GfxHost.h, "A lost
+/// device"), and so is this, with a device manager of its own; a decoder keeps the one it was set up with (Codec::video)
+/// and moves to the new one (Codec::move), a picture the one it was made on.
 struct GpuVideo {
     bool ok = false;
+    unsigned generation = 0;            // which of GfxHost's devices it is on
     std::string described;              // for the log: where, or why not
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> immediate;
@@ -295,49 +299,70 @@ uint64_t nowNs() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-/// Made the first time a picture decoder asks after the app's first drawing (GfxHost has its device, or knows it has none,
-/// from then on); a decoder asked for before that decodes in software, and the next one asks again. Said once in the log.
-GpuVideo& gpuVideo() {
-    static GpuVideo* const g = new GpuVideo(); // never destroyed: decoders may outlive everything else
+/// The pictures' way on GfxHost's device as it is now: made the first time a picture decoder asks after the app's first
+/// drawing (GfxHost has its device, or knows it has none, from then on), and again for each new device GfxHost makes after
+/// a loss. Null before the first drawing, and while the device is lost and a new one is being made: a decoder made then
+/// decodes in software, and the next one asks again. Said in the log once for each device.
+std::shared_ptr<GpuVideo> gpuVideo() {
     static std::mutex mutex;
-    static std::atomic<bool> settled{false};
-    if (settled.load(std::memory_order_acquire)) return *g;
+    static std::shared_ptr<GpuVideo>* const current = new std::shared_ptr<GpuVideo>(); // never destroyed: decoders may outlive everything else
     std::lock_guard<std::mutex> lock(mutex);
-    if (settled.load(std::memory_order_relaxed)) return *g;
-    {
-        GfxHost& gfx = GfxHost::shared();
-        ID3D11Device* device = gfx.device();
-        if (!device && gpuWanted() && !gfx.counts().started) return *g; // (no drawing yet: asked again by the next decoder)
-        if (!gpuWanted()) {
-            g->described = "not asked for (the flag codec-no-gpu)";
-        } else if (!device) {
-            g->described = "no graphics processor's device (the views are drawn in memory)";
-        } else if (!gfx.videoSupport()) {
-            g->described = "the device has no video interfaces";
-        } else {
-            g->device.copy_from(device);
-            g->device->GetImmediateContext(g->immediate.put());
-            g->level = g->device->GetFeatureLevel();
-            g->video = g->device.try_as<ID3D11VideoDevice>();
-            g->videoContext = g->immediate.try_as<ID3D11VideoContext>();
-            UINT token = 0;
-            HRESULT hr = g->video && g->videoContext ? MFCreateDXGIDeviceManager(&token, g->manager.put()) : E_NOINTERFACE;
-            if (SUCCEEDED(hr)) {
-                if (auto mt = g->device.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
-                hr = g->manager->ResetDevice(g->device.get(), token);
-            }
-            if (FAILED(hr)) {
-                g->described = format("the device's video interfaces cannot be had (0x%08X)", unsigned(hr));
-                g->manager = nullptr;
-            } else {
-                g->ok = true;
-                g->described = format("on the graphics processor (DXVA, feature level %d_%d), shown from there", int(g->level) >> 12, (int(g->level) >> 8) & 15);
-            }
-        }
-        shellLog::write("codec: pictures are decoded " + std::string(g->ok ? "" : "in software: ") + g->described);
+    GfxHost& gfx = GfxHost::shared();
+    const unsigned generation = gfx.deviceGeneration();
+    ID3D11Device* device = gfx.device();
+    if (*current && (*current)->generation == generation && (!(*current)->ok || device)) return *current;
+    if (gpuWanted() && !device) {
+        const GfxHost::Counts counts = gfx.counts();
+        if (!counts.started) return nullptr; // (no drawing yet: asked again by the next decoder)
+        if (counts.gpu && counts.gpuLost && !counts.gaveUp) return nullptr; // (a new device is being made: asked again)
     }
-    settled.store(true, std::memory_order_release);
-    return *g;
+    auto g = std::make_shared<GpuVideo>();
+    g->generation = generation;
+    if (!gpuWanted()) {
+        g->described = "not asked for (the flag codec-no-gpu)";
+    } else if (!device) {
+        g->described = "no graphics processor's device (the views are drawn in memory)";
+    } else if (!gfx.videoSupport()) {
+        g->described = "the device has no video interfaces";
+    } else {
+        g->device.copy_from(device);
+        g->device->GetImmediateContext(g->immediate.put());
+        g->level = g->device->GetFeatureLevel();
+        g->video = g->device.try_as<ID3D11VideoDevice>();
+        g->videoContext = g->immediate.try_as<ID3D11VideoContext>();
+        UINT token = 0;
+        HRESULT hr = g->video && g->videoContext ? MFCreateDXGIDeviceManager(&token, g->manager.put()) : E_NOINTERFACE;
+        if (SUCCEEDED(hr)) {
+            if (auto mt = g->device.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
+            hr = g->manager->ResetDevice(g->device.get(), token);
+        }
+        if (FAILED(hr)) {
+            g->described = format("the device's video interfaces cannot be had (0x%08X)", unsigned(hr));
+            g->manager = nullptr;
+        } else {
+            g->ok = true;
+            g->described = format("on the graphics processor (DXVA, feature level %d_%d), shown from there", int(g->level) >> 12, (int(g->level) >> 8) & 15);
+        }
+    }
+    const bool again = *current != nullptr;
+    if (!again || (*current)->ok != g->ok || g->ok)
+        shellLog::write(again && g->ok ? format("codec: the graphics processor's device was made again after a loss (device %u): pictures are decoded "
+                                                "there, by decoders made from now on and by those decoding now from their next sample",
+                                                generation)
+                                       : "codec: pictures are decoded " + std::string(g->ok ? "" : "in software: ") + g->described);
+    *current = g;
+    return g;
+}
+
+/// Whether GfxHost's device has gone from under what was set up with `video` (lost, or replaced by a new one).
+bool videoGone(const GpuVideo& video) {
+    GfxHost& gfx = GfxHost::shared();
+    return gfx.deviceGeneration() != video.generation || !gfx.device();
+}
+
+/// A call on `video`'s device failed with `hr`: GfxHost told, where that is the device lost (GfxHost::deviceFailed).
+void videoFailed(const GpuVideo* video, const char* what, HRESULT hr) {
+    if (video && video->device) GfxHost::shared().deviceFailed(what, long(hr), video->device.get());
 }
 
 /// GfxHost's lock on the device, held for whatever may use its immediate context; nothing where `on` is false.
@@ -473,9 +498,11 @@ struct GpuPool {
         winrt::com_ptr<ID3D11VideoProcessorOutputView> view; // made for the decoder's enumerator of that generation
         uint64_t madeFor = 0;
         HRESULT made = S_OK;                                 // CreateTexture2D's answer where no texture could be made
+        unsigned generation = 0;                             // the device of GfxHost's it is on (GpuVideo::generation)
     };
     std::mutex mutex;
     int width = 0, height = 0;
+    unsigned generation = 0;                 // the device of GfxHost's the kept textures are on (GpuVideo::generation)
     std::vector<Slot> free;
     winrt::com_ptr<ID3D11Texture2D> staging; // for read_picture, under GfxHost's lock
 
@@ -483,16 +510,19 @@ struct GpuPool {
 
     ~GpuPool() { gPictureBytes -= int64_t(free.size()) * bytes(width, height); }
 
-    /// A slot of width x height: a kept one, or a new texture; empty when none can be made.
-    Slot take(ID3D11Device* device, int w, int h) {
+    /// A slot of width x height on `video`'s device: a kept one, or a new texture; empty when none can be made.
+    Slot take(const GpuVideo& video, int w, int h) {
+        ID3D11Device* device = video.device.get();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (w != width || h != height) {
+            // (Those kept of another size, or on a device lost and replaced since, go.)
+            if (w != width || h != height || video.generation != generation) {
                 gPictureBytes -= int64_t(free.size()) * bytes(width, height);
                 free.clear();
                 staging = nullptr;
                 width = w;
                 height = h;
+                generation = video.generation;
             }
             if (!free.empty()) {
                 Slot s = std::move(free.back());
@@ -501,6 +531,7 @@ struct GpuPool {
             }
         }
         Slot s;
+        s.generation = video.generation;
         D3D11_TEXTURE2D_DESC desc = {};
         desc.Width = UINT(w);
         desc.Height = UINT(h);
@@ -521,7 +552,7 @@ struct GpuPool {
         D3D11_TEXTURE2D_DESC desc = {};
         s.texture->GetDesc(&desc);
         std::lock_guard<std::mutex> lock(mutex);
-        if (int(desc.Width) == width && int(desc.Height) == height && free.size() < 2) {
+        if (int(desc.Width) == width && int(desc.Height) == height && s.generation == generation && free.size() < 2) {
             free.push_back(std::move(s));
             return;
         }
@@ -541,6 +572,7 @@ struct CodecHost::Picture {
     std::vector<uint8_t> copy;
     std::shared_ptr<GpuPool> pool;
     GpuPool::Slot slot;
+    std::shared_ptr<GpuVideo> video; // the device its texture is on
     megler_codec_picture read = {}; // a picture on the graphics processor as read into `copy`
 
     ~Picture() {
@@ -569,6 +601,9 @@ struct CodecHost::Codec {
 
     // On the graphics processor (gpuVideo()): the decoder took the device, and what turns its pictures into colour there.
     bool gpu = false;
+    std::shared_ptr<GpuVideo> video; // the device it took (gpu), as GfxHost had it then
+    bool softForLoss = false;        // in software because GfxHost's device was lost as it was set up: moved to the new one (move)
+    uint64_t picturesAtMove = 0;     // `pictures` when it was last made again for a lost device
     bool gpuOff = false;             // the video processor failed: pictures read back from the decoder's buffers instead
     bool bigSaid = false;            // pictures too big to keep a copy of each on this feature level, said
     uint64_t overBudget = 0;         // pictures read back because those held on the graphics processor were as many as they may be
@@ -634,11 +669,22 @@ struct CodecHost::Codec {
     /// The decoder given the graphics processor's device (gpuVideo()), where it takes one: it then decodes there (DXVA).
     /// Before its types are set, as Media Foundation asks. Else it decodes in software, as before, and `gpuWhy` says why.
     void useGpu() {
-        gpu = gpuOff = false;
+        gpu = gpuOff = softForLoss = false;
+        video = nullptr;
         gpuWhy.clear();
         dropProcessor();
         if (!isVideo(kind) || !transform) return;
-        GpuVideo& g = gpuVideo();
+        std::shared_ptr<GpuVideo> got = gpuVideo();
+        if (!got) {
+            // (GfxHost's device lost, a new one not made yet; or no drawing yet.)
+            const GfxHost::Counts counts = GfxHost::shared().counts();
+            if (counts.gpuLost) {
+                softForLoss = true;
+                gpuWhy = "the graphics processor's device is lost, a new one not made yet";
+            }
+            return;
+        }
+        GpuVideo& g = *got;
         if (!g.ok) return;
         winrt::com_ptr<IMFAttributes> attributes;
         if (FAILED(transform->GetAttributes(attributes.put())) || !attributes || !MFGetAttributeUINT32(attributes.get(), MF_SA_D3D11_AWARE, FALSE)) {
@@ -650,9 +696,11 @@ struct CodecHost::Codec {
         const HRESULT hr = transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, ULONG_PTR(g.manager.get()));
         if (FAILED(hr)) {
             gpuWhy = format("it refused the device (0x%08X)", unsigned(hr));
+            videoFailed(&g, "the decoder's SET_D3D_MANAGER", hr);
             return;
         }
         gpu = true;
+        video = std::move(got);
     }
 
     /// The decoder in software again, after it would not be set up with the device.
@@ -661,6 +709,7 @@ struct CodecHost::Codec {
         DeviceLock lock(true);
         transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
         gpu = false;
+        video = nullptr;
         gpuWhy = why;
         dropProcessor();
     }
@@ -678,7 +727,8 @@ struct CodecHost::Codec {
     bool videoProcessor() {
         if (vp && vpInWidth == frameWidth && vpInHeight == frameHeight && vpOutWidth == visibleWidth && vpOutHeight == visibleHeight) return true;
         dropProcessor();
-        GpuVideo& g = gpuVideo();
+        if (!video) return false;
+        GpuVideo& g = *video;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
         desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputFrameRate = {30, 1};
@@ -698,6 +748,7 @@ struct CodecHost::Codec {
         if (FAILED(hr)) {
             fail(format("no video processor from NV12 %dx%d to B8G8R8A8 %dx%d (0x%08X): its pictures are read back instead", frameWidth, frameHeight, visibleWidth,
                         visibleHeight, unsigned(hr)));
+            videoFailed(&g, "CreateVideoProcessor", hr);
             dropProcessor();
             gpuOff = true;
             return false;
@@ -735,7 +786,7 @@ struct CodecHost::Codec {
         InputView v;
         v.texture.copy_from(texture);
         v.slice = slice;
-        if (FAILED(gpuVideo().video->CreateVideoProcessorInputView(texture, vpEnumerator.get(), &desc, v.view.put()))) return nullptr;
+        if (!video || FAILED(video->video->CreateVideoProcessorInputView(texture, vpEnumerator.get(), &desc, v.view.put()))) return nullptr;
         inputViews.push_back(std::move(v));
         return inputViews.back().view.get();
     }
@@ -759,9 +810,9 @@ struct CodecHost::Codec {
             ~Spent() { into += nowNs() - from; }
         } spent{colourNs, from};
         if (!videoProcessor()) return false;
-        GpuVideo& g = gpuVideo();
+        GpuVideo& g = *video;
         ID3D11VideoProcessorInputView* input = inputView(texture.get(), slice);
-        GpuPool::Slot out = pool->take(g.device.get(), visibleWidth, visibleHeight);
+        GpuPool::Slot out = pool->take(g, visibleWidth, visibleHeight);
         if (out.texture && (!out.view || out.madeFor != vpGeneration)) {
             D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC desc = {};
             desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
@@ -770,6 +821,7 @@ struct CodecHost::Codec {
             out.madeFor = vpGeneration;
         }
         if (!input || !out.texture || !out.view) {
+            if (!out.texture) videoFailed(&g, "CreateTexture2D", out.made);
             // (With Direct3D's answer and what the pictures held there take: YouTube's Shorts on an HP Elite x3 (748) had a
             // 720x1280 texture refused after some minutes, at 24 to 31 MB of pictures, the process's free addresses in pieces of
             // 13 MB at the most; from then on a third of the pictures or more came through the memory, drawn among the views.)
@@ -787,6 +839,7 @@ struct CodecHost::Codec {
         const HRESULT hr = g.videoContext->VideoProcessorBlt(vp.get(), out.view.get(), 0, 1, &stream);
         if (FAILED(hr)) {
             fail(format("VideoProcessorBlt 0x%08X: its pictures are read back instead", unsigned(hr)));
+            videoFailed(&g, "VideoProcessorBlt", hr);
             gpuOff = true;
             return false;
         }
@@ -795,6 +848,7 @@ struct CodecHost::Codec {
         auto picture = std::make_unique<Picture>();
         picture->pool = pool;
         picture->slot = std::move(out);
+        picture->video = video;
         megler_codec_picture& p = picture->info;
         p.format = MEGLER_CODEC_GPU;
         p.width = visibleWidth;
@@ -1074,16 +1128,16 @@ struct CodecHost::Codec {
             fail("a picture of a size the output type does not say, nor its buffer");
             return;
         }
-        if (gpu && !gpuOff) {
+        if (gpu && !gpuOff && video) {
             // Below feature level 10_0 every picture held is a B8G8R8A8 copy of its own, four bytes a pixel, as on
             // venetium-w10m: up to 1280x720 there (an app holds up to eight, 30 MB); larger ones are read back as NV12.
-            if (gpuVideo().level < D3D_FEATURE_LEVEL_10_0 && size_t(visibleWidth) * size_t(visibleHeight) > size_t(1280) * 720) {
+            if (video->level < D3D_FEATURE_LEVEL_10_0 && size_t(visibleWidth) * size_t(visibleHeight) > size_t(1280) * 720) {
                 if (!bigSaid)
                     shellLog::write(format("codec: %s pictures of %dx%d are decoded on the graphics processor and read back: at feature level 9_3 a copy "
                                            "of each held there would be %d MB",
                                            kindName(kind), visibleWidth, visibleHeight, visibleWidth * visibleHeight * 4 >> 20));
                 bigSaid = true;
-            } else if (gPictureBytes.load() + GpuPool::bytes(visibleWidth, visibleHeight) > pictureBudget(gpuVideo().level)) {
+            } else if (gPictureBytes.load() + GpuPool::bytes(visibleWidth, visibleHeight) > pictureBudget(video->level)) {
                 // (The pictures held on the graphics processor, every decoder's, are as many as they may be: this one is read
                 // back, and the next goes there again once the app has let some go.)
                 if (!overBudget++)
@@ -1249,6 +1303,7 @@ struct CodecHost::Codec {
             }
             if (FAILED(hr)) {
                 fail(format("ProcessOutput 0x%08X", unsigned(hr)));
+                if (gpu) videoFailed(video.get(), "the decoder's ProcessOutput", hr);
                 return false;
             }
             IMFSample* sample = decoderSamples ? theirs.get() : ours.get();
@@ -1279,7 +1334,63 @@ struct CodecHost::Codec {
         callNs = colourNs = timesSamples = timesPictures = timesGpu = 0;
     }
 
+    /// The decoder made anew (ShutdownObject, ActivateObject) and set up as it was opened, with the configuration bytes it
+    /// was opened with: given GfxHost's device as it is now where `toGpu` (else in software). Its pictures start again from
+    /// the stream's next key frame. False where it cannot be made so.
+    bool remake(bool toGpu) {
+        spare = nullptr;
+        transform = nullptr;
+        dropProcessor();
+        gpu = false;
+        video = nullptr;
+        step = "ShutdownObject (made again)";
+        activation->ShutdownObject();
+        step = "ActivateObject (made again)";
+        const HRESULT hr = activation->ActivateObject(__uuidof(IMFTransform), transform.put_void());
+        initialFormat.config = configuration.empty() ? nullptr : configuration.data();
+        initialFormat.config_size = configuration.size();
+        if (FAILED(hr)) {
+            transform = nullptr;
+            return false;
+        }
+        if (toGpu) useGpu();
+        bool ok = configure(initialFormat);
+        if (!ok && gpu) {
+            // (Set up for the graphics processor it would not be: in software, as at its opening.)
+            leaveGpu("its types were refused with the device");
+            ok = configure(initialFormat);
+        }
+        if (!ok) {
+            transform = nullptr;
+            gpu = false;
+            video = nullptr;
+        }
+        return ok;
+    }
+
+    /// Before a sample: a picture decoder whose device of GfxHost's has gone (lost, or replaced by a new one) -- whatever it
+    /// held there is gone with it -- made anew on GfxHost's device as it is now, or in software while a new one is being
+    /// made; and one made so in software, that has given no picture since, made anew on the new device once there is one.
+    /// One that decodes in software and has given pictures moves at its next flush.
+    void move() {
+        if (!isVideo(kind) || !activation) return;
+        const bool gone = gpu && video && videoGone(*video);
+        const bool back = !gpu && softForLoss && pictures == picturesAtMove && GfxHost::shared().device();
+        if (!gone && !back) return;
+        const unsigned from = video ? video->generation : 0;
+        if (!remake(true)) {
+            fail("could not be made again after the graphics processor's device it decoded on was lost");
+            return;
+        }
+        picturesAtMove = pictures;
+        shellLog::write(format("codec: %s (%s): %s; made again %s, its pictures from the stream's next key frame", kindName(kind), name.c_str(),
+                               gone ? format("the graphics processor's device it decoded on (device %u) was lost", from).c_str()
+                                    : "the graphics processor's device is there again",
+                               gpu ? format("on the new device (device %u)", video->generation).c_str() : ("in software (" + gpuWhy + ")").c_str()));
+    }
+
     bool push(const uint8_t* data, size_t size, int64_t timeUs) {
+        move();
         if (!transform) { fail("no active decoder"); return false; }
         const uint64_t from = nowNs(), picturesBefore = pictures, gpuBefore = gpuPictures;
         struct Said {
@@ -1343,22 +1454,20 @@ struct CodecHost::Codec {
         // picture and drops the tail of the next GOP (also on the Lumia 950 XL).
         // Recreate the MFT, with owned configuration bytes, for an independent
         // decode after a seek. All COM work stays on this codec's timed worker.
+        // A picture decoder on a device of GfxHost's lost since, or in software for want of a device while it was lost, moves to
+        // GfxHost's device as it is now: made anew, as an H.265 decoder is at every flush.
+        const bool moving = isVideo(kind) && activation && ((gpu && video && videoGone(*video)) || (softForLoss && GfxHost::shared().device()));
         DeviceLock lock(gpu && lockDecoderCalls());
-        if (kind == MEGLER_CODEC_H265 && activation) {
-            spare = nullptr;
-            transform = nullptr;
-            step = "ShutdownObject after HEVC flush";
-            activation->ShutdownObject();
-            step = "ActivateObject after HEVC flush";
-            const HRESULT hr = activation->ActivateObject(__uuidof(IMFTransform), transform.put_void());
-            initialFormat.config = configuration.empty() ? nullptr : configuration.data();
-            initialFormat.config_size = configuration.size();
-            const bool wasGpu = gpu;
-            if (SUCCEEDED(hr) && wasGpu) useGpu();
-            if (FAILED(hr) || !configure(initialFormat)) {
-                fail("could not recreate HEVC decoder after flush");
-                transform = nullptr;
-                gpu = false;
+        if ((kind == MEGLER_CODEC_H265 || moving) && activation) {
+            const bool wasGpu = gpu || moving;
+            const unsigned from = video ? video->generation : 0;
+            if (!remake(wasGpu)) {
+                fail(format("could not recreate %s decoder after flush", kindName(kind)));
+            } else if (moving) {
+                picturesAtMove = pictures;
+                shellLog::write(format("codec: %s decoder recreated after flush on the graphics processor's new device%s%s", kindName(kind),
+                                       from ? format(" (it decoded on device %u, lost since)", from).c_str() : " (it decoded in software while the device was lost)",
+                                       gpu ? "" : (", in software now (" + gpuWhy + ")").c_str()));
             } else {
                 shellLog::write(std::string("codec: HEVC decoder recreated after flush") + (wasGpu && !gpu ? ", in software now (" + gpuWhy + ")" : ""));
             }
@@ -1636,8 +1745,8 @@ bool CodecHost::readPictureThunk(void*, void* picture, megler_codec_picture* out
         *out = p->read;
         return true;
     }
-    GpuVideo& g = gpuVideo();
-    if (!p->slot.texture || !p->pool || !g.ok) return false;
+    if (!p->slot.texture || !p->pool || !p->video || !p->video->ok) return false;
+    GpuVideo& g = *p->video;
     const int w = p->info.width, h = p->info.height;
     bool ok = false;
     {
