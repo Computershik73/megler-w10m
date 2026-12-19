@@ -693,8 +693,15 @@ static inline void *mg_host_entry_made(void *fn) { return fn; }
 static inline void *mg_host_entry_target(void *entry) { return entry; }
 static inline const void *mg_host_caller(const void *ra) { return ra; }
 #endif
+/* The calling function's return address: MSVC's intrinsic where GCC's and clang's builtin is not. */
+#ifdef _MSC_VER
+#include <intrin.h>
+#define MG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define MG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
 /* A host function's caller, as mg_host_caller says it (in the function itself: a macro, for its own return address). */
-#define MG_HOST_CALLER() mg_host_caller(__builtin_return_address(0))
+#define MG_HOST_CALLER() mg_host_caller(MG_RETURN_ADDRESS())
 
 /* ----------------------------------------------------------------- faults
  *
