@@ -2519,29 +2519,39 @@ static void lazy_add(u8 *p, size_t size, mg_file *f, u64 offset, u64 file_size, 
                 "(the flag no-lazy-maps: read in whole)", (unsigned)(size >> 10), (void *)p);
 }
 
-/* Pages [first, last) of `m` that are not in yet read from the file and given its access. Under g_lazy_lock. */
+/*
+ * Pages [first, last) of `m` that are not in yet read from the file and given its access. Under g_lazy_lock. The bytes
+ * are read into a buffer first and copied in once they are all there: from the commit on, another thread sees the pages
+ * without a fault of its own, and read in place it read zeros where the read had not come yet -- dex2oat's threads,
+ * reading the boot image's oat beside each other, ended on what they read so (under qemu).
+ */
+static u8 g_lazy_buf[FILL_CHUNK];
+
 static bool lazy_fill_pages(lazy_map *m, size_t first, size_t last)
 {
     size_t i = first;
     while (i < last) {
-        size_t j, n, want;
+        size_t j, n, want, got = 0;
         u8 *at;
         u64 from;
-        int err = 0;
-        i64 got;
         if (lazy_bit(m, i)) {
             i++;
             continue;
         }
-        for (j = i; j < last && !lazy_bit(m, j); j++) {}
+        for (j = i; j < last && !lazy_bit(m, j) && (j - i) * MG_PAGE < FILL_CHUNK; j++) {}
         at = m->start + i * MG_PAGE;
         n = (j - i) * MG_PAGE;
         from = m->file_off + (u64)i * MG_PAGE;
-        if (!mg_mem_commit(at, n, MG_PROT_RW)) return false;
         want = from >= m->file_size ? 0 : (size_t)(m->file_size - from < n ? m->file_size - from : n);
-        got = want ? mg_file_pread(m->file, at, want, from, &err) : 0;
-        if (got < 0) got = 0;
-        if ((size_t)got < n) memset(at + got, 0, n - (size_t)got);
+        while (got < want) {
+            int err = 0;
+            i64 r = mg_file_pread(m->file, g_lazy_buf + got, want - got, from + got, &err);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        if (got < n) memset(g_lazy_buf + got, 0, n - got);
+        if (!mg_mem_commit(at, n, MG_PROT_RW)) return false;
+        memcpy(at, g_lazy_buf, n);
         if (!mg_mem_protect(at, n, m->prot)) return false;
         if (m->prot == MG_PROT_RX) mg_icache_flush(at, n);
         for (; i < j; i++) lazy_set(m, i);
