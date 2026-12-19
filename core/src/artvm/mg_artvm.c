@@ -1622,6 +1622,15 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
 /* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
 #define VERY_LARGE_DEX 64000000u
 
+/* Whether `text` is among the `n` bytes at `p`. */
+static bool has_text(const char *p, size_t n, const char *text)
+{
+    size_t k = strlen(text), i;
+    for (i = 0; k && i + k <= n; i++)
+        if (p[i] == text[0] && !memcmp(p + i, text, k)) return true;
+    return false;
+}
+
 /* The size of the APK's DEX files (classes*.dex at its top), unpacked. */
 static void dex_size_one(const mg_zip_entry *e, void *user)
 {
@@ -1869,15 +1878,38 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 splits = fnv64(splits, P.split_names[k], strlen(P.split_names[k]));
                 splits = fnv64(splits, &one, sizeof(one));
             }
-            if (profile) filter = speed_profile;
             /* ("ctx2": splits compiled against their loader's paths, see below; those compiled before are compiled again.) */
             stamp = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx filter %s", (unsigned long long)apk_st.size,
                                (unsigned long long)dex, P.nsplits, (unsigned long long)splits, P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), filter + 18);
             if (profile) {
-                char *more = mg_sprintf("%s profile %016llx", stamp, (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
-                free(stamp);
-                stamp = more;
+                /*
+                 * By the profile, said so in the stamp -- unless a compile by it ended unfinished or failed before: then
+                 * only verified, as before. That compile takes more of the process's memory (Spotify under qemu: 414 MB
+                 * at most against 302, 73 s against 44), and a process out of sight Windows ended twice in it would
+                 * otherwise leave the app with no compiled code at all.
+                 */
+                char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx filter %s profile %016llx",
+                                        (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
+                                        P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), speed_profile + 18,
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
+                size_t was_size = 0;
+                char *was = (char *)mg_file_read_all(stamp_path, &was_size);
+                bool fell = was && was_size > strlen(with) && !memcmp(was, with, strlen(with)) &&
+                            (has_text(was, was_size, ": ended unfinished") || has_text(was, was_size, ": dex2oat failed"));
+                free(was);
+                if (fell) {
+                    mg_warn("art: the app's compile by its own profile did not end before: its DEX (%llu MB) only verified",
+                            (unsigned long long)(dex_bytes >> 20));
+                    free(profile);
+                    profile = NULL;
+                    free(with);
+                } else {
+                    free(stamp);
+                    stamp = with;
+                    filter = speed_profile;
+                }
             }
             free(id);
             goto stamped;
