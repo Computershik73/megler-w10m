@@ -2550,11 +2550,31 @@ static bool lazy_fill_pages(lazy_map *m, size_t first, size_t last)
     return true;
 }
 
+/*
+ * A thread that faults on a page another thread filled meanwhile (they fill under one lock: the second waits, then finds
+ * it in) goes on and tries again; one that faults twice running at the same filled page is no such race -- its access is
+ * one the page does not allow -- and the fault is not this layer's. A word pair per thread, hashed by its number.
+ */
+static volatile mg_addr g_lazy_retry[64][2];
+
+static bool lazy_retry_once(mg_addr page)
+{
+    u32 me = mg_thread_self_id();
+    volatile mg_addr *slot = g_lazy_retry[me & 63];
+    if (slot[0] == (mg_addr)me && slot[1] == page) {
+        slot[1] = 0;
+        return false;
+    }
+    slot[0] = (mg_addr)me;
+    slot[1] = page;
+    return true;
+}
+
 /* A fault at a page of such a mapping not in yet: it and the pages around it filled (fix_fault). */
-static bool lazy_fill(mg_addr address)
+static bool lazy_fill(mg_addr address, bool write)
 {
     lazy_map *m;
-    bool done = false;
+    bool done = false, raced = false;
     if (!g_lazy) return false;
     mg_lock_acquire(&g_lazy_lock);
     for (m = g_lazy; m; m = m->next) {
@@ -2563,10 +2583,12 @@ static bool lazy_fill(mg_addr address)
             size_t first = pi / per * per, last = first + per;
             if (last > m->len / MG_PAGE) last = m->len / MG_PAGE;
             if (!lazy_bit(m, pi)) done = lazy_fill_pages(m, first, last);
+            else raced = !write;
             break;
         }
     }
     mg_lock_release(&g_lazy_lock);
+    if (raced) return lazy_retry_once(MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE));
     return done;
 }
 
@@ -3819,7 +3841,7 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
 static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
 {
     /* A page of a private file mapping filled as touched, touched first (lazy_fill). */
-    if (lazy_fill(address)) {
+    if (lazy_fill(address, write)) {
         mg_atomic_add(&g_fixed_lazy, 1);
         return true;
     }
