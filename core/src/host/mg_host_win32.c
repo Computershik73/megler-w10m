@@ -301,6 +301,9 @@ static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
+/* (Code runs from Windows' sections as they are: mg_section_create's.) */
+mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
+
 mg_section *mg_section_create(u64 size)
 {
     mg_section *s;
@@ -1492,6 +1495,9 @@ void mg_thread_set_app(mg_thread *t)
 {
     if (t) InterlockedExchange(&t->prio_app, 1);
 }
+
+/* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
+void mg_thread_priorities_off(void) { }
 
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
@@ -4606,6 +4612,13 @@ static HANDLE by_handle(const char *path)
  * WhatsApp; dvm/mg_dvm_jit_cache.c). With a handle open the rename over it is refused, mg_path_rename puts the file aside
  * instead, and it stays whole until the handle closes, as POSIX keeps an unlinked file for whoever has it.
  */
+/* (Windows' views fault cheaply: what is read whole is viewed, as before.) */
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped) { return mg_file_map(f, offset, size, base, mapped); }
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
     wchar_t *w;

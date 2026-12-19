@@ -140,6 +140,12 @@ MG_HOSTAPI bool mg_mem_flush_writes(void);
  */
 typedef struct mg_section mg_section;
 MG_HOSTAPI mg_section *mg_section_create(u64 size);
+/*
+ * A section that code will run from (a library's text, ld/mg_ld_text.c): where code cannot run from shared memory (QNX:
+ * BB10 runs nothing of it) one of a file from the start, so that its copy-on-write views (mg_section_map_private) are a
+ * file's private mappings, which may be run; elsewhere mg_section_create's.
+ */
+MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
 /*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the
@@ -245,6 +251,8 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
+MG_HOSTAPI void mg_thread_priorities_off(void);
 /*
  * The watch of starved threads (Windows; nothing elsewhere): every 25 ms, an app's thread (mg_thread_runs_app_code) at
  * normal priority or below that has not run for `after_ns` though it is in none of the layer's waits -- ready, and every
@@ -605,6 +613,18 @@ MG_HOSTAPI void *mg_guest_tp_get(void);
  */
 MG_HOSTAPI bool mg_guest_tp_where(u32 *opc2, u32 *offset);
 /*
+ * Where no coprocessor register leads to a thread block of the host's own (QNX: c13 is not kept per thread, and the C
+ * library's TLS is emulated), a chain of loads that ends at the guest's thread pointer instead: the word at the fixed
+ * address `start`, then the word `offsets[0]` bytes above what that gave, and so on for `count` offsets (at most 3, each
+ * below 4096). The patched reads (arm/mg_patch.c) then load the address with movw/movt and follow the chain. False where
+ * mg_guest_tp_where is the way; tried first.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_guest_tp_chain(mg_addr *start, u32 *offsets, int *count);
+#else
+static inline bool mg_guest_tp_chain(mg_addr *start, u32 *offsets, int *count) { (void)start; (void)offsets; (void)count; return false; }
+#endif
+/*
  * Whether the processor's own thread register keeps the guest's thread pointer, each thread its own, as Android's kernel
  * keeps it -- so that code reads it as it is, nothing rewritten (arm64/mg_patch_arm64.c). Windows ARM64: TPIDR_EL0, which
  * the kernel saves and restores with each thread (15254's KiSwapContext keeps it at KTHREAD+0x218) and no code of Windows'
@@ -764,6 +784,16 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  * makes a whole view. `bases` and `sizes`: each view's, for mg_section_unmap.
  */
 MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
+/*
+ * The same two, for what is read through and through once it is viewed -- a DEX file, whose checksum is taken over all of
+ * it, an APK's resource table -- where a view's page faults cost more than reading: on QNX (BlackBerry 10) a page of a file's
+ * view comes in at 0.4 to 0.9 ms, cache or no cache, and reading runs at 35 MB/s (the Leap, 2026-12-18: the Play Store's
+ * 61 MB of DEX files took 6 to 13 s of faults, under the runtime's lock). There the bytes are read into memory of the
+ * process's, mapped as a view would be and given back by mg_section_unmap as one; elsewhere these are mg_file_map and
+ * mg_file_map_holed.
+ */
+MG_HOSTAPI void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
 /*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the

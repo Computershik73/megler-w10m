@@ -295,9 +295,20 @@ static bool code_out_wanted(u32 bytes)
     int on = g_code_out;
     if (on < 0) {
         if (by_host < 0) {
+#if !defined(__QNXNTO__)
             const u64 limit = mg_mem_limit();
+#endif
             by_host = mg_flag("dex-whole-views") ? 0 : mg_flag("dex-code-out") ? 1
+#if defined(__QNXNTO__)
+                      /* On QNX a file is read whole as it is viewed (mg_file_read_view), and its code is read for its checksum
+                         anyway: its code left out would be read again a window at a time as each class is linked, under the
+                         runtime's lock -- the Play Store's first frame at 32 s on the Leap, 24 s with every file whole and
+                         its class loading 17 s of the runtime's threads where it was 70 to 100 (2026-12-18). The addresses
+                         are there: 1.7 GB for a process. */
+                      : 0;
+#else
                       : sizeof(void *) == 4 && (!limit || limit >= ((u64)1536 << 20)) ? 2 : 0;
+#endif
         }
         on = by_host;
     }
@@ -423,7 +434,14 @@ typedef struct code_window {
     size_t mapped;
     u32 used;
 } code_window;
+#if defined(__QNXNTO__)
+/* On QNX a window is read, not viewed (mg_file_read_view: a view's pages fault in at 0.4 to 0.9 ms each, and a class's link
+   copies its methods' code under the runtime's lock): many small ones, 64 KB a read, as a class's code lies together. */
+#define CODE_READ_WINDOW ((u32)64 << 10)
+static code_window g_windows[32];
+#else
 static code_window g_windows[4];
+#endif
 static u32 g_window_tick;
 
 /* Bytes [off, off + len) of d's file, where a window has them, else in one made now: NULL where the file cannot be viewed. */
@@ -451,9 +469,15 @@ static const u8 *code_bytes(mg_dvm_dex *d, u32 off, u32 len)
     if (w->p) mg_section_unmap(w->base, w->mapped);
     w->p = NULL;
     lo = off & ~(u32)0xFFFF;
+#if defined(__QNXNTO__)
+    hi = off + len - lo < CODE_READ_WINDOW ? lo + CODE_READ_WINDOW : off + len;
+    if (hi > d->size || hi < lo) hi = (u32)d->size;
+    w->p = (const u8 *)mg_file_read_view(d->code_file, d->map_at + lo, hi - lo, &w->base, &w->mapped);
+#else
     hi = off + len - lo < CODE_WINDOW ? lo + CODE_WINDOW : off + len;
     if (hi > d->size || hi < lo) hi = (u32)d->size;
     w->p = (const u8 *)mg_file_map(d->code_file, d->map_at + lo, hi - lo, &w->base, &w->mapped);
+#endif
     if (!w->p) return NULL;
     w->d = d;
     w->lo = lo;
@@ -623,7 +647,7 @@ static const u8 *view_without_code(mg_dvm_dex *d, mg_file *f, void *bases[2], si
         return NULL;
     hole_lo = lo;
     hole_hi = hi;
-    b = (const u8 *)mg_file_map_holed(f, d->map_at, d->size, &hole_lo, &hole_hi, bases, sizes);
+    b = (const u8 *)mg_file_read_view_holed(f, d->map_at, d->size, &hole_lo, &hole_hi, bases, sizes);
     if (!b) return NULL;
     d->hole_lo = (u32)hole_lo;
     d->hole_hi = (u32)hole_hi;
@@ -636,6 +660,25 @@ static bool hole_checksum(mg_dvm_dex *d, const u8 *b, u32 *sum)
 {
     u32 s = adler32_more(1, b + 12, d->hole_lo - 12), at = d->hole_lo;
     bool ok = true;
+#if defined(__QNXNTO__)
+    /* (Read straight through, a megabyte at a time: on QNX a window's page faults cost 0.4 to 0.9 ms a page, where reading
+       the code whole runs at 35 MB/s -- mg_file_read_view says more.) */
+    {
+        u8 *buf = (u8 *)malloc(CODE_WINDOW);
+        int err = 0;
+        if (buf) {
+            while (at < d->hole_hi && ok) {
+                const u32 n = d->hole_hi - at < CODE_WINDOW ? d->hole_hi - at : CODE_WINDOW;
+                ok = mg_file_pread(d->code_file, buf, n, d->map_at + at, &err) == (i64)n;
+                if (ok) s = adler32_more(s, buf, n);
+                at += n;
+            }
+            free(buf);
+            *sum = adler32_more(s, b + d->hole_hi, d->size - d->hole_hi);
+            return ok;
+        }
+    }
+#endif
     mg_lock_acquire(&g_code_lock);
     while (at < d->hole_hi && ok) {
         const u32 n = d->hole_hi - at < CODE_WINDOW / 2 ? d->hole_hi - at : CODE_WINDOW / 2;
@@ -650,6 +693,120 @@ static bool hole_checksum(mg_dvm_dex *d, const u8 *b, u32 *sum)
 }
 
 static bool dex_ready_here(mg_dvm_dex *d);
+
+#if defined(__QNXNTO__)
+/*
+ * The other DEX files of an APK read ahead, off the runtime's lock, once one of them is viewed (QNX). A file is viewed under
+ * the runtime's lock as its first class is linked, and reading it whole -- 5 to 12 MB at 35-50 MB/s -- held every other
+ * thread of the app (the Play Store and the Google Play services it hosts: 23 files, the lock's holder waiting on the disk in
+ * a third of the samples on the Leap). So when one file of an APK is viewed, its siblings not yet viewed are read now by a
+ * thread of their own, checksum and all; the link that wants one takes what was read, or waits for the read under way.
+ * Their bytes are what a view would hold (the memory they take is the views'); only files whole are read ahead.
+ */
+#define PRE_MAX 64
+typedef struct pre_read {
+    mg_dvm_dex *d;
+    char *path;
+    u64 at;
+    size_t size;
+    volatile i32 state;                /* 1 waiting or being read, 2 read, 3 failed, 4 taken */
+    void *base;
+    size_t mapped;
+    const u8 *b;
+    u32 sum;
+} pre_read;
+static pre_read g_pre[PRE_MAX];
+static int g_npre;
+static mg_lock g_pre_lock = MG_LOCK_NAMED("the DEX read-ahead's lock");
+static volatile i32 g_pre_running;
+
+static void MG_HOSTCB pre_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pre_read *r = NULL;
+        mg_file *f;
+        int i, err = 0;
+        mg_lock_acquire(&g_pre_lock);
+        for (i = 0; i < g_npre; i++)
+            if (g_pre[i].state == 1 && !g_pre[i].b) {
+                r = &g_pre[i];
+                break;
+            }
+        if (!r) g_pre_running = 0;
+        mg_lock_release(&g_pre_lock);
+        if (!r) return;
+        f = mg_file_open(r->path, MG_O_READ, &err);
+        r->b = f ? (const u8 *)mg_file_read_view(f, r->at, r->size, &r->base, &r->mapped) : NULL;
+        if (f) mg_file_close(f);
+        if (r->b && !((mg_addr)r->b & 3) && r->size > 12) r->sum = adler32(r->b + 12, r->size - 12);
+        mg_lock_acquire(&g_pre_lock);
+        r->state = r->b ? 2 : 3;
+        mg_lock_release(&g_pre_lock);
+    }
+}
+
+/* d viewed now: the other files of its APK, registered and not viewed, read ahead. With the runtime's lock held. */
+static void pre_siblings(const mg_dvm_dex *d)
+{
+    mg_dvm_dex *o;
+    u32 i;
+    bool start = false;
+    if (!d->map_path || mg_flag("no-dex-read-ahead")) return;
+    for (i = 0; (o = mg_dvm_dex_at(i)) != NULL; i++) {
+        int k;
+        if (o == d || !o->lazy || o->lazy_failed || !o->map_path || strcmp(o->map_path, d->map_path) || code_out_wanted(0) || !o->map_size)
+            continue;
+        mg_lock_acquire(&g_pre_lock);
+        for (k = 0; k < g_npre && g_pre[k].d != o; k++) {}
+        if (k == g_npre && g_npre < PRE_MAX) {
+            pre_read *r = &g_pre[g_npre++];
+            memset(r, 0, sizeof(*r));
+            r->d = o;
+            r->path = mg_strdup(o->map_path);
+            r->at = o->map_at;
+            r->size = o->map_size;
+            r->state = 1;
+            start = true;
+        }
+        mg_lock_release(&g_pre_lock);
+    }
+    if (!start) return;
+    mg_lock_acquire(&g_pre_lock);
+    if (!g_pre_running) {
+        g_pre_running = 1;
+        mg_lock_release(&g_pre_lock);
+        if (!mg_thread_start(pre_main, NULL, 64u * 1024u, "DEX read-ahead")) g_pre_running = 0;
+    } else {
+        mg_lock_release(&g_pre_lock);
+    }
+}
+
+/* What was read ahead for d, waited for while it is being read: true with its bytes and their sum, false where none was. */
+static bool pre_take(mg_dvm_dex *d, const u8 **b, void **base, size_t *mapped, u32 *sum)
+{
+    int k;
+    for (;;) {
+        i32 st = 0;
+        mg_lock_acquire(&g_pre_lock);
+        for (k = 0; k < g_npre && g_pre[k].d != d; k++) {}
+        if (k < g_npre) {
+            st = g_pre[k].state;
+            if (st == 2 && g_pre[k].size == d->map_size) {
+                *b = g_pre[k].b;
+                *base = g_pre[k].base;
+                *mapped = g_pre[k].mapped;
+                *sum = g_pre[k].sum;
+                g_pre[k].state = 4;
+            }
+        }
+        mg_lock_release(&g_pre_lock);
+        if (st == 2) return true;
+        if (st != 1) return false;
+        mg_sleep_ns(2000000);
+    }
+}
+#endif
 
 /* (A DEX file viewed and checked when its first class is linked: DEX files' time, for the processor's profile.) */
 bool mg_dvm_dex_ready(mg_dvm_dex *d)
@@ -691,6 +848,12 @@ static bool dex_ready_here(mg_dvm_dex *d)
         mg_dvm_classes_viewed(d);
         return true;
     }
+#if defined(__QNXNTO__)
+    if (!code_out_wanted(0) && pre_take(d, &b, &base, &mapped, &sum)) {
+        f = NULL;
+        goto read_ahead;
+    }
+#endif
     f = mg_file_open(d->map_path, MG_O_READ, &err);
     if (f) {
         /* Without its code where it is to be (above, "The code left out"), else whole. */
@@ -710,7 +873,7 @@ static bool dex_ready_here(mg_dvm_dex *d)
         if (b) {
             mapped = sizes[0] + sizes[1];
         } else if (f) {
-            b = (const u8 *)mg_file_map(f, d->map_at, d->map_size, &base, &mapped);
+            b = (const u8 *)mg_file_read_view(f, d->map_at, d->map_size, &base, &mapped);
             mg_file_close(f);
         }
     }
@@ -723,6 +886,9 @@ static bool dex_ready_here(mg_dvm_dex *d)
         if (!d->hole_hi) sum = adler32(b + 12, d->size - 12);
         else if (!hole_checksum(d, b, &sum)) sum = ~mg_dvm_rd32(b + 8);
     }
+#if defined(__QNXNTO__)
+read_ahead:
+#endif
     if (!b || ((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum || sum != d->checksum) {
         if (!b)
             mg_warn("dvm: %s: it cannot be viewed again (%s at %llu, error %d), and none of its classes can be had", d->name, d->map_path,
@@ -744,6 +910,9 @@ static bool dex_ready_here(mg_dvm_dex *d)
     d->lazy = false;
     mg_dvm_classes_viewed(d);
     mg_dvm_dex_viewed(mapped);
+#if defined(__QNXNTO__)
+    pre_siblings(d);
+#endif
     if (d->hole_hi) {
         mg_lock_acquire(&g_code_lock);
         g_code_left_out += d->hole_hi - d->hole_lo;

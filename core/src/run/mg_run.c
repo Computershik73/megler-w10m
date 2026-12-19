@@ -1099,6 +1099,8 @@ bool mg_run_start(const megler_run_config *config)
      * the flag no-starved-watch keeps it off).
      */
     if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
+    /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
+    if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB

@@ -2268,6 +2268,10 @@ MEGLER_API int mg_tests_main(int argc, char **argv)
 int main(int argc, char **argv)
 #endif
 {
+#if defined(__QNXNTO__)
+    /* (Run over SSH into a file under a watchdog: a line at a time, so the log ends where the run stopped.) */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
     /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone. Its function
        is among the guest code's tests, which a build without guest code -- the Windows tests' -- does not have.) */
 #if MG_GUEST_CODE

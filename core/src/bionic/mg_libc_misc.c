@@ -19,7 +19,17 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout);
 
 static uintptr_t g_stack_chk_guard;
 
-static void g_stack_chk_fail(void) { mg_fatal("guest: stack corruption detected (__stack_chk_fail)"); }
+/* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
+static void g_stack_chk_fail(void)
+{
+    const void *lr = __builtin_return_address(0);
+    const char *lib = NULL, *sym;
+    const void *sym_addr = NULL, *base = NULL;
+    sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
+    mg_fatal("guest: stack corruption detected (__stack_chk_fail) in %s%s%s+0x%x (%s+0x%x)", sym ? sym : "?", "", "",
+             sym_addr ? (unsigned)((const u8 *)lr - (const u8 *)sym_addr) : 0u, lib ? lib : "?",
+             base ? (unsigned)((const u8 *)lr - (const u8 *)base) : 0u);
+}
 
 typedef struct exit_fn {
     mg_addr fn;
