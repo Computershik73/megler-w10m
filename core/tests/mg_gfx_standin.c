@@ -822,6 +822,18 @@ static void over_row(u8 *row, i32 x0, i32 x1, u32 c)
             hi = vaddq_u16(hi, vrshrq_n_u16(hi, 8));
             vst1q_u8(row + 4 * (size_t)x, vaddq_u8(src, vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8))));
         }
+        /*
+         * (The colour, replicated, and the pixels blended stay in the vector registers after this, d16-d31 for long: little
+         * else uses them. A thread stopped by a signal has them in its signal frame on its stack (Linux's kernel; QNX's
+         * VFP_KEPT_HANDLER), which the collector scans for words that may point into objects -- and a translucent black,
+         * 0x4B000000, is an address within the heap of the arm tests under qemu: a bitmap kept for nothing, the natives
+         * app's attached-decodes and loose-words steps failing 2 times in 10 after this came. Those registers zeroed here:
+         * the caller-saved ones; d8-d15 the function itself gives back as they were.)
+         */
+        __asm__ volatile("vmov.i32 q0, #0\n\tvmov.i32 q1, #0\n\tvmov.i32 q2, #0\n\tvmov.i32 q3, #0\n\t"
+                         "vmov.i32 q8, #0\n\tvmov.i32 q9, #0\n\tvmov.i32 q10, #0\n\tvmov.i32 q11, #0\n\t"
+                         "vmov.i32 q12, #0\n\tvmov.i32 q13, #0\n\tvmov.i32 q14, #0\n\tvmov.i32 q15, #0"
+                         ::: "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15");
     }
 #endif
     for (; x < x1; x++) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
