@@ -7,6 +7,8 @@
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
+#include "dvm/mg_dvm.h"
+#include "ndk/mg_egl.h"
 #include "run/mg_run.h"
 #include "sqlite/mg_sqlite.h"
 #include "webp/mg_webp.h"
@@ -74,6 +76,45 @@ void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user),
     mg_path_list(path, flags_each_one, &e, &err);
 }
 
+/*
+ * The flag memory-<MB>: the app is told the phone has that much memory, where it is told the process's limit otherwise (2 GB
+ * on the HP Elite x3) -- MemTotal of /proc/meminfo, sysinfo's totalram, sysconf's _SC_PHYS_PAGES and ActivityManager's
+ * totalMem, its free part what of it is not in use. For a game that chooses its textures by it: Asphalt 9's GameOptions.json
+ * gives under 1800 MB textures one mipmap level smaller (a quarter of their memory), from 1900 a texture streamer of 300 MB,
+ * from 2900 of 400. The process's own measures (the collector, the memory lines) keep its limit.
+ *
+ * Without the flag, the limit, but never more than the machine has (mg_mem_physical): a phone's app limit can be set above
+ * its memory -- Chimera's 6 GB on the Lumia 950 XL's 3 GB -- and AIDA64 showed 6 GB, and Chromium's apps sized their caches
+ * for twice the memory there is.
+ */
+static void mem_told_flag(const char *rest, void *user)
+{
+    long mb = strtol(rest, NULL, 10);
+    if (mb > 0 && mb <= 65536) *(u64 *)user = (u64)mb << 20;
+}
+
+u64 mg_mem_told(void)
+{
+    static volatile i32 asked, known;
+    static u64 told;
+    if (!known) {
+        /* (Asked once; a second thread meanwhile waits for the answer: a game reads it as it chooses its detail.) */
+        if (!mg_atomic_xchg(&asked, 1)) {
+            u64 n = 0;
+            mg_flags_each("memory-", mem_told_flag, &n);
+            told = n;
+            mg_atomic_xchg(&known, 1);
+        } else {
+            while (!known) mg_sleep_ns(100000ull);
+        }
+    }
+    if (told) return told;
+    {
+        const u64 limit = mg_mem_limit(), physical = mg_mem_physical();
+        return physical && (!limit || limit > physical) ? physical : limit;
+    }
+}
+
 const char *megler_package_dir(void) { return g_package_dir; }
 const char *megler_storage_dir(void) { return g_storage_dir[0] ? g_storage_dir : g_data_dir; }
 
@@ -104,7 +145,23 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
-    return mg_core_init();
+    if (!mg_core_init()) return false;
+    /*
+     * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
+     * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430), and
+     * the same frames timed on ANGLE and on Mesa. The flags mesa-probe-nosubmit, mesa-probe-noangle and mesa-probe-nomesa
+     * leave out the steps that give the GPU work; mesa-sysmem and mesa-gmem have Mesa's step render in system memory or
+     * in GMEM tiles.
+     */
+    if (mg_flag("mesa-probe")) {
+        unsigned what = (mg_flag("mesa-probe-nosubmit") ? 0u : (unsigned)MG_KMT_PROBE_SUBMIT) |
+                        (mg_flag("mesa-probe-noangle") ? 0u : (unsigned)MG_KMT_PROBE_ANGLE) |
+                        (mg_flag("mesa-probe-nomesa") ? 0u : (unsigned)MG_KMT_PROBE_MESA) |
+                        (mg_flag("mesa-sysmem") ? (unsigned)MG_KMT_PROBE_SYSMEM : 0u) |
+                        (mg_flag("mesa-gmem") ? (unsigned)MG_KMT_PROBE_GMEM : 0u);
+        if (!mg_host_kmt_probe(g_package_dir, g_data_dir, what)) mg_warn("mesa-probe: not started");
+    }
+    return true;
 }
 
 bool megler_webp_size(const void *data, size_t size, int *width, int *height) { return mg_webp_size(data, size, width, height); }
@@ -121,8 +178,14 @@ void megler_free(void *p) { free(p); }
 bool megler_run(const megler_run_config *config) { return mg_run_start(config); }
 bool megler_running(void) { return mg_run_active(); }
 const char *megler_last_error(void) { return mg_run_last_error(); }
+const char *megler_gles(void) { return mg_egl_gles(); }
 void megler_touch(int phase, int pointer_id, float x, float y) { mg_run_touch(phase, pointer_id, x, y); }
 void megler_key(int android_keycode, bool down) { mg_run_key(android_keycode, down); }
+void megler_key_meta(int android_keycode, bool down, int meta_state) { mg_run_key_meta(android_keycode, down, meta_state); }
+void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what, x, y, amount); }
+void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }
+void megler_device_key(int device_id, int android_keycode, bool down, int meta_state) { mg_run_device_key(device_id, android_keycode, down, meta_state); }
+void megler_gamepad_axes(int device_id, const float *axes) { mg_run_gamepad_axes(device_id, axes); }
 int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms); }
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }
@@ -133,20 +196,28 @@ void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_i
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 
+/* (The shell calls these as Windows suspends the app and as it resumes it: the collector counts the time frozen apart.) */
 bool megler_settle_databases(int ms)
 {
-    u64 until = mg_time_monotonic_ns() + (u64)(ms > 0 ? ms : 0) * 1000000u;
-    while (mg_sqlite_locks_held() > 0) {
-        if (mg_time_monotonic_ns() >= until) return false;
-        mg_sleep_ns(5000000ull);
-    }
-    return true;
+    mg_dvm_gc_app_frozen(true);
+    return mg_sqlite_settle(ms);
+}
+void megler_resume_databases(void)
+{
+    mg_dvm_gc_app_frozen(false);
+    mg_sqlite_resume();
 }
 /* (A second at most for the lock: Windows gives the suspending app little time, and the UI thread is the one asking.) */
-void megler_settle_files(void) { mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull); }
+void megler_settle_files(void)
+{
+    mg_mem_write_back_all_until(mg_time_monotonic_ns() + 1000000000ull);
+    /* And the JIT's caches, where it compiled anything since they were written (dvm/mg_dvm_jit_cache.c). */
+    mg_java_suspending();
+}
 void megler_set_focused(bool focused) { mg_run_set_focused(focused); }
 void megler_stop(void) { mg_run_stop(); }
 void megler_start_activity(const char *activity_class) { mg_java_start_activity(activity_class); }
+bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }
 void megler_pick_done(unsigned id, int status, int count, const char *const *names) { mg_java_picked(id, status, count, names); }
@@ -219,6 +290,54 @@ void megler_set_cellular(const megler_cellular *now)
                 c.mcc_mnc[0] ? c.mcc_mnc : "no MCC/MNC", c.network_type, c.roaming ? ", roaming" : "");
     else
         mg_info("phone: no SIM");
+}
+
+/* The network (run/mg_run.h, mg_network_set, which gives it its netId), and the log says each change of it. */
+void megler_set_network(const megler_network *now)
+{
+    static const char *const reach[] = { "no network", "the local network alone", "the Internet behind a captive portal", "the Internet" };
+    static const char *const over[] = { "Wi-Fi", "cellular", "Ethernet" };
+    mg_network n;
+    u32 before = mg_network_changes();
+    memset(&n, 0, sizeof(n));
+    if (now) {
+        n.access = now->access;
+        n.transport = now->transport;
+        n.metered = now->metered;
+        n.roaming = now->roaming;
+    }
+    mg_network_set(now ? &n : NULL);
+    if (mg_network_changes() == before) return;
+    mg_network_read(&n);
+    if (n.access == MEGLER_NETWORK_NONE) mg_info("phone: no network: the %s one (netId %d) is gone", over[n.transport], n.net_id);
+    else mg_info("phone: a %s network (netId %d) that reaches %s, %s%s%s", over[n.transport], n.net_id, reach[n.access], n.metered ? "metered" : "not metered",
+                 n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
+}
+
+void megler_set_audio_output(int type, const char *name)
+{
+    static const struct {
+        int type;
+        const char *said;
+    } kinds[] = {
+        { MEGLER_AUDIO_OUT_SPEAKER, "the loudspeaker" }, { MEGLER_AUDIO_OUT_WIRED_HEADSET, "a wired headset" },
+        { MEGLER_AUDIO_OUT_WIRED_HEADPHONES, "wired headphones" }, { MEGLER_AUDIO_OUT_LINE, "a line output" },
+        { MEGLER_AUDIO_OUT_BLUETOOTH_SCO, "a Bluetooth headset (hands-free)" }, { MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Bluetooth audio (A2DP)" },
+        { MEGLER_AUDIO_OUT_HDMI, "HDMI" }, { MEGLER_AUDIO_OUT_USB_DEVICE, "a USB audio device" }, { MEGLER_AUDIO_OUT_USB_HEADSET, "a USB headset" },
+    };
+    const char *said = NULL;
+    mg_audio_output now;
+    size_t k;
+    for (k = 0; k < MG_COUNT(kinds); k++)
+        if (kinds[k].type == type) said = kinds[k].said;
+    if (!said) {
+        type = MEGLER_AUDIO_OUT_SPEAKER;
+        said = kinds[0].said;
+    }
+    if (!mg_audio_output_set(type, name)) return;
+    mg_audio_output_read(&now);
+    mg_info("audio: the sound goes to %s%s%s%s (Android's device type %d, id %d)", said, now.name[0] ? ", \"" : "", now.name, now.name[0] ? "\"" : "",
+            now.type, now.id);
 }
 
 void megler_set_battery(const megler_battery *now)

@@ -21,7 +21,17 @@
     }
     // The same network as an app that may have the location is told of it (Android 8.1 and later): its name (getSSID quoted
     // where it is UTF-8, as Android writes it; getWifiSsid), its BSSID, signal, channel and standard, as the phone's Wi-Fi has
-    // them (megler.Wifi.connection). The phone's own MAC address stays hidden, as Android hides it from every app.
+    // them (megler.Wifi.connection), and the link's rates where Windows says them (getLinkSpeed is the transmit rate, as
+    // Android's is). The phone's own MAC address stays hidden, as Android hides it from every app.
+    public static WifiInfo meglerConnected(int ipAddress, WifiSsid ssid, String bssid, int rssi, int frequency, int standard, int rxMbps, int txMbps) {
+        WifiInfo w = meglerConnected(ipAddress, ssid, bssid, rssi, frequency, standard);
+        if (txMbps > 0) {
+            w.meglerProps.put("LinkSpeed", Integer.valueOf(txMbps));
+            w.meglerProps.put("TxLinkSpeedMbps", Integer.valueOf(txMbps));
+        }
+        if (rxMbps > 0) w.meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(rxMbps));
+        return w;
+    }
     public static WifiInfo meglerConnected(int ipAddress, WifiSsid ssid, String bssid, int rssi, int frequency, int standard) {
         WifiInfo w = meglerConnected(ipAddress);
         String name = ssid == null ? "" : ssid.toString();
@@ -37,3 +47,25 @@
         if (standard != 0) w.meglerProps.put("WifiStandard", Integer.valueOf(standard));
         return w;
     }
+    // No Wi-Fi network, as Android's getConnectionInfo gives it while the phone is on none (WifiManager, overlaid, while the phone's
+    // network is not a Wi-Fi one): disconnected, no BSSID, no address, network id -1, no signal or speed.
+    public static WifiInfo meglerDisconnected() {
+        WifiInfo w = new WifiInfo();
+        w.meglerProps.put("SSID", "<unknown ssid>");
+        w.meglerProps.put("MacAddress", "02:00:00:00:00:00");
+        w.meglerProps.put("Rssi", Integer.valueOf(-127));
+        w.meglerProps.put("LinkSpeed", Integer.valueOf(-1));
+        w.meglerProps.put("TxLinkSpeedMbps", Integer.valueOf(-1));
+        w.meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(-1));
+        w.meglerProps.put("Frequency", Integer.valueOf(-1));
+        w.meglerProps.put("IpAddress", Integer.valueOf(0));
+        w.meglerProps.put("NetworkId", Integer.valueOf(-1));
+        w.meglerProps.put("SupplicantState", SupplicantState.DISCONNECTED);
+        return w;
+    }
+    // Android 9's hidden fields of the connection's packet rates (packets a second, as the phone's Wi-Fi service averages them),
+    // which Android's own Settings (AOSP 9) reads of the network it is connected to: none is counted here.
+    public double txBadRate;
+    public double txRetriesRate;
+    public double txSuccessRate;
+    public double rxSuccessRate;

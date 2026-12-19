@@ -40,7 +40,10 @@ import java.util.concurrent.Executor;
  * for, with no scaling), else the camera's nearest to 1280 x 720.
  *
  * A thread of the camera's own ("Camera2 N") waits for its pictures; each answers the next request queued by capture, or else
- * the repeating one, and its callbacks go to the request's executor in order: onCaptureStarted, then onCaptureCompleted with a
+ * the repeating one. An ImageReader's image is copied there at once; the picture for a view or a SurfaceTexture is turned and
+ * drawn on a thread of its own ("Camera2 N preview") from a copy, so that drawing it -- the slowest part on a phone -- holds
+ * up neither the reader's images nor the next picture: a picture that comes while the preview is still drawing the one before
+ * is not drawn, as a display shows only the latest. The callbacks go to the request's executor in order: onCaptureStarted, then onCaptureCompleted with a
  * TotalCaptureResult whose SENSOR_TIMESTAMP is the image's timestamp (CameraX pairs an image with its result by it), and for
  * the last of a capture's requests onCaptureSequenceCompleted. Focus follows CONTROL_AF_MODE and CONTROL_AF_TRIGGER and is
  * said in CONTROL_AF_STATE; exposure and white balance are the camera's, always CONVERGED; FLASH_MODE TORCH lights the torch.
@@ -70,11 +73,14 @@ public final class MeglerCameraDevice extends CameraDevice {
     private int mAfState = CameraMetadata.CONTROL_AF_STATE_INACTIVE;
     private int mAfMode = -1;
     private boolean mAfScanning;
-    // The preview's two bitmaps, taking turns, as the old Camera's.
+    // The preview's thread, and its two bitmaps, taking turns, as the old Camera's.
+    private Preview mPreview;
     private final Bitmap[] mShown = new Bitmap[2];
     private int mNext;
     private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private boolean mSaidSize;
+    // What the camera's thread did, said in the log every ten seconds while it streams (Stats).
+    private final Stats mStats = new Stats();
 
     private MeglerCameraDevice(int index, String id, StateCallback callback, Executor executor) {
         mIndex = index;
@@ -238,6 +244,12 @@ public final class MeglerCameraDevice extends CameraDevice {
                 Thread.currentThread().interrupt();
             }
         }
+        Preview p;
+        synchronized (mLock) {
+            p = mPreview;
+            mPreview = null;
+        }
+        if (p != null) p.finish();
         if (h != 0) {
             if (mTorch) megler.CameraNative.torch(h, false);
             megler.CameraNative.stop(h);
@@ -249,12 +261,16 @@ public final class MeglerCameraDevice extends CameraDevice {
 
     // ---------------------------------------------------------------- the stream
 
-    /** The size to stream at: a session's ImageReader's (the largest, if more than one), else the camera's nearest to 1280 x 720. */
+    /**
+     * The size to stream at: a session's ImageReader's that takes YUV pictures (the largest, if more than one), else the camera's
+     * nearest to 1280 x 720. A reader of JPEG or another format gets no pictures here (it would have been CameraX's ImageCapture
+     * beside its ImageAnalysis, 1024 x 768 against 640 x 480: the analysis then had none), so its size is not the stream's.
+     */
     private Size wantedSize(Session s) {
         Size want = null;
         for (Surface o : s.outputs) {
             ImageReader r = o.meglerImageReader;
-            if (r == null) continue;
+            if (r == null || !takesYuv(r)) continue;
             if (want == null || (long) r.getWidth() * r.getHeight() > (long) want.getWidth() * want.getHeight()) want = new Size(r.getWidth(), r.getHeight());
         }
         if (want != null) return want;
@@ -307,6 +323,7 @@ public final class MeglerCameraDevice extends CameraDevice {
                 h = mHandle;
             }
             int news = megler.CameraNative.waitNews(h, 100);
+            mStats.maybeSay(h);
             if ((news & megler.CameraNative.NEWS_FOCUSED) != 0) focused(true);
             else if ((news & megler.CameraNative.NEWS_NOT_FOCUSED) != 0) focused(false);
             if ((news & megler.CameraNative.NEWS_FRAME) != 0) {
@@ -386,13 +403,21 @@ public final class MeglerCameraDevice extends CameraDevice {
         controls(h, p.request);
         if (p.callback != null) p.executor.execute(() -> q.callback.onCaptureStarted(ss, q.request, timestamp, frame));
         int size = megler.CameraNative.frameSize(h), fw = size >>> 16, fh = size & 0xffff;
+        mStats.pictures++;
+        List<Surface> views = null;
         for (Surface target : p.request.meglerTargets()) {
+            if (target.meglerImageReader == null) {
+                if (views == null) views = new ArrayList<>(2);
+                views.add(target);
+                continue;
+            }
             try {
                 give(h, target, fw, fh, timestamp);
             } catch (RuntimeException e) {
                 Log.e(TAG, "camera " + mId + ": a picture could not be given to a surface", e);
             }
         }
+        if (views != null) preview(h, views);
         final TotalCaptureResult result = result(p, frame, timestamp);
         if (p.callback != null) {
             p.executor.execute(() -> q.callback.onCaptureCompleted(ss, q.request, result));
@@ -407,24 +432,116 @@ public final class MeglerCameraDevice extends CameraDevice {
         }
     }
 
-    /** One picture to one surface: an ImageReader's as NV21's bytes; any other as a picture turned upright. */
+    private static boolean takesYuv(ImageReader r) { return r.getImageFormat() == ImageFormat.YUV_420_888 || r.getImageFormat() == ImageFormat.NV21; }
+
+    /** One picture to an ImageReader, as NV21's bytes in a direct buffer of the reader's. */
     private void give(long h, Surface target, int fw, int fh, long timestamp) {
         ImageReader reader = target.meglerImageReader;
-        if (reader != null) {
-            if (reader.getWidth() != fw || reader.getHeight() != fh) {
-                if (!mSaidSize) Log.w(TAG, "camera " + mId + " streams at " + fw + "x" + fh + "; an ImageReader of " + reader.getWidth() + "x" + reader.getHeight() + " gets no pictures");
-                mSaidSize = true;
-                return;
-            }
-            byte[] data = reader.meglerDequeue();
-            if (data == null) return;
-            if (megler.CameraNative.copyFrame(h, data, ImageFormat.NV21) < 0) {
-                reader.meglerCancel(data);
-                return;
-            }
-            reader.meglerQueue(data, timestamp);
+        if (reader.getWidth() != fw || reader.getHeight() != fh) {
+            if (!mSaidSize && takesYuv(reader))
+                Log.w(TAG, "camera " + mId + " streams at " + fw + "x" + fh + "; an ImageReader of " + reader.getWidth() + "x" + reader.getHeight() + " gets no pictures");
+            mSaidSize |= takesYuv(reader);
             return;
         }
+        long t0 = System.nanoTime();
+        java.nio.ByteBuffer data = reader.meglerDequeue();
+        if (data == null) return;
+        if (megler.CameraNative.copyFrameTo(h, data, ImageFormat.NV21) < 0) {
+            reader.meglerCancel(data);
+            return;
+        }
+        reader.meglerQueue(data, timestamp);
+        mStats.images++;
+        mStats.imageNs += System.nanoTime() - t0;
+    }
+
+    /**
+     * The picture to the views and textures of a request, drawn on the preview's thread from a copy of it; none while that
+     * thread still draws the picture before.
+     */
+    private void preview(long h, List<Surface> targets) {
+        Preview p;
+        synchronized (mLock) {
+            if (mClosed) return;
+            if (mPreview == null) {
+                mPreview = new Preview(h);
+                mPreview.start();
+            }
+            p = mPreview;
+        }
+        if (!p.idle()) {
+            mStats.previewsSkipped++;
+            return;
+        }
+        if (!megler.CameraNative.holdView(h)) return;
+        p.hand(targets);
+    }
+
+    /** The preview's thread: each picture handed to it turned upright and posted to its surfaces. */
+    private final class Preview extends Thread {
+        private final long h;
+        private List<Surface> mWork;
+        private boolean mBusy, mEnd;
+
+        Preview(long h) {
+            super("Camera2 " + mId + " preview");
+            this.h = h;
+            setDaemon(true);
+        }
+
+        synchronized boolean idle() { return !mBusy && !mEnd; }
+
+        synchronized void hand(List<Surface> targets) {
+            mWork = targets;
+            mBusy = true;
+            notifyAll();
+        }
+
+        void finish() {
+            synchronized (this) {
+                mEnd = true;
+                notifyAll();
+            }
+            if (Thread.currentThread() == this) return;
+            try {
+                join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override public void run() {
+            while (true) {
+                List<Surface> work;
+                synchronized (this) {
+                    while (mWork == null && !mEnd) {
+                        try {
+                            wait();
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                    if (mEnd) return;
+                    work = mWork;
+                    mWork = null;
+                }
+                int size = megler.CameraNative.viewSize(h);
+                for (Surface target : work) {
+                    try {
+                        show(h, target, size >>> 16, size & 0xffff);
+                    } catch (RuntimeException e) {
+                        Log.e(TAG, "camera " + mId + ": a picture could not be shown", e);
+                    }
+                }
+                synchronized (this) {
+                    mBusy = false;
+                }
+            }
+        }
+    }
+
+    /** One picture, held for the view, to a SurfaceView's or a SurfaceTexture's surface (or any other) turned upright. */
+    private void show(long h, Surface target, int fw, int fh) {
         android.view.SurfaceView view = target.meglerView;
         SurfaceTexture texture = target.meglerTexture;
         // A SurfaceView whose window has not yet shown the last picture is not given another: the window would draw only the latest.
@@ -435,7 +552,9 @@ public final class MeglerCameraDevice extends CameraDevice {
         int bw = rot % 180 == 0 ? fw : fh, bh = rot % 180 == 0 ? fh : fw;
         Bitmap b = mShown[mNext];
         if (b == null || b.getWidth() != bw || b.getHeight() != bh) b = mShown[mNext] = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-        if (!megler.CameraNative.render(h, b, rot, front)) return;
+        long t0 = System.nanoTime();
+        if (!megler.CameraNative.renderView(h, b, rot, front)) return;
+        long t1 = System.nanoTime();
         boolean posted = false;
         if (view != null) {
             posted = view.meglerPostBitmap(b);
@@ -452,6 +571,47 @@ public final class MeglerCameraDevice extends CameraDevice {
             }
         }
         if (posted) mNext ^= 1;
+        mStats.drawn(t1 - t0, System.nanoTime() - t1);
+    }
+
+    /**
+     * What the camera's threads did, said every ten seconds while it streams: the pictures, the images given to readers and
+     * how long each copy took, the previews drawn and how long drawing and posting took, and those not drawn because the one
+     * before was still being drawn; with the core's count of pictures kept and of those dropped for coming too soon.
+     */
+    private final class Stats {
+        long since, pictures, images, imageNs, previewsSkipped, lastKept, lastDropped;
+        long previews, drawNs, postNs;              // the preview's thread's
+        final long[] counts = new long[2];
+
+        synchronized void drawn(long draw, long post) {
+            previews++;
+            drawNs += draw;
+            postNs += post;
+        }
+
+        void maybeSay(long h) {
+            long now = System.nanoTime();
+            if (since == 0) since = now;
+            if (now - since < 10_000_000_000L) return;
+            megler.CameraNative.counts(h, counts);
+            long kept = counts[0] - lastKept, dropped = counts[1] - lastDropped, shown, draw, post;
+            synchronized (this) {
+                shown = previews;
+                draw = drawNs;
+                post = postNs;
+                previews = drawNs = postNs = 0;
+            }
+            if (pictures > 0 || kept > 0)
+                Log.i(TAG, String.format(java.util.Locale.ROOT,
+                        "camera %s, %.1f s: %d pictures from the core (it kept %d, dropped %d that came sooner than asked for); %d images to readers (%.1f ms each to copy); %d previews drawn (%.1f ms each to turn, %.1f to post), %d pictures not drawn while the one before was",
+                        mId, (now - since) / 1e9, pictures, kept, dropped, images, images > 0 ? imageNs / 1e6 / images : 0.0, shown,
+                        shown > 0 ? draw / 1e6 / shown : 0.0, shown > 0 ? post / 1e6 / shown : 0.0, previewsSkipped));
+            lastKept = counts[0];
+            lastDropped = counts[1];
+            since = now;
+            pictures = images = imageNs = previewsSkipped = 0;
+        }
     }
 
     /** The result of a picture: the request's values said back, and the picture's own. */

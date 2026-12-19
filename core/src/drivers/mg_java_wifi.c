@@ -124,7 +124,7 @@ bool mg_jwifi_connection(megler_wifi_network *out)
 /* What scan() and connection() hand Java, by index in meta (megler.WifiNative's M_*). */
 enum { M_COUNT, M_TIME, M_COUNT_OF };
 /* Each network's numbers in the int[] (megler.WifiNative's I_*). */
-enum { I_SSID_SIZE, I_RSSI, I_FREQUENCY, I_SECURITY, I_PHY, I_ADHOC, I_STRIDE };
+enum { I_SSID_SIZE, I_RSSI, I_FREQUENCY, I_SECURITY, I_PHY, I_ADHOC, I_RX_MBPS, I_TX_MBPS, I_STRIDE };
 
 /* The networks as {long[] bssids, byte[] ssids (32 bytes each), int[] numbers (I_STRIDE each)}. */
 static mg_jobj *networks_of(const megler_wifi_network *v, int n)
@@ -146,6 +146,8 @@ static mg_jobj *networks_of(const megler_wifi_network *v, int n)
         p[I_SECURITY] = v[i].security;
         p[I_PHY] = v[i].phy;
         p[I_ADHOC] = v[i].adhoc;
+        p[I_RX_MBPS] = v[i].rx_mbps;
+        p[I_TX_MBPS] = v[i].tx_mbps;
     }
     out->u.oarr.v[0] = b;
     out->u.oarr.v[1] = s;
@@ -192,10 +194,70 @@ N(Wifi_connection)
     c->ret.l = networks_of(&net, 1);
 }
 
+/*
+ * join(byte[] ssid, String password): the phone joined to that network (WifiManager.connect, from a thread of the framework's:
+ * it waits for Windows' answer): MEGLER_WIFI_JOIN_*, FAILED where the shell cannot. power(boolean on): the radio turned
+ * (WifiManager.setWifiEnabled): true when it was.
+ */
+N(Wifi_join)
+{
+    mg_jobj *ssid = c->args[0].l;
+    const char *password = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    int n = ssid ? (int)ssid->u.arr.len : 0;
+    if (!g_host.join || n <= 0 || n > 32) {
+        c->ret.i = MEGLER_WIFI_JOIN_FAILED;
+        return;
+    }
+    mg_info("wifi: the phone to join \"%.*s\"%s, as the app asks", n, (const char *)ssid->u.arr.data, password && *password ? " with a password" : "");
+    c->ret.i = g_host.join(g_host.user, (const unsigned char *)ssid->u.arr.data, n, password && *password ? password : NULL);
+    mg_info("wifi: joining \"%.*s\": %d", n, (const char *)ssid->u.arr.data, c->ret.i);
+}
+N(Wifi_power)
+{
+    bool on = c->args[0].z != 0;
+    c->ret.z = g_host.power && g_host.power(g_host.user, on);
+    mg_info("wifi: the radio to be turned %s, as the app asks: %s", on ? "on" : "off", c->ret.z ? "done" : "not done");
+}
+
+/*
+ * known(): the networks Windows knows (megler_wifi_host.known), each "<kind>\t<name>" -- for WifiManager.getConfiguredNetworks --,
+ * or null where the shell cannot say.
+ */
+N(Wifi_known)
+{
+    char buf[8192];
+    int n, i, count = 0;
+    mg_jobj *arr;
+    const char *p;
+    c->ret.l = NULL;
+    if (!g_host.known) return;
+    buf[0] = 0;
+    n = g_host.known(g_host.user, buf, (int)sizeof(buf));
+    if (n < 0) return;
+    buf[sizeof(buf) - 1] = 0;
+    for (p = buf; *p; p++) if (*p == '\n') count++;
+    arr = mg_dvm_new_array("[Ljava/lang/String;", count);
+    if (!arr) return;
+    for (p = buf, i = 0; *p && i < count; i++) {
+        const char *end = strchr(p, '\n');
+        char line[512];
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        arr->u.oarr.v[i] = mg_dvm_new_string(line);
+        p = end ? end + 1 : p + len;
+    }
+    c->ret.l = arr;
+}
+
 static const mg_jhle k_wifi[] = {
     { "megler/WifiNative", "state", NULL, Wifi_state },
     { "megler/WifiNative", "scan", NULL, Wifi_scan },
     { "megler/WifiNative", "connection", NULL, Wifi_connection },
+    { "megler/WifiNative", "join", NULL, Wifi_join },
+    { "megler/WifiNative", "power", NULL, Wifi_power },
+    { "megler/WifiNative", "known", NULL, Wifi_known },
     { NULL, NULL, NULL, NULL },
 };
 

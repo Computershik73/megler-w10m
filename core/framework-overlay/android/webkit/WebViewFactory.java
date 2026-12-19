@@ -42,6 +42,7 @@ import android.app.AppGlobals;
 import android.app.Application;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.res.AssetManager;
 import android.content.res.XmlBlock;
@@ -84,6 +85,14 @@ public final class WebViewFactory {
     private static PackageInfo sPackageInfo;
     private static Boolean sWebViewSupported;
     private static boolean sWebViewDisabled;
+    /*
+     * Megler: the app's process whose code first made the WebView. Only there is it "already initialized": the app's other
+     * processes, class scopes of the one process here, are processes of their own on Android, where it was not. The Google
+     * app's :interactor disables the WebView as its Application is made, and the main process's WebView made it throw
+     * "Can't disable WebView: WebView already initialized": the process ended and the services bound in it with it (report #13).
+     */
+    private static String sProviderProcess;
+    private static boolean initializedHere() { return sProviderProcess == null || sProviderProcess.equals(megler.Processes.current()); }
     private static String sDataDirectorySuffix; // stored here so it can be set without loading WV
 
     // Error codes for loadWebViewNativeLibraryFromPackage
@@ -212,7 +221,7 @@ public final class WebViewFactory {
      */
     static void disableWebView() {
         synchronized (sProviderLock) {
-            if (sProviderInstance != null) {
+            if (sProviderInstance != null && initializedHere()) {
                 throw new IllegalStateException(
                         "Can't disable WebView: WebView already initialized");
             }
@@ -225,7 +234,7 @@ public final class WebViewFactory {
      */
     static void setDataDirectorySuffix(String suffix) {
         synchronized (sProviderLock) {
-            if (sProviderInstance != null) {
+            if (sProviderInstance != null && initializedHere()) {
                 throw new IllegalStateException(
                         "Can't set data directory suffix: WebView already initialized");
             }
@@ -279,6 +288,33 @@ public final class WebViewFactory {
     }
 
     /**
+     * Megler: the WebView package's service that `cn` names, when it is one of those its renderer runs in -- isolated
+     * (android:isolatedProcess) and external (android:externalService), bound by the app with BIND_EXTERNAL_SERVICE as
+     * Chromium's child process launcher binds it in multiprocess mode -- and the WebView is loaded; else null. Android runs
+     * such a service in an isolated process of the calling app, with the WebView package's code (megler.Services).
+     */
+    public static ServiceInfo meglerRendererService(android.content.ComponentName cn) {
+        PackageInfo pi;
+        synchronized (sProviderLock) {
+            pi = sPackageInfo;
+        }
+        if (cn == null || pi == null || pi.services == null || !pi.packageName.equals(cn.getPackageName())) return null;
+        for (ServiceInfo si : pi.services) {
+            if (!cn.getClassName().equals(si.name)) continue;
+            final int both = ServiceInfo.FLAG_ISOLATED_PROCESS | ServiceInfo.FLAG_EXTERNAL_SERVICE;
+            return (si.flags & both) == both ? si : null;
+        }
+        return null;
+    }
+
+    /** Megler: whether the WebView's provider is made in this process (its library loaded): megler.LazyWebView. */
+    static boolean meglerLoaded() {
+        synchronized (sProviderLock) {
+            return sProviderInstance != null;
+        }
+    }
+
+    /**
      * Megler: WebSettings.getDefaultUserAgent, without loading the WebView when it is not loaded yet. Apps and their SDKs
      * ask for the string at their start (an ad's or a statistics' request carries it), and the WebView's provider is all of
      * Chromium: its library and its heaps, 200 MB of a 32-bit process's 2 GB of addresses, which Yandex Maps ran out of as
@@ -293,8 +329,13 @@ public final class WebViewFactory {
         if (loaded != null) return loaded.getStatics().getDefaultUserAgent(context);
         PackageInfo pi = getCurrentWebViewPackage();
         if (pi == null || pi.versionName == null || pi.versionName.isEmpty()) return getProvider().getStatics().getDefaultUserAgent(context);
+        // (" Mobile" only on a phone's screen: Chromium leaves it out on a tablet's -- its DeviceFormFactor, the WebView's
+        // min_screen_width_bucket of 2 and more, a smallest width of 600 dp -- as a PC's window mostly is; the string said
+        // Mobile there while the WebView's own did not.)
+        android.content.Context app = context != null && context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        int sw = app != null ? app.getResources().getConfiguration().smallestScreenWidthDp : 0;
         return "Mozilla/5.0 (Linux; Android " + android.os.Build.VERSION.RELEASE + "; " + android.os.Build.MODEL + " Build/" + android.os.Build.ID
-               + "; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/" + pi.versionName + " Mobile Safari/537.36";
+               + "; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/" + pi.versionName + (sw >= 600 ? "" : " Mobile") + " Safari/537.36";
     }
 
     /**
@@ -379,6 +420,7 @@ public final class WebViewFactory {
                 try {
                     sProviderInstance = (WebViewFactoryProvider)
                             staticFactory.invoke(null, new WebViewDelegate());
+                    sProviderProcess = megler.Processes.current();
                     if (DEBUG) Log.v(LOGTAG, "Loaded provider: " + sProviderInstance);
                     return sProviderInstance;
                 } finally {
@@ -408,6 +450,9 @@ public final class WebViewFactory {
         ApplicationInfo ai = new ApplicationInfo();
         ai.metaData = new Bundle();
         boolean inApplication = false;
+        // (Its services, as the package manager lists them: where its renderer runs when the WebView has one of its own,
+        // the isolated and external SandboxedProcessService0..39 -- megler.Services binds them in processes of the app's.)
+        java.util.ArrayList<ServiceInfo> services = new java.util.ArrayList<>();
         try (InputStream in = assets.openNonAsset(cookie, "AndroidManifest.xml")) {
             byte[] data = readAll(in);
             XmlBlock.Parser p = new XmlBlock(data, WEBVIEW_APK + "!/AndroidManifest.xml").newParser();
@@ -429,6 +474,17 @@ public final class WebViewFactory {
                     case "application":
                         inApplication = true;
                         ai.className = p.getAttributeValue(ns, "name");
+                        break;
+                    case "service":
+                        if (inApplication) {
+                            ServiceInfo si = new ServiceInfo();
+                            si.name = p.getAttributeValue(ns, "name");
+                            si.processName = p.getAttributeValue(ns, "process");
+                            si.exported = p.getAttributeBooleanValue(ns, "exported", false);
+                            if (p.getAttributeBooleanValue(ns, "isolatedProcess", false)) si.flags |= ServiceInfo.FLAG_ISOLATED_PROCESS;
+                            if (p.getAttributeBooleanValue(ns, "externalService", false)) si.flags |= ServiceInfo.FLAG_EXTERNAL_SERVICE;
+                            if (si.name != null) services.add(si);
+                        }
                         break;
                     case "meta-data":
                         // the application's own meta-data, not its components'
@@ -455,6 +511,13 @@ public final class WebViewFactory {
         ai.enabled = true;
         pi.applicationInfo = ai;
         pi.signatures = new Signature[0];
+        for (ServiceInfo si : services) {
+            si.packageName = pi.packageName;
+            si.applicationInfo = ai;
+            if (si.processName == null) si.processName = pi.packageName;
+            else if (si.processName.startsWith(":")) si.processName = pi.packageName + si.processName;
+        }
+        pi.services = services.toArray(new ServiceInfo[0]);
         return pi;
     }
 
@@ -495,6 +558,8 @@ public final class WebViewFactory {
             try {
                 sTimestamps.mGetClassLoaderStart = SystemClock.uptimeMillis();
                 ClassLoader clazzLoader = makeClassLoader(initialApplication);
+                /* (Megler: for the switches it puts on the WebView's command line, megler.WebViewFlags.) */
+                megler.WebViewFlags.loaderMade(clazzLoader);
                 Trace.traceBegin(Trace.TRACE_TAG_WEBVIEW, "WebViewFactory.loadNativeLibrary()");
                 sTimestamps.mGetClassLoaderEnd = sTimestamps.mNativeLoadStart =
                         SystemClock.uptimeMillis();

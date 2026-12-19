@@ -52,7 +52,7 @@ public final class ScanSettings implements android.os.Parcelable {
                 + mLegacy + ", phy=" + mPhy + "}";
     }
     public int describeContents() { return 0; }
-    public void writeToParcel(android.os.Parcel out, int flags) {}
+    public void writeToParcel(android.os.Parcel out, int flags) { megler.Parcels.write(out, this); }
 
     public static final class Builder {
         private int scanMode = SCAN_MODE_LOW_POWER, callbackType = CALLBACK_TYPE_ALL_MATCHES, resultType = SCAN_RESULT_TYPE_FULL, matchMode = MATCH_MODE_AGGRESSIVE,
@@ -116,7 +116,7 @@ public final class ScanSettings implements android.os.Parcelable {
     public static final int CALLBACK_TYPE_ALL_MATCHES_AUTO_BATCH = 8;
     public static final int CALLBACK_TYPE_FIRST_MATCH = 2;
     public static final int CALLBACK_TYPE_MATCH_LOST = 4;
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.bluetooth.le.ScanSettings.class);
     public static final int MATCH_MODE_AGGRESSIVE = 1;
     public static final int MATCH_MODE_STICKY = 2;
     public static final int MATCH_NUM_FEW_ADVERTISEMENT = 2;

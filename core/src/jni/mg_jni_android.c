@@ -9,6 +9,7 @@
 
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
+#include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld_internal.h"
 #include "../ndk/mg_ndk.h"
 #include "../run/mg_run.h"
@@ -97,6 +98,12 @@ static void ctx_getSystemService(mg_jcall *c)
     snprintf(cls, sizeof(cls), "megler/service/%s", name ? name : "unknown");
     c->ret.l = permanent(mg_jni_new_object(cls));
 }
+/*
+ * Activity.getWindowManager(), which has no argument: the window service, as getSystemService("window") gives it. It went to
+ * getSystemService's handler, which took a name from an argument there is not, and handed out "megler/service/unknown",
+ * on which Unity 6's frame pacing asked getDefaultDisplay() and was told null (Muv-Luv Girls Garden X).
+ */
+static void activity_getWindowManager(mg_jcall *c) { c->ret.l = permanent(mg_jni_new_object("megler/service/window")); }
 static void ctx_getClassLoader(mg_jcall *c) { c->ret.l = permanent(mg_jni_new_object("java/lang/ClassLoader")); }
 static void ctx_checkPermission(mg_jcall *c) { c->ret.i = 0; }    /* PERMISSION_GRANTED */
 static void ctx_getIntent(mg_jcall *c) { c->ret.l = permanent(mg_jni_new_object("android/content/Intent")); }
@@ -269,6 +276,74 @@ static void system_getProperty(mg_jcall *c)
     else if (key && !strcmp(key, "java.io.tmpdir")) c->ret.l = mg_jni_new_string("/data/local/tmp");
     else if (key && !strcmp(key, "line.separator")) c->ret.l = mg_jni_new_string("\n");
 }
+/*
+ * System.load(path) and System.loadLibrary(name), which native code calls through JNI as Java code would: Firebase's
+ * C++ SDK in a Unity game has its C# side find libFirebaseCppApp-<version>.so with UnityPlayer's
+ * ClassLoader.findLibrary and System.load it, so that its JNI_OnLoad keeps the JavaVM through which everything of
+ * Firebase's asks Java afterwards. They are done as Android's Runtime does them for a class of the app's (Runtime.load0,
+ * loadLibrary0): the library loaded by the layer's linker by the rules of the Java driver's Runtime.nativeLoad
+ * (mg_dvm_load_app_library: the app's library folder, a file of the app's own, a path it gives), its JNI_OnLoad run
+ * once with this JavaVM and the version it returns checked, and an UnsatisfiedLinkError in Android's words where Android
+ * throws one. Here loadLibrary did nothing and load was not there: Temple Run 2 (a user's log, 0.1.0.678) had IL2CPP
+ * dlopen the library afterwards, Firebase's first GetThreadsafeJNIEnv read the JavaVM no JNI_OnLoad had kept -- null --
+ * and the game ended at its start.
+ */
+static bool load_app_library(const char *path)
+{
+    char why[700];
+    if (!mg_dvm_load_app_library(path, why, sizeof(why))) {
+        mg_jni_throw("java/lang/UnsatisfiedLinkError", why[0] ? why : path);
+        return false;
+    }
+    mg_info("jni: %s is loaded for Java (a JNI_OnLoad it has is run the first time)", path);
+    return true;
+}
+
+static void system_load(mg_jcall *c)
+{
+    const char *path = mg_jni_string(c->args[0].l);
+    char why[600];
+    if (!path) {
+        mg_jni_throw("java/lang/NullPointerException", "filename == null");
+        return;
+    }
+    if (path[0] != '/') {
+        snprintf(why, sizeof(why), "Expecting an absolute path of the library: %s", path);
+        mg_jni_throw("java/lang/UnsatisfiedLinkError", why);
+        return;
+    }
+    load_app_library(path);
+}
+
+bool mg_jni_android_load_library(const char *name)
+{
+    char file[200], path[520], why[1000];
+    if (!name) {
+        mg_jni_throw("java/lang/NullPointerException", "libname == null");
+        return false;
+    }
+    if (strchr(name, '/')) {
+        snprintf(why, sizeof(why), "Directory separator should not appear in library name: %s", name);
+        mg_jni_throw("java/lang/UnsatisfiedLinkError", why);
+        return false;
+    }
+    /* The app's class loader looks in the app's library folder, then in the system's (DexPathList.findLibrary). */
+    snprintf(file, sizeof(file), "lib%s.so", name);
+    if (mg_ld_has_lib(file)) {
+        snprintf(path, sizeof(path), "%s/%s", g_lib_dir, file);
+    } else if (mg_bionic_is_system_lib(file)) {
+        snprintf(path, sizeof(path), "/system/lib/%s", file);
+    } else {
+        snprintf(why, sizeof(why), "dalvik.system.PathClassLoader[DexPathList[[zip file \"%s\"],nativeLibraryDirectories=[%s, /system/lib]]] couldn't find \"%s\"",
+                 g_apk_guest, g_lib_dir, file);
+        mg_jni_throw("java/lang/UnsatisfiedLinkError", why);
+        return false;
+    }
+    return load_app_library(path);
+}
+
+static void system_loadLibrary(mg_jcall *c) { mg_jni_android_load_library(mg_jni_string(c->args[0].l)); }
+
 /* A string's length is counted in UTF-16 code units, as Java counts. */
 static void string_length(mg_jcall *c)
 {
@@ -418,7 +493,7 @@ static const mg_jhle g_android[] = {
     CONTEXT_METHODS("android/content/Context"),
     { "android/app/Activity", "getWindow", NULL, ctx_getWindow },
     { "android/app/Activity", "getIntent", NULL, ctx_getIntent },
-    { "android/app/Activity", "getWindowManager", NULL, ctx_getSystemService },
+    { "android/app/Activity", "getWindowManager", NULL, activity_getWindowManager },
     { "android/app/Activity", "runOnUiThread", NULL, ret_void },
     { "android/app/Activity", "setRequestedOrientation", NULL, activity_setRequestedOrientation },
     { "android/app/Activity", "getRequestedOrientation", NULL, activity_getRequestedOrientation },
@@ -476,7 +551,8 @@ static const mg_jhle g_android[] = {
     { "java/lang/System", "currentTimeMillis", NULL, system_currentTimeMillis },
     { "java/lang/System", "nanoTime", NULL, system_nanoTime },
     { "java/lang/System", "getProperty", NULL, system_getProperty },
-    { "java/lang/System", "loadLibrary", NULL, ret_void },
+    { "java/lang/System", "loadLibrary", NULL, system_loadLibrary },
+    { "java/lang/System", "load", NULL, system_load },
     { "java/lang/String", "length", NULL, string_length },
     { "java/lang/String", "getBytes", NULL, string_getBytes },
     { "java/lang/String", "<init>", NULL, string_init },
@@ -736,6 +812,8 @@ mg_jobj *mg_jni_android_setup(const char *activity_class, const char *package, c
     v.l = permanent(mg_jni_new_string(mg_fs_internal_dir())); mg_jni_set_field(g_app_info, "dataDir", 'L', v);
     v.j = 0; v.i = 28; mg_jni_set_field(g_app_info, "targetSdkVersion", 'I', v);
     v.j = 0; v.i = 28; mg_jni_set_static("android/os/Build$VERSION", "SDK_INT", 'I', v);
+    /* (0 on a release build of Android, as Android 9's is: a preview's revision. Unity 6 reads it beside SDK_INT.) */
+    v.j = 0; v.i = 0; mg_jni_set_static("android/os/Build$VERSION", "PREVIEW_SDK_INT", 'I', v);
     v.j = 0; v.l = permanent(mg_jni_new_string("9")); mg_jni_set_static("android/os/Build$VERSION", "RELEASE", 'L', v);
     v.l = permanent(mg_jni_new_string(mg_sysprop("ro.product.model"))); mg_jni_set_static("android/os/Build", "MODEL", 'L', v);
     v.l = permanent(mg_jni_new_string(mg_sysprop("ro.product.manufacturer"))); mg_jni_set_static("android/os/Build", "MANUFACTURER", 'L', v);

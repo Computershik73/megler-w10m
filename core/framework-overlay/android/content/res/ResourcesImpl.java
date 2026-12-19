@@ -95,14 +95,22 @@ public class ResourcesImpl {
 
     /** A new configuration and metrics (null: unchanged); what was made for the old ones is let go. */
     public void updateConfiguration(Configuration config, DisplayMetrics metrics) {
+        ResTable.Config was = mCfg;
         if (config != null) mConfiguration.updateFrom(config);
         if (metrics != null) mMetrics.setTo(metrics);
         updateCfg();
         mDrawableCache.clear();
         mColorCache.clear();
+        /* And the styles' bags, where the night, the languages or the density changed: each was chosen for the configuration it
+           was first looked up in (a -night theme, a style of a language), and an activity made again for the night mode got the
+           theme it had by day -- an app's DayNight theme, or the platform's Theme.DeviceDefault.Settings, stayed light until
+           the app was started again. Android's AssetManager2 lets its bags go so when its configuration changes. */
+        if (mCfg.stylesDiffer(was)) synchronized (this) { mBags = null; }
     }
     private void updateCfg() {
         Configuration c = mConfiguration;
+        /* sp as the configuration's font scale makes them, as Android's updateConfiguration sets them (megler.Look's font size) */
+        mMetrics.scaledDensity = mMetrics.density * (c.fontScale > 0 ? c.fontScale : 1f);
         String lang = c.locale != null ? c.locale.getLanguage() : "en", country = c.locale != null ? c.locale.getCountry() : "US";
         mCfg = new ResTable.Config(lang, country, c.screenWidthDp, c.screenHeightDp, mMetrics.densityDpi,
                                    (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES, Resources.PLATFORM_RESOURCES_SDK);

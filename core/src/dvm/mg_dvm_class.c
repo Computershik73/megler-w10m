@@ -18,7 +18,7 @@ mg_dvm_globals g_dvm;
 
 /* ------------------------------------------------------------------ the lock */
 
-static mg_lock g_big = MG_LOCK_INIT;
+static mg_lock g_big = MG_LOCK_NAMED("the runtime's lock (mg_dvm_lock)");
 static volatile u32 g_big_owner;
 static int g_big_count;
 
@@ -60,13 +60,30 @@ typedef struct name_entry {
 } name_entry;
 
 #define NAME_BUCKETS 65536
-static name_entry *g_names[NAME_BUCKETS];
+static name_entry *volatile g_names[NAME_BUCKETS];
+
+/*
+ * A name interned before is found without the runtime's lock: the table only grows, and an entry is whole before it is put
+ * at the head of its bucket (with a full barrier, mg_atomic_cas_ptr, under the lock), so a reader that sees it sees its
+ * text and the rest of its bucket. Every lookup by name interns the name -- a field's by its name (Reference.clearReferent,
+ * mg_dvm_get_field), a method's -- and took the lock each time, which a thread loading a class holds the whole time it
+ * loads it: Facebook's main thread waited there in Reference.clearReferent while a pool thread linked classes (0.1.0.881).
+ */
+static const char *intern_known(const char *s, u32 h)
+{
+    const name_entry *e;
+    for (e = g_names[h]; e; e = e->next)
+        if (!strcmp(e->text, s)) return e->text;
+    return NULL;
+}
 
 const char *mg_dvm_intern(const char *s)
 {
     size_t n = strlen(s);
     u32 h = hash_bytes(s, n) % NAME_BUCKETS;
+    const char *known = intern_known(s, h);
     name_entry *e;
+    if (known) return known;
     mg_dvm_lock();
     for (e = g_names[h]; e; e = e->next)
         if (!strcmp(e->text, s)) break;
@@ -74,7 +91,7 @@ const char *mg_dvm_intern(const char *s)
         e = (name_entry *)mg_dvm_meta_alloc_kind(sizeof(*e) + n, DVM_META_NAME);
         memcpy(e->text, s, n + 1);
         e->next = g_names[h];
-        g_names[h] = e;
+        mg_atomic_cas_ptr((void *volatile *)&g_names[h], e->next, e);
     }
     mg_dvm_unlock();
     return e->text;
@@ -159,9 +176,81 @@ const char *mg_dvm_own_desc(const mg_dvm_dex *d, const char *desc, char *buf, si
     return buf;
 }
 
+/*
+ * Android 9's framework over Megler's generated stand-ins, for an app of the platform's own (mg_dvm_fill_empty_interfaces,
+ * which the Java driver turns on while it adds Android 9's framework for such an app). Megler's framework has many of the
+ * platform's interfaces as tools/compat/genstubs.py made them, with no method (core/framework/gen-src:
+ * android.app.INotificationManager, android.app.backup.IBackupManager, android.net.IConnectivityManager...), only so that its
+ * own signatures can name them. The first definition of a name is the one the runtime uses, so such an app's calls through
+ * the platform's interface -- INotificationManager.Stub.asInterface(...).getBlockedAppCount(), the platform's own Stub and
+ * Proxy -- were looked for on the empty one: NoSuchMethodError, and Android's Settings ended at its Apps screen. With this on,
+ * a definition of a later file takes the place of an earlier one that is an interface declaring no method, where the later
+ * one is an interface that declares some and the class has not been linked yet. Megler's own code only names those
+ * interfaces as types, which the platform's are as well.
+ *
+ * And the classes likewise. genstubs.py made a hidden class of the platform's an abstract one with no field and a protected
+ * constructor (android.app.admin.PasswordMetrics, android.util.RecurrenceRule, android.os.RemoteCallback,
+ * android.net.NetworkTemplate...), which no code can make and Megler's own names only as a type; the hidden methods
+ * tools/compat/platform-members.py added to some of them answer null. Settings' password screen read the fields of
+ * PasswordMetrics.computeForPassword's null (a NullPointerException at the first letter typed), its data usage the cycle of a
+ * RecurrenceRule that could not be made. A definition of a later file takes the place of an earlier one that is an abstract
+ * class with no instance field, where the later one is a class that is not abstract (Android 9's own, with its fields and
+ * its code) and the class has not been linked yet: ten of the classes Settings names.
+ */
+static bool g_fill_empty_interfaces;
+void mg_dvm_fill_empty_interfaces(bool on) { g_fill_empty_interfaces = on; }
+
+/*
+ * Whether definition `def` of `d` is a class (not an interface): `standin` when it is abstract and has no instance field (a
+ * generated stand-in of Megler's), `concrete` when it is not abstract.
+ */
+static bool class_def(const mg_dvm_dex *d, u32 def, bool *standin, bool *concrete)
+{
+    const u8 *c, *p;
+    u32 flags, data;
+    *standin = *concrete = false;
+    if (!d->b || def >= d->ncls) return false;
+    c = d->b + d->cls_off + 32 * def;
+    flags = mg_dvm_rd32(c + 4);
+    if (flags & DVM_ACC_INTERFACE) return false;
+    *concrete = !(flags & DVM_ACC_ABSTRACT);
+    if (flags & DVM_ACC_ABSTRACT) {
+        data = mg_dvm_rd32(c + 24);
+        *standin = true;
+        if (data) {
+            p = d->b + data;
+            (void)mg_dvm_uleb(&p);     /* static fields */
+            *standin = mg_dvm_uleb(&p) == 0;
+        }
+    }
+    return true;
+}
+
+/* Whether definition `def` of `d` is an interface, and whether it declares a method of its own (a virtual one). */
+static bool interface_def(const mg_dvm_dex *d, u32 def, bool *has_methods)
+{
+    const u8 *c, *p;
+    u32 data;
+    *has_methods = false;
+    if (!d->b || def >= d->ncls) return false;
+    c = d->b + d->cls_off + 32 * def;
+    if (!(mg_dvm_rd32(c + 4) & DVM_ACC_INTERFACE)) return false;
+    data = mg_dvm_rd32(c + 24);
+    if (data) {
+        p = d->b + data;
+        (void)mg_dvm_uleb(&p);         /* static fields */
+        (void)mg_dvm_uleb(&p);         /* instance fields */
+        (void)mg_dvm_uleb(&p);         /* direct methods: <clinit> for the constants */
+        *has_methods = mg_dvm_uleb(&p) != 0;
+    }
+    return true;
+}
+
+static mg_dvm_class *loaded_scope(const char *name, int scope);
+
 void mg_dvm_classes_add_dex(mg_dvm_dex *d)
 {
-    u32 i, added = 0;
+    u32 i, added = 0, filled = 0;
     size_t pooled = 0, at = 0;
     mg_dvm_dex *twin = NULL;
     /* The pool given whole (mg_dvm_add_dex_lazy): read in it, one name after another. */
@@ -241,9 +330,24 @@ void mg_dvm_classes_add_dex(mg_dvm_dex *d)
             g_cdefs[g_ncdefs].next = g_cdef_buckets[h];
             g_cdef_buckets[h] = ++g_ncdefs;
             added++;
+        } else if (g_fill_empty_interfaces && existing->dex != d && n - 2 < 512) {
+            bool theirs = false, mine = false, standin = false, concrete = false;
+            char plain[512];
+            memcpy(plain, name, n - 2);
+            plain[n - 2] = 0;
+            if (((interface_def(existing->dex, existing->def, &theirs) && !theirs && interface_def(d, i, &mine) && mine) ||
+                 (class_def(existing->dex, existing->def, &standin, &theirs) && standin && class_def(d, i, &mine, &concrete) && concrete)) &&
+                !loaded_scope(plain, d->scope)) {
+                cdef *w = (cdef *)existing;
+                w->dex = d;
+                w->def = i;
+                w->desc = desc;
+                filled++;
+            }
         }
     }
     d->cdef_end = g_ncdefs;
+    if (filled) mg_info("dvm: %s: %u of its interfaces and classes take the place of Megler's empty ones of their names", d->name, (unsigned)filled);
     mg_dvm_unlock();
     mg_info("dvm: %s: %u classes (%u new), %u methods, %u strings%s", d->name, (unsigned)d->ncls, (unsigned)added, (unsigned)d->nmeth, (unsigned)d->nstr,
             given ? "" : copied ? "; the names another scope's copy of it has" : twin ? "; the names in another scope's view of it" : "");
@@ -422,8 +526,12 @@ bool mg_dvm_bind_native(mg_dvm_method *m)
 
 /* ------------------------------------------------------------- linked classes */
 
+/*
+ * (Read without the runtime's lock as well: a class is linked whole before publish puts it at the head of its bucket with a
+ * full barrier, and none is ever taken out. See known_class.)
+ */
 #define CLASS_BUCKETS 65536
-static mg_dvm_class *g_classes[CLASS_BUCKETS];
+static mg_dvm_class *volatile g_classes[CLASS_BUCKETS];
 
 /* What stopped a class from being linked: the exception to throw once the lock is released. */
 typedef struct link_error {
@@ -467,12 +575,77 @@ static const cdef *definition(const char *name, int scope)
     return cdef_find_scope(name, scope);
 }
 
+/*
+ * What a loader of a service's scope (1 to 31, not a child scope) found by a name before: the class, kept as ART's class
+ * loaders keep what they loaded (its ClassTable), so that asking again needs no lock. Only filled: a name a scope resolved
+ * resolves to the same class from then on (the first definition of a name wins within a scope, and a class found on the
+ * boot class path stays its). A child scope's answer can still change while its files are added: not kept.
+ */
+typedef struct found_entry {
+    struct found_entry *next;
+    const char *name;                  /* interned */
+    int scope;
+    mg_dvm_class *cls;
+} found_entry;
+
+#define FOUND_BUCKETS 16384
+static found_entry *volatile g_found[FOUND_BUCKETS];
+
+static u32 found_bucket(const char *name, int scope) { return (hash_bytes(name, strlen(name)) + (u32)scope * 2654435761u) % FOUND_BUCKETS; }
+
+static bool found_kept(int scope)
+{
+    int parent;
+    bool own_first;
+    return scope > 0 && !mg_dvm_scope_child(scope, &parent, &own_first);
+}
+
+/* (Under the runtime's lock.) */
+static void found_add(const char *name, int scope, mg_dvm_class *c)
+{
+    u32 h;
+    found_entry *e;
+    if (!found_kept(scope)) return;
+    h = found_bucket(name, scope);
+    for (e = g_found[h]; e; e = e->next)
+        if (e->scope == scope && !strcmp(e->name, name)) return;
+    e = (found_entry *)mg_dvm_meta_alloc_kind(sizeof(*e), DVM_META_CLASS);
+    e->name = mg_dvm_intern(name);
+    e->scope = scope;
+    e->cls = c;
+    e->next = g_found[h];
+    mg_atomic_cas_ptr((void *volatile *)&g_found[h], e->next, e);
+}
+
+/*
+ * A class linked before, by the name asked for in a scope, without the runtime's lock -- which a thread loading a class holds
+ * the whole time it reads, links and lays it out. The boot scope's (0) is the table of linked classes itself: a name looked
+ * for there resolves in that scope alone (definition), an array's to its element's scope, which is 0 too. Another scope's
+ * is what its loader found before (g_found). Facebook's main thread waited for the lock in pollInput (the int[] of its
+ * events), String.toCharArray, CharsetUtils.toUtf8Bytes and ServiceClassLoader.findClassNative while pool threads linked
+ * classes, 0.2 s of the main thread's samples in three and a half minutes of its feed (0.1.0.881).
+ */
+static mg_dvm_class *known_class(const char *name, int scope)
+{
+    const found_entry *e;
+    if (!scope) return loaded_scope(name, 0);
+    if (scope < 0) return NULL;
+    for (e = g_found[found_bucket(name, scope)]; e; e = e->next)
+        if (e->scope == scope && !strcmp(e->name, name)) return e->cls;
+    return NULL;
+}
+
 static void publish(mg_dvm_class *c)
 {
     u32 h = hash_bytes(c->name, strlen(c->name)) % CLASS_BUCKETS;
     if (!c->jc && g_dvm.jni.class_for) c->jc = g_dvm.jni.class_for(c->name, c->super ? c->super->name : NULL, c);
     c->next = g_classes[h];
-    g_classes[h] = c;
+    /*
+     * Put at the head of its bucket with an interlocked exchange (under the runtime's lock, it always takes): the class
+     * written in full before it is in the table, for the collector's markers, which walk the buckets while the app runs
+     * (mg_dvm_each_linked_part).
+     */
+    mg_atomic_cas_ptr((void *volatile *)(void *)&g_classes[h], c->next, c);
     mg_atomic_add(&g_dvm.n_linked, 1);
     if (!strcmp(c->name, "java/lang/Object")) g_dvm.c_object = c;
     else if (!strcmp(c->name, "java/lang/Class")) g_dvm.c_class = c;
@@ -571,14 +744,14 @@ static mg_dvm_class *link_array(const char *name, int scope, link_error *err)
 
 static void free_unlinked(mg_dvm_class *c)
 {
-    free(c->ifaces);
-    free(c->sfields);
-    free(c->ifields);
-    free(c->statics);
-    free(c->direct);
-    free(c->virt);
-    free(c->vtab);
-    free(c);
+    mg_dvm_meta_release(c->ifaces);
+    mg_dvm_meta_release(c->sfields);
+    mg_dvm_meta_release(c->ifields);
+    mg_dvm_meta_release(c->statics);
+    mg_dvm_meta_release(c->direct);
+    mg_dvm_meta_release(c->virt);
+    mg_dvm_meta_release(c->vtab);
+    mg_dvm_meta_release(c);
 }
 
 /*
@@ -658,7 +831,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
     m->sig = mg_dvm_dex_proto_sig(d, mg_dvm_rd16(mi + 2));
     m->shorty = mg_dvm_dex_proto_shorty(d, mg_dvm_rd16(mi + 2));
     m->nparams = (u16)(strlen(m->shorty) ? strlen(m->shorty) - 1 : 0);
-    if (code_off && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
+    /* (Megler's framework's own: a class of the platform's in the place of Megler's stand-in has its code, not a signature alone.) */
+    if (code_off && d->name && strstr(d->name, "megler-framework") && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
     if (code_off) {
         const u8 *ci = d->b + code_off;
         u32 words = 0;
@@ -667,7 +841,15 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
             link_fail(err, "java/lang/ClassFormatError", "%s.%s: its code lies outside the file", c->name, m->name);
             return false;
         }
-        m->code = ci;
+        /* A file viewed without its code (mg_dvm_dex.c, "The code left out"): the method's code item is a copy of the file's. */
+        if (d->hole_hi) {
+            char why[120];
+            ci = mg_dvm_dex_code(d, code_off, why, sizeof(why));
+            if (!ci) {
+                link_fail(err, "java/lang/ClassFormatError", "%s.%s: %s", c->name, m->name, why);
+                return false;
+            }
+        }
         m->regs = mg_dvm_rd16(ci);
         m->ins = mg_dvm_rd16(ci + 2);
         m->outs = mg_dvm_rd16(ci + 4);
@@ -682,6 +864,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                       m->sig, (unsigned)m->regs, (unsigned)m->ins, (unsigned)words, (unsigned)m->ninsns);
             return false;
         }
+        /* Its code taken at its first call or jump back where an earlier run compiled it (the JIT's caches, mg_dvm_jit_cache.c). */
+        mg_dvm_jit_cache_note(m);
     }
     return true;
 }
@@ -756,10 +940,15 @@ static mg_dvm_class *link_dex_class(const cdef *cd, const char *name, link_error
             link_fail(err, "java/lang/ClassFormatError", "%s: more members than the file has", name);
             goto fail;
         }
-        c->sfields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nsf + 1), DVM_META_FIELD);
-        c->ifields = (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * (nif + 1), DVM_META_FIELD);
-        c->direct = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (ndm + 1), DVM_META_METHOD);
-        c->virt = (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * (nvm + 1), DVM_META_METHOD);
+        /*
+         * Each as long as it is, and none where there is none: every list had one entry more, never used, and a class with no
+         * static fields (most) still had a list for one -- two method records and two fields a class, some 200 bytes, an estimated 9
+         * MB of the methods' and fields' 41 MB in Facebook's process (0.1.0.881). Whatever walks a list counts to its count.
+         */
+        c->sfields = nsf ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nsf, DVM_META_FIELD) : NULL;
+        c->ifields = nif ? (mg_dvm_field *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_field) * nif, DVM_META_FIELD) : NULL;
+        c->direct = ndm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * ndm, DVM_META_METHOD) : NULL;
+        c->virt = nvm ? (mg_dvm_method *)mg_dvm_meta_alloc_kind(sizeof(mg_dvm_method) * nvm, DVM_META_METHOD) : NULL;
         for (group = 0; group < 2; group++) {
             u32 n = group ? nif : nsf;
             idx = 0;
@@ -905,30 +1094,52 @@ static void throw_link_error(const link_error *err, const char *asked)
     else mg_dvm_throw(err->cls, "%s", err->msg);
 }
 
+/*
+ * (Finding, loading and linking a class, resolving what an instruction names and running a class's initialiser are the
+ * runtime's class loading, for the processor's profile: DVM_DOING_CLASS while they run, a static initialiser's bytecode
+ * excepted, which says so itself.)
+ */
 mg_dvm_class *mg_dvm_find_class_scope(const char *name, int scope)
 {
     link_error err;
-    mg_dvm_class *c;
+    mg_dvm_class *c = known_class(name, scope);
+    u8 was;
+    if (c) return c;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
     err.cls = NULL;
     err.msg[0] = 0;
     mg_dvm_lock();
     c = load_class_scope(name, scope, &err);
+    if (c && scope > 0) found_add(name, scope, c);
     mg_dvm_unlock();
     if (!c) throw_link_error(&err, name);
+    mg_dvm_done_self(was);
     return c;
 }
 
 mg_dvm_class *mg_dvm_find_desc_scope(const char *descriptor, int scope)
 {
     link_error err;
-    mg_dvm_class *c;
+    mg_dvm_class *c = NULL;
     char name[512];
+    size_t n = strlen(descriptor);
+    u8 was;
+    /* (An array's descriptor is its name; a class's is its name between L and ;. Found before: no lock, as known_class.) */
+    if (descriptor[0] == '[') c = known_class(descriptor, scope);
+    else if (descriptor[0] == 'L' && n > 2 && n - 2 < sizeof(name) && descriptor[n - 1] == ';') {
+        memcpy(name, descriptor + 1, n - 2);
+        name[n - 2] = 0;
+        c = known_class(name, scope);
+    }
+    if (c) return c;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
     err.cls = NULL;
     err.msg[0] = 0;
     mg_dvm_lock();
     c = load_desc_scope(descriptor, scope, &err);
     mg_dvm_unlock();
     if (!c) throw_link_error(&err, mg_dvm_descriptor_name(descriptor, name, sizeof(name)) ? name : descriptor);
+    mg_dvm_done_self(was);
     return c;
 }
 
@@ -936,7 +1147,10 @@ mg_dvm_class *mg_dvm_find_class(const char *name) { return mg_dvm_find_class_sco
 mg_dvm_class *mg_dvm_find_class_desc(const char *desc) { return mg_dvm_find_desc_scope(desc, 0); }
 bool mg_dvm_class_exists_scope(const char *name, int scope) {
     bool yes;
+    const mg_dvm_class *known;
     if (!scope) return mg_dvm_class_exists(name);
+    /* (Found by that name in that scope before: there. A primitive type's name is not a class's.) */
+    if ((known = known_class(name, scope)) != NULL && !known->prim) return true;
     mg_dvm_lock();
     yes = definition(name, scope) != NULL || loaded_scope(name, scope) != NULL;
     mg_dvm_unlock();
@@ -951,6 +1165,7 @@ bool mg_dvm_class_exists(const char *name)
     if (name[0] == '[') return true;
     for (i = 0; i < MG_COUNT(prims); i++)
         if (!strcmp(prims[i], name)) return true;
+    if (known_class(name, 0)) return true;
     mg_dvm_lock();
     yes = loaded(name) != NULL || cdef_find(name) != NULL;
     mg_dvm_unlock();
@@ -1157,6 +1372,20 @@ bool mg_dvm_assignable(mg_dvm_class *sub, mg_dvm_class *sup)
     return false;
 }
 
+void mg_dvm_icache_put(mg_dvm_class *c, u32 slot, mg_dvm_method *m)
+{
+    mg_dvm_method *volatile *ic = c->icache;
+    if (!ic) {
+        /* (Zero, published whole by the exchange; where another thread's came first, this one goes back.) */
+        const size_t bytes = sizeof(*ic) * DVM_ICACHE;
+        void *made = mg_dvm_meta_alloc_kind(bytes, DVM_META_CLASS);
+        ic = (mg_dvm_method *volatile *)mg_atomic_cas_ptr((void *volatile *)&c->icache, NULL, made);
+        if (ic) mg_dvm_meta_free_kind(made, bytes, DVM_META_CLASS);
+        else ic = (mg_dvm_method *volatile *)made;
+    }
+    ic[slot % DVM_ICACHE] = m;
+}
+
 /* ---------------------------------------------------------------- resolution */
 
 mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)
@@ -1167,10 +1396,10 @@ mg_dvm_class *mg_dvm_resolve_type(mg_dvm_dex *d, u32 idx)
         mg_dvm_throw("java/lang/VerifyError", "type index %u of %u in %s", (unsigned)idx, (unsigned)d->ntype, d->name);
         return NULL;
     }
-    c = d->tcache[idx];
+    c = mg_dvm_cached_type(d, idx);
     if (c) return c;
     c = mg_dvm_find_desc_scope(mg_dvm_own_desc(d, mg_dvm_dex_type(d, idx), own, sizeof(own)), d->scope);
-    if (c) d->tcache[idx] = c;
+    if (c) mg_dvm_cache_put(d->tcache, idx, c);
     return c;
 }
 
@@ -1208,6 +1437,10 @@ static mg_dvm_method *nio_covariant(mg_dvm_class *c, const char *name, const cha
  * superclasses are asked, as for a method they inherit. A static method is that method itself; one called on an object is
  * a copy of it that is not static and not virtual: the registers of a call are the same (the object, then the
  * arguments), and a method that is not virtual is called as it is (do_invoke). NULL when there is none.
+ * The framework's own classes are asked too: an app of the platform's own (Android's Settings, AOSP 9) calls Android 9's
+ * hidden methods, and where a later Android changed one that Megler's class has as the later one -- BluetoothDevice's
+ * setAlias(String), boolean in Android 9 and int in Android 12 -- Java cannot declare both. The framework's DEX files
+ * are added once the runtime runs (mg_java.c), so they are not boot files; an app's own never are asked.
  */
 static mg_dvm_method *boot_member(mg_dvm_class *c, const char *name, const char *sig, bool want_static)
 {
@@ -1219,7 +1452,7 @@ static mg_dvm_method *boot_member(mg_dvm_class *c, const char *name, const char 
         mg_dvm_class *e;
         mg_dvm_method *m, *g;
         int i;
-        if (!k->dex || !k->dex->boot || k->dex->app || k->dex->scope != 0) continue;
+        if (!k->dex || k->dex->app || k->dex->scope != 0) continue;
         if ((size_t)snprintf(members, sizeof(members), "megler/members/%s", k->name) >= sizeof(members) || !mg_dvm_class_exists(members)) continue;
         e = mg_dvm_find_class(members);
         if (!e) return NULL;
@@ -1257,6 +1490,31 @@ static mg_dvm_method *boot_member(mg_dvm_class *c, const char *name, const char 
 }
 
 /*
+ * Static fields a boot class lacks, as its methods (boot_member): the static field of the same name and type that
+ * megler.members.<the class's name> declares is the one Android added to a class of core-libart's later (ICU's
+ * MeasureUnit.PERCENT, Android 11's: Breezy Weather stopped with NoSuchFieldError). The field stays that class's own: a
+ * read of it initialises megler.members' class and takes its value, an sget asking the field's class for both. The class
+ * and then its superclasses are asked. Only the code's own reads come here: reflection and JNI look in the class itself.
+ * NULL when there is none.
+ */
+static mg_dvm_field *boot_member_field(mg_dvm_class *c, const char *name, const char *type)
+{
+    mg_dvm_class *k;
+    for (k = c; k; k = k->super) {
+        char members[300];
+        mg_dvm_class *e;
+        int i;
+        if (!k->dex || !k->dex->boot || k->dex->app || k->dex->scope != 0) continue;
+        if ((size_t)snprintf(members, sizeof(members), "megler/members/%s", k->name) >= sizeof(members) || !mg_dvm_class_exists(members)) continue;
+        e = mg_dvm_find_class(members);
+        if (!e) return NULL;
+        for (i = 0; i < e->nsfields; i++)
+            if (e->sfields[i].name == name && e->sfields[i].type == type) return &e->sfields[i];
+    }
+    return NULL;
+}
+
+/*
  * A constructor a class does not declare, from its superclasses, as ART resolves an invoke-direct of one: R8 takes out a
  * constructor that only hands its arguments on to its superclass's (an app of minSdk 21 or more), and its callers then
  * call the class's <init> for the superclass's. Spotify's RxJava (FlowableOnBackpressureLatest) stopped at its start with
@@ -1274,7 +1532,20 @@ static mg_dvm_method *inherited_constructor(mg_dvm_class *c, const char *name, c
     return NULL;
 }
 
+static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind);
+
 mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
+{
+    mg_dvm_method *m = mg_dvm_cached_method(d, idx);
+    u8 was;
+    if (m && ((m->flags & DVM_ACC_STATIC) != 0) == (kind == DVM_INVOKE_STATIC)) return m;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    m = resolve_method_here(d, idx, kind);
+    mg_dvm_done_self(was);
+    return m;
+}
+
+static mg_dvm_method *resolve_method_here(mg_dvm_dex *d, u32 idx, int kind)
 {
     bool want_static = kind == DVM_INVOKE_STATIC;
     mg_dvm_method *m;
@@ -1285,7 +1556,7 @@ mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
         mg_dvm_throw("java/lang/VerifyError", "method index %u of %u in %s", (unsigned)idx, (unsigned)d->nmeth, d->name);
         return NULL;
     }
-    m = d->mcache[idx];
+    m = mg_dvm_cached_method(d, idx);
     if (!m) {
         mi = d->b + d->meth_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(mi));
@@ -1307,7 +1578,7 @@ mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
             }
             return NULL;
         }
-        d->mcache[idx] = m;
+        mg_dvm_cache_put(d->mcache, idx, m);
     }
     if (((m->flags & DVM_ACC_STATIC) != 0) != want_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s%s is %s", m->cls->name, m->name, m->sig, want_static ? "not static" : "static");
@@ -1316,7 +1587,20 @@ mg_dvm_method *mg_dvm_resolve_method(mg_dvm_dex *d, u32 idx, int kind)
     return m;
 }
 
+static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static);
+
 mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
+{
+    mg_dvm_field *f = mg_dvm_cached_field(d, idx);
+    u8 was;
+    if (f && ((f->flags & DVM_ACC_STATIC) != 0) == is_static) return f;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    f = resolve_field_here(d, idx, is_static);
+    mg_dvm_done_self(was);
+    return f;
+}
+
+static mg_dvm_field *resolve_field_here(mg_dvm_dex *d, u32 idx, bool is_static)
 {
     mg_dvm_field *f;
     mg_dvm_class *c;
@@ -1326,7 +1610,7 @@ mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
         mg_dvm_throw("java/lang/VerifyError", "field index %u of %u in %s", (unsigned)idx, (unsigned)d->nfield, d->name);
         return NULL;
     }
-    f = d->fcache[idx];
+    f = mg_dvm_cached_field(d, idx);
     if (!f) {
         fi = d->b + d->field_off + 8 * idx;
         c = mg_dvm_resolve_type(d, mg_dvm_rd16(fi));
@@ -1334,6 +1618,10 @@ mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
         type = mg_dvm_intern(mg_dvm_dex_type(d, mg_dvm_rd16(fi + 2)));
         name = mg_dvm_intern(mg_dvm_dex_string(d, mg_dvm_rd32(fi + 4), NULL));
         f = find_field_interned(c, name, type, is_static);
+        if (!f && is_static && !find_field_interned(c, name, type, false)) {
+            f = boot_member_field(c, name, type);
+            if (!f && mg_dvm_pending()) return NULL;
+        }
         if (!f) {
             if (find_field_interned(c, name, type, !is_static)) {
                 mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s is %s", c->name, name, is_static ? "not static" : "static");
@@ -1342,7 +1630,7 @@ mg_dvm_field *mg_dvm_resolve_field(mg_dvm_dex *d, u32 idx, bool is_static)
             }
             return NULL;
         }
-        d->fcache[idx] = f;
+        mg_dvm_cache_put(d->fcache, idx, f);
     }
     if (((f->flags & DVM_ACC_STATIC) != 0) != is_static) {
         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s.%s is %s", f->cls->name, f->name, is_static ? "not static" : "static");
@@ -1451,7 +1739,7 @@ static bool init_statics(mg_dvm_class *c)
     return true;
 }
 
-static mg_lock g_init_lock = MG_LOCK_INIT;
+static mg_lock g_init_lock = MG_LOCK_NAMED("the classes' initialisation lock");
 static mg_cond g_init_cond = MG_COND_INIT;
 
 /*
@@ -1509,7 +1797,20 @@ static void failed_first(mg_dvm_class *c)
             shown != e ? "java.lang.ExceptionInInitializerError, of " : "", what, where);
 }
 
+static bool ensure_init_here(mg_dvm_class *c);
+
 bool mg_dvm_ensure_init(mg_dvm_class *c)
+{
+    u8 was;
+    bool ok;
+    if (c->state == DVM_CS_INITIALIZED) return true;
+    was = mg_dvm_doing_self(DVM_DOING_CLASS);
+    ok = ensure_init_here(c);
+    mg_dvm_done_self(was);
+    return ok;
+}
+
+static bool ensure_init_here(mg_dvm_class *c)
 {
     u32 me;
     bool ok;
@@ -1595,13 +1896,14 @@ void mg_dvm_each_linked_locked(void (*fn)(mg_dvm_class *c, void *user), void *us
         for (c = g_classes[i]; c; c = c->next) fn(c, user);
 }
 
+/* (Also while the app runs: a class is put at the head of a bucket whole (publish), and none is ever taken out.) */
 void mg_dvm_each_linked_part(u32 from, u32 to, void (*fn)(mg_dvm_class *c, void *user), void *user)
 {
     mg_dvm_class *c;
     u32 i;
     if (to > CLASS_BUCKETS) to = CLASS_BUCKETS;
     for (i = from; i < to; i++)
-        for (c = g_classes[i]; c; c = c->next) fn(c, user);
+        for (c = ((mg_dvm_class *volatile *)g_classes)[i]; c; c = c->next) fn(c, user);
 }
 
 u32 mg_dvm_class_buckets(void) { return CLASS_BUCKETS; }

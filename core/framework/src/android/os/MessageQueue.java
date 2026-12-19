@@ -14,6 +14,8 @@ public final class MessageQueue {
     private Message head;
     private boolean quitting;
     private final java.util.ArrayList<IdleHandler> mIdleHandlers = new java.util.ArrayList<>();
+    MessageQueue() {}
+    MessageQueue(boolean quitAllowed) {}
     public interface IdleHandler { boolean queueIdle(); }
     public void addIdleHandler(IdleHandler h) {
         if (h == null) throw new NullPointerException("Can't add a null IdleHandler");
@@ -23,12 +25,16 @@ public final class MessageQueue {
     /** Whether nothing is due now. */
     public boolean isIdle() { synchronized (this) { return head == null || SystemClock.uptimeMillis() < head.when; } }
 
+    /*
+     * The queue's thread is woken only when the message is the first now, as Android's enqueueMessage wakes it (needWake):
+     * one put behind the first changes nothing its wait goes by (next() waits for the first's time). Woken for every message,
+     * a pool's looper thread ran, found nothing due and waited again, each time any thread posted it something for later.
+     */
     synchronized boolean enqueue(Message m, long when) {
         if (quitting) return false;
         m.when = when;
-        if (head == null || when < head.when) { m.next = head; head = m; }
+        if (head == null || when < head.when) { m.next = head; head = m; notifyAll(); }
         else { Message p = head; while (p.next != null && p.next.when <= when) p = p.next; m.next = p.next; p.next = m; }
-        notifyAll();
         return true;
     }
     synchronized void remove(Handler h, Runnable r, int what, boolean byWhat, Object token) {
@@ -48,7 +54,25 @@ public final class MessageQueue {
     }
     synchronized boolean hasCallback(Handler h, Runnable r) { for (Message p = head; p != null; p = p.next) if (p.target == h && p.callback == r && r != null) return true; return false; }
     synchronized boolean hasAny(Handler h) { for (Message p = head; p != null; p = p.next) if (p.target == h) return true; return false; }
-    synchronized void quit() { quitting = true; notifyAll(); }
+    /*
+     * Android's quit(safe): the queue takes no more messages, and the Looper ends once it has handled what is left -- after
+     * Looper.quit() nothing, after quitSafely() the messages that were due when it was asked (those of a later time go).
+     * Both dropped every message here: WebRTC's EglRenderer.release (Viber's registration screen, each time it opened) posts
+     * its clean-up at the front of its render thread's queue, quitSafely()s that thread and waits for the clean-up -- which
+     * never ran when the thread had not taken it before the quit, and the main thread waited for ever.
+     */
+    synchronized void quit(boolean safe) {
+        if (quitting) return;
+        quitting = true;
+        long now = SystemClock.uptimeMillis();
+        if (!safe || head == null || head.when > now) head = null;
+        else {
+            Message p = head;
+            while (p.next != null && p.next.when <= now) p = p.next;
+            p.next = null;
+        }
+        notifyAll();
+    }
 
     private boolean mNativeLooper;
     Message next(boolean main) {
@@ -60,13 +84,14 @@ public final class MessageQueue {
             mNativeLooper = megler.Native.nativeLooperPoll();
             IdleHandler[] idlers = null;
             synchronized (this) {
-                if (quitting) { if (interrupted) Thread.currentThread().interrupt(); return null; }
                 long now = SystemClock.uptimeMillis();
                 if (head != null && head.when <= now) {
                     Message m = head; head = m.next; m.next = null;
                     if (interrupted) Thread.currentThread().interrupt();
                     return m;
                 }
+                // (A queue that has quit ends once what quit(safe) left is handled.)
+                if (quitting) { if (interrupted) Thread.currentThread().interrupt(); return null; }
                 if (pendingIdle < 0) pendingIdle = mIdleHandlers.size();
                 if (pendingIdle > 0) idlers = mIdleHandlers.toArray(new IdleHandler[0]);
                 else {

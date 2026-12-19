@@ -23,17 +23,19 @@
 #                           tools/build-shared-libraries.sh): an app that asks
 #                           for it, or targets Android 10 or before, has it on
 #                           its class path (drivers/mg_java.c)
-#   framework/platform-framework.dex, -classes2.dex, -classes3.dex
+#   framework/platform-framework.dex, -classes2.dex, -classes3.dex, platform-telephony-common.dex, platform-ims-common.dex
 #                           Android 9's own framework, the platform's original
 #                           bytecode: an app of the platform's own (its
 #                           manifest's sharedUserId android.uid.system, as
 #                           Settings) has it on its class path after Megler's
 #                           framework, for the hidden classes Megler's does not
 #                           have (drivers/mg_java.c)
-#   framework/core-oj.jar, core-libart.jar
+#   framework/core-oj.jar, core-libart.jar, apache-xml.jar
 #                           the jars as the device has them: no bytecode in
 #                           them, but what else libcore opens them for (ICU4J
-#                           reads its configuration out of core-libart.jar)
+#                           reads its configuration out of core-libart.jar,
+#                           Xalan's serializer its output properties out of
+#                           apache-xml.jar)
 #   lib/*.so                libcore's native libraries, 32-bit ARM, where they
 #                           have been built (build/android9/lib); without them
 #                           the runtime still starts, and libcore is its
@@ -124,7 +126,7 @@ for name in core-oj core-libart conscrypt okhttp bouncycastle apache-xml; do put
 # Android's legacy Apache HTTP client, for the apps that get it on their class path (drivers/mg_java.c, add_shared_libraries).
 put "$A9/boot/org.apache.http.legacy.dex" "$OUT/framework"
 # Android 9's own framework, for the platform's own apps (drivers/mg_java.c, add_platform_framework).
-for name in framework framework-classes2 framework-classes3; do
+for name in framework framework-classes2 framework-classes3 telephony-common ims-common; do
   if [ -f "$A9/boot/$name.dex" ]; then cp -u "$A9/boot/$name.dex" "$OUT/framework/platform-$name.dex"; else echo "  (not there: build/android9/boot/$name.dex)"; fi
 done
 bash "$ROOT/tools/build-libcore-overlay.sh"
@@ -132,7 +134,7 @@ put "$ROOT/build/libcore-overlay/megler-libcore.dex" "$OUT/framework"
 # The shared libraries that are Megler's own (android.test.base), for the apps that get them likewise.
 bash "$ROOT/tools/build-shared-libraries.sh"
 for f in "$ROOT/build/shared-libraries/"*.dex; do put "$f" "$OUT/framework"; done
-for name in core-oj core-libart; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
+for name in core-oj core-libart apache-xml; do put "$A9/system/framework/$name.jar" "$OUT/framework"; done
 RES_SRC="$A9/system/framework/framework-res.apk"
 RES_SAID="no platform resources"
 if [ "$RES" = cut ]; then
@@ -167,12 +169,10 @@ elif [ "$RES" = none ]; then
 fi
 put "$A9/system/usr/icu/icudt60l.dat" "$OUT/usr/icu"
 for f in "$A9/system/usr/share/zoneinfo/"*; do put "$f" "$OUT/usr/share/zoneinfo"; done
+# (Each kind of file copied by one cp: a process a file was most of this script's time on Windows.)
 LIBS=0
-for f in "$NATIVES/"*.so; do
-  [ -f "$f" ] || continue
-  cp -u "$f" "$OUT/lib/"
-  LIBS=$((LIBS + 1))
-done
+FILES=("$NATIVES/"*.so)
+if [ -f "${FILES[0]}" ]; then cp -u "${FILES[@]}" "$OUT/lib/"; LIBS=${#FILES[@]}; fi
 [ "$LIBS" -gt 0 ] || echo "  (no native libraries in ${NATIVES#$ROOT/}: libcore will be its bytecode alone)"
 # The certificate authorities: core/cacerts (Mozilla's root store as Android lays it out, tools/make-cacerts.py), the
 # folder emptied first, so that a root dropped since (Android 9's of 2018, a distrusted one) does not stay in a root made
@@ -181,19 +181,14 @@ done
 CERTS=0
 rm -rf "$OUT/etc/security/cacerts"
 mkdir -p "$OUT/etc/security/cacerts"
-for f in "$ROOT/core/cacerts/"*.[0-9]; do
-  [ -f "$f" ] || continue
-  cp "$f" "$OUT/etc/security/cacerts/"
-  CERTS=$((CERTS + 1))
-done
+# (Their times kept, so that a copy of the root made from this one -- tools/build-tests.sh's in WSL -- copies them again only
+# when they changed.)
+FILES=("$ROOT/core/cacerts/"*.[0-9])
+if [ -f "${FILES[0]}" ]; then cp -p "${FILES[@]}" "$OUT/etc/security/cacerts/"; CERTS=${#FILES[@]}; fi
 [ "$CERTS" -gt 0 ] || echo "  (no certificates in core/cacerts: tools/make-cacerts.py makes them)"
 FONTS=0
-for f in "$A9/system/fonts/"*.ttf; do
-  [ -f "$f" ] || continue
-  mkdir -p "$OUT/fonts"
-  cp -u "$f" "$OUT/fonts/"
-  FONTS=$((FONTS + 1))
-done
+FILES=("$A9/system/fonts/"*.ttf)
+if [ -f "${FILES[0]}" ]; then mkdir -p "$OUT/fonts"; cp -u "${FILES[@]}" "$OUT/fonts/"; FONTS=${#FILES[@]}; fi
 [ "$FONTS" -gt 0 ] || echo "  (no fonts in build/android9/system/fonts: tools/android9-unpack.sh fonts takes them out of the image)"
 # The list of the families and their files, which native code reads as Android's own is read: Chromium's Skia (the WebView)
 # has no fonts at all without it, and ends on its first text.
@@ -220,11 +215,26 @@ else
   echo "  (not there: ${WEBVIEW_APK#$ROOT/}: tools/webview-fetch.sh $([ "$ABI" = armeabi-v7a ] || echo "$ABI ")fetches Android's System WebView)"
   rm -rf "$OUT/app/webview" "$OUT/lib/libwebviewchromium_plat_support.so"
 fi
+# The system's libc.so, a library of its own: Android 9's exports, each a stub to the core's function through the
+# library's GOT (tools/libc-so.py, tools/build-libc.sh). The loader maps it from this file and binds the app's imports
+# of the C library to it (ld/mg_ld.c, "the system's libc.so"); without the NDK it is a file that names it, as the others.
+if LIBC=$(bash "$ROOT/tools/build-libc.sh" "$ABI" 2>/dev/null); then
+  cmp -s "$LIBC" "$OUT/lib/libc.so" || cp "$LIBC" "$OUT/lib/libc.so"
+  # And the linker beside it, which the loader maps as /system/bin/linker (linker64) when it maps libc.so.
+  LINKER="$(dirname "$LIBC")/linker"
+  [ -f "$LINKER" ] && { cmp -s "$LINKER" "$OUT/lib/linker" || cp "$LINKER" "$OUT/lib/linker"; }
+  # And libart.so, the runtime's library, which the loader maps as /system/lib/libart.so (lib64) with them: the JNI
+  # functions' tables and stubs, ART's entry points (art::DexFileLoader::OpenCommon...), Runtime::instance_.
+  ART="$(dirname "$LIBC")/libart.so"
+  [ -f "$ART" ] && { cmp -s "$ART" "$OUT/lib/libart.so" || cp "$ART" "$OUT/lib/libart.so"; }
+else
+  echo "  (no libc.so of the system's own: tools/build-libc.sh $ABI could not build it -- is the NDK there?)"
+fi
 # The system's libraries whose functions the core answers itself, each named in lib by a file that says so, as Android has
 # them as files in /system/lib: Facebook's SoLoader looks for an app library's system dependencies there before it loads
 # it, and Instagram stopped at "couldn't find DSO to load: libz.so". The names are the core's own list (mg_bionic.c,
 # mg_bionic_is_system_lib); a library of that name is loaded by its name, whatever its file holds. A file already there
-# (libcore's, the WebView's support above) is left as it is.
+# (libcore's, the WebView's support above, libc.so) is left as it is.
 SYSLIBS=0
 for name in $(sed -n '/^bool mg_bionic_is_system_lib/,/^}/p' "$ROOT/core/src/bionic/mg_bionic.c" | grep -o '"lib[^"]*\.so"' | tr -d '"'); do
   [ "$name" = libwebviewchromium_plat_support.so ] && continue

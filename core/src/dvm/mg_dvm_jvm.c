@@ -24,6 +24,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../ld/mg_ld.h"
+#include "../mg_core.h"
 
 /* The layer's own C library, by name: these functions are its open, read and the rest, as the guest would call them. */
 static void *libc(const char *name)
@@ -81,6 +82,27 @@ static void JVM_Exit(i32 status)
     frames[0] = 0;
     mg_dvm_fault_frames(frames, sizeof(frames));
     mg_warn("java: Runtime.exit(%d)%s", (int)status, frames[0] ? frames : ", from no Java frame");
+    /*
+     * Code of one of the app's other processes (megler.Processes: a class scope of its own) ends that process alone, as Android
+     * ends only the process that calls exit: the framework forgets the process and throws Processes$Exited, which this returns
+     * with, pending, to unwind the thread that called it (Runtime.nativeExit throws it). Fennec's Gecko child processes call
+     * System.exit(0) as their service is destroyed, and the whole app ended with them (issue #32). Anything else it throws is
+     * no reason to stay: the app ends, as before.
+     */
+    if (mg_dvm_class_exists("megler/Processes")) {
+        mg_jvalue arg;
+        mg_jobj *e;
+        arg.j = 0;
+        arg.i = status;
+        if (mg_dvm_call_static("megler/Processes", "exiting", "(I)V", &arg, NULL) && !mg_dvm_pending()) {
+            /* the app's own process: it ends */
+        } else if ((e = mg_dvm_pending()) != NULL && mg_dvm_class_exists("megler/Processes$Exited")
+                   && mg_dvm_is_instance(e, mg_dvm_find_class("megler/Processes$Exited"))) {
+            return;
+        } else {
+            mg_dvm_clear_pending();
+        }
+    }
     ((void (*)(i32))libc("exit"))(status);
 }
 static void *JVM_FindLibraryEntry(void *handle, const char *name) { return ((void *(*)(void *, const char *))libc("dlsym"))(handle, name); }
@@ -126,6 +148,8 @@ static void android_get_LD_LIBRARY_PATH(char *buf, size_t n)
 }
 
 static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size);
+/* The class scope of the loader a library is being loaded for (JVM_NativeLoad), whose classes its JNI_OnLoad finds: -1 for none. */
+static MG_THREAD_LOCAL int g_loading_for_scope = -1;
 
 /*
  * Runtime.nativeLoad: System.load and System.loadLibrary. The library is
@@ -148,11 +172,23 @@ static mg_jobj *JVM_NativeLoad(void *env, mg_jobj *path, mg_jobj *loader)
     char why[700];
     (void)env;
     if (!name) return NULL;
-    int previous = mg_ld_set_scope(mg_dvm_loader_scope(loader));
+    /* (A library an isolated split's loader loads is the app's to the linker, and its JNI_OnLoad finds the split's classes.) */
+    int scope = mg_dvm_loader_scope(loader), previous = mg_ld_set_scope(mg_dvm_library_scope(scope)), was_loading = g_loading_for_scope;
+    g_loading_for_scope = scope;
     bool loaded = load_native(name, loader == NULL, why, sizeof(why));
+    g_loading_for_scope = was_loading;
     mg_ld_set_scope(previous);
     if (loaded) return NULL;
-    /* An exception JNI_OnLoad left is not the answer: the reason is. */
+    /*
+     * An exception JNI_OnLoad left is not the answer: the reason is. The log says it, as it is often why: Mir Pay's libgp.so
+     * asked through JNI for a hidden field Megler's ActivityThread lacked then (mBoundApplication), stopped at the exception
+     * and answered -1206, and nothing showed which (an exception that native code meets is not one bytecode throws:
+     * trace-exceptions does not see it).
+     */
+    if (mg_dvm_pending()) {
+        char text[400];
+        mg_warn("dvm: %s: its JNI_OnLoad left this exception pending: %s", name, mg_dvm_describe_pending(text, sizeof(text)) ? text : "?");
+    }
     mg_dvm_clear_pending();
     return mg_dvm_new_string(why);
 }
@@ -223,10 +259,22 @@ static void set_java_loaded(mg_lib *lib)
  * unpacked by the app, gave way to the older version's, whose natives were not
  * the new Java's.
  *
+ * The JNI_OnLoad that is run is the one dlsym(handle, "JNI_OnLoad") finds, as
+ * ART looks for it: the library's own, or else that of a library it needs,
+ * breadth-first over what each needs (mg_ld_sym_deep) -- run then even when it
+ * has run before for another library, as ART runs it. Microsoft OneDrive's
+ * libcore.so has none, and the libQt.so it needs has the one that keeps the
+ * JavaVM for both: while only a library's own was run, libcore.so found no
+ * JavaVM and the app ended at every start ("JavaVM can't be null for
+ * XpJniEnv", abort).
+ *
  * While JNI_OnLoad runs, the thread says so (onload_*): FindClass in there is
  * for the loader the library is loaded for. An exception JNI_OnLoad leaves
  * stays pending when the library is otherwise loaded, and is what
- * System.loadLibrary then throws; that too is ART's.
+ * System.loadLibrary then throws; that too is ART's. Where the runtime does not
+ * run -- the Unity driver's JNI, whose System.load comes here too
+ * (mg_dvm_load_app_library) -- there is no such thread, and FindClass finds
+ * every class from everywhere.
  *
  * One kind of library is loaded without its JNI_OnLoad: an Xposed bridge
  * over LSPlant, Aliucord's libaliuhook.so, known by the native method it
@@ -239,12 +287,34 @@ static void set_java_loaded(mg_lib *lib)
  * class, which comes before any library's function: the library is loaded
  * (its constructors run, what it needs too) and nothing of it is called.
  */
+#if MG_GUEST_CODE
+/*
+ * A library whose loading took a second or more, said: how much of it its constructors and its JNI_OnLoad took, and what
+ * the fault handler answered meanwhile in every thread (mg_core_trap_counts) -- each such answer an exception of the
+ * host's, which a library that makes its own system calls by svc, or reads the thread pointer itself, pays for. TikTok
+ * Lite's System.load of libmetasec_ov.so stood 4.2 s in Runtime.nativeLoad on a Lumia 930 (0.1.0.758), holding the
+ * Runtime's lock (as ART's load0 holds it), with the WebView's loadLibrary and then the main thread behind it.
+ */
+static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, const u32 was[3])
+{
+    u32 now[3];
+    if (ended - began < 1000000000ull) return;
+    mg_core_trap_counts(&now[0], &now[1], &now[2]);
+    mg_info("dvm: %s took %u ms to load: %u ms of it until its constructors had run, %u ms its JNI_OnLoad; meanwhile, in all threads, %u system "
+            "calls at a trap or a breakpoint, %u thread-pointer reads at a breakpoint and %u at their value's first use",
+            name, (unsigned)((ended - began) / 1000000u), (unsigned)((inited - began) / 1000000u), (unsigned)((ended - inited) / 1000000u),
+            (unsigned)(now[0] - was[0]), (unsigned)(now[1] - was[1]), (unsigned)(now[2] - was[2]));
+}
+#endif
+
 static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
 {
 #if MG_GUEST_CODE
+    u64 began = mg_time_monotonic_ns(), inited;
+    u32 traps[3];
     const char *slash = strrchr(name_or_path, '/'), *base = slash ? slash + 1 : name_or_path;
-    mg_dvm_thread *t = mg_dvm_self();
-    mg_lib *lib = runtime ? mg_ld_find_runtime_lib(base) : mg_ld_find_lib(base);
+    mg_dvm_thread *t = g_dvm.running ? mg_dvm_self() : NULL;
+    mg_lib *lib = runtime ? mg_ld_find_runtime_lib(base) : mg_ld_find_lib(base), *in = NULL;
     mg_dvm_frame *was_frame;
     bool was_running, was_app;
     int was_scope;
@@ -253,6 +323,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     char *own;
     bool other = false;
     why[0] = 0;
+    mg_core_trap_counts(&traps[0], &traps[1], &traps[2]);
     if (!runtime && mg_bionic_is_system_lib(base)) return true;
     if (lib && java_loaded(lib)) return true;
     if (lib) {
@@ -262,7 +333,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     } else if ((own = mg_dl_own_library(name_or_path, &other)) != NULL) {
         /* The app's own file, whatever library of its name the APK has (see above). */
         if (other) mg_info("dvm: %s is a build of the app's own, not the APK's %s: it is loaded from that file", name_or_path, base);
-        lib = mg_ld_load_file(own);
+        lib = mg_ld_load_file_at(own, name_or_path);
         free(own);
     } else if (mg_ld_has_lib(base)) {
         lib = mg_ld_load(base);
@@ -270,7 +341,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
         char *host = slash ? mg_fs_host_path(name_or_path) : NULL;
         mg_stat st;
         if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > 0) {
-            lib = mg_ld_load_file(host);
+            lib = mg_ld_load_file_at(host, name_or_path);
         } else {
             snprintf(why, why_size, "dlopen failed: library \"%s\" not found", name_or_path);
             free(host);
@@ -283,30 +354,40 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
         return false;
     }
     set_java_loaded(lib);
-    onload = mg_ld_sym(lib, "JNI_OnLoad");
-    if (!onload || mg_ld_lib_of(onload) != lib) return true;    /* a library need not have one */
+    inited = mg_time_monotonic_ns();
+    /* Its own, or that of a library it needs (see above). */
+    onload = mg_ld_sym_deep(lib, "JNI_OnLoad", &in);
+    if (!onload || !in || mg_ld_lib_of(onload) != in) {
+        say_slow_load(name_or_path, began, inited, inited, traps);
+        return true;    /* a library need not have one */
+    }
     if (!runtime) {
-        void *hook0 = mg_ld_sym(lib, "Java_de_robv_android_xposed_XposedBridge_hook0");
-        if (hook0 && mg_ld_lib_of(hook0) == lib) {
+        void *hook0 = mg_ld_sym(in, "Java_de_robv_android_xposed_XposedBridge_hook0");
+        if (hook0 && mg_ld_lib_of(hook0) == in) {
             mg_info("dvm: %s is an Xposed bridge over LSPlant, which needs ART: its JNI_OnLoad is not run, and XposedBridge's natives are the "
                     "runtime's own (mg_dvm_hook.c)",
                     name_or_path);
             return true;
         }
     }
-    was_frame = t->onload_frame;
-    was_running = t->onload_running;
-    was_app = t->onload_app;
-    was_scope = t->onload_scope;
-    t->onload_frame = t->top;
-    t->onload_running = true;
-    t->onload_app = !runtime;
-    t->onload_scope = runtime ? 0 : mg_ld_scope();
+    was_frame = t ? t->onload_frame : NULL;
+    was_running = t && t->onload_running;
+    was_app = t && t->onload_app;
+    was_scope = t ? t->onload_scope : 0;
+    if (t) {
+        t->onload_frame = t->top;
+        t->onload_running = true;
+        t->onload_app = !runtime;
+        t->onload_scope = runtime ? 0 : g_loading_for_scope >= 0 ? g_loading_for_scope : mg_ld_scope();
+    }
     version = MG_GFN(i32 (*)(void *, void *), onload)(mg_jni_vm(), NULL);
-    t->onload_frame = was_frame;
-    t->onload_running = was_running;
-    t->onload_app = was_app;
-    t->onload_scope = was_scope;
+    if (t) {
+        t->onload_frame = was_frame;
+        t->onload_running = was_running;
+        t->onload_app = was_app;
+        t->onload_scope = was_scope;
+    }
+    say_slow_load(name_or_path, began, inited, mg_time_monotonic_ns(), traps);
     if (version == -1) {
         snprintf(why, why_size, "JNI_ERR returned from JNI_OnLoad in \"%s\"", name_or_path);
         return false;
@@ -322,6 +403,12 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     mg_note_once("dvm: %s cannot be loaded on this host, which does not run ARM code", name_or_path);
     return false;
 #endif
+}
+
+bool mg_dvm_load_app_library(const char *name_or_path, char *why, size_t why_size)
+{
+    if (why_size) why[0] = 0;
+    return load_native(name_or_path, false, why, why_size);
 }
 
 bool mg_dvm_load_library(const char *name_or_path)

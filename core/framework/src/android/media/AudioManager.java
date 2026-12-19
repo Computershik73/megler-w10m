@@ -1,10 +1,19 @@
 package android.media;
 
 /**
- * Volumes and focus: the app always has focus, and volume is the phone's own (the app's settings are remembered, not applied).
+ * Volumes and focus: the app always has focus. The streams' volumes are the phone's, every app's, as Android's are its audio
+ * service's: kept in the store all of Megler's packages share (megler.Defaults) under Android's own names
+ * (Settings.System.VOLUME_MUSIC, VOLUME_RING...), the maximum until set, and set by any app as on Android (Android's own
+ * Settings' sliders among them), VOLUME_CHANGED_ACTION sent. The mixer plays every voice of a stream at that stream's volume
+ * (megler.Audio.streamGain), besides the voice's own, in every app's process: told as its first sound is made, and again as
+ * the store's watcher or the app's coming to the front sees another app's change (megler.PhoneSettings). Windows' own
+ * volume stays over it all. Before, a volume was the app's own and nothing applied it: Android's Settings' sliders moved
+ * and nothing was heard quieter.
  * Where a call's sound goes is the app's: in MODE_IN_COMMUNICATION or MODE_IN_CALL, or with a communication device set, to
  * the earpiece, or the loudspeaker when setSpeakerphoneOn or setCommunicationDevice says so; otherwise where sound always
  * goes. The shell is told each change (megler.Native.audioRoute, megler_audio_host.route), and routes the phone's sound so.
+ * The devices are the phone's own and the output Windows plays to now, headphones or Bluetooth among them, with Android's
+ * callbacks and broadcasts when it changes (megler.AudioOutput).
  */
 public class AudioManager {
     public static final int STREAM_VOICE_CALL = 0, STREAM_SYSTEM = 1, STREAM_RING = 2, STREAM_MUSIC = 3, STREAM_ALARM = 4, STREAM_NOTIFICATION = 5, STREAM_DTMF = 8, STREAM_ACCESSIBILITY = 10, USE_DEFAULT_STREAM_TYPE = Integer.MIN_VALUE;
@@ -20,7 +29,91 @@ public class AudioManager {
     public static final String PROPERTY_OUTPUT_SAMPLE_RATE = "android.media.property.OUTPUT_SAMPLE_RATE", PROPERTY_OUTPUT_FRAMES_PER_BUFFER = "android.media.property.OUTPUT_FRAMES_PER_BUFFER", PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED = "android.media.property.SUPPORT_AUDIO_SOURCE_UNPROCESSED";
     public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focusChange); }
     public static abstract class AudioPlaybackCallback { public void onPlaybackConfigChanged(java.util.List<?> configs) {} }
-    private static final int[] sVolume = { 5, 7, 5, 11, 6, 5, 0, 0, 11, 0, 11 };
+    /* Settings.System's names of the streams' volumes, by stream (VOLUME_SETTINGS_INT); the steps of each, 0 to MAX_VOLUME. */
+    private static final String[] VOLUME_KEYS = { "volume_voice", "volume_system", "volume_ring", "volume_music", "volume_alarm",
+        "volume_notification", "volume_bluetooth_sco", "volume_system_enforced", "volume_dtmf", "volume_tts", "volume_accessibility" };
+    private static final int MAX_VOLUME = 15;
+    /*
+     * A volume of 0 kept in the store is the app's deliberate silence only when a mark beside it says so (ZERO_MARK, written
+     * with it by setStreamVolume since 0.1.0.886). One without the mark was written before, where ADJUST_MUTE set the stream
+     * to 0 for every app and ADJUST_UNMUTE never gave it back: users' music stayed silent in every app (Spotify, MTS Music),
+     * and on Windows 10 Mobile nothing raises an Android stream's volume again -- the phone's keys are Windows'. That 0 is
+     * taken out once, as it is first read, and the stream is at its highest again.
+     */
+    private static final String ZERO_MARK = "megler.zero.";
+    private static int volume(int s) {
+        if (s < 0 || s >= VOLUME_KEYS.length) return MAX_VOLUME;
+        String v = megler.Defaults.get(VOLUME_KEYS[s]);
+        int step;
+        try {
+            step = v != null ? Math.max(0, Math.min(MAX_VOLUME, Integer.parseInt(v.trim()))) : MAX_VOLUME;
+        } catch (NumberFormatException e) {
+            return MAX_VOLUME;
+        }
+        if (step == 0 && megler.Defaults.get(ZERO_MARK + VOLUME_KEYS[s]) == null) {
+            megler.Defaults.set(VOLUME_KEYS[s], null);
+            android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") was left at 0 by an older Megler (a mute never undone): at its highest again for every app");
+            return MAX_VOLUME;
+        }
+        return step;
+    }
+    /* A step as a gain: 48 dB from the lowest step to the highest, as a phone's volume curve goes; silence at 0. */
+    private static float gain(int step) {
+        return step <= 0 ? 0f : (float) Math.pow(10, -48 * (1 - step / (double) MAX_VOLUME) / 20);
+    }
+    /*
+     * Streams muted by this process (adjustStreamVolume's ADJUST_MUTE, ADJUST_TOGGLE_MUTE): silent, their volumes kept, as
+     * Android's audio service keeps a stream's index under its mute. ADJUST_MUTE set the volume to 0 for every app and for
+     * good, and ADJUST_UNMUTE, a +0, gave nothing back: an app that muted its video and unmuted it left every app's music
+     * silent. (This process's own, not the phone's: Android's volume keys, which unmute there, are Windows' here.)
+     */
+    private static final boolean[] sMuted = new boolean[VOLUME_KEYS.length];
+    private static float streamGain(int s) { return sMuted[s] ? 0f : gain(volume(s)); }
+    /** Every stream's volume given to this process's mixer again (megler.PhoneSettings: another app changed one). */
+    public static void meglerApplyVolumes() {
+        for (int s = 0; s < VOLUME_KEYS.length; s++) megler.Audio.streamGain(s, streamGain(s));
+        // (Said the first time, when one is below its highest: a stream another app or Android's Settings left low is every
+        // app's, and the phone's volume keys, which are Windows', do not raise it.)
+        synchronized (AudioManager.class) {
+            if (sVolumesSaid) return;
+            sVolumesSaid = true;
+        }
+        StringBuilder low = new StringBuilder();
+        for (int s = 0; s < VOLUME_KEYS.length; s++) {
+            int v = volume(s);
+            if (v < MAX_VOLUME) low.append(low.length() > 0 ? ", " : "").append(VOLUME_KEYS[s]).append(' ').append(v).append(" of ").append(MAX_VOLUME);
+        }
+        if (low.length() > 0) android.util.Log.i("Megler", "streams' volumes below their highest, for every app: " + low);
+    }
+    private static boolean sVolumesSaid;
+    private static void mute(int s, boolean on) {
+        if (s < 0 || s >= VOLUME_KEYS.length || sMuted[s] == on) return;
+        sMuted[s] = on;
+        megler.Audio.streamGain(s, streamGain(s));
+        android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") " + (on ? "muted" : "unmuted") + " by this app, its volume " + volume(s) + " of " + MAX_VOLUME);
+    }
+    private static boolean sSounding;
+    /** The app makes a sound (an AudioTrack, a MediaPlayer, a SoundPool): its mixer takes the volumes, and the store is watched. */
+    public static void meglerSounding() {
+        synchronized (AudioManager.class) {
+            if (sSounding) return;
+            sSounding = true;
+        }
+        meglerApplyVolumes();
+        android.provider.Settings.meglerWatch();
+    }
+    /** Android's stream of what plays with these attributes (AudioAttributes' usage), as Android maps it. */
+    public static int meglerStreamOf(AudioAttributes a) {
+        if (a == null) return STREAM_MUSIC;
+        switch (a.getUsage()) {
+            case 2: return STREAM_VOICE_CALL;                                   /* USAGE_VOICE_COMMUNICATION */
+            case 4: return STREAM_ALARM;                                        /* USAGE_ALARM */
+            case 6: return STREAM_RING;                                         /* USAGE_NOTIFICATION_RINGTONE */
+            case 5: case 7: case 8: case 9: case 10: return STREAM_NOTIFICATION; /* USAGE_NOTIFICATION and its kinds */
+            case 13: return STREAM_SYSTEM;                                      /* USAGE_ASSISTANCE_SONIFICATION */
+            default: return STREAM_MUSIC;
+        }
+    }
     private static int sMode = MODE_NORMAL, sSession = 1;
     private static boolean sSpeakerphone, sCommunicationSet;
     private static int sRoute;
@@ -35,24 +128,56 @@ public class AudioManager {
     }
     public AudioManager() {}
     public AudioManager(android.content.Context c) {}
-    public int getStreamVolume(int s) { return s >= 0 && s < sVolume.length ? sVolume[s] : 11; }
-    public int getStreamMaxVolume(int s) { return 15; }
+    public int getStreamVolume(int s) { return volume(s); }
+    public int getStreamMaxVolume(int s) { return MAX_VOLUME; }
     public int getStreamMinVolume(int s) { return 0; }
+    /* The volume a stream had before it was muted (Android's Settings' sliders start there): its volume, as Megler mutes none. */
+    public int getLastAudibleStreamVolume(int s) {
+        return volume(s);
+    }
     public float getStreamVolumeDb(int s, int i, int d) { return 0; }
-    public void setStreamVolume(int s, int v, int f) { if (s >= 0 && s < sVolume.length) sVolume[s] = Math.max(0, Math.min(15, v)); }
-    public void adjustStreamVolume(int s, int d, int f) { if (s >= 0 && s < sVolume.length) setStreamVolume(s, sVolume[s] + (d == ADJUST_RAISE ? 1 : d == ADJUST_LOWER ? -1 : 0), f); }
+    public void setStreamVolume(int s, int v, int f) {
+        if (s < 0 || s >= VOLUME_KEYS.length) return;
+        int was = volume(s), now = Math.max(0, Math.min(MAX_VOLUME, v));
+        if (now > 0) mute(s, false);           /* (a volume set above silence unmutes, as on Android) */
+        if (now == was) return;
+        // (the mark first: a 0 without it is taken for an older Megler's, volume() above)
+        megler.Defaults.set(ZERO_MARK + VOLUME_KEYS[s], now == 0 ? "1" : null);
+        megler.Defaults.set(VOLUME_KEYS[s], now == MAX_VOLUME ? null : Integer.toString(now));
+        megler.Audio.streamGain(s, streamGain(s));
+        android.util.Log.i("Megler", "the volume of stream " + s + " (" + VOLUME_KEYS[s] + ") for every app: " + now + " of " + MAX_VOLUME);
+        android.content.Context c = megler.ContextImpl.app();
+        try {
+            c.getContentResolver().notifyChange(android.provider.Settings.System.getUriFor(VOLUME_KEYS[s]), null);
+        } catch (RuntimeException e) {}
+        android.content.Intent i = new android.content.Intent("android.media.VOLUME_CHANGED_ACTION");
+        i.putExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", s);
+        i.putExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", now);
+        i.putExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", was);
+        megler.Broadcasts.send(c, i);
+    }
+    public void adjustStreamVolume(int s, int d, int f) {
+        if (s < 0 || s >= VOLUME_KEYS.length) return;
+        if (d == ADJUST_MUTE || d == ADJUST_UNMUTE || d == ADJUST_TOGGLE_MUTE) { mute(s, d == ADJUST_MUTE || (d == ADJUST_TOGGLE_MUTE && !sMuted[s])); return; }
+        if (d == ADJUST_RAISE) mute(s, false);
+        setStreamVolume(s, volume(s) + (d == ADJUST_RAISE ? 1 : d == ADJUST_LOWER ? -1 : 0), f);
+    }
     public void adjustVolume(int d, int f) { adjustStreamVolume(STREAM_MUSIC, d, f); }
     public void adjustSuggestedStreamVolume(int d, int s, int f) { adjustStreamVolume(s, d, f); }
-    public boolean isStreamMute(int s) { return false; }
+    public boolean isStreamMute(int s) { return s >= 0 && s < VOLUME_KEYS.length && sMuted[s]; }
     @Deprecated public void setStreamMute(int s, boolean m) {}
     @Deprecated public void setStreamSolo(int s, boolean m) {}
-    public boolean isVolumeFixed() { return true; }
+    public boolean isVolumeFixed() { return false; }
     public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { return AUDIOFOCUS_REQUEST_GRANTED; }
     public int requestAudioFocus(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
     public int abandonAudioFocus(OnAudioFocusChangeListener l) { return AUDIOFOCUS_REQUEST_GRANTED; }
     public int abandonAudioFocusRequest(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
     public int getRingerMode() { return RINGER_MODE_NORMAL; }
     public void setRingerMode(int m) {}
+    /* Android's hidden ringer mode as the system's own screens read it: the phone's, normal, as getRingerMode says. It said
+       silent (0), and Android's own Settings (AOSP 9) showed "Phone muted" on its main screen (RingerMutedCondition). */
+    public int getRingerModeInternal() { return getRingerMode(); }
+    public void setRingerModeInternal(int m) { setRingerMode(m); }
     public int getMode() { return sMode; }
     public void setMode(int m) { sMode = m; meglerRoute(); }
     public boolean isMusicActive() { return false; }
@@ -61,18 +186,16 @@ public class AudioManager {
     public boolean isMicrophoneMute() { return false; }
     public void setMicrophoneMute(boolean on) {}
     public boolean isBluetoothScoOn() { return false; }
-    public boolean isBluetoothA2dpOn() { return false; }
-    public boolean isWiredHeadsetOn() { return false; }
+    public boolean isBluetoothA2dpOn() { return megler.AudioOutput.type() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP; }
+    public boolean isWiredHeadsetOn() { return megler.AudioOutput.wired(megler.AudioOutput.type()); }
     public void startBluetoothSco() {} public void stopBluetoothSco() {} public void setBluetoothScoOn(boolean o) {}
     public int generateAudioSessionId() { return ++sSession; }
     public void playSoundEffect(int effect) {}
     public void playSoundEffect(int effect, float volume) {}
     public void loadSoundEffects() {} public void unloadSoundEffects() {}
-    public AudioDeviceInfo[] getDevices(int flags) {
-        return (flags & GET_DEVICES_OUTPUTS) != 0 ? new AudioDeviceInfo[] { AudioDeviceInfo.meglerSpeaker(), AudioDeviceInfo.meglerEarpiece() } : new AudioDeviceInfo[0];
-    }
-    public void registerAudioDeviceCallback(AudioDeviceCallback cb, android.os.Handler h) {}
-    public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) {}
+    public AudioDeviceInfo[] getDevices(int flags) { return megler.AudioOutput.devices(flags); }
+    public void registerAudioDeviceCallback(AudioDeviceCallback cb, android.os.Handler h) { megler.AudioOutput.register(cb, h); }
+    public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) { megler.AudioOutput.unregister(cb); }
     public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler h) {}
     public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) {}
     public void dispatchMediaKeyEvent(android.view.KeyEvent e) {}
@@ -341,7 +464,18 @@ public class AudioManager {
     public long getAdditionalOutputDeviceDelay(android.media.AudioDeviceInfo p0) { return 0L; }
     public int getAllowedCapturePolicy() { return (megler.Fill.get(meglerFill, "AllowedCapturePolicy") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "AllowedCapturePolicy") : 0); }
     public int[] getAssistantServicesUids() { return new int[0]; }
-    public java.util.List getAudioDevicesForAttributes(android.media.AudioAttributes p0) { return new java.util.ArrayList(); }
+    /*
+     * The devices sound of these attributes goes to, as Android's routing answers: the output there is now (the loudspeaker,
+     * headphones, Bluetooth: megler.AudioOutput), or for a call's sound (USAGE_VOICE_COMMUNICATION) the communication device.
+     * It was an empty list, as if the phone had no output: Spotify 9.2 and media3's audio capabilities ask it as their player
+     * starts.
+     */
+    public java.util.List<AudioDeviceInfo> getAudioDevicesForAttributes(android.media.AudioAttributes a) {
+        java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
+        boolean call = a != null && a.getUsage() == AudioAttributes.USAGE_VOICE_COMMUNICATION;
+        devices.add(call ? getCommunicationDevice() : megler.AudioOutput.current());
+        return devices;
+    }
     public int getAudioHwSyncForSession(int p0) { return 0; }
     public java.util.List<AudioDeviceInfo> getAvailableCommunicationDevices() {
         java.util.ArrayList<AudioDeviceInfo> devices = new java.util.ArrayList<>();
@@ -368,7 +502,6 @@ public class AudioManager {
     public java.util.List getHwOffloadFormatsSupportedForLeAudio() { return new java.util.ArrayList(); }
     public java.util.List getHwOffloadFormatsSupportedForLeBroadcast() { return new java.util.ArrayList(); }
     public java.util.List getIndependentStreamTypes() { return new java.util.ArrayList(); }
-    public int getLastAudibleStreamVolume(int p0) { return 0; }
     public int getLastAudibleVolumeForVolumeGroup(int p0) { return 0; }
     public long getMaxAdditionalOutputDeviceDelay(android.media.AudioDeviceInfo p0) { return 0L; }
     public int getMaxVolumeIndexForAttributes(android.media.AudioAttributes p0) { return 0; }
@@ -383,7 +516,6 @@ public class AudioManager {
     public android.media.AudioMixerAttributes getPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1) { return null; }
     public java.util.List getRegisteredPolicyMixes() { return new java.util.ArrayList(); }
     public java.util.List getReportedSurroundFormats() { return new java.util.ArrayList(); }
-    public int getRingerModeInternal() { return (megler.Fill.get(meglerFill, "RingerModeInternal") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "RingerModeInternal") : 0); }
     public int getRouting(int p0) { return 0; }
     public float getRs2Value() { return (megler.Fill.get(meglerFill, "Rs2Value") instanceof Float ? (Float) megler.Fill.get(meglerFill, "Rs2Value") : 0f); }
     private android.media.Spatializer mSpatializer;
@@ -504,7 +636,6 @@ public class AudioManager {
     public boolean setPreferredDevicesForStrategy(android.media.audiopolicy.AudioProductStrategy p0, java.util.List p1) { return false; }
     public boolean setPreferredMixerAttributes(android.media.AudioAttributes p0, android.media.AudioDeviceInfo p1, android.media.AudioMixerAttributes p2) { return false; }
     public void setRampingRingerEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "RampingRingerEnabled", Boolean.valueOf(p0)); }
-    public void setRingerModeInternal(int p0) { meglerFill = megler.Fill.put(meglerFill, "RingerModeInternal", Integer.valueOf(p0)); }
     public void setRouting(int p0, int p1, int p2) {}
     public void setRs2Value(float p0) { meglerFill = megler.Fill.put(meglerFill, "Rs2Value", Float.valueOf(p0)); }
     public void setStreamVolumeForUid(int p0, int p1, int p2, java.lang.String p3, int p4, int p5, int p6) {}

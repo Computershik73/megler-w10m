@@ -13,6 +13,7 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../dvm/mg_dvm_internal.h"
 
 #include "../ld/mg_ld_internal.h"
 
@@ -74,9 +75,9 @@ static int mutex_acquire(volatile i32 *m, i32 owner, u64 timeout_ns)
         if (deadline) {
             u64 now = mg_time_monotonic_ns();
             if (now >= deadline) return G_ETIMEDOUT;
-            mg_gwait(m, v, deadline - now);
+            mg_gwait_as(m, v, deadline - now, "the app's pthread mutex");
         } else {
-            mg_gwait(m, v, 0);
+            mg_gwait_as(m, v, 0, "the app's pthread mutex");
         }
         taken = 2;
     }
@@ -181,16 +182,21 @@ static int g_mutexattr_getpshared(const glong *a, int *shared) { *shared = (*a &
 #define C_MONOTONIC 2
 #define C_ONE 4
 
-static int cond_wait(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed)
+static int cond_wait_as(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed, const char *what)
 {
     i32 seen = *c;
     bool ok = true;
     g_mutex_unlock(m);
-    if (!timed) mg_gwait(c, seen, 0);
-    else if (timeout_ns) ok = mg_gwait(c, seen, timeout_ns);
+    if (!timed) mg_gwait_as(c, seen, 0, what);
+    else if (timeout_ns) ok = mg_gwait_as(c, seen, timeout_ns, what);
     else ok = false;
     g_mutex_lock(m);
     return ok ? 0 : G_ETIMEDOUT;
+}
+
+static int cond_wait(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed)
+{
+    return cond_wait_as(c, m, timeout_ns, timed, "the app's pthread condition");
 }
 
 static int g_cond_wait(volatile i32 *c, volatile i32 *m) { return cond_wait(c, m, 0, false); }
@@ -202,6 +208,17 @@ static int g_cond_timedwait(volatile i32 *c, volatile i32 *m, const g_timespec *
 static int g_cond_timedwait_monotonic(volatile i32 *c, volatile i32 *m, const g_timespec *abs)
 {
     return cond_wait(c, m, until(abs, true), true);
+}
+/*
+ * Android 11's: the deadline on the clock named, CLOCK_REALTIME (0) or CLOCK_MONOTONIC (1), whatever the condition was made
+ * with; another clock is EINVAL, as bionic's. Microsoft Word's libmso20android.so imports it (issue #47), and its call came
+ * back from the stub at once, a wait that never waited.
+ */
+static int g_cond_clockwait(volatile i32 *c, volatile i32 *m, int clock, const g_timespec *abs)
+{
+    if (clock != 0 && clock != 1) return G_EINVAL;
+    if (!abs) return cond_wait(c, m, 0, false);
+    return cond_wait(c, m, until(abs, clock == 1), true);
 }
 static int g_cond_timedwait_relative(volatile i32 *c, volatile i32 *m, const g_timespec *rel)
 {
@@ -267,9 +284,9 @@ static int sem_take(volatile i32 *s, u64 timeout_ns, bool timed)
                 mg_set_errno(GE_TIMEDOUT);
                 return -1;
             }
-            mg_gwait(s, v, deadline - now);
+            mg_gwait_as(s, v, deadline - now, "the app's semaphore");
         } else {
-            mg_gwait(s, v, 0);
+            mg_gwait_as(s, v, 0, "the app's semaphore");
         }
     }
 }
@@ -310,10 +327,10 @@ typedef struct g_rwlock {
 static int rw_wait(g_rwlock *rw, u64 deadline)
 {
     u64 now;
-    if (!deadline) return cond_wait(&rw->cond, &rw->lock, 0, false);
+    if (!deadline) return cond_wait_as(&rw->cond, &rw->lock, 0, false, "the app's pthread rwlock");
     now = mg_time_monotonic_ns();
     if (now >= deadline) return G_ETIMEDOUT;
-    cond_wait(&rw->cond, &rw->lock, deadline - now, true);
+    cond_wait_as(&rw->cond, &rw->lock, deadline - now, true, "the app's pthread rwlock");
     return 0;
 }
 
@@ -402,7 +419,7 @@ static int g_once(volatile i32 *once, mg_addr init)
             mg_futex_wake(once, true);
             return 0;
         }
-        mg_gwait(once, 1, 0);
+        mg_gwait_as(once, 1, 0, "the app's pthread_once (another thread runs it)");
     }
 }
 
@@ -412,8 +429,48 @@ typedef struct key_slot {
     volatile i32 used;
     u32 seq;               /* bumped on delete: a thread's old value under a reused key reads as NULL */
     mg_addr dtor;
+    int scope;             /* the linker scope of the code that made it: an ended process's are deleted (mg_pthread_forget_keys) */
 } key_slot;
 static key_slot g_keys[MG_PTHREAD_KEYS];
+
+/*
+ * The keys an ended process made (bionic/mg_libc_misc.c, mg_bionic_end_process), or whose destructor is in its unloaded
+ * libraries, deleted as pthread_key_delete deletes one: free for the app's next, every thread's value under them gone, and
+ * their destructors never called. Chrome's renderer makes some in each of its copies of libchrome.so, and the app has 160.
+ */
+int mg_pthread_forget_keys(int scope, mg_lib *const *libs, int n)
+{
+    int i, k, forgotten = 0;
+    for (i = 0; i < MG_PTHREAD_KEYS; i++) {
+        bool theirs;
+        if (!g_keys[i].used) continue;
+        theirs = g_keys[i].scope == scope;
+        for (k = 0; k < n && !theirs; k++) theirs = g_keys[i].dtor && mg_ld_lib_holds(libs[k], g_keys[i].dtor);
+        if (!theirs) continue;
+        g_keys[i].dtor = 0;
+        g_keys[i].seq++;
+        g_keys[i].scope = 0;
+        mg_atomic_xchg(&g_keys[i].used, 0);
+        forgotten++;
+    }
+    return forgotten;
+}
+
+/*
+ * A key as bionic hands it out (pthread_key.cpp, Android 6 on): the slot's index with the top bit set (KEY_VALID_FLAG), and
+ * any other value -- 0, a small number -- no key at all: pthread_key_delete and pthread_setspecific say EINVAL to it,
+ * pthread_getspecific NULL. Code that uses a key it never made (a static left 0, its pthread_key_create skipped) thus
+ * touches nothing on a phone. Here the index itself was the key, and such a value landed on a key another library had
+ * made: in Kuaishou a JNIEnv became the value of the system libcrypto.so's key (BoringSSL's thread-local state), and as
+ * the thread ended libcrypto's destructor cleared the JNIEnv's function table as its error state, writing into the JNI
+ * tables' read-only page (0.1.0.885).
+ */
+#define KEY_VALID_FLAG ((int)0x80000000u)
+static int key_slot_of(int key)
+{
+    int i = key & ~KEY_VALID_FLAG;
+    return (key & KEY_VALID_FLAG) && i < MG_PTHREAD_KEYS ? i : -1;
+}
 
 static int g_key_create(int *key, mg_addr dtor)
 {
@@ -422,34 +479,38 @@ static int g_key_create(int *key, mg_addr dtor)
         if (mg_atomic_cas(&g_keys[i].used, 0, 1) == 0) {
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
-            *key = i;
+            g_keys[i].scope = mg_ld_scope();
+            *key = i | KEY_VALID_FLAG;
             return 0;
         }
     }
     return G_EAGAIN;
 }
 
-static int g_key_delete(int key)
+static int g_key_delete(int k)
 {
-    if (key < 0 || key >= MG_PTHREAD_KEYS || !g_keys[key].used) return G_EINVAL;
+    int key = key_slot_of(k);
+    if (key < 0 || !g_keys[key].used) return G_EINVAL;
     g_keys[key].dtor = 0;
     g_keys[key].seq++;
     g_keys[key].used = 0;
     return 0;
 }
 
-static void *g_getspecific(int key)
+static void *g_getspecific(int k)
 {
     mg_gthread *t;
-    if (key < 0 || key >= MG_PTHREAD_KEYS) return NULL;
+    int key = key_slot_of(k);
+    if (key < 0) return NULL;
     t = mg_gthread_self();
     return t->key_seq[key] == g_keys[key].seq ? t->keys[key] : NULL;
 }
 
-static int g_setspecific(int key, void *value)
+static int g_setspecific(int k, void *value)
 {
     mg_gthread *t;
-    if (key < 0 || key >= MG_PTHREAD_KEYS || !g_keys[key].used) return G_EINVAL;
+    int key = key_slot_of(k);
+    if (key < 0 || !g_keys[key].used) return G_EINVAL;
     t = mg_gthread_self();
     t->keys[key] = value;
     t->key_seq[key] = g_keys[key].seq;
@@ -526,7 +587,16 @@ static MG_HOSTCB void thread_main(void *p)
     t->sig_thread = mg_thread_current();
     /* The process's hardware breakpoints, if a library left as the file has it was loaded (arm/mg_patch.c). */
     mg_gthread_take_breakpoints(t);
+    /* (An app's thread, which the watch of starved threads may lift: below normal from here where they give way.) */
     if (mg_app_threads_give_way()) mg_thread_runs_app_code();
+    else mg_thread_set_app(t->sig_thread);
+    mg_ld_set_scope(t->ld_scope);
+    t->scope_now = mg_ld_scope_ptr();
+    /* (Made by a process that ended meanwhile: it runs none of that process's code, and stops at once, mg_signals_check.) */
+    if (t->ld_scope && mg_bionic_scope_ended(t->ld_scope)) {
+        t->park = 1;
+        mg_signals_check();
+    }
     t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
 }
@@ -538,12 +608,19 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->start = start;
     t->arg = arg;
+    /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
+    {
+        mg_lib *in = mg_ld_lib_of((const void *)start);
+        t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+    }
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */
     *out = t;
     /* (And on Windows ARM64 room below what the app asked for, for an exception's frame and the fault handler: mg_host.h.) */
     t->host = mg_thread_start(thread_main, t, stack + MG_STACK_FAULT_ROOM, "guest");
+    /* (An app's thread for the watch of starved threads from its start: mg_thread_set_app.) */
+    if (t->host && mg_app_threads_give_way()) mg_thread_set_app(t->host);
     if (!t->host) {
         mg_gthread_release_tid(t->tid);
         free(t);
@@ -567,7 +644,7 @@ static int g_join(mg_gthread *t, void **retval)
     if (!t) return G_ESRCH;
     if (t == mg_gthread_self()) return G_EDEADLK;
     if (t->detached == 1 || mg_atomic_xchg(&t->joined, 1)) return G_EINVAL;
-    while (!t->exited) mg_gwait(&t->exited, 0, 0);
+    while (!t->exited) mg_gwait_as(&t->exited, 0, 0, "the app's pthread_join");
     /* The thread sets `detached` to 2 as its very last act; wait for that before freeing what it is still using. */
     while (t->detached != 2) mg_thread_yield();
     if (retval) *retval = t->retval;
@@ -695,9 +772,36 @@ static void g_cleanup_pop(g_cleanup *c, int execute)
     if (execute) MG_GFN(void (*)(void *), c->routine)((void *)(mg_addr)c->arg);
 }
 
-static int g_sched_yield(void) { mg_thread_yield(); return 0; }
+static volatile i32 g_yields;
+
+void mg_g_sched_yield(void)
+{
+    mg_dvm_thread *t = mg_dvm_self_existing();
+    if (t) t->yields++;
+    mg_atomic_add(&g_yields, 1);
+    mg_thread_yield();
+}
+
+u32 mg_g_yields(void) { return (u32)g_yields; }
+
+static int g_sched_yield(void)
+{
+    mg_g_sched_yield();
+    return 0;
+}
 static int g_sched_get_priority(int policy) { (void)policy; return 0; }
-static int g_sched_getcpu(void) { return 0; }
+/*
+ * The processor the thread runs on now, as Android's: per-processor tables (an allocator's arenas, a counter's stripes) spread
+ * their threads by it. It was 0 for every thread, and the getcpu system call wrote nothing at all where its caller looks.
+ */
+static int g_sched_getcpu(void) { return mg_cpu_current(); }
+
+long mg_g_getcpu(u32 *cpu, u32 *node)
+{
+    if (cpu) *cpu = (u32)mg_cpu_current();
+    if (node) *node = 0;
+    return 0;
+}
 static int g_sched_setaffinity(int pid, size_t n, const void *mask) { (void)pid; (void)n; (void)mask; return 0; }
 static int g_sched_getaffinity(int pid, size_t n, u8 *mask)
 {
@@ -731,6 +835,23 @@ static int g_sched_cpucount(size_t size, const u8 *set)
     }
     return n;
 }
+/*
+ * CPU_ALLOC and CPU_FREE (bionic's __sched_cpualloc, __sched_cpufree): a cpu_set_t for `count` processors from the app's
+ * own malloc, whole words of bits as bionic's CPU_ALLOC_SIZE has it, and given back. .NET's runtime (NativeAOT) asks one
+ * for sched_getaffinity as it starts: missing, the loader's stub answered a null set and the runtime ended, "failed to
+ * initialize" (issue #45).
+ */
+static void *g_sched_cpualloc(size_t count)
+{
+    void *(*alloc)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    const size_t bits = 8 * sizeof(void *);
+    return alloc ? alloc((count + bits - 1) / bits * sizeof(void *)) : NULL;
+}
+static void g_sched_cpufree(void *set)
+{
+    void (*release)(void *) = (void (*)(void *))mg_bionic_find("free");
+    if (release) release(set);
+}
 static int g_sched_setscheduler(int pid, int policy, const void *param) { (void)pid; (void)policy; (void)param; return 0; }
 static int g_sched_setparam(int pid, const void *param) { (void)pid; (void)param; return 0; }
 static int g_sched_getscheduler(int pid) { (void)pid; return 0; }
@@ -748,12 +869,12 @@ long mg_g_futex(volatile i32 *addr, int op, int val, const g_timespec *timeout)
         }
         if (timeout) {
             u64 ns = (op & 0x7F) == 9 ? until(timeout, !(op & 256)) : ns_of(timeout);
-            if (!ns || !mg_gwait(addr, val, ns)) {
+            if (!ns || !mg_gwait_as(addr, val, ns, "the app's futex (the system call)")) {
                 mg_set_errno(GE_TIMEDOUT);
                 return -1;
             }
         } else {
-            mg_gwait(addr, val, 0);
+            mg_gwait_as(addr, val, 0, "the app's futex (the system call)");
         }
         return 0;
     case 1:  /* FUTEX_WAKE */
@@ -777,7 +898,7 @@ const mg_sym mg_tab_pthread[] = {
     PT("mutexattr_setpshared", g_mutexattr_setpshared), PT("mutexattr_getpshared", g_mutexattr_getpshared),
     PT("mutexattr_setprotocol", g_attr_long_set), PT("mutexattr_getprotocol", g_attr_long_get),
     PT("cond_wait", g_cond_wait), PT("cond_timedwait", g_cond_timedwait), PT("cond_timedwait_monotonic_np", g_cond_timedwait_monotonic),
-    PT("cond_timedwait_monotonic", g_cond_timedwait_monotonic), PT("cond_timedwait_relative_np", g_cond_timedwait_relative),
+    PT("cond_timedwait_monotonic", g_cond_timedwait_monotonic), PT("cond_timedwait_relative_np", g_cond_timedwait_relative), PT("cond_clockwait", g_cond_clockwait),
     PT("cond_timeout_np", g_cond_timeout_np), PT("cond_signal", g_cond_signal), PT("cond_broadcast", g_cond_broadcast),
     PT("cond_init", g_cond_init), PT("cond_destroy", g_cond_destroy), PT("condattr_init", g_condattr_init),
     PT("condattr_destroy", g_condattr_destroy), PT("condattr_setclock", g_condattr_setclock), PT("condattr_getclock", g_condattr_getclock),
@@ -810,6 +931,7 @@ const mg_sym mg_tab_pthread[] = {
     MG_WRAP("sched_yield", g_sched_yield), MG_WRAP("sched_get_priority_max", g_sched_get_priority),
     MG_WRAP("sched_get_priority_min", g_sched_get_priority), MG_WRAP("sched_getcpu", g_sched_getcpu),
     MG_WRAP("pthread_getcpuclockid", g_pthread_getcpuclockid), MG_WRAP("sched_setaffinity", g_sched_setaffinity), MG_WRAP("sched_getaffinity", g_sched_getaffinity), MG_WRAP("__sched_cpucount", g_sched_cpucount),
+    MG_WRAP("__sched_cpualloc", g_sched_cpualloc), MG_WRAP("__sched_cpufree", g_sched_cpufree),
     MG_WRAP("sched_setscheduler", g_sched_setscheduler), MG_WRAP("sched_getscheduler", g_sched_getscheduler),
     MG_WRAP("sched_getparam", g_sched_getparam), MG_WRAP("sched_setparam", g_sched_setparam),
     MG_END

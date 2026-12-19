@@ -608,12 +608,14 @@ public class Camera {
                 else if ((news & megler.CameraNative.NEWS_NOT_FOCUSED) != 0) focusDone(false);
                 if ((news & megler.CameraNative.NEWS_FRAME) != 0) {
                     mFrames++;
+                    // The app's copy first: a scanner reads it while the picture is turned and drawn for the view, which is the
+                    // slower of the two, as Android's camera hands both out at once.
+                    deliver();
                     try {
                         show();
                     } catch (RuntimeException e) {
                         Log.e(TAG, "the preview could not be shown", e);
                     }
-                    deliver();
                 }
                 if ((news & megler.CameraNative.NEWS_GONE) != 0) {
                     Log.e(TAG, "camera " + mCameraId + " stopped: it was taken away or is gone");

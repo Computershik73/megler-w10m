@@ -56,6 +56,18 @@ int mg_net_interfaces_android(mg_gif **out);
 u32 mg_net_if_flags(const mg_gif *f);
 /* The ioctls that ask about interfaces (SIOCGIFCONF, SIOCGIFFLAGS and the rest): 0, -1 with errno set, or -2 for a request that is not one of them. */
 int mg_net_if_ioctl(unsigned request, void *arg);
+/*
+ * NETLINK_ROUTE (mg_netdb.c): what Linux's kernel answers the messages an app sent it on a socket of AF_NETLINK, `put` called
+ * once for each datagram of the answer, in their order. `pid`: the socket's port number, which every answer carries.
+ */
+void mg_net_rtnetlink(const u8 *req, u32 n, u32 pid, void (*put)(void *to, const u8 *msg, u32 len), void *to);
+/*
+ * The answer android_res_nquery's descriptor gives for a query (mg_netdb.c), as a DNS server writes it, from what the host's
+ * resolver said of the name of its first question: `host_eai` MG_EAI_*, and the addresses it gave. *out is malloc'd, *rcode
+ * the answer's; its length, or -1 (and *out NULL) when `query` is no query. For the tests, which give it outcomes a resolver
+ * gives only now and then.
+ */
+int mg_net_dns_answer(const u8 *query, u32 qlen, int host_eai, const mg_sockaddr *addrs, int count, u8 **out, int *rcode);
 
 #ifdef __cplusplus
 }

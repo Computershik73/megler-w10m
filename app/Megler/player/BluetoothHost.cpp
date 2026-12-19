@@ -251,6 +251,8 @@ struct Paired {
 std::mutex gMutex; // everything below, and the connections and pairings
 std::condition_variable gLookedChanged;
 bool gLooking = false, gLooked = false, gSaidPaired = false;
+/// An app was told there is no radio because Windows had not said within lookLimit (stateThunk): told what there is once it says.
+bool gToldNone = false;
 int gRadio = MEGLER_BT_RADIO_NONE;
 std::string gName, gWhyNone;
 BluetoothAdapter gAdapter{nullptr};
@@ -395,11 +397,32 @@ void lookOnce() {
         } catch (...) {
         }
         shellLog::write("bluetooth: Windows has " + summarize());
+        bool late;
+        int radio;
+        std::string name;
+        std::vector<Paired> paired;
         {
             std::lock_guard<std::mutex> lock(gMutex);
             gLooked = true;
+            late = gToldNone && gRadio != MEGLER_BT_RADIO_NONE;
+            gToldNone = false;
+            radio = gRadio;
+            name = gName;
+            if (late && !gSaidPaired) paired = gPaired;
+            if (late) gSaidPaired = true;
         }
         gLookedChanged.notify_all();
+        // An app told there was no radio, Windows having said nothing within lookLimit, hears of the radio now as of its
+        // change (BluetoothAdapter's ACTION_STATE_CHANGED), and of the devices paired before it ran: it had none for good.
+        if (late) {
+            shellLog::write("bluetooth: the app told of no radio hears of it now");
+            for (const Paired& p : paired) pushDevice(MEGLER_BT_EVENT_PAIRED, p.address, p.type, 0, 0, 0, p.name);
+            megler_bluetooth_event e{};
+            e.kind = MEGLER_BT_EVENT_STATE;
+            e.value = radio;
+            e.name = name.c_str();
+            megler_bluetooth_push(&e);
+        }
     });
 }
 
@@ -1373,8 +1396,13 @@ winrt::fire_and_forget bondAsync(uint64_t address, int type, bool create) {
 
 int MEGLER_CB stateThunk(void*, char* name, int size) {
     if (!waitLooked()) {
-        shellLog::write("bluetooth: Windows did not say within 15 seconds what radio there is: the app is told of none");
-        return MEGLER_BT_RADIO_NONE;
+        shellLog::write("bluetooth: Windows did not say within 15 seconds what radio there is: the app is told of none until it says");
+        std::lock_guard<std::mutex> lock(gMutex);
+        // (Unless it said meanwhile: then that.)
+        if (!gLooked) {
+            gToldNone = true;
+            return MEGLER_BT_RADIO_NONE;
+        }
     }
     int state;
     std::vector<Paired> paired;
@@ -1446,6 +1474,36 @@ void MEGLER_CB settingsThunk(void*) {
     if (system.open_url) system.open_url(system.user, "ms-settings:bluetooth");
 }
 
+/// On the worker: the radio turned on or off, as Android's BluetoothAdapter.enable and disable (Windows asks the user whether
+/// Megler may, the first time: Radio.RequestAccessAsync). Its StateChanged says the new state as it comes (radioChanged).
+void powerOn(bool on) {
+    Radio radio{nullptr};
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        radio = gRadioObject;
+    }
+    if (!radio) {
+        shellLog::write("bluetooth: the radio cannot be turned: Windows gave none");
+        return;
+    }
+    try {
+        const auto access = Radio::RequestAccessAsync().get();
+        if (access != winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed) {
+            shellLog::write(format("bluetooth: Windows does not let Megler turn the radio %s (%d)", on ? "on" : "off", int(access)));
+            return;
+        }
+        const auto result = radio.SetStateAsync(on ? RadioState::On : RadioState::Off).get();
+        shellLog::write(format("bluetooth: the radio turned %s: %s", on ? "on" : "off",
+                               result == winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed ? "done" : "refused"));
+    } catch (const winrt::hresult_error& e) {
+        shellLog::write(format("bluetooth: the radio could not be turned %s (0x%08X)", on ? "on" : "off", unsigned(e.code())));
+    }
+}
+
+void MEGLER_CB powerThunk(void*, bool on) {
+    worker().post([on] { powerOn(on); });
+}
+
 } // namespace
 
 BluetoothHost& BluetoothHost::shared() {
@@ -1475,6 +1533,7 @@ megler_bluetooth_host BluetoothHost::callbacks() {
     host.bond = &bondThunk;
     host.pairing_reply = &pairingReplyThunk;
     host.settings = &settingsThunk;
+    host.power = &powerThunk;
     return host;
 }
 

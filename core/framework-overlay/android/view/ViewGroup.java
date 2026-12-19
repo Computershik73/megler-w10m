@@ -39,6 +39,21 @@
 // group stayed "layout requested" from its making until its next layout, and a held view that asked for its layout
 // meanwhile (a child's requestLayout stops at a parent that has one asked) was not measured again.
 //
+// And a child is attached to the window once, as on Android: one this group adds while its own onAttachedToWindow runs is
+// attached after it, by dispatchAttachedToWindow's loop over the children, and not by addViewInner too (Android's
+// FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW); and the loops of attaching and detaching go over the children as they are when
+// they start, each child still this group's (see the overlay's View: a view attached already is not attached again). The
+// original attached such a child twice, its onAttachedToWindow heard twice with no detach between: react-native-screens'
+// ScreenStack commits its fragments in its onAttachedToWindow, which adds its screens to it then, and BBPlayer's tabs
+// (TabsContainer) ended the mount of its React Native screen with "ColorSchemeCoordinator's setup method must not be called
+// again without calling teardown() first" (issue #22).
+//
+// And the order a pointer finds the children in (touches, hovering, a mouse's other events): by Z where a child is raised
+// (elevation, translationZ), children of one Z in their drawing order, getChildDrawingOrder's where the group has one -- as
+// Android's buildTouchDispatchChildList and buildOrderedChildList, and as dispatchDraw already drew them. The original went
+// by the children's index alone (and hovering and the mouse's events by it even where a drawing order was given): a child
+// raised over a later sibling was drawn over it but its touches went to the sibling underneath.
+//
 // Everything else is the original's, unchanged.
 package android.view;
 
@@ -203,7 +218,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         child.mParent = this;
         meglerListInvalid();
         if (child.hasFocus()) requestChildFocus(child, child.findFocus());
-        if (mRoot != null) {
+        /* (Not while this group's own onAttachedToWindow runs: dispatchAttachedToWindow attaches the child after it.) */
+        if (mRoot != null && !mMeglerAttaching) {
             child.dispatchAttachedToWindow(mRoot, getVisibility());
             WindowInsets in = mRoot.insets();
             if (in != null) child.dispatchApplyWindowInsets(in);
@@ -222,7 +238,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         child.mParent = this;
         meglerListInvalid();
         /* a child detached from its parent stays attached to the window; one that never was joins it now, so the tree stays consistent */
-        if (mRoot != null && !child.isAttachedToWindow()) child.dispatchAttachedToWindow(mRoot, getVisibility());
+        if (mRoot != null && !mMeglerAttaching && !child.isAttachedToWindow()) child.dispatchAttachedToWindow(mRoot, getVisibility());
         /* Android's (7 and later): this group and its visible children told whether they are shown -- a row RecyclerView puts
            back after a layout hears it is shown, whatever it missed while it was out (see the top of the file) */
         dispatchVisibilityAggregated(isAttachedToWindow() && getWindowVisibility() == VISIBLE && isShown());
@@ -312,9 +328,23 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void setStaticTransformationsEnabled(boolean e) {}
     protected boolean getChildStaticTransformation(View child, android.view.animation.Transformation t) { return false; }
 
+    /*
+     * Android's FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW: set while this group's own onAttachedToWindow (and its listeners)
+     * run. A child added then is attached by the loop that follows, once, and not by addViewInner as well (see the top of
+     * the file).
+     */
+    private boolean mMeglerAttaching;
     @Override void dispatchAttachedToWindow(megler.ViewRoot root, int visibility) {
-        super.dispatchAttachedToWindow(root, visibility);
-        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchAttachedToWindow(root, visibility);
+        mMeglerAttaching = true;
+        try {
+            super.dispatchAttachedToWindow(root, visibility);
+        } finally {
+            mMeglerAttaching = false;
+        }
+        // (The children as they are now, those its onAttachedToWindow added among them; one a child's attaching took out of
+        // this group meanwhile is not this group's to attach.)
+        View[] children = java.util.Arrays.copyOf(mChildren, mChildrenCount);
+        for (View c : children) if (c.mParent == this) c.dispatchAttachedToWindow(root, visibility);
     }
     /* Android's: the visible children told too (those not visible know already they are not shown). */
     @Override boolean dispatchVisibilityAggregated(boolean isVisible) {
@@ -324,7 +354,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override void dispatchDetachedFromWindow() {
         if (!isAttachedToWindow()) return;
-        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchDetachedFromWindow();
+        // (Each child once, as the group has them now: one whose onDetachedFromWindow takes a sibling out of the group left the
+        // child after that sibling attached, its index taken, when they were counted as they went.)
+        View[] children = java.util.Arrays.copyOf(mChildren, mChildrenCount);
+        for (View c : children) if (c.mParent == this) c.dispatchDetachedFromWindow();
         clearDisappearingChildren();
         super.dispatchDetachedFromWindow();
     }
@@ -565,6 +598,35 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty())
             for (Object o : mDisappearingChildren.toArray()) drawChild(c, (View) o, getDrawingTime());
         c.restoreToCount(save);
+        // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
+        if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
+    }
+    private static android.graphics.Paint sDebugBounds, sDebugCorners;
+    /* Each child shown: its bounds in red, and its corners marked in blue, 8 dp long (Android's DEBUG_CORNERS_COLOR). */
+    private void meglerDebugDraw(Canvas c, View[] kids, int n) {
+        float dp = getResources().getDisplayMetrics().density;
+        if (sDebugBounds == null) {
+            android.graphics.Paint b = new android.graphics.Paint(), k = new android.graphics.Paint();
+            b.setStyle(android.graphics.Paint.Style.STROKE);
+            b.setColor(0xFFFF0000);
+            k.setStyle(android.graphics.Paint.Style.FILL);
+            k.setColor(0xFF3F7FFF);
+            sDebugBounds = b;
+            sDebugCorners = k;
+        }
+        sDebugBounds.setStrokeWidth(Math.max(1f, dp));
+        float len = 8 * dp, w = Math.max(1f, 2 * dp);
+        for (int i = 0; i < n; i++) {
+            View v = kids[i];
+            if (v == null || v.getVisibility() != VISIBLE) continue;
+            float l = v.getLeft(), t = v.getTop(), r = v.getRight() - 1, b = v.getBottom() - 1;
+            c.drawRect(l, t, r, b, sDebugBounds);
+            float cl = Math.min(len, (r - l) / 2), ct = Math.min(len, (b - t) / 2);
+            c.drawRect(l, t, l + cl, t + w, sDebugCorners); c.drawRect(l, t, l + w, t + ct, sDebugCorners);
+            c.drawRect(r - cl, t, r, t + w, sDebugCorners); c.drawRect(r - w, t, r, t + ct, sDebugCorners);
+            c.drawRect(l, b - w, l + cl, b, sDebugCorners); c.drawRect(l, b - ct, l + w, b, sDebugCorners);
+            c.drawRect(r - cl, b - w, r, b, sDebugCorners); c.drawRect(r - w, b - ct, r, b, sDebugCorners);
+        }
     }
     protected boolean drawChild(Canvas c, View child, long time) { child.drawFromParent(c, this); return false; }
     public long getDrawingTime() { return android.os.SystemClock.uptimeMillis(); }
@@ -574,6 +636,60 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     // ---- touch
     public boolean onInterceptTouchEvent(MotionEvent e) { return false; }
     public boolean onInterceptHoverEvent(MotionEvent e) { return false; }
+    /*
+     * A mouse hovering, as Android's ViewGroup.dispatchHoverEvent has it: the children under the pointer, the top one first,
+     * until one takes it -- each told ACTION_HOVER_ENTER as the pointer comes over it (made from the move), its moves, and
+     * ACTION_HOVER_EXIT as it leaves it -- and the group itself, entered and left the same way, while none of them takes it.
+     */
+    private java.util.ArrayList<View> mMeglerHoverTargets;
+    private boolean mMeglerHoveredSelf;
+    private boolean meglerHoverChild(View c, MotionEvent e, int action) {
+        MotionEvent t = toChild(e, c);
+        t.setAction(action);
+        return c.dispatchGenericMotionEvent(t);
+    }
+    private boolean meglerHoverSelf(MotionEvent e, int action) {
+        MotionEvent t = MotionEvent.obtain(e);
+        t.setAction(action);
+        return super.dispatchHoverEvent(t);
+    }
+    @Override public boolean dispatchHoverEvent(MotionEvent e) {
+        final int action = e.getActionMasked();
+        final float x = e.getX(), y = e.getY();
+        java.util.ArrayList<View> was = mMeglerHoverTargets, now = new java.util.ArrayList<>();
+        boolean handled = false;
+        if (action != MotionEvent.ACTION_HOVER_EXIT && !onInterceptHoverEvent(e)) {
+            View[] order = meglerTouchOrder();
+            for (int i = order.length - 1; i >= 0 && !handled; i--) {
+                View c = order[i];
+                if (c == null || (c.getVisibility() != VISIBLE && c.getAnimation() == null) || !isTransformedTouchPointInView(x, y, c, null)) continue;
+                now.add(c);
+                if ((was != null && was.contains(c)) || action == MotionEvent.ACTION_HOVER_ENTER) {
+                    handled = meglerHoverChild(c, e, action);
+                } else {
+                    handled = meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_ENTER);
+                    handled |= meglerHoverChild(c, e, action);
+                }
+            }
+        }
+        if (was != null)
+            for (View c : was)
+                if (!now.contains(c)) meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_EXIT);
+        mMeglerHoverTargets = now.isEmpty() ? null : now;
+        boolean self = !handled && action != MotionEvent.ACTION_HOVER_EXIT;
+        if (self == mMeglerHoveredSelf) {
+            if (self) handled = super.dispatchHoverEvent(e);
+        } else if (mMeglerHoveredSelf) {
+            if (action == MotionEvent.ACTION_HOVER_MOVE) super.dispatchHoverEvent(e);
+            handled |= meglerHoverSelf(e, MotionEvent.ACTION_HOVER_EXIT);
+            mMeglerHoveredSelf = false;
+        } else {
+            handled = action == MotionEvent.ACTION_HOVER_ENTER ? super.dispatchHoverEvent(e) : meglerHoverSelf(e, MotionEvent.ACTION_HOVER_ENTER);
+            if (action == MotionEvent.ACTION_HOVER_MOVE) handled |= super.dispatchHoverEvent(e);
+            mMeglerHoveredSelf = true;
+        }
+        return handled;
+    }
     private static final float[] sPt = new float[2];
     /** Whether (x, y) in this group's coordinates falls in the child, and the point in the child's coordinates. */
     protected boolean isTransformedTouchPointInView(float x, float y, View child, PointF outLocal) {
@@ -600,6 +716,25 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         int id = v.getId();
         return n.substring(n.lastIndexOf('.') + 1) + (id != NO_ID ? "#" + Integer.toHexString(id) : "") + (v.isClickable() ? " clickable" : "")
             + (v.isEnabled() ? "" : " disabled");
+    }
+    /*
+     * The children in the order a pointer looks at them, the last first: Android's buildTouchDispatchChildList
+     * (buildOrderedChildList). With a child raised -- a Z of its own, its elevation and translationZ -- they are ordered by
+     * Z, children of one Z in their drawing order (getChildDrawingOrder where the group has one); with none, the drawing
+     * order alone. As dispatchDraw draws them: the child drawn over the others is the one a touch reaches first.
+     */
+    private View[] meglerTouchOrder() {
+        final int n = mChildrenCount;
+        final boolean custom = isChildrenDrawingOrderEnabled();
+        View[] out = new View[n];
+        boolean anyZ = false;
+        for (int i = 0; i < n; i++) {
+            out[i] = mChildren[custom ? getChildDrawingOrder(n, i) : i];
+            if (out[i] != null && out[i].getZ() != 0) anyZ = true;
+        }
+        // (stable, as Android's insertion: the same Z keeps the drawing order)
+        if (anyZ && n > 1) java.util.Arrays.sort(out, (a, b) -> Float.compare(a == null ? 0 : a.getZ(), b == null ? 0 : b.getZ()));
+        return out;
     }
     private boolean dispatchToChild(MotionEvent e, View child, boolean cancel, int idBits) {
         MotionEvent t = idBits != -1 && mMotionSplit ? e.split(idBits) : MotionEvent.obtain(e);
@@ -633,9 +768,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             float x = e.getX(ai), y = e.getY(ai);
             View target = null;
             // a pointer down where a child already has pointers joins that child (split touches); otherwise the topmost child under it
-            for (int i = mChildrenCount - 1; i >= 0 && target == null; i--) {
-                int ci = mChildrenDrawingOrder ? getChildDrawingOrder(mChildrenCount, i) : i;
-                View c = mChildren[ci];
+            View[] order = meglerTouchOrder();
+            for (int i = order.length - 1; i >= 0 && target == null; i--) {
+                View c = order[i];
                 if (c == null || (c.getVisibility() != VISIBLE && c.getAnimation() == null)) continue;
                 if (!isTransformedTouchPointInView(x, y, c, null)) continue;
                 int bits = bitsOf(c) | (1 << id);
@@ -696,10 +831,19 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override public boolean dispatchKeyEventPreIme(KeyEvent e) { return mFocused != null ? mFocused.dispatchKeyEventPreIme(e) : super.dispatchKeyEventPreIme(e); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        // (Hovering: through dispatchHoverEvent, below, as View's dispatchGenericMotionEvent sends it.)
+        if (meglerIsHover(e)) return super.dispatchGenericMotionEvent(e);
+        // An event of no pointer -- a joystick's, a game controller's sticks -- goes to the focused view, as Android's
+        // dispatchGenericFocusedEvent sends it: it went to whatever lay under (0, 0).
+        if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            if (isFocused() || mFocused == null) return super.dispatchGenericMotionEvent(e);
+            return mFocused.dispatchGenericMotionEvent(e) || super.dispatchGenericMotionEvent(e);
+        }
         float x = e.getX(), y = e.getY();
-        for (int i = mChildrenCount - 1; i >= 0; i--) {
-            View c = mChildren[i];
-            if (c.getVisibility() != VISIBLE || !isTransformedTouchPointInView(x, y, c, null)) continue;
+        View[] order = meglerTouchOrder();
+        for (int i = order.length - 1; i >= 0; i--) {
+            View c = order[i];
+            if (c == null || c.getVisibility() != VISIBLE || !isTransformedTouchPointInView(x, y, c, null)) continue;
             if (c.dispatchGenericMotionEvent(toChild(e, c))) return true;
         }
         return super.dispatchGenericMotionEvent(e);

@@ -183,6 +183,16 @@ public:
     /// The flag gfx-profile: every call timed, the drawing flushed after each one, and the calls by their time in the log
     /// every five seconds (GfxHost.cpp, "The calls profiled"). The drawing is slower meanwhile.
     void setProfiling(bool on);
+    /// The flag trace-text: the first drawing of each short run of text at each size said in the log as drawText found
+    /// it -- laid out or not, its glyph runs, its ink and the clip's box in the canvas's pixels, whether a layer clips it.
+    void setTraceText(bool on);
+    /// The flag trace-text-gpu: each short run of text 60 px or larger drawn on the graphics processor said, with how many
+    /// pixels of its box are light there before and after, at an upload of the memory over it and at the next presents.
+    void setTraceTextGpu(bool on);
+    /// Which glyphs on the graphics processor are filled as their outlines rather than drawn as glyph runs: 0 those of
+    /// 64 px or more (Direct2D on an Adreno 530 left big glyph runs out), 1 all (the flag gfx-text-outline), 2 none
+    /// (gfx-text-glyph-runs).
+    void setTextOutlines(int which);
 
     /// Where the window's picture goes when the core has it shown from a
     /// canvas without the memory (megler_gfx_host.present): the window
@@ -236,15 +246,19 @@ public:
     /// graphics processor, so the caller may reuse its texture at once.
     /// 0 where it cannot be (the caller then has it read back); 1 kept, for
     /// the view to draw; 2 shown already: the id's video is under the views
-    /// (draw_texture put it there, setVideoUnder) and the window has been
-    /// composed of the new picture and the views as they were last shown,
-    /// so the view need not be drawn again.
+    /// (draw_texture put it there and present showed the views with its
+    /// hole, setVideoUnder) and the window has been composed of the new
+    /// picture and the views as they were last shown, the video where they
+    /// have its hole, so the view need not be drawn again.
     int showVideoFrame(int id, ID3D11Texture2D* picture, int width, int height);
     /// Whether a TextureView's video drawn onto the window's own canvas,
     /// upright, opaque and whole, goes under the views as a layer of the
     /// window's composition, the views drawing a hole for it (the default),
     /// or is drawn among them as a bitmap. Before the first drawing.
     void setVideoUnder(bool under);
+    /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
+    /// texture of Mesa's ring that comes again is otherwise drawn from as it is. Before the first frame.
+    void setCopyFrames(bool copy);
 
     /// A folder with Android's own fonts in it (Roboto-Regular.ttf and the
     /// rest of Android 9's /system/fonts that its named families are made
@@ -297,6 +311,9 @@ public:
         uint64_t throughMemory = 0; // ... and by this file's arithmetic, read back and uploaded again
         uint64_t keptMade = 0;     // bitmaps of the core's uploaded to be kept
         uint64_t keptReused = 0;   // ... and drawn again from there
+        uint64_t glTurnWaited = 0; // OpenGL ES frames in turn from a surface's textures (Mesa's ring), the copy of the frame before waited for
+        int64_t bitmapsLive = 0;   // the canvases' and layers' bitmaps there now, those kept for use again among them ...
+        int64_t bitmapBytesLive = 0; // ... and their bytes (the gfx line's "canvases' bitmaps there now")
         char device[128] = {};     // the graphics processor's name, and Direct3D's feature level
     };
     Counts counts();

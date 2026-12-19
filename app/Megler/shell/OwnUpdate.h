@@ -9,9 +9,12 @@
 // Pictures\Megler (shell/AppPackage.h, installCopiedUpdate): which names there are Megler's packages for one Windows and
 // processor, whether a file ends as a whole package does, how the folder is named to its owner, and the text that says
 // what to do.
+//
+// In Megler's language (shell/Text.h): the keys time.*, download.*, ownUpdate.*.
 #pragma once
 
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include <cstdint>
 #include <deque>
@@ -61,25 +64,27 @@ private:
 /// The time `seconds` are, as what a download has left is told: "less than a minute", "about 4 minutes", "about 2 hours
 /// 5 minutes".
 inline std::string timeLeft(double seconds) {
-    if (seconds < 60) return "less than a minute";
-    if (seconds >= 24 * 3600.0) return "more than a day";
+    if (seconds < 60) return i18n::t("time.lessThanMinute");
+    if (seconds >= 24 * 3600.0) return i18n::t("time.moreThanDay");
     const unsigned minutes = unsigned((seconds + 30) / 60), hours = minutes / 60, rest = minutes % 60;
-    if (!hours) return minutes == 1 ? "about a minute" : format("about %u minutes", minutes);
-    std::string out = hours == 1 ? "about an hour" : format("about %u hours", hours);
-    if (rest) out += rest == 1 ? " 1 minute" : format(" %u minutes", rest);
-    return out;
+    if (!hours) return i18n::plural("time.aboutMinutes", minutes);
+    if (!rest) return i18n::plural("time.aboutHours", hours);
+    return i18n::t("time.hoursAndMinutes", {{"hours", i18n::plural("time.aboutHours", hours)}, {"minutes", i18n::plural("time.andMinutes", rest)}});
 }
 
 /// A download in a line: "12.3 MB of 371 MB (3%), 1.25 MB/s, about 5 minutes left". `total` 0: not known; `bytesPerSecond`
 /// as Speed::at gives it.
 inline std::string progressLine(uint64_t got, uint64_t total, double bytesPerSecond) {
     std::string line = formattedByteCount(got);
-    if (total) line += " of " + formattedByteCount(total) + format(" (%u%%)", unsigned(got >= total ? 100 : got * 100 / total));
+    if (total)
+        line = i18n::t("download.ofTotal", {{"got", line},
+                                            {"total", formattedByteCount(total)},
+                                            {"percent", std::to_string(unsigned(got >= total ? 100 : got * 100 / total))}});
     if (bytesPerSecond >= 1) {
-        line += ", " + formattedByteCount(uint64_t(bytesPerSecond)) + "/s";
-        if (total > got) line += ", " + timeLeft(double(total - got) / bytesPerSecond) + " left";
+        line += ", " + i18n::t("download.speed", {{"size", formattedByteCount(uint64_t(bytesPerSecond))}});
+        if (total > got) line += ", " + i18n::t("download.left", {{"time", timeLeft(double(total - got) / bytesPerSecond)}});
     } else if (bytesPerSecond >= 0) {
-        line += ", nothing coming now";
+        line += ", " + i18n::t("download.nothingComing");
     }
     return line;
 }
@@ -132,26 +137,40 @@ inline bool endsAsZip(const unsigned char* tail, size_t size) {
 /// Pictures\Megler at `path`, as its owner finds it: on a phone as the phone's File Explorer shows the way to it ("This
 /// device", or "SD card" for a folder that is not on C:), on a computer the path itself.
 inline std::string folderPlace(const std::string& path, bool phone) {
-    if (!phone) return path.empty() ? std::string("the folder Megler in Pictures") : path;
+    if (!phone) return path.empty() ? i18n::t("ownUpdate.folder") : path;
     const bool card = path.size() >= 2 && path[1] == ':' && path[0] != 'C' && path[0] != 'c';
-    return std::string(card ? "SD card" : "This device") + " › Pictures › Megler";
+    return i18n::t("ownUpdate.folderOnPhone", {{"root", i18n::t(card ? "ownUpdate.sdCard" : "ownUpdate.thisDevice")}});
 }
 
 /// What the dialog of a newer Megler fetched with the browser says (ui/Ota.cpp; its buttons are Download and Copy Link):
 /// the package `file` of `size` bytes, its direct link `url` on a line of its own, and what to do with the file -- it goes
 /// to `place` (folderPlace), where Megler finds it.
 inline std::string browserText(const std::string& file, const std::string& url, uint64_t size, const std::string& place, bool phone) {
-    std::string text = file + (size ? " (" + formattedByteCount(size) + ")" : std::string()) + " by its direct link:\n" + url + "\n\n";
-    text += "1. Download opens the link in the browser, which saves the file to Downloads. Copy Link is for another browser, a download "
-            "manager or a computer.\n";
-    text += phone ? "2. In File Explorer, move the file from Downloads to " + place + ": hold it, then Move to.\n"
-                  : "2. Move the file from Downloads to " + place + ", or save it there at once.\n";
-    text += "3. Come back to Megler, or open it again: it finds the file there and has Windows install it. Megler closes meanwhile: open "
-            "it again after that.\n\n";
-    if (phone) text += "Downloaded on a computer, the file goes to the phone's Pictures\\Megler over USB. ";
-    text += "Megler looks there for two hours after Download or Copy Link, and whenever it starts; it removes the file once that Megler is "
-            "installed.";
+    const std::string sized = file + (size ? " (" + formattedByteCount(size) + ")" : std::string());
+    std::string text = i18n::t("ownUpdate.browser.link", {{"file", sized}, {"url", url}}) + "\n\n";
+    text += i18n::t("ownUpdate.browser.step1") + "\n";
+    text += i18n::t(phone ? "ownUpdate.browser.step2.phone" : "ownUpdate.browser.step2.computer", {{"place", place}}) + "\n";
+    text += i18n::t("ownUpdate.browser.step3") + "\n\n";
+    if (phone) text += i18n::t("ownUpdate.browser.usb") + " ";
+    text += i18n::t("ownUpdate.browser.looks");
     return text;
+}
+
+/// The battery under which Megler's own update is not installed while the phone is not charging, in percent. Windows
+/// replaces a package in steps, and a phone that runs flat between them can be left with neither Megler: a user's phone
+/// that ran flat around Megler's update from 0.1.0.699 to 734 closed Megler at every start after it, then kept 699
+/// registered with no data and no way to remove it, and refused to install Megler again with 0x8103010D, "Adding a tile
+/// failed" (issue #29). Windows 10 Mobile turns its battery saver on at 20%.
+constexpr int minimumChargePercent = 20;
+
+/// Whether Megler's own update waits for power: the battery under minimumChargePercent and discharging. Not when the
+/// phone is plugged in, nor where Windows says no battery or no percent (a PC's, or under 0).
+inline bool waitsForPower(int percent, bool discharging) { return discharging && percent >= 0 && percent < minimumChargePercent; }
+
+/// What is said of Megler `version`'s update that waits for power, the battery at `percent`.
+inline std::string powerWaitText(const std::string& version, int percent) {
+    return i18n::t("ownUpdate.waitsForPower",
+                   {{"version", version}, {"percent", std::to_string(percent)}, {"minimum", std::to_string(minimumChargePercent)}});
 }
 
 } // namespace megler::app::ownUpdate

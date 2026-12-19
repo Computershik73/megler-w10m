@@ -56,6 +56,8 @@ public final class Gfx {
     public static native long tfDefault();
     public static native long tfDerive(long tf, int style, int weight);
     public static native long tfFromData(byte[] data);
+    /** A face from a font file by its path, through a view of it; 0 where it cannot be read or is no font (mg_java_gfx.c). */
+    public static native long tfFromFile(String path);
     public static native int tfWeight(long tf);
 
     public static native long shLinear(float x0, float y0, float x1, float y1, int[] colors, float[] pos, int tile);
@@ -64,6 +66,17 @@ public final class Gfx {
     public static native long shBitmap(long bm, int tile);
     public static native void shMatrix(long sh, float[] affine);
     public static native void shFree(long sh);
+    /* android.graphics.RuntimeShader's program, run here (core/src/drivers/mg_agsl.c): a handle, 0 where it is not understood */
+    public static native long rsNew(String sksl);
+    public static native void rsFree(long rs);
+    public static native int rsKind(long rs, String name);
+    public static native boolean rsFloats(long rs, String name, float[] values);
+    public static native boolean rsInts(long rs, String name, int[] values);
+    public static native boolean rsColor(long rs, String name, int argb);
+    public static native boolean rsChildBitmap(long rs, String name, long bm, int tileX, int tileY, boolean filter, float[] inverse);
+    public static native boolean rsChildShader(long rs, String name, long child, float[] inverse);
+    public static native long rsSerial(long rs);
+    public static native boolean rsRender(long rs, long bm, float[] affine);
 
     public static native void pathBounds(float[] path, int n, float[] out);
     /** The path as it is drawn: verbs 0 move, 1 line, 2 quad, 3 cubic, 4 close, each with its coordinates after it. */

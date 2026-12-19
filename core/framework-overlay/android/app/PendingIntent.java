@@ -6,8 +6,9 @@
 // the original wrote nothing and read null -- Google Play services' answers carry PendingIntents in their SafeParcelables,
 // and Play Store's install (its billing sheet's) got null for one and ended (package 539). And in its sends with an
 // OnFinished, a required permission or options (send's six- and seven-argument forms, send(Bundle), sendAndReturnResult),
-// which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). The rest is
-// the original's, unchanged.
+// which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). And in what a
+// send's fill-in gives the intent, which was its extras alone: Intent.fillIn's, as Android's. And in getActivities with
+// options, and the forms as a user, which answered null: as the forms without them. The rest is the original's, unchanged.
 package android.app;
 
 import android.content.Context;
@@ -60,6 +61,13 @@ public final class PendingIntent implements android.os.Parcelable {
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags) { return get(c, req, i, flags, 0); }
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags, android.os.Bundle o) { return get(c, req, i, flags, 0); }
     public static PendingIntent getActivities(Context c, int req, Intent[] i, int flags) { return get(c, req, i[i.length - 1], flags, 0); }
+    /* With options, and as a user (the phone has one): as the forms without them. AndroidX's TaskStackBuilder (a notification's
+       intent with its parents' stack) makes its intent with the options form, which answered null: 68 of 205 apps (stubaudit,
+       2026-11-23). */
+    public static PendingIntent getActivities(Context c, int req, Intent[] i, int flags, android.os.Bundle o) { return getActivities(c, req, i, flags); }
+    public static PendingIntent getActivitiesAsUser(Context c, int req, Intent[] i, int flags, android.os.Bundle o, android.os.UserHandle u) { return getActivities(c, req, i, flags); }
+    public static PendingIntent getActivityAsUser(Context c, int req, Intent i, int flags, android.os.Bundle o, android.os.UserHandle u) { return getActivity(c, req, i, flags); }
+    public static PendingIntent getBroadcastAsUser(Context c, int req, Intent i, int flags, android.os.UserHandle u) { return getBroadcast(c, req, i, flags); }
     public static PendingIntent getBroadcast(Context c, int req, Intent i, int flags) { return get(c, req, i, flags, 1); }
     public static PendingIntent getService(Context c, int req, Intent i, int flags) { return get(c, req, i, flags, 2); }
     public static PendingIntent getForegroundService(Context c, int req, Intent i, int flags) { return get(c, req, i, flags, 2); }
@@ -76,7 +84,9 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public void send(android.os.Bundle options) throws CanceledException { sendAndReturnResult(mContext, 0, null, null, null, null, options); }
     /*
-     * Each of the sends: the intent with the fill-in's extras started as the app would start it -- a broadcast to the receivers
+     * Each of the sends: the intent filled in from the fill-in as Android fills it in (Intent.fillIn: its extras, and its action
+     * and data where the intent has none -- NFC's foreground dispatch sends an activity's PendingIntent with the tag's action,
+     * NDEF_DISCOVERED, and its URI, megler.Nfc) started as the app would start it -- a broadcast to the receivers
      * that hold `requiredPermission` where one is named -- and then `f` told it was sent, on `h`'s thread, or without one on a
      * thread of its own after the send has returned, as Android tells it on a binder thread; with Android's result for an
      * activity or a service (0, as START_SUCCESS; a broadcast's is its receivers' to give, and here 0 too). The forms with an
@@ -88,7 +98,7 @@ public final class PendingIntent implements android.os.Parcelable {
             throws CanceledException {
         if (mCanceled) throw new CanceledException();
         final Intent i = new Intent(mIntent);
-        if (fill != null) i.putExtras(fill);
+        if (fill != null) i.fillIn(fill, 0);
         if ((mFlags & FLAG_ONE_SHOT) != 0) cancel();
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);
@@ -142,10 +152,6 @@ public final class PendingIntent implements android.os.Parcelable {
     public static final long BLOCK_MUTABLE_IMPLICIT_PENDING_INTENT = 236704164L;
     public static final int FLAG_MUTABLE_UNAUDITED = 33554432;
     public static final long PENDING_INTENT_OPTIONS_CHECK = 320664730L;
-    public static android.app.PendingIntent getActivities(android.content.Context p0, int p1, android.content.Intent[] p2, int p3, android.os.Bundle p4) { return null; }
-    public static android.app.PendingIntent getActivitiesAsUser(android.content.Context p0, int p1, android.content.Intent[] p2, int p3, android.os.Bundle p4, android.os.UserHandle p5) { return null; }
-    public static android.app.PendingIntent getActivityAsUser(android.content.Context p0, int p1, android.content.Intent p2, int p3, android.os.Bundle p4, android.os.UserHandle p5) { return null; }
-    public static android.app.PendingIntent getBroadcastAsUser(android.content.Context p0, int p1, android.content.Intent p2, int p3, android.os.UserHandle p4) { return null; }
     public static boolean isNewMutableDisallowedImplicitPendingIntent(int p0, android.content.Intent p1, boolean p2) { return false; }
     public static void setOnMarshaledListener(android.app.PendingIntent.OnMarshaledListener p0) {}
     public boolean addCancelListener(java.util.concurrent.Executor p0, android.app.PendingIntent.CancelListener p1) { return false; }

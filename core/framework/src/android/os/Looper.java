@@ -5,6 +5,10 @@ public final class Looper {
     private static Looper sMain;
     final MessageQueue mQueue = new MessageQueue();
     final Thread mThread = Thread.currentThread();
+    /* Android's constructors of a Looper and of its queue, which apps call by reflection to make loopers of their own
+       (WeChat's serial handlers put one in a Handler's mLooper, issue #81); prepare's is the same. */
+    private Looper(boolean quitAllowed) {}
+    private Looper() {}
     private static InputSink sInput;
 
     /** Where touches and keys go: set by the driver's activity. */
@@ -25,17 +29,28 @@ public final class Looper {
     public MessageQueue getQueue() { return mQueue; }
     public Thread getThread() { return mThread; }
     public boolean isCurrentThread() { return Thread.currentThread() == mThread; }
-    public void quit() { mQueue.quit(); }
-    public void quitSafely() { mQueue.quit(); }
+    public void quit() { mQueue.quit(false); }
+    public void quitSafely() { mQueue.quit(true); }
     public static void loop() {
         Looper me = myLooper();
         boolean main = me == sMain;
         for (;;) {
             Message m = me.mQueue.next(main);
             if (m == null) return;
+            // A message of one of the app's isolated processes that has ended is not run: on Android it was in that process's own
+            // queue and went with it (megler.Processes.endedProcessOf).
+            if (main && megler.Processes.droppedForEnded(m.callback != null ? m.callback : m.target)) continue;
             try {
                 m.target.dispatchMessage(m);
+            } catch (megler.Processes.Exited e) {
+                // One of the app's other processes called exit here and has ended (megler.Processes.exiting): the main thread,
+                // every process's here, goes on to its next message; another Looper's thread, that process's, ends with it.
+                android.util.Log.i("Looper", Thread.currentThread().getName() + ": " + e.getMessage());
+                if (!main) return;
             } catch (Throwable t) {
+                // (Code of the app's own that called into an ended process's native code, which the call refused: the work of
+                // that process, dropped as above; mg_dvm_interp.c, invoke_native.)
+                if (main && megler.Processes.endedCodeRefused(t)) continue;
                 android.util.Log.e("Looper", "uncaught exception on " + Thread.currentThread().getName(), t);
                 if (main) throw t;
             }

@@ -78,6 +78,7 @@
 #define A_OFFSET 0x01010514u
 #define A_FILL_TYPE 0x0101051eu
 #define A_TILE_MODE 0x01010201u
+#define A_GRAVITY 0x010100afu
 
 /* ------------------------------------------------------------------ binary XML */
 
@@ -1497,6 +1498,22 @@ static void draw_shape(ctx *c, const xnode *n, float x, float y, float w, float 
     sh_free(&s);
 }
 
+/* An item of size `want` along one axis of its room (`pos`, `size`), by that axis's bits of Android's Gravity: unspecified at
+   the start, pulled before (left, top) at the start, pulled after at the end, both (fill) over all of it, neither in the
+   middle. */
+static void place_axis(float *pos, float *size, float want, int axis)
+{
+    if (!(axis & 1) || (axis & 6) == 2) {
+        *size = want;
+    } else if ((axis & 6) == 4) {
+        *pos += *size - want;
+        *size = want;
+    } else if ((axis & 6) == 0) {
+        *pos += (*size - want) / 2;
+        *size = want;
+    }
+}
+
 static void draw_node(ctx *c, const xnode *n, float x, float y, float w, float h, float dp)
 {
     if (!n || c->depth > 12) return;
@@ -1513,6 +1530,7 @@ static void draw_node(ctx *c, const xnode *n, float x, float y, float w, float h
         const xnode *item;
         for (item = n->child; item; item = item->next) {
             float l, t, r, bo, iw, ih, ix, iy, ww, hh;
+            int g;
             if (strcmp(item->tag, "item")) continue;
             l = number(c, item, A_LEFT, 0, dp, w);
             t = number(c, item, A_TOP, 0, dp, h);
@@ -1522,17 +1540,14 @@ static void draw_node(ctx *c, const xnode *n, float x, float y, float w, float h
             iy = y + t;
             ww = w - l - r;
             hh = h - t - bo;
-            /* A size of its own (API 23): in the middle of what the insets leave. */
+            /* A size of its own (API 23), in what the insets leave by the item's gravity as Android's LayerDrawable resolves it: at
+               the start and top where it names none -- not in the middle, where an item inset at its start and top only stood off
+               its place by half its inset --, in the middle, at the end or over all of it as it names. */
             iw = number(c, item, A_WIDTH, -1, dp, w);
             ih = number(c, item, A_HEIGHT, -1, dp, h);
-            if (iw > 0) {
-                ix += (ww - iw) / 2;
-                ww = iw;
-            }
-            if (ih > 0) {
-                iy += (hh - ih) / 2;
-                hh = ih;
-            }
+            g = (int)number(c, item, A_GRAVITY, 0, 1, 1);
+            if (iw > 0) place_axis(&ix, &ww, iw, g & 7);
+            if (ih > 0) place_axis(&iy, &hh, ih, (g >> 4) & 7);
             draw_inner(c, item, ix, iy, ww, hh, dp);
         }
     } else if (!strcmp(n->tag, "inset")) {

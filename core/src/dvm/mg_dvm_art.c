@@ -78,10 +78,13 @@ static mg_jvalue get(mg_jobj *o, const char *name)
 }
 
 /*
- * Service APK loaders are explicit: they share platform classes, never a client's libraries. Scopes 1 to 15 are theirs (the
- * native linker keeps a service's APK by its scope, ld/mg_ld.c); 16 on are child scopes (below), whose loaders are kept here too.
+ * Service APK loaders are explicit: they share platform classes, never a client's libraries. Scopes 1 to 31 are theirs (the
+ * native linker keeps a service's APK by its scope, ld/mg_ld.c); 32 on are child scopes (below), whose loaders are kept here too.
+ * Each of the app's other processes is one of them for good, an ended one too (megler.Processes): Chrome 158 starts one for
+ * its renderer, a spare one and each utility process, and ends them as it goes -- ten in its first two and a half minutes on
+ * 0.1.0.769, where 15 were all there was.
  */
-#define SERVICE_SCOPES 16
+#define SERVICE_SCOPES 32
 #define MAX_SCOPES MG_LD_MAX_SCOPES
 static mg_jobj *g_service_loaders[MAX_SCOPES];
 static char *g_service_apks[SERVICE_SCOPES]; /* the APK each one opened, by the name the app knows it under */
@@ -107,10 +110,14 @@ static int g_alias_scopes[MAX_ALIASES];
  * Before, such a module's classes went on the app's one class path, where the app's classes of the same short obfuscated
  * names won: Google Play services 17's ads module called a kk.a of Play Store's (NoSuchMethodError), and 26's modules ended
  * Play Store 53 with "Cannot cast ruh to algy" and a NoSuchMethodError of j$.util.Objects. A loader whose parents reach the
- * app's own and that asks its parent first (an app's plug-in) still puts its classes on the app's path, as before.
+ * app's own and that asks its parent first (an app's plug-in) still puts its classes on the app's path, as before; one whose
+ * loadClass is the app's own gets a scope of its own files first (child_scope_for: Bilibili's Tribe bundles, issue #73).
  */
 static int g_child_parent[MAX_SCOPES];         /* its parent's scope: 0 the app's, -1 the boot class path's alone */
 static bool g_child[MAX_SCOPES], g_child_own_first[MAX_SCOPES];
+/* Which child scopes are an isolated split's (mg_dvm_isolated_split) or an app's plug-in's: their native libraries are their
+   parent's, the app's. */
+static bool g_child_split[MAX_SCOPES];
 bool mg_dvm_scope_child(int scope, int *parent, bool *own_first)
 {
     if (scope < SERVICE_SCOPES || scope >= MAX_SCOPES || !g_child[scope]) return false;
@@ -122,6 +129,18 @@ int mg_dvm_scope_root(int scope)
 {
     int depth;
     for (depth = 0; depth < MAX_SCOPES && scope >= SERVICE_SCOPES && scope < MAX_SCOPES && g_child[scope]; depth++) scope = g_child_parent[scope];
+    return scope > 0 ? scope : 0;
+}
+/*
+ * The linker's scope for the native code of a class scope (mg_ld_set_scope): its own, but for an isolated split's, which has
+ * no libraries of its own -- the linker has the split's with the app's (run/mg_run.c) -- that of the scope it is under. A
+ * native method of Chrome's split "chrome" is in libchrome.so, which its base loaded.
+ */
+int mg_dvm_library_scope(int scope)
+{
+    int depth;
+    for (depth = 0; depth < MAX_SCOPES && scope >= SERVICE_SCOPES && scope < MAX_SCOPES && g_child[scope] && g_child_split[scope]; depth++)
+        scope = g_child_parent[scope];
     return scope > 0 ? scope : 0;
 }
 int mg_dvm_loader_scope(mg_jobj *loader) {
@@ -223,6 +242,22 @@ static int reached_scope(mg_jobj *l, int depth)
     }
     return -2;
 }
+/*
+ * Whether a plug-in loader's loadClass is the app's own code: either of the two, loadClass(String) too -- the one ART calls
+ * to resolve a class the loader's code names, which Bilibili's Tribe bundle loaders override (issue #73). (The names are
+ * interned: mg_dvm_find_virtual compares the pointers.)
+ */
+static bool own_load_class(mg_jobj *loader)
+{
+    static const char *const sigs[] = { "(Ljava/lang/String;Z)Ljava/lang/Class;", "(Ljava/lang/String;)Ljava/lang/Class;" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(sigs); i++) {
+        mg_dvm_method *m = mg_dvm_find_virtual(mg_dvm_class_of(loader), mg_dvm_intern("loadClass"), mg_dvm_intern(sigs[i]));
+        mg_dvm_clear_pending();
+        if (m && m->cls && strcmp(m->cls->name, "java/lang/ClassLoader") && m->cls->dex && m->cls->dex->app) return true;
+    }
+    return false;
+}
 /* Whether a loader looks in its own files before its parent: a DelegateLastClassLoader, or one whose loadClass is its own. */
 static bool looks_in_own_files_first(mg_jobj *loader)
 {
@@ -236,14 +271,15 @@ static bool looks_in_own_files_first(mg_jobj *loader)
 /*
  * The child scope a loader's files go in (above): its own once made, `*made` when made now (and to be let go if the file
  * has no DEX in it after all: a split of native libraries alone); 0 when they go on the app's path. None before the app's
- * own loader is: the first PathClassLoader is that one, whose files are the app's.
+ * own loader is: the first PathClassLoader is that one, whose files are the app's. A loader over an isolated split (`split`)
+ * has one too when its parent is the app's own loader, asking its parent first as Android's PathClassLoader does.
  */
-static int child_scope_for(mg_jobj *loader, bool *made)
+static int child_scope_for(mg_jobj *loader, bool split, bool *made)
 {
     mg_dvm_field *pf = loader_parent_field();
     mg_dvm_class *k;
     int s = mg_dvm_loader_scope(loader), parent, i, slot = -1;
-    bool delegate_last = false, own_first;
+    bool delegate_last = false, own_first, plugin = false;
     *made = false;
     if (s >= SERVICE_SCOPES && g_child[s]) return s;
     if (s > 0 || !pf || !g_dvm.app_loader) return 0;
@@ -251,6 +287,12 @@ static int child_scope_for(mg_jobj *loader, bool *made)
     parent = reached_scope(mg_dvm_slots(loader)[pf->slot].l, 0);
     if (parent > 0 || parent == -1) own_first = looks_in_own_files_first(loader);
     else if (delegate_last) { own_first = true; parent = 0; }
+    else if (split && parent == 0) own_first = looks_in_own_files_first(loader);
+    /* A plug-in loader of the app's whose loadClass is its own, over the app's loader: on Android such a loader's code finds
+       what its loadClass gives -- Bilibili's Tribe bundles' looks in the bundle before the app, and a bundle's classes of
+       names the app has too are the bundle's (issue #73: com.bilibili.lib.blrouter.internal.generated.d, the app's taken,
+       NoSuchMethodError). On the app's path the app's of those names were taken. */
+    else if (parent == 0 && own_load_class(loader)) own_first = plugin = true;
     else return 0;
     mg_dvm_lock();
     for (i = SERVICE_SCOPES; i < MAX_SCOPES && slot < 0; i++)
@@ -258,6 +300,7 @@ static int child_scope_for(mg_jobj *loader, bool *made)
     if (slot > 0) {
         g_child_parent[slot] = parent;
         g_child_own_first[slot] = own_first;
+        g_child_split[slot] = split || plugin;   /* (the native code of both is the app's: mg_dvm_library_scope) */
         g_child[slot] = true;
         g_service_loaders[slot] = loader;
     }
@@ -272,7 +315,7 @@ static int child_scope_for(mg_jobj *loader, bool *made)
 static void child_scope_release(int slot)
 {
     mg_dvm_lock();
-    g_child[slot] = false;
+    g_child[slot] = g_child_split[slot] = false;
     g_service_loaders[slot] = NULL;
     mg_dvm_unlock();
 }
@@ -313,24 +356,39 @@ static bool alias_loader(mg_jobj *loader, int scope, const char *source)
 static u8 *g_legacy_dex;
 static size_t g_legacy_size;
 
-N(ServiceClassLoader_openApk) {
-    const char *path = mg_dvm_string_utf8(c->args[0].l);
+/*
+ * A service loader's scope, made over its APK: one of scopes 1 to 15, the APK's DEX files in it and its native libraries the
+ * linker's for that scope. megler.ServiceClassLoader is a PathClassLoader, as Android's loader of a package's process is,
+ * and its path list's DexFile opens the APK in its constructor (DexFile_openDexFileNative, below), which is where the scope
+ * is made; openApk, which the loader calls next, makes it where that did not (a path libcore's File does not see). The scope,
+ * or 0 with an exception thrown. A scope nothing was put in is free again: the loader asks twice when the APK cannot be read.
+ */
+static int service_scope_open(mg_jobj *loader, const char *path)
+{
     char *host;
     char *legacy;
     u8 *legacy_dex;
     size_t legacy_size = 0;
-    int scope;
-    if (!path) { npe("apk"); return; }
+    int scope, added = 0;
     mg_dvm_lock();
     for (scope = 1; scope < SERVICE_SCOPES && g_service_loaders[scope]; scope++);
-    if (scope < SERVICE_SCOPES) g_service_loaders[scope] = c->self;
+    if (scope < SERVICE_SCOPES) g_service_loaders[scope] = loader;
     mg_dvm_unlock();
-    if (scope == SERVICE_SCOPES) { mg_dvm_throw("java/lang/IllegalStateException", "Too many service loaders"); return; }
+    if (scope == SERVICE_SCOPES) {
+        mg_err("dvm: no class scope left for another service loader or process of the app's (%d in all): %s", SERVICE_SCOPES - 1, path);
+        mg_dvm_throw("java/lang/IllegalStateException", "Too many service loaders");
+        return 0;
+    }
     host = mg_fs_host_path(path);
-    if (!host || (!mg_dvm_add_apk_scope(host, scope) || !mg_ld_add_service_apk(host, scope))) {
+    if (!host || (added = mg_dvm_add_apk_scope(host, scope)) < 1 || !mg_ld_add_service_apk(host, scope)) {
         free(host);
+        if (added < 1) {
+            mg_dvm_lock();
+            g_service_loaders[scope] = NULL;
+            mg_dvm_unlock();
+        }
         mg_dvm_throw("java/io/IOException", "Cannot load service APK %s", path);
-        return;
+        return 0;
     }
     free(host);
     /* A separately loaded service may declare Android's optional Apache HTTP
@@ -357,7 +415,27 @@ N(ServiceClassLoader_openApk) {
     }
     if (legacy_dex) mg_dvm_add_dex_scope(legacy_dex, legacy_size, "org.apache.http.legacy.dex", scope);
     g_service_apks[scope] = mg_strdup(path);
+    return scope;
+}
+
+N(ServiceClassLoader_openApk) {
+    const char *path = mg_dvm_string_utf8(c->args[0].l);
+    int scope;
+    if (!path) { npe("apk"); return; }
+    /* (Its path list's DexFile has opened the APK, and made the scope, where libcore saw the file.) */
+    scope = mg_dvm_loader_scope(c->self);
+    if (scope < 1 || scope >= SERVICE_SCOPES || g_service_loaders[scope] != c->self) scope = service_scope_open(c->self, path);
+    else if (!g_service_apks[scope]) { mg_dvm_throw("java/io/IOException", "Cannot load service APK %s", path); return; }
     c->ret.i = scope;
+}
+/* The app's shared libraries (android.test.base) in the scope of another of the app's processes, as its own loader has them
+   (mg_dvm_add_app_libraries_scope): how many. */
+N(ServiceClassLoader_addAppLibraries) {
+    int scope = mg_dvm_loader_scope(c->self), added;
+    if (scope < 1 || scope >= SERVICE_SCOPES || g_service_loaders[scope] != c->self) return;
+    added = mg_dvm_add_app_libraries_scope(scope);
+    if (added > 0) mg_info("dvm: class scope %d has the app's shared libraries too (%d), as its own class path has them", scope, added);
+    c->ret.i = added;
 }
 N(ServiceClassLoader_findClassNative) {
     const char *given = mg_dvm_string_utf8(c->args[0].l);
@@ -442,6 +520,48 @@ static mg_dvm_class *g_thread_class;
 static volatile i32 g_thread_count;
 
 /*
+ * java.lang.Thread's fields the runtime reads and writes as threads start, end and are interrupted, each found once. By name
+ * each time (get, set_long) they took the runtime's lock to intern the name (mg_dvm_intern), which a thread linking classes
+ * holds, and the collector's stops: a thread's start passed it twice, in start() and on the new thread before its run(),
+ * and its end three times more. Its subclasses' instances have them at the same place.
+ */
+enum { TF_NATIVE_PEER, TF_LOCK, TF_GROUP, TF_COUNT };
+static mg_dvm_field *volatile g_thread_fields[TF_COUNT];
+
+static mg_jvalue *thread_field(mg_jobj *peer, int which)
+{
+    static const char *const names[TF_COUNT] = { "nativePeer", "lock", "group" };
+    mg_dvm_field *f = g_thread_fields[which];
+    if (!f) {
+        mg_dvm_class *c = mg_dvm_find_class("java/lang/Thread");
+        f = c ? mg_dvm_find_field(c, names[which], false) : NULL;
+        if (!f) return NULL;
+        g_thread_fields[which] = f;
+    }
+    return f->slot < mg_dvm_class_of(peer)->nslots ? &mg_dvm_slots(peer)[f->slot] : NULL;
+}
+
+/* A Thread's field, read or written: by name for an object that is not the runtime's own (instance_slot's case). */
+static mg_jvalue thread_get(mg_jobj *peer, int which)
+{
+    mg_jvalue *slot = peer && peer->dvm ? thread_field(peer, which) : NULL;
+    mg_jvalue none;
+    if (slot) return *slot;
+    if (!peer) {
+        none.j = 0;
+        return none;
+    }
+    return get(peer, which == TF_NATIVE_PEER ? "nativePeer" : which == TF_LOCK ? "lock" : "group");
+}
+
+static void thread_set_peer_word(mg_jobj *peer, i64 v)
+{
+    mg_jvalue *slot = peer->dvm ? thread_field(peer, TF_NATIVE_PEER) : NULL;
+    if (slot) slot->j = v;
+    else set_long(peer, "nativePeer", v);
+}
+
+/*
  * The java.lang.Thread of a thread Java did not start, made as ART makes one
  * for a thread that attaches (Thread::CreatePeer and Runtime::
  * AttachCurrentThread in art/runtime): the constructor the runtime keeps for
@@ -490,7 +610,14 @@ static mg_jobj *current_thread(void)
     return t->peer ? t->peer : make_peer(NULL, NULL, false);
 }
 
-static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)get(peer, "nativePeer").j : NULL; }
+static mg_dvm_thread *thread_of(mg_jobj *peer) { return peer ? (mg_dvm_thread *)(mg_addr)thread_get(peer, TF_NATIVE_PEER).j : NULL; }
+
+mg_thread *mg_dvm_host_of_peer(mg_jobj *peer)
+{
+    mg_dvm_thread *t = thread_of(peer);
+    /* (1 while it starts: nativeCreate's mark before the thread puts its own record there.) */
+    return (mg_addr)t > 1 ? t->host : NULL;
+}
 
 /* The end of a thread as Java sees it: the group forgets it, it is no longer alive, and join() -- a wait on the thread's lock for as long as it is alive -- is told. */
 static void end_peer(mg_jobj *peer)
@@ -499,10 +626,11 @@ static void end_peer(mg_jobj *peer)
     mg_jobj *lock;
     v.j = 0;
     v.l = peer;
-    if (get(peer, "group").l && !mg_dvm_call_virtual(get(peer, "group").l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL)) mg_dvm_clear_pending();
-    lock = get(peer, "lock").l;
+    if (thread_get(peer, TF_GROUP).l && !mg_dvm_call_virtual(thread_get(peer, TF_GROUP).l, "threadTerminated", "(Ljava/lang/Thread;)V", &v, NULL))
+        mg_dvm_clear_pending();
+    lock = thread_get(peer, TF_LOCK).l;
     if (lock) mg_dvm_monitor_enter(lock);
-    set_long(peer, "nativePeer", 0);
+    thread_set_peer_word(peer, 0);
     if (lock) {
         mg_dvm_monitor_notify(lock, true);
         mg_dvm_monitor_exit(lock);
@@ -541,7 +669,172 @@ typedef struct started_thread {
     mg_jobj *peer;
     int owner_scope;
     i64 stack;                         /* the stack size the Thread asked for; 0 for the default */
+    u64 asked;                         /* when start() asked for it (mg_time_monotonic_ns) */
+    /* What ran from then on (started_ran): the layer's threads' cycles by priority, the machine's idle time, the process's. */
+    u64 ran[MG_PRIO_RAN], idle, all, proc;
 } started_thread;
+
+/*
+ * The census of the threads Java started, said every ten seconds with the main thread's lines (mg_dvm_thread_starts_say):
+ * how many, how long each took from start() to its run(), and the steps of the slowest -- to its first instruction (the
+ * host's thread made and given a core), its runtime's record (its frame stack, the runtime's lock), its guest's (its TLS,
+ * its id under the threads' lock, its priority), and to run() -- with what held it up since its first instruction: the
+ * layer's waits (a lock another thread held) and other threads' stops of it (the collector, the processor's profile, the
+ * cores' observer), the rest its own running and its waits for a core. On Android a thread runs about a millisecond after
+ * start(); Facebook's main thread waited 300 ms for each of four HandlerThreads in HandlerThread.getLooper (the HP Elite x3,
+ * 878), which no line said the cause of.
+ */
+typedef struct start_steps {
+    u64 total, host, self, guest, run; /* start() to run(), and each step's share of it, ns */
+    u64 waited, stopped, tid_waited, gc;
+    u32 stops;
+    const char *tid_waited_for;
+    char name[48];
+    /* Its priority once its own (mg_thread_priority) and its nice value, the watch's lifts of it, and what ran meanwhile. */
+    int level, nice;
+    u32 lifts;
+    bool ran_known;
+    u64 ran[MG_PRIO_RAN], idle, all, proc;
+} start_steps;
+/* A HandlerThread's run() to its looper's notify, which getLooper() waits for: how long, and what held it up meanwhile. */
+typedef struct looper_steps {
+    u64 total, waited, stopped, gc;
+    u32 stops;
+    char name[48];
+} looper_steps;
+static struct {
+    mg_lock lock;
+    u32 n, over10, over100;
+    u64 sum;
+    start_steps slowest;
+    u32 loopers;
+    u64 looper_sum;
+    looper_steps looper_slowest;
+} g_starts = { MG_LOCK_INIT, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, { 0 } }, 0, 0, { 0, 0, 0, 0, 0, { 0 } } };
+
+/* Whether a Thread is an android.os.HandlerThread (or of a class made from one). */
+static bool is_handler_thread(const mg_jobj *peer)
+{
+    const mg_dvm_class *cls;
+    for (cls = peer ? mg_dvm_class_of(peer) : NULL; cls; cls = cls->super)
+        if (cls->name && !strcmp(cls->name, "android/os/HandlerThread")) return true;
+    return false;
+}
+
+static void start_seen(const mg_dvm_thread *t, const start_steps *steps)
+{
+    mg_lock_acquire(&g_starts.lock);
+    g_starts.n++;
+    g_starts.sum += steps->total;
+    if (steps->total >= 10000000ull) g_starts.over10++;
+    if (steps->total >= 100000000ull) g_starts.over100++;
+    if (steps->total > g_starts.slowest.total) {
+        g_starts.slowest = *steps;
+        mg_dvm_thread_label(t, g_starts.slowest.name, sizeof(g_starts.slowest.name));
+    }
+    mg_lock_release(&g_starts.lock);
+}
+
+/* On a HandlerThread that notifies for the first time since its run() began (Object.notify, notifyAll): its looper is there. */
+static void looper_notified(mg_dvm_thread *t)
+{
+    looper_steps l;
+    u64 waited, stopped;
+    u32 stops;
+    l.total = mg_time_monotonic_ns() - t->looper_from;
+    t->looper_from = 0;
+    mg_thread_held_up(NULL, &waited, &stops, &stopped);
+    l.waited = waited - t->looper_waited;
+    l.stopped = stopped - t->looper_stopped;
+    l.stops = stops - t->looper_stops;
+    l.gc = mg_dvm_gc_waited_self() - t->looper_gc;
+    mg_lock_acquire(&g_starts.lock);
+    g_starts.loopers++;
+    g_starts.looper_sum += l.total;
+    if (l.total > g_starts.looper_slowest.total) {
+        mg_dvm_thread_label(t, l.name, sizeof(l.name));
+        g_starts.looper_slowest = l;
+    }
+    mg_lock_release(&g_starts.lock);
+}
+
+/* What start() and the thread's start saw of what ran meanwhile (started_thread, start_steps): taken at each end. */
+static bool started_ran(u64 ran[MG_PRIO_RAN], u64 *idle, u64 *all, u64 *proc)
+{
+    const bool known = mg_thread_ran_by_priority(ran);
+    mg_machine_cpu_ns(idle, all);
+    *proc = mg_process_cpu_ns();
+    return known;
+}
+
+/*
+ * The slowest start's priority and what ran while it waited, for the census: its level (mg_thread_priority) and nice value,
+ * the watch's lifts of it (mg_thread_watch_starved), the machine's cores idle and the process's share of them, and the
+ * cycles of the layer's threads by the level they ran at -- who had the cores a thread below normal waited for.
+ */
+static void starts_priority_text(const start_steps *w, char *out, size_t size)
+{
+    static const char *const names[MG_PRIO_RAN] = { "lowest", "below normal", "normal", "above normal", "highest", "time-critical", "lifted" };
+    const int lv = w->level < -2 ? -2 : w->level > 3 ? 3 : w->level;
+    u64 cycles = 0;
+    size_t at;
+    int i;
+    out[0] = 0;
+    /* (The host's priorities are Windows'; elsewhere a thread's nice value is kept and nothing more.) */
+    if (!MG_HOST_WINDOWS) return;
+    at = (size_t)snprintf(out, size, "; it runs at %s priority (nice %d), lifted %u times", names[lv + 2], w->nice, (unsigned)w->lifts);
+    if (!w->ran_known || at >= size) return;
+    for (i = 0; i < MG_PRIO_RAN; i++) cycles += w->ran[i];
+    if (w->all)
+        at += (size_t)snprintf(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
+                               100.0 * (double)w->proc / (double)w->all);
+    if (!cycles || at >= size) return;
+    at += (size_t)snprintf(out + at, size - at, "; the layer's threads' cycles");
+    for (i = MG_PRIO_RAN - 1; i >= 0 && at < size; i--)
+        if (w->ran[i] * 200 >= cycles) at += (size_t)snprintf(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
+}
+
+void mg_dvm_thread_starts_say(void)
+{
+    start_steps w;
+    looper_steps l;
+    u32 n, over10, over100, loopers;
+    u64 sum, looper_sum;
+    char tid[120], looper[300], prio[400];
+    mg_lock_acquire(&g_starts.lock);
+    n = g_starts.n;
+    over10 = g_starts.over10;
+    over100 = g_starts.over100;
+    sum = g_starts.sum;
+    w = g_starts.slowest;
+    loopers = g_starts.loopers;
+    looper_sum = g_starts.looper_sum;
+    l = g_starts.looper_slowest;
+    g_starts.n = g_starts.over10 = g_starts.over100 = g_starts.loopers = 0;
+    g_starts.sum = g_starts.looper_sum = 0;
+    memset(&g_starts.slowest, 0, sizeof(g_starts.slowest));
+    memset(&g_starts.looper_slowest, 0, sizeof(g_starts.looper_slowest));
+    mg_lock_release(&g_starts.lock);
+    if (!n && !loopers) return;
+    tid[0] = looper[0] = 0;
+    if (w.tid_waited) snprintf(tid, sizeof(tid), " (its id %.1f, the threads' lock held by %s)", (double)w.tid_waited / 1e6, w.tid_waited_for ? w.tid_waited_for : "?");
+    starts_priority_text(&w, prio, sizeof(prio));
+    if (loopers)
+        snprintf(looper, sizeof(looper), "; %u HandlerThreads from run() to their looper's notify (what getLooper() waits for) %.1f ms on average, the slowest, "
+                 "%s, %.1f ms, of it %.1f in the layer's waits (%.1f for a collection to end) and %.1f stopped %u times by other threads",
+                 (unsigned)loopers, (double)looper_sum / (double)loopers / 1e6, l.name[0] ? l.name : "?", (double)l.total / 1e6, (double)l.waited / 1e6,
+                 (double)l.gc / 1e6, (double)l.stopped / 1e6, (unsigned)l.stops);
+    if (!n) {
+        mg_info("threads: none started by Java in 10 s%s", looper);
+        return;
+    }
+    mg_info("threads: %u started by Java in 10 s, from start() to run() %.1f ms on average (%u over 10 ms, %u over 100); the slowest, "
+            "%s, %.1f ms: %.1f to its first instruction, %.1f its runtime's record, %.1f its guest's%s, %.1f to run(); from its first "
+            "instruction on it waited %.1f ms in the layer's waits (%.1f for a collection to end) and was stopped %u times by other threads, %.1f ms%s%s",
+            (unsigned)n, (double)sum / (double)n / 1e6, (unsigned)over10, (unsigned)over100, w.name[0] ? w.name : "?", (double)w.total / 1e6,
+            (double)w.host / 1e6, (double)w.self / 1e6, (double)w.guest / 1e6, tid, (double)w.run / 1e6, (double)w.waited / 1e6, (double)w.gc / 1e6,
+            (unsigned)w.stops, (double)w.stopped / 1e6, prio, looper);
+}
 
 /*
  * The class scope of the service whose code is starting a thread on this one: that of the innermost frame of an app's own code
@@ -560,23 +853,95 @@ static int starting_scope(void)
     return self->owner_scope;
 }
 
+/*
+ * A Thread's run(), its names interned once: mg_dvm_call_virtual interns them at each call, under the runtime's lock (which a
+ * thread linking classes holds, and the collector's stops), on every new thread just before its first instruction.
+ */
+static bool run_peer(mg_jobj *peer)
+{
+    static const char *volatile run_name, *volatile run_sig;
+    mg_dvm_method *m;
+    if (!run_name || !run_sig) {
+        run_sig = mg_dvm_intern("()V");
+        run_name = mg_dvm_intern("run");
+    }
+    m = peer && peer->dvm ? mg_dvm_find_virtual(mg_dvm_class_of(peer), run_name, run_sig) : NULL;
+    return m ? mg_dvm_invoke(m, peer, NULL, NULL) : mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL);
+}
+
 /* A thread Java started: run(), what Java does with an exception nothing caught, and the word to whoever waits in join(). */
 static MG_HOSTCB void thread_main(void *arg)
 {
     started_thread *s = (started_thread *)arg;
+    const u64 began = mg_time_monotonic_ns(), asked = s->asked;
     mg_jobj *peer = s->peer, *e;
     /* The frame stack: a thread's own size, or the whole when it asked for more than 1 MB of stack (deep recursion). */
     mg_dvm_thread *t = mg_dvm_self_sized(s->stack > (1 << 20) ? (s->stack / 4 > DVM_STACK_WORDS ? (size_t)(s->stack / 4) & ~(size_t)0x3FFF : DVM_STACK_WORDS)
                                                               : DVM_STACK_JAVA_WORDS);
+    const u64 recorded = mg_time_monotonic_ns();
+    u64 guest_done;
+    start_steps steps;
     mg_jvalue v;
     t->owner_scope = s->owner_scope;
+    memset(&steps, 0, sizeof(steps));
+    memcpy(steps.ran, s->ran, sizeof(steps.ran));
+    steps.idle = s->idle;
+    steps.all = s->all;
+    steps.proc = s->proc;
     free(s);
     /* One of the app's threads from the start: native methods run on it, and the guest's C library must know it. */
-    mg_gthread_self();
+    {
+        mg_gthread *g = mg_gthread_self();
+        /* (Started by the classes of one of the app's isolated processes: that process's thread, which stops when it ends.) */
+        int home = t->owner_scope > 0 ? mg_dvm_library_scope(t->owner_scope) : 0;
+        if (home > 0 && mg_bionic_process_pid(home)) g->java_home = home;
+        /*
+         * At the priority of nice 0, as a thread pthread_create starts (mg_pthread.c) and as Process.setThreadPriority(0)
+         * puts one (mg_gthread_set_nice): below the shell's while the app's threads give way to it. A Java thread kept the
+         * host's default, normal, and so stood above every thread the app had set to 0 -- Facebook's main thread among them,
+         * which Facebook puts back to 0 after each boost, below the app's hundreds of pool threads that never set a priority
+         * (the HP Elite x3, 873).
+         */
+        if (mg_app_threads_give_way()) mg_thread_runs_app_code();
+        steps.tid_waited = g->tid_waited_ns;
+        steps.tid_waited_for = g->tid_waited_for;
+        steps.nice = g->nice;
+    }
+    guest_done = mg_time_monotonic_ns();
     t->peer = peer;
     mg_atomic_add(&g_thread_count, 1);
-    set_long(peer, "nativePeer", (i64)(mg_addr)t);
-    if (!mg_dvm_call_virtual(peer, "run", "()V", NULL, NULL)) {
+    thread_set_peer_word(peer, (i64)(mg_addr)t);
+    {
+        const u64 now = mg_time_monotonic_ns();
+        steps.total = now - asked;
+        steps.host = began - asked;
+        steps.self = recorded - began;
+        steps.guest = guest_done - recorded;
+        steps.run = now - guest_done;
+        mg_thread_held_up(NULL, &steps.waited, &steps.stops, &steps.stopped);
+        steps.gc = mg_dvm_gc_waited_self();
+        steps.level = mg_thread_priority(NULL, &steps.lifts);
+        {
+            /* (What ran from start() to here: the differences of the counts start() took.) */
+            u64 ran[MG_PRIO_RAN], idle, all, proc;
+            int k;
+            steps.ran_known = started_ran(ran, &idle, &all, &proc);
+            for (k = 0; k < MG_PRIO_RAN; k++) steps.ran[k] = ran[k] - steps.ran[k];
+            steps.idle = idle - steps.idle;
+            steps.all = all - steps.all;
+            steps.proc = proc - steps.proc;
+        }
+        start_seen(t, &steps);
+        /* (A HandlerThread: its run() to its looper's notify is counted too, looper_notified.) */
+        if (is_handler_thread(peer)) {
+            t->looper_gc = steps.gc;
+            t->looper_waited = steps.waited;
+            t->looper_stops = steps.stops;
+            t->looper_stopped = steps.stopped;
+            t->looper_from = mg_time_monotonic_ns();
+        }
+    }
+    if (!run_peer(peer)) {
         e = mg_dvm_pending();
         mg_dvm_clear_pending();
         v.j = 0;
@@ -597,8 +962,10 @@ N(Thread_nativeCreate)
     s->peer = peer;
     s->stack = stack;
     s->owner_scope = starting_scope();
+    started_ran(s->ran, &s->idle, &s->all, &s->proc);
+    s->asked = mg_time_monotonic_ns();
     /* Alive from the moment start() returns, as Java promises; the thread puts its own state here when it runs. */
-    set_long(peer, "nativePeer", 1);
+    thread_set_peer_word(peer, 1);
     /*
      * Java's frames are not on this stack (the frame stack holds them); it is only what C and native methods use, which the
      * guard in mg_dvm_invoke (c_stack_low, 48 KB above the bottom) turns into a catchable StackOverflowError before it runs
@@ -619,9 +986,11 @@ N(Thread_nativeCreate)
         size_t least = MG_GUEST_LP64 ? (size_t)1 << 20 : (size_t)160 << 10;
         th = mg_thread_start(thread_main, s, (stack > (i64)least ? (size_t)stack : least) + MG_STACK_FAULT_ROOM, "java");
     }
+    /* (An app's thread for the watch of starved threads from its start, not only once it runs: mg_thread_set_app.) */
+    if (th && mg_app_threads_give_way()) mg_thread_set_app(th);
     if (!th) {
         free(s);
-        set_long(peer, "nativePeer", 0);
+        thread_set_peer_word(peer, 0);
         mg_dvm_throw("java/lang/OutOfMemoryError", "a thread could not be started");
         return;
     }
@@ -644,7 +1013,7 @@ N(Thread_isInterrupted)
 N(Thread_nativeInterrupt)
 {
     mg_dvm_thread *t = thread_of(c->self);
-    mg_jobj *lock = get(c->self, "lock").l;
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
     if ((mg_addr)t > 1) t->interrupted = true;
     /*
      * A thread asleep or parked is waiting on its own lock (Thread.sleep): woken, it finds the flag. One waiting on another
@@ -730,8 +1099,16 @@ static void wait_on(mg_jcall *c, i64 ms)
 
 N(Object_wait) { wait_on(c, 0); }
 N(Object_waitJI) { wait_on(c, c->args[0].j + (c->args[1].i ? 1 : 0)); }
-N(Object_notify) { if (!mg_dvm_monitor_notify(c->self, false)) not_owner("notify"); }
-N(Object_notifyAll) { if (!mg_dvm_monitor_notify(c->self, true)) not_owner("notifyAll"); }
+N(Object_notify)
+{
+    if (!mg_dvm_monitor_notify(c->self, false)) not_owner("notify");
+    else if (mg_dvm_self()->looper_from) looper_notified(mg_dvm_self());
+}
+N(Object_notifyAll)
+{
+    if (!mg_dvm_monitor_notify(c->self, true)) not_owner("notifyAll");
+    else if (mg_dvm_self()->looper_from) looper_notified(mg_dvm_self());
+}
 
 /* ------------------------------------------------------------------- String */
 
@@ -986,9 +1363,10 @@ N(VMStack_getClosestUserClassLoader)
  * app's processes (megler.Processes), 0 for the app's own. It is that of the innermost frame of an app's code or a service's
  * (the code of a loader a service made is the service's: mg_dvm_dex_process_scope); with none on the stack, the thread's
  * owner. The table of file locks asks (core/libcore-overlay/sun/nio/ch/FileLockTable.java): a file's lock is held against
- * the other processes, which here are in this one.
+ * the other processes, which here are in this one. And the list of security providers (sun.security.jca.Providers,
+ * core/libcore-overlay/sun/security/jca/Providers.java.members): each of the app's processes has its own.
  */
-N(SharedFileLockTable_scope)
+N(code_scope)
 {
     mg_dvm_thread *self = mg_dvm_self();
     mg_dvm_frame *f;
@@ -1245,9 +1623,9 @@ N(PhoneTimeZone_getId)
  * are not there, and a class asked of any cookie is the class of that name
  * wherever it was added. The files the app was started with are on the path
  * before the app's loader is made; mg_dvm_dex_source_added says which they
- * are, by the names the app knows them under.
+ * are, by the names the app knows them under: the base and each split with code (MG_APK_MAX_SPLITS, 96).
  */
-#define MAX_SOURCES 32
+#define MAX_SOURCES 104
 static char *g_sources[MAX_SOURCES];
 static volatile i32 g_nsources;
 
@@ -1258,17 +1636,251 @@ void mg_dvm_dex_source_added(const char *guest_path)
     else mg_atomic_add(&g_nsources, -1);
 }
 
+/*
+ * An app's isolated feature splits (android:isolatedSplits), by the path the app knows each under and the host's file. Android
+ * loads such a split with a class loader of its own (LoadedApk.getSplitClassLoader), its parent the loader of the split it
+ * uses or the base's, and the base's loader has none of the split's classes. Chrome 158's browser is in its split "chrome":
+ * its activities check that their class's loader is the application context's, which Chrome sets to the split's; on the
+ * one class path every class of the split was the base loader's, and Chrome ended at its start with "ClassLoader mismatch
+ * detected." Such a split is not put on the path (mg_java.c); a loader that opens it gets a child scope (child_scope_for).
+ */
+#define MAX_ISOLATED 32
+static char *g_isolated_guest[MAX_ISOLATED], *g_isolated_host[MAX_ISOLATED];
+static volatile i32 g_nisolated;
+void mg_dvm_isolated_split(const char *guest_path, const char *host_path)
+{
+    i32 slot = mg_atomic_add(&g_nisolated, 1) - 1;
+    if (slot >= MAX_ISOLATED) {
+        mg_atomic_add(&g_nisolated, -1);
+        return;
+    }
+    g_isolated_host[slot] = mg_strdup(host_path);
+    g_isolated_guest[slot] = mg_strdup(guest_path);
+}
+/* Two host paths of one file, as Windows compares them: whatever the case, either slash. */
+static bool same_host_path(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a == '\\' ? '/' : *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a;
+        char y = *b == '\\' ? '/' : *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+/* Whether a file a loader opens is an isolated split: by the app's path for it, or by the host's file (a link to it). */
+static bool isolated_split(const char *source, const char *host)
+{
+    i32 i, n = g_nisolated;
+    for (i = 0; i < n && i < MAX_ISOLATED; i++)
+        if ((g_isolated_guest[i] && !strcmp(g_isolated_guest[i], source)) || (host && g_isolated_host[i] && same_host_path(g_isolated_host[i], host))) return true;
+    return false;
+}
+
+/*
+ * A service scope's files besides its APK. The code of a scope sees the platform's classes and its own scope's, never the
+ * app's path (mg_dvm_class.c, definition), so a file that code opens joins its scope, once: one opened for the scope's own
+ * loader (BaseDexClassLoader.addDexPath, a DexFile made for it), and, in a scope that is another of the app's own processes
+ * (megler.Processes), one opened for no loader at all, as the app's own process's joins the app's path. Facebook Lite keeps
+ * all but its shell in DEX files it unpacks into its data folder and opens with DexFile.loadDex(path, out, 0) in every one of
+ * its processes; its push process ":fbns" found them on the app's path already ("there", below), had none of their classes
+ * in its scope, and neither its Application's delegate (com.facebook.lite.LeanClientApplication) nor its service
+ * (com.facebook.rti.push.service.FbnsService) was found (packages 696, 699).
+ */
+#define MAX_SCOPE_SOURCES 128
+static struct {
+    int scope;
+    char *source;
+} g_scope_sources[MAX_SCOPE_SOURCES];
+static int g_nscope_sources;
+static mg_lock g_scope_sources_lock = MG_LOCK_INIT;
+
+/*
+ * The bytes of a DEX file read before, when the file at this path is that one: of its size, with its header's checksum and
+ * SHA-1 (bytes 8 to 32). A second scope shares them, as scopes share an APK's DEX files (mg_dvm_apk.c): Facebook Lite's
+ * larger one is 10 MB, and each of its processes would hold a copy.
+ */
+static const u8 *dex_read_before(const char *host, size_t *size)
+{
+    u8 head[32];
+    mg_stat st;
+    mg_file *f;
+    const u8 *found = NULL;
+    u32 i, n;
+    int err = 0;
+    bool read;
+    if (!(f = mg_file_open(host, MG_O_READ, &err))) return NULL;
+    read = mg_file_stat(f, &st) && st.size >= 0x70 && mg_file_pread(f, head, sizeof(head), 0, &err) == (i64)sizeof(head);
+    mg_file_close(f);
+    if (!read) return NULL;
+    mg_dvm_lock();
+    for (i = 0, n = mg_dvm_dex_count(); i < n && !found; i++) {
+        mg_dvm_dex *d = mg_dvm_dex_at(i);
+        /* (Not one viewed without its code, mg_dvm_dex.c: its bytes are not all there.) */
+        if (d && d->b && !d->lazy && !d->boot && !d->hole_hi && d->size == st.size && !memcmp(d->b, head, sizeof(head))) found = d->b;
+    }
+    mg_dvm_unlock();
+    if (found) *size = (size_t)st.size;
+    return found;
+}
+
+/* Whether the file's classes are in the scope: put there now, or before. */
+static bool scope_source_add(int scope, const char *source)
+{
+    char *host;
+    size_t n = strlen(source);
+    bool there = false, shared = false;
+    int i;
+    mg_lock_acquire(&g_scope_sources_lock);
+    for (i = 0; i < g_nscope_sources && !there; i++) there = g_scope_sources[i].scope == scope && !strcmp(g_scope_sources[i].source, source);
+    if (!there && (host = mg_fs_host_path(source)) != NULL) {
+        if (n > 4 && !strcmp(source + n - 4, ".dex")) {
+            const char *slash = strrchr(source, '/');
+            size_t size = 0;
+            u8 *read = NULL;
+            const u8 *data = dex_read_before(host, &size);
+            shared = data != NULL;
+            if (!data) data = read = mg_file_read_all(host, &size);
+            there = data && mg_dvm_add_dex_scope(data, size, slash ? slash + 1 : source, scope);
+            if (!there) free(read);
+        } else {
+            there = mg_dvm_add_apk_scope(host, scope) > 0;
+        }
+        free(host);
+        if (there) {
+            if (g_nscope_sources < MAX_SCOPE_SOURCES) {
+                g_scope_sources[g_nscope_sources].scope = scope;
+                g_scope_sources[g_nscope_sources].source = mg_strdup(source);
+                g_nscope_sources++;
+            }
+            mg_info("dvm: %s: opened by the code of scope %d, whose classes its own are from now on%s", source, scope,
+                    shared ? " (its bytes are the ones read before, shared)" : "");
+        }
+    }
+    mg_lock_release(&g_scope_sources_lock);
+    return there;
+}
+
+/*
+ * The scope of another of the app's own processes whose code is opening a file: that of the innermost frame of an app's code
+ * or a service's, when it is a service scope over an APK the app itself runs from. 0 for the app's own process, and for a
+ * service hosted here (Google Play services, the WebView), whose files opened for no loader go where they always did.
+ */
+static int opening_process_scope(void)
+{
+    mg_dvm_frame *f;
+    for (f = mg_dvm_self()->top; f; f = f->prev) {
+        mg_dvm_class *k = f->m ? f->m->cls : NULL;
+        i32 i, known = g_nsources;
+        if (!k || (k->scope <= 0 && !mg_dvm_class_is_app(k))) continue;
+        if (k->scope <= 0 || k->scope >= SERVICE_SCOPES || !g_service_apks[k->scope]) return 0;
+        for (i = 0; i < known && i < MAX_SOURCES; i++)
+            if (g_sources[i] && !strcmp(g_sources[i], g_service_apks[k->scope])) return k->scope;
+        return 0;
+    }
+    return 0;
+}
+
+/*
+ * The runtime's DEX files of `source` (a guest path), into `out`: those added since `first` where any were, else those
+ * registered under its file's name -- "<name>!classes<N>.dex" of an APK (mg_dvm_add_apk_scope), "<name>" of a DEX file --
+ * in the scope of the first of them, in their order. How many.
+ */
+static u32 source_dexes(const char *source, u32 first, u32 *out, u32 cap)
+{
+    u32 n = 0, i, count = mg_dvm_dex_count();
+    char *host;
+    const char *name, *slash, *back;
+    size_t len;
+    int scope = -1;
+    if (count > first) {
+        for (i = first; i < count && n < cap; i++) out[n++] = i;
+        return n;
+    }
+    host = mg_fs_host_path(source);
+    if (!host) return 0;
+    slash = strrchr(host, '/');
+    back = strrchr(host, '\\');
+    name = back && (!slash || back > slash) ? back + 1 : slash ? slash + 1 : host;
+    len = strlen(name) < 60 ? strlen(name) : 60;
+    for (i = 0; i < count && n < cap; i++) {
+        mg_dvm_dex *d = mg_dvm_dex_at(i);
+        if (!d || strncmp(d->name, name, len) || (d->name[len] != '!' && d->name[len]) || (scope >= 0 && d->scope != scope)) continue;
+        scope = d->scope;
+        out[n++] = i;
+    }
+    free(host);
+    return n;
+}
+
+/*
+ * A .dex file the app opens by its path, opened as ART 9 opens it (DexFileLoader::OpenDexFile, then OpenCommon): its bytes
+ * through libart.so's art::DexFileLoader::OpenCommon, named by its path, its location checksum its header's, and the bytes
+ * of the art::DexFile that hands back are what the runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open).
+ */
+static bool dex_file_through_art(const char *host, const char *source)
+{
+    size_t size = 0, n = 0;
+    u8 *data = mg_file_read_all(host, &size);
+    const char *slash = strrchr(source, '/');
+    const u8 *b;
+    void *art;
+    u32 index;
+    bool added;
+    if (!data || size < 0x70) {
+        free(data);
+        return false;
+    }
+    art = mg_dvm_art_open(data, size, source, mg_dvm_rd32(data + 8));
+    b = mg_dvm_art_dexfile_bytes(art, &n);
+    if (!b) {
+        free(data);
+        return false;
+    }
+    mg_dvm_lock();
+    index = mg_dvm_dex_count();
+    added = mg_dvm_add_dex(b, n, slash ? slash + 1 : source);
+    mg_dvm_unlock();
+    if (added) mg_dvm_dex_set_art(index, art);
+    return added;
+}
+
 N(DexFile_openDexFileNative)
 {
     const char *source = mg_dvm_string_utf8(c->args[0].l);
     mg_jobj *cookie;
+    mg_dvm_class *lk = c->args[3].l ? mg_dvm_class_of(c->args[3].l) : NULL;
     char *host;
     size_t n;
     i32 i, known = g_nsources;
+    int own = 0;
     bool there = false;
+    u32 first = mg_dvm_dex_count();
+    mg_dvm_cookie_fields_known();
     if (!source) {
         mg_dvm_throw("java/lang/NullPointerException", "sourceName == null");
         return;
+    }
+    /*
+     * A service's scope before all else, the app's own APK being one's too (another of its processes): a service loader's
+     * path list opening its APK, in its constructor, makes the scope (service_scope_open); what else is opened for that
+     * loader, or by the code of another of the app's processes for no loader (or the boot class path's, which says as little),
+     * joins the scope (above).
+     */
+    if (lk && !strcmp(lk->name, "megler/ServiceClassLoader")) {
+        own = mg_dvm_loader_scope(c->args[3].l);
+        if (!own) {
+            if (!service_scope_open(c->args[3].l, source)) return;
+            there = true;
+        }
+    } else if (!lk || !strcmp(lk->name, "java/lang/BootClassLoader")) {
+        own = opening_process_scope();
+    }
+    if (own > 0 && own < SERVICE_SCOPES) {
+        if (!(g_service_apks[own] && !strcmp(g_service_apks[own], source)) && !scope_source_add(own, source)) {
+            mg_dvm_throw("java/io/IOException", "No original dex files found for dex location %s", source);
+            return;
+        }
+        there = true;
     }
     for (i = 0; i < known && !there; i++) there = !strcmp(g_sources[i], source);
     /* openDexFileNative(sourceName, outputName, flags, loader, elements): a loader other than the app's over a service's APK
@@ -1280,10 +1892,14 @@ N(DexFile_openDexFileNative)
         }
         there = true;
     }
-    /* A loader of a module's, or a DelegateLastClassLoader: a scope of its own (above). */
+    /* A loader of a module's, a DelegateLastClassLoader, or an isolated split's: a scope of its own (above). */
     if (!there && c->args[3].l && c->args[3].l != g_dvm.app_loader) {
-        bool made;
-        int child = child_scope_for(c->args[3].l, &made);
+        bool made, split;
+        int child;
+        host = mg_fs_host_path(source);
+        split = isolated_split(source, host);
+        free(host);
+        child = child_scope_for(c->args[3].l, split, &made);
         if (child > 0) {
             host = mg_fs_host_path(source);
             n = strlen(source);
@@ -1296,8 +1912,8 @@ N(DexFile_openDexFileNative)
             } else if (host && (there = mg_dvm_add_apk_scope(host, child) > 0)) {
                 /* its native libraries are its APK's (Google Play services' Cronet module: lib/armeabi-v7a/libcronet.<version>.so,
                    stored, which it loads by the path "<apk>!/lib/armeabi-v7a/..."); before, the one of Play Store's own Cronet
-                   was taken, and the module stopped on its version */
-                mg_ld_add_service_apk(host, child);
+                   was taken, and the module stopped on its version. An isolated split's and a plug-in's are the app's already. */
+                if (mg_dvm_library_scope(child) == child) mg_ld_add_service_apk(host, child);
             }
             free(host);
             if (!there) {
@@ -1309,8 +1925,8 @@ N(DexFile_openDexFileNative)
                 int parent;
                 bool own_first;
                 mg_dvm_scope_child(child, &parent, &own_first);
-                mg_info("dvm: a %s over %s: scope %d of its own, its %s first, then scope %d", mg_dvm_class_of(c->args[3].l)->name, source,
-                        child, own_first ? "own files" : "parent's", parent);
+                mg_info("dvm: a %s over %s: %sscope %d of its own, its %s first, then scope %d", mg_dvm_class_of(c->args[3].l)->name, source,
+                        split ? "an isolated split's, " : "", child, own_first ? "own files" : "parent's", parent);
             }
         }
     }
@@ -1319,7 +1935,7 @@ N(DexFile_openDexFileNative)
         u32 before = mg_dvm_dex_count(), j;
         host = mg_fs_host_path(source);
         n = strlen(source);
-        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = mg_dvm_add_dex_file(host);
+        if (host && n > 4 && !strcmp(source + n - 4, ".dex")) there = dex_file_through_art(host, source);
         else if (host) there = mg_dvm_add_apk(host) > 0;
         free(host);
         if (!there) {
@@ -1334,9 +1950,11 @@ N(DexFile_openDexFileNative)
             if (d && d->scope == 0) d->loader = c->args[3].l;
         }
     }
-    /* The cookie is opaque to libcore: an array of one long, as Android's is an array of pointers. */
-    cookie = mg_dvm_new_array("[J", 1);
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = 1;
+    /* The cookie as ART's: no oat file, then the file's DEX files, each an art::DexFile once an app's code reads it (mg_dvm_artdex.c). */
+    {
+        u32 index[64], k = source_dexes(source, first, index, 64);
+        cookie = mg_dvm_cookie_new(index, k);
+    }
     c->ret.l = cookie;
 }
 
@@ -1354,6 +1972,7 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
     u8 *copy;
     size_t n;
     u32 index;
+    bool added;
     if (!bytes || start < 0 || end <= start || end > limit) {
         mg_dvm_throw("java/io/IOException", "no DEX file in the buffer given (%d to %d)", (int)start, (int)end);
         return;
@@ -1368,19 +1987,40 @@ static void in_memory_dex(mg_jcall *c, const u8 *bytes, i64 limit, i32 start, i3
         if (mg_file_write_all(path, copy, n)) mg_info("dvm: diagnostic DEX saved as memory-%d.dex", number);
         free(path);
     }
-    mg_dvm_lock();
-    index = mg_dvm_dex_count();
-    bool added = mg_dvm_add_dex(copy, n, label);
-    mg_dvm_unlock();
+    /*
+     * Opened as ART 9 opens it (DexFile_createCookieWithDirectBuffer, CreateDexFile): through libart.so's
+     * art::DexFileLoader::OpenCommon, its location "Anonymous-DexFile@<begin>-<end>", its location checksum 0 -- so that a
+     * hook there sees it, and the bytes the art::DexFile it hands back holds (its own, where it gave others) are what the
+     * runtime loads (dvm/mg_dvm_artdex.c, mg_dvm_art_open). No lock of the runtime's is held: the hook is the app's code.
+     */
+    {
+        char location[64];
+        const u8 *opened;
+        size_t opened_size = 0;
+        void *art;
+        snprintf(location, sizeof(location), "Anonymous-DexFile@%p-%p", (void *)copy, (void *)(copy + n));
+        art = mg_dvm_art_open(copy, n, location, 0);
+        opened = mg_dvm_art_dexfile_bytes(art, &opened_size);
+        if (!art || !opened) {
+            free(copy);
+            mg_dvm_throw("java/io/IOException", "Failed to open dex files from memory: no DEX file came of %s (%u bytes)", label, (unsigned)n);
+            return;
+        }
+        mg_dvm_lock();
+        index = mg_dvm_dex_count();
+        added = mg_dvm_add_dex(opened, opened_size, label);
+        mg_dvm_unlock();
+        if (added) mg_dvm_dex_set_art(index, art);
+        if (added && opened != copy) mg_info("dvm: %s: its bytes as libart.so's OpenCommon handed them back, not the buffer's (%u bytes)", label,
+                                             (unsigned)opened_size);
+    }
     if (!added) {
-        free(copy);
         mg_dvm_throw("java/io/IOException", "the buffer is not a DEX file this runtime can read (%s, %u bytes)", label, (unsigned)n);
         return;
     }
-    cookie = mg_dvm_new_array("[J", 1);
-    /* Negative cookies identify an in-memory file; positive 1 is the original
-       shared file path. Its parent must not define the child's memory classes. */
-    if (cookie) ((i64 *)cookie->u.arr.data)[0] = -(i64)index - 1;
+    /* The cookie as ART's, its one DEX file this one (mg_dvm_artdex.c): defineClassNative knows the in-memory file by it, and
+       its parent must not define the child's memory classes. */
+    cookie = mg_dvm_cookie_new(&index, 1);
     c->ret.l = cookie;
 }
 
@@ -1417,13 +2057,13 @@ N(DexFile_defineClassNative)
     size_t i;
     int scope = mg_dvm_loader_scope(c->args[1].l); /* defineClassNative(name, loader, cookie, dexFile) */
     if (!name || strlen(name) >= sizeof(internal)) return;
-    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 1) {
-        i64 id = ((i64 *)cookie->u.arr.data)[0];
-        if (id < 0 && id >= -(i64)mg_dvm_dex_count()) {
-            memory = mg_dvm_dex_at((u32)(-id - 1));
-            if (!memory || strncmp(memory->name, "in-memory DEX ", 14)) return;
+    if (cookie && cookie->kind == MG_J_PRIM_ARRAY && cookie->u.arr.etype == 'J' && cookie->u.arr.len == 2) {
+        memory = mg_dvm_cookie_dex(cookie, 1);
+        if (memory && !strncmp(memory->name, "in-memory DEX ", 14)) {
             if (memory->loader && memory->loader != c->args[1].l) return;
             memory->loader = c->args[1].l;
+        } else {
+            memory = NULL;
         }
     }
     for (i = 0; name[i]; i++) internal[i] = name[i] == '.' ? '/' : name[i];
@@ -1519,7 +2159,10 @@ N(VMRuntime_properties)
 }
 N(VMRuntime_getTargetHeapUtilization) { c->ret.f = 0.75f; }
 
-/* newNonMovableArray and newUnpaddedArray: an array of the class's elements. No array moves here, and none is padded. */
+/*
+ * newNonMovableArray and newUnpaddedArray: an array of the class's elements, none padded. A non-movable one is fixed: the
+ * collector's compaction never moves it (DirectByteBuffer's memory is one, its address taken with addressOf).
+ */
 N(VMRuntime_newArray)
 {
     mg_dvm_class *e = c->args[0].l ? mg_dvm_mirror_class(c->args[0].l) : NULL;
@@ -1534,12 +2177,23 @@ N(VMRuntime_newArray)
     free(name);
     if (a) c->ret.l = mg_dvm_alloc_array(a, c->args[1].i);
 }
+N(VMRuntime_newNonMovableArray)
+{
+    c->ret.l = NULL;
+    VMRuntime_newArray(c);
+    mg_dvm_obj_fix(c->ret.l);
+}
 
+/* The elements' address, which Java keeps as a number (MemoryRef, Buffer.address): the array never moves from now on. */
 N(VMRuntime_addressOf)
 {
     mg_jobj *a = c->args[0].l;
-    if (!a || a->kind != MG_J_PRIM_ARRAY) mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
-    else c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    if (!a || a->kind != MG_J_PRIM_ARRAY) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "not a primitive array");
+    } else {
+        mg_dvm_obj_fix(a);
+        c->ret.j = (i64)(mg_addr)a->u.arr.data;
+    }
 }
 
 /* A native method that is about something this runtime does not have -- a collector, a JIT, a debugger, a zygote: nothing, and zero. */
@@ -1935,7 +2589,8 @@ static const mg_jhle k_art[] = {
     { "java/lang/Package", "getSystemPackage0", NULL, Class_null },
     { "java/lang/Package", "getSystemPackages0", NULL, Package_getSystemPackages0 },
     { "dalvik/system/VMStack", "getClosestUserClassLoader", NULL, VMStack_getClosestUserClassLoader },
-    { "sun/nio/ch/SharedFileLockTable", "scope", NULL, SharedFileLockTable_scope },
+    { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope },
+    { "sun/security/jca/Providers", "meglerScope", NULL, code_scope },
     { "dalvik/system/VMStack", "fillStackTraceElements", NULL, nothing },
     { "dalvik/system/VMStack", "getAnnotatedThreadStackTrace", NULL, Class_null },
 
@@ -1947,7 +2602,7 @@ static const mg_jhle k_art[] = {
     { "dalvik/system/VMRuntime", "getCurrentInstructionSet", NULL, VMRuntime_instructionSet },
     { "dalvik/system/VMRuntime", "properties", NULL, VMRuntime_properties },
     { "dalvik/system/VMRuntime", "getTargetHeapUtilization", NULL, VMRuntime_getTargetHeapUtilization },
-    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newArray },
+    { "dalvik/system/VMRuntime", "newNonMovableArray", NULL, VMRuntime_newNonMovableArray },
     { "dalvik/system/VMRuntime", "newUnpaddedArray", NULL, VMRuntime_newArray },
     { "dalvik/system/VMRuntime", "addressOf", NULL, VMRuntime_addressOf },
 
@@ -1955,6 +2610,7 @@ static const mg_jhle k_art[] = {
     { "java/lang/Class", "getPrimitiveClass", NULL, Class_getPrimitiveClass },
     { "megler/ServiceClassLoader", "openApk", NULL, ServiceClassLoader_openApk },
     { "megler/ServiceClassLoader", "findClassNative", NULL, ServiceClassLoader_findClassNative },
+    { "megler/ServiceClassLoader", "addAppLibraries", NULL, ServiceClassLoader_addAppLibraries },
     { "java/lang/Class", "classForName", NULL, Class_classForName },
     { "java/lang/Class", "getInterfacesInternal", NULL, Class_getInterfacesInternal },
     { "java/lang/Class", "newInstance", NULL, Class_newInstance },

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_java_gfx.h"
 #include "../src/dvm/mg_dvm.h"
 #include "../src/host/mg_host.h"
@@ -186,7 +187,7 @@ static const char *thrown(void)
 /* android.graphics.Paint.mP as `new Paint()` leaves it: the slots are in mg_java_gfx.c's first comment. */
 enum {
     P_COLOR, P_STYLE, P_STROKE, P_FLAGS, P_CAP, P_JOIN, P_TEXTSIZE, P_ALIGN, P_MITER, P_SHRAD, P_SHDX, P_SHDY, P_SHCOL,
-    P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_COUNT
+    P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_BLUR, P_BLURSTYLE, P_COUNT
 };
 
 static mg_jobj *paint(u32 color)
@@ -774,6 +775,14 @@ static void test_drawing(void)
     ints_of(p)[P_XFER] = 99;
     call("cvDrawRect", 7, J(cv), F(4), F(4), F(6), F(6), L(p), J(0));
     CHECK_HEX(word(bm, 5, 5), 0xFF80007Fu);
+    /* Slot 20 is a BlurMaskFilter's radius (and 21 its style): a red square blurred by 2 (a deviation of 1.65 pixels) is
+       nearly whole in its middle, partly there half a pixel outside its edge, and not there six pixels away. */
+    erase(bm);
+    p = paint(0xFFFF0000u);
+    ints_of(p)[P_BLUR] = (i32)mg_fb(2);
+    call("cvDrawRect", 7, J(cv), F(6), F(6), F(14), F(14), L(p), J(0));
+    CHECK(word(bm, 10, 10) >> 24 >= 0xE0 && word(bm, 5, 10) >> 24 >= 0x40 && word(bm, 5, 10) >> 24 <= 0xC0 && word(bm, 0, 10) >> 24 <= 2);
+    erase(bm);
     /* drawColor's modes. */
     call("cvDrawColor", 3, J(cv), I((i32)0x40FF0000u), I(1));
     CHECK_HEX(word(bm, 9, 9), 0x40400000u);
@@ -823,6 +832,29 @@ static void test_drawing(void)
         call("cvDrawArc", 10, J(cv), F(0), F(0), F(20), F(20), F(0), F(360), Z(false), L(red), J(0));
         CHECK(abs(covered(bm) - round_rect) <= 4);
     }
+    /* Radii too large for a tall rectangle are scaled down together, as Skia's: 10 x 20 with radii of 50 is a capsule, round
+       ends of radius 5 (178 pixels), not the ellipse of each radius cut to half its side (157) -- the Google app's Gemini
+       suggestions. (1, 2) is in the capsule's round end and outside the ellipse. */
+    erase(bm);
+    call("cvDrawRRect", 9, J(cv), F(0), F(0), F(10), F(20), F(50), F(50), L(red), J(0));
+    CHECK(covered(bm) >= 172 && covered(bm) <= 186);
+    CHECK_HEX(word(bm, 1, 2), 0xFFFF0000u);
+    CHECK_HEX(word(bm, 0, 0), 0u);
+    /* So is a path's round rectangle of eight radii: the top corners 50, the bottom ones none -- a round top, square bottom
+       corners. A radius that is not finite makes the corners square, as Skia's. */
+    {
+        static const float tomb[] = { 14, 0, 0, 10, 20, 50, 50, 50, 50, 0, 0, 0, 0, 0 };
+        erase(bm);
+        call("cvDrawPath", 6, J(cv), L(floats(tomb, 14)), I(14), I(0), L(red), J(0));
+        CHECK_HEX(word(bm, 1, 2), 0xFFFF0000u);
+        CHECK_HEX(word(bm, 0, 19), 0xFFFF0000u);
+        CHECK_HEX(word(bm, 9, 19), 0xFFFF0000u);
+        CHECK_HEX(word(bm, 0, 0), 0u);
+        CHECK_HEX(word(bm, 1, 12), 0xFFFF0000u);
+    }
+    erase(bm);
+    call("cvDrawRRect", 9, J(cv), F(0), F(0), F(10), F(10), F(INFINITY), F(5), L(red), J(0));
+    CHECK_INT(covered(bm), 100);
     /* a quarter from three o'clock on, to the centre, is the wedge below and to the right: angles grow clockwise, y being down. */
     erase(bm);
     call("cvDrawArc", 10, J(cv), F(0), F(0), F(20), F(20), F(0), F(90), Z(true), L(red), J(0));
@@ -1307,6 +1339,65 @@ static void test_text(void)
     call("cvDrawText", 9, J(cv), L(s), I(0), I(1), F(0), F(30), L(p), J(again), J(0));
     call("cvFree", 1, J(cv));
     call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
+/* -------------------------------------------------------------- font files */
+
+static const char *t_scratch;
+
+void mg_gfx_natives_tests_set_scratch(const char *dir) { t_scratch = dir; }
+
+/*
+ * A face from a font file by its guest path (Typeface.createFromFile): the shell reads it through a view, and the same file
+ * asked for again is the same face (Facebook's 20 MB font, read into arrays and copied by the shell each time, held 120 MB
+ * of its addresses); a file changed is read again, but the same bytes written again with another time are the face they
+ * were (Facebook's, a face twice on 0.1.0.877); a file that is no font, or none, is 0.
+ */
+static void test_font_files(void)
+{
+    static const u8 font[16] = { 'O', 'T', 'T', 'O', 0, 1 }, longer[24] = { 0, 1, 0, 0, 0, 2 }, other[16] = { 'O', 'T', 'T', 'O', 0, 2 };
+    char *host, *guest = mg_strdup("/megler-gfx-tests/face.otf");
+    i64 a, b, c2, d;
+    say("  font files: a face through a view of the file, the same face for the same file, another for a changed one");
+    if (!t_scratch) {
+        say("    (no scratch folder: not tested)");
+        free(guest);
+        return;
+    }
+    mg_fs_mount("/megler-gfx-tests", t_scratch);
+    host = mg_sprintf("%s/face.otf", t_scratch);
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    a = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    b = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(a != 0);
+    CHECK(b == a);
+    CHECK_INT(call("tfWeight", 1, J(a)).i, 400);
+    CHECK(mg_file_write_all(host, longer, sizeof(longer)));
+    c2 = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(c2 != 0 && c2 != a);
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == c2);
+    /* The first bytes again, written anew with another time (Facebook's asset store, 0.1.0.877): the face they were. */
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    CHECK(mg_path_set_times(host, 1000000000ll, 1000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
+    CHECK(mg_path_set_times(host, 2000000000ll, 2000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
+    /* Other bytes of that size are another face; and the first bytes once more, the first face. */
+    CHECK(mg_file_write_all(host, other, sizeof(other)));
+    CHECK(mg_path_set_times(host, 3000000000ll, 3000000000ll, NULL));
+    d = call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j;
+    CHECK(d != 0 && d != a && d != c2);
+    CHECK(mg_file_write_all(host, font, sizeof(font)));
+    CHECK(mg_path_set_times(host, 4000000000ll, 4000000000ll, NULL));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == a);
+    CHECK(mg_file_write_all(host, "this is not a font", 18));
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string(guest))).j == 0);
+    CHECK(call("tfFromFile", 1, L(mg_dvm_new_string("/megler-gfx-tests/none.ttf"))).j == 0);
+    CHECK(call("tfFromFile", 1, L(NULL)).j == 0);
+    mg_path_remove(host, NULL);
+    free(host);
+    free(guest);
     CHECK(thrown()[0] == 0);
 }
 
@@ -2526,6 +2617,80 @@ static bool framed(i64 bm, int w, int h)
  * list; by plain winding the white covers it. Two squares one in the other by INVERSE_EVEN_ODD: the ring between them left
  * alone, the rest filled. A rectangle by INVERSE_WINDING clipped to (the outside kept) and clipped out (the inside kept).
  */
+/*
+ * The hand-over of frames to the render thread (Gfx.frame): the main thread waits for the frame before to be drawn
+ * (Gfx.frameWaitDrawn), not shown -- Facebook's main thread waited for presents of 11.6 to 18.4 ms on the HP Elite x3 --
+ * and Gfx.frameWait for it to be shown. The present here is held at a gate (2 s at most, so that a hand-over that waits for
+ * it ends the test as a failure, not a hang).
+ */
+static mg_lock g_gate_lock = MG_LOCK_INIT;
+static mg_cond g_gate_cond = MG_COND_INIT;
+static volatile int g_gate_open, g_gate_in, g_gate_shown;
+
+static void gate_present(void *user, const void *pixels, int width, int height, int stride)
+{
+    u64 until = mg_time_monotonic_ns() + 2000000000ull;
+    (void)user;
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)stride;
+    mg_lock_acquire(&g_gate_lock);
+    g_gate_in = 1;
+    mg_cond_broadcast(&g_gate_cond);
+    while (!g_gate_open) {
+        u64 now = mg_time_monotonic_ns();
+        if (now >= until) break;
+        mg_cond_wait_ns(&g_gate_cond, &g_gate_lock, until - now);
+    }
+    g_gate_in = 0;
+    g_gate_shown++;
+    mg_lock_release(&g_gate_lock);
+}
+
+static void test_handover(void)
+{
+    i64 screen = call("bmNew", 2, I(64), I(48)).j, sc = call("cvNew", 1, J(screen)).j, rc;
+    u64 t0;
+    int in, shown;
+    say("  frames handed to the render thread: the next once the one before is drawn, its present still under way");
+    g_gate_open = g_gate_in = g_gate_shown = 0;
+    mg_java_gfx_set_present(gate_present, NULL);
+    rc = call("cvRecord", 2, I(64), I(48)).j;
+    call("cvDrawColor", 3, J(rc), I((i32)0xFF2060A0u), I(3));
+    call("frame", 7, J(sc), J(screen), J(rc), I(0), I(0), I(0), I(0));
+    call("cvFree", 1, J(rc));
+    /* Drawn: back at once, the present held at its gate. */
+    t0 = mg_time_monotonic_ns();
+    call("frameWaitDrawn", 0);
+    mg_lock_acquire(&g_gate_lock);
+    while (!g_gate_in && !g_gate_shown) mg_cond_wait_ns(&g_gate_cond, &g_gate_lock, 100000000ull);
+    in = g_gate_in;
+    shown = g_gate_shown;
+    mg_lock_release(&g_gate_lock);
+    CHECK(in && shown == 0);
+    CHECK(mg_time_monotonic_ns() - t0 < 1500000000ull);
+    /* The next frame handed over while that one is shown: taken without waiting for the present. */
+    rc = call("cvRecord", 2, I(64), I(48)).j;
+    call("cvDrawColor", 3, J(rc), I((i32)0xFFA06020u), I(3));
+    t0 = mg_time_monotonic_ns();
+    call("frame", 7, J(sc), J(screen), J(rc), I(0), I(0), I(0), I(0));
+    call("cvFree", 1, J(rc));
+    CHECK(mg_time_monotonic_ns() - t0 < 1500000000ull);
+    CHECK_INT(g_gate_shown, 0);
+    /* The gate opened: Gfx.frameWait waits for both to be shown, the second drawn after the first was. */
+    mg_lock_acquire(&g_gate_lock);
+    g_gate_open = 1;
+    mg_cond_broadcast(&g_gate_cond);
+    mg_lock_release(&g_gate_lock);
+    call("frameWait", 0);
+    CHECK_INT(g_gate_shown, 2);
+    CHECK_HEX(call("bmGetPixel", 3, J(screen), I(5), I(5)).i, 0xFFA06020u);
+    mg_java_gfx_set_present(NULL, NULL);
+    call("cvFree", 1, J(sc));
+    call("bmFree", 1, J(screen));
+}
+
 static void test_inverse(const char *on)
 {
     static const float squares[12] = { 6, 8, 8, 32, 32, 0, 6, 14, 14, 26, 26, 0 }, box[6] = { 6, 10, 10, 30, 30, 0 }, twice[6] = { 2, 0, 0, 0, 2, 0 };
@@ -2645,7 +2810,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 76);
+    CHECK_INT(n, 88);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
@@ -2655,10 +2820,12 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_drawing();
     test_paint();
     test_text();
+    test_font_files();
     test_shaders();
     test_paths();
     test_lists();
     test_walk();
+    test_handover();
     test_inverse("over the stand-in");
 #ifdef MG_GFX_WINDOWS
     test_lists_on_shell();

@@ -149,7 +149,7 @@ public final class ScanFilter implements android.os.Parcelable {
                 + ", mAdvertisingDataType=" + mAdvertisingDataType + "]";
     }
     public int describeContents() { return 0; }
-    public void writeToParcel(android.os.Parcel out, int flags) {}
+    public void writeToParcel(android.os.Parcel out, int flags) { megler.Parcels.write(out, this); }
 
     public static final class Builder {
         public static final int LEN_IRK_OCTETS = 16;
@@ -229,6 +229,6 @@ public final class ScanFilter implements android.os.Parcelable {
         public ScanFilter build() { return new ScanFilter(this); }
     }
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.bluetooth.le.ScanFilter.class);
     public android.bluetooth.le.TransportBlockFilter getTransportBlockFilter() { return (android.bluetooth.le.TransportBlockFilter) meglerProps.get("TransportBlockFilter"); }
 }

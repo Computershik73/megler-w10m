@@ -29,6 +29,8 @@ void mg_java_check_partial(bool on);
  * there -- which a Java app without native libraries does not need.
  */
 bool mg_java_ended(int *status, const char **reason);
+/* The app is being suspended (megler_settle_files): what the JIT compiled since its caches were last written, written now. */
+void mg_java_suspending(void);
 /*
  * One of the APKs by the framework's number (megler.Native.addApk's answer; 0 the app's): NULL for a number that names
  * none. For mg_java_ndk.c's AAssetManager_fromJava, which gives native code the APKs of another package's AssetManager.
@@ -56,9 +58,24 @@ void mg_java_keyboard_height(int pixels);
 void mg_java_set_insets(int left, int top, int right, int bottom);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
+/*
+ * Memory running short, told to the app as Android tells it (mg_java.c, memory_look): the onTrimMemory level for the
+ * addresses free and their largest stretch (where `addresses`: a 32-bit host) and the use against the limit (where there is
+ * one) -- 0, 5, 10 or 15 -- and whether memory is back, the level to be forgotten. And for the tests, the measures it goes
+ * by, in MB (-1: as measured; the limit's -1 leaves the use measured too).
+ */
+int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
+void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
+/*
+ * The threads by name, as the census says them ("java: threads by name"): the runtime's by their java.lang.Thread's names,
+ * the app's native threads by the names native code gave them, each run of digits made '#', the most first.
+ */
+bool mg_java_threads_by_name(char *out, size_t cap);
 
 /* mg_java_sqlite.c: megler.Sqlite's native methods, on the SQLite compiled into the core -- or, in a build without it, their refusal. */
 const mg_jhle *mg_java_sqlite_natives(void);
+/* android.app.NativeActivity and android.view.InputQueue: an app's own activity on top of NativeActivity (mg_java_ndk.c). */
+const mg_jhle *mg_java_ndk_natives(void);
 /* megler.Audio: AudioTrack, MediaPlayer and SoundPool (mg_java_audio.c). */
 const mg_jhle *mg_java_audio_natives(void);
 
@@ -77,8 +94,14 @@ void mg_java_media_set_host(const megler_codec_host *host);
 typedef struct mg_mcodec mg_mcodec;
 typedef struct mg_mframe mg_mframe;
 bool mg_mcodec_supported(const char *mime);
+/* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
+   1088 at 30 where the shell cannot say. */
+void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
+/* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
+   aac-drc-heavy-compression, aac-drc-effect-type), before configure; INT32_MIN for one the format has not. */
+void mg_mcodec_set_drc(mg_mcodec *c, const i32 v[6]);
 void mg_mcodec_decode(mg_mcodec *c, const u8 *data, size_t size, i64 time_us, i32 flags);
 mg_mframe *mg_mcodec_next_frame(mg_mcodec *c, i64 info[3]);
 u8 *mg_mcodec_next_pcm(mg_mcodec *c, i64 info[3], size_t *bytes);
@@ -119,6 +142,8 @@ bool mg_jlocation_last(megler_location *fix);
 const mg_jhle *mg_java_sensors_natives(void);
 /* megler.Bluetooth: the phone's Bluetooth LE radio behind android.bluetooth, over run/mg_bluetooth.c (mg_java_bluetooth.c). */
 const mg_jhle *mg_java_bluetooth_natives(void);
+/* megler.Nfc: the phone's NFC for android.nfc (mg_java_nfc.c, over run/mg_nfc.c). */
+const mg_jhle *mg_java_nfc_natives(void);
 /*
  * megler.WifiNative: the phone's Wi-Fi behind android.net.wifi.WifiManager, over the shell's (megler_wifi_host;
  * mg_java_wifi.c). The host is copied; NULL or one left zero has no Wi-Fi. The same without Java for the tests: whether the
@@ -154,6 +179,12 @@ i64 mg_jcamera_time(mg_jcamera *c);
 size_t mg_jcamera_frame_bytes(i32 width, i32 height, int format);
 i32 mg_jcamera_copy(mg_jcamera *c, u8 *dst, size_t size, int format);
 bool mg_jcamera_render(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The same from any NV21 picture of w x h. */
+bool mg_jcamera_render_nv21(const u8 *nv21, i32 w, i32 h, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+/* The picture held copied for a view, and drawn from there on another thread while the camera's goes on (its size, 0: none). */
+bool mg_jcamera_hold_view(mg_jcamera *c);
+bool mg_jcamera_render_view(mg_jcamera *c, void *bgra, i32 width, i32 height, i32 stride, int rotation, bool mirror);
+i32 mg_jcamera_view_size(mg_jcamera *c);
 /* Since it was last started: the pictures kept, and those dropped for coming sooner than the rate it was started at. */
 void mg_jcamera_counts(mg_jcamera *c, i64 *kept, i64 *dropped);
 bool mg_jcamera_focus(mg_jcamera *c, int mode);
@@ -165,11 +196,14 @@ const mg_jhle *mg_java_webview_natives(void);
 /*
  * For the tests: the draw functor's table (AwDrawFnFunctionTable), whether or not Chromium would be given it; a functor drawn
  * as megler.WebFunctors.draw has it drawn, on the render thread (the shell's id of its picture | the pbuffer's width << 32 |
- * its height << 48, or 0); and the render thread's EGL forgotten, for a test that gives the core another OpenGL ES, while
- * no functor is drawn.
+ * its height << 48; 0 where it could not be drawn; -1 where the render thread did not take the request, which was
+ * withdrawn, or has not answered since one was); how long a draw is waited for before it is withdrawn or said to be slow,
+ * in place of the four seconds (0: those again); and the render thread's EGL forgotten, for a test that gives the core
+ * another OpenGL ES, while no functor is drawn.
  */
 const void *mg_java_webview_draw_fn_table(void);
 i64 mg_java_webview_draw_functor(i32 functor, int left, int top, int width, int height);
+void mg_java_webview_wait_ms(int ms);
 void mg_java_webview_forget_egl(void);
 
 #ifdef __cplusplus

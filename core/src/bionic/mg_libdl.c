@@ -18,6 +18,8 @@ static int g_system_handle;
 #define G_RTLD_DEFAULT ((void *)(mg_addr)0xFFFFFFFFu)
 #define G_RTLD_NEXT ((void *)(mg_addr)0xFFFFFFFEu)
 #define G_RTLD_NEXT64 ((void *)~(mg_addr)0)
+/* bionic's RTLD_GLOBAL: 2 on the 32-bit ABIs, 0x100 on the 64-bit ones. */
+#define G_RTLD_GLOBAL (sizeof(mg_addr) == 8 ? 0x100 : 2)
 
 static MG_THREAD_LOCAL char g_dlerror[200];
 static MG_THREAD_LOCAL bool g_dlerror_set;
@@ -102,20 +104,25 @@ static void *g_dlopen(const char *name, int flags)
     const char *base;
     mg_lib *lib;
     char *own;
-    (void)flags;
     mg_trace("dlopen(%s)", name ? name : "(null)");
     if (!name) return G_RTLD_DEFAULT;
     base = strrchr(name, '/');
     base = base ? base + 1 : name;
+    /* The system's libc.so, a library of its own where there is one (ld/mg_ld.c): its handle, as bionic's dlopen gives it. */
+    if (!strcmp(base, "libc.so") && mg_ld_system_libc()) return mg_ld_system_libc();
     if (mg_bionic_is_system_lib(base)) {
         /*
          * Libraries of the system's that a library may name (it loads, its functions there unfound) but that are not here,
          * which an app opened by name to find out whether they are: said not to be, as on a phone without them. Vulkan; and
          * the Neural Networks API, which TensorFlow Lite (Google Play services' own, in Transit's process) takes to be there
          * once libneuralnetworks.so opens, every one of its functions then unfound -- and called one of them: a call through
-         * a null pointer, at every start of Transit on 0.1.0.677.
+         * a null pointer, at every start of Transit on 0.1.0.677. And the binder's NDK (libbinder_ndk.so, AIBinder_* and
+         * AParcel_*, none of which is here): Chromium takes it to be there on an Android of API 29 or later once it opens
+         * (base/android/binder.cc's BinderApi) and calls its functions with no look at each -- Chrome 138's renderer called
+         * a null pointer at its start and no page loaded (report #133). Told it is not there, Chromium does without, as on
+         * Android 9.
          */
-        if (!strcmp(base, "libvulkan.so") || !strcmp(base, "libneuralnetworks.so")) {
+        if (!strcmp(base, "libvulkan.so") || !strcmp(base, "libneuralnetworks.so") || !strcmp(base, "libbinder_ndk.so")) {
             set_error("dlopen failed: library \"%s\" not found", name);
             return NULL;
         }
@@ -124,7 +131,7 @@ static void *g_dlopen(const char *name, int flags)
     lib = mg_ld_find_lib(base);
     if (!lib && (own = mg_dl_own_library(name, NULL)) != NULL) {
         /* A file of the app's own, by its path: that file, as bionic opens it. */
-        lib = mg_ld_load_file(own);
+        lib = mg_ld_load_file_at(own, name);
         free(own);
     } else if (!lib) {
         if (!mg_ld_has_lib(base)) {
@@ -139,6 +146,7 @@ static void *g_dlopen(const char *name, int flags)
         set_error("dlopen failed: \"%s\" could not be loaded", name);
         return NULL;
     }
+    if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);
     return lib;
 }
@@ -238,6 +246,7 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
             }
         }
     }
+    if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);
     return lib;
 }
@@ -247,10 +256,11 @@ static void *g_dlsym(void *handle, const char *name)
     void *p;
     if (!name) return NULL;
     if (!handle || handle == G_RTLD_DEFAULT || handle == G_RTLD_NEXT || handle == G_RTLD_NEXT64) p = mg_ld_sym(NULL, name);
-    else if (handle == SYSTEM_HANDLE) p = mg_bionic_find(name) ? mg_bionic_find(name) : mg_egl_resolve(name);
+    /* A system library's handle, libc.so's among them: the function as an import of it is bound (libc.so's where it has it). */
+    else if (handle == SYSTEM_HANDLE || mg_ld_is_system_libc((mg_lib *)handle)) p = mg_ld_system_function(name);
     else {
         p = mg_ld_sym_deep((mg_lib *)handle, name, NULL);
-        if (!p) p = mg_bionic_find(name);
+        if (!p) p = mg_ld_system_function(name);
     }
     if (!p) {
         set_error("undefined symbol: %s", name);
@@ -290,8 +300,12 @@ static int g_dladdr(const void *addr, g_dl_info *info)
 {
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
-    sym = mg_ld_symbol_at(addr, &lib, &sym_addr, &base);
-    if (!lib) return 0;
+    sym = mg_ld_dladdr(addr, &lib, &sym_addr, &base);
+    /* (By its path, as Android's realpath: the runtime's, the system's libc.so among them, /system/lib64/libc.so; an app's the
+       file it was loaded from -- Facebook's libdexload.so finds lib-compressed by the folder of its own.) */
+    if (lib && mg_ld_lib_of(addr)) lib = mg_ld_lib_path(mg_ld_lib_of(addr));
+    /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
+    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) return 0;
     info->dli_fname = lib;
     info->dli_fbase = base;
     info->dli_sname = sym;
@@ -332,7 +346,7 @@ static int g_dl_iterate_phdr(mg_addr cb, void *data)
     iterate_ctx c;
     c.cb = cb;
     c.data = data;
-    return mg_ld_iterate(iterate_one, &c);
+    return mg_ld_iterate_all(iterate_one, &c);
 }
 
 /* The ARM unwinder asks the C library which exception index covers a return address. */

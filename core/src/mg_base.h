@@ -222,6 +222,11 @@ void mg_log_set_sink(mg_log_sink sink, void *user);
 /* The sink now (the tests', which put one of their own in its place for a while). */
 void mg_log_get_sink(mg_log_sink *sink, void **user);
 void mg_log_set_level(int min_level);
+/*
+ * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the
+ * thread that logs it, before the host and the sink have it: the adb daemon's logcat (adb/mg_adb_log.c). NULL: none.
+ */
+void mg_log_set_tap(void (*tap)(int level, const char *line));
 /* ------------------------------------------------------- a lock's holder */
 
 /*
@@ -283,7 +288,22 @@ MG_NORETURN void mg_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 
 /* ---------------------------------------------------------------- memory */
 
-void *mg_alloc(size_t n);              /* zeroed; never NULL (fatal) */
+void *mg_alloc(size_t n);              /* zeroed; never NULL (fatal): one of the reserves of addresses tried first (mg_host.h) */
+/* The same, NULL where there is no room even with a reserve given: for what the core can do without (a film's picture). */
+void *mg_try_alloc(size_t n);
+/*
+ * A big block that comes and goes (a bitmap's pixels), zeroed, NULL where there is no room even with a reserve given: in a
+ * 32-bit process one of 512 KB or more goes at the top of the free addresses, among the app's mappings, away from the
+ * heap's segments, the Java heap's arenas and the threads' stacks at the bottom (mg_base.c, "big blocks"); `whose` names it
+ * on the address map. mg_big_free takes it back, and any block of mg_try_alloc's too. mg_big_whose: the name of the big block
+ * at `base`, NULL for none. mg_big_set_high: 0 leaves every block to the heap (the flag big-blocks-low), 1 as by default.
+ */
+void *mg_big_alloc(size_t n, const char *whose);
+void mg_big_free(void *p);
+const char *mg_big_whose(const void *base);
+void mg_big_set_high(int on);
+/* The big blocks at the top now, and their bytes. */
+u32 mg_big_count(u64 *bytes);
 void *mg_realloc(void *p, size_t n);
 char *mg_strdup(const char *s);
 char *mg_sprintf(const char *fmt, ...) MG_PRINTF(1, 2); /* malloc'd */

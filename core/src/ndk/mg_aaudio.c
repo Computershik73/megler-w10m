@@ -33,6 +33,7 @@
  */
 #include "../bionic/mg_bionic.h"
 #include "../host/mg_host.h"
+#include "../run/mg_run.h"
 #include "mg_audio.h"
 
 #define AA_OK 0
@@ -88,6 +89,12 @@ typedef struct aa_stream {
     i32 busy;                          /* the mixer's thread is in this stream's callback */
     bool closed, released, callback_stopped;
     bool java;                         /* a Java track's (mg_pcm_open): not said as AAudio's */
+    /* A Java track's, for the line said as it closes: how often it was started, and its volume, the loudest it was set to. */
+    u32 starts;
+    float gain_l, gain_r, gain_max;
+    /* ... and the loudest sample the app wrote (16-bit), as it came: a sound quieter than on Android is the app's own when this
+       is low, the mixer's when it is not (issue #99: XStreaming ~20 dB below another app). */
+    i32 peak_in;
 } aa_stream;
 
 /* What an app asks of AAudio, said for its first calls: a stream it gives up on is the last line here. */
@@ -323,6 +330,8 @@ static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
     mg_cond_init(&s->cond);
     s->state = ST_OPEN;
     s->java = java;
+    s->gain_l = s->gain_r = 1;
+    s->gain_max = -1; /* never set by the app */
     mg_voice_set_done(s->voice, voice_done, s);
     if (java) mg_info("audio: a Java track, %d Hz, %d channels", (int)rate, (int)channels);
     else
@@ -548,7 +557,19 @@ static i32 AAudioStream_getFramesPerDataCallback(aa_stream *s) { return s ? s->b
 static i32 AAudioStream_getXRunCount(aa_stream *s) { return s ? (i32)s->xruns : AA_ERROR_NULL; }
 static i32 AAudioStream_getSampleRate(aa_stream *s) { return s ? s->b.rate : AA_ERROR_NULL; }
 static i32 AAudioStream_getChannelCount(aa_stream *s) { return s ? s->b.channels : AA_ERROR_NULL; }
-static i32 AAudioStream_getDeviceId(aa_stream *s) { return s ? 1 : AA_ERROR_NULL; }
+/*
+ * The device the stream is routed to, as AudioDeviceInfo.getId numbers it (the framework's megler.AudioOutput): an output's
+ * is the output sound goes to now -- the phone's loudspeaker (2), or headphones, Bluetooth... with the core's id of them
+ * (mg_audio_output_read) -- and an input's the phone's microphone (15). It was 1, the earpiece, for every stream.
+ */
+static i32 AAudioStream_getDeviceId(aa_stream *s)
+{
+    mg_audio_output o;
+    if (!s) return AA_ERROR_NULL;
+    if (s->b.direction == DIR_INPUT) return 15;
+    mg_audio_output_read(&o);
+    return o.id;
+}
 static i32 AAudioStream_getFormat(aa_stream *s) { return s ? s->b.format : AA_ERROR_NULL; }
 static i32 AAudioStream_getSharingMode(aa_stream *s) { return s ? 1 : AA_ERROR_NULL; }
 static i32 AAudioStream_getPerformanceMode(aa_stream *s) { return s ? s->b.performance : AA_ERROR_NULL; }
@@ -644,14 +665,25 @@ int mg_pcm_buffer(mg_pcm *p, int frames)
 int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
 {
     if (!p || !frames || count <= 0 || p->closed || p->released) return 0;
+    if (p->java && p->b.format == FMT_I16) {
+        const i16 *x = (const i16 *)frames;
+        i32 i, n = count * p->b.channels, peak = p->peak_in;
+        for (i = 0; i < n; i++) {
+            const i32 a = x[i] < 0 ? -(i32)x[i] : (i32)x[i];
+            if (a > peak) peak = a;
+        }
+        p->peak_in = peak > 32767 ? 32767 : peak;
+    }
     return stream_write(p, frames, count, 0, wait, true);
 }
 
 void mg_pcm_play(mg_pcm *p, bool play)
 {
     if (!p) return;
-    if (play) AAudioStream_requestStart(p);
-    else AAudioStream_requestPause(p);
+    if (play) {
+        p->starts++;
+        AAudioStream_requestStart(p);
+    } else AAudioStream_requestPause(p);
 }
 
 void mg_pcm_flush(mg_pcm *p)
@@ -664,7 +696,17 @@ void mg_pcm_flush(mg_pcm *p)
 
 void mg_pcm_volume(mg_pcm *p, float left, float right)
 {
-    if (p && p->voice && !p->released) mg_voice_set_gains(p->voice, left, right);
+    if (!p) return;
+    p->gain_l = left;
+    p->gain_r = right;
+    if (left > p->gain_max) p->gain_max = left;
+    if (right > p->gain_max) p->gain_max = right;
+    if (p->voice && !p->released) mg_voice_set_gains(p->voice, left, right);
+}
+
+void mg_pcm_stream(mg_pcm *p, int stream)
+{
+    if (p && p->voice && !p->released) mg_voice_set_stream(p->voice, stream);
 }
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
@@ -674,9 +716,15 @@ void mg_pcm_close(mg_pcm *p)
 {
     if (!p) return;
     /* (How often its sound broke off: the mixer found nothing of it while it played, its last frames' end included.) */
+    /* (And whether it was ever started, how far it played, and its volume: a track never started or set to silence is the app's
+       doing -- a player that never got going, a video that plays muted.) */
     if (p->java && p->written)
-        mg_info("audio: a Java track closed: %llu frames written, it ran dry %u times while playing", (unsigned long long)p->written,
-                (unsigned)p->xruns);
+        mg_info("audio: a Java track closed: %llu frames written, %llu played, started %u times, it ran dry %u times while playing; "
+                "its volume %.2f/%.2f%s; the loudest sample written %d of 32767; Android's stream %d, at a gain of %.3f",
+                (unsigned long long)p->written,
+                (unsigned long long)(p->voice && !p->released ? mg_voice_position(p->voice) : 0), (unsigned)p->starts, (unsigned)p->xruns, (double)p->gain_l, (double)p->gain_r,
+                p->gain_max < 0 ? " (never set)" : p->gain_max == 0 ? " (never above silence)" : "", (int)p->peak_in,
+                p->voice ? mg_voice_stream(p->voice) : 3, (double)mg_audio_stream_gain_of(p->voice ? mg_voice_stream(p->voice) : 3));
     AAudioStream_close(p);
 }
 

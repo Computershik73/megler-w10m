@@ -3,10 +3,11 @@
 // shell's Windows.Devices.Bluetooth): one adapter, on or off as Windows' radio is, with the ACTION_STATE_CHANGED broadcast
 // as it turns (through TURNING_ON or TURNING_OFF, as Android's), its scanner while it is on, the devices by their address,
 // the paired ones, the old startLeScan, and the phone's name as its own. Its address is Android's for every app since
-// Android 6, 02:00:00:00:00:00. It cannot turn the radio on: an app's enable() (one that targets Android 12 or older) and
-// its ACTION_REQUEST_ENABLE (megler.AppRunner) show the phone's Bluetooth settings, where the user turns it on; disable()
-// is refused, as for an app on Android 13. What there is not: classic Bluetooth (inquiry, RFCOMM and L2CAP sockets, the
-// audio profiles), advertising (no peripheral role: getBluetoothLeAdvertiser is null, as on a device without it).
+// Android 6, 02:00:00:00:00:00. It turns the radio on and off (enable, disable: Windows' Radio.SetStateAsync, which may ask
+// the user first) for an app that targets Android 12 or older and for Android's own Settings, as Android does; an app's
+// ACTION_REQUEST_ENABLE (megler.AppRunner) asks for it likewise. Discovery (startDiscovery) is an LE scan, with Android's
+// broadcasts. What there is not: classic Bluetooth (inquiry, RFCOMM and L2CAP sockets, the audio profiles), advertising (no peripheral role: getBluetoothLeAdvertiser is null, as on a device without it). Asked to
+// listen for RFCOMM or L2CAP, it throws the IOException Android's throws when its Bluetooth service is not there.
 //
 // Why. The stub's adapter said off and null to everything: MeshCore's app (flutter_blue_plus) told its user to turn
 // Bluetooth on, on a phone where it was on, and never found its radio.
@@ -117,25 +118,85 @@ public final class BluetoothAdapter {
     }
 
     /**
-     * Android before 13 let an app turn the radio on; Megler cannot: the phone's Bluetooth settings are shown, where the
-     * user turns it on, and true is said as Android says it of a radio turning on. An app that targets Android 13 is told
-     * false, as there.
+     * The radio turned on or off, as Android before 13 lets an app and Android's own Settings always: Windows' radio is asked
+     * (megler.Bluetooth.power; Windows may ask the user first), true said as Android says it of a radio that starts to turn,
+     * and ACTION_STATE_CHANGED follows as it does. An app that targets Android 13 is told false, as there, unless it is the
+     * platform's own (Android's Settings); false where the shell cannot turn the radio.
      */
     public boolean enable() {
         if (isEnabled()) return true;
-        if (megler.Manifest.targetSdk >= 33) return false;
-        return megler.Bluetooth.settings();
+        if (megler.Manifest.targetSdk >= 33 && !megler.Native.platformApp()) return false;
+        return megler.Bluetooth.state() != megler.Bluetooth.RADIO_NONE && megler.Bluetooth.power(true);
     }
     public boolean enableNoAutoConnect() { return enable(); }
     public boolean enableBLE() { return isEnabled(); }
-    public boolean disable() { return false; }
-    public boolean disable(boolean persist) { return false; }
+    public boolean disable() {
+        if (megler.Bluetooth.state() != megler.Bluetooth.RADIO_ON) return true;
+        if (megler.Manifest.targetSdk >= 33 && !megler.Native.platformApp()) return false;
+        return megler.Bluetooth.power(false);
+    }
+    public boolean disable(boolean persist) { return disable(); }
     public boolean disableBLE() { return false; }
 
-    /* Classic Bluetooth's inquiry: not there. */
-    public boolean startDiscovery() { return false; }
-    public boolean cancelDiscovery() { return true; }
-    public boolean isDiscovering() { return false; }
+    /*
+     * Discovery, as Android's startDiscovery makes it -- an inquiry of classic Bluetooth and an LE scan, about 12 seconds --
+     * of an LE scan alone here, Windows giving an app no inquiry: ACTION_DISCOVERY_STARTED, ACTION_FOUND once for each device
+     * heard (EXTRA_DEVICE, EXTRA_RSSI, EXTRA_NAME where it says its name), then ACTION_DISCOVERY_FINISHED when it ends or is
+     * cancelled. It said false, and Android's Settings' "Pair new device" stood empty: it lists what is found, and pairs
+     * with createBond.
+     */
+    private static final long DISCOVERY_MS = 12000;
+    private static ScanCallback sDiscovery;
+    private static final HashSet<Long> sFound = new HashSet<>();
+    private static final android.os.Handler sMain = new android.os.Handler(android.os.Looper.getMainLooper());
+    public boolean startDiscovery() {
+        megler.Bluetooth.enforce("android.permission.BLUETOOTH_SCAN", "BluetoothAdapter.startDiscovery");
+        final BluetoothLeScanner scanner = getBluetoothLeScanner();
+        if (scanner == null) return false;
+        final ScanCallback callback;
+        synchronized (BluetoothAdapter.class) {
+            if (sDiscovery != null) return true;
+            sFound.clear();
+            callback = new ScanCallback() {
+                @Override public void onScanResult(int callbackType, ScanResult result) {
+                    BluetoothDevice d = result.getDevice();
+                    if (d == null) return;
+                    synchronized (BluetoothAdapter.class) {
+                        if (sDiscovery != this || !sFound.add(d.meglerBits())) return;
+                    }
+                    ScanRecord record = result.getScanRecord();
+                    Intent i = new Intent(BluetoothDevice.ACTION_FOUND);
+                    i.putExtra(BluetoothDevice.EXTRA_DEVICE, d);
+                    i.putExtra(BluetoothDevice.EXTRA_RSSI, (short) result.getRssi());
+                    String name = record != null ? record.getDeviceName() : null;
+                    if (name != null) i.putExtra(BluetoothDevice.EXTRA_NAME, name);
+                    megler.Broadcasts.send(megler.AppRunner.application(), i);
+                }
+            };
+            sDiscovery = callback;
+        }
+        scanner.startScan(new ArrayList<ScanFilter>(), new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback);
+        megler.Broadcasts.send(megler.AppRunner.application(), new Intent(ACTION_DISCOVERY_STARTED));
+        sMain.postDelayed(() -> discoveryEnded(callback), DISCOVERY_MS);
+        return true;
+    }
+    public boolean cancelDiscovery() {
+        ScanCallback c;
+        synchronized (BluetoothAdapter.class) { c = sDiscovery; }
+        if (c != null) discoveryEnded(c);
+        return true;
+    }
+    public boolean isDiscovering() { synchronized (BluetoothAdapter.class) { return sDiscovery != null; } }
+    /* The discovery `c` over: its scan stopped and ACTION_DISCOVERY_FINISHED sent, once. */
+    private static void discoveryEnded(ScanCallback c) {
+        synchronized (BluetoothAdapter.class) {
+            if (sDiscovery != c) return;
+            sDiscovery = null;
+        }
+        BluetoothLeScanner scanner = sAdapter != null ? sAdapter.getBluetoothLeScanner() : null;
+        if (scanner != null) scanner.stopScan(c);
+        megler.Broadcasts.send(megler.AppRunner.application(), new Intent(ACTION_DISCOVERY_FINISHED));
+    }
     public int getScanMode() { return isEnabled() ? SCAN_MODE_CONNECTABLE : SCAN_MODE_NONE; }
 
     public boolean isMultipleAdvertisementSupported() { return false; }
@@ -328,18 +389,39 @@ public final class BluetoothAdapter {
     public int isLeAudioSupported() { return (meglerProps.get("LeAudioSupported") instanceof Integer ? (Integer) meglerProps.get("LeAudioSupported") : 0); }
     public boolean isLeCocSocketOffloadSupported() { return (meglerProps.get("LeCocSocketOffloadSupported") instanceof Boolean ? (Boolean) meglerProps.get("LeCocSocketOffloadSupported") : false); }
     public boolean isRfcommSocketOffloadSupported() { return (meglerProps.get("RfcommSocketOffloadSupported") instanceof Boolean ? (Boolean) meglerProps.get("RfcommSocketOffloadSupported") : false); }
-    public android.bluetooth.BluetoothServerSocket listenUsingEncryptedRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingInsecureL2capChannel() { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingInsecureL2capOn(int p0) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingInsecureRfcommOn() { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingInsecureRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingL2capChannel() { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingL2capOn(int p0) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingL2capOn(int p0, boolean p1, boolean p2) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn() { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn(boolean p0, boolean p1) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) { return null; }
-    public android.bluetooth.BluetoothServerSocket listenUsingSocketSettings(android.bluetooth.BluetoothSocketSettings p0) { return null; }
+    /*
+     * Listening for a connection: never, as Android's adapter cannot when its Bluetooth service is not there (bindListen
+     * says -1, "bluetooth is off"), and so it says here: IOException("Error: -1"), the exception the SDK declares for every
+     * one of these, which a caller catches. They said null, and Google Play services' Nearby sync took the null for a
+     * socket and called accept() on it at each of its ticks: a NullPointerException that ended one of its threads each time
+     * (issue #19, in the Play Store's process). Android 9's hidden forms with a channel are here too, beside the generated
+     * ones.
+     */
+    private static boolean sListenSaid;
+    private static BluetoothServerSocket meglerCannotListen() throws java.io.IOException {
+        // (Said once a process: Play services ask again at every tick of their sync.)
+        if (!sListenSaid) {
+            sListenSaid = true;
+            android.util.Log.i("Megler", "Bluetooth: the app asked to listen for a connection, which needs classic Bluetooth that Megler does not have: "
+                               + "IOException, as Android's adapter with its Bluetooth service not there", new Throwable("asked from"));
+        }
+        throw new java.io.IOException("Error: -1");
+    }
+    public android.bluetooth.BluetoothServerSocket listenUsingEncryptedRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingInsecureL2capChannel() throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingInsecureL2capOn(int p0) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingInsecureRfcommOn() throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingInsecureRfcommOn(int p0) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingInsecureRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingL2capChannel() throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingL2capOn(int p0) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingL2capOn(int p0, boolean p1, boolean p2) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn() throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn(int p0) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn(boolean p0, boolean p1) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingRfcommOn(int p0, boolean p1, boolean p2) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingRfcommWithServiceRecord(java.lang.String p0, java.util.UUID p1) throws java.io.IOException { return meglerCannotListen(); }
+    public android.bluetooth.BluetoothServerSocket listenUsingSocketSettings(android.bluetooth.BluetoothSocketSettings p0) throws java.io.IOException { return meglerCannotListen(); }
     public int notifyActiveDeviceChangeApplied(android.bluetooth.BluetoothDevice p0) { return 0; }
     public boolean registerBluetoothConnectionCallback(java.util.concurrent.Executor p0, android.bluetooth.BluetoothAdapter.BluetoothConnectionCallback p1) { return false; }
     public void registerBluetoothHciVendorSpecificCallback(java.util.Set p0, java.util.concurrent.Executor p1, android.bluetooth.BluetoothAdapter.BluetoothHciVendorSpecificCallback p2) {}
@@ -355,7 +437,11 @@ public final class BluetoothAdapter {
     public int setBluetoothHciSnoopLoggingMode(int p0) { return 0; }
     public int setDiscoverableTimeout(java.time.Duration p0) { return 0; }
     public int setPreferredAudioProfiles(android.bluetooth.BluetoothDevice p0, android.os.Bundle p1) { return 0; }
-    public int setScanMode(int p0) { return 0; }
+    /** Declared as Android 9 declared it, a boolean (Android 13 made it an int: a system API no app outside the system calls;
+     *  Java cannot declare both). Android's own Settings (AOSP 9) sets the scan mode in Connected devices. None is set here. */
+    public boolean setScanMode(int p0) {
+        return false;
+    }
     public int startRfcommServer(java.lang.String p0, java.util.UUID p1, android.app.PendingIntent p2) { return 0; }
     public int stopRfcommServer(java.util.UUID p0) { return 0; }
     public boolean unregisterBluetoothConnectionCallback(android.bluetooth.BluetoothAdapter.BluetoothConnectionCallback p0) { return false; }

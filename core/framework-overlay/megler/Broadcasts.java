@@ -20,7 +20,17 @@
 // onResume and tells its native code the connection's type from that receiver's onReceive and from nowhere else: its native
 // code, never told, took the phone to have no network, never opened a socket, and said "no network" over a loading screen that
 // stood still (package 275), while the game's Java side, which asks ConnectivityManager, reached its server. The intent says
-// what ConnectivityManager says (a connected Wi-Fi network), with the extras Android's has.
+// what ConnectivityManager says, with the extras Android's has: the network there is, or with none the one that went and no
+// connectivity (megler.Connectivity, which also sends it when the network changes: to the receivers registered while the app
+// runs, and to the manifest's only for an app that targets Android 6 or older, as Android 7 sends it -- sendSystem). And the
+// Wi-Fi's state likewise:
+// WIFI_STATE_CHANGED_ACTION, sticky on Android, as WifiManager says it is. Android's own Settings (AOSP 9) learns whether the
+// Wi-Fi is on from it alone (settingslib's WifiStatusTracker), and said "Off" under Wi-Fi beside a switch that was on. And
+// the Wi-Fi network's, NETWORK_STATE_CHANGED_ACTION, which Android 9's Wi-Fi service sends sticky with the network's
+// NetworkInfo alone (WifiStateMachine.sendNetworkStateChangeBroadcast): Settings learns from it whether the Wi-Fi is
+// connected, and so whether to show the network's name, and said "Not connected" under Wi-Fi. And the jack's,
+// ACTION_HEADSET_PLUG, which Android's audio service keeps sticky with whether headphones are in it (megler.AudioOutput, which
+// sends it again when they come or go): an app that registers for it hears at once what is plugged in.
 //
 // And it differs in who receives a broadcast (send). An intent that names a component goes to that component alone, as on
 // Android: not to the receivers registered at run time, not to the manifest's receivers whose filters list its action.
@@ -46,13 +56,14 @@
 // And each receiver hears a broadcast with a PendingResult of its own, which says who sent it (Android 14's getSentFromUid
 // and getSentFromPackage) where the sender's options share its identity (BroadcastOptions.setShareIdentityEnabled):
 // Messenger's own receivers refuse a broadcast of its own that comes from no one (sharedSender).
+// And a receiver an isolated split declares is made by the split's class loader and given the split's context (megler.Splits).
+//
 // Everything else is the original's, unchanged.
 package megler;
 
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -62,7 +73,8 @@ import java.util.ArrayList;
 public final class Broadcasts {
     private static final ArrayList<Object[]> sReceivers = new ArrayList<>();
     /** The sticky broadcasts Megler keeps, as Android keeps them: one intent for each, the last that was sent. */
-    private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION };
+    private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
+                                             android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION, android.media.AudioManager.ACTION_HEADSET_PLUG };
     private Broadcasts() {}
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
@@ -75,7 +87,9 @@ public final class Broadcasts {
         Intent first = null;
         if (f != null) for (String action : STICKY) {
             if (!f.hasAction(action)) continue;
-            final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : connectivity();
+            final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity()
+                           : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
+                           : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
@@ -121,18 +135,41 @@ public final class Broadcasts {
         b.putExtra("battery_low", s[1] > 0 && s[0] * 100 / s[1] <= 15 && s[3] == 0); b.putExtra("invalid_charger", 0); b.putExtra("seq", 0);
         return b;
     }
-    /** The network as Android's sticky CONNECTIVITY_ACTION says it: the one ConnectivityManager reports, with the same extras. */
-    public static Intent connectivity() {
-        NetworkInfo info = new ConnectivityManager().getActiveNetworkInfo();
-        Intent b = new Intent(ConnectivityManager.CONNECTIVITY_ACTION);
-        b.putExtra(ConnectivityManager.EXTRA_NETWORK_INFO, info);
-        b.putExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, info != null ? info.getType() : ConnectivityManager.TYPE_NONE);
-        if (info == null || !info.isConnected()) b.putExtra(ConnectivityManager.EXTRA_NO_CONNECTIVITY, true);
-        b.putExtra(ConnectivityManager.EXTRA_INET_CONDITION, info != null && info.isConnected() ? 100 : 0);
+    /** The network as Android's sticky CONNECTIVITY_ACTION says it: the one ConnectivityManager reports (with none, the one that went), with the same extras. */
+    public static Intent connectivity() { return Connectivity.intent(); }
+    /** The Wi-Fi's state as Android's sticky WIFI_STATE_CHANGED_ACTION says it: WifiManager's, the state before it unknown. */
+    public static Intent wifiState(Context context) {
+        android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) (context != null ? context : AppRunner.application()).getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        Intent b = new Intent(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, wm != null ? wm.getWifiState() : android.net.wifi.WifiManager.WIFI_STATE_UNKNOWN);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_PREVIOUS_WIFI_STATE, android.net.wifi.WifiManager.WIFI_STATE_UNKNOWN);
+        return b;
+    }
+    /** The Wi-Fi network as Android 9's sticky NETWORK_STATE_CHANGED_ACTION says it: ConnectivityManager's Wi-Fi network, its NetworkInfo alone. */
+    public static Intent wifiNetwork() {
+        Intent b = new Intent(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_NETWORK_INFO, new ConnectivityManager().getNetworkInfo(ConnectivityManager.TYPE_WIFI));
         return b;
     }
     public static void unregister(BroadcastReceiver r) { synchronized (sReceivers) { for (int i = sReceivers.size() - 1; i >= 0; i--) if (sReceivers.get(i)[0] == r) sReceivers.remove(i); } }
     public static void send(Context from, Intent i) { send(from, i, null, null, false, null); }
+    /**
+     * A broadcast of the system's own, as Android sends it to an app: to its receivers registered while it runs, and to its
+     * manifest's only while it targets an Android older than `manifestBelow` -- 24 for CONNECTIVITY_ACTION (Android 7 sends
+     * it to no manifest's receiver of an app that targets 7 or later), 26 for an implicit broadcast that Android 8 keeps from
+     * the manifests. Not before the app has its Application: no receiver of it is registered then.
+     */
+    public static void sendSystem(Intent i, int manifestBelow) {
+        Context app = AppRunner.application();
+        if (app != null) deliver(app, i, targets(app, i, null, null, false, Manifest.targetSdk < manifestBelow), null);
+    }
+    /** WIFI_STATE_CHANGED_ACTION sent, as the Wi-Fi turns (WifiManager.setWifiEnabled): its state and the one before. */
+    public static void wifiStateChanged(int state, int previous) {
+        Intent b = new Intent(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, state);
+        b.putExtra(android.net.wifi.WifiManager.EXTRA_PREVIOUS_WIFI_STATE, previous);
+        send(AppRunner.application(), b);
+    }
     /** To the receivers that hold `permission`. */
     public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
     /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */
@@ -147,7 +184,12 @@ public final class Broadcasts {
         if (MicroG.send(from, i)) return;
         // And one of the implicit broadcasts Google's system configuration lets through (CHECKIN_COMPLETE) to its receivers too.
         MicroG.sendImplicit(from, i);
-        ArrayList<Object[]> targets = targets(from, i, permission, also, holdsAlso);
+        // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
+        if (PlaySplits.broadcast(i)) return;
+        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options);
+    }
+    /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options. */
+    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) {
         Handler main = new Handler(Looper.getMainLooper());
         final Object[] sender = sharedSender(from, options);
         // (Each receiver has the intent as a Parcel between processes would make it for it: the objects of another class scope
@@ -199,7 +241,7 @@ public final class Broadcasts {
         if (MicroG.send(from, i)) targets = new ArrayList<>();
         else {
             MicroG.sendImplicit(from, i);
-            targets = targets(from, i, permission, null, false);
+            targets = targets(from, i, permission, null, false, true);
         }
         next(targets, 0, i, code, data, extras, resultReceiver, scheduler, ctx, sharedSender(from, options));
     }
@@ -231,14 +273,14 @@ public final class Broadcasts {
         });
     }
 
-    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority. */
-    private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso) {
+    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`. */
+    private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets = new ArrayList<>();
         /* Receivers registered at run time hear implicit intents only: one that names a component is for that component. */
         if (i.getComponent() == null)
             synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(i.getAction()) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
-        for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
+        if (manifest) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
             if (!enabled(ctx, c) || !allowed(ctx, permission, also, holdsAlso)) continue;
             // A receiver assigned to another Android process needs that process's
             // Application. Running it in the main process gives it the wrong one
@@ -247,13 +289,15 @@ public final class Broadcasts {
             // empty name is the app's own (Play Store's AccountRemovedBroadcastReceiver says
             // ""). GmsCore's components of its other processes (persistent, ui: nearly all
             // of them) run in its one process here, as in every client that hosts it
-            // (megler.MicroG).
+            // (megler.MicroG). The app's own process is the one of the activity it was started for (megler.Processes.own): the
+            // Google app's ":googleapp", whose receivers are dispatched there, and those of the package's own are not.
             String process = Manifest.processOf(c);
-            if (!process.equals(ctx.getPackageName()) && !GooglePackages.GMS.equals(ctx.getPackageName())) {
+            if (!process.equals(Processes.own()) && !GooglePackages.GMS.equals(ctx.getPackageName())) {
                 android.util.Log.i("Megler", "receiver " + c.name + " belongs to process " + c.process + "; not dispatched in the main process");
                 continue;
             }
-            try { targets.add(new Object[] { AppRunner.componentFactory().instantiateReceiver(AppRunner.classLoader(), c.name, i), null, ctx, null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
+            // (one of an isolated split's: made by the split's class loader and given the split's context, as handleReceiver does)
+            try { targets.add(new Object[] { AppRunner.componentFactory().instantiateReceiver(Splits.loaderOf(c), c.name, i), null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
         }
         // (A stable sort: the registered ones by their filters' priority, higher first, ahead of the manifest's.)
         java.util.Collections.sort(targets, (a, b) -> Integer.compare(b[1] != null ? ((IntentFilter) b[1]).getPriority() : Integer.MIN_VALUE,

@@ -15,8 +15,13 @@ typedef struct mg_apk_meta {
 /* android:screenOrientation of the launcher activity, reduced to what a shell can act on before the app runs. */
 enum { MG_APK_UNSPECIFIED = 0, MG_APK_LANDSCAPE, MG_APK_PORTRAIT };
 
-/* As many split APKs as an app is read with (the Java driver opens ten of them: drivers/mg_java.c). */
-#define MG_APK_MAX_SPLITS 16
+/*
+ * As many split APKs as an app is read with (the Java driver opens as many: drivers/mg_java.c, MAX_SPLITS; a bundle keeps as
+ * many: mg_bundle.c, MAX_KEPT). Android has no such limit. It was 32: TikTok Lite 48 from Google Play, with some twenty
+ * feature modules and their config splits, comes in more, and those past the 32nd were left out at its install (its module
+ * df_plugin_01's config split kept, the module itself not); the app asked the Play Store for them at every start (issue #76).
+ */
+#define MG_APK_MAX_SPLITS 96
 /* As many of the permissions a manifest asks for as are kept: Google Play services asks for some two hundred, an app for fifty. */
 #define MG_APK_MAX_PERMISSIONS 256
 
@@ -34,9 +39,9 @@ typedef struct mg_apk_info {
     char native_library[96];       /* android.app.lib_name of the launcher activity */
     char func_name[96];            /* android.app.func_name */
     /*
-     * For a launcher activity that names its library and is a Java class of the app's own (with bytecode to run): whether the
-     * library exports NativeActivity's entry, as read from the APK -- 1 yes, 0 no (the app is a Java one then), -1 not known
-     * (the start loads the library and asks it: core/src/run/mg_run.c); -2 when it was not looked for.
+     * For a launcher activity that names its library and is a Java class of the app's own (with bytecode to run, which the
+     * Java driver runs): whether the library exports NativeActivity's entry, as read from the APK -- 1 yes (the activity is a
+     * NativeActivity of its own), 0 no (it starts the library through JNI itself), -1 not known; -2 when it was not looked for.
      */
     int native_entry;
     mg_apk_meta meta[48];          /* <meta-data> of the application and the launcher activity */
@@ -67,6 +72,12 @@ typedef struct mg_apk_info {
      * every one of them puts in the manifest it is merged into. One without them cannot call the SMS Retriever.
      */
     bool google_client;
+    /*
+     * Whether the manifest has a component of microG's own (org.microg.gms.ui.SettingsActivity, org.microg.gms.gcm.McsService,
+     * ...): with a name Google Play services go by (mg_apk_gms_name), microG's Google Play services. MicroG RE 6.1.4 has no
+     * file under org/microg/ (mg_apk_is_microg), and was taken for Google's own.
+     */
+    bool microg_components;
     char engine[32];
     bool supported, runnable;
     char reason[240];
@@ -88,8 +99,14 @@ typedef struct mg_apk_info {
      */
     bool split_required;
     char required_split_types[160];
-    /* The splits the app was read with (mg_apk_read_app), by their names, in the order given. */
+    /*
+     * A base's android:isolatedSplits: each of its feature splits is loaded by a class loader of its own, whose parent is the
+     * loader of the split it uses (<uses-split>) or the base's, and the base's loader has none of them (Chrome 158).
+     */
+    bool isolated_splits;
+    /* The splits the app was read with (mg_apk_read_app), by their names, in the order given, and which are feature splits. */
     char splits[MG_APK_MAX_SPLITS][96];
+    bool split_feature[MG_APK_MAX_SPLITS];
     int nsplits;
     /* What the unpacking of the bundle the app came in left out (its record, core/src/apk/mg_bundle.h): the splits' names. */
     char left_out[32][96];
@@ -98,8 +115,13 @@ typedef struct mg_apk_info {
 
 /* False, with info->error set, only when the file is not a readable APK. */
 bool mg_apk_read_info(const char *apk_path, mg_apk_info *info);
-/* Whether the APK is microG's Google Play services (it has files under org/microg/), not Google's own. */
+/*
+ * Whether the APK is microG's Google Play services (it has files under org/microg/), not Google's own. Only the ZIP's list of
+ * entries is read; a microG with no such file (MicroG RE 6.1.4) is known by its manifest: mg_apk_info.microg_components.
+ */
 bool mg_apk_is_microg(const char *path);
+/* Whether a DEX file of the APK names the class `cls` (dotted): the engine's choice for a Unity game whose Application makes the rest of its Java. */
+bool mg_apk_dex_names_class(const char *path, const char *cls);
 /* Whether `package` is a name Google Play services go by: com.google.android.gms, or another ending in .android.gms, as
  * ReVanced's MicroG RE is app.revanced.android.gms (with mg_apk_is_microg, a microG the shell hosts for the apps that ask for it). */
 bool mg_apk_gms_name(const char *package);

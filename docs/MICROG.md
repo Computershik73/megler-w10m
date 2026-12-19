@@ -57,6 +57,17 @@ Google Play services (`megler.GmsProviders`, `PackageManager.resolveContentProvi
 Google Services Framework, mounted beside it for Google's own Play services,
 answered it before, and its database never had microG's Android ID.
 
+That boot is every app's that hosts the Play services, and Google's own start
+their modules' boot work from it (`ModuleInitializer`: Nearby's mediums,
+presence and sharing, eSIM, TrustedTime, Tap and Pay, Wearable...): in Asphalt
+9's process (0.1.0.841) some 70 of their services were bound, the game's own
+few among them, their threads, heap and code in the game's 2 GB of addresses.
+The flag `gms-no-boot` (an app's own, to compare on a phone) tells the Play
+services of no boot in that app's process: their modules' boot work and their
+check-in are not run there (the Android ID is the one another app's check-in,
+Play Store's, left in the services' shared folder); the log says "Google Play
+services are not told of Android's boot in the process of ...".
+
 ## Accounts
 
 `android.accounts.AccountManager` keeps accounts in
@@ -115,8 +126,18 @@ The client library asks which module to load of Google Play services'
 provider (`content://com.google.android.gms.chimera`), under the class lock
 of its `DynamiteModule`. A thread that asks the provider before their
 Application is attached waits for the app's main thread to attach it
-(`MicroG.attachOnMain`, ten seconds at most), and ends the wait when their
-Application is attached by anything the main thread runs. It does not wait
+(`MicroG.attachOnMain`), and ends the wait when their Application is attached
+by anything the main thread runs. A main thread that has not begun attaching
+it a quarter of a second after the asking -- standing in a wait outside its
+message queue, or busy with the app's own work, an activity it starts -- is not
+waited for: their Application is attached on the asking thread, and the log
+says which of the two it was ("I/MicroG: ... their Application is attached on
+the asking thread"). Google Maps' login controller asks their accounts
+provider on a thread of its own as the map's activity starts; answered only
+after that start, the GetToken binding it then made came on the main thread's
+queue behind a check that waits for the controller, and Maps stood white at
+every start (0.1.0.727 to 785). One attaching it already is waited for, ten
+seconds at most. It does not wait
 for a main thread that waits for it: one that stands waiting to enter a
 monitor the asking thread holds, or one whose holder waits for one of the
 asking thread's (`Native.mainWaitsForMe`, the runtime's `mg_dvm_waits_for`,
@@ -623,6 +644,21 @@ inspect their code. It leaves the PLT alone and puts the
 syscall at a hardware breakpoint. The same Megler syscall handler does
 the call and resumes after it. The qemu host has no hardware breakpoints
 for guest code and still uses the patched instruction.
+
+DroidGuard's VM ends its process by that stub when it decides to: code it
+writes into memory of its own does `mov r0, #248; blx` the stub, with data
+after the call. On Android that is `exit_group`, and it ends DroidGuard's
+process (`com.google.android.gms.unstable`) alone. Here the VM runs in the
+app's process under a guard (ARCHITECTURE.md, "A fault in another process's
+code"), and the call it was made in ends with an exception instead, as a
+fault there does; the app goes on. On a Lumia 930 with 0.1.0.758 the svc went
+to Windows' own dispatcher instead of stopping at its breakpoint (`r1` to `r3`
+and `r12` came back cleared, as Windows' system calls leave them), the call
+came back, and the thread ran the data after it. The host now tries once
+which of its breakpoint slots stop a thread before it leaves such a library as
+the file has it, and says which in the log; where none stops, the library's
+`svc` sites are patched (the core's traps) and the rest stays as the file has
+it (ARCHITECTURE.md, "Breakpoints that do not stop").
 
 A fresh GmsCore 26.43.30 exchange fetched VM `276FB66A...`,
 `libd4B1BB84DDE6C.so`. Its ARM syscall stub still has `svc #0` at
@@ -1557,6 +1593,10 @@ mirrors identify the defining loader, and GC retains the loader. JNI class
 wrappers do not overwrite the client's wrappers; FindClass in a scoped native
 method uses its defining namespace. This is an explicit service-loader path;
 ordinary arbitrary Android ClassLoader delegation is still not fully implemented.
+The loader is a `PathClassLoader` over the service's APK (its path list has
+the APK's `DexFile` and its stored libraries' folder, and resources of the
+APK are found through it, as on Android); it has no parent, the platform's
+classes being the scope's own.
 
 ## A module's own scope (child scopes)
 
@@ -1579,7 +1619,13 @@ loads its own `libcronet.<version>.so` (stored in the APK) and not the one Play
 Store embeds. A loader whose parents reach the app's own loader and that asks
 its parent first (an app's plug-in) still puts its classes on the app's path;
 so does every loader before the app's own is made, and a file with no DEX in it
-gets no scope. Which service a child's code is of (a thread's owner, the
+gets no scope. A plug-in loader over the app's whose `loadClass` (either of the
+two) is the app's own code gets a scope of its own, its own files first and
+then the app's, its native libraries the app's (as an isolated split's):
+Bilibili's Tribe bundles look in the bundle before the app, and a bundle's
+`com.bilibili.lib.blrouter.internal.generated.d`, a name the app has too, was
+the app's on the app's path (NoSuchMethodError, issue #73). The data app's step
+`own-first-scope` checks it with such a loader of its own over `module.dex`. Which service a child's code is of (a thread's owner, the
 uncaught exceptions of a service's thread, guarded native calls) is its root
 scope's (`mg_dvm_scope_root`).
 

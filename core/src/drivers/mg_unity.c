@@ -318,7 +318,7 @@ static MG_HOSTCB void unity_main(void *arg)
                         calls, (unsigned)mg_run_frames(), (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20), (unsigned)free_mb,
                         (unsigned)largest, (unsigned)reserved, (unsigned)committed);
                 {
-                    char textures[320];
+                    char textures[800];
                     mg_gltex_report(textures, sizeof(textures));
                     mg_info("unity: %s", textures);
                 }
@@ -384,7 +384,7 @@ static MG_HOSTCB void unity_main(void *arg)
         call("nativePause", "()Z", NULL);
     }
     if (player_native("nativeDone", NULL)) call("nativeDone", "()Z", NULL);
-    mg_run_ended(0, "stopped");
+    mg_run_ended(0, mg_run_stopped_reason());
 }
 
 /* ------------------------------------------------- the Java the engine calls */
@@ -407,6 +407,17 @@ static void player_forName(mg_jcall *c)
         if (*p == '.') *p = '/';
     c->ret.l = mg_jni_class_object(jni);
     free(jni);
+}
+
+/* UnityPlayer.loadLibrary(name), its loadLibraryStatic: System.loadLibrary and true, or false where that throws, said as its Java says it. */
+static void player_loadLibrary(mg_jcall *c)
+{
+    const char *name = mg_jni_string(c->args[0].l);
+    c->ret.z = mg_jni_android_load_library(name);
+    if (!c->ret.z) {
+        mg_jni_exception_clear();
+        mg_warn("unity: Unable to find %s", name ? name : "null");
+    }
 }
 
 /* The engine's own way of saying it cannot go on is a dialog; here it is a line in the log. */
@@ -447,7 +458,7 @@ static const mg_jhle g_unity[] = {
     { PLAYER, "initializeGoogleVr", NULL, ret_false },
     /* Android 13's game state hints (GameManager): none on the Android 9 the engine is told it runs on. */
     { PLAYER, "shouldSetGameState", NULL, ret_false },
-    { PLAYER, "loadLibrary", NULL, ret_true },
+    { PLAYER, "loadLibrary", NULL, player_loadLibrary },
     { PLAYER, "getLaunchURL", NULL, ret_null },
     { PLAYER, "getClipboardText", NULL, ret_null },
     { PLAYER, "setClipboardText", NULL, ret_void },
@@ -837,6 +848,9 @@ static const mg_jhle g_unity_java[] = {
     { "android/view/InputDevice", "getDevice", NULL, ret_null },
     { "com/unity3d/player/HFPStatus", "requestHFPStat", NULL, ret_void },
     { "java/lang/Object", "requestHFPStat", NULL, ret_void },
+    /* (Unity 6 clears it as it sets its audio up: there is no Bluetooth hands-free profile to have asked for.) */
+    { "com/unity3d/player/HFPStatus", "clearHFPStat", NULL, ret_void },
+    { "java/lang/Object", "clearHFPStat", NULL, ret_void },
     { "java/lang/StringBuilder", "append", NULL, sb_append },
     { "java/lang/StringBuilder", "toString", NULL, sb_to_string },
     { "android/content/res/AssetManager", "open", NULL, assets_open },
@@ -1262,6 +1276,17 @@ static bool un_start(const megler_run_config *config, const mg_apk_info *info)
 
     U.player = mg_jni_new_object(PLAYER);
     U.player->permanent = true;
+    {
+        /*
+         * UnityPlayer's constructor keeps the activity it is made for in its public static field currentActivity, where the
+         * game's plugins find it, and Firebase's C++ App (UnityGetActivity) before it asks Java anything: with null there it
+         * has no activity to ask through ("Failed to get a reference to the activity from ...UnityPlayer.currentActivity").
+         */
+        mg_jvalue v;
+        v.j = 0;
+        v.l = U.activity;
+        mg_jni_set_static(PLAYER, "currentActivity", 'L', v);
+    }
     /* The Surface is the window: ANativeWindow_fromSurface gives the engine the one inside. */
     U.window = mg_nwindow_create(config->width, config->height);
     U.surface = mg_jni_new_object("android/view/Surface");

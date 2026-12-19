@@ -223,7 +223,7 @@ static proxy_state *proxy_enter(mg_jobj *proxy)
         return s;
     }
     mine = mg_atomic_add(&s->next, 1) - 1;
-    while ((seen = s->serving) != mine) mg_gwait(&s->serving, seen, 2000000ull);
+    while ((seen = s->serving) != mine) mg_gwait_as(&s->serving, seen, 2000000ull, "a Java proxy of the layer's (another thread calls it)");
     s->owner = me;
     s->depth = 1;
     return s;
@@ -338,7 +338,7 @@ typedef struct handler {
 
 static MG_THREAD_LOCAL looper *t_looper;
 static looper *g_main, *g_loopers;
-static mg_lock g_loop_lock = MG_LOCK_INIT;
+static mg_lock g_loop_lock = MG_LOCK_NAMED("the ALoopers' lock");
 
 static MG_HOSTCB void looper_thread(void *arg);
 
@@ -482,7 +482,7 @@ static MG_HOSTCB void looper_thread(void *arg)
         }
         /* Until the queue changes, the next event is due, or a signal has been handled (the collector's stop is one); with a native looper, 8 ms at most. */
         if (native && (wait <= 0 || wait > 8000000)) wait = 8000000;
-        mg_gwait(&l->seq, seq, wait > 0 ? (u64)wait : 0);
+        mg_gwait_as(&l->seq, seq, wait > 0 ? (u64)wait : 0, "a looper's wait for its next event (the layer's ALooper)");
     }
     mg_atomic_xchg(&l->ended, 1);
     mg_futex_wake(&l->ended, true);
@@ -610,7 +610,7 @@ static void HT_join(mg_jcall *c)
                 mg_warn("looper: join has waited three seconds for '%s' to end, and waits on; its loop %s", l->name,
                         l->quit ? "was told to quit and is still in a handler" : "is busy and has not been told to quit");
         }
-        mg_gwait(&l->ended, 0, 5000000ull);
+        mg_gwait_as(&l->ended, 0, 5000000ull, "a looper's end (the layer's ALooper)");
     }
 }
 

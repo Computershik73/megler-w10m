@@ -33,6 +33,10 @@ struct Snapshot {
     /// start that failed.
     std::string reason;
     bool stopRequested = false;
+    /// The app ended to be started again (megler_restart_asked), and why that could not be done (empty: it is being done,
+    /// systemHost::startAgain).
+    bool restart = false;
+    std::string restartFailed;
 };
 
 Snapshot snapshot();
@@ -62,6 +66,10 @@ std::shared_ptr<AudioHost> audio();
 void stop();
 /// Surface pixels, y down. phase: 0 down, 1 move, 2 up, 3 cancel.
 void touch(int phase, int pointer, float x, float y);
+/// A mouse over the app that is not a press (megler_mouse, MEGLER_MOUSE_*): surface pixels, y down; wheel notches.
+void mouse(int what, float x, float y, float amount);
+/// A keyboard's key, as Android's key code, with Android's meta state (megler_key_meta).
+void keyboardKey(int androidKeycode, bool down, int metaState);
 /// AKEYCODE_BACK, pressed and released, and what the app did with it: MEGLER_BACK_TAKEN (and for a Back that is not
 /// the app's), MEGLER_BACK_LEAVE (it went to the back: the system is to have the Back), MEGLER_BACK_ENDED (it ended).
 int backKey();
@@ -85,6 +93,24 @@ void setSurface(int width, int height, int densityDpi, int rotation);
 // events. Android has one "paused": here it is suspended or not visible.
 void setSuspended(bool suspended);
 void setVisible(bool visible);
+/// Megler's screen saver covers the app's window whole (AppShell::updateCovered), or no longer does: to the app the screen
+/// went off and on again (paused and stopped, then started and resumed), as Android's after its own timeout. Telegram and
+/// Spotify left under the saver drew 37 frames a second for nobody, 1.1 to 1.2 of the HP Elite x3's four cores
+/// (0.1.0.889: "screen saver: ... Megler's process took ... 114% of one core").
+void setCovered(bool covered);
 void setFocused(bool focused);
+
+/// The application is in Windows' background (its EnteredBackground: minimized, or the screen off) or out of it again
+/// (LeavingBackground), said before an app runs too. It is the app's sound host's to know (AudioHost::setBackground): an
+/// app silent there has no sound output, so that Windows can suspend it.
+void setBackground(bool background);
+
+/// The app's media session plays or no longer does (player/MediaControls.cpp, on the UI thread): while it plays no extended
+/// execution session is held, Windows' background media playback keeping the app running (Session.cpp, gMediaPlays).
+void setMediaPlays(bool plays);
+
+/// The next run is another app's request's alone, with no window (player/PlayService.h): no sound output is made, no
+/// extended execution asked for, and the phone's devices are not offered to it. Before start().
+void setHeadless(bool headless);
 
 } // namespace megler::app::session

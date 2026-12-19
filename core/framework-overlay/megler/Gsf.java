@@ -174,6 +174,7 @@ public final class Gsf {
         PackageContext() { super(ContextImpl.app()); }
         @Override public String getPackageName() { return GooglePackages.GSF; }
         @Override public String getOpPackageName() { return getPackageName(); }
+        @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         @Override public ApplicationInfo getApplicationInfo() { return info.applicationInfo; }
         @Override public String getPackageCodePath() { return APK; }
         @Override public String getPackageResourcePath() { return APK; }

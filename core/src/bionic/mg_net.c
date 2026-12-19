@@ -19,9 +19,24 @@
  * on and connected to within the app (nothing outside it could be reached on
  * a phone anyway). Libraries make a pair as a wake-up channel, and libcore
  * makes one to stand in for a socket it closes under a blocked thread.
+ * Sockets of AF_NETLINK, NETLINK_ROUTE are this file's own as well: what the
+ * app sends Linux's kernel is answered into the socket's own queue (the lists
+ * of interfaces and of addresses, mg_netdb.c), and nothing is ever announced
+ * to the groups one may join.
  *
- * No ancillary data: what sendmsg is given beside the data is not sent, and
- * recvmsg returns none -- no descriptors pass over AF_UNIX.
+ * Descriptors pass over AF_UNIX (SCM_RIGHTS), as Linux passes them: sendmsg
+ * holds each one's open file (mg_fd_ref) at the place in what the other end
+ * has to read where the bytes or the message they came with begin, and the
+ * recvmsg that reads that place makes them descriptors of their own
+ * (mg_fd_install); a read never runs on past it into bytes that came with
+ * descriptors, nor takes them with bytes before them, so they come with the
+ * first byte of their message. What no control buffer has room for is closed
+ * and said (MSG_CTRUNC), as Linux does; plain read and recv close them too.
+ * Chrome's processes talk over Mojo's channels, socket pairs over which every
+ * shared memory region and every other channel passes as a descriptor; its
+ * child processes are scopes inside the app's process (megler.Processes), and
+ * without this nothing but the first message's bytes reached them. Other
+ * ancillary data (credentials) is not sent, and recvmsg returns none.
  */
 #include "mg_net.h"
 
@@ -38,6 +53,7 @@
 #define G_O_CLOEXEC 02000000
 
 #define G_SOL_SOCKET 1
+#define G_SOL_NETLINK 270
 #define G_SO_DEBUG 1
 #define G_SO_REUSEADDR 2
 #define G_SO_TYPE 3
@@ -146,6 +162,34 @@ typedef struct g_mmsghdr {
 
 enum { S_FRESH, S_LISTENING, S_CONNECTING, S_CONNECTED, S_FAILED };
 
+#define G_SCM_RIGHTS 1
+#define G_SCM_MAX_FD 253
+#define G_MSG_CTRUNC 0x8
+#define G_MSG_CMSG_CLOEXEC 0x40000000
+
+/*
+ * Descriptors one sendmsg passed (SCM_RIGHTS) to one of the app's own sockets, held until they are received (mg_fd_ref):
+ * `at` is where the bytes (a stream) or the message (the other types) they came with begin, counted as the socket's put_at.
+ */
+typedef struct gpass {
+    u64 at;
+    int n;
+    struct gpass *next;
+    void *refs[1];
+} gpass;
+
+/* A pass and those after it let go: their descriptors closed, as Linux closes the files of a message no one received. Never under the descriptors' lock. */
+static void pass_free(gpass *q)
+{
+    while (q) {
+        gpass *next = q->next;
+        int i;
+        for (i = 0; i < q->n; i++) mg_fd_let_go(q->refs[i]);
+        free(q);
+        q = next;
+    }
+}
+
 typedef struct gsock {
     int family, type, protocol;        /* Android's numbers; the protocol the type's own when 0 was asked */
     int state;                         /* S_*: of a stream or seqpacket socket */
@@ -180,6 +224,8 @@ typedef struct gsock {
     u32 rcap, rhead, rcount;
     u32 *msgs;                         /* datagram and seqpacket: the length of each message in the ring, a ring as well */
     u32 mcap, mhead, mcount;
+    u64 put_at, taken_at;              /* what was ever put into the ring and taken from it: a stream's bytes, the others' messages */
+    gpass *passes, *passes_tail;       /* descriptors sent with what is to be read, in the order sent (SCM_RIGHTS) */
     char *name;                        /* the name it is bound to: sun_path's bytes, an abstract one beginning with a NUL */
     u32 namelen;
     char *to;                          /* a datagram socket connected to a name: that name */
@@ -187,6 +233,9 @@ typedef struct gsock {
     struct gsock **queue;              /* listening: connections made and not yet accepted */
     int nqueue, backlog;
     struct gsock *next_bound;
+    /* AF_NETLINK, the app's own too: its answers are messages in the ring above. */
+    u32 nl_pid, nl_groups;             /* its port, which the kernel's answers carry, and the groups it was bound to */
+    bool nl_first;                     /* its port is the process's id, which the first such socket of a process gets */
 } gsock;
 
 static i32 sock_read(void *obj, void *buf, u32 n, bool nonblock);
@@ -373,7 +422,7 @@ static void first_connection_began(gsock *s, const mg_sockaddr *a)
  * and an app that stands still waits on one of them: a request sent and no answer, or nothing sent at all. A connection
  * whose counts have not changed is not said again. At most 64 connections are followed at once.
  */
-static mg_lock g_open_lock = MG_LOCK_INIT;
+static mg_lock g_open_lock = MG_LOCK_NAMED("the sockets' lock");
 static gsock *g_open[64];
 
 static void open_round(void)
@@ -721,7 +770,32 @@ static void msg_put(gsock *s, const u8 *p, u32 n)
     }
     s->msgs[(s->mhead + s->mcount) % s->mcap] = n;
     s->mcount++;
+    s->put_at++;
     ring_put(s, p, n);
+}
+
+/* Under the lock: descriptors sent with what is put into `p` next (put_at), now the socket's to hand out. */
+static void pass_attach(gsock *p, gpass **pass)
+{
+    gpass *q = pass ? *pass : NULL;
+    if (!q) return;
+    q->at = p->put_at;
+    q->next = NULL;
+    if (p->passes_tail) p->passes_tail->next = q;
+    else p->passes = q;
+    p->passes_tail = q;
+    *pass = NULL;
+}
+
+/* Under the lock: the first pass taken off the socket's list, for the reader. */
+static gpass *pass_take(gsock *s)
+{
+    gpass *q = s->passes;
+    if (!q) return NULL;
+    s->passes = q->next;
+    if (!s->passes) s->passes_tail = NULL;
+    q->next = NULL;
+    return q;
 }
 
 static gsock *find_bound(const char *name, u32 namelen)
@@ -762,7 +836,8 @@ static int local_wait(const gsock *s, u64 deadline, u64 timeo)
     return 0;
 }
 
-static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to, u32 tolen, bool nonblock)
+/* `pass`: descriptors sent with these bytes (SCM_RIGHTS), handed to the other end with the first of them that it is given; left for the caller to let go when none is. */
+static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to, u32 tolen, bool nonblock, gpass **pass)
 {
     u64 deadline = deadline_of(s->sndtimeo);
     u32 done = 0;
@@ -803,6 +878,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 break;
             }
             if (local_room(p) >= n || !p->rcount) {
+                pass_attach(p, pass);
                 msg_put(p, buf, n);
                 done = n;
                 mg_fd_notify_locked();
@@ -811,7 +887,9 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
         } else {
             u32 room = local_room(p), take = n - done < room ? n - done : room;
             if (take) {
+                if (!done) pass_attach(p, pass);
                 ring_put(p, buf + done, take);
+                p->put_at += take;
                 done += take;
                 mg_fd_notify_locked();
             }
@@ -830,7 +908,12 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
     return e ? fail(e) : (i32)done;
 }
 
-static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonblock)
+/*
+ * `got`: descriptors that came with what is read (SCM_RIGHTS), the caller's to install or let go. A read begins with the
+ * bytes they came with or stops before them, so they arrive with the first byte of their message, and the bytes before
+ * them in an earlier read, as Linux never merges a message that carries descriptors with the data ahead of it.
+ */
+static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonblock, gpass **got)
 {
     u64 deadline = deadline_of(s->rcvtimeo);
     u32 done = 0;
@@ -844,10 +927,23 @@ static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonbl
             break;
         }
         if (s->type == G_SOCK_STREAM && s->rcount) {
-            u32 take = n - done < s->rcount ? n - done : s->rcount;
+            u32 avail = s->rcount, take;
+            bool bounded;
+            gpass *q = s->passes;
+            if (q && q->at <= s->taken_at) {
+                if (done) break;                         /* (not read together with the bytes before them) */
+                if (!peek) *got = pass_take(s);
+                q = s->passes;
+                if (q && q->at <= s->taken_at) q = q->next;
+            }
+            if (q && q->at > s->taken_at && q->at - s->taken_at < avail) avail = (u32)(q->at - s->taken_at);
+            bounded = avail < s->rcount;
+            take = n - done < avail ? n - done : avail;
             ring_take(s, buf + done, take, !peek);
             done += take;
+            if (!peek) s->taken_at += take;
             if (!peek) mg_fd_notify_locked();
+            if (bounded && take == avail) break;          /* descriptors come with what follows */
             if (!all || done == n) break;
             continue;
         }
@@ -855,13 +951,16 @@ static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonbl
             u32 len = s->msgs[s->mhead], take = n < len ? n : len;
             ring_take(s, buf, take, false);
             if (!peek) {
+                if (s->passes && s->passes->at <= s->taken_at) *got = pass_take(s);
                 ring_take(s, NULL, len, true);
                 s->mhead = (s->mhead + 1) % s->mcap;
                 s->mcount--;
+                s->taken_at++;
                 mg_fd_notify_locked();
             }
             if (take < len && said) *said = 1;
-            done = take;
+            /* (MSG_TRUNC on a netlink socket: how long the datagram is, which is how a reader sizes its buffer, with MSG_PEEK.) */
+            done = (flags & G_MSG_TRUNC) && s->family == G_AF_NETLINK ? len : take;
             break;
         }
         if (s->peer_done || s->shut_rd) break;          /* the end */
@@ -886,8 +985,12 @@ static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonbl
 static void local_close(gsock *s)
 {
     gsock **at;
+    gpass *dropped;
     int i;
     mg_fd_lock();
+    /* (What was sent to it and never read: closed once the lock is let go, as closing a socket may take it.) */
+    dropped = s->passes;
+    s->passes = s->passes_tail = NULL;
     if (s->peer) {
         s->peer->peer = NULL;
         s->peer->peer_done = s->peer->peer_closed = true;
@@ -904,6 +1007,10 @@ static void local_close(gsock *s)
             q->peer->peer = NULL;
             q->peer->peer_done = q->peer->peer_closed = true;
         }
+        if (q->passes) {
+            q->passes_tail->next = dropped;
+            dropped = q->passes;
+        }
         free(q->rbuf);
         free(q->msgs);
         free(q->name);
@@ -911,6 +1018,7 @@ static void local_close(gsock *s)
     }
     mg_fd_notify_locked();
     mg_fd_unlock();
+    pass_free(dropped);
     free(s->queue);
     free(s->rbuf);
     free(s->msgs);
@@ -1028,6 +1136,94 @@ static int local_connect(gsock *s, const void *sa, u32 len, bool nonblock)
     return e;
 }
 
+/* --------------------------------------- the app's own sockets: AF_NETLINK
+ *
+ * NETLINK_ROUTE alone. The other end is Linux's kernel, which here is
+ * mg_net_rtnetlink (mg_netdb.c): what is sent is answered at once, datagram
+ * by datagram, into the socket's own messages, and reading, poll and closing
+ * are those of the sockets above.
+ */
+
+static volatile i32 g_nl_first;        /* a socket has the process's id for its port */
+static volatile i32 g_nl_ports;        /* how many were given another */
+
+static gsock *netlink_new(int kind, int protocol)
+{
+    gsock *s = sock_new(G_AF_NETLINK, kind, protocol);
+    s->state = S_CONNECTED;
+    /*
+     * Its port, which Linux gives at bind or at the first send: the process's id (getpid() is 4242 here) for the first such
+     * socket a process has, and a negative number of the kernel's choosing for another beside it. Code compares the port of
+     * an answer with getpid(), or with what getsockname says.
+     */
+    s->nl_first = !mg_atomic_xchg(&g_nl_first, 1);
+    s->nl_pid = s->nl_first ? 4242u : (u32)-4096 - (u32)mg_atomic_add(&g_nl_ports, 1);
+    return s;
+}
+
+/* A struct sockaddr_nl: the family, two bytes of nothing, the port and the groups. 0, or the errno. */
+static int netlink_addr(const void *sa, u32 len, u32 *pid, u32 *groups)
+{
+    if (!sa) return GE_FAULT;
+    if (len < 12 || mg_rd16(sa) != G_AF_NETLINK) return GE_INVAL;
+    *pid = mg_rd32((const u8 *)sa + 4);
+    *groups = mg_rd32((const u8 *)sa + 8);
+    return 0;
+}
+
+static void give_netlink_name(u32 pid, u32 groups, void *out, u32 *len)
+{
+    u8 buf[12];
+    memset(buf, 0, sizeof(buf));
+    mg_wr16(buf, G_AF_NETLINK);
+    mg_wr32(buf + 4, pid);
+    mg_wr32(buf + 8, groups);
+    mg_net_give(buf, sizeof(buf), out, len);
+}
+
+/* A datagram of the kernel's answer: one more message to read. Takes the lock. */
+static void netlink_put(void *to, const u8 *msg, u32 len)
+{
+    gsock *s = (gsock *)to;
+    mg_fd_lock();
+    msg_put(s, msg, len);
+    mg_fd_notify_locked();
+    mg_fd_unlock();
+}
+
+/* What is sent goes to the kernel, whose port is 0; another port, or a group, is not an app's to send to (EPERM). */
+static i32 netlink_send(gsock *s, const u8 *buf, u32 n, const void *to, u32 tolen)
+{
+    u32 pid = 0, groups = 0;
+    int e;
+    if (to && (e = netlink_addr(to, tolen, &pid, &groups)) != 0) return fail(e);
+    if (pid || groups) return fail(GE_PERM);
+    mg_net_rtnetlink(buf, n, s->nl_pid, netlink_put, s);
+    return (i32)n;
+}
+
+/* bind: a port of the app's choosing is taken as it is, and 0 leaves the one the socket has. The groups are kept and said back; nothing is ever announced to them. */
+static int netlink_bind(gsock *s, const void *sa, u32 len)
+{
+    u32 pid = 0, groups = 0;
+    int e = netlink_addr(sa, len, &pid, &groups);
+    if (e) return e;
+    if (pid) s->nl_pid = pid;
+    s->nl_groups = groups;
+    return 0;
+}
+
+/* connect: to the kernel alone, or to AF_UNSPEC, which is no peer. */
+static int netlink_connect(const void *sa, u32 len)
+{
+    u32 pid = 0, groups = 0;
+    int e;
+    if (!sa) return GE_FAULT;
+    if (len >= 2 && mg_rd16(sa) == G_AF_UNSPEC) return 0;
+    if ((e = netlink_addr(sa, len, &pid, &groups)) != 0) return e;
+    return pid || groups ? GE_PERM : 0;
+}
+
 /* ----------------------------------------------- the host's sockets: waiting */
 
 /*
@@ -1133,15 +1329,17 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
 
 /* ------------------------------------------------------------- send, recv */
 
-static i32 send_any(gsock *s, const void *buf, u32 n, int flags, const void *to, u32 tolen, bool nonblock)
+/* `pass`: descriptors sent with the bytes (SCM_RIGHTS, an AF_UNIX socket's alone), NULL once the other end has them. */
+static i32 send_any(gsock *s, const void *buf, u32 n, int flags, const void *to, u32 tolen, bool nonblock, gpass **pass)
 {
     mg_sockaddr a;
     int e;
     if (!s->host) {
         const char *name = NULL;
         u32 namelen = 0;
+        if (s->family == G_AF_NETLINK) return netlink_send(s, (const u8 *)buf, n, to, tolen);
         if (to && (e = local_name_of(to, tolen, &name, &namelen)) != 0) return fail(e);
-        return local_send(s, (const u8 *)buf, n, flags, name, namelen, nonblock);
+        return local_send(s, (const u8 *)buf, n, flags, name, namelen, nonblock, pass);
     }
     if (to && s->type == G_SOCK_STREAM) to = NULL;    /* (Linux ignores an address given to a connected stream) */
     if (to) {
@@ -1154,8 +1352,11 @@ static i32 send_any(gsock *s, const void *buf, u32 n, int flags, const void *to,
     }
 }
 
-/* `from`, `fromlen`: where the sender's address goes; a stream has none to say (length 0). `said`: 1 when a message was cut short. */
-static i32 recv_any(gsock *s, void *buf, u32 n, int flags, void *from, u32 *fromlen, int *said, bool nonblock)
+/*
+ * `from`, `fromlen`: where the sender's address goes; a stream has none to say (length 0). `said`: 1 when a message was cut
+ * short. `got`: descriptors that came with what was read (SCM_RIGHTS), the caller's; with none to take them, they are closed.
+ */
+static i32 recv_any(gsock *s, void *buf, u32 n, int flags, void *from, u32 *fromlen, int *said, bool nonblock, gpass **got)
 {
     mg_sockaddr a;
     int cut = 0;
@@ -1170,9 +1371,12 @@ static i32 recv_any(gsock *s, void *buf, u32 n, int flags, void *from, u32 *from
      */
     if (flags & G_MSG_ERRQUEUE) return fail(GE_AGAIN);
     if (!s->host) {
-        r = local_recv(s, (u8 *)buf, n, flags, &cut, nonblock);
+        gpass *own = NULL;
+        r = local_recv(s, (u8 *)buf, n, flags, &cut, nonblock, got ? got : &own);
+        pass_free(own);
         if (r >= 0 && from && fromlen) {
             if (s->type == G_SOCK_STREAM) *fromlen = 0;
+            else if (s->family == G_AF_NETLINK) give_netlink_name(0, 0, from, fromlen);    /* (the kernel) */
             else give_local_name(NULL, 0, from, fromlen);
         }
     } else {
@@ -1187,8 +1391,8 @@ static i32 recv_any(gsock *s, void *buf, u32 n, int flags, void *from, u32 *from
     return r;
 }
 
-static i32 sock_read(void *obj, void *buf, u32 n, bool nonblock) { return recv_any((gsock *)obj, buf, n, 0, NULL, NULL, NULL, nonblock); }
-static i32 sock_write(void *obj, const void *buf, u32 n, bool nonblock) { return send_any((gsock *)obj, buf, n, 0, NULL, 0, nonblock); }
+static i32 sock_read(void *obj, void *buf, u32 n, bool nonblock) { return recv_any((gsock *)obj, buf, n, 0, NULL, NULL, NULL, nonblock, NULL); }
+static i32 sock_write(void *obj, const void *buf, u32 n, bool nonblock) { return send_any((gsock *)obj, buf, n, 0, NULL, 0, nonblock, NULL); }
 
 #define HOLD_OR_FAIL(fd, s, held, nonblock, fail_value) \
     void *held;                                         \
@@ -1201,7 +1405,7 @@ static gssize g_sendto(int fd, const void *buf, size_t n, int flags, const void 
 {
     i32 r;
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
-    r = send_any(s, buf, mg_rw_count(n), flags, to, tolen, nonblock);
+    r = send_any(s, buf, mg_rw_count(n), flags, to, tolen, nonblock, NULL);
     mg_fd_moved(held);
     mg_fd_let_go(held);
     return r;
@@ -1213,7 +1417,7 @@ static gssize g_recvfrom(int fd, void *buf, size_t n, int flags, void *from, u32
 {
     i32 r;
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
-    r = recv_any(s, buf, mg_rw_count(n), flags, from, fromlen, NULL, nonblock);
+    r = recv_any(s, buf, mg_rw_count(n), flags, from, fromlen, NULL, nonblock, NULL);
     mg_fd_moved(held);
     mg_fd_let_go(held);
     return r;
@@ -1241,15 +1445,94 @@ static u32 iov_total(const g_msghdr *m)
     return total;
 }
 
+/*
+ * A struct cmsghdr is a size_t length and two ints (12 bytes in 32-bit Android, 16 in 64-bit), and each message is aligned
+ * to a long, as CMSG_ALIGN aligns it; its data begins after the header so aligned (CMSG_DATA).
+ */
+typedef struct g_cmsghdr {
+    size_t len;
+    int level, type;
+} g_cmsghdr;
+#define G_CMSG_ALIGN(n) (((n) + sizeof(gulong) - 1) & ~(sizeof(gulong) - 1))
+#define G_CMSG_HDR G_CMSG_ALIGN(sizeof(g_cmsghdr))
+
+/*
+ * The descriptors of a sendmsg's SCM_RIGHTS messages, held (mg_fd_ref) to go with its bytes: 0 and *out NULL when it has
+ * none, else an errno -- EBADF for one that is not open, EINVAL for more than Linux takes at once (253) or a message whose
+ * length runs past the control data. Other control messages (credentials) are not sent.
+ */
+static int pass_of(const g_msghdr *m, gpass **out)
+{
+    const u8 *control = (const u8 *)m->control, *at = control;
+    size_t left = m->controllen;
+    int total = 0, k, e = 0;
+    gpass *q = NULL;
+    *out = NULL;
+    if (!control) return left ? GE_FAULT : 0;
+    /* Counted first, then held. */
+    while (left >= sizeof(g_cmsghdr)) {
+        const g_cmsghdr *c = (const g_cmsghdr *)at;
+        size_t step;
+        if (c->len < sizeof(g_cmsghdr) || c->len > left) return GE_INVAL;
+        if (c->level == G_SOL_SOCKET && c->type == G_SCM_RIGHTS) total += (int)((c->len - G_CMSG_HDR) / sizeof(int));
+        else mg_note_once("network: sendmsg was given ancillary data other than descriptors (level %d, type %d); it is not sent", c->level, c->type);
+        step = G_CMSG_ALIGN(c->len);
+        if (step >= left) break;
+        at += step;
+        left -= step;
+    }
+    if (!total) return 0;
+    if (total > G_SCM_MAX_FD) return GE_INVAL;
+    q = (gpass *)mg_alloc(sizeof(gpass) + sizeof(void *) * (size_t)(total - 1));
+    at = control;
+    left = m->controllen;
+    while (left >= sizeof(g_cmsghdr) && !e) {
+        const g_cmsghdr *c = (const g_cmsghdr *)at;
+        size_t step;
+        if (c->level == G_SOL_SOCKET && c->type == G_SCM_RIGHTS) {
+            const u8 *fds = at + G_CMSG_HDR;
+            int n = (int)((c->len - G_CMSG_HDR) / sizeof(int));
+            for (k = 0; k < n && q->n < total; k++) {
+                int fd;
+                memcpy(&fd, fds + k * sizeof(int), sizeof(int));
+                if (!(q->refs[q->n] = mg_fd_ref(fd))) {
+                    e = GE_BADF;
+                    break;
+                }
+                q->n++;
+            }
+        }
+        step = G_CMSG_ALIGN(c->len);
+        if (step >= left) break;
+        at += step;
+        left -= step;
+    }
+    if (e) {
+        pass_free(q);
+        return e;
+    }
+    *out = q;
+    return 0;
+}
+
 static i32 sendmsg_held(gsock *s, const g_msghdr *m, int flags, bool nonblock)
 {
     u32 total, at = 0;
     size_t i;
     u8 *all;
+    gpass *pass = NULL;
     i32 r;
+    int e;
     if (!m || (m->iovlen && !m->iov)) return fail(GE_FAULT);
-    if (m->controllen) mg_note_once("network: sendmsg was given ancillary data (descriptors or credentials); it is not sent");
-    if (m->iovlen == 1) return send_any(s, m->iov[0].base, (u32)m->iov[0].len, flags, m->name, m->namelen, nonblock);
+    if (m->controllen) {
+        if (s->host || s->family != G_AF_UNIX) mg_note_once("network: sendmsg was given ancillary data on a socket that is not the app's own (AF_UNIX); it is not sent");
+        else if ((e = pass_of(m, &pass)) != 0) return fail(e);
+    }
+    if (m->iovlen == 1) {
+        r = send_any(s, m->iov[0].base, (u32)m->iov[0].len, flags, m->name, m->namelen, nonblock, &pass);
+        pass_free(pass);
+        return r;
+    }
     /* Several pieces are one message (and one write): gathered first. */
     total = iov_total(m);
     all = (u8 *)mg_alloc(total ? total : 1);
@@ -1257,9 +1540,43 @@ static i32 sendmsg_held(gsock *s, const g_msghdr *m, int flags, bool nonblock)
         memcpy(all + at, m->iov[i].base, m->iov[i].len);
         at += (u32)m->iov[i].len;
     }
-    r = send_any(s, all, total, flags, m->name, m->namelen, nonblock);
+    r = send_any(s, all, total, flags, m->name, m->namelen, nonblock, &pass);
     free(all);
+    pass_free(pass);
     return r;
+}
+
+/*
+ * Descriptors received: made the reader's own (mg_fd_install) in one SCM_RIGHTS message of its control buffer, as many as it
+ * has room for; the rest closed and MSG_CTRUNC said, as Linux does. msg_controllen says what was written.
+ */
+static void pass_give(g_msghdr *m, gpass *q, int flags)
+{
+    size_t room = m->control ? m->controllen : 0, len;
+    int fit = room >= G_CMSG_HDR ? (int)((room - G_CMSG_HDR) / sizeof(int)) : 0, k, given = 0;
+    u8 *fds = (u8 *)m->control + G_CMSG_HDR;
+    if (fit > q->n) fit = q->n;
+    for (k = 0; k < fit; k++) {
+        int fd = mg_fd_install(q->refs[k], (flags & G_MSG_CMSG_CLOEXEC) != 0);
+        if (fd < 0) break;
+        q->refs[k] = NULL;
+        memcpy(fds + given * sizeof(int), &fd, sizeof(int));
+        given++;
+    }
+    for (k = 0; k < q->n; k++)
+        if (q->refs[k]) mg_fd_let_go(q->refs[k]);
+    if (given) {
+        g_cmsghdr *c = (g_cmsghdr *)m->control;
+        c->len = G_CMSG_HDR + (size_t)given * sizeof(int);
+        c->level = G_SOL_SOCKET;
+        c->type = G_SCM_RIGHTS;
+        len = G_CMSG_ALIGN(c->len);
+        m->controllen = len < room ? len : room;
+    } else {
+        m->controllen = 0;
+    }
+    if (given < q->n) m->flags |= G_MSG_CTRUNC;
+    free(q);
 }
 
 static i32 recvmsg_held(gsock *s, g_msghdr *m, int flags, bool nonblock)
@@ -1268,12 +1585,13 @@ static i32 recvmsg_held(gsock *s, g_msghdr *m, int flags, bool nonblock)
     size_t i;
     int said = 0;
     u8 *all;
+    gpass *got = NULL;
     i32 r;
     if (!m || (m->iovlen && !m->iov)) return fail(GE_FAULT);
     fromlen = m->namelen;
     total = iov_total(m);
     all = m->iovlen == 1 ? (u8 *)m->iov[0].base : (u8 *)mg_alloc(total ? total : 1);
-    r = recv_any(s, all, total, flags, m->name, m->name ? &fromlen : NULL, &said, nonblock);
+    r = recv_any(s, all, total, flags, m->name, m->name ? &fromlen : NULL, &said, nonblock, &got);
     if (r >= 0) {
         if (m->iovlen != 1) {
             for (i = 0; i < m->iovlen && at < (u32)r; i++) {
@@ -1283,8 +1601,11 @@ static i32 recvmsg_held(gsock *s, g_msghdr *m, int flags, bool nonblock)
             }
         }
         m->namelen = m->name ? fromlen : 0;
-        m->controllen = 0;
         m->flags = said ? G_MSG_TRUNC : 0;
+        if (got) pass_give(m, got, flags);
+        else m->controllen = 0;
+    } else {
+        pass_free(got);
     }
     if (m->iovlen != 1) free(all);
     return r;
@@ -1365,9 +1686,16 @@ static int g_socket(int domain, int type, int protocol)
         if (!h) return fail(gerr(err));
         s = sock_new(domain, kind, protocol ? protocol : kind == G_SOCK_STREAM ? G_IPPROTO_TCP : kind == G_SOCK_DGRAM ? G_IPPROTO_UDP : 0);
         s->host = h;
+    } else if (domain == G_AF_NETLINK) {
+        /* SOCK_RAW and SOCK_DGRAM are one thing here, as on Linux. NETLINK_ROUTE (0) alone: the other protocols are the system's, which Android's policy refuses an app. */
+        if (kind != G_SOCK_RAW && kind != G_SOCK_DGRAM) return fail(GE_SOCKTNOSUPPORT);
+        if (protocol) {
+            mg_note_once("network: an AF_NETLINK socket of protocol %d was asked for; NETLINK_ROUTE alone is an app's, and the app is told so (EACCES)", protocol);
+            return fail(GE_ACCES);
+        }
+        mg_note_once("network: a socket of AF_NETLINK, NETLINK_ROUTE: the app asks Linux's kernel itself for the interfaces and their addresses, and is answered from the host's list");
+        return sock_register(netlink_new(kind, protocol), flags);
     } else {
-        if (domain == G_AF_NETLINK)
-            mg_note_once("network: an AF_NETLINK socket was asked for (Linux's kernel telling of routes and addresses); there is none here, and the app is told so (EAFNOSUPPORT)");
         return fail(domain == G_AF_PACKET ? GE_PERM : GE_AFNOSUPPORT);
     }
     fd = sock_register(s, flags);
@@ -1411,7 +1739,7 @@ static int g_bind(int fd, const void *sa, u32 len)
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
     (void)nonblock;
     if (!s->host) {
-        e = local_bind(s, sa, len);
+        e = s->family == G_AF_NETLINK ? netlink_bind(s, sa, len) : local_bind(s, sa, len);
     } else if ((e = mg_net_sockaddr_in(sa, len, &a)) == 0) {
         /* AF_UNSPEC with the wildcard address is taken as AF_INET's by an IPv4 socket, as Linux does for old code. */
         if (!a.family && s->family == G_AF_INET && !mg_rd32(a.addr)) a.family = MG_AF_INET;
@@ -1510,7 +1838,7 @@ static int g_connect(int fd, const void *sa, u32 len)
     int e = 0, err = 0;
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
     if (!s->host) {
-        e = local_connect(s, sa, len, nonblock);
+        e = s->family == G_AF_NETLINK ? netlink_connect(sa, len) : local_connect(s, sa, len, nonblock);
         mg_fd_let_go(held);
         return e ? fail(e) : 0;
     }
@@ -1614,6 +1942,8 @@ static int g_shutdown(int fd, int how)
     return e ? fail(e) : 0;
 }
 
+int mg_net_shutdown_fd(int fd) { return g_shutdown(fd, 2); }
+
 static int name_of(int fd, void *addr, u32 *len, bool peer)
 {
     mg_sockaddr a;
@@ -1622,6 +1952,10 @@ static int name_of(int fd, void *addr, u32 *len, bool peer)
     (void)nonblock;
     if (!addr || !len) {
         e = GE_FAULT;
+    } else if (s->family == G_AF_NETLINK) {
+        /* Its own port and groups; the other end is the kernel, port 0. */
+        if (peer) give_netlink_name(0, 0, addr, len);
+        else give_netlink_name(s->nl_pid, s->nl_groups, addr, len);
     } else if (!s->host) {
         mg_fd_lock();
         if (!peer) give_local_name(s->name, s->namelen, addr, len);
@@ -1775,7 +2109,8 @@ static int setsockopt_held(gsock *s, int level, int name, const void *val, u32 l
                 return 0;
             }
             return set_host(s, MG_SO_SNDBUF, v, "SO_SNDBUF");
-        case G_SO_REUSEPORT: return quietly("SO_REUSEPORT");
+        /* (Linux's sharing of a port: Windows' SO_REUSEADDR for datagrams, kept for a stream, mg_sock_set; issue #90.) */
+        case G_SO_REUSEPORT: return local ? 0 : set_host(s, MG_SO_REUSEPORT, v != 0, "SO_REUSEPORT");
         case G_SO_PRIORITY: return quietly("SO_PRIORITY");
         case G_SO_MARK: return quietly("SO_MARK");
         case G_SO_BINDTODEVICE: return quietly("SO_BINDTODEVICE");
@@ -1785,6 +2120,8 @@ static int setsockopt_held(gsock *s, int level, int name, const void *val, u32 l
         default: return GE_NOPROTOOPT;
         }
     }
+    /* (SOL_NETLINK: joining a group, NETLINK_NO_ENOBUFS and the like are taken and change nothing.) */
+    if (s->family == G_AF_NETLINK) return level == G_SOL_NETLINK ? 0 : GE_NOPROTOOPT;
     if (local) return GE_OPNOTSUPP;
     if (level == G_IPPROTO_TCP) {
         if (s->type != G_SOCK_STREAM) return GE_NOPROTOOPT;
@@ -1956,10 +2293,14 @@ static int getsockopt_held(gsock *s, int level, int name, void *val, u32 *len)
             return give_int(v != 0, val, len);
         }
         case G_SO_RCVLOWAT: case G_SO_SNDLOWAT: return give_int(1, val, len);
-        case G_SO_PRIORITY: case G_SO_MARK: case G_SO_REUSEPORT: case G_SO_PASSCRED: case G_SO_TIMESTAMP: case G_SO_DEBUG: return give_int(0, val, len);
+        case G_SO_REUSEPORT:
+            if (local || get_host(s, MG_SO_REUSEPORT, &v) != 0) v = 0;
+            return give_int(v != 0, val, len);
+        case G_SO_PRIORITY: case G_SO_MARK: case G_SO_PASSCRED: case G_SO_TIMESTAMP: case G_SO_DEBUG: return give_int(0, val, len);
         default: return GE_NOPROTOOPT;
         }
     }
+    if (s->family == G_AF_NETLINK) return level == G_SOL_NETLINK ? give_int(0, val, len) : GE_NOPROTOOPT;
     if (local) return GE_OPNOTSUPP;
     if (level == G_IPPROTO_TCP) {
         int option, *kept, fallback;
@@ -2067,6 +2408,7 @@ static void sock_close(void *obj)
     gsock *s = (gsock *)obj;
     /* (A first connection closed before anyone learnt how it went is not said: the next one is.) */
     if (s->first) mg_atomic_xchg(&g_first_connection, 0);
+    if (s->nl_first) mg_atomic_xchg(&g_nl_first, 0);       /* (the process's id is the next netlink socket's port again) */
     io_said(s);
     if (s->host) mg_sock_close(s->host);
     else local_close(s);
@@ -2092,16 +2434,7 @@ static int sock_ioctl(void *obj, unsigned request, void *arg)
     return fail(GE_NOTTY);
 }
 
-/*
- * CMSG_NXTHDR, which bionic's header makes a call: the control message after `c` in the message's control data, or NULL.
- * A struct cmsghdr is a size_t length and two ints (12 bytes in 32-bit Android, 16 in 64-bit), and each message is
- * aligned to a long, as CMSG_ALIGN aligns it.
- */
-typedef struct g_cmsghdr {
-    size_t len;
-    int level, type;
-} g_cmsghdr;
-#define G_CMSG_ALIGN(n) (((n) + sizeof(gulong) - 1) & ~(sizeof(gulong) - 1))
+/* CMSG_NXTHDR, which bionic's header makes a call: the control message after `c` in the message's control data, or NULL (g_cmsghdr above). */
 
 static g_cmsghdr *g_cmsg_nxthdr(const g_msghdr *msg, g_cmsghdr *c)
 {

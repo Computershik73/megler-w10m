@@ -50,6 +50,19 @@ public final class Bitmap implements android.os.Parcelable {
         if (n == 0) throw new OutOfMemoryError("Bitmap " + w + "x" + h);
         return new Bitmap(n, w, h, c, true);
     }
+    /**
+     * A bitmap of what a hardware buffer holds now (android.hardware.HardwareBuffer.meglerCopyTo): immutable, as Android's of a
+     * buffer is; null for a buffer closed, or one whose pixels cannot be read. Android's shares the buffer; this one is a copy,
+     * which is the same while the buffer is not drawn into again -- Office's airspace.Image wraps a buffer it locked for reading
+     * (issue #75).
+     */
+    public static Bitmap wrapHardwareBuffer(android.hardware.HardwareBuffer buffer, ColorSpace space) {
+        if (buffer == null || buffer.isClosed()) return null;
+        Bitmap b = createBitmap(buffer.getWidth(), buffer.getHeight(), Config.ARGB_8888);
+        if (!buffer.meglerCopyTo(b)) { b.recycle(); return null; }
+        b.mMutable = false;
+        return b;
+    }
     public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha) { Bitmap b = createBitmap(w, h, c); b.mHasAlpha = hasAlpha; return b; }
     public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c) { return createBitmap(w, h, c); }
     public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha, ColorSpace cs) { return createBitmap(w, h, c, hasAlpha); }
@@ -333,7 +346,6 @@ public final class Bitmap implements android.os.Parcelable {
     public static void dumpAll(java.lang.String p0) {}
     public static int scaleFromDensity(int p0, int p1, int p2) { return 0; }
     public static void setDefaultDensity(int p0) {}
-    public static android.graphics.Bitmap wrapHardwareBuffer(android.hardware.HardwareBuffer p0, android.graphics.ColorSpace p1) { return null; }
     public android.graphics.Bitmap createAshmemBitmap() { return this; }
     public android.graphics.Color getColor(int p0, int p1) { return null; }
     public android.graphics.Gainmap getGainmap() { return (android.graphics.Gainmap) megler.Fill.get(meglerFill, "Gainmap"); }

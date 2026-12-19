@@ -494,6 +494,14 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     private static final int[] StateSet_NOTHING = new int[0];
     void positionSelector(View sel) { mSelectorRect.set(sel.getLeft(), sel.getTop(), sel.getRight(), sel.getBottom()); if (sel instanceof SelectionBoundsAdjuster) ((SelectionBoundsAdjuster) sel).adjustListItemSelectionBounds(mSelectorRect); if (mSelector != null) mSelector.setBounds(mSelectorRect); }
+    /** A mouse's wheel scrolls the list (Megler: as Android's AbsListView, its vertical scroll factor a notch). */
+    @Override public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_SCROLL && ev.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            final int delta = Math.round(ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor());
+            if (delta != 0 && !trackMotionScroll(delta, delta)) return true;
+        }
+        return super.onGenericMotionEvent(ev);
+    }
     @Override public boolean onTouchEvent(MotionEvent ev) {
         if (!isEnabled()) return isClickable() || isLongClickable();
         if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();

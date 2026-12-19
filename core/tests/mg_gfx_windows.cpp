@@ -58,6 +58,13 @@ ID3D11Texture2D* windowTarget(void*, int width, int height) {
 
 void windowShow(void*) { g_window.shown++; }
 
+/// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
+/// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
+ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
+    *age = 0;
+    return windowTarget(user, width, height);
+}
+
 /// What the window shows, top row first, read through a staging copy under
 /// Direct2D's lock on the device, as WindowHost uses the device's context.
 bool readWindow(std::vector<uint32_t>& out) {
@@ -151,7 +158,9 @@ void mg_gfx_windows_lose_device(void) { megler::app::GfxHost::shared().loseDevic
 /// ANGLE's, a texture of it shared by handle for a GL surface, its rows
 /// bottom first as OpenGL's are. The frame shows where the views leave a
 /// hole, the right way up, under what the views have there; a new frame is
-/// shown without the views being shown again; a layer taken away leaves the
+/// shown without the views being shown again, and so is one of the surface
+/// made again at another size (another texture, another handle) and the
+/// first surface's after it; a layer taken away leaves the
 /// views alone; a layer over the views is over them, its premultiplied alpha
 /// kept where it is translucent; nothing is read back. Twice: the texture shared plainly, and
 /// shared with a keyed mutex, as gecko-w10m's ANGLE shares every pbuffer --
@@ -279,6 +288,86 @@ int mg_gfx_windows_check_gl(const megler_gfx_host* h, void (*line)(const char* t
             // Handed over, the mutex is there to be taken back at once: the shell gave it back after its copy.
             check(mutex->AcquireSync(0, 0) == S_OK, "the shell kept the surface's keyed mutex");
             mutex->ReleaseSync(0);
+        }
+        // The surface made again at another size, as a GLSurfaceView's is when its view grows (another pbuffer, another
+        // handle; a libGDX game's surface grew after its first frames, issue #26): its frames, magenta, are shown in the
+        // layer's place, scaled to it; and then the first surface's again, as they come.
+        {
+            const int sw = 16, sh = 12;
+            std::vector<uint32_t> magenta(size_t(sw) * sh, 0xFFFF00FFu);
+            D3D11_TEXTURE2D_DESC sd = td;
+            sd.Width = UINT(sw);
+            sd.Height = UINT(sh);
+            ID3D11Texture2D* other = nullptr;
+            IDXGIResource* otherResource = nullptr;
+            IDXGIKeyedMutex* otherMutex = nullptr;
+            HANDLE otherHandle = nullptr;
+            const bool made = SUCCEEDED(angle->CreateTexture2D(&sd, nullptr, &other)) &&
+                              SUCCEEDED(other->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(&otherResource))) &&
+                              SUCCEEDED(otherResource->GetSharedHandle(&otherHandle)) &&
+                              (!keyed || SUCCEEDED(other->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(&otherMutex))));
+            check(made, "no second shared texture of another size");
+            if (made) {
+                // (As draw() does: the picture finished on "ANGLE's" device before it is handed over.)
+                if (otherMutex) otherMutex->AcquireSync(0, INFINITE);
+                angleContext->UpdateSubresource(other, 0, nullptr, magenta.data(), UINT(sw * 4), 0);
+                D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+                ID3D11Query* done = nullptr;
+                if (SUCCEEDED(angle->CreateQuery(&qd, &done))) {
+                    angleContext->End(done);
+                    angleContext->Flush();
+                    while (angleContext->GetData(done, nullptr, 0, 0) == S_FALSE) SwitchToThread();
+                    done->Release();
+                }
+                if (otherMutex) otherMutex->ReleaseSync(0);
+                check(h->gl_frame(h->user, 0, otherHandle, sw, sh) && readWindow(shown) && shown.size() == memory.size() &&
+                          (shown[10 * w + 20] & 0x00FFFFFFu) == 0x00FF00FFu && (shown[30 * w + 20] & 0x00FFFFFFu) == 0x00FF00FFu &&
+                          (shown[2 * w + 2] | 0xFF000000u) == 0xFFFFFFFFu,
+                      "a frame of a surface made again at another size is not shown in the layer's place");
+                draw();
+                check(h->gl_frame(h->user, 0, handle, fw, fh) && readWindow(shown) && shown.size() == memory.size() &&
+                          (shown[10 * w + 20] & 0x00FFFFFFu) == 0x0000FF00u,
+                      "the first surface's frame is not shown again after one of another size");
+            }
+            if (otherMutex) otherMutex->Release();
+            if (otherResource) otherResource->Release();
+            if (other) other->Release();
+        }
+        // Frames of one surface from three textures in turn, shared plainly, as the core's ring hands Mesa's (mg_java_gl.c,
+        // ring_frame): each shown as it comes; and the copy out of a texture that came again before (in turn), not waited for
+        // as it was made, is waited for at the next frame -- the core gives the GL thread the texture it came out of to draw
+        // into as gl_frame returns. Not with a keyed mutex, which no ring has.
+        if (!keyed) {
+            const uint32_t colours[2] = {0xFFFF0000u, 0xFF0000FFu};
+            ID3D11Texture2D* turn[2] = {};
+            HANDLE turnHandle[2] = {};
+            bool made = true;
+            for (int i = 0; i < 2 && made; i++) {
+                IDXGIResource* r = nullptr;
+                std::vector<uint32_t> fill(size_t(fw) * fh, colours[i]);
+                D3D11_SUBRESOURCE_DATA data = {fill.data(), UINT(fw * 4), 0};
+                made = SUCCEEDED(angle->CreateTexture2D(&td, &data, &turn[i])) && SUCCEEDED(turn[i]->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(&r))) &&
+                       SUCCEEDED(r->GetSharedHandle(&turnHandle[i]));
+                if (r) r->Release();
+            }
+            check(made, "no textures for frames in turn");
+            if (made) {
+                angleContext->Flush();
+                // The surface's own texture (green now), then the two others: each new to the layer, its copy waited for as made.
+                const HANDLE order[5] = {turnHandle[0], turnHandle[1], handle, turnHandle[0], turnHandle[1]};
+                const uint32_t seen[5] = {0x00FF0000u, 0x000000FFu, 0x0000FF00u, 0x00FF0000u, 0x000000FFu};
+                const uint64_t waitedBefore = gfx.counts().glTurnWaited;
+                bool all = true;
+                for (int i = 0; i < 5; i++)
+                    all = all && h->gl_frame(h->user, 0, order[i], fw, fh) && readWindow(shown) && shown.size() == memory.size() &&
+                          (shown[10 * w + 20] & 0x00FFFFFFu) == seen[i];
+                check(all, "frames from three textures in turn are not each shown as they come (red, blue, green, red, blue)");
+                // Waited for at the frames after the first two that came again: the copies out of the surface's own texture and
+                // the red one, each a frame after it was made.
+                check(gfx.counts().glTurnWaited == waitedBefore + 2, "the copies out of textures in turn were not waited for at the next frame");
+            }
+            for (ID3D11Texture2D* t : turn)
+                if (t) t->Release();
         }
         // The layer taken away: the views alone there again, at the next showing.
         h->gl_place(h->user, 0, 0, 0, 0, 0, 0);
@@ -427,6 +516,81 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     return failed;
 }
 
+/// Big glyphs on the graphics processor, filled as their outlines (drawGlyphs: Direct2D on an Adreno 530 left 105 px
+/// glyph runs out of a batch, Sberbank Online's PIN pad): a key of that pad -- a translucent rounded rectangle, the clip
+/// of its rounding, a 105 px digit and small letters -- drawn so and drawn with glyph runs (gfx-text-glyph-runs, which
+/// Direct2D on a PC draws) have the digit's light pixels in the same place, about as many. Lines to `line`; how many
+/// checks failed.
+int mg_gfx_windows_check_big_text(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
+    int failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (!ok) {
+            ++failed;
+            line(what, nullptr);
+        }
+    };
+    line("  big glyphs on the graphics processor filled as outlines, compared with glyph runs", nullptr);
+    auto& gfx = megler::app::GfxHost::shared();
+    constexpr int w = 200, h2 = 140;
+    auto key = [&](std::vector<uint32_t>& px, int outlines) {
+        gfx.setTextOutlines(outlines);
+        void* cv = h->canvas_new(h->user, px.data(), w, h2, w * 4);
+        if (!cv) return false;
+        h->draw_color(h->user, cv, 0xFF206080u, MEGLER_GFX_BLEND_SRC);
+        megler_gfx_paint paint = {};
+        paint.color = 0x40FFFFFFu; paint.miter_limit = 4; paint.text_size = 105; paint.text_scale_x = 1;
+        paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = MEGLER_GFX_ANTI_ALIAS;
+        h->draw_round_rect(h->user, cv, 10, 10, 190, 130, 24, 24, &paint, nullptr);
+        h->save(h->user, cv);
+        // The key's rounding as Compose clips to it: a path of one rounded rectangle.
+        const float r = 24;
+        const float path[] = {MEGLER_GFX_PATH_MOVE, 10 + r, 10, MEGLER_GFX_PATH_LINE, 190 - r, 10, MEGLER_GFX_PATH_QUAD, 190, 10, 190, 10 + r,
+                              MEGLER_GFX_PATH_LINE, 190, 130 - r, MEGLER_GFX_PATH_QUAD, 190, 130, 190 - r, 130, MEGLER_GFX_PATH_LINE, 10 + r, 130,
+                              MEGLER_GFX_PATH_QUAD, 10, 130, 10, 130 - r, MEGLER_GFX_PATH_LINE, 10, 10 + r, MEGLER_GFX_PATH_QUAD, 10, 10, 10 + r, 10,
+                              MEGLER_GFX_PATH_CLOSE};
+        h->clip_path(h->user, cv, path, int(sizeof(path) / sizeof(path[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+        h->save(h->user, cv);
+        h->clip_rect(h->user, cv, 20, 14, 180, 110, MEGLER_GFX_CLIP_INTERSECT);
+        paint.color = 0xFFFFFFFFu;
+        const uint16_t digit[] = {'2'};
+        h->draw_text(h->user, cv, digit, 1, 70, 96, &paint, nullptr, nullptr);
+        h->restore(h->user, cv);
+        paint.text_size = 30;
+        paint.color = 0x78FFFFFFu;
+        const uint16_t letters[] = {'a', ' ', 'b', ' ', 'c'};
+        h->draw_text(h->user, cv, letters, 5, 70, 124, &paint, nullptr, nullptr);
+        h->restore(h->user, cv);
+        h->flush(h->user, cv);
+        h->canvas_free(h->user, cv);
+        return true;
+    };
+    std::vector<uint32_t> outlined(size_t(w) * h2, 0), runs(size_t(w) * h2, 0);
+    const bool made = key(outlined, 0) && key(runs, 2);
+    gfx.setTextOutlines(0);
+    check(made, "  FAIL the key's canvases could not be made");
+    if (!made) return failed;
+    // The digit's light pixels (each colour above 200) over the letters' row, and where the two pictures differ by much.
+    int lightOutlined = 0, lightRuns = 0, apart = 0;
+    for (int y = 0; y < 100; y++)
+        for (int x = 0; x < w; x++) {
+            const uint32_t a = outlined[size_t(y) * w + x], b = runs[size_t(y) * w + x];
+            auto light = [](uint32_t p) { return (p & 255) > 200 && ((p >> 8) & 255) > 200 && ((p >> 16) & 255) > 200; };
+            lightOutlined += light(a);
+            lightRuns += light(b);
+            for (int shift = 0; shift < 24; shift += 8)
+                if (std::abs(int((a >> shift) & 255) - int((b >> shift) & 255)) > 96) {
+                    apart++;
+                    break;
+                }
+        }
+    char text[200];
+    snprintf(text, sizeof(text), "  FAIL the 105 px digit: %d light pixels filled as outlines, %d as glyph runs, %d pixels far apart", lightOutlined, lightRuns,
+             apart);
+    check(lightRuns > 1000 && lightOutlined > lightRuns * 9 / 10 && lightOutlined < lightRuns * 11 / 10 && apart < lightRuns / 20, text);
+    return failed;
+}
+
 int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
     megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
     int failed = 0;
@@ -500,6 +664,59 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
     snprintf(text, sizeof(text), "    %d pictures shown, %llu read-backs of the window's canvas (the one flush)", g_window.shown,
              static_cast<unsigned long long>(gfx.counts().windowReadBacks));
     line(text, nullptr);
+    // Frames with a layer, shown so: each layer's bitmap goes back to be kept for the next layers once its frame is handed
+    // over, whether the picture goes into the window's texture or straight into the swap chain's buffer. A layer of the
+    // same size each frame takes the one kept; layers of ever other sizes leave no more there than giveBitmap keeps for use
+    // again (12 MB). Left in the context, every layer of every frame shown held a bitmap of its own for good: Top Reader's
+    // page turns, a few dozen layers each 5 s, came to 647 MB of them on a Lumia 550 in seven minutes (0.1.0.734).
+    for (int straight = 0; straight < 2; straight++) {
+        megler::app::GfxHost::Window frames = window;
+        if (straight) {
+            frames.back = windowBack;
+            frames.showBack = windowShow;
+        }
+        gfx.setWindow(frames);
+        const int fw = 512, fh = 512;
+        std::vector<uint32_t> page(size_t(fw) * fh, 0);
+        void* pc = h->canvas_new(h->user, page.data(), fw, fh, fw * 4);
+        check(pc != nullptr, "no canvas for the frames with layers");
+        if (!pc) break;
+        char why[300];
+        // White, and over it a layer of the canvas's width and `layerH` rows, at half its alpha, with a blue rectangle in it.
+        auto frame = [&](int layerH) {
+            const float bounds[] = {0, 0, float(fw), float(layerH)};
+            h->draw_color(h->user, pc, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save_layer(h->user, pc, bounds, 128, MEGLER_GFX_BLEND_SRC_OVER);
+            p.color = 0xFF2060C0u;
+            h->draw_rect(h->user, pc, 16, 16, 200, float(layerH - 16), &p, nullptr);
+            h->restore(h->user, pc);
+            return h->present(h->user, pc, 0, 0, fw, fh);
+        };
+        bool all = frame(300);
+        const megler::app::GfxHost::Counts begun = gfx.counts();
+        for (int i = 0; i < 100; i++) all = frame(300) && all;
+        const megler::app::GfxHost::Counts same = gfx.counts();
+        for (int i = 0; i < 200; i++) all = frame(100 + (i % 64) * 4) && all;
+        const megler::app::GfxHost::Counts others = gfx.counts();
+        const char* how = straight ? "straight into the swap chain's buffer" : "into the window's texture";
+        snprintf(why, sizeof(why), "frames with a layer shown %s were not, or not as drawn (the layer at half its alpha at 100,50, white at 300,50)", how);
+        check(all && readWindow(shown) && shown.size() == page.size() && shown[50 * fw + 100] != 0xFFFFFFFFu && shown[50 * fw + 100] != 0xFF2060C0u &&
+                  shown[50 * fw + 300] == 0xFFFFFFFFu,
+              why);
+        snprintf(why, sizeof(why), "a layer of the same size in each frame shown %s made a bitmap of its own each time (%lld there, then %lld)", how,
+                 static_cast<long long>(begun.bitmapsLive), static_cast<long long>(same.bitmapsLive));
+        check(same.bitmapsLive <= begun.bitmapsLive, why);
+        snprintf(why, sizeof(why), "layers of other sizes in frames shown %s kept their bitmaps, beyond what is kept for use again (%.1f MB, then %.1f MB)", how,
+                 double(same.bitmapBytesLive) / 1048576.0, double(others.bitmapBytesLive) / 1048576.0);
+        check(others.bitmapBytesLive - same.bitmapBytesLive < (int64_t(16) << 20), why);
+        snprintf(text, sizeof(text), "    301 frames with a layer each shown %s: the bitmaps there %lld in %.1f MB after the first, %lld in %.1f MB after 100 more of its "
+                 "size, %lld in %.1f MB after 200 of others", how, static_cast<long long>(begun.bitmapsLive), double(begun.bitmapBytesLive) / 1048576.0,
+                 static_cast<long long>(same.bitmapsLive), double(same.bitmapBytesLive) / 1048576.0, static_cast<long long>(others.bitmapsLive),
+                 double(others.bitmapBytesLive) / 1048576.0);
+        line(text, nullptr);
+        h->canvas_free(h->user, pc);
+    }
+    gfx.setWindow(window);
     // What it costs here: a frame of a 720x1280 window that redraws a strip of 720x64, shown so, against the same frame
     // flushed (read back) as before. The processor is waited for once, at the end of each hundred, by reading the window.
     {
@@ -547,8 +764,9 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
 /// the graphics processor shows its pictures: the window has the video's picture where the view drew it, scaled up, the
 /// views over it there and their own picture elsewhere; a new picture is shown composed with the views as they were last
 /// shown, nothing of them drawn (showVideoFrame says 2); drawn at half its alpha it is among the views again, and no longer
-/// under them (1). The pictures are textures of the device as a decoder's are, top row first. Lines to `line`; checks
-/// that failed.
+/// under them (1). Moved by a drawing of the views not shown yet, a new picture is composed where the views as last shown
+/// have its hole, and the drawing shown has it where it moved to; drawn on another canvas too, it stays under the window's
+/// views. The pictures are textures of the device as a decoder's are, top row first. Lines to `line`; checks that failed.
 int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
     megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
     int failed = 0;
@@ -646,6 +864,31 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
         h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 128);
         h->present(h->user, cv, 0, 0, w, hgt);
         check(gfx.showVideoFrame(id, green, 16, 16) == 1, "a video its view draws among the views was still taken as under them");
+        // Its view moved (a pager swiped: the views drawn again with the video 4 pixels higher), and a picture comes before that
+        // drawing is shown: composed where the views as last shown have its hole, not at the new place, where they have none
+        // yet, leaving the old hole empty. Shown, the drawing puts it where it moved to.
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
+        check(h->present(h->user, cv, 0, 0, w, hgt) && gfx.showVideoFrame(id, green, 16, 16) == 2, "a video drawn again by its view was not under the views");
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        h->draw_texture(h->user, cv, id, 16, 4, 48, 36, 255);
+        check(gfx.showVideoFrame(id, blue, 16, 16) == 2 && readWindow(shown) && shown[37 * w + 40] == 0xFFC0C000u && shown[6 * w + 40] == 0xFFFFFFFFu,
+              "a picture that came while the views were drawn with the video moved is not where they were last shown with it (yellow at 40,37, white at 40,6)");
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[37 * w + 40] == 0xFFFFFFFFu && shown[6 * w + 40] == 0xFF0000C0u &&
+                  shown[34 * w + 40] == 0xFFC0C000u,
+              "the views shown with the video moved do not have it where it moved to (blue at 40,6, yellow at 40,34, white at 40,37)");
+        // Drawn on another canvas too (a bitmap an app draws the view into, as TextureView.getBitmap draws its frame): it is
+        // still under the window's views, and its next picture is shown composed there.
+        std::vector<uint32_t> bitmap(16 * 16, 0);
+        void* snapshot = h->canvas_new(h->user, bitmap.data(), 16, 16, 16 * 4);
+        if (snapshot) {
+            h->draw_texture(h->user, snapshot, id, 0, 0, 16, 16, 255);
+            h->flush(h->user, snapshot);
+            check(bitmap[2 * 16 + 8] == 0xFF0000C0u, "the video's picture was not drawn on another canvas (blue at 8,2)");
+            check(gfx.showVideoFrame(id, green, 16, 16) == 2 && readWindow(shown) && shown[6 * w + 40] == 0xFF00C000u,
+                  "a video drawn on another canvas too was taken from under the window's views");
+            h->canvas_free(h->user, snapshot);
+        }
         h->texture_frame(h->user, id, nullptr, 0, 0);
         h->canvas_free(h->user, cv);
     }

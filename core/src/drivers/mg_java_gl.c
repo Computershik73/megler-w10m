@@ -20,6 +20,8 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_ndk.h"
+#include "../ndk/mg_gpuname.h"
 #include "../run/mg_run.h"
 
 #define N(name) static void name(mg_jcall *c)
@@ -31,15 +33,21 @@ enum {
     GL_BUFFER_MAP_LENGTH = 0x9120, GL_NAME_LENGTH = 0x92F9,
     GL_FRAMEBUFFER = 0x8D40, GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_READ_FRAMEBUFFER = 0x8CA8, GL_READ_FRAMEBUFFER_BINDING = 0x8CAA,
     GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_SKIP_ROWS = 0x0D03,
-    GL_PACK_SKIP_PIXELS = 0x0D04, GL_PACK_ALIGNMENT = 0x0D05,
+    GL_PACK_SKIP_PIXELS = 0x0D04, GL_PACK_ALIGNMENT = 0x0D05, GL_STREAM_READ = 0x88E1, GL_MAP_READ_BIT = 0x0001,
 };
 
 enum {
     EGL_NONE = 0x3038, EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_CONTEXT_CLIENT_VERSION = 0x3098, EGL_RENDERABLE_TYPE = 0x3040,
     EGL_SURFACE_TYPE = 0x3033, EGL_PBUFFER_BIT = 1, EGL_OPENGL_ES2_BIT = 4, EGL_OPENGL_ES3_BIT = 0x40, EGL_RED_SIZE = 0x3024,
     EGL_GREEN_SIZE = 0x3023, EGL_BLUE_SIZE = 0x3022, EGL_ALPHA_SIZE = 0x3021, EGL_DEPTH_SIZE = 0x3025, EGL_STENCIL_SIZE = 0x3026,
-    EGL_EXTENSIONS = 0x3055,
+    EGL_EXTENSIONS = 0x3055, EGL_SUCCESS = 0x3000, EGL_CONTEXT_LOST = 0x300E,
 };
+
+/*
+ * The EGL error of the calling thread's last refused call of megler.EGLNative's (EGLNative.error: MeglerEGL's eglGetError
+ * then), 0 for none: a context lost with Mesa's device (ndk/mg_egl.c, "a lost device") is EGL_CONTEXT_LOST, as on Android.
+ */
+static MG_THREAD_LOCAL i32 t_error;
 
 /* ------------------------------------------- for mg_java_gles.c's natives */
 
@@ -117,8 +125,13 @@ static bool buffer_at(mg_jobj *b, void **out, size_t *left)
         *out = (void *)(mg_addr)(address + ((i64)position << shift));
         return true;
     }
-    /* A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. */
+    /*
+     * A buffer over an array (HeapIntBuffer and its kind): the array from arrayOffset + position, as NIOAccess gives it. GL
+     * may keep the pointer past the call (glVertexAttribPointer's, until a draw): the array never moves from now on (the
+     * collector's compaction).
+     */
     if (mg_dvm_get_field(b, "hb", &hb) && hb.l && mg_dvm_get_field(b, "offset", &offset)) {
+        mg_dvm_obj_fix(hb.l);
         *out = (u8 *)hb.l->u.arr.data + ((size_t)(offset.i + position) << shift);
         return true;
     }
@@ -144,6 +157,7 @@ enum {
     F_ACTIVE_ATTRIB, F_ACTIVE_UNIFORM, F_TF_VARYING, F_BLOCKIV, F_BLOCK_NAME, F_PIPELINEIV, F_PIPELINE_LOG, F_RESOURCEIV, F_RESOURCE_NAME,
     F_UNIFORM_INDICES, F_TF_VARYINGS, F_SHADER_PROGRAMV, F_MAP_RANGE, F_BUFFER_I64V, F_BUFFER_POINTERV, F_DEBUG_LOG,
     F_GET_INTEGERV, F_BIND_FRAMEBUFFER, F_BIND_BUFFER, F_PIXEL_STOREI, F_READ_PIXELS, F_FINISH, F_FLUSH,
+    F_GEN_BUFFERS, F_DELETE_BUFFERS, F_BUFFER_DATA, F_UNMAP_BUFFER,
     F_COUNT
 };
 static void *g_fn[F_COUNT];
@@ -170,6 +184,9 @@ typedef void (*fn_get_integerv)(u32, i32 *);
 typedef void (*fn_bind)(u32, u32);
 typedef void (*fn_pixel_storei)(u32, i32);
 typedef void (*fn_read_pixels)(i32, i32, i32, i32, u32, u32, void *);
+typedef void (*fn_gen_buffers)(i32, u32 *);
+typedef void (*fn_buffer_data)(u32, intptr_t, const void *, u32);
+typedef u8 (*fn_unmap_buffer)(u32);
 
 N(gl_nothing) { (void)c; }
 
@@ -178,11 +195,16 @@ N(gl_not_yet) { mg_dvm_throw("java/lang/UnsupportedOperationException", "not yet
 
 static mg_jobj *string_or_null(const u8 *s) { return s ? mg_dvm_new_string((const char *)s) : NULL; }
 
-/* glGetString(name): null with no context current, as on Android, whose C function gives NULL then. */
+/*
+ * glGetString(name): null with no context current, as on Android, whose C function gives NULL then. GL_RENDERER and
+ * GL_VENDOR as Android names the graphics processor, "Adreno (TM) 530" by "Qualcomm" (ndk/mg_gpuname.c), as native code is
+ * told them: an app's Java is never Chromium's.
+ */
 N(gl_GetString)
 {
     fn_get_string f = FN(fn_get_string, F_GET_STRING, "glGetString");
-    c->ret.l = f ? string_or_null(f((u32)c->args[0].i)) : NULL;
+    const u32 name = (u32)c->args[0].i;
+    c->ret.l = f ? string_or_null(mg_gpu_told(name, f(name), f)) : NULL;
 }
 
 N(gl_GetStringi)
@@ -425,7 +447,12 @@ static struct {
     /* The context current on a thread and its version: for a swap of a window surface of native code's, in whatever context it made. */
     EGLContext (*current_context)(void);
     u32 (*query_context)(EGLDisplay, EGLContext, EGLint, EGLint *);
-} E = { MG_LOCK_INIT, 0, NULL, NULL, false, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL };
+    /* EGL_KHR_fence_sync: a window surface's frames handed to the shell once their fence has passed, nothing waited for at the swap. */
+    void *(*create_sync)(EGLDisplay, EGLint, const EGLint *);
+    EGLint (*client_wait)(EGLDisplay, void *, EGLint, u64);
+    u32 (*destroy_sync)(EGLDisplay, void *);
+    bool fences;
+} E = { MG_LOCK_INIT, 0, NULL, NULL, false, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULL, NULL, false };
 
 enum { EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE = 0x3200 };
 
@@ -475,6 +502,12 @@ static bool egl_ready(void)
             E.share = E.query_pointer && ext && strstr(ext, "EGL_ANGLE_surface_d3d_texture_2d_share_handle");
             E.current_context = (EGLContext(*)(void))mg_egl_host("eglGetCurrentContext");
             E.query_context = (u32(*)(EGLDisplay, EGLContext, EGLint, EGLint *))mg_egl_host("eglQueryContext");
+            if (ext && strstr(ext, "EGL_KHR_fence_sync")) {
+                E.create_sync = (void *(*)(EGLDisplay, EGLint, const EGLint *))mg_egl_host("eglCreateSyncKHR");
+                E.client_wait = (EGLint(*)(EGLDisplay, void *, EGLint, u64))mg_egl_host("eglClientWaitSyncKHR");
+                E.destroy_sync = (u32(*)(EGLDisplay, void *))mg_egl_host("eglDestroySyncKHR");
+                E.fences = E.create_sync && E.client_wait && E.destroy_sync;
+            }
             mg_info("java: EGL for the app's Java: EGL %d.%d, OpenGL ES %s, every surface 8 bits a channel%s", (int)major, (int)minor, E.es3 ? "3 and 2" : "2",
                     E.surfaceless ? ", contexts without a surface" : "");
         } else {
@@ -510,7 +543,8 @@ static gl_ctx *ctx_new(int version, const gl_ctx *share)
         h = E.create_context(E.display, E.config, share ? share->handle : NULL, attribs);
     }
     if (!h) {
-        mg_warn("java: no OpenGL ES %d context could be made (EGL error 0x%x)", v, (unsigned)E.get_error());
+        t_error = E.get_error();
+        mg_warn("java: no OpenGL ES %d context could be made (EGL error 0x%x)", v, (unsigned)t_error);
         return NULL;
     }
     x = (gl_ctx *)mg_alloc(sizeof(*x));
@@ -534,6 +568,7 @@ typedef struct gl_surf {
     EGLSurface handle;
     EGLConfig config;                  /* what it was made with */
     int width, height;
+    int content_w, content_h;          /* the part the app draws in, from the bottom left (ANativeWindow_setBuffersGeometry); 0: all */
     struct layer *layer;               /* the view it is shown at; NULL for a pbuffer of the app's own */
     u8 *pixels;                        /* where a frame is read back to, rows bottom first */
     size_t pixels_size;
@@ -543,6 +578,22 @@ typedef struct gl_surf {
     bool share_asked;
     u32 swaps;
     u64 traced_at;                     /* trace-surfaces: when its frame was last looked at */
+    u32 pbo[2];                        /* read_back's two pixel pack buffers, of pbo_ctx's (OpenGL ES 3): one frame read into one */
+    bool pbo_full[2];                  /*   while the frame before is taken out of the other */
+    int pbo_next;
+    size_t pbo_size;
+    void *pbo_ctx;
+    /*
+     * Where the shell composes and EGL shares textures without a keyed mutex (Mesa's): RING pbuffers the app draws into in
+     * turn, so that a swap waits for nothing. The one just drawn gets a fence; the one before it, whose fence has passed by
+     * then, goes to the shell; the app draws on into the next, which the shell let go of two frames ago. ring_n 0: none
+     * (handle alone, and a swap that finishes the frame before handing it over).
+     */
+    int ring_n, ring_cur, ring_prev;
+    bool ring_tried;
+    EGLSurface ring[3];
+    void *ring_share[3];
+    void *ring_fence[3];
 } gl_surf;
 
 static void layer_attach(struct layer *l);
@@ -578,10 +629,13 @@ static gl_surf *surf_new_with(int width, int height, struct layer *l, void *cons
 
 static gl_surf *surf_new(int width, int height, struct layer *l) { return surf_new_with(width, height, l, &E.config, 1); }
 
+static void ring_drop(gl_surf *s);
+
 static void surf_free(gl_surf *s)
 {
     if (!s) return;
     if (s->layer) layer_detach(s->layer);
+    ring_drop(s);
     E.destroy_surface(E.display, s->handle);
     free(s->pixels);
     free(s);
@@ -644,6 +698,7 @@ static struct {
     int shell;                         /* 1: the shell composes the window (megler_gfx_host.gl_frame); -1: it is composed here */
     u8 *views, *out;                   /* the views' last picture and the window as composed: width x height, rows top first */
     bool have_views, shown_whole;
+    bool views_empty;                  /* the views' picture is stop_shell's empty one: their next picture is taken whole */
     layer layers[MAX_LAYERS];
     bool roots;
     mg_java_gl_stats stats, window;    /* in all, and as they stood at the start of the log's window */
@@ -722,7 +777,15 @@ static void stop_shell(void)
     if (C.shell <= 0) return;
     C.shell = -1;
     compose_here();
-    C.have_views = C.shown_whole = false;
+    /*
+     * The views' picture is here only once they draw again, and an app that only draws with OpenGL does not redraw them
+     * (GTA: Vice City on Mesa, whose second surface had no shared texture: every frame after was read back and none
+     * shown, a black screen). Until they do, they are taken as nothing over the frames: compose_here's picture is empty.
+     * Their first picture after is taken whole, whatever part of it they say changed (views_empty).
+     */
+    C.have_views = true;
+    C.views_empty = true;
+    C.shown_whole = false;
     for (i = 0; i < MAX_LAYERS; i++)
         if (C.layers[i].view) g_shell->gl_place(g_shell->user, i, 0, 0, 0, 0, 0);
     mg_warn("java: the shell did not take an OpenGL ES frame: from now on the window is composed here, the frames read back");
@@ -1083,7 +1146,7 @@ void mg_java_gl_start(int width, int height, mg_java_show_fn show)
     free(C.views);
     free(C.out);
     C.views = C.out = NULL;
-    C.used = C.have_views = C.shown_whole = false;
+    C.used = C.have_views = C.shown_whole = C.views_empty = false;
     C.shell = 0;
     memset(&C.stats, 0, sizeof(C.stats));
     C.first_swap = C.window_started = 0;
@@ -1166,7 +1229,7 @@ bool mg_java_gl_views(const void *pixels, int width, int height, int stride, con
     if (width != C.width || height != C.height) window_resized(width, height);
     /* The views come here while the shell composes the window only when it could not show them: it is composed here from now on. */
     if (C.shell > 0) stop_shell();
-    if (C.have_views && part && part[2] > part[0] && part[3] > part[1]) {
+    if (C.have_views && !C.views_empty && part && part[2] > part[0] && part[3] > part[1]) {
         x0 = max_i(part[0], 0);
         y0 = max_i(part[1], 0);
         x1 = min_i(part[2], width);
@@ -1178,6 +1241,7 @@ bool mg_java_gl_views(const void *pixels, int width, int height, int stride, con
         memcpy(C.out + (size_t)r * line + (size_t)x0 * 4, from, (size_t)(x1 - x0) * 4);
     }
     C.have_views = true;
+    C.views_empty = false;
     sx0 = x0;
     sy0 = y0;
     sx1 = x1;
@@ -1323,6 +1387,55 @@ static void trace_frame(gl_surf *s, gl_ctx *x, layer *l)
 }
 
 /*
+ * Read back without waiting for the GPU (OpenGL ES 3's pixel pack buffers, where EGL shares no textures, as Mesa's): this
+ * frame is read into one of the surface's two buffers, which the GPU fills when it has drawn it, and s->pixels is given
+ * the frame before, out of the other, which is long done. So a swap no longer stalls on glReadPixels (9.7 ms of a frame
+ * of iFighter2 on an HP Elite x3), and what is shown is a frame behind. A surface's first frame, or one after its size
+ * changed, is taken out of the buffer it was just read into. False, with nothing done: no such buffers here (OpenGL ES
+ * 2, or a function missing), and glReadPixels reads into s->pixels as before. Called with the pack buffer unbound.
+ */
+static bool read_back_async(gl_surf *s, gl_ctx *x, fn_read_pixels read, fn_bind bind_buffer, size_t need)
+{
+    fn_gen_buffers gen = FN(fn_gen_buffers, F_GEN_BUFFERS, "glGenBuffers");
+    fn_gen_buffers del = FN(fn_gen_buffers, F_DELETE_BUFFERS, "glDeleteBuffers");
+    fn_buffer_data data = FN(fn_buffer_data, F_BUFFER_DATA, "glBufferData");
+    fn_map_range map = FN(fn_map_range, F_MAP_RANGE, "glMapBufferRange");
+    fn_unmap_buffer unmap = FN(fn_unmap_buffer, F_UNMAP_BUFFER, "glUnmapBuffer");
+    int now, from;
+    const void *p;
+    if (x->version < 3 || E.share || !bind_buffer || !gen || !del || !data || !map || !unmap) return false;
+    if (s->pbo_ctx != (void *)x || s->pbo_size != need || !s->pbo[0]) {
+        /* (Buffers of another context, which the surface was drawn with before, are that context's: left to it.) */
+        if (s->pbo[0] && s->pbo_ctx == (void *)x) del(2, s->pbo);
+        s->pbo[0] = s->pbo[1] = 0;
+        gen(2, s->pbo);
+        if (!s->pbo[0] || !s->pbo[1]) return false;
+        for (now = 0; now < 2; now++) {
+            bind_buffer(GL_PIXEL_PACK_BUFFER, s->pbo[now]);
+            data(GL_PIXEL_PACK_BUFFER, (intptr_t)need, NULL, GL_STREAM_READ);
+        }
+        s->pbo_full[0] = s->pbo_full[1] = false;
+        s->pbo_next = 0;
+        s->pbo_size = need;
+        s->pbo_ctx = (void *)x;
+    }
+    now = s->pbo_next;
+    s->pbo_next ^= 1;
+    bind_buffer(GL_PIXEL_PACK_BUFFER, s->pbo[now]);
+    read(0, 0, s->width, s->height, x->bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    s->pbo_full[now] = true;
+    from = s->pbo_full[now ^ 1] ? now ^ 1 : now;
+    bind_buffer(GL_PIXEL_PACK_BUFFER, s->pbo[from]);
+    p = map(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)need, GL_MAP_READ_BIT);
+    if (p) {
+        memcpy(s->pixels, p, need);
+        unmap(GL_PIXEL_PACK_BUFFER);
+    }
+    bind_buffer(GL_PIXEL_PACK_BUFFER, 0);
+    return p != NULL;
+}
+
+/*
  * The frame of a window surface, read back on the thread that drew it with its context current: rows bottom first, as
  * B, G, R, A where this OpenGL ES offers that (GL_EXT_read_format_bgra), else R, G, B, A. From the surface whatever
  * framebuffer the app has bound, into memory whatever pack buffer and pack state it has; all of that as it was after.
@@ -1363,10 +1476,11 @@ static bool read_back(gl_surf *s, gl_ctx *x)
     }
     get(GL_PACK_ALIGNMENT, &pack);
     if (pack != 4) store(GL_PACK_ALIGNMENT, 4);
-    read(0, 0, s->width, s->height, x->bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
+    if (!read_back_async(s, x, read, bind_buffer, need))
+        read(0, 0, s->width, s->height, x->bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
     if (pack != 4) store(GL_PACK_ALIGNMENT, pack);
     if (x->version >= 3) {
-        if (pack_buffer && bind_buffer) bind_buffer(GL_PIXEL_PACK_BUFFER, (u32)pack_buffer);
+        if (bind_buffer) bind_buffer(GL_PIXEL_PACK_BUFFER, (u32)pack_buffer);
         if (row_length) store(GL_PACK_ROW_LENGTH, row_length);
         if (skip_rows) store(GL_PACK_SKIP_ROWS, skip_rows);
         if (skip_pixels) store(GL_PACK_SKIP_PIXELS, skip_pixels);
@@ -1376,19 +1490,31 @@ static bool read_back(gl_surf *s, gl_ctx *x)
 }
 
 /*
- * A swap returns no sooner than a sixtieth of a second after the one before was due, as a swap interval of 1 has it. The
- * display's turn the swapping thread holds is let go of while it waits (mg_egl_turn_pause): the display's other threads
- * draw meanwhile.
+ * How long a swap at `now` waits before it returns, with *due brought on to when it may: no sooner than a sixtieth of a
+ * second after the one before was due, as a swap interval of 1 has it. Frames that come late are owed the time, a tenth of
+ * a second at the most: quick ones after them wait for nothing until it is made up. A surface's first swap waits for
+ * nothing, and neither does one later than what is owed: what it is late by is forgotten there, and it is not made a
+ * sixtieth later still (Asphalt Nitro's frames of 60 ms on a Lumia 950 XL: every second one of them waited a whole
+ * period more, an eighth of the little it drew a second).
+ */
+u64 mg_java_gl_pace(u64 *due, u64 now)
+{
+    const u64 period = 16666667ull;
+    if (!*due || now > *due + 100000000ull) *due = now;
+    else *due += period;
+    return *due > now ? *due - now : 0;
+}
+
+/*
+ * A swap is paced (mg_java_gl_pace). The display's turn the swapping thread holds is let go of while it waits
+ * (mg_egl_turn_pause): the display's other threads draw meanwhile.
  */
 static void pace(gl_surf *s)
 {
-    const u64 period = 16666667ull;
-    u64 now = mg_time_monotonic_ns();
-    if (!s->due || now > s->due + 100000000ull) s->due = now;
-    s->due += period;
-    if (s->due > now) {
+    u64 wait = mg_java_gl_pace(&s->due, mg_time_monotonic_ns());
+    if (wait) {
         void *paused = mg_egl_turn_pause();
-        mg_sleep_ns(s->due - now);
+        mg_sleep_ns(wait);
         mg_egl_turn_resume(paused);
     }
 }
@@ -1405,6 +1531,121 @@ static void pace(gl_surf *s)
  * UI thread never do), and the shell waits for its copy. False: the shell cannot take frames, and the window is composed
  * here from now on.
  */
+/* The ring's other pbuffers and its fences gone, the current one kept as the surface's handle. */
+static void ring_drop(gl_surf *s)
+{
+    int i;
+    if (!s || !s->ring_n) return;
+    for (i = 0; i < s->ring_n; i++) {
+        if (s->ring_fence[i]) E.destroy_sync(E.display, s->ring_fence[i]);
+        if (s->ring[i] && s->ring[i] != s->handle) E.destroy_surface(E.display, s->ring[i]);
+        s->ring[i] = NULL;
+        s->ring_share[i] = s->ring_fence[i] = NULL;
+    }
+    s->ring_n = 0;
+    s->ring_tried = false;
+}
+
+/* The ring made, once, for a surface whose first texture is shared without a mutex: false where it cannot be (it is not tried again). */
+static bool ring_make(gl_surf *s)
+{
+    EGLint attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    int i;
+    if (s->ring_tried) return s->ring_n > 0;
+    s->ring_tried = true;
+    if (!E.fences || !s->share || s->mutex) {
+        mg_info("java: a %dx%d window surface's frames are finished at each swap (%s)", s->width, s->height,
+                !E.fences ? "no EGL_KHR_fence_sync" : !s->share ? "no shared texture" : "a keyed mutex");
+        return false;
+    }
+    attribs[1] = s->width;
+    attribs[3] = s->height;
+    s->ring[0] = s->handle;
+    s->ring_share[0] = s->share;
+    for (i = 1; i < (int)MG_COUNT(s->ring); i++) {
+        void *handle = NULL;
+        s->ring[i] = E.create_pbuffer(E.display, s->config, attribs);
+        if (!s->ring[i] || !E.query_pointer(E.display, s->ring[i], EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE, &handle) || !handle) {
+            if (s->ring[i]) E.destroy_surface(E.display, s->ring[i]);
+            s->ring[i] = NULL;
+            s->ring_n = i;
+            ring_drop(s);
+            s->ring_tried = true;
+            mg_warn("java: no second shared texture for a %dx%d window surface (EGL error 0x%x): its swaps finish each frame before the shell has it",
+                    (int)attribs[1], (int)attribs[3], (unsigned)E.get_error());
+            return false;
+        }
+        s->ring_share[i] = handle;
+    }
+    s->ring_n = (int)MG_COUNT(s->ring);
+    s->ring_cur = 0;
+    s->ring_prev = -1;
+    mg_info("java: a %dx%d window surface's frames go to the shell in turn from %d shared textures, each once its fence has passed: no swap waits for the GPU",
+            s->width, s->height, s->ring_n);
+    return true;
+}
+
+/*
+ * The part of the surface the app draws in (mg_java_gl_window_content: what ANativeWindow_setBuffersGeometry asked for, at
+ * the bottom left of a surface that keeps the view's size), told to the shell before each frame (megler_gfx_host.
+ * gl_content; 0, 0: the whole), which shows that part scaled to the view. gl_frame keeps saying the surface's own size:
+ * the shell finds the frame in Mesa's texture by it, which has rows to spare (drivers/mesa-arm32, megler-0028).
+ */
+static void tell_content(gl_surf *s, layer *l)
+{
+    int w = s->content_w > 0 && s->content_w <= s->width ? s->content_w : 0;
+    int h = s->content_h > 0 && s->content_h <= s->height ? s->content_h : 0;
+    if (!g_shell->gl_content) return;
+    if (!w || !h || (w == s->width && h == s->height)) w = h = 0;
+    g_shell->gl_content(g_shell->user, layer_index(l), w, h);
+}
+
+/*
+ * A swap of a ring's surface: the frame just drawn fenced; the one before handed to the shell once its fence has passed (it
+ * has, as a rule: a frame's time ago); the app's context made current on the next pbuffer. One frame later on the screen
+ * than a swap that finishes, and none of the waiting.
+ */
+static bool ring_frame(gl_surf *s, gl_ctx *x, layer *l, bool *shown, u64 *finished)
+{
+    typedef void (*fn_flush)(void);
+    fn_flush flush = FN(fn_flush, F_FLUSH, "glFlush");
+    int cur = s->ring_cur, prev = s->ring_prev, next = (cur + 1) % s->ring_n;
+    bool active = true, taken = false;
+    void *paused;
+    if (flush) flush();
+    s->ring_fence[cur] = E.create_sync(E.display, 0x30F9 /* EGL_SYNC_FENCE_KHR */, NULL);
+    *finished = mg_time_monotonic_ns();
+    if (prev >= 0) {
+        if (s->ring_fence[prev]) {
+            /* (A second at the most; EGL_SYNC_FLUSH_COMMANDS_BIT_KHR.) */
+            E.client_wait(E.display, s->ring_fence[prev], 1, 1000000000ull);
+            E.destroy_sync(E.display, s->ring_fence[prev]);
+            s->ring_fence[prev] = NULL;
+        }
+        mg_lock_acquire(&g_window_lock);
+        active = l->active;
+        mg_lock_release(&g_window_lock);
+        if (active) {
+            paused = mg_egl_turn_pause();
+            tell_content(s, l);
+            taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->ring_share[prev], s->width, s->height);
+            mg_egl_turn_resume(paused);
+        }
+    }
+    *shown = taken;
+    s->ring_prev = cur;
+    s->ring_cur = next;
+    s->handle = s->ring[next];
+    s->share = s->ring_share[next];
+    if (!E.make_current(E.display, s->handle, s->handle, x->handle))
+        mg_note_once("java: the next of a window surface's pbuffers could not be made current (EGL error 0x%x)", (unsigned)E.get_error());
+    /*
+     * (The first swap shows nothing yet: still a success, the frame is on its way. So is a swap while the layer shows
+     * nothing, as shell_frame has it: only a frame the shell refused ends its composing.)
+     */
+    return taken || prev < 0 || !active;
+}
+
 static bool shell_frame(gl_surf *s, layer *l, bool *shown, u64 *finished)
 {
     typedef void (*fn_finish)(void);
@@ -1431,9 +1672,11 @@ static bool shell_frame(gl_surf *s, layer *l, bool *shown, u64 *finished)
     if (s->mutex) mg_egl_keyed_mutex(s->mutex, false);
     /* (Not in the display's turn: the shell copies on its own device, and may wait for the screen meanwhile.) */
     paused = mg_egl_turn_pause();
+    tell_content(s, l);
     taken = g_shell->gl_frame(g_shell->user, layer_index(l), s->share, s->width, s->height);
     mg_egl_turn_resume(paused);
-    if (s->mutex && !mg_egl_keyed_mutex(s->mutex, true))
+    /* (And ANGLE made to bind the surface to its device again, which Direct3D unbound with the mutex: mg_egl_keyed_mutex_back.) */
+    if (s->mutex && !mg_egl_keyed_mutex_back(s->mutex))
         mg_note_once("java: a surface's keyed mutex could not be taken back from the shell: what the app draws in it now is dropped");
     *shown = taken;
     return taken;
@@ -1451,6 +1694,22 @@ static bool swap(gl_surf *s, gl_ctx *x)
     bool shown = false;
     void *paused;
     if (!s || !x) return false;
+    if (mg_egl_lost()) {
+        /*
+         * Mesa's device is lost (ndk/mg_egl.c, "a lost device"): nothing flushed, fenced or handed to the shell -- each submit
+         * would be refused and keep what it used -- and the context let go of, so that the thread's calls go nowhere; the app
+         * is told EGL_CONTEXT_LOST, as by Android's EGL after a reset.
+         */
+        mg_egl_lost_take_current();
+        t_error = EGL_CONTEXT_LOST;
+        mg_egl_lost_refused("eglSwapBuffers (the app's Java): EGL_CONTEXT_LOST");
+        return false;
+    }
+    /* ANGLE's device removed: EGL_CONTEXT_LOST, as Android's EGL after a GPU reset (mg_egl_angle_lost). */
+    if (mg_egl_angle_lost()) {
+        t_error = EGL_CONTEXT_LOST;
+        return false;
+    }
     l = s->layer;
     if (!l) return true;
     t0 = mg_time_monotonic_ns();
@@ -1462,7 +1721,9 @@ static bool swap(gl_surf *s, gl_ctx *x)
     }
     if (C.shell > 0) {
         u64 finished;
-        if (shell_frame(s, l, &shown, &finished)) {
+        /* (The first swap asks for the shared texture, the way the ring is made: from the second on, the ring where there is one.) */
+        bool done = s->ring_n || (s->share_asked && ring_make(s)) ? ring_frame(s, x, l, &shown, &finished) : shell_frame(s, l, &shown, &finished);
+        if (done) {
             t1 = mg_time_monotonic_ns();
             mg_lock_acquire(&g_window_lock);
             C.stats.swaps++;
@@ -1568,7 +1829,17 @@ N(EN_createWindowSurface)
 }
 
 N(EN_destroySurface) { surf_free(surf_arg(c, 0)); }
-N(EN_makeCurrent) { c->ret.z = make_current(surf_arg(c, 0), ctx_arg(c, 1)); }
+N(EN_makeCurrent)
+{
+    c->ret.z = make_current(surf_arg(c, 0), ctx_arg(c, 1));
+    if (!c->ret.z && egl_ready()) t_error = E.get_error();
+}
+/* error(): the EGL error of the calling thread's last refused call of these (EGL_CONTEXT_LOST, EGL_BAD_ALLOC...), 0 for none; then 0. */
+N(EN_error)
+{
+    c->ret.i = t_error == EGL_SUCCESS ? 0 : t_error;
+    t_error = 0;
+}
 
 /* swap(long surface, long context, int x, int y, int width, int height): the view's rectangle as the app's thread saw it, for a view that has not said where it is yet. */
 N(EN_swap)
@@ -1588,6 +1859,51 @@ N(EN_swap)
         mg_lock_release(&g_window_lock);
     }
     c->ret.z = swap(s, ctx_arg(c, 1));
+}
+
+/*
+ * resizeSurface(long surface, long context, int width, int height): a window surface made again at its view's new size, as
+ * Android's buffers follow a SurfaceView's; current with the context again, on the thread that draws. Its frames' shared
+ * texture, read-back buffers and pixels are of the old one: they go, and its next swap asks again. False: it stays as it was.
+ */
+N(EN_resizeSurface)
+{
+    gl_surf *s = surf_arg(c, 0);
+    gl_ctx *x = ctx_arg(c, 1);
+    EGLint attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLSurface fresh;
+    c->ret.z = false;
+    if (!s || !x || !egl_ready() || c->args[2].i <= 0 || c->args[3].i <= 0) return;
+    attribs[1] = c->args[2].i;
+    attribs[3] = c->args[3].i;
+    fresh = E.create_pbuffer(E.display, s->config, attribs);
+    if (!fresh) {
+        mg_warn("java: a window surface could not be made %dx%d (EGL error 0x%x): it stays %dx%d", (int)attribs[1], (int)attribs[3],
+                (unsigned)E.get_error(), s->width, s->height);
+        return;
+    }
+    if (!E.make_current(E.display, fresh, fresh, x->handle)) {
+        E.destroy_surface(E.display, fresh);
+        return;
+    }
+    mg_info("java: a window surface is %dx%d from now on, as its view (it was %dx%d)", (int)attribs[1], (int)attribs[3], s->width, s->height);
+    if (s->mutex) mg_egl_keyed_mutex(s->mutex, false);
+    ring_drop(s);
+    E.destroy_surface(E.display, s->handle);
+    s->handle = fresh;
+    s->width = attribs[1];
+    s->height = attribs[3];
+    s->share = NULL;
+    s->mutex = NULL;
+    s->share_asked = false;
+    if (s->pbo[0] && s->pbo_ctx == (void *)x) {
+        /* (The old size's pack buffers, of this context, which is current: made again at the next read back.) */
+        fn_gen_buffers del = FN(fn_gen_buffers, F_DELETE_BUFFERS, "glDeleteBuffers");
+        if (del) del(2, s->pbo);
+    }
+    s->pbo_ctx = NULL;
+    s->pbo[0] = s->pbo[1] = 0;
+    c->ret.z = true;
 }
 
 N(EN_isRenderThread) { c->ret.z = t_render; }
@@ -1722,7 +2038,7 @@ bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *shar
     paused = mg_egl_turn_pause();
     taken = g_shell->texture_frame(g_shell->user, id, share->handle, width, height);
     mg_egl_turn_resume(paused);
-    if (share->mutex && !mg_egl_keyed_mutex(share->mutex, true))
+    if (share->mutex && !mg_egl_keyed_mutex_back(share->mutex))
         mg_note_once("java: a surface's keyed mutex could not be taken back from the shell: what the app draws in it now is dropped");
     return taken;
 }
@@ -1747,6 +2063,14 @@ static bool texture_frame(gl_surf *s, int id)
     s->share = share.handle;
     s->mutex = share.mutex;
     return taken;
+}
+
+void mg_java_gl_window_content(void *surface, int width, int height)
+{
+    native_surf *n = (native_surf *)surface;
+    if (!n || !n->s) return;
+    n->s->content_w = width;
+    n->s->content_h = height;
 }
 
 void mg_java_gl_window_swap(void *surface, int width, int height) { (void)mg_java_gl_window_swap_texture(surface, width, height, 0); }
@@ -1882,6 +2206,12 @@ static MG_HOSTCB void gl_main(void *arg)
     layer *l = NULL;
     int w = 0, h = 0;
     bool created = false, changed = false;
+    /* When a surface that could not be made is asked for again; 0 while there is no such failure. */
+    u64 bad_until = 0;
+    /* The context was let go of for a surface that could not be made beside it: the one made next flushes what it held away. */
+    bool lost = false;
+    /* The view asked for a frame (meglerFrame said so once) and it has not been drawn yet: its surface could not be made. */
+    bool owed = false;
     mg_jobj *thrown = NULL;
     mg_jvalue v, args[3];
     /* A thread of the app's: its native code may run on it (a renderer's onDrawFrame calling the app's library). */
@@ -1933,10 +2263,23 @@ static MG_HOSTCB void gl_main(void *arg)
         }
         sw = (i32)((state >> 32) & 0xFFFF);
         sh = (i32)((state >> 16) & 0xFFFF);
+        /* (A renderer that draws when asked is asked once: the frame is owed until it is drawn, on a surface made later too.) */
+        if (state & FRAME_DRAW) owed = true;
         if (!x) {
             x = ctx_new(g->version, NULL);
-            if (!x) break;
+            if (!x) {
+                /* (Refused for Mesa's lost device: Android's GLThread throws what its EglHelper throws then, and the app ends.) */
+                if (mg_egl_lost()) mg_dvm_throw("java/lang/RuntimeException", "createContext failed: EGL_BAD_ALLOC");
+                break;
+            }
             make_current(NULL, x);
+            if (lost) {
+                /* (Direct3D destroys what was let go of when its work is flushed: before the surface is asked for again.) */
+                typedef void (*fn_flush)(void);
+                fn_flush flush = FN(fn_flush, F_FLUSH, "glFlush");
+                if (flush) flush();
+                lost = false;
+            }
             created = false;
             tell_egl(g, x, NULL);
         }
@@ -1946,12 +2289,53 @@ static MG_HOSTCB void gl_main(void *arg)
             mg_lock_acquire(&g_window_lock);
             l = layer_of(g->view, true);
             mg_lock_release(&g_window_lock);
+            /* (A surface that could not be made a moment ago is not asked for at every wake.) */
+            if (!s && bad_until && mg_time_monotonic_ns() < bad_until) {
+                gl_wait(seen);
+                continue;
+            }
             s = surf_new(sw, sh, l);
             if (old) {
                 make_current(NULL, x);
                 surf_free(old);
             }
-            if (!s) break;
+            if (!s) {
+                /*
+                 * Refused beside a context that holds what the renderer made: here a surface is memory of the same Direct3D
+                 * device as the app's textures (on Android it is the compositor's), so there is no room for it while they
+                 * are there. The context is lost, as Android's is when the graphics memory is taken from an app in the
+                 * background: let go of with all it held, a new one made, the surface asked for again at once, and the
+                 * renderer told to make its things again (onSurfaceCreated; libGDX loads its managed textures again).
+                 * Age of History II came back from a suspension with 1.2 GB in use, 29 of Direct3D's 32 MB stretches of
+                 * addresses and none free for a 30th, and its 1280x720 surface was refused (EGL_BAD_ALLOC); the context,
+                 * let go of five seconds later as the thread ended, gave back 520 MB and 19 of the stretches. Once: a new
+                 * context with nothing in it is not let go of for the same.
+                 */
+                if (created) {
+                    mg_warn("java: %s has no surface to draw on beside what its context holds: the context is lost, and the renderer makes its things again in a new one", name);
+                    make_current(NULL, NULL);
+                    ctx_free(x);
+                    x = NULL;
+                    created = false;
+                    lost = true;
+                    w = h = 0;
+                    tell_egl(g, NULL, NULL);
+                    continue;
+                }
+                /* No surface could be made, which is not the thread's end: as Android's GLThread with a surface it cannot
+                   make, it goes on running the view's events and tries again a second later. Ended, it left the app
+                   waiting for a frame that could not come: Age of History II (libGDX) came back from a suspension with
+                   1.2 GB in use, its surface was refused (EGL_BAD_ALLOC), and its next onPause waited four seconds for
+                   the thread to answer and then asked to be killed, over and over. */
+                if (!bad_until) mg_warn("java: %s has no surface to draw on; it goes on without one and asks again every second", name);
+                bad_until = mg_time_monotonic_ns() + 1000000000ull;
+                w = h = 0;
+                tell_egl(g, x, NULL);
+                gl_wait(seen);
+                continue;
+            }
+            if (bad_until) mg_info("java: %s has a surface again", name);
+            bad_until = 0;
             w = sw;
             h = sh;
             changed = true;
@@ -1978,12 +2362,29 @@ static MG_HOSTCB void gl_main(void *arg)
             if (!mg_dvm_call_virtual(g->renderer, "onSurfaceChanged", "(Ljavax/microedition/khronos/opengles/GL10;II)V", args, NULL)) break;
             changed = false;
         }
-        if (state & FRAME_DRAW) {
+        if (owed) {
+            owed = false;
             args[0].l = g->gl10;
             if (!mg_dvm_call_virtual(g->renderer, "onDrawFrame", "(Ljavax/microedition/khronos/opengles/GL10;)V", args, NULL)) break;
             /* (The renderer may have made another context current: the frame is this one's.) */
             make_current(s, x);
-            swap(s, x);
+            if (!swap(s, x) && mg_egl_lost()) {
+                /*
+                 * EGL_CONTEXT_LOST: Mesa's device is lost (ndk/mg_egl.c, "a lost device"). As Android's GLThread then, the
+                 * surface and the context go and a new context is asked for at the next turn -- which is refused, the
+                 * device being the process's only one, and the thread throws as Android's does.
+                 */
+                mg_warn("java: %s: its context is lost with Mesa's device; the surface and the context go, and a new context is asked for", name);
+                surf_free(s);
+                s = NULL;
+                make_current(NULL, NULL);
+                ctx_free(x);
+                x = NULL;
+                created = false;
+                w = h = 0;
+                tell_egl(g, NULL, NULL);
+                continue;
+            }
         } else {
             gl_wait(seen);
         }
@@ -2062,6 +2463,203 @@ N(Native_startGL)
     }
 }
 
+/* ---------------------------------------------------------------- EGL14
+ *
+ * android.opengl.EGL14 (and EGLExt's presentation time) as Android has it: a thin layer over the native EGL, whose handles
+ * are its own. Each call is the very function an app's native code is bound to (ndk/mg_egl.c, through mg_egl_host), and
+ * an EGLDisplay, EGLConfig, EGLContext or EGLSurface of EGL14's is that function's handle: what getNativeHandle() gives
+ * native code is what native code would have made itself, and a handle native code made (eglGetCurrentContext) is one
+ * EGL14 takes. A window surface is native code's window surface on ANativeWindow_fromSurface's window of the Surface
+ * (mg_java_ndk.c): a SurfaceView's composed in the view's hole, a SurfaceTexture's frames handed to the texture, and a
+ * swap of it presents whether Java or native code asks for it.
+ *
+ * Until 0.1.0.888 EGL14 was a layer over EGL10 (MeglerEGL, megler.EGLNative) whose handles were numbers of its own (0x1000,
+ * 0x1008, ...): Spotify's Rive renderer (app.rive.core.RenderContextGL) made its display and context through EGL14 and handed
+ * their handles to its native code (librive-android.so), whose eglMakeCurrent was refused with EGL_BAD_DISPLAY, and its
+ * Wrapped story cards were never drawn. EGL10 and GLSurfaceView stay as they are (MeglerEGL).
+ */
+
+enum {
+    E14_GET_ERROR, E14_GET_DISPLAY, E14_INITIALIZE, E14_TERMINATE, E14_QUERY_STRING, E14_GET_CONFIGS, E14_CHOOSE_CONFIG,
+    E14_GET_CONFIG_ATTRIB, E14_CREATE_WINDOW_SURFACE, E14_CREATE_PBUFFER_SURFACE, E14_DESTROY_SURFACE, E14_QUERY_SURFACE,
+    E14_BIND_API, E14_QUERY_API, E14_WAIT_CLIENT, E14_RELEASE_THREAD, E14_SURFACE_ATTRIB, E14_BIND_TEX_IMAGE,
+    E14_RELEASE_TEX_IMAGE, E14_SWAP_INTERVAL, E14_CREATE_CONTEXT, E14_DESTROY_CONTEXT, E14_MAKE_CURRENT,
+    E14_GET_CURRENT_CONTEXT, E14_GET_CURRENT_SURFACE, E14_GET_CURRENT_DISPLAY, E14_QUERY_CONTEXT, E14_WAIT_GL, E14_WAIT_NATIVE,
+    E14_SWAP_BUFFERS, E14_PRESENTATION_TIME, E14_COUNT
+};
+static const char *const k_e14_names[E14_COUNT] = {
+    "eglGetError", "eglGetDisplay", "eglInitialize", "eglTerminate", "eglQueryString", "eglGetConfigs", "eglChooseConfig",
+    "eglGetConfigAttrib", "eglCreateWindowSurface", "eglCreatePbufferSurface", "eglDestroySurface", "eglQuerySurface",
+    "eglBindAPI", "eglQueryAPI", "eglWaitClient", "eglReleaseThread", "eglSurfaceAttrib", "eglBindTexImage",
+    "eglReleaseTexImage", "eglSwapInterval", "eglCreateContext", "eglDestroyContext", "eglMakeCurrent",
+    "eglGetCurrentContext", "eglGetCurrentSurface", "eglGetCurrentDisplay", "eglQueryContext", "eglWaitGL", "eglWaitNative",
+    "eglSwapBuffers", "eglPresentationTimeANDROID"
+};
+static void *g_e14[E14_COUNT];
+
+/* The native EGL's function, or NULL where this EGL has none (said once). */
+static void *e14(int id)
+{
+    void *f = g_e14[id];
+    if (f == NOT_THERE) return NULL;
+    if (f) return f;
+    f = mg_egl_host(k_e14_names[id]);
+    if (!f) mg_note_once("java: this EGL has no %s: EGL14's calls of it fail", k_e14_names[id]);
+    g_e14[id] = f ? f : NOT_THERE;
+    return f;
+}
+
+/* EGL_BAD_NATIVE_WINDOW and the like said by this layer itself, for the next eglGetError of the thread's; else the native EGL's. */
+static MG_THREAD_LOCAL i32 t_e14_error;
+enum { EGL_BAD_NATIVE_WINDOW = 0x300B };
+
+static void *e14_handle(mg_jcall *c, int k) { return (void *)(mg_addr)c->args[k].j; }
+static i64 e14_j(void *p) { return (i64)(mg_addr)p; }
+/* An int[] argument's elements (the Java side has made it the attribute list from its offset on), or NULL for null. */
+static EGLint *e14_ints(mg_jcall *c, int k) { mg_jobj *a = c->args[k].l; return a ? (EGLint *)a->u.arr.data : NULL; }
+static i32 e14_length(mg_jcall *c, int k) { mg_jobj *a = c->args[k].l; return a ? mg_dvm_array_length(a) : 0; }
+
+N(E14_getError)
+{
+    EGLint (*f)(void) = (EGLint(*)(void))e14(E14_GET_ERROR);
+    if (t_e14_error) {
+        c->ret.i = t_e14_error;
+        t_e14_error = 0;
+        return;
+    }
+    c->ret.i = f ? f() : EGL_SUCCESS;
+}
+/* (EGL_DEFAULT_DISPLAY: the app's display, the one native code is given.) */
+N(E14_getDisplay) { EGLDisplay (*f)(void *) = (EGLDisplay(*)(void *))e14(E14_GET_DISPLAY); c->ret.j = f ? e14_j(f(NULL)) : 0; }
+N(E14_initialize)
+{
+    u32 (*f)(EGLDisplay, EGLint *, EGLint *) = (u32(*)(EGLDisplay, EGLint *, EGLint *))e14(E14_INITIALIZE);
+    EGLint major = 0, minor = 0, *out = e14_ints(c, 1);
+    c->ret.z = f && f(e14_handle(c, 0), &major, &minor);
+    if (c->ret.z && out && e14_length(c, 1) >= 2) {
+        out[0] = major;
+        out[1] = minor;
+    }
+}
+N(E14_terminate) { u32 (*f)(EGLDisplay) = (u32(*)(EGLDisplay))e14(E14_TERMINATE); c->ret.z = f && f(e14_handle(c, 0)); }
+N(E14_queryString)
+{
+    const char *(*f)(EGLDisplay, EGLint) = (const char *(*)(EGLDisplay, EGLint))e14(E14_QUERY_STRING);
+    const char *s = f ? f(e14_handle(c, 0), c->args[1].i) : NULL;
+    c->ret.l = s ? mg_dvm_new_string(s) : NULL;
+}
+/* getConfigs(display, long[] configs or null, int size, int[1] num) and chooseConfig(display, int[] attribs, ...): the
+   configurations as the native EGL's handles. */
+static void configs_out(mg_jcall *c, int k, EGLConfig *got, EGLint n)
+{
+    mg_jobj *a = c->args[k].l;
+    i64 *out = a ? (i64 *)a->u.arr.data : NULL;
+    EGLint i;
+    for (i = 0; out && i < n && i < mg_dvm_array_length(a); i++) out[i] = e14_j(got[i]);
+}
+N(E14_getConfigs)
+{
+    u32 (*f)(EGLDisplay, EGLConfig *, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLConfig *, EGLint, EGLint *))e14(E14_GET_CONFIGS);
+    EGLint size = c->args[1].l ? c->args[2].i : 0, n = 0, *num = e14_ints(c, 3);
+    EGLConfig *got = size > 0 ? (EGLConfig *)mg_alloc(sizeof(EGLConfig) * (size_t)size) : NULL;
+    c->ret.z = f && f(e14_handle(c, 0), got, size, &n);
+    if (c->ret.z) configs_out(c, 1, got, n);
+    if (num) num[0] = n;
+    free(got);
+}
+N(E14_chooseConfig)
+{
+    u32 (*f)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) =
+        (u32(*)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *))e14(E14_CHOOSE_CONFIG);
+    EGLint size = c->args[2].l ? c->args[3].i : 0, n = 0, *num = e14_ints(c, 4);
+    EGLConfig *got = size > 0 ? (EGLConfig *)mg_alloc(sizeof(EGLConfig) * (size_t)size) : NULL;
+    c->ret.z = f && f(e14_handle(c, 0), e14_ints(c, 1), got, size, &n);
+    if (c->ret.z) configs_out(c, 2, got, n);
+    if (num) num[0] = n;
+    free(got);
+}
+N(E14_getConfigAttrib)
+{
+    u32 (*f)(EGLDisplay, EGLConfig, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLConfig, EGLint, EGLint *))e14(E14_GET_CONFIG_ATTRIB);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+/* createWindowSurface(display, config, Surface surface, int[] attribs): native code's window surface on the Surface's window. */
+N(E14_createWindowSurface)
+{
+    EGLSurface (*f)(EGLDisplay, EGLConfig, struct mg_nwindow *, const EGLint *) =
+        (EGLSurface(*)(EGLDisplay, EGLConfig, struct mg_nwindow *, const EGLint *))e14(E14_CREATE_WINDOW_SURFACE);
+    struct mg_nwindow *w = c->args[2].l ? mg_java_ndk_window_from_surface(c->args[2].l) : NULL;
+    EGLSurface s;
+    c->ret.j = 0;
+    if (!w) {
+        mg_note_once("java: EGL14's eglCreateWindowSurface on a Surface with no window here (neither a SurfaceView's nor a SurfaceTexture's): "
+                     "EGL_BAD_NATIVE_WINDOW");
+        t_e14_error = EGL_BAD_NATIVE_WINDOW;
+        return;
+    }
+    s = f ? f(e14_handle(c, 0), e14_handle(c, 1), w, e14_ints(c, 3)) : NULL;
+    /* (The EGL surface holds a reference of its own to the window.) */
+    mg_nwindow_release(w);
+    c->ret.j = e14_j(s);
+}
+N(E14_createPbufferSurface)
+{
+    EGLSurface (*f)(EGLDisplay, EGLConfig, const EGLint *) = (EGLSurface(*)(EGLDisplay, EGLConfig, const EGLint *))e14(E14_CREATE_PBUFFER_SURFACE);
+    c->ret.j = f ? e14_j(f(e14_handle(c, 0), e14_handle(c, 1), e14_ints(c, 2))) : 0;
+}
+N(E14_destroySurface) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_DESTROY_SURFACE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+N(E14_querySurface)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLSurface, EGLint, EGLint *))e14(E14_QUERY_SURFACE);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+N(E14_bindAPI) { u32 (*f)(u32) = (u32(*)(u32))e14(E14_BIND_API); c->ret.z = f && f((u32)c->args[0].i); }
+N(E14_queryAPI) { u32 (*f)(void) = (u32(*)(void))e14(E14_QUERY_API); c->ret.i = f ? (i32)f() : 0x30A0 /* EGL_OPENGL_ES_API */; }
+N(E14_waitClient) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_CLIENT); c->ret.z = !f || f(); }
+N(E14_releaseThread) { u32 (*f)(void) = (u32(*)(void))e14(E14_RELEASE_THREAD); c->ret.z = !f || f(); }
+N(E14_surfaceAttrib)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLint, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint, EGLint))e14(E14_SURFACE_ATTRIB);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, c->args[3].i);
+}
+N(E14_bindTexImage) { u32 (*f)(EGLDisplay, EGLSurface, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint))e14(E14_BIND_TEX_IMAGE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i); }
+N(E14_releaseTexImage) { u32 (*f)(EGLDisplay, EGLSurface, EGLint) = (u32(*)(EGLDisplay, EGLSurface, EGLint))e14(E14_RELEASE_TEX_IMAGE); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i); }
+N(E14_swapInterval) { u32 (*f)(EGLDisplay, EGLint) = (u32(*)(EGLDisplay, EGLint))e14(E14_SWAP_INTERVAL); c->ret.z = !f || f(e14_handle(c, 0), c->args[1].i); }
+N(E14_createContext)
+{
+    EGLContext (*f)(EGLDisplay, EGLConfig, EGLContext, const EGLint *) = (EGLContext(*)(EGLDisplay, EGLConfig, EGLContext, const EGLint *))e14(E14_CREATE_CONTEXT);
+    c->ret.j = f ? e14_j(f(e14_handle(c, 0), e14_handle(c, 1), e14_handle(c, 2), e14_ints(c, 3))) : 0;
+}
+N(E14_destroyContext) { u32 (*f)(EGLDisplay, EGLContext) = (u32(*)(EGLDisplay, EGLContext))e14(E14_DESTROY_CONTEXT); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+N(E14_makeCurrent)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, EGLSurface, EGLContext) = (u32(*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext))e14(E14_MAKE_CURRENT);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), e14_handle(c, 2), e14_handle(c, 3));
+}
+N(E14_getCurrentContext) { EGLContext (*f)(void) = (EGLContext(*)(void))e14(E14_GET_CURRENT_CONTEXT); c->ret.j = f ? e14_j(f()) : 0; }
+N(E14_getCurrentSurface) { EGLSurface (*f)(EGLint) = (EGLSurface(*)(EGLint))e14(E14_GET_CURRENT_SURFACE); c->ret.j = f ? e14_j(f(c->args[0].i)) : 0; }
+N(E14_getCurrentDisplay) { EGLDisplay (*f)(void) = (EGLDisplay(*)(void))e14(E14_GET_CURRENT_DISPLAY); c->ret.j = f ? e14_j(f()) : 0; }
+N(E14_queryContext)
+{
+    u32 (*f)(EGLDisplay, EGLContext, EGLint, EGLint *) = (u32(*)(EGLDisplay, EGLContext, EGLint, EGLint *))e14(E14_QUERY_CONTEXT);
+    EGLint v = 0, *out = e14_ints(c, 3);
+    c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].i, &v);
+    if (c->ret.z && out) out[0] = v;
+}
+N(E14_waitGL) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_GL); c->ret.z = !f || f(); }
+N(E14_waitNative) { u32 (*f)(EGLint) = (u32(*)(EGLint))e14(E14_WAIT_NATIVE); c->ret.z = !f || f(c->args[0].i); }
+N(E14_swapBuffers) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_SWAP_BUFFERS); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
+/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the call is taken. */
+N(E14_presentationTime)
+{
+    u32 (*f)(EGLDisplay, EGLSurface, i64) = (u32(*)(EGLDisplay, EGLSurface, i64))e14(E14_PRESENTATION_TIME);
+    c->ret.z = !f || f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].j);
+}
+
 /* ---------------------------------------------------------------- tables */
 
 #define G(cls, name, sig, fn) { "android/opengl/" cls, name, sig, fn }
@@ -2075,12 +2673,46 @@ static const mg_jhle k_natives[] = {
     { "megler/EGLNative", "createWindowSurface", "(Ljava/lang/Object;II)J", EN_createWindowSurface },
     { "megler/EGLNative", "destroySurface", "(J)V", EN_destroySurface },
     { "megler/EGLNative", "makeCurrent", "(JJ)Z", EN_makeCurrent },
+    { "megler/EGLNative", "error", "()I", EN_error },
     { "megler/EGLNative", "swap", "(JJIIII)Z", EN_swap },
+    { "megler/EGLNative", "resizeSurface", "(JJII)Z", EN_resizeSurface },
     { "megler/EGLNative", "isRenderThread", "()Z", EN_isRenderThread },
     { "megler/EGLNative", "hide", "()V", EN_hide },
     { "megler/EGLNative", "place", "(Ljava/lang/Object;IIIII)V", EN_place },
     { "megler/EGLNative", "forget", "(Ljava/lang/Object;)V", EN_forget },
     { "megler/EGLNative", "glesVersion", "()I", EN_glesVersion },
+    /* android.opengl.EGL14 over the native EGL (above, "EGL14"). */
+    G("EGL14", "nGetError", "()I", E14_getError),
+    G("EGL14", "nGetDisplay", "()J", E14_getDisplay),
+    G("EGL14", "nInitialize", "(J[I)Z", E14_initialize),
+    G("EGL14", "nTerminate", "(J)Z", E14_terminate),
+    G("EGL14", "nQueryString", "(JI)Ljava/lang/String;", E14_queryString),
+    G("EGL14", "nGetConfigs", "(J[JI[I)Z", E14_getConfigs),
+    G("EGL14", "nChooseConfig", "(J[I[JI[I)Z", E14_chooseConfig),
+    G("EGL14", "nGetConfigAttrib", "(JJI[I)Z", E14_getConfigAttrib),
+    G("EGL14", "nCreateWindowSurface", "(JJLjava/lang/Object;[I)J", E14_createWindowSurface),
+    G("EGL14", "nCreatePbufferSurface", "(JJ[I)J", E14_createPbufferSurface),
+    G("EGL14", "nDestroySurface", "(JJ)Z", E14_destroySurface),
+    G("EGL14", "nQuerySurface", "(JJI[I)Z", E14_querySurface),
+    G("EGL14", "nBindAPI", "(I)Z", E14_bindAPI),
+    G("EGL14", "nQueryAPI", "()I", E14_queryAPI),
+    G("EGL14", "nWaitClient", "()Z", E14_waitClient),
+    G("EGL14", "nReleaseThread", "()Z", E14_releaseThread),
+    G("EGL14", "nSurfaceAttrib", "(JJII)Z", E14_surfaceAttrib),
+    G("EGL14", "nBindTexImage", "(JJI)Z", E14_bindTexImage),
+    G("EGL14", "nReleaseTexImage", "(JJI)Z", E14_releaseTexImage),
+    G("EGL14", "nSwapInterval", "(JI)Z", E14_swapInterval),
+    G("EGL14", "nCreateContext", "(JJJ[I)J", E14_createContext),
+    G("EGL14", "nDestroyContext", "(JJ)Z", E14_destroyContext),
+    G("EGL14", "nMakeCurrent", "(JJJJ)Z", E14_makeCurrent),
+    G("EGL14", "nGetCurrentContext", "()J", E14_getCurrentContext),
+    G("EGL14", "nGetCurrentSurface", "(I)J", E14_getCurrentSurface),
+    G("EGL14", "nGetCurrentDisplay", "()J", E14_getCurrentDisplay),
+    G("EGL14", "nQueryContext", "(JJI[I)Z", E14_queryContext),
+    G("EGL14", "nWaitGL", "()Z", E14_waitGL),
+    G("EGL14", "nWaitNative", "(I)Z", E14_waitNative),
+    G("EGL14", "nSwapBuffers", "(JJ)Z", E14_swapBuffers),
+    G("EGL14", "nPresentationTime", "(JJJ)Z", E14_presentationTime),
     /* The GLES natives that are no plain call. */
     G("GLES10", "_nativeClassInit", "()V", gl_nothing),
     G("GLES10Ext", "_nativeClassInit", "()V", gl_nothing),

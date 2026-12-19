@@ -1,10 +1,12 @@
 #include "mg_ndk.h"
 
+#include <math.h>
 #include <stdio.h>
 
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../jni/mg_jni.h"
+#include "../mg_core.h"
 #include "../zip/mg_zip.h"
 
 /* =========================================================== ANativeWindow */
@@ -35,19 +37,68 @@ void mg_nwindow_buffer_size(const mg_nwindow *w, int *width, int *height)
     *height = w->buffer_height > 0 ? w->buffer_height : sh;
 }
 
+void mg_nwindow_surface_size(const mg_nwindow *w, int *width, int *height)
+{
+    int sw = w->width, sh = w->height;
+    if (w->ops && w->ops->size) w->ops->size(w, &sw, &sh);
+    *width = sw;
+    *height = sh;
+}
+
 bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->valid || w->ops->valid(w)); }
 
 /* What Android's window answers once its surface has gone (status_t NO_INIT, -ENODEV): every question and every change refused. */
 #define NW_GONE (-19)
+#define NW_BAD_VALUE (-22)             /* status_t BAD_VALUE */
 
 static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return a; }
 static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
 static int g_nw_format(mg_nwindow *w) { return !w ? -1 : !mg_nwindow_valid(w) ? NW_GONE : w->format; }
 
+/*
+ * The flag raise-buffers-<N>: a size the app's native code asks its window's buffers for whose longer side is under N pixels
+ * is raised to N there, the same shape (its other side even), where the window is that large: what an engine that picks its
+ * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size it is asked about
+ * after (ANativeWindow_getWidth, the EGL surface's) is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
+ * device-midrange) it asks for 888x499 on the HP Elite x3's 2560x1440, and given 1280x720 it drew its 888x499 into the
+ * lower left two thirds of it (its resolution is its GPU profile's render_targetDpi; the flag memory-<MB> chooses its
+ * textures instead).
+ */
+static void raise_buffers_flag(const char *rest, void *user)
+{
+    long n = strtol(rest, NULL, 10);
+    if (n > 0 && n <= 8192) *(int *)user = (int)n;
+}
+
+static void raise_buffers(mg_nwindow *w, int *width, int *height)
+{
+    static int to = -1;
+    int sw = w->width, sh = w->height, longer = *width > *height ? *width : *height, nw, nh;
+    if (to < 0) {
+        int n = 0;
+        mg_flags_each("raise-buffers-", raise_buffers_flag, &n);
+        to = n;
+    }
+    if (to <= 0 || *width <= 0 || *height <= 0 || longer >= to) return;
+    if (*width >= *height) {
+        nw = to;
+        nh = (int)(((long long)*height * to / *width + 1) & ~1LL);
+    } else {
+        nh = to;
+        nw = (int)(((long long)*width * to / *height + 1) & ~1LL);
+    }
+    if (w->ops && w->ops->size) w->ops->size(w, &sw, &sh);
+    if (sw > 0 && sh > 0 && (nw > sw || nh > sh)) return;
+    mg_info("ndk: the flag raise-buffers-%d: the app's window buffers of %dx%d are %dx%d", to, *width, *height, nw, nh);
+    *width = nw;
+    *height = nh;
+}
+
 static int g_nw_set_geometry(mg_nwindow *w, int width, int height, int format)
 {
     if (!w) return -1;
     if (!mg_nwindow_valid(w)) return NW_GONE;
+    raise_buffers(w, &width, &height);
     /*
      * The size frames are rendered at from the next buffer on: an EGL surface made after this has it, and on a window of a
      * SurfaceView's one made before has it from its next swap on, as on Android.
@@ -66,6 +117,22 @@ static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
 }
 static int g_nw_unlock(mg_nwindow *w) { return w && w->ops && w->ops->unlock ? w->ops->unlock(w) : -1; }
 static int g_nw_ok(mg_nwindow *w) { (void)w; return 0; }
+/*
+ * The buffers' dataspace (Android 9: ANativeWindow_setBuffersDataSpace, getBuffersDataSpace; 14: getBuffersDefaultDataSpace),
+ * kept and said back; the pictures are shown as they are. Facebook's AV1 decoder looks the setter up with dlsym and does
+ * without, but said in the log at each video that it found nothing. And what a window is told of frame rates (11, 12, 14)
+ * and asked to allocate ahead (11) changes nothing here.
+ */
+static int g_nw_set_dataspace(mg_nwindow *w, i32 dataspace)
+{
+    if (!w) return NW_BAD_VALUE;
+    if (!mg_nwindow_valid(w)) return NW_GONE;
+    w->dataspace = dataspace;
+    return 0;
+}
+static i32 g_nw_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : w->dataspace; }
+static i32 g_nw_default_dataspace(mg_nwindow *w) { return !w ? NW_BAD_VALUE : !mg_nwindow_valid(w) ? NW_GONE : 0; }
+static void g_nw_allocate(mg_nwindow *w) { (void)w; }
 /* (ANativeWindow_fromSurface is drivers/mg_java_ndk.c's: a driver's Surface carries its window, a SurfaceView's has one made.) */
 
 /* ================================================================= ALooper */
@@ -84,6 +151,7 @@ typedef struct looper_fd {
 typedef struct mg_looper {
     volatile i32 refs;
     int wake_fd;
+    volatile i32 woken;                /* ALooper_wake asked for since the poll last looked (the descriptor is a kick as well) */
     mg_lock lock;
     looper_fd *fds;
     int nfds, cap;
@@ -115,10 +183,26 @@ void mg_looper_java_thread(void) { t_java_looper = true; }
 static void g_looper_acquire(mg_looper *l) { if (l) mg_atomic_add(&l->refs, 1); }
 static void g_looper_release(mg_looper *l) { if (l) mg_atomic_add(&l->refs, -1); }
 
-static void g_looper_wake(mg_looper *l)
+/*
+ * The looper's thread made to look at its descriptors again: one was added or removed, from whichever thread. Android's
+ * looper changes its epoll set for that and wakes nobody; here the descriptors are polled as a list the thread took before it
+ * waited, and it is kicked to take the new one -- which it takes, and waits on, without returning: only ALooper_wake is a
+ * POLL_WAKE. It returned POLL_WAKE for a kick, and the first ALooper_pollAll of android_native_app_glue's thread, whose own
+ * ALooper_addFd of its command pipe had kicked it, answered -1 at once: KOReader's launcher waits there for its activity's
+ * window and focus, took the answer for its signal to go, and started its Lua while its MainActivity was still in onCreate
+ * (issue #23: under the Java driver its first question to the activity found what onCreate had not made yet, and ended it).
+ */
+static void looper_kick(mg_looper *l)
 {
     u64 one = 1;
     if (l) mg_fd_write(l->wake_fd, &one, 8);
+}
+
+static void g_looper_wake(mg_looper *l)
+{
+    if (!l) return;
+    mg_atomic_xchg(&l->woken, 1);
+    looper_kick(l);
 }
 
 static int g_looper_remove_fd(mg_looper *l, int fd)
@@ -134,7 +218,7 @@ static int g_looper_remove_fd(mg_looper *l, int fd)
         }
     }
     mg_lock_release(&l->lock);
-    g_looper_wake(l);
+    looper_kick(l);
     return removed;
 }
 
@@ -159,7 +243,7 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     l->fds[i].callback = callback;
     l->fds[i].data = data;
     mg_lock_release(&l->lock);
-    g_looper_wake(l);
+    looper_kick(l);
     return 1;
 }
 
@@ -195,7 +279,7 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
         if (pfds[0].revents) {
             u64 drain;
             mg_fd_read(l->wake_fd, &drain, 8);
-            woke = true;
+            woke = mg_atomic_xchg(&l->woken, 0) != 0;
         }
         for (i = 0; i < n; i++) {
             int re = pfds[i + 1].revents, events;
@@ -250,6 +334,116 @@ bool mg_looper_poll_thread(void)
     return true;
 }
 
+/* ========================================================== AChoreographer */
+
+/*
+ * AChoreographer, as Android 9 (API 28) has it: AChoreographer_getInstance, _postFrameCallback and _postFrameCallbackDelayed
+ * (API 24). The 64-bit callbacks are API 29's and the refresh rate's API 30's, and a phone of Android 9 answers dlsym of
+ * those with nothing, as this does: Unity 6's Swappy (libswappywrapper.so) looks for all five, and paces its frames with
+ * the first three where the others are not. A thread's choreographer is its looper's (none without one, as on Android:
+ * "No looper prepared for thread"), and its frame callbacks are called on that thread as its looper is polled, at the
+ * first vsync at or after the time each was posted for, with that vsync's time on the monotonic clock in nanoseconds -- a
+ * `long`, so its low 32 bits on 32-bit ARM, as there. The vsyncs are a 60 Hz beat of the clock, as the Java
+ * Choreographer's here (jni/mg_jni_loop.c); a timer descriptor on the looper wakes its thread for the first one due.
+ */
+#define CHOREO_VSYNC_NS (1000000000ull / 60)
+
+typedef struct choreo_frame {
+    mg_addr fn;                        /* void (*)(long frameTimeNanos, void *data), the app's */
+    void *data;
+    u64 due;                           /* the vsync it is for */
+} choreo_frame;
+
+typedef struct mg_choreographer {
+    mg_looper *looper;
+    int timer;
+    mg_lock lock;
+    choreo_frame *frames;
+    int n, cap;
+} mg_choreographer;
+
+static MG_THREAD_LOCAL mg_choreographer *t_choreographer;
+
+/* The timer set for the first callback due, or disarmed. Called with the lock held. */
+static void choreo_arm(mg_choreographer *c)
+{
+    u64 first = 0;
+    int i;
+    for (i = 0; i < c->n; i++)
+        if (!first || c->frames[i].due < first) first = c->frames[i].due;
+    mg_fd_timer_at(c->timer, first);
+}
+
+/* The looper's callback for the timer: the callbacks due, called on the looper's thread, the last vsync's time given. */
+static int choreo_fire(int fd, int events, void *data)
+{
+    mg_choreographer *c = (mg_choreographer *)data;
+    choreo_frame due[32];
+    u64 ticks = 0, now = mg_time_monotonic_ns(), vsync = now / CHOREO_VSYNC_NS * CHOREO_VSYNC_NS;
+    int i, k = 0;
+    (void)events;
+    mg_fd_read(fd, &ticks, 8);
+    mg_lock_acquire(&c->lock);
+    for (i = 0; i < c->n;) {
+        if (c->frames[i].due <= now && k < (int)MG_COUNT(due)) {
+            due[k++] = c->frames[i];
+            c->frames[i] = c->frames[--c->n];
+        } else {
+            i++;
+        }
+    }
+    choreo_arm(c);
+    mg_lock_release(&c->lock);
+    /* In the order they were posted for (the same vsync: in the order posted, as near as a swap-remove keeps it). */
+    for (i = 0; i < k; i++) MG_GFN(void (*)(intptr_t, void *), due[i].fn)((intptr_t)vsync, due[i].data);
+    return 1;
+}
+
+static mg_choreographer *g_choreo_instance(void)
+{
+    mg_looper *l;
+    mg_choreographer *c;
+    if (t_choreographer) return t_choreographer;
+    l = g_looper_for_thread();
+    if (!l) {
+        mg_note_once("ndk: AChoreographer_getInstance on a thread with no looper: none, as on Android (\"No looper prepared for thread\")");
+        return NULL;
+    }
+    c = (mg_choreographer *)mg_alloc(sizeof(*c));
+    mg_lock_init(&c->lock);
+    c->looper = l;
+    c->timer = mg_fd_timer();
+    if (c->timer < 0 || g_looper_add_fd(l, c->timer, 0, 1, (mg_addr)(void *)choreo_fire, c) < 0) {
+        mg_warn("ndk: no timer for an AChoreographer: its frame callbacks would never come");
+        if (c->timer >= 0) mg_fd_close(c->timer);
+        free(c);
+        return NULL;
+    }
+    t_choreographer = c;
+    return c;
+}
+
+static void g_choreo_post_delayed(mg_choreographer *c, mg_addr fn, void *data, intptr_t delay_ms)
+{
+    u64 at;
+    if (!c || !fn) return;
+    at = mg_time_monotonic_ns() + (delay_ms > 0 ? (u64)delay_ms * 1000000ull : 0);
+    mg_lock_acquire(&c->lock);
+    if (c->n == c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 8;
+        c->frames = (choreo_frame *)mg_realloc(c->frames, sizeof(choreo_frame) * (size_t)c->cap);
+    }
+    c->frames[c->n].fn = fn;
+    c->frames[c->n].data = data;
+    /* The first vsync after the time asked: a callback posted during a frame comes at the next. */
+    c->frames[c->n].due = (at / CHOREO_VSYNC_NS + 1) * CHOREO_VSYNC_NS;
+    c->n++;
+    choreo_arm(c);
+    mg_lock_release(&c->lock);
+}
+
+static void g_choreo_post(mg_choreographer *c, mg_addr fn, void *data) { g_choreo_post_delayed(c, fn, data, 0); }
+
 /* ============================================================= AInputQueue */
 
 #define MAX_POINTERS 10
@@ -264,6 +458,11 @@ typedef struct g_input_event {
     int pointer_count;
     int ids[MAX_POINTERS];
     float xs[MAX_POINTERS], ys[MAX_POINTERS];
+    /* An event the framework gave whole (mg_input_queue_event): what follows is its; else a touch screen's or a keyboard's. */
+    bool full;
+    int source, device, scancode, button_state, action_button, edge_flags;
+    int tools[MAX_POINTERS];
+    float axes[MAX_POINTERS][MG_INPUT_AXES];
 } g_input_event;
 
 struct mg_input_queue {
@@ -276,7 +475,28 @@ struct mg_input_queue {
     int ids[MAX_POINTERS];
     float xs[MAX_POINTERS], ys[MAX_POINTERS];
     i64 down_time;
+    void (*unhandled)(void *ctx, int keycode, bool down);
+    void *unhandled_ctx;
 };
+
+void mg_input_queue_on_unhandled_key(mg_input_queue *q, void (*fn)(void *ctx, int keycode, bool down), void *ctx)
+{
+    if (!q) return;
+    q->unhandled = fn;
+    q->unhandled_ctx = ctx;
+}
+
+void mg_input_queue_destroy(mg_input_queue *q)
+{
+    if (!q) return;
+    while (q->count) {
+        free(q->events[q->head]);
+        q->head = (q->head + 1) % (int)MG_COUNT(q->events);
+        q->count--;
+    }
+    if (q->event_fd >= 0) mg_fd_close(q->event_fd);
+    free(q);
+}
 
 mg_input_queue *mg_input_queue_create(void)
 {
@@ -391,6 +611,61 @@ void mg_input_queue_key(mg_input_queue *q, int keycode, bool down)
     mg_lock_release(&q->lock);
 }
 
+void mg_input_queue_event(mg_input_queue *q, const mg_input_desc *d)
+{
+    g_input_event *e;
+    int i, n;
+    i64 now = (i64)mg_time_monotonic_ns();
+    if (!q || !d) return;
+    n = d->key ? 0 : d->pointer_count;
+    if (n < 0 || n > MAX_POINTERS || (!d->key && n == 0)) return;
+    mg_lock_acquire(&q->lock);
+    if (!d->key && (d->action & 0xff) == 2 && q->count) {
+        /* A move of the same pointers of the same source while the one before is not taken yet: brought up to date (as above). */
+        g_input_event *last = q->events[(q->head + q->count - 1) % (int)MG_COUNT(q->events)];
+        bool same = last->type == EV_MOTION && last->full && last->action == 2 && last->source == d->source && last->device == d->device &&
+                    last->pointer_count == n && last->button_state == d->button_state;
+        for (i = 0; same && i < n; i++) same = last->ids[i] == d->ids[i];
+        if (same) {
+            last->event_time = now;
+            for (i = 0; i < n; i++) {
+                memcpy(last->axes[i], d->axes[i], sizeof(last->axes[i]));
+                last->xs[i] = d->axes[i][0];
+                last->ys[i] = d->axes[i][1];
+            }
+            mg_lock_release(&q->lock);
+            return;
+        }
+    }
+    e = (g_input_event *)mg_alloc(sizeof(*e));
+    memset(e, 0, sizeof(*e));
+    e->type = d->key ? EV_KEY : EV_MOTION;
+    e->full = true;
+    e->event_time = now;
+    e->down_time = now - (d->down_ago_ns > 0 ? d->down_ago_ns : 0);
+    e->action = d->action;
+    e->flags = d->flags;
+    e->meta = d->meta;
+    e->source = d->source;
+    e->device = d->device;
+    e->keycode = d->keycode;
+    e->scancode = d->scancode;
+    e->repeat = d->repeat;
+    e->button_state = d->button_state;
+    e->action_button = d->action_button;
+    e->edge_flags = d->edge_flags;
+    e->pointer_count = n;
+    for (i = 0; i < n; i++) {
+        e->ids[i] = d->ids[i];
+        e->tools[i] = d->tools[i];
+        memcpy(e->axes[i], d->axes[i], sizeof(e->axes[i]));
+        e->xs[i] = d->axes[i][0];
+        e->ys[i] = d->axes[i][1];
+    }
+    queue_push_locked(q, e);
+    mg_lock_release(&q->lock);
+}
+
 static void g_iq_attach(mg_input_queue *q, mg_looper *l, int ident, mg_addr callback, void *data)
 {
     if (q && l) g_looper_add_fd(l, q->event_fd, ident, 1, callback, data);
@@ -400,6 +675,51 @@ static void g_iq_detach(mg_input_queue *q)
     if (q && t_looper) g_looper_remove_fd(t_looper, q->event_fd);
 }
 static int g_iq_has_events(mg_input_queue *q) { return q ? (q->count > 0) : -1; }
+
+/*
+ * The flag trace-input: each event as native code takes it from its queue (AInputQueue_getEvent), with what its
+ * AMotionEvent_getX and _getY answer for each pointer -- the window's pixels, as Android's -- and how long it waited there.
+ * Moves at most every 100 ms, 4000 lines at most. With megler.ViewRoot's line for the window a touch went to and the Java
+ * driver's for what the shell gave (drivers/mg_java.c), it says where a game's touch was lost or moved: Minecraft's on a
+ * Lumia 950 XL in landscape did not land where the finger was.
+ */
+static int g_trace_input = -1;
+static i64 g_trace_input_move_ns;
+static int g_trace_input_lines;
+
+static const char *motion_action_name(int action)
+{
+    static const char *const names[] = { "DOWN", "UP", "MOVE", "CANCEL", "OUTSIDE", "POINTER_DOWN", "POINTER_UP", "HOVER_MOVE",
+                                         "SCROLL", "HOVER_ENTER", "HOVER_EXIT", "BUTTON_PRESS", "BUTTON_RELEASE" };
+    action &= 0xff;
+    return action < (int)MG_COUNT(names) ? names[action] : "?";
+}
+
+static void trace_input_taken(const g_input_event *e)
+{
+    char text[600];
+    size_t n;
+    int i;
+    i64 now = (i64)mg_time_monotonic_ns();
+    if (g_trace_input < 0) g_trace_input = mg_flag("trace-input") ? 1 : 0;
+    if (!g_trace_input || g_trace_input_lines >= 4000) return;
+    if (e->type == EV_MOTION && (e->action & 0xff) == 2) {
+        if (now - g_trace_input_move_ns < 100000000) return;
+        g_trace_input_move_ns = now;
+    }
+    g_trace_input_lines++;
+    if (e->type != EV_MOTION) {
+        mg_info("input: the app took key %d %s (source 0x%x, device %d), %d ms in its queue", e->keycode, e->action == 0 ? "down" : "up",
+                e->full ? e->source : 0x101, e->full ? e->device : 1, (int)((now - e->event_time) / 1000000));
+        return;
+    }
+    n = (size_t)snprintf(text, sizeof(text), "input: the app took %s of pointer index %d (source 0x%x, device %d), %d ms in its queue:",
+                         motion_action_name(e->action), (e->action >> 8) & 0xff, e->full ? e->source : 0x1002, e->full ? e->device : 1,
+                         (int)((now - e->event_time) / 1000000));
+    for (i = 0; i < e->pointer_count && n < sizeof(text) - 40; i++)
+        n += (size_t)snprintf(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
+    mg_info("%s", text);
+}
 
 static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 {
@@ -415,6 +735,7 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
     }
     mg_lock_release(&q->lock);
     if (!e) return -1;
+    trace_input_taken(e);
     *out = e;
     return 0;
 }
@@ -422,13 +743,13 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 static int g_iq_pre_dispatch(mg_input_queue *q, g_input_event *e) { (void)q; (void)e; return 0; }
 static void g_iq_finish(mg_input_queue *q, g_input_event *e, int handled)
 {
-    (void)q; (void)handled;
+    if (q && e && !handled && e->type == EV_KEY && q->unhandled) q->unhandled(q->unhandled_ctx, e->keycode, e->action == 0);
     free(e);
 }
 
 static int g_ev_type(const g_input_event *e) { return e->type; }
-static int g_ev_device(const g_input_event *e) { (void)e; return 1; }
-static int g_ev_source(const g_input_event *e) { return e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
+static int g_ev_device(const g_input_event *e) { return e->full ? e->device : 1; }
+static int g_ev_source(const g_input_event *e) { return e->full ? e->source : e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
 static int g_mo_action(const g_input_event *e) { return e->action; }
 static int g_mo_flags(const g_input_event *e) { return e->flags; }
 static int g_mo_meta(const g_input_event *e) { return e->meta; }
@@ -441,12 +762,31 @@ static int g_mo_pointer_id(const g_input_event *e, size_t i) { return i < (size_
 /* Floats go back to the guest as it takes them: gfloat, the bits on 32-bit ARM. */
 static gfloat g_mo_x(const g_input_event *e, size_t i) { return mg_gfb(i < (size_t)e->pointer_count ? e->xs[i] : 0); }
 static gfloat g_mo_y(const g_input_event *e, size_t i) { return mg_gfb(i < (size_t)e->pointer_count ? e->ys[i] : 0); }
-static gfloat g_mo_one(const g_input_event *e, size_t i) { (void)e; (void)i; return mg_gfb(1.0f); }
-static gfloat g_mo_fzero(const g_input_event *e, size_t i) { (void)e; (void)i; return mg_gfb(0.0f); }
 static gfloat g_mo_fzero0(const g_input_event *e) { (void)e; return mg_gfb(0.0f); }
 static gfloat g_mo_fone0(const g_input_event *e) { (void)e; return mg_gfb(1.0f); }
+/* An axis of pointer i: what the framework gave, or a touch screen's finger (pressure 1, the rest 0). */
+static float axis_of(const g_input_event *e, int axis, size_t i)
+{
+    if (i >= (size_t)e->pointer_count || axis < 0) return 0.0f;
+    if (e->full) return axis < MG_INPUT_AXES ? e->axes[i][axis] : 0.0f;
+    if (axis == 0) return e->xs[i];
+    if (axis == 1) return e->ys[i];
+    return axis == 2 || axis == 3 || (axis >= 4 && axis <= 7) ? 1.0f : 0.0f;
+}
+static gfloat g_mo_pressure(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 2, i)); }
+static gfloat g_mo_size(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 3, i)); }
+static gfloat g_mo_touch_major(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 4, i)); }
+static gfloat g_mo_touch_minor(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 5, i)); }
+static gfloat g_mo_tool_major(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 6, i)); }
+static gfloat g_mo_tool_minor(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 7, i)); }
+static gfloat g_mo_orientation(const g_input_event *e, size_t i) { return mg_gfb(axis_of(e, 8, i)); }
+static int g_mo_buttons(const g_input_event *e) { return e->full ? e->button_state : 0; }
+static int g_mo_action_button(const g_input_event *e) { return e->full ? e->action_button : 0; }
+static int g_mo_edges(const g_input_event *e) { return e->full ? e->edge_flags : 0; }
+static int g_key_scan(const g_input_event *e) { return e->full ? e->scancode : 0; }
 static gfloat g_mo_axis(const g_input_event *e, int axis, size_t i)
 {
+    if (e->full) return mg_gfb(axis_of(e, axis, i));
     if (axis == 0) return g_mo_x(e, i);
     if (axis == 1) return g_mo_y(e, i);
     return mg_gfb(axis == 2 ? 1.0f : 0.0f);        /* AXIS_PRESSURE */
@@ -455,7 +795,7 @@ static size_t g_mo_hist_size(const g_input_event *e) { (void)e; return 0; }
 static gfloat g_mo_hist_f(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_x(e, i); }
 static gfloat g_mo_hist_fy(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_y(e, i); }
 static i64 g_mo_hist_time(const g_input_event *e, size_t h) { (void)h; return e->event_time; }
-static int g_mo_tool(const g_input_event *e, size_t i) { (void)e; (void)i; return 1; }   /* TOOL_TYPE_FINGER */
+static int g_mo_tool(const g_input_event *e, size_t i) { return e->full && i < (size_t)e->pointer_count ? e->tools[i] : 1; }   /* TOOL_TYPE_FINGER */
 static int g_key_action(const g_input_event *e) { return e->action; }
 static int g_key_code(const g_input_event *e) { return e->keycode; }
 static int g_key_repeat(const g_input_event *e) { return e->repeat; }
@@ -826,52 +1166,727 @@ static u32 g_font_axis_tag(const g_font *f, u32 i) { (void)f; (void)i; return 0;
 static gfloat g_font_axis_value(const g_font *f, u32 i) { (void)f; (void)i; return mg_gfb(0.0f); }
 
 /*
- * Surface control (Android 10's ASurfaceControl and ASurfaceTransaction): the system compositor's layers, which an app can
- * give buffers to directly. Here no layer can be made: there is no system compositor to give one to, and a window's
- * pictures reach the shell through the layer's own views (drivers/mg_java.c). So every ASurfaceControl_create* answers
- * NULL, and a transaction, which can be made, carries nothing and has nothing to apply; its buffers' fences are closed, as
- * a transaction that took them would close them once done. The functions are there because code asks whether they are, by
- * dlsym, as soon as the platform says it is Android 10 or later: Chromium's gfx::SurfaceControl::IsSupported() CHECKs that
- * every one is (ui/gfx/android/android_surface_control_compat.cc), and the WebView's start ended on that CHECK. It then
- * never makes a layer: its WebView draws in software here (drivers/mg_java_webview.c).
+ * The thermal manager (<android/thermal.h>: AThermal_*, Android 11; the headroom Android 12's). Windows tells an app no
+ * temperature of the phone's, so the status is ATHERMAL_STATUS_NONE and never changes, as PowerManager's
+ * getCurrentThermalStatus answers Java (0); no forecast of the headroom: NaN, as Android answers where it has none. A
+ * manager is an object of its own for each acquire, as Android's is; a listener is told the status once, from a thread of
+ * its own, as Android's thermal service tells a new listener at once (ThermalManagerService.postStatusListener). Apps
+ * import these weakly and call them once the platform says Android 11 or later -- which Megler says (Android 14) -- and a
+ * weak import nobody provides is 0: 2GIS (libv4android.so: android_get_device_api_level() > 29 and
+ * __builtin_available(android 30), then AThermal_acquireManager) called address 0 at its start on 0.1.0.799.
  */
+#define THERMAL_STATUS_NONE 0
+#define THERMAL_EINVAL 22
+#define THERMAL_ENOMEM 12
+
+typedef struct g_thermal_listener {
+    void *manager;
+    mg_addr callback;
+    void *data;
+} g_thermal_listener;
+
+static g_thermal_listener g_thermal[32];
+static mg_lock g_thermal_lock = MG_LOCK_INIT;
+
+static void *g_thermal_acquire(void) { return mg_alloc(sizeof(int)); }
+
+/* (Its listeners go with it, as Android's manager unregisters its own as it is deleted.) */
+static void g_thermal_release(void *m)
+{
+    size_t i;
+    if (!m) return;
+    mg_lock_acquire(&g_thermal_lock);
+    for (i = 0; i < MG_COUNT(g_thermal); i++)
+        if (g_thermal[i].manager == m) memset(&g_thermal[i], 0, sizeof(g_thermal[i]));
+    mg_lock_release(&g_thermal_lock);
+    free(m);
+}
+
+static int g_thermal_status(void *m) { return m ? THERMAL_STATUS_NONE : -1; /* ATHERMAL_STATUS_ERROR */ }
+static gfloat g_thermal_headroom(void *m, int forecast_seconds) { (void)m; (void)forecast_seconds; return mg_gfb(NAN); }
+
+static int thermal_find(void *m, mg_addr callback, void *data)
+{
+    size_t i;
+    for (i = 0; i < MG_COUNT(g_thermal); i++)
+        if (g_thermal[i].manager == m && g_thermal[i].callback == callback && g_thermal[i].data == data) return (int)i;
+    return -1;
+}
+
+/* The status told to a new listener, unless it was taken out (or its manager released) meanwhile. */
+static MG_HOSTCB void thermal_tell(void *arg)
+{
+    g_thermal_listener l = *(g_thermal_listener *)arg;
+    bool still;
+    free(arg);
+    mg_lock_acquire(&g_thermal_lock);
+    still = thermal_find(l.manager, l.callback, l.data) >= 0;
+    mg_lock_release(&g_thermal_lock);
+    if (still) MG_GFN(void (*)(void *, int), l.callback)(l.data, THERMAL_STATUS_NONE);
+}
+
+static int g_thermal_register(void *m, mg_addr callback, void *data)
+{
+    g_thermal_listener *told;
+    mg_thread *t;
+    int i;
+    if (!m || !callback) return THERMAL_EINVAL;
+    mg_lock_acquire(&g_thermal_lock);
+    if (thermal_find(m, callback, data) >= 0) {
+        mg_lock_release(&g_thermal_lock);
+        return THERMAL_EINVAL; /* (Android's: "Callback already added".) */
+    }
+    i = thermal_find(NULL, 0, NULL);
+    if (i < 0) {
+        mg_lock_release(&g_thermal_lock);
+        return THERMAL_ENOMEM;
+    }
+    g_thermal[i].manager = m;
+    g_thermal[i].callback = callback;
+    g_thermal[i].data = data;
+    mg_lock_release(&g_thermal_lock);
+    told = (g_thermal_listener *)mg_alloc(sizeof(*told));
+    told->manager = m;
+    told->callback = callback;
+    told->data = data;
+    t = mg_thread_start(thermal_tell, told, ((size_t)256 << 10) + MG_STACK_FAULT_ROOM, "thermal");
+    if (t) mg_thread_detach(t);
+    else free(told);
+    return 0;
+}
+
+static int g_thermal_unregister(void *m, mg_addr callback, void *data)
+{
+    int i;
+    mg_lock_acquire(&g_thermal_lock);
+    i = m && callback ? thermal_find(m, callback, data) : -1;
+    if (i >= 0) memset(&g_thermal[i], 0, sizeof(g_thermal[i]));
+    mg_lock_release(&g_thermal_lock);
+    return i >= 0 ? 0 : THERMAL_EINVAL; /* (Android's: "Thermal callback not found".) */
+}
+
+/*
+ * Surface control (ASurfaceControl and ASurfaceTransaction, Android 10 and later): the system compositor's layers, which an
+ * app gives buffers to directly. Android's SurfaceFlinger composes them into the display; here a window's pictures reach the
+ * shell through the layer's own views (drivers/mg_java.c), so the layers of a window are composed here, into that window: a
+ * layer made from a window (ASurfaceControl_createFromWindow) is its root, layers made under it are its children, and each
+ * transaction applied draws the window again from the buffers its layers hold, siblings in their z order, by their geometry
+ * (source and destination, or position, scale and crop), clipped to the window. Where the window can take a frame on the
+ * graphics processor (its ops' compose: a SurfaceView's, drivers/mg_java_ndk.c), the buffers' textures are drawn into a
+ * texture of the window's, which the shell shows, nothing read back, as SurfaceFlinger composes them (ndk/mg_egl.c,
+ * mg_egl_ahb_compose). Else each AHardwareBuffer is read back (AHardwareBuffer_lock, ndk/mg_ahb.c) and copied into the
+ * window's software buffer (ANativeWindow_lock, unlockAndPost): for Chrome's page, every frame a read-back of a 1440x2308
+ * buffer, a copy, a conversion into a bitmap and that bitmap's upload, 13 MB each, and 13 MB of memory for the CPU kept for
+ * every buffer of its queue, the window's own and two bitmaps -- addresses Chrome ran short of while a page was scrolled,
+ * its GPU contexts lost on an allocation Direct3D refused (Megler 778, HP Elite x3). Buffers are drawn as they are, not
+ * blended, and only without a transform; a layer whose buffer is of another format than 32 bits a pixel is left out. Then
+ * the transaction's callbacks are called, on the thread that applied it, which the platform allows (Chromium's post
+ * themselves to the thread that wants them): committed, then complete, with stats that name each layer the transaction
+ * changed, no present fence and no release fences (a buffer that was drawn or copied is free as soon as the next one
+ * replaces it: what the app draws into it next comes after on the graphics processor), the latch time now.
+ *
+ * Chrome 158, which Megler tells it is on Android 14, draws its whole page so (gpu::ImageTransportSurface::CreatePresenter:
+ * features::IsAndroidSurfaceControlEnabled is true from Android 10 on): its compositor gives its frames to a layer under its
+ * SurfaceView's window, and with no layer it had nothing to show, nor any transaction acknowledged. Every function is there
+ * because Chromium loads them all by dlsym, those of each Android up to the one the platform says it is -- setPosition,
+ * setScale and setCrop from 12 on, setFrameTimeline from 13, ASurfaceControl_fromJava and setExtendedRangeBrightness from 14
+ * -- and LOG(FATAL)s at one that is missing (ui/gfx/android/android_surface_control_compat.cc): the WebView's start ended so
+ * at Android 10's, and Chrome's at "Unable to load ASurfaceControl_fromJava on sdk 34" (0.1.0.760). A Java SurfaceControl
+ * (fromJava) is no layer of a window here: NULL. Dataspaces, HDR metadata, damage, frame rates and timelines change nothing.
+ */
+#define SC_MAGIC 0x5343544Cu           /* 'SCTL' */
+#define ST_MAGIC 0x53544e58u
+
+typedef struct g_arect {
+    i32 left, top, right, bottom;
+} g_arect;
+
+typedef struct g_sc {
+    u32 magic;
+    volatile i32 refs;
+    struct g_sc *parent;               /* a reference; NULL for a window's own layer, or one taken out of the tree */
+    mg_nwindow *window;                /* a window's own layer: its window (a reference) */
+    void *buffer;                      /* an AHardwareBuffer (a reference), or NULL */
+    bool visible, opaque;
+    i32 z;
+    bool has_src, has_dst, has_crop;
+    g_arect src, dst, crop;
+    i32 transform;
+    i32 x, y;
+    float sx, sy;
+    char name[40];
+    struct g_sc *next;                 /* every layer (g_scs) */
+} g_sc;
+
+enum { CH_PARENT = 1, CH_VISIBLE = 2, CH_Z = 4, CH_BUFFER = 8, CH_GEOMETRY = 16, CH_POSITION = 32, CH_SCALE = 64, CH_CROP = 128, CH_OPAQUE = 256 };
+
+/* What a transaction changes of one layer, until it is applied. */
+typedef struct g_change {
+    g_sc *sc;                          /* a reference */
+    u32 mask;
+    g_sc *parent;                      /* a reference, or NULL */
+    bool visible, opaque;
+    i32 z;
+    void *buffer;                      /* a reference, or NULL */
+    g_arect src, dst, crop;
+    i32 transform;
+    i32 x, y;
+    float sx, sy;
+} g_change;
+
 typedef struct g_stransaction {
     u32 magic;
+    g_change *ch;
+    int n, cap;
+    mg_addr on_complete, on_commit;    /* the app's callbacks, and their contexts */
+    void *complete_ctx, *commit_ctx;
 } g_stransaction;
 
-static void *g_sc_none(void *parent, const char *name)
+/* What a transaction's callbacks are told (ASurfaceTransactionStats). */
+typedef struct g_stats {
+    i64 latch;
+    int n;
+    g_sc **scs;
+} g_stats;
+
+static mg_lock g_sc_lock = MG_LOCK_INIT;
+static g_sc *g_scs;
+
+typedef int (*ahb_lock_fn)(void *, u64, int, const void *, void **);
+typedef int (*ahb_unlock_fn)(void *, int *);
+typedef void (*ahb_ref_fn)(void *);
+typedef void (*ahb_describe_fn)(const void *, void *);
+static struct {
+    ahb_lock_fn lock;
+    ahb_unlock_fn unlock;
+    ahb_ref_fn acquire, release;
+    ahb_describe_fn describe;
+} A;
+
+static bool ahb_found(void)
 {
-    (void)parent;
-    mg_note_once("ASurfaceControl_create: \"%s\" -- no system compositor here to make a layer of; NULL", name ? name : "");
+    if (!A.lock) {
+        A.unlock = (ahb_unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+        A.acquire = (ahb_ref_fn)mg_bionic_find("AHardwareBuffer_acquire");
+        A.release = (ahb_ref_fn)mg_bionic_find("AHardwareBuffer_release");
+        A.describe = (ahb_describe_fn)mg_bionic_find("AHardwareBuffer_describe");
+        A.lock = (ahb_lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    }
+    return A.lock && A.unlock && A.acquire && A.release && A.describe;
+}
+static void buffer_ref(void *b) { if (b && ahb_found()) A.acquire(b); }
+static void buffer_unref(void *b) { if (b && ahb_found()) A.release(b); }
+
+static g_sc *sc_of(void *p)
+{
+    g_sc *s = (g_sc *)p;
+    return s && s->magic == SC_MAGIC ? s : NULL;
+}
+
+static g_sc *sc_new(g_sc *parent, mg_nwindow *window, const char *name)
+{
+    g_sc *s = (g_sc *)mg_alloc(sizeof(*s));
+    s->magic = SC_MAGIC;
+    s->refs = 1;
+    s->parent = parent;
+    s->window = window;
+    s->visible = true;
+    s->sx = s->sy = 1.0f;
+    mg_strlcpy(s->name, name ? name : "", sizeof(s->name));
+    if (parent) mg_atomic_add(&parent->refs, 1);
+    if (window) mg_nwindow_acquire(window);
+    mg_lock_acquire(&g_sc_lock);
+    s->next = g_scs;
+    g_scs = s;
+    mg_lock_release(&g_sc_lock);
+    return s;
+}
+
+static void sc_unref(g_sc *s)
+{
+    g_sc **at;
+    if (!s || mg_atomic_add(&s->refs, -1) != 0) return;
+    mg_lock_acquire(&g_sc_lock);
+    for (at = &g_scs; *at; at = &(*at)->next)
+        if (*at == s) {
+            *at = s->next;
+            break;
+        }
+    mg_lock_release(&g_sc_lock);
+    s->magic = 0;
+    buffer_unref(s->buffer);
+    if (s->window) mg_nwindow_release(s->window);
+    sc_unref(s->parent);
+    free(s);
+}
+
+static void *g_sc_from_window(mg_nwindow *window, const char *name)
+{
+    if (!window || !mg_nwindow_valid(window)) return NULL;
+    return sc_new(NULL, window, name);
+}
+static void *g_sc_create(void *parent, const char *name)
+{
+    g_sc *p = sc_of(parent);
+    if (!p) return NULL;
+    return sc_new(p, NULL, name);
+}
+static void *g_sc_from_java(void *env, void *surface_control)
+{
+    (void)env;
+    (void)surface_control;
+    mg_note_once("ASurfaceControl_fromJava: a Java SurfaceControl is no layer of a window's here; NULL");
     return NULL;
 }
-static void g_sc_nothing(void *sc) { (void)sc; }
+static void g_sc_acquire(void *p) { g_sc *s = sc_of(p); if (s) mg_atomic_add(&s->refs, 1); }
+static void g_sc_release(void *p) { sc_unref(sc_of(p)); }
+
 static void *g_st_create(void)
 {
     g_stransaction *t = (g_stransaction *)mg_alloc(sizeof(*t));
-    t->magic = 0x53544e58u;
+    t->magic = ST_MAGIC;
     return t;
 }
-static void g_st_delete(void *t) { free(t); }
-static void g_st_nothing1(void *t) { (void)t; }
-static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
-static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
+
+static g_stransaction *st_of(void *p)
+{
+    g_stransaction *t = (g_stransaction *)p;
+    return t && t->magic == ST_MAGIC ? t : NULL;
+}
+
+/* The transaction's entry for a layer, made the first time (with a reference to the layer). NULL for no layer of these. */
+static g_change *change_of(void *tp, void *scp)
+{
+    g_stransaction *t = st_of(tp);
+    g_sc *s = sc_of(scp);
+    int i;
+    if (!t || !s) return NULL;
+    for (i = 0; i < t->n; i++)
+        if (t->ch[i].sc == s) return &t->ch[i];
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 8;
+        t->ch = (g_change *)mg_realloc(t->ch, sizeof(g_change) * (size_t)t->cap);
+    }
+    memset(&t->ch[t->n], 0, sizeof(g_change));
+    t->ch[t->n].sc = s;
+    mg_atomic_add(&s->refs, 1);
+    return &t->ch[t->n++];
+}
+
+static void changes_clear(g_stransaction *t)
+{
+    int i;
+    for (i = 0; i < t->n; i++) {
+        if (t->ch[i].mask & CH_BUFFER) buffer_unref(t->ch[i].buffer);
+        if (t->ch[i].mask & CH_PARENT) sc_unref(t->ch[i].parent);
+        sc_unref(t->ch[i].sc);
+    }
+    t->n = 0;
+}
+
+static void g_st_delete(void *p)
+{
+    g_stransaction *t = st_of(p);
+    if (!t) return;
+    changes_clear(t);
+    free(t->ch);
+    t->magic = 0;
+    free(t);
+}
+
 static void g_st_set_buffer(void *t, void *sc, void *buffer, int fence)
 {
-    (void)t;
-    (void)sc;
-    (void)buffer;
+    g_change *c = change_of(t, sc);
+    /* (A fence of this layer's is signalled when it is made: ndk/mg_egl.c's fence syncs.) */
     if (fence >= 0) mg_fd_close(fence);
+    if (!c) return;
+    if (c->mask & CH_BUFFER) buffer_unref(c->buffer);
+    c->buffer = buffer;
+    buffer_ref(buffer);
+    c->mask |= CH_BUFFER;
 }
-static void g_st_geometry(void *t, void *sc, const void *src, const void *dst, i32 transform) { (void)t; (void)sc; (void)src; (void)dst; (void)transform; }
+static void g_st_reparent(void *t, void *sc, void *parent)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    if (c->mask & CH_PARENT) sc_unref(c->parent);
+    c->parent = sc_of(parent);
+    if (c->parent) mg_atomic_add(&c->parent->refs, 1);
+    c->mask |= CH_PARENT;
+}
+static void g_st_visibility(void *t, void *sc, i32 visibility)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->visible = (i8)visibility != 0;  /* ASURFACE_TRANSACTION_VISIBILITY_HIDE 0, SHOW 1 */
+    c->mask |= CH_VISIBLE;
+}
+static void g_st_z(void *t, void *sc, i32 z)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->z = z;
+    c->mask |= CH_Z;
+}
+static void g_st_transparency(void *t, void *sc, i32 transparency)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->opaque = (i8)transparency == 2;  /* ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE */
+    c->mask |= CH_OPAQUE;
+}
+static void g_st_geometry(void *t, void *sc, const g_arect *src, const g_arect *dst, i32 transform)
+{
+    g_change *c = change_of(t, sc);
+    if (!c || !src || !dst) return;
+    c->src = *src;
+    c->dst = *dst;
+    c->transform = transform;
+    c->mask |= CH_GEOMETRY;
+}
+static void g_st_position(void *t, void *sc, i32 x, i32 y)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->x = x;
+    c->y = y;
+    c->mask |= CH_POSITION;
+}
+static void g_st_scale(void *t, void *sc, gfloat x, gfloat y)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->sx = mg_gf(x);
+    c->sy = mg_gf(y);
+    c->mask |= CH_SCALE;
+}
+static void g_st_crop(void *t, void *sc, const g_arect *crop)
+{
+    g_change *c = change_of(t, sc);
+    if (!c || !crop) return;
+    c->crop = *crop;
+    c->mask |= CH_CROP;
+}
+static void g_st_on_complete(void *tp, void *ctx, mg_addr fn)
+{
+    g_stransaction *t = st_of(tp);
+    if (!t) return;
+    t->on_complete = fn;
+    t->complete_ctx = ctx;
+}
+static void g_st_on_commit(void *tp, void *ctx, mg_addr fn)
+{
+    g_stransaction *t = st_of(tp);
+    if (!t) return;
+    t->on_commit = fn;
+    t->commit_ctx = ctx;
+}
+static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b; }
+static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
+static void g_st_nothing2(void *t, void *a) { (void)t; (void)a; }
+static void g_st_nothing5(void *t, void *a, void *b, void *c, void *d) { (void)t; (void)a; (void)b; (void)c; (void)d; }
+/* (Android 10's setDesiredPresentTime, 12's setBufferTransform, setFrameRateWithChangeStrategy and 14's clearFrameRate, which
+   Facebook's AV1 decoder looks up: a frame is shown when it is applied, and a buffer's transform is not drawn.) */
+static void g_st_present_time(void *t, i64 when) { (void)t; (void)when; }
+static void g_st_brightness(void *t, void *sc, gfloat a, gfloat b) { (void)t; (void)sc; (void)a; (void)b; }
+static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
+
+/* The window a layer is under (its root's), or NULL when it is under none. */
+static g_sc *root_of(g_sc *s)
+{
+    int depth;
+    for (depth = 0; s && s->parent && depth < 64; depth++) s = s->parent;
+    return s && s->window ? s : NULL;
+}
+
+typedef struct g_ahb_desc {
+    u32 width, height, layers, format;
+    u64 usage;
+    u32 stride, rfu0;
+    u64 rfu1;
+} g_ahb_desc;
+
+/*
+ * Where a layer's buffer goes in the window, by its geometry (source and destination, or position, scale and crop): the part
+ * of the buffer and the place in the window, rows top first. False where nothing of it is drawn, and for a buffer of another
+ * format than 32 bits a pixel.
+ */
+static bool layer_rects(const g_sc *s, g_ahb_desc *d, g_arect *src, g_arect *dst)
+{
+    if (!ahb_found()) return false;
+    memset(d, 0, sizeof(*d));
+    A.describe(s->buffer, d);
+    if (d->format != 1 && d->format != 2) {     /* R8G8B8A8, R8G8B8X8: the window's own layout */
+        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d->format);
+        return false;
+    }
+    if (s->transform) mg_note_once("surface control: a layer's transform %d is not done; its buffer is copied as it is", s->transform);
+    src->left = 0, src->top = 0, src->right = (i32)d->width, src->bottom = (i32)d->height;
+    if (s->has_src) *src = s->src;
+    else if (s->has_crop) *src = s->crop;
+    if (s->has_dst) *dst = s->dst;
+    else {
+        dst->left = s->x;
+        dst->top = s->y;
+        dst->right = s->x + (i32)((float)(src->right - src->left) * s->sx + 0.5f);
+        dst->bottom = s->y + (i32)((float)(src->bottom - src->top) * s->sy + 0.5f);
+    }
+    if (src->left < 0) src->left = 0;
+    if (src->top < 0) src->top = 0;
+    if (src->right > (i32)d->width) src->right = (i32)d->width;
+    if (src->bottom > (i32)d->height) src->bottom = (i32)d->height;
+    return src->right > src->left && src->bottom > src->top && dst->right > dst->left && dst->bottom > dst->top;
+}
+
+/* The window's software buffer being drawn into (compose_cpu). */
+typedef struct g_win {
+    u8 *bits;
+    i32 width, height, stride;
+} g_win;
+
+/* Copy a layer's buffer into the window's buffer by its geometry: nearest pixel where the sizes differ, clipped to the window. */
+static void blit(const g_sc *s, void *ctx)
+{
+    const g_win *win = (const g_win *)ctx;
+    g_ahb_desc d;
+    g_arect src, dst;
+    u8 *pix = NULL;
+    i32 y, sw, sh, dw, dh, ww = win->width, wh = win->height;
+    if (!layer_rects(s, &d, &src, &dst)) return;
+    sw = src.right - src.left, sh = src.bottom - src.top, dw = dst.right - dst.left, dh = dst.bottom - dst.top;
+    if (A.lock(s->buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, (void **)&pix) != 0 || !pix) return;
+    for (y = dst.top < 0 ? 0 : dst.top; y < dst.bottom && y < wh; y++) {
+        const u32 *from = (const u32 *)(const void *)(pix + ((size_t)(src.top + (i64)(y - dst.top) * sh / dh) * d.stride) * 4);
+        u32 *to = (u32 *)(void *)(win->bits + (size_t)y * (size_t)win->stride * 4);
+        i32 x0 = dst.left < 0 ? 0 : dst.left, x1 = dst.right < ww ? dst.right : ww, x;
+        if (x0 >= x1) continue;
+        if (sw == dw) {
+            memcpy(to + x0, from + src.left + (x0 - dst.left), (size_t)(x1 - x0) * 4);
+        } else {
+            for (x = x0; x < x1; x++) to[x] = from[src.left + (i32)((i64)(x - dst.left) * sw / dw)];
+        }
+    }
+    A.unlock(s->buffer, NULL);
+}
+
+/* A layer as the graphics processor draws it (compose_gpu): added to the list, the lowest first. */
+typedef struct g_layers {
+    mg_nwindow_layer *a;
+    int n, cap;
+} g_layers;
+
+static void collect(const g_sc *s, void *ctx)
+{
+    g_layers *l = (g_layers *)ctx;
+    g_ahb_desc d;
+    g_arect src, dst;
+    if (!layer_rects(s, &d, &src, &dst)) return;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 8;
+        l->a = (mg_nwindow_layer *)mg_realloc(l->a, sizeof(*l->a) * (size_t)l->cap);
+    }
+    l->a[l->n].buffer = s->buffer;
+    l->a[l->n].src[0] = src.left, l->a[l->n].src[1] = src.top, l->a[l->n].src[2] = src.right, l->a[l->n].src[3] = src.bottom;
+    l->a[l->n].dst[0] = dst.left, l->a[l->n].dst[1] = dst.top, l->a[l->n].dst[2] = dst.right, l->a[l->n].dst[3] = dst.bottom;
+    l->n++;
+}
+
+/* Under g_sc_lock: `s`'s layers under it, each given to `fn` in z order, a layer's own buffer above those under it with z < 0. */
+static void walk_tree(g_sc *s, void (*fn)(const g_sc *s, void *ctx), void *ctx, int depth)
+{
+    g_sc *kids[64], *k;
+    int n = 0, i, j;
+    if (depth > 32 || !s->visible) return;
+    for (k = g_scs; k && n < 64; k = k->next)
+        if (k->parent == s) kids[n++] = k;
+    /* By z; among equals the older first (the list is newest first, so reversed before the stable sort). */
+    for (i = 0; i < n / 2; i++) {
+        g_sc *x = kids[i];
+        kids[i] = kids[n - 1 - i];
+        kids[n - 1 - i] = x;
+    }
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && kids[j - 1]->z > kids[j]->z; j--) {
+            g_sc *x = kids[j];
+            kids[j] = kids[j - 1];
+            kids[j - 1] = x;
+        }
+    for (i = 0; i < n; i++)
+        if (kids[i]->z < 0) walk_tree(kids[i], fn, ctx, depth + 1);
+    if (s->buffer) fn(s, ctx);
+    for (i = 0; i < n; i++)
+        if (kids[i]->z >= 0) walk_tree(kids[i], fn, ctx, depth + 1);
+}
+
+typedef struct g_anw_buffer {
+    i32 width, height, stride, format;
+    void *bits;
+    u32 reserved[6];
+} g_anw_buffer;
+
+/*
+ * The window's frame drawn from its layers on the graphics processor, by the window (its ops' compose): false where it
+ * cannot be, and the frame is copied in memory (compose_cpu).
+ */
+static bool compose_gpu(g_sc *root)
+{
+    static volatile i32 said;
+    g_layers l;
+    int width = 0, height = 0;
+    bool ok;
+    const mg_nwindow_ops *ops = root->window->ops;
+    if (!ops || !ops->compose) return false;
+    memset(&l, 0, sizeof(l));
+    mg_nwindow_buffer_size(root->window, &width, &height);
+    if (width <= 0 || height <= 0) return false;
+    walk_tree(root, collect, &l, 0);
+    ok = ops->compose(root->window, l.a, l.n, width, height);
+    free(l.a);
+    if (ok && !mg_atomic_xchg(&said, 1))
+        mg_info("surface control: the layers of \"%s\" composed into its window on the graphics processor, %dx%d, the first time: "
+                "their buffers drawn into a texture the window shows, nothing read back", root->name, width, height);
+    if (!ok && said)
+        mg_note_once("surface control: a frame of a window composed on the graphics processor before could not be: copied in memory");
+    return ok;
+}
+
+/* The window's frame copied from its layers' buffers in memory: each read back, into the window's software buffer. */
+static void compose_cpu(g_sc *root)
+{
+    g_anw_buffer b;
+    i32 y;
+    memset(&b, 0, sizeof(b));
+    if (g_nw_lock(root->window, &b, NULL) != 0 || !b.bits) return;
+    if (b.format == 1 || b.format == 2) {
+        static volatile i32 said;
+        g_win win;
+        win.bits = (u8 *)b.bits;
+        win.width = b.width;
+        win.height = b.height;
+        win.stride = b.stride;
+        for (y = 0; y < b.height; y++) memset((u8 *)b.bits + (size_t)y * (size_t)b.stride * 4, 0, (size_t)b.width * 4);
+        walk_tree(root, blit, &win, 0);
+        if (!mg_atomic_xchg(&said, 1))
+            mg_info("surface control: the layers of \"%s\" composed into its window, %dx%d, the first time (each frame read back and copied)", root->name, b.width, b.height);
+    } else {
+        mg_note_once("surface control: a window of format %d is not composed into (32-bit RGBA ones are)", b.format);
+    }
+    g_nw_unlock(root->window);
+}
+
+/* A window drawn again from its layers. Under g_sc_lock. */
+static void compose(g_sc *root)
+{
+    if (!root->window || !mg_nwindow_valid(root->window)) return;
+    if (!compose_gpu(root)) compose_cpu(root);
+}
+
+static g_stats *stats_of(const g_stransaction *t)
+{
+    g_stats *st = (g_stats *)mg_alloc(sizeof(*st));
+    int i;
+    st->latch = (i64)mg_time_monotonic_ns();
+    st->scs = (g_sc **)mg_alloc(sizeof(g_sc *) * (size_t)(t->n ? t->n : 1));
+    for (i = 0; i < t->n; i++) {
+        st->scs[st->n++] = t->ch[i].sc;
+        mg_atomic_add(&t->ch[i].sc->refs, 1);
+    }
+    return st;
+}
+static void stats_free(g_stats *st)
+{
+    int i;
+    for (i = 0; i < st->n; i++) sc_unref(st->scs[i]);
+    free(st->scs);
+    free(st);
+}
+
+static void g_st_apply(void *tp)
+{
+    g_stransaction *t = st_of(tp);
+    g_sc *roots[16], *gone[64];
+    void *old[64];
+    int nroots = 0, ngone = 0, nold = 0, i, k;
+    mg_addr complete, commit;
+    void *complete_ctx, *commit_ctx;
+    g_stats *st;
+    if (!t) return;
+    mg_lock_acquire(&g_sc_lock);
+    for (i = 0; i < t->n; i++) {
+        g_change *c = &t->ch[i];
+        g_sc *s = c->sc, *r;
+        if (c->mask & CH_PARENT) {
+            /* (The window it leaves is drawn again without it. The old parent's reference is let go once the lock is: it may be the last.) */
+            r = root_of(s);
+            for (k = 0; k < nroots && roots[k] != r; k++) { }
+            if (r && k == nroots && nroots < 16) roots[nroots++] = r;
+            if (ngone < 64) gone[ngone++] = s->parent;
+            s->parent = c->parent;
+            c->parent = NULL;
+            c->mask &= ~(u32)CH_PARENT;
+        }
+        if (c->mask & CH_VISIBLE) s->visible = c->visible;
+        if (c->mask & CH_Z) s->z = c->z;
+        if (c->mask & CH_OPAQUE) s->opaque = c->opaque;
+        if (c->mask & CH_BUFFER) {
+            if (nold < 64) old[nold++] = s->buffer;
+            s->buffer = c->buffer;
+            c->buffer = NULL;
+            c->mask &= ~(u32)CH_BUFFER;
+        }
+        if (c->mask & CH_GEOMETRY) {
+            s->src = c->src, s->dst = c->dst, s->transform = c->transform;
+            s->has_src = s->has_dst = true;
+        }
+        if (c->mask & CH_POSITION) s->x = c->x, s->y = c->y, s->has_dst = false;
+        if (c->mask & CH_SCALE) s->sx = c->sx, s->sy = c->sy, s->has_dst = false;
+        if (c->mask & CH_CROP) s->crop = c->crop, s->has_crop = true, s->has_src = false;
+        r = root_of(s);
+        for (k = 0; k < nroots && roots[k] != r; k++) { }
+        if (r && k == nroots && nroots < 16) roots[nroots++] = r;
+    }
+    for (i = 0; i < nroots; i++) compose(roots[i]);
+    mg_lock_release(&g_sc_lock);
+    for (i = 0; i < nold; i++) buffer_unref(old[i]);
+    for (i = 0; i < ngone; i++) sc_unref(gone[i]);
+    complete = t->on_complete, complete_ctx = t->complete_ctx;
+    commit = t->on_commit, commit_ctx = t->commit_ctx;
+    t->on_complete = t->on_commit = 0;
+    st = stats_of(t);
+    changes_clear(t);
+    if (commit) MG_GFN(void (*)(void *, void *), commit)(commit_ctx, st);
+    if (complete) MG_GFN(void (*)(void *, void *), complete)(complete_ctx, st);
+    stats_free(st);
+}
+
 static int g_stats_fence(void *stats) { (void)stats; return -1; }
 static int g_stats_release_fence(void *stats, void *sc) { (void)stats; (void)sc; return -1; }
-static i64 g_stats_latch(void *stats) { (void)stats; return 0; }
-static void g_stats_controls(void *stats, void ***out, u32 *count)
+static i64 g_stats_latch(void *stats) { return stats ? ((g_stats *)stats)->latch : 0; }
+/* The layers the transaction changed, in an array the app gives back (releaseASurfaceControls): its count before it. */
+static void g_stats_controls(void *stats, void ***out, size_t *count)
 {
-    (void)stats;
+    g_stats *st = (g_stats *)stats;
+    void **a;
+    int i;
     if (out) *out = NULL;
     if (count) *count = 0;
+    if (!st || !out) return;
+    a = (void **)mg_alloc(sizeof(void *) * (size_t)(st->n + 1));
+    a[0] = (void *)(uintptr_t)st->n;
+    for (i = 0; i < st->n; i++) {
+        a[i + 1] = st->scs[i];
+        mg_atomic_add(&st->scs[i]->refs, 1);
+    }
+    *out = a + 1;
+    if (count) *count = (size_t)st->n;
+}
+static void g_stats_release_controls(void **controls)
+{
+    uintptr_t n, i;
+    if (!controls) return;
+    n = (uintptr_t)controls[-1];
+    for (i = 0; i < n; i++) sc_unref(sc_of(controls[i]));
+    free(controls - 1);
 }
 
 /* Tracing: off. */
@@ -887,45 +1902,58 @@ const mg_sym mg_tab_ndk[] = {
     N("AFont_getWeight", g_font_weight), N("AFont_isItalic", g_font_italic), N("AFont_getLocale", g_font_locale),
     N("AFont_getCollectionIndex", g_font_zero), N("AFont_getAxisCount", g_font_zero), N("AFont_getAxisTag", g_font_axis_tag),
     N("AFont_getAxisValue", g_font_axis_value),
+    N("AThermal_acquireManager", g_thermal_acquire), N("AThermal_releaseManager", g_thermal_release),
+    N("AThermal_getCurrentThermalStatus", g_thermal_status), N("AThermal_getThermalHeadroom", g_thermal_headroom),
+    N("AThermal_registerThermalStatusListener", g_thermal_register), N("AThermal_unregisterThermalStatusListener", g_thermal_unregister),
     N("ASharedMemory_create", g_ashmem_create), N("ASharedMemory_getSize", g_ashmem_size), N("ASharedMemory_setProt", g_ashmem_set_prot),
     N("ASharedMemory_dupFromJava", g_ashmem_from_java),
-    N("ASurfaceControl_createFromWindow", g_sc_none), N("ASurfaceControl_create", g_sc_none), N("ASurfaceControl_acquire", g_sc_nothing),
-    N("ASurfaceControl_release", g_sc_nothing), N("ASurfaceTransaction_create", g_st_create), N("ASurfaceTransaction_delete", g_st_delete),
-    N("ASurfaceTransaction_apply", g_st_nothing1), N("ASurfaceTransaction_setOnComplete", g_st_nothing3),
-    N("ASurfaceTransaction_setOnCommit", g_st_nothing3), N("ASurfaceTransaction_reparent", g_st_nothing3),
-    N("ASurfaceTransaction_setVisibility", g_st_nothing3), N("ASurfaceTransaction_setZOrder", g_st_nothing3),
+    N("ASurfaceControl_createFromWindow", g_sc_from_window), N("ASurfaceControl_create", g_sc_create), N("ASurfaceControl_acquire", g_sc_acquire),
+    N("ASurfaceControl_release", g_sc_release), N("ASurfaceControl_fromJava", g_sc_from_java), N("ASurfaceTransaction_create", g_st_create),
+    N("ASurfaceTransaction_delete", g_st_delete), N("ASurfaceTransaction_apply", g_st_apply), N("ASurfaceTransaction_setOnComplete", g_st_on_complete),
+    N("ASurfaceTransaction_setOnCommit", g_st_on_commit), N("ASurfaceTransaction_reparent", g_st_reparent),
+    N("ASurfaceTransaction_setVisibility", g_st_visibility), N("ASurfaceTransaction_setZOrder", g_st_z),
     N("ASurfaceTransaction_setBuffer", g_st_set_buffer), N("ASurfaceTransaction_setGeometry", g_st_geometry),
-    N("ASurfaceTransaction_setBufferTransparency", g_st_nothing3), N("ASurfaceTransaction_setDamageRegion", g_st_nothing4),
+    N("ASurfaceTransaction_setPosition", g_st_position), N("ASurfaceTransaction_setScale", g_st_scale), N("ASurfaceTransaction_setCrop", g_st_crop),
+    N("ASurfaceTransaction_setBufferTransparency", g_st_transparency), N("ASurfaceTransaction_setDamageRegion", g_st_nothing4),
     N("ASurfaceTransaction_setBufferDataSpace", g_st_nothing3), N("ASurfaceTransaction_setHdrMetadata_cta861_3", g_st_nothing3),
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
-    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3),
+    N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_brightness),
+    N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
+    N("ASurfaceTransaction_setBufferTransform", g_st_nothing3), N("ASurfaceTransaction_setDesiredPresentTime", g_st_present_time),
+    N("ASurfaceTransaction_setFrameRateWithChangeStrategy", g_st_nothing5), N("ASurfaceTransaction_clearFrameRate", g_st_nothing2),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
-    N("ASurfaceTransactionStats_releaseASurfaceControls", g_sc_nothing),
+    N("ASurfaceTransactionStats_releaseASurfaceControls", g_stats_release_controls),
     N("ASurfaceTransactionStats_getPreviousReleaseFenceFd", g_stats_release_fence),
     N("ANativeWindow_acquire", mg_nwindow_acquire), N("ANativeWindow_release", mg_nwindow_release),
     N("ANativeWindow_getWidth", g_nw_width), N("ANativeWindow_getHeight", g_nw_height), N("ANativeWindow_getFormat", g_nw_format),
     N("ANativeWindow_setBuffersGeometry", g_nw_set_geometry), N("ANativeWindow_lock", g_nw_lock),
     N("ANativeWindow_unlockAndPost", g_nw_unlock), N("ANativeWindow_setBuffersTransform", g_nw_ok), N("ANativeWindow_setFrameRate", g_nw_ok),
+    N("ANativeWindow_setFrameRateWithChangeStrategy", g_nw_ok), N("ANativeWindow_clearFrameRate", g_nw_ok),
+    N("ANativeWindow_setBuffersDataSpace", g_nw_set_dataspace), N("ANativeWindow_getBuffersDataSpace", g_nw_dataspace),
+    N("ANativeWindow_getBuffersDefaultDataSpace", g_nw_default_dataspace), N("ANativeWindow_tryAllocateBuffers", g_nw_allocate),
     N("ALooper_forThread", g_looper_for_thread), N("ALooper_prepare", g_looper_prepare), N("ALooper_acquire", g_looper_acquire),
     N("ALooper_release", g_looper_release), N("ALooper_pollOnce", g_looper_poll_once), N("ALooper_pollAll", g_looper_poll_all),
     N("ALooper_wake", g_looper_wake), N("ALooper_addFd", g_looper_add_fd), N("ALooper_removeFd", g_looper_remove_fd),
+    N("AChoreographer_getInstance", g_choreo_instance), N("AChoreographer_postFrameCallback", g_choreo_post),
+    N("AChoreographer_postFrameCallbackDelayed", g_choreo_post_delayed),
     N("AInputQueue_attachLooper", g_iq_attach), N("AInputQueue_detachLooper", g_iq_detach), N("AInputQueue_hasEvents", g_iq_has_events),
     N("AInputQueue_getEvent", g_iq_get_event), N("AInputQueue_preDispatchEvent", g_iq_pre_dispatch), N("AInputQueue_finishEvent", g_iq_finish),
     N("AInputEvent_getType", g_ev_type), N("AInputEvent_getDeviceId", g_ev_device), N("AInputEvent_getSource", g_ev_source),
     N("AMotionEvent_getAction", g_mo_action), N("AMotionEvent_getFlags", g_mo_flags), N("AMotionEvent_getMetaState", g_mo_meta),
-    N("AMotionEvent_getButtonState", g_mo_zero), N("AMotionEvent_getEdgeFlags", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),
+    N("AMotionEvent_getButtonState", g_mo_buttons), N("AMotionEvent_getEdgeFlags", g_mo_edges), N("AMotionEvent_getActionButton", g_mo_action_button),
+    N("AMotionEvent_getClassification", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),
     N("AMotionEvent_getEventTime", g_mo_event_time), N("AMotionEvent_getPointerCount", g_mo_count), N("AMotionEvent_getPointerId", g_mo_pointer_id),
     N("AMotionEvent_getToolType", g_mo_tool), N("AMotionEvent_getX", g_mo_x), N("AMotionEvent_getY", g_mo_y),
-    N("AMotionEvent_getRawX", g_mo_x), N("AMotionEvent_getRawY", g_mo_y), N("AMotionEvent_getPressure", g_mo_one),
-    N("AMotionEvent_getSize", g_mo_one), N("AMotionEvent_getTouchMajor", g_mo_one), N("AMotionEvent_getTouchMinor", g_mo_one),
-    N("AMotionEvent_getToolMajor", g_mo_one), N("AMotionEvent_getToolMinor", g_mo_one), N("AMotionEvent_getOrientation", g_mo_fzero),
+    N("AMotionEvent_getRawX", g_mo_x), N("AMotionEvent_getRawY", g_mo_y), N("AMotionEvent_getPressure", g_mo_pressure),
+    N("AMotionEvent_getSize", g_mo_size), N("AMotionEvent_getTouchMajor", g_mo_touch_major), N("AMotionEvent_getTouchMinor", g_mo_touch_minor),
+    N("AMotionEvent_getToolMajor", g_mo_tool_major), N("AMotionEvent_getToolMinor", g_mo_tool_minor), N("AMotionEvent_getOrientation", g_mo_orientation),
     N("AMotionEvent_getAxisValue", g_mo_axis), N("AMotionEvent_getXOffset", g_mo_fzero0), N("AMotionEvent_getYOffset", g_mo_fzero0),
     N("AMotionEvent_getXPrecision", g_mo_fone0), N("AMotionEvent_getYPrecision", g_mo_fone0), N("AMotionEvent_getHistorySize", g_mo_hist_size),
     N("AMotionEvent_getHistoricalX", g_mo_hist_f), N("AMotionEvent_getHistoricalY", g_mo_hist_fy),
     N("AMotionEvent_getHistoricalEventTime", g_mo_hist_time),
     N("AKeyEvent_getAction", g_key_action), N("AKeyEvent_getKeyCode", g_key_code), N("AKeyEvent_getRepeatCount", g_key_repeat),
-    N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_mo_zero),
+    N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_key_scan),
     N("AKeyEvent_getDownTime", g_mo_down_time), N("AKeyEvent_getEventTime", g_mo_event_time),
     N("AAssetManager_open", g_am_open), N("AAssetManager_openDir", g_am_open_dir),
     N("AAsset_close", g_asset_close), N("AAsset_read", g_asset_read), N("AAsset_seek", g_asset_seek), N("AAsset_seek64", g_asset_seek64),

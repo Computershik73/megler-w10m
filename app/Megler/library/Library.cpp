@@ -8,6 +8,7 @@
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include "megler.h"
 
@@ -127,16 +128,16 @@ int ApkReport::capabilities() const {
 
 std::string ApkReport::status() const {
     // The core's reasons are log lines, begun in lower case; here one stands
-    // alone as a status.
+    // alone as a status. (Those are English, as the core says them; Megler's own words are in the language.)
     auto sentence = [](std::string text) {
         if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = char(text[0] - 'a' + 'A');
         return text;
     };
-    if (!valid) return "Couldn't be read";
-    if (!ok) return error.empty() ? "Couldn't be read" : sentence(error);
-    if (!runnable) return reason.empty() ? "Can't run here" : sentence(reason);
-    if (!supported) return reason.empty() ? engineName() + " apps aren't supported yet" : sentence(reason);
-    return "Ready";
+    if (!valid) return i18n::t("library.status.unreadable");
+    if (!ok) return error.empty() ? i18n::t("library.status.unreadable") : sentence(error);
+    if (!runnable) return reason.empty() ? i18n::t("library.status.cannotRun") : sentence(reason);
+    if (!supported) return reason.empty() ? i18n::t("library.status.engine", {{"engine", engineName()}}) : sentence(reason);
+    return i18n::t("library.status.ready");
 }
 
 std::string ApkReport::engineName() const {
@@ -147,7 +148,7 @@ std::string ApkReport::engineName() const {
     if (engine == "unreal") return "Unreal Engine";
     if (engine == "godot") return "Godot";
     if (engine == "java") return "Java";
-    return engine.empty() || engine == "unknown" ? "Unknown" : engine;
+    return engine.empty() || engine == "unknown" ? i18n::t("library.engine.unknown") : engine;
 }
 
 std::string ApkEntry::title() const {
@@ -509,7 +510,18 @@ bool Library::isBundle(const std::string& pickedName) {
  * 2026-11-16, and the library said "The file cannot be opened" of each file so written. Plain APKs alone (a bundle is unpacked
  * where it is picked in Megler). Once a start, after the window is shown.
  */
+void Library::takeUsbApksNow() {
+    if (appPackage::isSingleApp()) return;
+    std::thread([this] { takeUsbApks(); }).detach();
+}
+
 void Library::takeUsbApks() {
+    // (One at a time: the start's and a rescan's would take the same files.)
+    static std::atomic<bool> taking{false};
+    if (taking.exchange(true)) return;
+    struct Done {
+        ~Done() { taking = false; }
+    } done;
     try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
     } catch (...) {
@@ -672,6 +684,15 @@ void Library::queue(const std::string& id) {
     if (working_) return;
     working_ = true;
     std::thread([this] { work(); }).detach();
+}
+
+void Library::readNext(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::find(queue_.begin(), queue_.end(), id);
+    if (it == queue_.end() || it == queue_.begin()) return;
+    queue_.erase(it);
+    queue_.push_front(id);
+    shellLog::write("library: " + id + " is read next, for a job that waits for it");
 }
 
 void Library::work() {

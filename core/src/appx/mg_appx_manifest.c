@@ -219,6 +219,21 @@ static const struct {
     { "android.permission.BLUETOOTH_ADVERTISE", MG_APPX_CAP_BLUETOOTH },
     { "android.permission.BLUETOOTH", MG_APPX_CAP_BLUETOOTH },
     { "android.permission.BLUETOOTH_ADMIN", MG_APPX_CAP_BLUETOOTH },
+    /*
+     * Where a call's sound goes (player/AudioHost.cpp, Windows.Phone.Media.Devices' AudioRoutingManager): Android lets an app
+     * say so, with AudioManager's setMode and setSpeakerphoneOn, only with MODIFY_AUDIO_SETTINGS. The phone's audio policy
+     * service (AudioSrvPolicyManager.dll) answers SetAudioEndpoint with 0x80070005 to a package that declares no voipCall:
+     * imo Lite's call was refused the earpiece, and the loudspeaker its speaker button asked for.
+     */
+    { "android.permission.MODIFY_AUDIO_SETTINGS", MG_APPX_CAP_VOIP },
+    /*
+     * The phone's NFC (player/NfcHost.cpp, docs/NFC.md): tags' NDEF messages come from Windows' ProximityDevice, which a
+     * package without the device capability proximity is not given -- on the HP Elite x3 Mir Pay's package had the NFC
+     * smart card reader and the card emulator without it, and no ProximityDevice (package 764). Android 11's
+     * NFC_PREFERRED_PAYMENT_INFO is a payment app's too.
+     */
+    { "android.permission.NFC", MG_APPX_CAP_NFC },
+    { "android.permission.NFC_PREFERRED_PAYMENT_INFO", MG_APPX_CAP_NFC },
 };
 
 unsigned mg_appx_capabilities(const char *const *permissions, int count, bool sms_retriever)
@@ -250,13 +265,18 @@ static const struct {
     { "picturesLibrary", MG_APPX_CAP_PICTURES },
     { "videosLibrary", MG_APPX_CAP_VIDEOS },
     { "musicLibrary", MG_APPX_CAP_MUSIC },
+    { "voipCall", MG_APPX_CAP_VOIP },
     { "chat", MG_APPX_CAP_CHAT },
     { "phoneCallHistoryPublic", MG_APPX_CAP_CALL_HISTORY },
     { "webcam", MG_APPX_CAP_WEBCAM },
     { "microphone", MG_APPX_CAP_MICROPHONE },
     { "location", MG_APPX_CAP_LOCATION },
     { "bluetooth", MG_APPX_CAP_BLUETOOTH },
+    /* (Turning the radios on and off goes with them, Windows' Radio.SetStateAsync: the Bluetooth radio's for BluetoothAdapter.enable
+       and disable, the Wi-Fi radio's for WifiManager.setWifiEnabled.) */
+    { "radios", MG_APPX_CAP_BLUETOOTH | MG_APPX_CAP_WIFI },
     { "wiFiControl", MG_APPX_CAP_WIFI },
+    { "proximity", MG_APPX_CAP_NFC },
     /*
      * Never an app's: the documents library and a memory card are reached only with file types declared, and an app's package
      * declares none (Megler's association of APKs is taken out); a folder there comes in through the folder picker

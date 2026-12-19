@@ -13,6 +13,7 @@
 #include "player/KeyboardHost.h"
 #include "player/BiometricHost.h"
 #include "player/BluetoothHost.h"
+#include "player/NfcHost.h"
 #include "player/LocationHost.h"
 #include "player/MicrophoneHost.h"
 #include "player/MediaHost.h"
@@ -20,18 +21,21 @@
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/SensorHost.h"
+#include "player/SpeechHost.h"
 #include "player/StorageHost.h"
 #include "player/WifiHost.h"
 
 #include "shell/AppPackage.h"
 #include "shell/Checks.h"
 #include "shell/Files.h"
+#include "shell/Graphics.h"
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
 
 #include "megler.h"
 
@@ -54,10 +58,111 @@ std::vector<std::shared_ptr<AudioHost>> gOldAudio;
 // What megler_run_config points at, alive for the rest of the process.
 std::string gApkPath, gSplitsDir, gAppsDir;
 bool gSuspended = false, gVisible = true, gFocused = true;
+// Megler's screen saver is up over the app's window (setCovered): to the app the screen is off, as Android's is after its
+// timeout -- paused and stopped, nothing drawn for nobody.
+bool gCovered = false;
+// The application is in Windows' background (setBackground): the sound host is told, which lets go of the output of an
+// app that is silent there (player/AudioHost.h).
+bool gBackground = false;
 // A Java app is heard in the background, as on Android (its own music and video players keep playing there, and the
 // system media controls stand for it: player/MediaControls.cpp); an engine's game is not, whether or not it stops its
 // own sound when paused.
 bool gBackgroundAudio = false;
+/// The run is another app's request's alone, with no window (setHeadless): what only a shown app uses is not made.
+std::atomic<bool> gHeadless{false};
+
+/*
+ * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app holds an extended execution session
+ * (ExtendedExecutionReason::Unspecified) while it is on the screen, asked for at its start and each time it is shown again,
+ * so that minimized it runs on for as long as Windows lets it -- some ten minutes on a phone (a Lumia 650's was taken back
+ * at ten, "system policy", 0.1.0.655) -- where it was suspended 0.3 s after it was minimized: Telegram on an HP Elite x3
+ * (0.1.0.696, 731 and 732, its output XAudio2's or Windows.Media's player's alike). A messenger gets a message sent, a
+ * download goes on, for those minutes. Rests holds none; an app that ends lets go of it. What Windows answers, and when it
+ * takes the session back, is said in the log. gKeepMutex guards gKeep and gKeepAsking.
+ */
+std::mutex gKeepMutex;
+winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession gKeep{nullptr};
+bool gKeepAsking = false;
+/*
+ * The app's media session plays (setMediaPlays): no extended execution session is held meanwhile. Windows' background
+ * media playback keeps such an app running, minimized or with the screen locked, as it did before Keeps Running held one
+ * (Spotify on a Lumia 650, 0.1.0.657: 18 minutes with the screen off). Held, the session was taken back as the screen
+ * locked ("system policy") and Windows suspended the app a second later while its Windows.Media player played, the
+ * player's own media controls saying so: Spotify on an HP Elite x3, 0.1.0.894-897, silent on the lock screen; with Rests
+ * (no session) it played on. Asked for again once the session stops playing while the app is shown.
+ */
+std::atomic<bool> gMediaPlays{false};
+
+void keepRunningEnd(const char* why) {
+    winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession held{nullptr};
+    {
+        std::lock_guard<std::mutex> lock(gKeepMutex);
+        held = gKeep;
+        gKeep = nullptr;
+    }
+    if (!held) return;
+    try {
+        held.Close();
+    } catch (const winrt::hresult_error&) {
+    }
+    shellLog::write(std::string("background: the extended execution session is let go of: ") + why);
+}
+
+winrt::fire_and_forget keepRunning() {
+    using namespace winrt::Windows::ApplicationModel::ExtendedExecution;
+    if (settings::get(settings::background, "") == "rest") {
+        keepRunningEnd("Settings, In the Background: Rests");
+        co_return;
+    }
+    if (gMediaPlays) {
+        keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
+        co_return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(gKeepMutex);
+        if (gKeep || gKeepAsking) co_return;
+        gKeepAsking = true;
+    }
+    ExtendedExecutionSession asked{nullptr};
+    ExtendedExecutionResult result = ExtendedExecutionResult::Denied;
+    std::string failed;
+    try {
+        asked = ExtendedExecutionSession();
+        asked.Reason(ExtendedExecutionReason::Unspecified);
+        asked.Description(L"Runs on in the background (Settings, In the Background: Keeps Running)");
+        asked.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
+            const bool resumed = e.Reason() == ExtendedExecutionRevokedReason::Resumed;
+            // (A media app whose session plays is Windows' background media playback's to keep running from here on: what
+            // plays its sound and which controls are its own are said, for whether Windows does.)
+            std::shared_ptr<AudioHost> heard = audio();
+            const bool plays = heard && heard->sessionPlays();
+            keepRunningEnd(resumed ? "Windows took it back as the app was resumed; asked for again when it is shown"
+                           : plays ? ("Windows took it back (system policy, the screen locked?): the app's media plays, which Windows' background media "
+                                      "playback is to keep running: " + heard->describe() + "; the media controls: " + mediaControls::describe()).c_str()
+                                   : "Windows took it back (system policy): minimized, the app is suspended from now on, until it is shown again");
+        });
+        result = co_await asked.RequestExtensionAsync();
+    } catch (const winrt::hresult_error& e) {
+        failed = narrow(std::wstring(e.message()));
+    }
+    {
+        std::lock_guard<std::mutex> lock(gKeepMutex);
+        gKeepAsking = false;
+        if (failed.empty() && result == ExtendedExecutionResult::Allowed) gKeep = asked;
+    }
+    if (!failed.empty()) {
+        shellLog::write("background: no extended execution session: " + failed);
+    } else if (result == ExtendedExecutionResult::Allowed) {
+        shellLog::write("background: an extended execution session is held: minimized, the app runs on for as long as Windows lets it "
+                        "(Settings, In the Background: Keeps Running)");
+    } else {
+        shellLog::write("background: Windows denied an extended execution session: minimized, the app is suspended");
+        try {
+            if (asked) asked.Close();
+        } catch (const winrt::hresult_error&) {
+        }
+    }
+}
 
 // The surface the app was started with or last told of (megler_set_surface), and one asked for while it was still
 // starting, which is told once megler_run has returned (width 0: none).
@@ -79,10 +184,10 @@ void tell() {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSnapshot.state != State::running) return;
-        paused = gSuspended || !gVisible;
+        paused = gSuspended || !gVisible || gCovered;
         focused = gFocused;
         audio = gAudio;
-        silenced = gSuspended || (!gVisible && !gBackgroundAudio);
+        silenced = gSuspended || ((!gVisible || gCovered) && !gBackgroundAudio);
     }
     // Focus goes before a pause and comes back after a resume, as Android's
     // own order has it.
@@ -129,6 +234,12 @@ megler_gfx_host gfxCallbacks() {
     }
     // The flag "gfx-video-drawn": a TextureView's video drawn among the views, the window drawn again for each picture, as
     // before 636, instead of laid under them (GfxHost::setVideoUnder) -- to compare.
+    // The flag "gl-copy-frames": every OpenGL ES frame copied out of its texture, none drawn from Mesa's as it is
+    // (GfxHost::setCopyFrames) -- to tell a frame read too early from one drawn wrong.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gl-copy-frames")) {
+        shellLog::write("flag: gl-copy-frames is on: every OpenGL ES frame is copied out of its texture and the copy waited for");
+        gfx.setCopyFrames(true);
+    }
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-video-drawn")) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);
@@ -138,6 +249,26 @@ megler_gfx_host gfxCallbacks() {
         shellLog::write("flag: gfx-profile is on");
         gfx.setProfiling(true);
     }
+    // The flag "trace-text": short runs of text as the drawing finds them, each the first time (GfxHost::setTraceText); the
+    // core and the framework say their half under the same flag.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\trace-text")) {
+        shellLog::write("flag: trace-text is on");
+        gfx.setTraceText(true);
+    }
+    // The flag "trace-text-gpu": big short runs of text on the graphics processor and what becomes of their pixels; the
+    // flags "gfx-text-outline" and "gfx-text-glyph-runs": every glyph there filled as its outline, or none, where only
+    // the big ones are otherwise (GfxHost::setTraceTextGpu, setTextOutlines).
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\trace-text-gpu")) {
+        shellLog::write("flag: trace-text-gpu is on");
+        gfx.setTraceTextGpu(true);
+    }
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-text-outline")) {
+        shellLog::write("flag: gfx-text-outline is on");
+        gfx.setTextOutlines(1);
+    } else if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-text-glyph-runs")) {
+        shellLog::write("flag: gfx-text-glyph-runs is on");
+        gfx.setTextOutlines(2);
+    }
     return gfx.callbacks();
 }
 
@@ -145,16 +276,44 @@ megler_gfx_host gfxCallbacks() {
 void onExit(void*, int status, const char* reason) {
     const std::string why = reason ? reason : "";
     shellLog::write(format("session: the app has ended, status %d%s%s", status, why.empty() ? "" : ": ", why.c_str()));
+    /*
+     * To be started again: its process ended with activities still to come (megler_restart_asked; ProcessPhoenix's way, Viber's
+     * at every start of 0.1.0.758), which the core has written down for its next start. This process is about to end -- the
+     * core ends it as this returns -- and cannot start its own package again: Windows, or Megler's own package, is asked to
+     * (systemHost::startAgain, which waits for its answer).
+     */
+    const bool again = megler_restart_asked();
+    std::string notAgain;
+    if (again) {
+        shellLog::write("session: the app ends to be started again, a new process, for the activities its process ended with");
+        notAgain = systemHost::startAgain(systemHost::runningPackage());
+        shellLog::write(notAgain.empty() ? std::string("session: the app is to be started again") : "session: the app cannot be started again: " + notAgain);
+    }
+    NfcHost::shared().sessionRunning(false);
     // Out to the file now: an app that ends itself with exit() (System.exit) ends the process right after this, sooner
     // than the log's 200 ms, and its last lines were lost -- ACBridge's log stopped at "EXPORT ICONS START", and its
     // icons, its toast, its "Runtime.exit(0)" and this line were never in the file, so that it looked hung.
     shellLog::flush();
     // And into the log's copy in the shared folder, for Save All Logs: the process may end before the mirror's next pass.
     logMirror::now();
-    std::lock_guard<std::mutex> lock(gMutex);
-    gSnapshot.state = State::exited;
-    gSnapshot.exitStatus = status;
-    gSnapshot.reason = why;
+    std::shared_ptr<AudioHost> audio;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gSnapshot.state = State::exited;
+        gSnapshot.exitStatus = status;
+        gSnapshot.reason = why;
+        gSnapshot.restart = again;
+        gSnapshot.restartFailed = notAgain;
+        audio = gAudio;
+    }
+    // (Nothing to run on minimized any more: Keeps Running's session goes, keepRunning. Not for an app that is to be started
+    // again: this process, in the background now, ends at once, and suspended first it would hold on to what tells Megler it
+    // has ended: shell/Relaunch.h.)
+    if (!again) keepRunningEnd("the app has ended");
+    // The app's sound output is let go of at once: an app that has ended plays nothing, and an output Windows takes for
+    // playing kept Megler from being suspended. YouTube, ended, on an Elite x3: the player was given silence for five
+    // hours, and the battery went from 90% to 1% (0.1.0.695).
+    if (audio) audio->end();
 }
 
 } // namespace
@@ -180,15 +339,13 @@ void forget() {
 }
 
 std::string unavailable() {
-    const char* const reopen = " Android libraries cannot be unloaded: close Megler and open it again to play.";
+    const std::string reopen = " " + i18n::t("session.reopen");
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        if (gSnapshot.state == State::starting || gSnapshot.state == State::running) return "An app is running.";
-        if (gSnapshot.state == State::exited) return std::string("An app has already run since Megler was opened.") + reopen;
+        if (gSnapshot.state == State::starting || gSnapshot.state == State::running) return i18n::t("session.running");
+        if (gSnapshot.state == State::exited) return i18n::t("session.alreadyRan") + reopen;
     }
-    if (checks::selfTestStarted())
-        return std::string("The self-test has run its own small app since Megler was opened, and one app is all a start of "
-                           "Megler can run.") + reopen;
+    if (checks::selfTestStarted()) return i18n::t("session.selfTest") + reopen;
     return std::string();
 }
 
@@ -218,7 +375,10 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         gSplitsDir = apk.splitsDir.empty() ? std::string() : narrow(apk.splitsDir);
         window = gWindow = std::make_shared<WindowHost>(panel, width, height);
         audio = gAudio = std::make_shared<AudioHost>();
+        // (An app may be started with Megler in the background already.)
+        audio->setBackground(gBackground);
         gBackgroundAudio = apk.report.engine == "java";
+        gMediaPlays = false;
         gSurface = Surface{width, height, densityDpi, rotation};
         gSurfaceWaiting = Surface{};
         // The other apps the phone has, for a launcher (library/PhoneAppsList.h), where the folder is there.
@@ -229,11 +389,14 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
     // The app's data to be cleared as it starts (Android's Clear storage, megler_ask_clear_data): the user's answers to its
     // permissions go with it, as Android resets them; the core clears the files when it starts the app.
     if (megler_clear_data_asked(apk.report.package.c_str())) permissionHost::forgetAll(apk.report.package);
-    audio->setMedia(gBackgroundAudio);
+    audio->setMedia(gBackgroundAudio && !gHeadless);
+    // (And, a Java app, it is to run on minimized: Keeps Running's session, above. Not a run with no window, which Windows
+    // keeps for the connection it serves, and which ends with it.)
+    if (gBackgroundAudio && !gHeadless) keepRunning();
     // The sound output takes a second and a half to build the first time:
     // begun now, at the rate the core's mixer runs at, it is there before the
-    // app's first sound.
-    audio->prepare(44100);
+    // app's first sound. (A run with no window makes none: it plays nothing, and Windows allows it little memory.)
+    if (!gHeadless) audio->prepare(44100);
     // The phone's time zone and battery, which an app asks the layer for.
     phoneState::tell();
     shellLog::write(format("session: starting %s (%s%s) at %dx%d, %d dpi, turned %d degrees", apk.id.c_str(), apk.report.package.c_str(),
@@ -258,7 +421,21 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
     const std::string ownVariant = apk.report.microg && appPackage::gmsName(apk.report.package) && apk.report.package != "com.google.android.gms"
                                        ? apk.report.package
                                        : std::string();
-    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant] {
+    /*
+     * Its Graphics (shell/Graphics.h): ANGLE, or Mesa's freedreno where the app goes by it -- its own setting, else Megler's --
+     * and this package has Mesa's DLLs; an app's own package made while it went by ANGLE has none, and draws with ANGLE until
+     * the Library makes it again. The core takes ANGLE too where Mesa, asked for, cannot be had, and says why.
+     */
+    std::string gles = "angle";
+    if (appPackage::mesaChoosable()) {
+        std::string missing;
+        const bool here = graphics::hasMesaFiles(platform::installDirectory(), &missing);
+        const graphics::Start start = graphics::atStart(appPackage::glesFor(apk.report.package), here, missing, appPackage::isSingleApp());
+        gles = start.gles;
+        shellLog::write(std::string("session: graphics: ") + (gles == "mesa" ? "Mesa's freedreno, as the app's setting Graphics asks" : "ANGLE") +
+                        (start.why.empty() ? std::string() : " -- " + start.why));
+    }
+    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles] {
         // The flags a diagnosis over USB asked for, in place before the run reads them (shell/PicturesDiag.h).
         picturesDiag::waitForFlags();
         megler_run_config config = {};
@@ -316,27 +493,39 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         config.media = MediaHost::shared().callbacks();
         // A Java app's MediaCodec: Media Foundation's decoder transforms, one sample at a time (player/CodecHost.h).
         config.codec = CodecHost::shared().callbacks();
-        // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
-        // upright by nature on a phone, what was learnt of them kept in LocalState.
-        CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
-                                       platform::isMobile());
-        config.camera = CameraHost::shared().callbacks();
         config.storage = StorageHost::shared().callbacks();
-        // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
-        // (player/LocationHost.h).
-        config.location = LocationHost::shared().callbacks();
-        config.microphone = MicrophoneHost::shared().callbacks();
-        // A Java app's BiometricPrompt and FingerprintManager: Windows Hello (player/BiometricHost.h).
-        config.biometric = biometricHost::callbacks();
-        // A Java app's SensorManager and native code's ASensorManager: Windows.Devices.Sensors (player/SensorHost.h); what
-        // the device has is looked for from here on, while the app starts.
-        config.sensors = SensorHost::shared().callbacks();
-        // Its android.bluetooth: Bluetooth LE's central side over Windows.Devices.Bluetooth (player/BluetoothHost.h); the radio is
-        // looked at from here on, while the app starts.
-        config.bluetooth = BluetoothHost::shared().callbacks();
-        // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
-        // finds the phone's location from.
-        config.wifi = WifiHost::shared().callbacks();
+        // The phone's devices -- cameras, location, microphone, Windows Hello, voices, sensors, Bluetooth, Wi-Fi, NFC -- for a run
+        // that is shown. A run with no window for another app's request (setHeadless: the Play Store for a licence check) has
+        // none of them, as the core lets a run have none: their hosts look the phone over as they start, and Windows allows
+        // such a process little memory (70 MB on the HP Elite x3, its own use 190-270 MB).
+        if (!gHeadless) {
+            // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
+            // upright by nature on a phone, what was learnt of them kept in LocalState.
+            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
+                                           platform::isMobile());
+            config.camera = CameraHost::shared().callbacks();
+            // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
+            // (player/LocationHost.h).
+            config.location = LocationHost::shared().callbacks();
+            config.microphone = MicrophoneHost::shared().callbacks();
+            // A Java app's BiometricPrompt and FingerprintManager: Windows Hello (player/BiometricHost.h).
+            config.biometric = biometricHost::callbacks();
+            // Its TextToSpeech: Megler's engine speaks with Windows' voices, Windows.Media.SpeechSynthesis (player/SpeechHost.h).
+            config.speech = SpeechHost::shared().callbacks();
+            // A Java app's SensorManager and native code's ASensorManager: Windows.Devices.Sensors (player/SensorHost.h); what
+            // the device has is looked for from here on, while the app starts.
+            config.sensors = SensorHost::shared().callbacks();
+            // Its android.bluetooth: Bluetooth LE's central side over Windows.Devices.Bluetooth (player/BluetoothHost.h); the radio is
+            // looked at from here on, while the app starts.
+            config.bluetooth = BluetoothHost::shared().callbacks();
+            // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
+            // finds the phone's location from.
+            config.wifi = WifiHost::shared().callbacks();
+            // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
+            // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
+            config.nfc = NfcHost::shared().callbacks();
+            NfcHost::shared().sessionRunning(true);
+        }
         // For an app that is Java: its drawing, and where Android's libcore and the framework are -- NULL is the folder
         // `android` of the installed package, which is where tools/build-appx.sh --libcore (or --java) puts them. An app
         // with a native engine uses neither.
@@ -367,7 +556,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         std::vector<GfxHost::HostFont> fontsFound;
         std::vector<std::string> fontPaths;
         std::vector<megler_host_font> fontsGiven;
-        if (java) {
+        // (not for a run with no window, which draws nothing)
+        if (java && !gHeadless) {
             const std::wstring shared = appPackage::sharedFolder();
             std::string said;
             fontsFound = GfxHost::hostFonts(shared.empty() ? platform::localStateDirectory() + L"\\host-fonts" : shared + L"\\fonts",
@@ -381,17 +571,20 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             config.host_fonts = fontsGiven.empty() ? nullptr : fontsGiven.data();
             config.host_font_count = int(fontsGiven.size());
         }
+        config.gles = gles.c_str();
         config.on_exit = &onExit;
         config.user = nullptr;
         const bool started = megler_run(&config);
+        // (An app that did not start plays nothing: its sound host, which is kept, lets go of its output.)
+        if (!started && audio) audio->end();
         Surface waiting;
         {
             std::lock_guard<std::mutex> lock(gMutex);
             if (!started) {
                 const char* error = megler_last_error();
                 gSnapshot.state = State::failed;
-                gSnapshot.reason = error && *error ? error : "The app could not be started.";
-                shellLog::write("session: megler_run failed: " + gSnapshot.reason);
+                gSnapshot.reason = error && *error ? error : i18n::t("session.notStarted");
+                shellLog::write("session: megler_run failed: " + (error && *error ? std::string(error) : std::string("the app could not be started")));
                 return;
             }
             // (on_exit may already have come: an app that ends at once.)
@@ -431,6 +624,10 @@ void touch(int phase, int pointer, float x, float y) {
     // from any thread and ignores them when no app runs.
     megler_touch(phase, pointer, x, y);
 }
+
+void mouse(int what, float x, float y, float amount) { megler_mouse(what, x, y, amount); }
+
+void keyboardKey(int androidKeycode, bool down, int metaState) { megler_key_meta(androidKeycode, down, metaState); }
 
 /*
  * A Back within a second of the window's coming back is taken for the one that brought it back, and not given to the app. On a
@@ -502,12 +699,53 @@ void setVisible(bool visible) {
     tell();
 }
 
+void setCovered(bool covered) {
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (gCovered == covered) return;
+        if (!covered && gVisible) gShownAt.store(GetTickCount64());
+        gCovered = covered;
+    }
+    shellLog::write(covered ? "session: the screen saver covers the app: paused and stopped, as Android's screen off"
+                            : "session: the screen saver is gone: the app is shown again");
+    tell();
+}
+
 void setFocused(bool focused) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         gFocused = focused;
     }
     tell();
+}
+
+void setHeadless(bool headless) { gHeadless = headless; }
+
+void setMediaPlays(bool plays) {
+    if (gMediaPlays.exchange(plays) == plays) return;
+    if (plays) {
+        keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
+        return;
+    }
+    bool keep;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        keep = !gBackground && gVisible && gBackgroundAudio && !gHeadless && gSnapshot.state == State::running;
+    }
+    if (keep) keepRunning();
+}
+
+void setBackground(bool background) {
+    // (The sound host alone is told, and whether or not the app runs yet: the app itself knows of paused and not, above.)
+    bool keep;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gBackground = background;
+        if (gAudio) gAudio->setBackground(background);
+        keep = !background && gBackgroundAudio && (gSnapshot.state == State::running || gSnapshot.state == State::starting);
+    }
+    // Shown again: Keeps Running's session asked for anew, should Windows have taken it back meanwhile (keepRunning).
+    if (keep) keepRunning();
 }
 
 } // namespace megler::app::session

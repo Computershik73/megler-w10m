@@ -13,9 +13,10 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     private int mPaddingMode = PADDING_MODE_NEST, mAlpha = 255;
     private final Rect mTmp = new Rect();
 
-    public LayerDrawable(Drawable[] layers) { for (Drawable d : layers) addLayer(d); }
+    public LayerDrawable(Drawable[] layers) { for (Drawable d : layers) add(d); } // no addLayer(): a subclass's is not called, as on Android
     LayerDrawable() {}
-    public int addLayer(Drawable d) { Layer l = new Layer(); l.d = d; if (d != null) d.setCallback(this); mLayers.add(l); layout(getBounds()); return mLayers.size() - 1; }
+    public int addLayer(Drawable d) { return add(d); }
+    private int add(Drawable d) { Layer l = new Layer(); l.d = d; if (d != null) d.setCallback(this); mLayers.add(l); layout(getBounds()); return mLayers.size() - 1; }
     public int getNumberOfLayers() { return mLayers.size(); }
     public Drawable getDrawable(int i) { return i >= 0 && i < mLayers.size() ? mLayers.get(i).d : null; }
     public void setDrawable(int i, Drawable d) { Layer l = mLayers.get(i); l.d = d; if (d != null) d.setCallback(this); layout(getBounds()); invalidateSelf(); }
@@ -43,20 +44,30 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     /* Android only lays the layers out from onBoundsChange; the setters must not call it, because apps override it
        and read layers the constructor has not added yet (Shazam's home background) */
     @Override protected void onBoundsChange(Rect b) { layout(b); }
+    /*
+     * Each layer in what its insets leave, by its gravity as Android's resolveGravity makes it: a layer of a size of its own
+     * and no gravity of that axis at the start and top, one with no size there filling it (and one with no size at all, a
+     * colour, filling it whatever its gravity). A layer of a size of its own was put in the middle: Android's Settings' tiles
+     * are a circle of 36 dp with their 24 dp glyph inset by 6 dp at the start and top, and every glyph sat 3 dp right of and
+     * below the circle's middle.
+     */
     private void layout(Rect b) {
         for (Layer y : mLayers) {
             if (y.d == null) continue;
             mTmp.set(b.left + y.l, b.top + y.t, b.right - y.r, b.bottom - y.b);
-            if (y.w > 0 || y.h > 0 || y.gravity != 0) {
-                int w = y.w > 0 ? y.w : y.d.getIntrinsicWidth(), h = y.h > 0 ? y.h : y.d.getIntrinsicHeight();
-                int g = y.gravity != 0 ? y.gravity : android.view.Gravity.CENTER;
-                if (w <= 0) { w = mTmp.width(); g |= android.view.Gravity.FILL_HORIZONTAL; }
-                if (h <= 0) { h = mTmp.height(); g |= android.view.Gravity.FILL_VERTICAL; }
-                Rect out = new Rect();
-                android.view.Gravity.apply(g, w, h, mTmp, out);
-                y.d.setBounds(out);
-            } else y.d.setBounds(mTmp);
+            int iw = y.d.getIntrinsicWidth(), ih = y.d.getIntrinsicHeight();
+            int g = resolveGravity(y.gravity, y.w, y.h, iw, ih);
+            Rect out = new Rect();
+            android.view.Gravity.apply(g, y.w < 0 ? iw : y.w, y.h < 0 ? ih : y.h, mTmp, out);
+            y.d.setBounds(out);
         }
+    }
+    private static int resolveGravity(int g, int w, int h, int iw, int ih) {
+        if ((g & android.view.Gravity.HORIZONTAL_GRAVITY_MASK) == 0) g |= w < 0 ? android.view.Gravity.FILL_HORIZONTAL : android.view.Gravity.START;
+        if ((g & android.view.Gravity.VERTICAL_GRAVITY_MASK) == 0) g |= h < 0 ? android.view.Gravity.FILL_VERTICAL : android.view.Gravity.TOP;
+        if (w < 0 && iw < 0) g |= android.view.Gravity.FILL_HORIZONTAL;
+        if (h < 0 && ih < 0) g |= android.view.Gravity.FILL_VERTICAL;
+        return g;
     }
     /* Every layer, as Android's: a layer's visibility (setVisible, which this drawable passes on to its layers) is a hint to
        it, and only a layer that hides itself while not visible (Fresco's RootDrawable) draws nothing then. Layers that were
@@ -64,8 +75,26 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
        are one (MigProfileImage's user tile: the picture's round shape, a badge and the initials, in Litho's MatrixDrawable),
        and so are ripples with their content (RippleDrawable), a view's background told it is not shown. */
     @Override public void draw(Canvas c) { for (Layer y : mLayers) if (y.d != null) y.d.draw(c); }
-    @Override public int getIntrinsicWidth() { int w = -1; for (Layer y : mLayers) if (y.d != null) w = Math.max(w, (y.w > 0 ? y.w : y.d.getIntrinsicWidth()) + y.l + y.r); return w; }
-    @Override public int getIntrinsicHeight() { int h = -1; for (Layer y : mLayers) if (y.d != null) h = Math.max(h, (y.h > 0 ? y.h : y.d.getIntrinsicHeight()) + y.t + y.b); return h; }
+    /* The largest of the layers' sizes with their insets; a layer of no size of its own (a shape without <size>, a colour)
+       counts for nothing, its insets neither, as Android's: they made a shape layer inset by 30 pixels each side 59 wide. */
+    @Override public int getIntrinsicWidth() {
+        int w = -1;
+        for (Layer y : mLayers) {
+            if (y.d == null) continue;
+            int own = y.w > 0 ? y.w : y.d.getIntrinsicWidth();
+            if (own >= 0) w = Math.max(w, own + y.l + y.r);
+        }
+        return w;
+    }
+    @Override public int getIntrinsicHeight() {
+        int h = -1;
+        for (Layer y : mLayers) {
+            if (y.d == null) continue;
+            int own = y.h > 0 ? y.h : y.d.getIntrinsicHeight();
+            if (own >= 0) h = Math.max(h, own + y.t + y.b);
+        }
+        return h;
+    }
     @Override public boolean getPadding(Rect p) {
         p.set(0, 0, 0, 0);
         Rect q = new Rect();

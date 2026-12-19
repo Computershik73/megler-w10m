@@ -47,6 +47,12 @@ done
 # m.dex: a class for the tests to hand over in memory (InMemoryDexClassLoader); it is not put on the path.
 "$PY" tools/dexasm.py asm -o "$GEN/m.dex" core/tests/dvm/memory/*.smali > /dev/null
 keep "$GEN/m.dex" "$OUT/m.dex"
+# f.dex: a class for the tests to open from a file by its path (dalvik.system.DexFile); not on the path either.
+"$PY" tools/dexasm.py asm -o "$GEN/f.dex" core/tests/dvm/file/*.smali > /dev/null
+keep "$GEN/f.dex" "$OUT/f.dex"
+# s.dex: a class the tests hand over in memory enciphered, for a protector's hook on libart.so's OpenCommon to decipher.
+"$PY" tools/dexasm.py asm -o "$GEN/s.dex" core/tests/dvm/sealed/*.smali > /dev/null
+keep "$GEN/s.dex" "$OUT/s.dex"
 keep core/tests/dvm/d8/d8t.dex "$OUT/d8t.dex"
 keep core/tests/dvm/d8/expected.txt "$OUT/expected.txt"
 for f in lib.dex lib-expected.txt lib-android.txt; do [ -f "core/tests/dvm/d8/$f" ] && keep "core/tests/dvm/d8/$f" "$OUT/$f"; done

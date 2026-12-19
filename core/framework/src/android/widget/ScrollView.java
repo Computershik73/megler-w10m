@@ -126,6 +126,17 @@ public class ScrollView extends FrameLayout {
         }
         return mIsBeingDragged;
     }
+    /** A mouse's wheel scrolls it (Megler: as Android's ScrollView, its vertical scroll factor a notch). */
+    @Override public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_SCROLL && ev.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
+            final int delta = Math.round(ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor());
+            if (delta != 0) {
+                final int range = getScrollRange(), oldY = mScrollY, newY = Math.max(0, Math.min(range, oldY - delta));
+                if (newY != oldY) { super.scrollTo(mScrollX, newY); return true; }
+            }
+        }
+        return super.onGenericMotionEvent(ev);
+    }
     @Override public boolean onTouchEvent(MotionEvent ev) {
         if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
         MotionEvent vtev = MotionEvent.obtain(ev);

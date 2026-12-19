@@ -37,10 +37,31 @@ i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset);
 /* Whether two held files are one: the same open file, or files of the same guest path (another descriptor of it). */
 bool mg_fd_held_same(const void *a, const void *b);
 void mg_fd_let_go(void *held);
+/*
+ * A descriptor passed over a socket (SCM_RIGHTS, mg_net.c): mg_fd_ref holds its open file, whatever it is, apart from the
+ * descriptor (NULL with errno EBADF when it is not open), as the kernel holds a file in flight; mg_fd_install makes a new
+ * descriptor of such a hold, the lowest free one, which then owns it (-1 with errno EMFILE, the hold still the caller's).
+ * A hold never installed is let go with mg_fd_let_go.
+ */
+void *mg_fd_ref(int fd);
+int mg_fd_install(void *ref, bool cloexec);
 /* Data went through a held socket: an edge-triggered epoll set reports it anew (mg_libc_io.c, epoll_check). */
 void mg_fd_moved(void *held);
 i64 mg_fd_seek(int fd, i64 offset, int whence);
 int mg_fd_close(int fd);
+/* Descriptor `fd` is the process of linker scope `ld_scope`'s own from now on (0: the app's own), as one handed to it is. */
+void mg_fd_set_process(int fd, int ld_scope);
+/* That process has ended: its own sockets that no live process shares are shut, as the kernel's close of a dead process's
+   last descriptor of them shuts them (their numbers stay taken); how many. */
+int mg_fd_close_process(int ld_scope);
+/* shutdown(fd, SHUT_RDWR) of a socket (mg_net.c): its peer hears its end. 0, or -1 for a descriptor that is no socket. */
+int mg_net_shutdown_fd(int fd);
+/* An open and a close that bionic makes inside its C library for an app's call (fopen's, fclose's...): through libc.so's
+   open and close, and so through __openat and ___close, where an app may hook them (mg_libc_io.c). */
+int mg_guest_open(const char *path, int flags, int mode);
+int mg_guest_close(int fd);
+/* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
+char *mg_fd_file_path(int fd, u32 *ino);
 /*
  * mmap(MAP_SHARED) of shared memory (ashmem, memfd, ASharedMemory): a view of the same pages as every other mapping of it,
  * at an address of its own. *writable says whether the view may be written; *base and *mapped are what
@@ -61,6 +82,13 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
 /* A descriptor on a host file (MG_O_* flags), for handing the guest a file that has no guest path -- the APK itself. */
 int mg_fd_open_host(const char *host_path, int host_flags);
 int mg_fd_eventfd(unsigned initial, int flags);
+/*
+ * A timer descriptor on the monotonic clock (timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)), and its time
+ * set to `when_ns` of mg_time_monotonic_ns (0 disarms it; a time past expires at once): readable from then on, the count of
+ * its expirations read as 8 bytes.
+ */
+int mg_fd_timer(void);
+int mg_fd_timer_at(int fd, u64 when_ns);
 /*
  * Shared memory as a descriptor (ASharedMemory_create, memfd_create): `size` zeroed bytes of a section of the host's, read
  * and written like a file and mapped by mmap (mg_fd_shm_map), every mapping a view of the same pages. The descriptor holds
@@ -139,7 +167,9 @@ void mg_fs_mount_host_file(const char *guest_path, const char *host_file);
  * root's, with a family for each of `fonts` whose file is there before its end, in their order, as
  *     <family lang="zh-Hans"><font weight="400" style="normal" index="1">host/0.ttc</font></family>
  * It is mounted as <guest_root>/etc/fonts.xml and each font's file as <guest_root>/fonts/host/<n>.<ttf|ttc|otf|otc>
- * (mg_fs_mount_host_file), where n counts the fonts used. Returns how many were used -- 0 with nothing mounted as the
+ * (mg_fs_mount_host_file), where n counts the fonts used; and the first font of Chinese, Japanese and Korean each under
+ * Android's own name of its font for that language as well (<guest_root>/fonts/NotoSansSC-Regular.otf, DroidSansFallback.ttf
+ * and the rest: mg_libc_io.c, k_android_font_names), unless the root has that file. Returns how many were used -- 0 with nothing mounted as the
  * list where there is no list to add to, no font's file is there, or `made` cannot be written -- and, in `said`, their
  * langs for the log. `made` is written only when it does not hold that list already.
  */

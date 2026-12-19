@@ -6,6 +6,7 @@
 #include "../ld/mg_ld_internal.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 
 /* --------------------------------------------------------------- registry */
 
@@ -76,6 +77,13 @@ void *mg_bionic_find(const char *name)
     return NULL;
 }
 
+void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *user)
+{
+    u32 i;
+    for (i = 0; i < REG_SLOTS; i++)
+        if (g_reg[i].name && g_reg[i].addr) cb(g_reg[i].name, g_reg[i].addr, user);
+}
+
 bool mg_bionic_is_system_lib(const char *soname)
 {
     static const char *const libs[] = {
@@ -118,14 +126,12 @@ int mg_errno_of(int host_err)
 
 /* ----------------------------------------------------------- guest threads */
 
-static mg_lock g_thread_lock = MG_LOCK_INIT;
+static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
 static i32 g_tid_next = 1;
 /* Who holds g_thread_lock, since when and where (the hang report): taken and let go only through these two. */
 static mg_holder g_thread_hold = MG_HOLDER_INIT;
-/* The guest thread prof_sample is stopping while it holds the lock, 0 for none. */
-static volatile i32 g_prof_stopping;
 
 static void thread_lock(const char *site)
 {
@@ -142,7 +148,15 @@ static void thread_unlock(void)
 i32 mg_gthread_take_tid(mg_gthread *thread)
 {
     i32 n;
-    thread_lock("mg_gthread_take_tid");
+    /* (A wait for the lock is noted, with where its holder took it: a thread's start waits here.) */
+    if (!mg_lock_try(&g_thread_lock)) {
+        const char *held_for = g_thread_hold.what;
+        const u64 from = mg_time_monotonic_ns();
+        mg_lock_acquire(&g_thread_lock);
+        thread->tid_waited_ns = mg_time_monotonic_ns() - from;
+        thread->tid_waited_for = held_for;
+    }
+    mg_holder_take(&g_thread_hold, "mg_gthread_take_tid");
     for (n = 0; n < 32760; n++) {
         i32 t = g_tid_next;
         g_tid_next = g_tid_next >= 32760 ? 1 : g_tid_next + 1;
@@ -155,6 +169,31 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
     }
     thread_unlock();
     mg_fatal("bionic: out of thread ids");
+}
+
+void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
+{
+    int i;
+    thread_lock("mg_gthreads_each");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i]) fn(g_tid_thread[i], user);
+    thread_unlock();
+}
+
+/*
+ * (Sent under the threads' lock, so that the thread cannot end and its record go meanwhile; mg_signal_send takes no lock of
+ * the threads'. The caller's own thread is never sent to here: its handler would run under the lock.)
+ */
+int mg_gthread_signal_tid(i32 tid, int sig)
+{
+    mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
+    int r;
+    if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
+    thread_lock("mg_gthread_signal_tid");
+    t = g_tid_thread[tid];
+    r = !t ? 3 : t == self ? GE_INVAL : mg_signal_send(t, sig);
+    thread_unlock();
+    return r;
 }
 
 void mg_gthread_release_tid(i32 tid)
@@ -255,9 +294,9 @@ void mg_gthreads_arm_breakpoints(void)
 
 /*
  * An Android nice value as the host's priority. Android's audio threads (THREAD_PRIORITY_AUDIO, -16 and below) are the
- * most urgent here too; the display's (-4 and below) above normal; other urgent ones normal; 0 an app's own, below normal
- * while app threads give way to the shell's (mg_app_threads_give_way); the background's (10 and up) lowest. Before this,
- * nothing an app asked was done: every thread of an app ran below the shell's, its audio ones too, and TikTok Lite's
+ * most urgent here too; the display's (-4 and below) above normal; other urgent ones normal; 0 an app's own, normal (below
+ * normal only with the flag app-threads-below-normal: mg_app_threads_give_way); the background's (10 and up) lowest. Before
+ * this, nothing an app asked was done: every thread of an app ran below the shell's, its audio ones too, and TikTok Lite's
  * player, short of time, left 15 % of the mixer's blocks silent.
  */
 static int priority_of_nice(int nice)
@@ -269,14 +308,68 @@ static int priority_of_nice(int nice)
     return -2;
 }
 
+/*
+ * The app's UI thread (mg_gthread_set_ui): at nice 0 to 9 it runs at normal, not below. Facebook lifts its main thread to
+ * nice -10 and puts it back to 0 again and again; each time, below normal, it lost its core at once to every thread above
+ * that -- Windows takes the core from a thread that lowers itself whenever a ready one is above it, and runs it again only
+ * when none is -- and waited for a core in Process.setThreadPriority itself: 2 to 17% of its samples in native methods were
+ * there (the HP Elite x3, 0.1.0.881). Linux lowers the weight of a thread whose nice value goes up, and it keeps running
+ * until its share is used; Android runs the app in front's UI thread at nice -10 besides (TOP_APP_PRIORITY_BOOST). The app's
+ * other threads at nice 0 stay below normal, under it, as nice 0 threads of other apps are under an app in front's on
+ * Android.
+ */
+static mg_thread *volatile g_ui_host;
+
+void mg_gthread_set_ui(mg_gthread *t) { g_ui_host = t ? t->sig_thread : NULL; }
+
+int mg_gthread_level_of_nice(const mg_thread *host, int nice)
+{
+    const int level = priority_of_nice(nice);
+    return host && host == g_ui_host && nice < 10 && level < 0 ? 0 : level;
+}
+
 void mg_gthread_set_nice(mg_gthread *t, int nice)
 {
     mg_thread *host = t->sig_thread;
     if (nice < -20) nice = -20;
     if (nice > 19) nice = 19;
     t->nice = nice;
-    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, priority_of_nice(nice));
-    else if (host) mg_thread_set_priority(host, priority_of_nice(nice));
+    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(host, nice));
+    else if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, nice));
+}
+
+/*
+ * Another thread's nice value, the thread known by its host thread (a Java thread's, mg_dvm_host_of_peer): what Android's
+ * Process.setThreadPriority(tid, priority) and getThreadPriority(tid) do for any thread of the app's. Under the threads' lock,
+ * which keeps the record while it is set; a host thread that is no guest thread's is left as it is (false, or `none`).
+ */
+bool mg_gthread_set_nice_of_host(mg_thread *h, int nice)
+{
+    int i;
+    bool found = false;
+    if (!h) return false;
+    thread_lock("mg_gthread_set_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++) {
+        if (!g_tid_thread[i] || g_tid_thread[i]->sig_thread != h) continue;
+        mg_gthread_set_nice(g_tid_thread[i], nice);
+        found = true;
+    }
+    thread_unlock();
+    return found;
+}
+
+int mg_gthread_nice_of_host(mg_thread *h, int none)
+{
+    int i, nice = none;
+    if (!h) return none;
+    thread_lock("mg_gthread_nice_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            nice = g_tid_thread[i]->nice;
+            break;
+        }
+    thread_unlock();
+    return nice;
 }
 
 void mg_gthread_feeds_audio(void)
@@ -287,6 +380,25 @@ void mg_gthread_feeds_audio(void)
         mg_info("audio: guest thread %d feeds a track: it runs at an audio thread's priority from now on", (int)t->tid);
         mg_gthread_set_nice(t, -16);
     }
+}
+
+bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid)
+{
+    int i;
+    bool found = false;
+    if (!cap) return false;
+    out[0] = 0;
+    if (tid) *tid = 0;
+    if (!h) return false;
+    thread_lock("mg_gthread_name_of_host");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !found; i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(out, g_tid_thread[i]->name, cap);
+            if (tid) *tid = i;
+            found = true;
+        }
+    thread_unlock();
+    return found;
 }
 
 mg_thread *mg_gthread_host_of_tid(i32 tid)
@@ -543,6 +655,8 @@ void mg_bionic_native_stacks_start(void)
 #define PROF_WORDS 2048
 #define PROF_MODULES 96
 #define PROF_TOP 6
+#define PROF_CHAINS 4096u
+#define PROF_CALLERS 3
 
 enum { PROF_OTHER, PROF_SYSTEM, PROF_LAYER };
 
@@ -551,6 +665,7 @@ typedef struct prof_module {
     mg_addr base;
     int kind;
     bool gl;                           /* ANGLE's libGLESv2.dll: what a sample is "under" */
+    bool mesa;                         /* Mesa's libgallium_wgl.dll: a sample in it has its callers unwound (chain) */
     int ncode;                         /* its executable sections (a DLL's, from its PE header); -1: an app's library, asked of the loader */
     mg_addr code_lo[4], code_hi[4];
 } prof_module;
@@ -566,6 +681,10 @@ typedef struct prof_slot {
     u32 w_run_mod[PROF_MODULES], w_wait_mod[PROF_MODULES];
     mg_addr run_addr[PROF_SLOTS], wait_addr[PROF_SLOTS], under_addr[PROF_SLOTS];
     u32 run_count[PROF_SLOTS], wait_count[PROF_SLOTS], under_count[PROF_SLOTS];
+    /* Samples that ran in Mesa, by their pc and its PROF_CALLERS callers (mg_host_unwind), 0 where there were fewer. */
+    mg_addr chain_addr[PROF_CHAINS][1 + PROF_CALLERS];
+    u32 chain_count[PROF_CHAINS];
+    u32 chains, chains_unwound;        /* samples in Mesa, and those of them with a caller found */
 } prof_slot;
 
 static prof_module *g_pmod;
@@ -634,7 +753,8 @@ static bool prof_kind_gl(const char *name)
     size_t i;
     for (i = 0; name[i] && i + 1 < sizeof(low); i++) low[i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
     low[i] = 0;
-    return !strcmp(low, "libglesv2.dll");
+    /* ANGLE's, or Mesa's (MEGLER_GLES=mesa: the driver is libgallium_wgl.dll, libGLESv2.dll only its entry points). */
+    return !strcmp(low, "libglesv2.dll") || !strcmp(low, "libgallium_wgl.dll");
 }
 
 /* The module an address is in, by its 64 KB (no two modules share one: Windows maps them at that granularity, as the
@@ -672,6 +792,14 @@ static int prof_module_of(mg_addr a, mg_addr *off)
                 g_pmod[i].base = mbase;
                 g_pmod[i].kind = prof_kind(g_pmod[i].name);
                 g_pmod[i].gl = prof_kind_gl(g_pmod[i].name);
+                {
+                    char low[48];
+                    size_t c;
+                    for (c = 0; g_pmod[i].name[c] && c + 1 < sizeof(low); c++)
+                        low[c] = (char)(g_pmod[i].name[c] >= 'A' && g_pmod[i].name[c] <= 'Z' ? g_pmod[i].name[c] + 32 : g_pmod[i].name[c]);
+                    low[c] = 0;
+                    g_pmod[i].mesa = !strcmp(low, "libgallium_wgl.dll");
+                }
                 if (guest) g_pmod[i].ncode = -1;
                 else prof_code_ranges(&g_pmod[i]);
                 g_npmod++;
@@ -702,32 +830,76 @@ static void prof_add(mg_addr *addr, u32 *count, mg_addr a)
     /* (Nothing free near it: the sample is in the totals only.) */
 }
 
+/* A sample in Mesa: its pc and callers counted together. */
+static void prof_add_chain(prof_slot *s, const mg_addr *chain)
+{
+    u32 h = 0, i;
+    int k;
+    for (k = 0; k <= PROF_CALLERS; k++) h = (h ^ (u32)(chain[k] >> 1)) * 2654435761u;
+    for (i = 0; i < 64; i++) {
+        u32 at = (h + i) & (PROF_CHAINS - 1);
+        if (!s->chain_addr[at][0]) {
+            memcpy(s->chain_addr[at], chain, sizeof(s->chain_addr[at]));
+            s->chain_count[at] = 1;
+            return;
+        }
+        if (!memcmp(s->chain_addr[at], chain, sizeof(s->chain_addr[at]))) {
+            s->chain_count[at]++;
+            return;
+        }
+    }
+}
+
 static void prof_sample(prof_slot *s, mg_addr *words)
 {
     mg_gthread *g;
     mg_thread_regs regs;
-    mg_addr pc;
+    mg_addr pc, stack_at = 0, lo = 0, hi = 0;
     int n = 0, k, m;
+    bool held;
+    /*
+     * The thread is found under the threads' lock and held there (mg_thread_hold: it cannot end, its stack stays), then
+     * stopped and read with the lock let go: a stop lasts until the thread gets a core, tens to hundreds of milliseconds for
+     * one below normal on a busy phone, and every thread that started meanwhile waited that long for the lock for its id
+     * (mg_gthread_take_tid).
+     */
     thread_lock("prof_sample");
     g = s->tid > 0 && s->tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[s->tid] : NULL;
-    g_prof_stopping = s->tid;
-    if (!g || g->sig_thread != s->host || !mg_thread_suspend(s->host, &regs)) {
-        g_prof_stopping = 0;
-        thread_unlock();
+    held = g && g->sig_thread == s->host && mg_thread_hold(s->host);
+    if (held) {
+        lo = (mg_addr)g->stack_lo;
+        hi = (mg_addr)g->stack_hi;
+    }
+    thread_unlock();
+    if (!held) return;
+    if (!mg_thread_suspend(s->host, &regs)) {
+        mg_thread_let_go(s->host);
         return;
     }
-    g_prof_stopping = 0;
-    if (g->stack_lo && g->stack_hi && regs.sp >= (mg_addr)g->stack_lo && regs.sp < (mg_addr)g->stack_hi) {
-        mg_addr top = (mg_addr)g->stack_hi, at = regs.sp & ~(mg_addr)(sizeof(mg_addr) - 1);
-        n = (int)((top - at) / sizeof(mg_addr) < PROF_WORDS ? (top - at) / sizeof(mg_addr) : PROF_WORDS);
+    if (lo && hi && regs.sp >= lo && regs.sp < hi) {
+        mg_addr at = regs.sp & ~(mg_addr)(sizeof(mg_addr) - 1);
+        n = (int)((hi - at) / sizeof(mg_addr) < PROF_WORDS ? (hi - at) / sizeof(mg_addr) : PROF_WORDS);
         memcpy(words, (const void *)at, (size_t)n * sizeof(mg_addr));
+        stack_at = at;
     }
     mg_thread_resume(s->host);
-    thread_unlock();
+    mg_thread_let_go(s->host);
     pc = MG_CODE_ADDR(regs.pc);
     s->samples++;
     s->w_samples++;
     m = pc >= 0x10000 ? prof_module_of(pc, NULL) : -1;
+    if (m >= 0 && g_pmod[m].mesa && n > 0) {
+        /* Who called what ran in Mesa (its memcmp and memcpy are called from everywhere): unwound on the copy, the thread running again. */
+        mg_addr chain[1 + PROF_CALLERS];
+        int found;
+        memset(chain, 0, sizeof(chain));
+        chain[0] = pc;
+        found = mg_host_unwind(&regs, words, stack_at, (size_t)n * sizeof(mg_addr), chain + 1, PROF_CALLERS);
+        for (k = 1; k <= found; k++) chain[k] = MG_CODE_ADDR(chain[k]);
+        s->chains++;
+        if (found) s->chains_unwound++;
+        prof_add_chain(s, chain);
+    }
     if (m >= 0 && g_pmod[m].gl) {
         prof_add(s->under_addr, s->under_count, pc);
     } else {
@@ -868,6 +1040,8 @@ static void prof_report(prof_slot *slots, double seconds, double since)
     /* The whole of it, for tools/profile-names.py. */
     for (i = 0; i < PROF_THREADS; i++)
         for (k = 0; k < PROF_SLOTS; k++) cap += (slots[i].run_addr[k] ? 96 : 0) + (slots[i].wait_addr[k] ? 96 : 0) + (slots[i].under_addr[k] ? 96 : 0);
+    for (i = 0; i < PROF_THREADS; i++)
+        for (k = 0; k < PROF_CHAINS; k++) cap += slots[i].chain_addr[k][0] ? 64 + 64 * PROF_CALLERS : 0;
     file = (char *)mg_alloc(cap);
     at += (size_t)snprintf(file + at, cap - at, "# Megler trace-profile, %.0f s after it began: samples by address (module, offset in it, count); "
                                                 "run: where a thread was, wait: what a thread in the system's code waited for, "
@@ -880,6 +1054,20 @@ static void prof_report(prof_slot *slots, double seconds, double since)
         at += prof_dump_hist(file + at, cap - at, "run", s->run_addr, s->run_count);
         at += prof_dump_hist(file + at, cap - at, "wait", s->wait_addr, s->wait_count);
         at += prof_dump_hist(file + at, cap - at, "under", s->under_addr, s->under_count);
+        /* chain <count> <module> 0x<pc> <- <module> 0x<caller> <- ...: samples in Mesa with their callers (unwound) */
+        at += (size_t)snprintf(file + at, cap - at, "chains %u of them with a caller found %u\n", (unsigned)s->chains, (unsigned)s->chains_unwound);
+        for (k = 0; k < PROF_CHAINS && at + 64 + 64 * PROF_CALLERS < cap; k++) {
+            int c;
+            if (!s->chain_addr[k][0]) continue;
+            at += (size_t)snprintf(file + at, cap - at, "chain %u", (unsigned)s->chain_count[k]);
+            for (c = 0; c <= PROF_CALLERS && s->chain_addr[k][c]; c++) {
+                mg_addr off = 0;
+                int cm = prof_module_of(s->chain_addr[k][c], &off);
+                at += (size_t)snprintf(file + at, cap - at, "%s%s 0x%x", c ? " <- " : " ", cm >= 0 ? g_pmod[cm].name : "?",
+                                       (unsigned)(cm >= 0 ? off : s->chain_addr[k][c]));
+            }
+            at += (size_t)snprintf(file + at, cap - at, "\n");
+        }
     }
     {
         char path[700];
@@ -973,6 +1161,185 @@ static MG_HOSTCB void prof_observer(void *unused)
     }
 }
 
+/*
+ * Fast cores (on by itself where some cores are faster than others, mg_host_has_fast_cores; the flag no-fast-cores keeps
+ * it off, the flag fast-cores starts it anyway): every two seconds the app's busiest threads are put on the fastest cores (mg_thread_prefer_fast_cores)
+ * at normal priority -- an app's threads run below normal otherwise (mg_thread_runs_app_code) -- and a busy thread that runs
+ * a service's code (a library of another scope than the app's: Google Play services' DroidGuard, which took a fifth of a
+ * core while Asphalt 9 loaded) is let run at the lowest priority instead. A thread no longer busy goes back to any core at
+ * below normal. Only on Windows, where a running thread's pc is had by stopping it a moment (mg_thread_suspend).
+ *
+ * What the app asked for its threads (their nice values, mg_gthread_set_nice) stands: a thread is put at normal only when
+ * it asked for no more, and goes back to what it asked; one it put in the background (nice 10 and up) is not put on the fast
+ * cores above the others. The observer set its two threads to normal and the rest back to below normal whatever they had
+ * asked: Facebook's UI thread, at nice -10 (above normal), came back below normal each time it was no longer among the two
+ * busiest, and a busy thread the app had put in the background could be put above it (the HP Elite x3, 873). And every
+ * thread id is looked at: Facebook's threads come and go, their ids passed 128 within a minute, and none past it was.
+ */
+#define PLACE_MAX ((int)MG_COUNT(g_tid_thread))
+static struct {
+    mg_thread *h;
+    u64 cpu;
+    int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
+} g_place[PLACE_MAX];
+
+/* The host priority thread i asked for by its nice value (priority_of_nice), under g_thread_lock. */
+static int place_asked(int i)
+{
+    const mg_gthread *g = g_tid_thread[i];
+    return g ? mg_gthread_level_of_nice(g->sig_thread, (int)g->nice) : priority_of_nice(0);
+}
+
+/* A thread place_observer looks at after the threads' lock is let go: held there (mg_thread_hold), with what it asked. */
+typedef struct place_look {
+    int i;                             /* its id */
+    int asked;                         /* place_asked */
+    bool background;                   /* nice 10 and up: left where the app put it */
+    char name[32];
+} place_look;
+#define PLACE_LOOKS 64
+
+/*
+ * Whether a library is a service's (a scope of its own) and not the app's work: Google Play services' modules -- DroidGuard,
+ * a fifth of a core while Asphalt 9 loaded -- are. The WebView's Chromium is loaded in the WebView's own scope too, but it
+ * is the app's pages it draws: its renderer and GPU threads were put at the lowest priority as "a service's" (Via's renderer
+ * at 23 to 38% of a core, Spotify's Wrapped popup, 0.1.0.889, the HP Elite x3), and drew behind every other thread of the app.
+ */
+static bool service_code(const mg_lib *lib)
+{
+    const char *name = mg_ld_lib_name(lib);
+    if (mg_ld_lib_scope(lib) == 0) return false;
+    return !(strstr(name, "webviewchromium") || strstr(name, "monochrome") || strstr(name, "libchrome"));
+}
+
+static MG_HOSTCB void place_observer(void *unused)
+{
+    static u64 used[MG_COUNT(g_tid_thread)];
+    static place_look look[PLACE_LOOKS];
+    int said = 0;
+    (void)unused;
+    /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
+    mg_thread_set_priority(NULL, 3);
+    for (;;) {
+        int i, k, n = 0, first = -1, second = -1, fast = 0, slow = 0;
+        mg_sleep_ns(2000000000ull);
+        memset(used, 0, sizeof(used));
+        if (mg_run_over()) return;
+        /*
+         * The threads' times and what they asked are read under the threads' lock; each thread busy now or placed before is
+         * held there (mg_thread_hold: it cannot end), and stopped, placed or put back with the lock let go. A stop lasts until
+         * the thread gets a core -- tens of milliseconds for one below normal on a busy phone, more for one the app's threads
+         * keep from it -- and the lock was held over every stop: each thread that started meanwhile waited for it, for its
+         * id (mg_gthread_take_tid), and Facebook's main thread with it in HandlerThread.getLooper (the HP Elite x3, 878).
+         */
+        thread_lock("place_observer");
+        for (i = 1; i < (int)MG_COUNT(g_tid_thread) && i < PLACE_MAX; i++) {
+            mg_gthread *g = g_tid_thread[i];
+            mg_thread *h = g ? g->sig_thread : NULL;
+            u64 now;
+            if (!h) {
+                g_place[i].h = NULL;
+                continue;
+            }
+            if (g_place[i].h != h) {
+                g_place[i].h = h;
+                g_place[i].cpu = mg_thread_cpu_ns(h);
+                g_place[i].state = 0;
+                continue;
+            }
+            now = mg_thread_cpu_ns(h);
+            used[i] = now > g_place[i].cpu ? now - g_place[i].cpu : 0;
+            g_place[i].cpu = now;
+            /* Busy (a fifth of a core over the two seconds, at least), or placed before: looked at below. */
+            if ((used[i] >= 400000000ull || g_place[i].state) && n < PLACE_LOOKS && mg_thread_hold(h)) {
+                look[n].i = i;
+                look[n].asked = place_asked(i);
+                look[n].background = g->nice >= 10;
+                mg_strlcpy(look[n].name, g->name, sizeof(look[n].name));
+                n++;
+            }
+        }
+        thread_unlock();
+        for (k = 0; k < n; k++) {
+            mg_thread_regs regs;
+            const mg_lib *lib;
+            i = look[k].i;
+            /* (Busy in the background the app put it in: left where it asked to be.) */
+            if (used[i] < 400000000ull || look[k].background) {
+                if (g_place[i].state) {
+                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    mg_thread_set_priority(g_place[i].h, look[k].asked);
+                    g_place[i].state = 0;
+                }
+                continue;
+            }
+            /* Whose code it runs: a service's library (scope other than the app's) is not the app's work. */
+            lib = NULL;
+            if (g_place[i].h != mg_thread_current() && mg_thread_suspend(g_place[i].h, &regs)) {
+                mg_addr pc = MG_CODE_ADDR(regs.pc);
+                mg_thread_resume(g_place[i].h);
+                if (mg_ld_is_guest_code(pc)) lib = mg_ld_lib_of((const void *)pc);
+            }
+            if (lib && service_code(lib)) {
+                if (g_place[i].state != 2) {
+                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    mg_thread_set_priority(g_place[i].h, -2);
+                    g_place[i].state = 2;
+                    if (said++ < 40) mg_info("cores: thread %d runs a service's %s, %.0f%% of a core: let run at the lowest priority", i,
+                                             mg_ld_lib_name(lib), (double)used[i] / 2e7);
+                }
+                slow++;
+                continue;
+            }
+            if (first < 0 || used[i] > used[look[first].i]) {
+                second = first;
+                first = k;
+            } else if (second < 0 || used[i] > used[look[second].i]) {
+                second = k;
+            }
+        }
+        for (k = 0; k < n; k++) {
+            bool want = k == first || k == second;
+            i = look[k].i;
+            if (g_place[i].state == 2 || (!want && !g_place[i].state)) continue;
+            if (want && g_place[i].state != 1) {
+                bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
+                const int level = look[k].asked > 0 ? look[k].asked : 0;
+                mg_thread_set_priority(g_place[i].h, level);
+                g_place[i].state = 1;
+                if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i, look[k].name, (double)used[i] / 2e7,
+                                         on ? "on the fastest cores" : "the cores cannot be chosen here",
+                                         level > 0 ? "its own (above normal)" : "normal");
+            } else if (want) {
+                /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
+                if (look[k].asked < 0) mg_thread_set_priority(g_place[i].h, 0);
+            } else if (g_place[i].state == 1) {
+                mg_thread_prefer_fast_cores(g_place[i].h, false);
+                mg_thread_set_priority(g_place[i].h, look[k].asked);
+                g_place[i].state = 0;
+            }
+            if (g_place[i].state == 1) fast++;
+        }
+        for (k = 0; k < n; k++) mg_thread_let_go(g_place[look[k].i].h);
+        (void)fast;
+        (void)slow;
+    }
+}
+
+void mg_bionic_fast_cores_start(void)
+{
+    static volatile i32 started;
+    mg_thread *t;
+    if (mg_atomic_xchg(&started, 1)) return;
+#if !MG_HOST_WINDOWS
+    mg_info("cores: the fastest cores are not chosen on this host");
+    return;
+#endif
+    mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (some cores are faster here; the flag no-fast-cores keeps it off)");
+    t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
+    if (t) mg_thread_detach(t);
+}
+
 void mg_bionic_profile_start(void)
 {
     static volatile i32 started;
@@ -997,7 +1364,7 @@ void mg_bionic_profile_start(void)
  * How long is read from each holder's record (mg_holder_look): the clock after the record, never before -- read first, a
  * hold that began a moment after it came out 2^64 ns old, "18446744073.7 s", and was said as a stand-still that was
  * none (Viber's write-back thread on 0.1.0.669, a fault's report on 671). Once for each such stand-still it says who holds which lock since when and what it was doing
- * (the line it was writing; the function that took the threads' lock, and the thread trace-profile was stopping), and
+ * (the line it was writing; the function that took the threads' lock), and
  * where each thread that runs guest code is: pc, lr and its stack's way back, as trace-native-stacks says. The threads are
  * found and stopped without either lock -- while another thread holds the threads' lock no thread's record can go, and
  * each is stopped only while its registers and stack are copied. A holder that is not one of them (a thread of the
@@ -1283,10 +1650,8 @@ static MG_HOSTCB void hang_observer(void *unused)
             holder_ids[0] = log.owner;
         }
         if (thread.owner && thread.held_ns >= limit) {
-            i32 stopping = g_prof_stopping;
             at = hang_add(what, sizeof(what), at, "the guest threads' lock held %.1f s by host thread %u, in %s", (double)thread.held_ns / 1e9,
                           (unsigned)thread.owner, thread.what ? thread.what : "?");
-            if (stopping) at = hang_add(what, sizeof(what), at, " (stopping guest thread %d for trace-profile)", (int)stopping);
             at = hang_add(what, sizeof(what), at, "; ");
             said_threads = thread.owner;
             said_threads_at = thread.since;
@@ -1333,10 +1698,20 @@ void mg_bionic_cpu_trace_start(void)
     }
 }
 
+/*
+ * Whether an app's threads at nice 0 run below normal, giving way to the shell's (the flag app-threads-below-normal), or
+ * at normal, as Android's nice 0 is (the default since 0.1.0.891). Windows runs the ready threads of the highest priority
+ * and no other, where Linux gives a thread of a higher nice value a share of the processor and never nothing: below
+ * normal, an app's threads waited for a core behind every thread at normal and above for as long as those were busy --
+ * Telegram's Java threads from start() to run() 512 and 258 ms on average over two cold starts; with the flag
+ * normal-priority, the same build and phone, 63 ms (0.1.0.889, the HP Elite x3). The
+ * shell's UI thread runs above normal for it, so that input still goes first (App.cpp). The flag normal-priority, which
+ * turned this on before, is the default now.
+ */
 bool mg_app_threads_give_way(void)
 {
     static int give_way = -1;
-    if (give_way < 0) give_way = mg_flag("normal-priority") ? 0 : 1;
+    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") ? 1 : 0;
     return give_way != 0;
 }
 
@@ -1347,6 +1722,7 @@ mg_gthread *mg_gthread_self(void)
     if (t) return t;
     t = (mg_gthread *)mg_alloc(sizeof(*t));
     t->tp = tp;
+    t->scope_now = mg_ld_scope_ptr();
     t->tid = mg_gthread_take_tid(t);
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
     t->sig_thread = mg_thread_current();
@@ -1369,7 +1745,7 @@ typedef struct prop {
     struct prop *next;
 } prop;
 static prop *g_props;
-static mg_lock g_prop_lock = MG_LOCK_INIT;
+static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
 
 void mg_sysprop_set(const char *name, const char *value)
 {
@@ -1540,6 +1916,7 @@ static void default_props(void)
         { "ro.board.platform", "msm8996" },
         { "ro.debuggable", "0" },
         { "ro.secure", "1" },
+        { "ro.adb.secure", "1" },
         { "ro.kernel.qemu", "0" },
         { "ro.sf.lcd_density", "320" },
         { "persist.sys.timezone", "UTC" },
@@ -1549,6 +1926,17 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_flag("device-midrange")) {
+        /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
+        static const char *const m[][2] = {
+            { "ro.product.model", "Moto G (5) Plus" }, { "ro.product.brand", "motorola" }, { "ro.product.name", "potter" },
+            { "ro.product.device", "potter" }, { "ro.product.board", "msm8953" }, { "ro.product.manufacturer", "motorola" },
+            { "ro.hardware", "qcom" }, { "ro.board.platform", "msm8953" },
+            { "ro.build.fingerprint", "motorola/potter/potter:9/PQ3A.190801.002/1:user/release-keys" },
+        };
+        for (i = 0; i < MG_COUNT(m); i++) mg_sysprop_set(m[i][0], m[i][1]);
+        mg_info("device: told of a Moto G5 Plus (Snapdragon 625, Adreno 506): the flag device-midrange");
+    }
     /* A zone the shell named before this ran is not undone by the default. */
     if (g_timezone[0]) mg_sysprop_set("persist.sys.timezone", g_timezone);
     /* (Likewise the language and region.) */
@@ -1584,6 +1972,8 @@ void mg_bionic_init(void)
     mg_bionic_register(mg_tab_netdb);
     mg_bionic_register(mg_tab_zlib);
     mg_bionic_register(mg_tab_regex);
+    /* (The unwinder of the ABIs with DWARF unwind tables: empty for armeabi-v7a, mg_unwind.c.) */
+    mg_bionic_register(mg_tab_unwind);
     mg_bionic_register(mg_tab_ndk);
     mg_bionic_register(mg_tab_native_activity);
     mg_bionic_register(mg_opensles_table());
@@ -1592,5 +1982,6 @@ void mg_bionic_init(void)
     mg_bionic_register(mg_ahb_table());
     mg_bionic_register(mg_sensors_table());
     mg_bionic_register(mg_java_ndk_table());
+    mg_bionic_register(mg_camera_ndk_table());
     make_hookable_exports();
 }

@@ -23,12 +23,44 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
     int inv_kind = 0;
     u32 inv_idx = 0, inv_count = 0;
     const mg_dvm_reg *inv_argv = NULL;
-    mg_dvm_reg inv_five[5];
+    /*
+     * (Zeroed, here and where the loop hands the thread to compiled code -- JIT_BACK -- after which only compiled code's own
+     * calls follow: the collector reads this frame of the host's stack conservatively, and an earlier call's argument left
+     * here kept its object for as long as the code ran. The gc app's Revenant was never finalized with every method
+     * compiled, its constructor's argument held by the loop that called the compiled collect().)
+     */
+    mg_dvm_reg inv_five[5] = { 0, 0, 0, 0, 0 };
     u16 w;
     /* Instructions executed, given to the thread at each native call and at the way out (mg_dvm_thread_costs). */
     u32 executed = 0;
     result.j = 0;
     t->running = m;
+    /* A frame whose compiled code threw where it has handlers (mg_dvm_jit_fast, t->throw_at): caught here, or passed on. */
+    if (t->throw_at == f) {
+        t->throw_at = NULL;
+        goto exception;
+    }
+#if !DVM_WATCHED
+    /*
+     * A frame entered at its start from C -- mg_dvm_invoke, or compiled code's general call (mg_dvm_jit_invoke, which goes
+     * into the code itself only where there is some) -- goes into its compiled code from there, and its call counts toward
+     * compiling it, as a call made in this loop does (JIT_BACK at the invoke). It began interpreted, and a method without a
+     * loop called so ran interpreted to its end every time and was never compiled: perf-1129 saw ConcurrentHashMap.get,
+     * CaseMapper.toLowerCase, HashMap.hash and StringFactory's methods (every new String) so.
+     */
+    if (!pc && f->entry) {
+        u32 next_;
+        int ran_ = mg_dvm_jit_back(t, f, m, regs, 0, &next_, &result);
+        if (ran_ == 3) goto do_return;
+        if (ran_) {
+            pc = next_;
+            if (ran_ == 2) {
+                f->pc = pc;
+                goto exception;
+            }
+        }
+    }
+#endif
 
     for (;;) {
         w = insns[pc];
@@ -89,7 +121,7 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
         case 0x1a: case 0x1b: {                                  /* const-string, const-string/jumbo */
             bool jumbo = (w & 0xFF) == 0x1b;
             u32 idx = jumbo ? (FETCH(1) | (u32)FETCH(2) << 16) : FETCH(1);
-            mg_jobj *s = idx < dex->nstr ? dex->scache[idx] : NULL;
+            mg_jobj *s = mg_dvm_cached_string(dex, idx);
             if (!s) {
                 f->pc = pc;
                 s = mg_dvm_const_string(dex, idx);
@@ -468,7 +500,7 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
         /* A place where the other loop may take over: the invoke is decoded again there, nothing having changed yet. */
         SAFEPOINT(pc);
         f->pc = pc;
-        ref = inv_idx < dex->nmeth ? dex->mcache[inv_idx] : NULL;
+        ref = mg_dvm_cached_method(dex, inv_idx);
         if (!ref || ((ref->flags & DVM_ACC_STATIC) != 0) != (inv_kind == DVM_INVOKE_STATIC)) {
             ref = mg_dvm_resolve_method(dex, inv_idx, inv_kind);
             if (!ref) goto exception;
@@ -492,14 +524,14 @@ int DVM_LOOP(mg_dvm_thread *t, mg_dvm_frame *f, mg_jvalue *ret)
             } else {
                 /* Through an interface, or a method an abstract class only inherits from one: by name on the object's class, remembered there. */
                 u32 slot = (u32)(((mg_addr)ref->name >> 3) ^ ((mg_addr)ref->sig >> 5)) % DVM_ICACHE;
-                target = rc->icache[slot];
+                target = mg_dvm_icache_at(rc, slot);
                 if (!target || target->name != ref->name || target->sig != ref->sig) {
                     target = mg_dvm_find_virtual(rc, ref->name, ref->sig);
                     if (!target) {
                         mg_dvm_throw("java/lang/IncompatibleClassChangeError", "%s does not implement %s.%s%s", rc->name, ref->cls->name, ref->name, ref->sig);
                         goto exception;
                     }
-                    rc->icache[slot] = target;
+                    mg_dvm_icache_put(rc, slot, target);
                 }
             }
             break;

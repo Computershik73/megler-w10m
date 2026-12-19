@@ -6,32 +6,66 @@
 // Process.is64Bit (SysUtil.MarshmallowSysdeps): told 64 bits, it kept none of the two 32-bit ones, and WhatsApp ended at
 // its start with "No supported ABIs found on this device" (package 270). And in myProcessName, which names the process of
 // the code that asks, as Application.getProcessName does (overlaid). And in setThreadPriority, which sets the calling
-// thread's priority (megler.Native.threadNice) where the original did nothing. And in killProcess, which ends nothing when
-// Google Play services' own code asks it or the pid is not the process's, and says who ended the app. Everything else is
-// the original's, unchanged.
+// thread's priority (megler.Native.threadNice), or another thread's of the app (megler.Native.threadNiceOf), where the
+// original did nothing. And in killProcess, which ends nothing when
+// Google Play services' own code asks it or the pid is not the process's, and otherwise ends the process without returning
+// and says who ended the app. And in myPid, isIsolated and killProcess for another process of the app's (megler.Processes:
+// Gecko's child processes, Chrome's renderers), which has a pid of its own and ends alone, and is isolated where its manifest
+// says so. Everything else is the original's, unchanged.
 package android.os;
 
 public class Process {
     public static final int THREAD_PRIORITY_DEFAULT = 0, THREAD_PRIORITY_BACKGROUND = 10, THREAD_PRIORITY_DISPLAY = -4,
         THREAD_PRIORITY_URGENT_DISPLAY = -8, THREAD_PRIORITY_AUDIO = -16, THREAD_PRIORITY_URGENT_AUDIO = -19, THREAD_PRIORITY_FOREGROUND = -2;
-    public static int myPid() { return 4242; }
+    /* The app's, 4242, or for code of one of its other processes that process's own (megler.Processes.currentPid). */
+    public static int myPid() { return megler.Processes.currentPid(); }
     /** the calling thread id: one per thread, as gettid() gives (the main thread is the process id) */
     public static int myTid() { long id = Thread.currentThread().getId(); return id == 1 ? 4242 : 4242 + (int) id; }
     public static int myUid() { return 10100; }
     /* The calling thread's priority, as the host's after it (megler.Native.threadNice): an app's audio thread above the
-       shell's, as Android's. Another thread's is not set: a thread's id here is not the host's to find it by. */
+       shell's, as Android's. Another thread of the app's is found by the id myTid gives it, and set (megler.Native.threadNiceOf):
+       Facebook's threads raise its UI thread so, and its UI thread puts a helper in the background and back; none of it
+       was done before. An id that is no running thread's is passed by, as before. */
     public static void setThreadPriority(int p) { megler.Native.threadNice(p); }
-    public static void setThreadPriority(int tid, int p) { if (tid == myTid() || tid == 0) megler.Native.threadNice(p); }
-    public static int getThreadPriority(int tid) { return 0; }
+    public static void setThreadPriority(int tid, int p) {
+        if (tid == myTid() || tid == 0) { megler.Native.threadNice(p); return; }
+        Thread t = threadOf(tid);
+        if (t != null) megler.Native.threadNiceOf(t, p);
+    }
+    /* The thread's priority as last set (0 where none was, or for an id that is no running thread's). */
+    public static int getThreadPriority(int tid) {
+        Thread t = tid == 0 || tid == myTid() ? Thread.currentThread() : threadOf(tid);
+        return t != null ? megler.Native.threadNiceGet(t) : 0;
+    }
+    /* The app's running thread of the id myTid gives it -- 4242 the main thread's, 4242 + its Java id another's -- or null. */
+    private static Thread threadOf(int tid) {
+        long id = tid == 4242 ? 1 : (long) tid - 4242;
+        if (id <= 0) return null;
+        ThreadGroup g = Thread.currentThread().getThreadGroup();
+        while (g != null && g.getParent() != null) g = g.getParent();
+        if (g == null) return null;
+        Thread[] all = new Thread[g.activeCount() + 32];
+        int n = g.enumerate(all, true);
+        for (int i = 0; i < n; i++) if (all[i] != null && all[i].getId() == id) return all[i];
+        return null;
+    }
     /*
      * Google Play services' own code in an app's process (megler.MicroG) ends what it takes for its own process to start again
      * with its modules changed (ChimeraModuleLdr: "Module config changed, forcing restart due to module ..."). On Android
      * that is GmsCore's process; here it is the app's, and WhatsApp closed under its first screen two seconds after Google
      * Play services had loaded a new module (690, a Lumia 650). Their call ends nothing here: the app goes on, and its next
      * start has their new modules. A pid other than the process's names no process here. Who ends the app is in the log.
+     *
+     * The app's own call ends the process there and then and does not return, as Android's (a SIGKILL): the code after it
+     * is written to never run. Returning from it, with the app only asked to finish, left libGDX's AndroidGraphics.pause
+     * in its loop -- "waiting for pause synchronization took too long; assuming deadlock and killing", killProcess, wait
+     * four seconds, again -- on the main thread, which then could not finish anything: Age of History II asked 5300
+     * times in six hours in the background (699, a Lumia 950 XL).
      */
     public static void killProcess(int pid) {
-        if (pid != myPid()) {
+        /* (Another process of the app's, a Gecko child's or a Chrome renderer's: it ends, and the app goes on, as on Android.) */
+        if (megler.Processes.kill(pid)) return;
+        if (pid != 4242) {
             android.util.Log.w("Megler", "Process.killProcess(" + pid + "): no process of that id here; nothing ended");
             return;
         }
@@ -41,21 +75,21 @@ public class Process {
             return;
         }
         android.util.Log.i("Megler", "Process.killProcess: the app ends its process", new Throwable("asked here"));
-        megler.Native.exit();
+        /* (halt, not exit: no shutdown hooks, as a killed process runs none.) */
+        Runtime.getRuntime().halt(0);
     }
     /* when the process started: the first use of this class, early in the app's start */
     private static final long START_NANOS = System.nanoTime(), START_ELAPSED = SystemClock.elapsedRealtime(), START_UPTIME = SystemClock.uptimeMillis();
     /* (On desktop Windows the process is of the processor's own width: x86_64's and ARM64's are 64-bit; megler/Abis.java.) */
     public static boolean is64Bit() { return megler.Abis.IS_64; }
     /**
-     * The process of the code that asks, as Application.getProcessName (overlaid): the package's name, as Android names an app's
-     * main process, or for code of another Android process of the app's -- a class scope of its own here (megler.Processes) --
-     * that process's.
+     * The process of the code that asks, as Application.getProcessName (overlaid): the own scope's (megler.Processes.own: the
+     * package's name, as Android names an app's main process, or the one of the activity the app was started for), or for code
+     * of another Android process of the app's -- a class scope of its own here (megler.Processes) -- that process's.
      */
-    public static String myProcessName() {
-        String scoped = megler.Processes.nameOf(dalvik.system.VMStack.getClosestUserClassLoader());
-        return scoped != null ? scoped : megler.Native.packageName();
-    }
+    public static String myProcessName() { return megler.Processes.current(); }
+    /* Whether the code that asks runs in one of the app's isolated processes (android:isolatedProcess; megler.Processes). */
+    public static boolean isIsolated() { return megler.Processes.currentIsolated(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static final int AUDIOSERVER_UID = 1041;
     public static final int BLUETOOTH_UID = 1002;
@@ -185,7 +219,6 @@ public class Process {
     public static int getUidForPid(int p0) { return 0; }
     public static boolean isApplicationUid(int uid) { int a = uid % 100000; return a >= 10000 && a <= 19999; }
     public static boolean isCoreUid(int p0) { return false; }
-    public static boolean isIsolated() { return false; }
     public static boolean isIsolated(int p0) { return false; }
     public static boolean isIsolatedUid(int p0) { return false; }
     public static boolean isProcessFrozen(int p0, int p1) { return false; }
