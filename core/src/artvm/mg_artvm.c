@@ -1619,6 +1619,9 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
     }
 }
 
+/* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
+#define VERY_LARGE_DEX 64000000u
+
 /* The size of the APK's DEX files (classes*.dex at its top), unpacked. */
 static void dex_size_one(const mg_zip_entry *e, void *user)
 {
@@ -1670,9 +1673,6 @@ static bool apk_has_dex(const char *host_apk)
     mg_zip_close(&z);
     return has;
 }
-
-/* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
-#define VERY_LARGE_DEX 64000000u
 
 /*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
