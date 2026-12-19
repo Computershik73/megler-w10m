@@ -597,6 +597,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_NONE 0x3038
 #define EGL_PBUFFER_BIT 1
 #define EGL_WINDOW_BIT 4
+#define EGL_DONT_CARE (-1)
 #define EGL_HEIGHT 0x3056
 #define EGL_WIDTH 0x3057
 #define EGL_VENDOR 0x3053
@@ -1945,11 +1946,16 @@ static EGLBoolean g_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConf
     EGLConfig all[256];
     int n = 0;
     if (!real) return 0;
-    /* A window surface is a pbuffer here, so that is what the configuration has to support. */
+    /*
+     * A window surface is a pbuffer here, so that is what the configuration has to support. (EGL_DONT_CARE, -1, has every bit
+     * and is no mask: made one, 0xfffffffb, no configuration had it -- Chromium's WebView asks so, and on the iPad 2 found
+     * none and ended its GPU thread.)
+     */
     for (; attribs && attribs[n] != EGL_NONE && n < 92; n += 2) {
         copy[n] = attribs[n];
         copy[n + 1] = attribs[n + 1];
-        if (copy[n] == EGL_SURFACE_TYPE && (copy[n + 1] & EGL_WINDOW_BIT)) copy[n + 1] = (copy[n + 1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
+        if (copy[n] == EGL_SURFACE_TYPE && copy[n + 1] != EGL_DONT_CARE && (copy[n + 1] & EGL_WINDOW_BIT))
+            copy[n + 1] = (copy[n + 1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
     }
     copy[n] = EGL_NONE;
     if (!real(d, copy, all, (EGLint)MG_COUNT(all), &found)) return 0;
