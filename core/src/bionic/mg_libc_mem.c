@@ -2433,6 +2433,176 @@ static void art_hold_give(const u8 *addr, size_t len)
     mg_lock_release(&g_region_lock);
 }
 
+/*
+ * Private mappings of a file that is not written through them -- ART's compiled code and its data, an app's oat file's
+ * segments (ElfOatFile: its rodata read-only, its text read and run), the boot image's oat -- filled as they are touched,
+ * not read in whole when they are mapped: each was read here page by page at every start, the Play Store's 187 MB of
+ * compiled code with it, and every page of it committed whether the app ran it or not. The pages are left uncommitted;
+ * the fault at a page's first touch reads it from the file (FILL_CHUNK at a time, the pages around it that are not in yet)
+ * and gives it the mapping's access (lazy_fill, first in fix_fault). mprotect, madvise and mremap of such pages fill them
+ * first and leave them to the layer as before (lazy_settle); munmap forgets them (lazy_forget). The flag no-lazy-maps:
+ * read in whole, as before.
+ */
+#define LAZY_MIN ((size_t)256 << 10)
+#define FILL_CHUNK ((size_t)64 << 10)
+
+typedef struct lazy_map {
+    u8 *start;
+    size_t len;                 /* page-aligned */
+    u64 file_off;               /* of `start` */
+    u64 file_size;              /* the file's size when mapped: past it, zero */
+    mg_file *file;              /* a host handle of its own, read in the fault handler */
+    int prot;                   /* what a page filled gets: MG_PROT_R or MG_PROT_RX */
+    u8 *filled;                 /* a bit a page */
+    size_t nfilled;
+    struct lazy_map *next;
+} lazy_map;
+
+static lazy_map *g_lazy;
+static mg_lock g_lazy_lock = MG_LOCK_INIT;
+static volatile i32 g_lazy_on = -1;
+static volatile i32 g_lazy_maps, g_lazy_fills;
+
+static bool lazy_bit(const lazy_map *m, size_t i) { return (m->filled[i >> 3] >> (i & 7)) & 1; }
+static void lazy_set(lazy_map *m, size_t i)
+{
+    if (!lazy_bit(m, i)) {
+        m->filled[i >> 3] |= (u8)(1u << (i & 7));
+        m->nfilled++;
+    }
+}
+
+/* Whether a private mapping of `fd` with `prot` may be filled as touched: the host path of its file (malloc'd), or NULL. */
+static char *lazy_wanted(int fd, size_t len, int prot, int flags, u64 offset)
+{
+    char *guest, *host;
+    mg_stat st;
+    if (len < LAZY_MIN || (flags & (G_MAP_SHARED | G_MAP_ANONYMOUS)) || (prot & G_PROT_WRITE) || !(prot & G_PROT_READ)) return NULL;
+    if (offset & (MG_PAGE - 1)) return NULL;
+    if (g_lazy_on < 0) g_lazy_on = mg_flag("no-lazy-maps") ? 0 : 1;
+    if (!g_lazy_on || mg_fd_shm_prot(fd) >= 0) return NULL;
+    if (!(guest = mg_fd_file_path(fd, NULL))) return NULL;
+    host = mg_fs_host_path(guest);
+    free(guest);
+    if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > offset) return host;
+    free(host);
+    return NULL;
+}
+
+/* [p, p + size) of a private file mapping filled as touched: its pages uncommitted until then. */
+static void lazy_add(u8 *p, size_t size, mg_file *f, u64 offset, u64 file_size, int prot)
+{
+    lazy_map *m = (lazy_map *)mg_alloc(sizeof(*m));
+    m->start = p;
+    m->len = size;
+    m->file_off = offset;
+    m->file_size = file_size;
+    m->file = f;
+    m->prot = (prot & G_PROT_EXEC) ? MG_PROT_RX : MG_PROT_R;
+    m->filled = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+    mg_lock_acquire(&g_lazy_lock);
+    m->next = g_lazy;
+    g_lazy = m;
+    mg_lock_release(&g_lazy_lock);
+    if (mg_atomic_add(&g_lazy_maps, 1) == 1)
+        mg_info("mmap: a private mapping of a file not written through it is filled as it is touched (%u KB at %p), not read in whole "
+                "(the flag no-lazy-maps: read in whole)", (unsigned)(size >> 10), (void *)p);
+}
+
+/* Pages [first, last) of `m` that are not in yet read from the file and given its access. Under g_lazy_lock. */
+static bool lazy_fill_pages(lazy_map *m, size_t first, size_t last)
+{
+    size_t i = first;
+    while (i < last) {
+        size_t j, n, want;
+        u8 *at;
+        u64 from;
+        int err = 0;
+        i64 got;
+        if (lazy_bit(m, i)) {
+            i++;
+            continue;
+        }
+        for (j = i; j < last && !lazy_bit(m, j); j++) {}
+        at = m->start + i * MG_PAGE;
+        n = (j - i) * MG_PAGE;
+        from = m->file_off + (u64)i * MG_PAGE;
+        if (!mg_mem_commit(at, n, MG_PROT_RW)) return false;
+        want = from >= m->file_size ? 0 : (size_t)(m->file_size - from < n ? m->file_size - from : n);
+        got = want ? mg_file_pread(m->file, at, want, from, &err) : 0;
+        if (got < 0) got = 0;
+        if ((size_t)got < n) memset(at + got, 0, n - (size_t)got);
+        if (!mg_mem_protect(at, n, m->prot)) return false;
+        if (m->prot == MG_PROT_RX) mg_icache_flush(at, n);
+        for (; i < j; i++) lazy_set(m, i);
+        mg_atomic_add(&g_lazy_fills, 1);
+    }
+    return true;
+}
+
+/* A fault at a page of such a mapping not in yet: it and the pages around it filled (fix_fault). */
+static bool lazy_fill(mg_addr address)
+{
+    lazy_map *m;
+    bool done = false;
+    if (!g_lazy) return false;
+    mg_lock_acquire(&g_lazy_lock);
+    for (m = g_lazy; m; m = m->next) {
+        if (address >= (mg_addr)m->start && address < (mg_addr)m->start + m->len) {
+            size_t pi = (size_t)(address - (mg_addr)m->start) / MG_PAGE, per = FILL_CHUNK / MG_PAGE;
+            size_t first = pi / per * per, last = first + per;
+            if (last > m->len / MG_PAGE) last = m->len / MG_PAGE;
+            if (!lazy_bit(m, pi)) done = lazy_fill_pages(m, first, last);
+            break;
+        }
+    }
+    mg_lock_release(&g_lazy_lock);
+    return done;
+}
+
+/* Every page of [p, p + size) of such mappings filled, and left to the layer from then on (mprotect, madvise, mremap). */
+static void lazy_settle(const void *p, size_t size)
+{
+    lazy_map *m;
+    if (!g_lazy || !size) return;
+    mg_lock_acquire(&g_lazy_lock);
+    for (m = g_lazy; m; m = m->next) {
+        u8 *lo = (u8 *)p > m->start ? (u8 *)p : m->start, *hi = (u8 *)p + size < m->start + m->len ? (u8 *)p + size : m->start + m->len;
+        if (lo < hi) lazy_fill_pages(m, (size_t)(lo - m->start) / MG_PAGE, (size_t)(hi - m->start + MG_PAGE - 1) / MG_PAGE);
+    }
+    mg_lock_release(&g_lazy_lock);
+}
+
+/* [p, p + size) unmapped: its pages filled as touched no longer; a mapping wholly gone is dropped, its file closed. */
+static void lazy_forget(const void *p, size_t size)
+{
+    lazy_map **link, *m, *gone = NULL;
+    if (!g_lazy || !size) return;
+    mg_lock_acquire(&g_lazy_lock);
+    for (link = &g_lazy; (m = *link) != NULL;) {
+        u8 *lo = (u8 *)p > m->start ? (u8 *)p : m->start, *hi = (u8 *)p + size < m->start + m->len ? (u8 *)p + size : m->start + m->len;
+        if (lo < hi) {
+            size_t i, first = (size_t)(lo - m->start) / MG_PAGE, last = (size_t)(hi - m->start + MG_PAGE - 1) / MG_PAGE;
+            for (i = first; i < last; i++) lazy_set(m, i);
+            if (m->nfilled >= m->len / MG_PAGE && lo == m->start && hi == m->start + m->len) {
+                *link = m->next;
+                m->next = gone;
+                gone = m;
+                continue;
+            }
+        }
+        link = &m->next;
+    }
+    mg_lock_release(&g_lazy_lock);
+    while (gone) {
+        m = gone;
+        gone = m->next;
+        mg_file_close(m->file);
+        free(m->filled);
+        free(m);
+    }
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -2447,6 +2617,10 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
      * one case that differs, which nothing does that maps it privately.)
      */
     const bool private_shm = !(flags & G_MAP_ANONYMOUS) && !(flags & G_MAP_SHARED) && mg_fd_shm_prot(fd) >= 0;
+    /* (Filled as touched, see lazy_add: its file's host path, and the file opened once the pages are there.) */
+    char *lazy_path = NULL;
+    mg_file *lazy = NULL;
+    u64 lazy_size = 0;
     if (!len) {
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
@@ -2543,6 +2717,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             return p;
         }
     }
+    lazy_path = lazy_wanted(fd, len, prot, flags, offset);
     if (flags & G_MAP_FIXED) {
         bool view;
         void *fixed_dropped = NULL;
@@ -2554,6 +2729,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             const mg_lib *in = mg_ld_lib_of(addr);
             mg_lock_release(&g_region_lock);
             /* Over a library's own image: as Linux has it (over_image). */
+            free(lazy_path);
             if (!r && !((mg_addr)addr & (MG_PAGE - 1)) && mg_ld_image_of(addr, size)) return over_image((u8 *)addr, size, len, prot, flags, fd, offset);
             /* (Where and what, the first few times.) */
             if (mg_atomic_add(&said, 1) <= 8)
@@ -2592,11 +2768,20 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, decommitted", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
             return p;
         }
-        if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
-            mg_set_errno(GE_NOMEM);
-            return G_MAP_FAILED;
+        if (lazy_path && view) {
+            free(lazy_path);
+            lazy_path = NULL;
         }
-        memset(p, 0, size);
+        if (lazy_path) {
+            /* (Filled as touched: what was there given back, see lazy_add.) */
+            mg_mem_decommit(p, size);
+        } else {
+            if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
+                mg_set_errno(GE_NOMEM);
+                return G_MAP_FAILED;
+            }
+            memset(p, 0, size);
+        }
     } else {
         /*
          * An address asked for without MAP_FIXED is a hint, which Linux follows when the range is free: so it is here, where
@@ -2644,10 +2829,11 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             pieced = made > 0;
         }
         /* (Anonymous and with no access, reserved alone: see the top.) */
-        if (!p || (((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+        if (!p || (!lazy_path && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
+            free(lazy_path);
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;
         }
@@ -2667,6 +2853,18 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         region_link(r);
         mg_lock_release(&g_region_lock);
     }
+    if (lazy_path) {
+        mg_stat st;
+        int err = 0;
+        if (mg_path_stat(lazy_path, &st, NULL) && (lazy = mg_file_open(lazy_path, MG_O_READ, &err)) != NULL) lazy_size = st.size;
+        free(lazy_path);
+        lazy_path = NULL;
+        /* (The file not to be had after all: read in whole, into pages committed now -- zero, as fresh ones are.) */
+        if (!lazy && !mg_mem_commit(p, size, MG_PROT_RW)) {
+            mg_set_errno(GE_NOMEM);
+            return G_MAP_FAILED;
+        }
+    }
     if (!(flags & G_MAP_ANONYMOUS)) {
         /*
          * A private mapping of shared memory never written since it was made is all zero, as the pages here already are
@@ -2675,7 +2873,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          * section's and the copy's pages touched for zeros, most of ART's 1.9 s before its heap was made (TikTok Lite on
          * the HP Elite x3, 0.1.0.929).
          */
-        size_t got = private_shm && mg_fd_shm_zero(fd) ? len : 0;
+        size_t got = (private_shm && mg_fd_shm_zero(fd)) || lazy ? len : 0;
         while (got < len) {
             i32 n = mg_fd_pread(fd, p + got, (u32)(len - got), offset + got);
             if (n <= 0) break;
@@ -2716,6 +2914,10 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         rwx = rwx && r && !r->view;
         mg_lock_release(&g_region_lock);
         if (rwx && mg_mem_protect(p, size, MG_PROT_RWX)) mg_icache_flush(p, size);
+    } else if (lazy) {
+        lazy_add(p, size, lazy, offset, lazy_size, prot);
+        mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, filled as touched", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+        return p;
     } else if (host_prot(prot) != MG_PROT_RW && ((prot & 7) || !(flags & G_MAP_ANONYMOUS))) {
         mg_mem_protect(p, size, host_prot(prot));
         if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
@@ -2855,6 +3057,7 @@ static int g_munmap(void *addr, size_t len)
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *keep_lo, *keep_hi, *at, *end;
     mg_trace("munmap(%p, %u)", addr, (unsigned)len);
+    lazy_forget(addr, size);
     /* (System calls of code the app wrote there, made the core's, are no longer: mg_patch_code_written.) */
     if (size) mg_patch_code_forget((const u8 *)addr, size);
     /*
@@ -3030,6 +3233,7 @@ static void *g_mremap(void *old, size_t old_size, size_t new_size, int flags)
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
     }
+    lazy_settle(old, o);
     if (n <= o) {
         if (n < o) g_munmap((u8 *)old + n, o - n);
         return old;
@@ -3351,6 +3555,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    lazy_settle(p, size);
     mg_lock_acquire(&g_region_lock);
     owned = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
@@ -3583,10 +3788,11 @@ bool mg_mmap_wx_page(mg_addr address)
  * thread repaired meanwhile; a page of the app's this layer left decommitted, healed; a page written and run by turns,
  * flipped (or made writable and executable at once again). The exception line of run/mg_cpu.c says them apart.
  */
-static volatile i32 g_fixed_back, g_fixed_race, g_fixed_heal, g_fixed_wx;
+static volatile i32 g_fixed_back, g_fixed_race, g_fixed_heal, g_fixed_wx, g_fixed_lazy;
 
-void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx)
+void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy)
 {
+    if (lazy) *lazy = (u32)g_fixed_lazy;
     if (back) *back = (u32)g_fixed_back;
     if (race) *race = (u32)g_fixed_race;
     if (heal) *heal = (u32)g_fixed_heal;
@@ -3602,6 +3808,11 @@ static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
 
 static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
 {
+    /* A page of a private file mapping filled as touched, touched first (lazy_fill). */
+    if (lazy_fill(address)) {
+        mg_atomic_add(&g_fixed_lazy, 1);
+        return true;
+    }
     region *r;
     bool wx, rwx, back = false;
     u8 *page = (u8 *)MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE);
@@ -3974,6 +4185,7 @@ static int g_madvise(void *addr, size_t len, int advice)
         return -1;
     }
     if ((advice != G_MADV_DONTNEED && advice != G_MADV_FREE) || !len) return 0;
+    lazy_settle(p, MG_ALIGN_UP(len, MG_PAGE));
     go = go_gives_back();
     end = p + MG_ALIGN_UP(len, MG_PAGE);
     mg_lock_acquire(&g_region_lock);

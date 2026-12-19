@@ -553,8 +553,8 @@ void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
 /* What madvise has given back to the host so far, and how much of it was touched (committed) again since. */
 void mg_mmap_given_back(u64 *given, u64 *again);
 /* The faults the mmap layer repaired, by kind, since the start: given back and touched again, repaired by another thread
-   meanwhile, healed, flipped between writable and executable (mg_libc_mem.c, fix_fault). */
-void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx);
+   meanwhile, healed, flipped between writable and executable, filled from their file as touched (mg_libc_mem.c, fix_fault). */
+void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy);
 /* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
 u32 mg_mmap_code_change_lookups(void);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous

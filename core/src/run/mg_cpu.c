@@ -950,15 +950,15 @@ static void say_places(void)
  */
 static void say_exceptions(u64 wall)
 {
-    static u32 was[MG_EXC_KINDS], was_wx, was_svc, was_tpb, was_tpu, was_plt, was_back, was_race, was_heal, was_turns;
-    u32 now[MG_EXC_KINDS], d[MG_EXC_KINDS], wx, svc, tpb, tpu, plt, back, race, heal, turns, all = 0;
+    static u32 was[MG_EXC_KINDS], was_wx, was_svc, was_tpb, was_tpu, was_plt, was_back, was_race, was_heal, was_turns, was_lazy;
+    u32 now[MG_EXC_KINDS], d[MG_EXC_KINDS], wx, svc, tpb, tpu, plt, back, race, heal, turns, lazy, all = 0;
     const double secs = wall ? (double)wall / 1e9 : 1.0;
     int i;
     mg_host_exception_counts(now);
     wx = mg_core_wx_flips();
     mg_core_trap_counts(&svc, &tpb, &tpu);
     plt = mg_core_plt_rescues();
-    mg_mmap_fault_kinds(&back, &race, &heal, &turns);
+    mg_mmap_fault_kinds(&back, &race, &heal, &turns, &lazy);
     for (i = 0; i < MG_EXC_KINDS; i++) {
         d[i] = now[i] - was[i];
         all += d[i];
@@ -966,11 +966,12 @@ static void say_exceptions(u64 wall)
     }
     if (all)
         mg_info("cpu: exceptions, %.1f a second: access violations %.1f (pages the layer repaired %.1f: flipped between writable and "
-                "executable %.1f, given back by madvise and touched again %.1f, repaired by another thread %.1f, healed %.1f), illegal "
+                "executable %.1f, given back by madvise and touched again %.1f, repaired by another thread %.1f, healed %.1f, filled "
+                "from their file as touched %.1f), illegal "
                 "instructions %.1f, breakpoints %.1f (svc made traps %.1f, thread-pointer reads %.1f and at their use %.1f, PLT entries in "
                 "ARM state %.1f), misaligned %.1f, C++ %.1f, interruptions back %.1f, other programs' traffic %.1f, others %.1f",
                 all / secs, d[MG_EXC_ACCESS] / secs, (wx - was_wx) / secs, (turns - was_turns) / secs, (back - was_back) / secs,
-                (race - was_race) / secs, (heal - was_heal) / secs, d[MG_EXC_ILLEGAL] / secs, d[MG_EXC_BREAKPOINT] / secs,
+                (race - was_race) / secs, (heal - was_heal) / secs, (lazy - was_lazy) / secs, d[MG_EXC_ILLEGAL] / secs, d[MG_EXC_BREAKPOINT] / secs,
                 (svc - was_svc) / secs, (tpb - was_tpb) / secs, (tpu - was_tpu) / secs, (plt - was_plt) / secs, d[MG_EXC_ALIGN] / secs,
                 d[MG_EXC_CPP] / secs, d[MG_EXC_RESUME] / secs, d[MG_EXC_TRAFFIC] / secs, d[MG_EXC_OTHER] / secs);
     was_wx = wx;
@@ -978,6 +979,7 @@ static void say_exceptions(u64 wall)
     was_race = race;
     was_heal = heal;
     was_turns = turns;
+    was_lazy = lazy;
     was_svc = svc;
     was_tpb = tpb;
     was_tpu = tpu;
