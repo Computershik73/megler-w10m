@@ -22,9 +22,19 @@ BOOL MGGooglePlayBundled(void) { return MGBundledApk(@"PrebuiltGmsCore.apk") || 
 /* What the library said of its Google Play services when it last read its list: "<path>\t<google|microg>". */
 static NSString *kind_file(void) { return [MGDataFolder() stringByAppendingPathComponent:@"services/library-gms.txt"]; }
 
+/* The library's Google Play services and Play Store as it last read them: package -> @[ path, versionCode, microG ]. */
+static NSDictionary *g_library;
+
 void MGGooglePublish(NSDictionary *reports)
 {
     NSString *line = nil;
+    NSMutableDictionary *library = [NSMutableDictionary dictionary];
+    for (NSString *path in reports) {
+        NSDictionary *r = reports[path];
+        if ([r[@"package"] isEqual:k_gms] || [r[@"package"] isEqual:k_play])
+            library[r[@"package"]] = @[ path, @([r[@"versionCode"] longLongValue]), @([r[@"microg"] boolValue]) ];
+    }
+    g_library = library;
     for (NSString *path in reports) {
         NSDictionary *r = reports[path];
         if (![r[@"package"] isEqual:k_gms]) continue;
@@ -112,11 +122,11 @@ static UIAlertView *g_alert;
 
 static MGGoogleAsk *g_ask;
 
-/* Google's APK `name` copied into the library as `label`.apk, off the main thread; NO where it could not be. */
-static BOOL take_in(NSString *name, NSString *label)
+/* Google's APK `name` copied into the library as `to` (a new file, or the older one it replaces), off the main thread; NO
+   where it could not be. */
+static BOOL take_in_to(NSString *name, NSString *to)
 {
-    NSString *from = MGBundledApk(name), *to = [MGApkFolder() stringByAppendingPathComponent:[label stringByAppendingPathExtension:@"apk"]];
-    NSString *part = [to stringByAppendingString:@".part"];
+    NSString *from = MGBundledApk(name), *part = [to stringByAppendingString:@".part"];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSError *error = nil;
     if (!from) return NO;
@@ -135,11 +145,62 @@ static BOOL take_in(NSString *name, NSString *label)
     return YES;
 }
 
+static BOOL take_in(NSString *name, NSString *label)
+{
+    return take_in_to(name, [MGApkFolder() stringByAppendingPathComponent:[label stringByAppendingPathExtension:@"apk"]]);
+}
+
 static NSString *pending_text(void)
 {
     if (![MGSettingGet(@"megler.googlePlay", nil) isEqualToString:@"yes"] || !MGGooglePlayBundled()) return nil;
     if (MGGoogleServicesInstalled() && (library_has(k_play, @"Google Play Store") || !MGBundledApk(@"Phonesky.apk"))) return nil;
     return MGT(@"googlePlay.pending");
+}
+
+/* A bundled APK's version (its report's versionCode), read once in a run: 0 where it has none. */
+static long long bundled_version(NSString *name)
+{
+    static NSMutableDictionary *known;
+    NSString *path = MGBundledApk(name);
+    NSDictionary *r;
+    if (!path) return 0;
+    if (!known) known = [NSMutableDictionary dictionary];
+    if (known[name]) return [known[name] longLongValue];
+    r = MGApkReport(path);
+    known[name] = @([r[@"versionCode"] longLongValue]);
+    return [known[name] longLongValue];
+}
+
+/*
+ * Update All's part that is Google's (the W10M shell's bundledApks::replacementFor): the library's Google Play services
+ * (Google's own) and Google Play Store made the ones this Megler brings where those are later versions -- after an update
+ * of Megler, or where the user had put an older one in. microG put in by hand stays. The library's other apps need nothing:
+ * each is made again as an app of its own by the Megler that runs now (MGSeparateApps.h).
+ */
+static void update_from_megler(void (^reload)(void))
+{
+    NSDictionary *library = g_library;
+    static BOOL looked;
+    if (looked || g_copying || !library.count) return;
+    looked = YES;
+    g_copying = YES;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+        BOOL changed = NO;
+        NSArray *pairs = @[ @[ k_gms, @"PrebuiltGmsCore.apk" ], @[ k_play, @"Phonesky.apk" ] ];
+        for (NSArray *pair in pairs) {
+            NSArray *have = library[pair[0]];
+            long long mine;
+            if (!have || [have[2] boolValue] || !MGBundledApk(pair[1])) continue;
+            mine = bundled_version(pair[1]);
+            if (mine <= [have[1] longLongValue]) continue;
+            MGLog(@"google: Update All: %@ %lld in the library, %lld in this Megler: made this Megler's", pair[0], [have[1] longLongValue], mine);
+            changed |= take_in_to(pair[1], have[0]);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_copying = NO;
+            if (changed && reload) reload();
+        });
+    });
 }
 
 void MGGoogleTick(UIViewController *library, void (^reload)(void), void (^pending)(NSString *text))
@@ -166,11 +227,18 @@ void MGGoogleTick(UIViewController *library, void (^reload)(void), void (^pendin
         return;
     }
     if (pending) pending(pending_text());
-    if (![choice isEqualToString:@"yes"] || g_copying) return;
+    if (g_copying) return;
+    if (![choice isEqualToString:@"yes"]) {
+        update_from_megler(reload);
+        return;
+    }
     /* Google Play services first, then Google Play Store: each once the library has read the one before (its list says). */
     need_gms = !library_gms(NULL) && !library_has(k_gms, @"Google Play services") && MGBundledApk(@"PrebuiltGmsCore.apk");
     need_play = !need_gms && MGGoogleServicesInstalled() && !library_has(k_play, @"Google Play Store") && MGBundledApk(@"Phonesky.apk");
-    if (!need_gms && !need_play) return;
+    if (!need_gms && !need_play) {
+        update_from_megler(reload);
+        return;
+    }
     g_copying = YES;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         if (need_gms) take_in(@"PrebuiltGmsCore.apk", @"Google Play services");
