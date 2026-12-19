@@ -1082,11 +1082,21 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
         i32 stack_cols[1024], *cols = box[2] - box[0] <= 1024 ? stack_cols : (i32 *)malloc(sizeof(i32) * (size_t)(box[2] - box[0]));
         const bool plain = alpha == 255 && paint->filter_mode < 0 && s->alpha >= 255 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER;
         if (cols) {
+            /*
+             * (A plain paint with no cut-outs, every column of the box in `dst`: a row whose source pixels were all opaque
+             * is the source row's pixels alone, so the next row of the same source row -- a picture made larger, a video's
+             * 1024 rows on 1280 -- is a copy of it; and opaque pixels four at a time. 576x1024 on 720x1280: 9-16 ms -> 6-12
+             * ms on the Leap, TikTok Lite's videos' every frame.)
+             */
+            bool every = !s->cuts && plain, row_whole = false;
+            i32 last_sy = -1;
+            const u8 *last_row = NULL;
             for (x = box[0]; x < box[2]; x++) {
                 dx = (double)x + 0.5 - m[2];
                 lx = (m[4] * dx - m[1] * 0.0) / det;
                 if (!(lx >= dst[0] && lx < dst[2])) {
                     cols[x - box[0]] = -1;
+                    every = false;
                     continue;
                 }
                 sx = pixel_at(floor(src[0] + (lx - dst[0]) * ((double)src[2] - src[0]) / ((double)dst[2] - dst[0])));
@@ -1102,6 +1112,39 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                 if (sy < sy0) sy = sy0;
                 if (sy > sy1) sy = sy1;
                 from = (const u8 *)image->pixels + (size_t)sy * (size_t)image->stride;
+                if (every) {
+                    if (row_whole && sy == last_sy) {
+                        memcpy(row + 4 * (size_t)box[0], last_row + 4 * (size_t)box[0], 4 * (size_t)(box[2] - box[0]));
+                        last_row = row;
+                        continue;
+                    }
+                    row_whole = true;
+                    for (x = box[0]; x + 4 <= box[2]; x += 4) {
+                        const i32 *cx4 = cols + (x - box[0]);
+                        const u32 c0 = mg_rd32(from + 4 * (size_t)cx4[0]), c1 = mg_rd32(from + 4 * (size_t)cx4[1]);
+                        const u32 c2 = mg_rd32(from + 4 * (size_t)cx4[2]), c3 = mg_rd32(from + 4 * (size_t)cx4[3]);
+                        if ((c0 & c1 & c2 & c3) >> 24 == 255) {
+                            mg_wr32(row + 4 * (size_t)x, c0);
+                            mg_wr32(row + 4 * (size_t)x + 4, c1);
+                            mg_wr32(row + 4 * (size_t)x + 8, c2);
+                            mg_wr32(row + 4 * (size_t)x + 12, c3);
+                            continue;
+                        }
+                        break;
+                    }
+                    /* (the rest of the row, or from where a pixel was not opaque, one by one) */
+                    for (; x < box[2]; x++) {
+                        c = mg_rd32(from + 4 * (size_t)cols[x - box[0]]);
+                        if ((c >> 24) == 255) mg_wr32(row + 4 * (size_t)x, c);
+                        else {
+                            row_whole = false;
+                            if (c) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
+                        }
+                    }
+                    last_sy = sy;
+                    last_row = row;
+                    continue;
+                }
                 for (x = box[0]; x < box[2]; x++) {
                     const i32 cx = cols[x - box[0]];
                     if (cx < 0 || (s->cuts && cut_out(s, x, y))) continue;
