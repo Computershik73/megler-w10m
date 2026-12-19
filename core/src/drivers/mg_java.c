@@ -1173,6 +1173,15 @@ N(Native_memoryLimit)
 }
 N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
 
+/* addressSpaceMb(): a 32-bit process's addresses in all, in megabytes, free, reserved and committed as the host walks them
+   (mg_host_address_space): some 2048 on Windows, 1024 on iOS (the system's shared cache a quarter of them); 0 in a 64-bit
+   process or where they cannot be walked. For the budgets that are addresses there (megler.WebViewFlags). */
+N(Native_addressSpaceMb)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) ? (i32)(free_mb + reserved + committed) : 0;
+}
+
 /*
  * The phone's check of its user (megler_biometric_host), for megler.Biometrics: whether it can, and its dialog, which
  * blocks the thread megler.Biometrics asks on until the user is done; cancel closes it from another.
@@ -2215,6 +2224,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "micRead", NULL, Native_micRead },
     { "megler/Native", "memoryLimit", NULL, Native_memoryLimit },
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
+    { "megler/Native", "addressSpaceMb", NULL, Native_addressSpaceMb },
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
     { "megler/Native", "biometricCancel", NULL, Native_biometricCancel },

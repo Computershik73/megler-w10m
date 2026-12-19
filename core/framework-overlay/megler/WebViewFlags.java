@@ -64,13 +64,21 @@ public final class WebViewFlags {
      * images 32 MB: Chromium's own switches force-gpu-mem-available-mb and force-gpu-mem-discardable-limit-mb, which the
      * WebView reads (they are not among its developer mode's flags, hence put on its command line here). The flag
      * webview-gpu-full leaves Chromium's own budgets; a 64-bit process has them always.
+     *
+     * Where the process has 1 GB of addresses or less (iOS: the system's shared cache a quarter of them, some 750 MB for
+     * everything else), the tiles have 16 MB (five screens of an iPad's 1024x768) and the images 8 MB. Google's sign-in in
+     * Android Settings on the iPad 2 -- Settings, Google Play services and the WebView in one process -- had its tiles
+     * reach the 64 MB ("tile memory limits exceeded") as the page drew, the addresses ran out, and the process ended where
+     * iOS's own drawing found no memory (2026-12-19).
      */
     public static synchronized Map<String, String> switches() {
         if (sSwitches == null) {
             LinkedHashMap<String, String> s = new LinkedHashMap<>();
             if (!Abis.IS_64 && !Native.flag("webview-gpu-full")) {
-                s.put("force-gpu-mem-available-mb", "64");
-                s.put("force-gpu-mem-discardable-limit-mb", "32");
+                final int addresses = Native.addressSpaceMb();
+                final boolean few = addresses > 0 && addresses <= 1100;
+                s.put("force-gpu-mem-available-mb", few ? "16" : "64");
+                s.put("force-gpu-mem-discardable-limit-mb", few ? "8" : "32");
             }
             sSwitches = s;
         }
