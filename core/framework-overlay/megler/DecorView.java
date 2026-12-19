@@ -389,6 +389,7 @@ public final class DecorView extends FrameLayout {
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK) && mWindow.meglerTakenInput(e)) return true;
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchGenericMotionEvent(e) : super.dispatchGenericMotionEvent(e);
     }

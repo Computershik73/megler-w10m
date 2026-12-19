@@ -3,6 +3,7 @@
 // (ui/SeparateApps.h); above them, Update All when some were made by another Megler; Install APK, the floating action
 // button.
 #include "pch.h"
+#include "shell/Arm64Runtime.h"
 
 #include "library/Library.h"
 #include "shell/AppPackage.h"
@@ -65,7 +66,7 @@ UIElement apkRow(const ApkEntry& entry) {
                   : phone.graphics == separateApps::Graphics::asMade ? "Installed, made by Megler " + phone.version + ": to update"
                                                                           : std::string("Installed, its Graphics changed: to update");
         color = phone.outdated ? p.orange : p.green;
-    } else if (phone.installed == separateApps::Installed::no && entry.report.ready()) {
+    } else if (phone.installed == separateApps::Installed::no && arm64Runtime::canPackage(entry)) {
         onPhone = "Not installed";
         color = p.onSurfaceVariant;
     }

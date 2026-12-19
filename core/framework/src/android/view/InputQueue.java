@@ -18,6 +18,8 @@ public final class InputQueue {
     private static native void nativeDispose(long ptr);
     private static native void nativeTouch(long ptr, int phase, int pointerId, float x, float y);
     private static native void nativeKey(long ptr, int keyCode, boolean down);
+    private static native void nativeGamepadKey(long ptr, int keyCode, boolean down);
+    private static native void nativeGamepadMotion(long ptr, float lx, float ly, float rx, float ry, float lt, float rt, float hx, float hy);
 
     public InputQueue() { this(null); }
     /** Megler: the queue of a window's input, whose unhandled keys go to that window's callback. */
@@ -40,11 +42,20 @@ public final class InputQueue {
         if (e instanceof KeyEvent) {
             KeyEvent k = (KeyEvent) e;
             if (k.getAction() != KeyEvent.ACTION_DOWN && k.getAction() != KeyEvent.ACTION_UP) return true;
-            nativeKey(p, k.getKeyCode(), k.getAction() == KeyEvent.ACTION_DOWN);
+            boolean down = k.getAction() == KeyEvent.ACTION_DOWN;
+            if ((k.getSource() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) nativeGamepadKey(p, k.getKeyCode(), down);
+            else nativeKey(p, k.getKeyCode(), down);
             return true;
         }
         if (!(e instanceof MotionEvent)) return false;
         MotionEvent m = (MotionEvent) e;
+        if (m.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            nativeGamepadMotion(p, m.getAxisValue(MotionEvent.AXIS_X), m.getAxisValue(MotionEvent.AXIS_Y),
+                    m.getAxisValue(MotionEvent.AXIS_Z), m.getAxisValue(MotionEvent.AXIS_RZ),
+                    m.getAxisValue(MotionEvent.AXIS_LTRIGGER), m.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                    m.getAxisValue(MotionEvent.AXIS_HAT_X), m.getAxisValue(MotionEvent.AXIS_HAT_Y));
+            return true;
+        }
         int i = m.getActionIndex();
         switch (m.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: nativeTouch(p, 0, m.getPointerId(i), m.getX(i), m.getY(i)); break;

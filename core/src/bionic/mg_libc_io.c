@@ -1842,9 +1842,26 @@ static void ino_destroy(struct gobj *o);
 #define MAX_FDS 1024
 static gobj *g_fds[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
+static u8 g_fork_fd_unavailable[MAX_FDS];
 static mg_lock g_io_lock = MG_LOCK_INIT;
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
+
+void mg_fd_fork_child(void)
+{
+    for (int fd = 0; fd < MAX_FDS; ++fd) {
+        const gobj *o = g_fds[fd];
+        if (!o || o->type == OBJ_FILE || o->type == OBJ_LOG || o->type == OBJ_NULL || o->type == OBJ_RANDOM) continue;
+        /* Keep the descriptor number reserved. The child may close it or overwrite it. */
+        g_fds[fd] = NULL;
+        g_fork_fd_unavailable[fd] = 1;
+    }
+}
+
+static int fd_lookup_error(int fd)
+{
+    return fd >= 0 && fd < MAX_FDS && g_fork_fd_unavailable[fd] ? GE_OPNOTSUPP : GE_BADF;
+}
 
 /*
  * A file's execute bit, which Windows has nowhere to keep. Android makes an app's files without one (FileOutputStream's
@@ -1987,7 +2004,14 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
  * is seen within it, as the many other changes, which each woke every waiter, made it seen before. (Their callers work out
  * their own limits: a wait that ends so is one more look.)
  */
-#define IO_ANNOUNCED_LOOK_NS 200000000ull
+static u64 io_announced_look_ns(void)
+{
+#if MG_ARCH_ARM64
+    /* The translated scheduler cannot enter guest code from Winsock's host callbacks. */
+    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated")) return 8000000ull;
+#endif
+    return 200000000ull;
+}
 typedef struct io_waiter {
     struct io_waiter *prev, *next;     /* among g_waiters while it waits */
     mg_cond *cond;
@@ -2067,7 +2091,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
 {
     int fd;
     for (fd = at_least < 0 ? 0 : at_least; fd < MAX_FDS; fd++) {
-        if (!g_fds[fd]) {
+        if (!g_fds[fd] && !g_fork_fd_unavailable[fd]) {
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
             return fd;
@@ -2531,6 +2555,7 @@ static int g_openat_2(int dirfd, const char *path, int flags) { return g_openat(
 static int g_close(int fd)
 {
     gobj *o;
+    bool unavailable;
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -2539,7 +2564,10 @@ static int g_close(int fd)
     mg_lock_acquire(&g_io_lock);
     o = g_fds[fd];
     g_fds[fd] = NULL;
+    unavailable = g_fork_fd_unavailable[fd] != 0;
+    g_fork_fd_unavailable[fd] = 0;
     mg_lock_release(&g_io_lock);
+    if (unavailable) return 0;
     if (!o) {
         mg_set_errno(GE_BADF);
         return -1;
@@ -2663,7 +2691,8 @@ int mg_fd_wait_locked(u64 timeout_ns)
     w.nwatch = 0;
     w.all = false;
     w.announced = true;
-    if (!timeout_ns || timeout_ns > IO_ANNOUNCED_LOOK_NS) timeout_ns = IO_ANNOUNCED_LOOK_NS;
+    const u64 look = io_announced_look_ns();
+    if (!timeout_ns || timeout_ns > look) timeout_ns = look;
     return io_wait_as(&w, timeout_ns);
 }
 
@@ -2915,7 +2944,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
 #define WITH_FD(fd, o, fail)        \
     gobj *o = fd_get(fd);           \
     if (!o) {                       \
-        mg_set_errno(GE_BADF);      \
+        mg_set_errno(fd_lookup_error(fd)); \
         return fail;                \
     }
 
@@ -6008,6 +6037,7 @@ static int g_dup3(int fd, int nfd, int flags)
     mg_lock_acquire(&g_io_lock);
     old = g_fds[nfd];
     g_fds[nfd] = o;
+    g_fork_fd_unavailable[nfd] = 0;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
     mg_lock_release(&g_io_lock);
     if (old) fd_put(old);
@@ -6336,7 +6366,10 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
             if (!left || until < left) left = until;
         }
         if (looks_itself && (!left || left > 5000000ull)) left = 5000000ull;
-        if (me.announced && (!left || left > IO_ANNOUNCED_LOOK_NS)) left = IO_ANNOUNCED_LOOK_NS;
+        if (me.announced) {
+            const u64 look = io_announced_look_ns();
+            if (!left || left > look) left = look;
+        }
         w = io_wait_as(&me, left);
         if (interruptible && w >= MG_FD_HANDLER_RAN) {
             result = -1;

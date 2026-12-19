@@ -11,6 +11,7 @@
 #include "player/AudioHost.h"
 #include "player/WindowHost.h"
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -56,7 +57,7 @@ std::string unavailable();
 /// thread, so that the UI thread stays free for the swap chain the app's render
 /// thread will ask it to take (WindowHost). False when a run is already there.
 bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPanel const& panel, int width, int height,
-           int densityDpi, int rotation);
+           int densityDpi, int rotation, bool gamepadConnected);
 
 /// The run's screen and its sound, or null before start().
 std::shared_ptr<WindowHost> window();
@@ -66,6 +67,9 @@ std::shared_ptr<AudioHost> audio();
 void stop();
 /// Surface pixels, y down. phase: 0 down, 1 move, 2 up, 3 cancel.
 void touch(int phase, int pointer, float x, float y);
+void gamepad(unsigned buttons, const std::array<float, 6>& axes);
+bool inputForeground();
+bool gamepadRequested();
 /// AKEYCODE_BACK, pressed and released, and what the app did with it: MEGLER_BACK_TAKEN (and for a Back that is not
 /// the app's), MEGLER_BACK_LEAVE (it went to the back: the system is to have the Back), MEGLER_BACK_ENDED (it ended).
 int backKey();

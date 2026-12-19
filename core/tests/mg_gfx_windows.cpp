@@ -32,7 +32,11 @@ struct TestWindow {
     int shown = 0;
 } g_window;
 
+#if MG_MOBILE_GRAPHICS
+ID3D11Texture2D* windowTarget(void*, int width, int height) {
+#else
 ID3D11Texture2D* testWindowTexture(int width, int height) {
+#endif
     if (g_window.texture && (g_window.width != width || g_window.height != height)) {
         g_window.texture->Release();
         g_window.texture = nullptr;
@@ -56,6 +60,15 @@ ID3D11Texture2D* testWindowTexture(int width, int height) {
     return g_window.texture;
 }
 
+#if MG_MOBILE_GRAPHICS
+void windowShow(void*) { g_window.shown++; }
+
+/// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
+/// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
+ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
+    *age = 0;
+    return windowTarget(user, width, height);
+#else
 ID3D11Texture2D* windowTarget(void*, int width, int height) {
     ID3D11Texture2D* texture = testWindowTexture(width, height);
     if (texture) texture->AddRef();
@@ -71,6 +84,7 @@ void windowShow(void*, ID3D11Texture2D* texture) {
 ID3D11Texture2D* windowBack(void*, int width, int height, int* age) {
     *age = 0;
     return testWindowTexture(width, height);
+#endif
 }
 
 /// What the window shows, top row first, read through a staging copy under
@@ -681,7 +695,11 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         megler::app::GfxHost::Window frames = window;
         if (straight) {
             frames.back = windowBack;
+#if MG_MOBILE_GRAPHICS
+            frames.showBack = windowShow;
+#else
             frames.showBack = [](void* user) { windowShow(user, g_window.texture); };
+#endif
         }
         gfx.setWindow(frames);
         const int fw = 512, fh = 512;

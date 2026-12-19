@@ -343,6 +343,10 @@ public final class ViewRoot implements ViewParent {
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (r.mView.getVisibility() != View.VISIBLE) continue;
+            if (e.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
+                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) continue;
+                return r.mView.dispatchGenericMotionEvent(e);
+            }
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
             return r.mView.dispatchGenericMotionEvent(l);

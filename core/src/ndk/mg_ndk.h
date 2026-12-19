@@ -47,6 +47,17 @@ struct mg_nwindow_ops {
     /* ANativeWindow_lock and ANativeWindow_unlockAndPost: buffer an ANativeWindow_Buffer, dirty an ARect or NULL; 0 or Android's negative error. */
     int (*lock)(mg_nwindow *w, void *buffer, i32 *dirty);
     int (*unlock)(mg_nwindow *w);
+#if MG_MOBILE_GRAPHICS
+    /*
+     * An EGL window surface on it (eglCreateWindowSurface), made with the first of `configs` (EGL configurations) that works:
+     * its object, NULL when none can be made. Then for that object: the EGLSurface of EGL's own it is now and its size, which
+     * the app's surface stands for in every EGL call (it is another after a swap that found the window resized); a swap on the
+     * calling thread, the surface current there (false: the window is gone); and its end.
+     */
+    void *(*egl_create)(mg_nwindow *w, void *const *configs, int count);
+    void *(*egl_handle)(void *surface, int *width, int *height);
+    bool (*egl_swap)(void *surface);
+#else
     /*
      * An EGL window surface on it (eglCreateWindowSurface), made with the first of `configs` (EGL configurations) that works:
      * its object, NULL when none can be made. Then for that object: the EGLSurface of EGL's own it is now and its size, which
@@ -56,6 +67,7 @@ struct mg_nwindow_ops {
     void *(*egl_create)(mg_nwindow *w, void *const *configs, int count);
     void *(*egl_handle)(void *surface, int *width, int *height);
     i32 (*egl_swap)(void *surface);
+#endif
     void (*egl_destroy)(void *surface);
     /* The last reference went. */
     void (*gone)(mg_nwindow *w);
@@ -85,6 +97,8 @@ mg_input_queue *mg_input_queue_create(void);
 /* A touch in surface pixels; phase: 0 down, 1 move, 2 up, 3 cancel. Builds the Android motion event, multi-touch included. */
 void mg_input_queue_touch(mg_input_queue *q, int phase, int pointer_id, float x, float y);
 void mg_input_queue_key(mg_input_queue *q, int keycode, bool down);
+void mg_input_queue_gamepad_key(mg_input_queue *q, int keycode, bool down);
+void mg_input_queue_gamepad_motion(mg_input_queue *q, const float axes[8]);
 /*
  * A key native code finishes without handling it (AInputQueue_finishEvent with handled 0) is given to `fn`, on the thread that
  * finished it: the Java driver's queue of a window's input passes it on to the window's activity, as Android does.

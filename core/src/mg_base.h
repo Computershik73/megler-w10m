@@ -53,6 +53,8 @@ typedef int64_t i64;
  * processor on another. Android's ABI of each: armeabi-v7a, arm64-v8a, x86_64,
  * x86.
  */
+#include "../include/megler_graphics_config.h"
+
 #if defined(_M_ARM) || defined(__arm__)
 #define MG_ARCH_ARM32 1
 #elif defined(_M_ARM64) || defined(__aarch64__)

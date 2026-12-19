@@ -37,6 +37,8 @@ public final class Native {
     public static native void startGL(Object view, Object renderer, int esVersion);
     public static native void requestRender();
     public static native void setContentView(Object view);
+    public static native boolean gamepadConnected();
+    public static native boolean requestGamepad();
     public static native int[] pollInput();                  // packed touch events, or null
     public static native String[] pollText();                // typed text, deletes and actions from the keyboard
     public static native void showKeyboard(boolean show, int inputType, int imeOptions);

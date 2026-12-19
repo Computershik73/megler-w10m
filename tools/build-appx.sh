@@ -143,6 +143,7 @@
 #                          (gles-default.txt), and no package without it; "angle":
 #                          ANGLE alone, no Mesa (some 20 MB less, no Graphics setting)
 #   MEGLER_MESA_XBOX    optional folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only)
+#   MEGLER_ARM64_RUNTIME_DLL  overrides build/arm64-probe/Release/megler-arm64-runtime.dll (x64 Desktop and Xbox)
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -222,6 +223,14 @@ while [ $# -gt 0 ]; do
 done
 # (An Xbox is an x64 machine: its Megler is x64's, with all else that x64's takes.)
 if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; exit 2; fi
+ARM64_RUNTIME_DLL=""
+if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
+  [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
+  ARM64_RUNTIME_DLL="$(cygpath -u "$MEGLER_ARM64_RUNTIME_DLL")"
+  [ -f "$ARM64_RUNTIME_DLL" ] || { echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL" >&2; exit 2; }
+elif [ "$ARCH" = x64 ] && [ -f "$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll" ]; then
+  ARM64_RUNTIME_DLL="$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll"
+fi
 AUTO_MODES=""
 [ "$AUTO_PROBE" = 1 ] && AUTO_MODES="probe"
 [ "$AUTO_SELFTEST" = 1 ] && AUTO_MODES="${AUTO_MODES:+$AUTO_MODES,}selftest"
@@ -310,11 +319,23 @@ export VSLANG=1033
 # msys2 would rewrite /switches as paths; every path below goes through cygpath.
 export MSYS2_ARG_CONV_EXCL="*"
 
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  ARM64_LAUNCH_ABI=$(awk '$1 == "#define" && $2 == "MEGLER_ARM64_LAUNCH_ABI" { print $3 }' "$ROOT/core/include/megler_arm64_runtime.h")
+  if ! "$VC/bin/Hostx64/x64/dumpbin.exe" /nologo /exports "$(w "$ARM64_RUNTIME_DLL")" |
+       awk -v entry="megler_arm64_execute_v$ARM64_LAUNCH_ABI" '{ sub(/\r$/, ""); if ($4 == entry) found = 1 } END { exit !found }'; then
+    echo "ARM64 runtime DLL does not export the launch ABI $ARM64_LAUNCH_ABI: $ARM64_RUNTIME_DLL" >&2
+    echo "Rebuild the megler-arm64-runtime target in Release and point MEGLER_ARM64_RUNTIME_DLL at the new DLL." >&2
+    exit 1
+  fi
+fi
+
 BUILD="$ROOT/build/appx-$ARCH"
 # (The Xbox's in a folder of its own: its shell is compiled with MEGLER_XBOX, and has the portal's client.)
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
 if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
+# RT and Mobile can share BUILD, but their graphics callbacks have different ABIs.
+[ "$RT" = 1 ] && OBJ="$BUILD/obj-rt"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"
 [ "$CLEAN" = 1 ] && rm -rf "$OBJ"
@@ -330,6 +351,7 @@ COMMON=(/nologo /c /O2 /MT /utf-8 /Zi /FS
         /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN
         /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DNDEBUG)
 [ "$ARCH" = arm ] && COMMON+=(/D_ARM_)
+[ "$RT" = 1 ] && COMMON+=(/DMEGLER_WINDOWS_RT=1)
 CXX=(/EHsc /GR /permissive- /Zc:__cplusplus)
 CXXSTD=/std:c++20
 [ "$VS2017" = 1 ] && CXXSTD="/std:c++17 /await /Zm400"
@@ -383,6 +405,11 @@ if [ "$DESKTOP" = 1 ]; then
   bash "$ROOT/tools/build-dvm-fixtures.sh"
   bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
   [ -f "$ROOT/build/desktop-$ARCH/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    echo "=== ARM64 core for translation ==="
+    bash "$ROOT/tools/build-desktop.sh" arm64 core | sed 's/^/    /'
+    [ -f "$ROOT/build/desktop-arm64/app/megler-core.so" ] || { echo "the ARM64 core's ELF was not built" >&2; exit 1; }
+  fi
 else
 echo "=== zlib ==="
 ZLIB="$ROOT/core/third_party/zlib"
@@ -394,7 +421,7 @@ CORE="$ROOT/core/src"
 TESTS="$ROOT/core/tests"
 # One newest-header time for the core and its tests: they include each other
 # (mg_diag.c the tests' header, the tests the core's).
-CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h')"
+CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h' '*.inc')"
 CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")")
 [ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")")
 # SQLite is compiled into the core where its amalgamation is (build/sqlite/sqlite3.c: tools/sqlite-fetch.sh fetches it;
@@ -458,7 +485,7 @@ SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/
 [ "$XBOX" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX=1)
 mkdir -p "$OBJ/shell"
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
-MEGLER_H="$(stat -c %Y "$ROOT/core/include/megler.h")"
+MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
 [ "$MEGLER_H" -gt "$SHELL_HEADERS" ] && SHELL_HEADERS="$MEGLER_H"
 if [ ! -f "$OBJ/shell/pch.pch" ] || [ "$APP/pch.h" -nt "$OBJ/shell/pch.pch" ]; then
   rm -f "$OBJ/shell/pch.pch"
@@ -665,6 +692,11 @@ if [ "$DESKTOP" = 1 ]; then
   cp "$ROOT/build/desktop-$ARCH/app/megler-core.so" "$STAGE/"
   echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
 fi
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
+  cp "$ROOT/build/desktop-arm64/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
+fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).
 ANDROID_ROOT="$ROOT/build/android9/root"
 [ "$DESKTOP" = 1 ] && ANDROID_ROOT="$ROOT/build/android9/root-$ABI"
@@ -734,6 +766,10 @@ if [ "$LIBCORE" = 1 ]; then
   # The Android root, where megler_run looks for it (core/src/drivers/mg_java.c) and the runtime's tests do (core/tests/mg_tests.c).
   bash "$ROOT/tools/dvm-android-root.sh" --abi "$ABI" > /dev/null
   cp -r "$ANDROID_ROOT" "$STAGE/android"
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    bash "$ROOT/tools/dvm-android-root.sh" --abi arm64-v8a > /dev/null
+    cp -r "$ROOT/build/android9/root-arm64-v8a" "$STAGE/android-arm64"
+  fi
   echo "    android: Android 9's libcore$([ -f "$STAGE/android/framework/megler-framework.dex" ] && echo " and the Java framework"), $(find "$STAGE/android" -type f | wc -l) files, $(du -sk "$STAGE/android" | cut -f1) KB"
 fi
 # What the auto run `codec` decodes (app/Megler/auto/AutoRun.cpp): the data app's streams, and streams to time the

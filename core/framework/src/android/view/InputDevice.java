@@ -5,29 +5,76 @@ public final class InputDevice {
         SOURCE_JOYSTICK = 0x1000010, SOURCE_ANY = 0xffffff00, KEYBOARD_TYPE_NONE = 0, KEYBOARD_TYPE_ALPHABETIC = 2;
     private final int id;
     private InputDevice(int id) { this.id = id; }
-    public static InputDevice getDevice(int id) { return id == 1 ? new InputDevice(1) : null; }
-    public static int[] getDeviceIds() { return new int[] { 1 }; }
+    public static final int MEGLER_GAMEPAD_ID = 2;
+    public static final int[] MEGLER_GAMEPAD_AXES = { MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y };
+    static int meglerGamepadAxis(int axis) {
+        if (axis == MotionEvent.AXIS_BRAKE) return MotionEvent.AXIS_LTRIGGER;
+        if (axis == MotionEvent.AXIS_GAS) return MotionEvent.AXIS_RTRIGGER;
+        return axis;
+    }
+    private boolean gamepad() { return id == MEGLER_GAMEPAD_ID; }
+    public static InputDevice getDevice(int id) {
+        if (id == 1 || (id == MEGLER_GAMEPAD_ID && megler.Native.gamepadConnected())) return new InputDevice(id);
+        return null;
+    }
+    public static int[] getDeviceIds() { return megler.Native.gamepadConnected() ? new int[] { 1, MEGLER_GAMEPAD_ID } : new int[] { 1 }; }
     public int getId() { return id; }
-    public String getName() { return "touchscreen"; }
-    public String getDescriptor() { return "megler-touch"; }
-    public int getSources() { return SOURCE_TOUCHSCREEN; }
+    public String getName() { return gamepad() ? "Xbox Controller" : "touchscreen"; }
+    public String getDescriptor() { return gamepad() ? "megler-xbox-gamepad" : "megler-touch"; }
+    public int getSources() {
+        if (!gamepad()) return SOURCE_TOUCHSCREEN;
+        megler.Native.requestGamepad();
+        return SOURCE_GAMEPAD | SOURCE_JOYSTICK | SOURCE_DPAD;
+    }
     public int getKeyboardType() { return KEYBOARD_TYPE_NONE; }
     public boolean isVirtual() { return false; }
-    public boolean isExternal() { return false; }
+    public boolean isExternal() { return gamepad(); }
     public int getVendorId() { return 0; }
     public int getProductId() { return 0; }
     /** The touch screen's ranges (the screen's pixels), as a phone's touch screen reports them. */
-    public java.util.List<MotionRange> getMotionRanges() { java.util.ArrayList<MotionRange> l = new java.util.ArrayList<>(); MotionRange x = getMotionRange(MotionEvent.AXIS_X), y = getMotionRange(MotionEvent.AXIS_Y); if (x != null) l.add(x); if (y != null) l.add(y); return l; }
-    public MotionRange getMotionRange(int axis) { return getMotionRange(axis, SOURCE_TOUCHSCREEN); }
+    public java.util.List<MotionRange> getMotionRanges() {
+        java.util.ArrayList<MotionRange> ranges = new java.util.ArrayList<>();
+        int[] axes = gamepad() ? MEGLER_GAMEPAD_AXES : new int[] { MotionEvent.AXIS_X, MotionEvent.AXIS_Y };
+        for (int axis : axes) ranges.add(getMotionRange(axis));
+        if (gamepad()) {
+            ranges.add(getMotionRange(MotionEvent.AXIS_BRAKE));
+            ranges.add(getMotionRange(MotionEvent.AXIS_GAS));
+        }
+        return ranges;
+    }
+    public MotionRange getMotionRange(int axis) { return getMotionRange(axis, gamepad() ? SOURCE_JOYSTICK : SOURCE_TOUCHSCREEN); }
     public MotionRange getMotionRange(int axis, int source) {
+        if (gamepad()) {
+            if ((source & SOURCE_JOYSTICK) != SOURCE_JOYSTICK) return null;
+            int gamepadAxis = meglerGamepadAxis(axis);
+            for (int supported : MEGLER_GAMEPAD_AXES) {
+                if (gamepadAxis == supported) {
+                    boolean trigger = supported == MotionEvent.AXIS_LTRIGGER || supported == MotionEvent.AXIS_RTRIGGER;
+                    return new MotionRange(axis, SOURCE_JOYSTICK, trigger ? 0 : -1, 1);
+                }
+            }
+            return null;
+        }
         if ((getSources() & source) != source || (source & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN) return null;
         if (axis == MotionEvent.AXIS_X) return new MotionRange(axis, source, 0, megler.Native.screenWidth() - 1);
         if (axis == MotionEvent.AXIS_Y) return new MotionRange(axis, source, 0, megler.Native.screenHeight() - 1);
         if (axis == MotionEvent.AXIS_PRESSURE || axis == MotionEvent.AXIS_SIZE) return new MotionRange(axis, source, 0, 1);
         return null;
     }
-    public boolean supportsSource(int s) { return (s & SOURCE_TOUCHSCREEN) == s; }
-    public boolean[] hasKeys(int... keys) { return new boolean[keys.length]; }
+    public boolean supportsSource(int s) { return (getSources() & s) == s; }
+    public boolean[] hasKeys(int... keys) {
+        boolean[] result = new boolean[keys.length];
+        if (!gamepad()) return result;
+        for (int i = 0; i < keys.length; ++i) {
+            switch (keys[i]) {
+            case 19: case 20: case 21: case 22: case 96: case 97: case 99: case 100:
+            case 102: case 103: case 106: case 107: case 108: case 109:
+                result[i] = true;
+            }
+        }
+        return result;
+    }
     public android.os.Vibrator getVibrator() { return new android.os.Vibrator(); }
     // ---- platform API stubs (tools/compat/genstubs.py)
     public static final class MotionRange {
@@ -43,7 +90,7 @@ public final class InputDevice {
         public float getFuzz() { return 0f; }
         public float getResolution() { return 0f; }
     }
-    public int getControllerNumber() { return 0; }
+    public int getControllerNumber() { return gamepad() ? 1 : 0; }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.InputDevice.class);
     public static final int KEYBOARD_TYPE_NON_ALPHABETIC = 1;
@@ -88,7 +135,7 @@ public final class InputDevice {
     public boolean hasBattery() { return false; }
     public boolean hasMicrophone() { return false; }
     public boolean hasSensor() { return false; }
-    public boolean isEnabled() { return false; }
+    public boolean isEnabled() { return gamepad() && megler.Native.gamepadConnected(); }
     public boolean isFullKeyboard() { return false; }
     public boolean isPhysicalDevice() { return false; }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }

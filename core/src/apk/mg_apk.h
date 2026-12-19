@@ -26,9 +26,11 @@ typedef struct mg_apk_info {
     int version_code, min_sdk, target_sdk;
     char abis[8][24];              /* every ABI there is native code for: in the APKs read, and in a bundle's splits that were left out */
     int nabis;
+    bool arm64_fallback;            /* ARM64 libraries in the base or a retained split, with no native ABI */
     char abi[24];                  /* the one this layer would use; empty when none */
     bool has_code;                 /* android:hasCode: whether the app has Java code of its own */
     char activity[200];            /* the launcher activity's class, fully qualified */
+    bool declares_gamepad;         /* android.hardware.gamepad, whether required or optional */
     int orientation;               /* how the launcher activity asks to be held: MG_APK_UNSPECIFIED, _LANDSCAPE or _PORTRAIT */
     char application[200];         /* the Application subclass, if any */
     char native_library[96];       /* android.app.lib_name of the launcher activity */

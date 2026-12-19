@@ -7,6 +7,7 @@
 #include "../bionic/mg_fd.h"
 #include "../jni/mg_jni.h"
 #include "../mg_core.h"
+#include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 
 /* =========================================================== ANativeWindow */
@@ -285,10 +286,23 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
     }
 }
 
+/* A game can render and poll with timeout zero for an entire guest CPU slice.
+ * Give the translated scheduler an input turn before checking for ready events. */
+static void looper_yield_if_nonblocking(int timeout_ms)
+{
+#if MG_ARCH_ARM64
+    if (timeout_ms == 0 && !strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        mg_thread_yield();
+#else
+    (void)timeout_ms;
+#endif
+}
+
 static int g_looper_poll_once(int timeout_ms, int *out_fd, int *out_events, void **out_data)
 {
     mg_looper *l = t_looper;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     return looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
 }
 
@@ -297,6 +311,7 @@ static int g_looper_poll_all(int timeout_ms, int *out_fd, int *out_events, void 
     mg_looper *l = t_looper;
     int r;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     r = looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
     while (r == POLL_CALLBACK) r = looper_poll_once(l, 0, out_fd, out_events, out_data);
     return r;
@@ -438,6 +453,8 @@ typedef struct g_input_event {
     i64 event_time, down_time;         /* nanoseconds, the monotonic clock */
     int action, flags, meta;
     int keycode, repeat;
+    bool gamepad;
+    float axes[8];
     int pointer_count;
     int ids[MAX_POINTERS];
     float xs[MAX_POINTERS], ys[MAX_POINTERS];
@@ -575,7 +592,7 @@ void mg_input_queue_touch(mg_input_queue *q, int phase, int pointer_id, float x,
     mg_lock_release(&q->lock);
 }
 
-void mg_input_queue_key(mg_input_queue *q, int keycode, bool down)
+static void queue_key(mg_input_queue *q, int keycode, bool down, bool gamepad)
 {
     g_input_event *e;
     if (!q) return;
@@ -584,8 +601,37 @@ void mg_input_queue_key(mg_input_queue *q, int keycode, bool down)
     e->event_time = e->down_time = (i64)mg_time_monotonic_ns();
     e->action = down ? 0 : 1;
     e->keycode = keycode;
+    e->gamepad = gamepad;
     mg_lock_acquire(&q->lock);
     queue_push_locked(q, e);
+    mg_lock_release(&q->lock);
+}
+
+void mg_input_queue_key(mg_input_queue *q, int keycode, bool down) { queue_key(q, keycode, down, false); }
+void mg_input_queue_gamepad_key(mg_input_queue *q, int keycode, bool down) { queue_key(q, keycode, down, true); }
+
+void mg_input_queue_gamepad_motion(mg_input_queue *q, const float axes[8])
+{
+    if (!q) return;
+    mg_lock_acquire(&q->lock);
+    g_input_event *last = q->count ? q->events[(q->head + q->count - 1) % MG_COUNT(q->events)] : NULL;
+    if (last && last->gamepad && last->type == EV_MOTION) {
+        last->event_time = (i64)mg_time_monotonic_ns();
+        memcpy(last->axes, axes, sizeof(last->axes));
+        last->xs[0] = axes[0];
+        last->ys[0] = axes[1];
+    } else {
+        g_input_event *e = (g_input_event *)mg_alloc(sizeof(*e));
+        e->type = EV_MOTION;
+        e->gamepad = true;
+        e->action = 2; /* ACTION_MOVE */
+        e->event_time = e->down_time = (i64)mg_time_monotonic_ns();
+        e->pointer_count = 1;
+        e->xs[0] = axes[0];
+        e->ys[0] = axes[1];
+        memcpy(e->axes, axes, sizeof(e->axes));
+        queue_push_locked(q, e);
+    }
     mg_lock_release(&q->lock);
 }
 
@@ -620,13 +666,17 @@ static int g_iq_get_event(mg_input_queue *q, g_input_event **out)
 static int g_iq_pre_dispatch(mg_input_queue *q, g_input_event *e) { (void)q; (void)e; return 0; }
 static void g_iq_finish(mg_input_queue *q, g_input_event *e, int handled)
 {
-    if (q && e && !handled && e->type == EV_KEY && q->unhandled) q->unhandled(q->unhandled_ctx, e->keycode, e->action == 0);
+    if (q && e && !handled && e->type == EV_KEY && !e->gamepad && q->unhandled) q->unhandled(q->unhandled_ctx, e->keycode, e->action == 0);
     free(e);
 }
 
 static int g_ev_type(const g_input_event *e) { return e->type; }
-static int g_ev_device(const g_input_event *e) { (void)e; return 1; }
-static int g_ev_source(const g_input_event *e) { return e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
+static int g_ev_device(const g_input_event *e) { return e->gamepad ? 2 : 1; }
+static int g_ev_source(const g_input_event *e)
+{
+    if (e->gamepad) return e->type == EV_MOTION ? 0x1000010 : 0x401; /* JOYSTICK, GAMEPAD */
+    return e->type == EV_MOTION ? 0x1002 : 0x101; /* TOUCHSCREEN, KEYBOARD */
+}
 static int g_mo_action(const g_input_event *e) { return e->action; }
 static int g_mo_flags(const g_input_event *e) { return e->flags; }
 static int g_mo_meta(const g_input_event *e) { return e->meta; }
@@ -645,6 +695,14 @@ static gfloat g_mo_fzero0(const g_input_event *e) { (void)e; return mg_gfb(0.0f)
 static gfloat g_mo_fone0(const g_input_event *e) { (void)e; return mg_gfb(1.0f); }
 static gfloat g_mo_axis(const g_input_event *e, int axis, size_t i)
 {
+    if (e->gamepad) {
+        /* Android reports the triggers as brake and gas as well. */
+        if (axis == 23) axis = 17; /* AXIS_BRAKE -> AXIS_LTRIGGER */
+        if (axis == 22) axis = 18; /* AXIS_GAS -> AXIS_RTRIGGER */
+        for (size_t k = 0; i == 0 && k < MG_COUNT(mg_gamepad_axis_ids); ++k)
+            if (mg_gamepad_axis_ids[k] == axis) return mg_gfb(e->axes[k]);
+        return mg_gfb(0.0f);
+    }
     if (axis == 0) return g_mo_x(e, i);
     if (axis == 1) return g_mo_y(e, i);
     return mg_gfb(axis == 2 ? 1.0f : 0.0f);        /* AXIS_PRESSURE */

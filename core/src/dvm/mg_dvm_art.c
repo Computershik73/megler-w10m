@@ -1826,9 +1826,13 @@ N(VMRuntime_instructionSet) { c->ret.l = mg_dvm_new_string("arm"); }
 N(VMRuntime_properties)
 {
     char locale[64];
-    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", 1);
+    bool arm64 = mg_arm64_translation_available();
+    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", arm64 ? 2 : 1);
     snprintf(locale, sizeof(locale), "user.locale=%s", mg_locale_tag());
-    if (a) a->u.oarr.v[0] = mg_dvm_new_string(locale);
+    if (a) {
+        a->u.oarr.v[0] = mg_dvm_new_string(locale);
+        if (arm64) a->u.oarr.v[1] = mg_dvm_new_string("megler.arm64Translation=true");
+    }
     c->ret.l = a;
 }
 N(VMRuntime_getTargetHeapUtilization) { c->ret.f = 0.75f; }

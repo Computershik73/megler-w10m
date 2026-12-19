@@ -17,7 +17,7 @@ public final class MotionEvent extends InputEvent {
     private float[] xs, ys;             /* in the receiving view's coordinates */
     private float[] rxs, rys;           /* on the screen */
     private long downTime, eventTime;
-    private float[] axisScroll;
+    private float[] axisScroll, gamepadAxes;
     /*
      * The samples a batched move gathered before its current one, oldest first (getHistorySize, getHistorical*): hcount of
      * them, each `count` pointers wide (hxs[sample * count + pointer]), in the receiving view's coordinates and on the
@@ -52,6 +52,14 @@ public final class MotionEvent extends InputEvent {
         e.source = source; e.buttonState = buttonState; e.metaState = metaState; e.flags = flags;
         return e;
     }
+    public static MotionEvent meglerGamepad(int[] data, int offset, long time) {
+        float[] axes = new float[InputDevice.MEGLER_GAMEPAD_AXES.length];
+        for (int i = 0; i < axes.length; ++i) axes[i] = Float.intBitsToFloat(data[offset + i]);
+        MotionEvent e = obtain(time, time, ACTION_MOVE, axes[0], axes[1], 0);
+        e.source = InputDevice.SOURCE_JOYSTICK;
+        e.gamepadAxes = axes;
+        return e;
+    }
     public static MotionEvent obtain(MotionEvent o) {
         MotionEvent e = obtainNoHistory(o);
         if (o.hcount > 0) {
@@ -67,6 +75,7 @@ public final class MotionEvent extends InputEvent {
         MotionEvent e = new MotionEvent();
         e.downTime = o.downTime; e.eventTime = o.eventTime; e.action = o.action; e.count = o.count; e.ids = o.ids.clone(); e.xs = o.xs.clone(); e.ys = o.ys.clone();
         e.rxs = o.rxs.clone(); e.rys = o.rys.clone(); e.source = o.source; e.buttonState = o.buttonState; e.flags = o.flags; e.metaState = o.metaState;
+        e.gamepadAxes = o.gamepadAxes;
         return e;
     }
     public final MotionEvent copy() { return obtain(this); }
@@ -107,6 +116,12 @@ public final class MotionEvent extends InputEvent {
     public final float getYPrecision() { return 1f; }
     public final float getAxisValue(int axis) { return getAxisValue(axis, 0); }
     public final float getAxisValue(int axis, int i) {
+        if (gamepadAxes != null) {
+            axis = InputDevice.meglerGamepadAxis(axis);
+            for (int k = 0; i == 0 && k < InputDevice.MEGLER_GAMEPAD_AXES.length; ++k)
+                if (axis == InputDevice.MEGLER_GAMEPAD_AXES[k]) return gamepadAxes[k];
+            return 0;
+        }
         if (axis == AXIS_X) return getX(i);
         if (axis == AXIS_Y) return getY(i);
         if (axis == AXIS_PRESSURE) return getPressure();
@@ -221,8 +236,8 @@ public final class MotionEvent extends InputEvent {
     public final int getFlags() { return flags; }
     public final int getEdgeFlags() { return edgeFlags; }
     public final void setEdgeFlags(int f) { edgeFlags = f; }
-    public final int getDeviceId() { return 1; }
-    public final InputDevice getDevice() { return InputDevice.getDevice(1); }
+    public final int getDeviceId() { return gamepadAxes == null ? 1 : InputDevice.MEGLER_GAMEPAD_ID; }
+    public final InputDevice getDevice() { return InputDevice.getDevice(getDeviceId()); }
     public final int getDisplayId() { return 0; }
     public final void offsetLocation(float dx, float dy) {
         if (dx == 0 && dy == 0) return;

@@ -12,6 +12,7 @@
 #include "player/PermissionHost.h"
 #include "player/Session.h"
 #include "shell/AppPackage.h"
+#include "shell/Arm64Runtime.h"
 #include "shell/Files.h"
 #include "shell/PickedFile.h"
 #include "shell/Platform.h"
@@ -275,6 +276,7 @@ private:
         }
         const ApkEntry& entry = *found;
         const ApkReport& r = entry.report;
+        const bool translated = arm64Runtime::canRun(entry);
         auto column = vstack(0);
         column.Padding(ThicknessHelper::FromLengths(16, 8, 16, 24));
 
@@ -296,13 +298,24 @@ private:
             package.TextTrimming(TextTrimming::CharacterEllipsis);
             add(names, package);
         }
-        add(names, apkStatus(entry, font::bodyMedium));
+        if (translated)
+            add(names, text("ARM64 translation (experimental)", font::bodyMedium, weightNormal(), p.onSurfaceVariant));
+        else
+            add(names, apkStatus(entry, font::bodyMedium));
         Grid::SetColumn(names, 1);
         header.Children().Append(names);
         header.Margin(ThicknessHelper::FromLengths(0, 8, 0, 16));
         add(column, header);
 
         if (auto warnings = platformWarnings()) add(column, warnings);
+
+        if (translated) {
+            auto play = textButton("Play", [this] {
+                shell_.push(makePlayerScreen(shell_, id_));
+            });
+            play.HorizontalAlignment(HorizontalAlignment::Left);
+            add(column, play);
+        }
 
         if (!appPackage::isSingleApp() && entry.analysed && r.valid && r.ok) add(column, phoneSection(entry));
 
@@ -396,7 +409,7 @@ private:
         auto buttons = hstack(8);
         auto install = primaryButton(installed ? (s.outdated ? "Update" : "Install Again") : "Install", installed ? glyphs::refresh : glyphs::download,
                                      [this, id] { separateApps::install(shell_, id); });
-        install.IsEnabled(r.ready() && apkThere && !s.queued);
+        install.IsEnabled(arm64Runtime::canPackage(entry) && apkThere && !s.queued);
         install.HorizontalAlignment(HorizontalAlignment::Left);
         add(buttons, install);
         auto settings = tonalButton("App Settings", glyphs::settings, [this, package, title] { shell_.push(makeAppSettingsScreen(shell_, package, title)); });
@@ -547,7 +560,7 @@ private:
 #else
         const char* installedBy = " in a package with the app's name and icon, made here and installed by Windows as the Store installs an app.";
 #endif
-        std::string footer = r.ready() ? std::string("An app of the phone's own: Megler and this ") + (entry.splitsDir.empty() ? "APK" : "app's APKs") +
+        std::string footer = arm64Runtime::canPackage(entry) ? std::string("An app of the phone's own: Megler and this ") + (entry.splitsDir.empty() ? "APK" : "app's APKs") +
                                              installedBy +
                                              " It starts straight into the app, in a process of its own with its own memory; its /sdcard is "
                                              "shared with the other apps. The first time, the app's data in Megler goes along with it."

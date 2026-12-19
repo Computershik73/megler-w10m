@@ -54,6 +54,7 @@
 
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.System.Threading.h>
 #include <winrt/Windows.UI.Text.Core.h>
 
@@ -155,6 +156,7 @@ public:
         if (const auto entry = Library::instance().find(id_)) {
             title_ = entry->title();
             java_ = entry->report.engine == "java";
+            gamepadMode_ = entry->report.declaresGamepad;
             // How the app asks to be held until it says so itself (its manifest's, as the report reduces it): a game lying down
             // whatever it says, as games always were here; an app as the phone is held. The app's own wish, once its activity
             // is up, comes through orientationWanted.
@@ -168,9 +170,12 @@ public:
     }
 
     ~PlayerScreen() override {
+        stopGamepad();
         if (keyToken_) {
             try {
-                Window::Current().CoreWindow().KeyDown(keyToken_);
+                auto core = Window::Current().CoreWindow();
+                core.KeyDown(keyToken_);
+                if (keyUpToken_) core.KeyUp(keyUpToken_);
             } catch (...) {
             }
         }
@@ -211,6 +216,8 @@ public:
         const session::State state = session::snapshot().state;
         backLeaves_ = false;
         if (state == session::State::running) {
+            // Windows can also report B as Back. In gamepad mode it belongs to Android as BUTTON_B.
+            if (padActive_) return true;
             // (Back in the settings goes back within them first: from the app's App Permissions to them.)
             if (settingsShown_) {
                 if (!settings_ || !settings_->back()) showSettings(false);
@@ -315,9 +322,23 @@ public:
 
     void appeared() override {
         attachKeyboard();
+        if (platform::isXbox() && !padTimer_) {
+            padTimer_ = DispatcherTimer();
+            padTimer_.Interval(std::chrono::milliseconds(16));
+            const auto alive = weak_from_this();
+            padTimer_.Tick([alive](auto&&, auto&&) {
+                if (auto page = alive.lock()) static_cast<PlayerScreen*>(page.get())->pollGamepad();
+            });
+            padTimer_.Start();
+        }
         if (!keyToken_) {
             try {
-                keyToken_ = Window::Current().CoreWindow().KeyDown([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                auto core = Window::Current().CoreWindow();
+                keyToken_ = core.KeyDown([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                    if (padActive_ && isGamepadKey(e.VirtualKey())) {
+                        e.Handled(true);
+                        return;
+                    }
                     if (e.VirtualKey() == winrt::Windows::System::VirtualKey::Enter && keyboardWanted_ && editFocused_) {
                         // (Unless the same Enter came as a line feed in the text a moment ago: see editTextUpdating.)
                         keyboardNote("an Enter key");
@@ -335,12 +356,16 @@ public:
                     if (e.VirtualKey() != winrt::Windows::System::VirtualKey::Escape) return;
                     if (session::snapshot().state == session::State::running) showMenu(!menuShown_);
                 });
+                keyUpToken_ = core.KeyUp([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                    if (padActive_ && isGamepadKey(e.VirtualKey())) e.Handled(true);
+                });
             } catch (const hresult_error&) {
             }
         }
     }
 
     void disappeared() override {
+        stopGamepad();
         if (mediaControls_) mediaControls::stop(), mediaControls_ = false;
         releaseAllTouches();
         detachKeyboard();
@@ -712,10 +737,19 @@ private:
         rotation_ = rotation;
         winrt::Windows::Foundation::Size displayPanel{float(panelWidth), float(panelHeight)};
         if (platform::isXbox()) displayPanel = layoutXboxPanel(displayPanel, surfaceWidth, surfaceHeight);
-        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation)) {
+        bool initialPad = false;
+        if (platform::isXbox()) {
+            try {
+                initialPad = bool(readGamepad());
+            } catch (const hresult_error& e) {
+                shellLog::write("player: Xbox gamepad at startup: " + narrow(e.message()));
+            }
+        }
+        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation, initialPad)) {
             failBeforeStart("An app has already run since Megler was opened. Close Megler and open it again to play.");
             return;
         }
+        padButtons_ = initialPad ? MEGLER_PAD_CONNECTED : 0;
         playAt_ = std::chrono::steady_clock::now();
         if (auto window = session::window()) {
             window->setPanelSize(displayPanel.Width, displayPanel.Height);
@@ -851,6 +885,16 @@ private:
         add(column, menuStatus_);
         auto resume = primaryButton("Resume", glyphs::play, [this] { showMenu(false); });
         add(column, resume);
+        if (platform::isXbox()) {
+            auto inputMode = primaryButton("Switch input mode", glyphs::settings, [this] {
+                gamepadMode_ = !gamepadMode_;
+                gamepadModeOverride_ = true;
+                showMenu(false);
+                pollGamepad();
+            }, p.fill);
+            inputMode.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
+            add(column, inputMode);
+        }
         // An app's own package: its own settings, and its folders (SettingsScreen.cpp).
         if (appPackage::isSingleApp()) {
             auto settings = primaryButton("Settings", glyphs::settings, [this] { showSettings(true); }, p.fill);
@@ -860,8 +904,9 @@ private:
         auto quitButton = primaryButton("Quit", glyphs::close, [this] { quit(); }, p.fill);
         quitButton.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
         add(column, quitButton);
-        auto hint = text("Three quick taps in the top left corner open this menu. Back goes to the app.", font::caption,
-                         weightNormal(), p.tertiaryLabel);
+        auto hint = text(platform::isXbox() ? "Press View + Menu to open this menu." :
+                         "Three quick taps in the top left corner open this menu. Back goes to the app.",
+                         font::caption, weightNormal(), p.tertiaryLabel);
         hint.TextAlignment(TextAlignment::Center);
         hint.Margin(ThicknessHelper::FromLengths(0, 14, 0, 0));
         add(column, hint);
@@ -884,6 +929,7 @@ private:
             if (keyboardWanted_ || keyboardUp_) putKeyboardAway(true);
         }
         setVisible(menuOverlay_, show);
+        if (show) setGamepadActive(false);
         shellLog::write(show ? "player: menu opened" : "player: menu closed");
     }
 
@@ -1713,10 +1759,122 @@ private:
         session::keyboardHeight(pixels);
     }
 
+    static bool isGamepadKey(winrt::Windows::System::VirtualKey key) {
+        using winrt::Windows::System::VirtualKey;
+        return key >= VirtualKey::GamepadA && key <= VirtualKey::GamepadRightThumbstickLeft;
+    }
+
+    winrt::Windows::Gaming::Input::Gamepad readGamepad() {
+        using winrt::Windows::Gaming::Input::Gamepad;
+        const auto pads = Gamepad::Gamepads();
+        for (const auto& pad : pads) {
+            if (pad == gamepad_) return gamepad_;
+        }
+        gamepad_ = pads.Size() ? pads.GetAt(0) : Gamepad{nullptr};
+        return gamepad_;
+    }
+
+    void setGamepadActive(bool active) {
+        if (padActive_ == active) return;
+        padActive_ = active;
+        if (active) releaseAllTouches();
+        if (platform::deviceFamily() == "Windows.Xbox") {
+            using winrt::Windows::UI::Xaml::Application;
+            using winrt::Windows::UI::Xaml::ApplicationRequiresPointerMode;
+            try {
+                Application::Current().RequiresPointerMode(active ? ApplicationRequiresPointerMode::WhenRequested
+                                                                   : ApplicationRequiresPointerMode::Auto);
+            } catch (const hresult_error& e) {
+                shellLog::write("player: Xbox mouse mode: " + narrow(e.message()));
+            }
+            auto core = Window::Current().CoreWindow();
+            try {
+                if (active) {
+                    savedCursor_ = core.PointerCursor();
+                    core.PointerCursor(nullptr);
+                    cursorHidden_ = true;
+                } else if (cursorHidden_) {
+                    core.PointerCursor(savedCursor_);
+                    cursorHidden_ = false;
+                    savedCursor_ = nullptr;
+                }
+            } catch (const hresult_error&) {
+                // Touch forwarding is also gated below if the Xbox cannot change the cursor.
+            }
+        }
+    }
+
+    void sendGamepad(unsigned buttons, const std::array<float, 6>& axes) {
+        if (padButtons_ == buttons && padAxes_ == axes) return;
+        padButtons_ = buttons;
+        padAxes_ = axes;
+        session::gamepad(buttons, axes);
+    }
+
+    static float stickAxis(double value) {
+        constexpr double deadZone = 0.12;
+        const double magnitude = std::abs(value);
+        if (magnitude <= deadZone) return 0;
+        const double scaled = (magnitude - deadZone) / (1 - deadZone);
+        return static_cast<float>(std::copysign(std::round(scaled * 1000) / 1000, value));
+    }
+
+    void pollGamepad() {
+        if (!platform::isXbox()) return;
+        try {
+            const auto pad = readGamepad();
+            if (!running_ || !session::inputForeground() || !pad) {
+                setGamepadActive(false);
+                if (running_) sendGamepad(pad ? MEGLER_PAD_CONNECTED : 0, {});
+                chordHeld_ = false;
+                return;
+            }
+            const auto reading = pad.GetCurrentReading();
+            // Windows.Gaming.Input uses the public Megler button layout for these 14 buttons.
+            unsigned buttons = static_cast<unsigned>(reading.Buttons) & (MEGLER_PAD_CONNECTED - 1);
+            constexpr unsigned chord = MEGLER_PAD_VIEW | MEGLER_PAD_MENU;
+            if ((buttons & chord) == chord && !chordHeld_) {
+                chordHeld_ = true;
+                if (!busyUp_ && !settingsShown_) showMenu(!menuShown_);
+            }
+            if (!(buttons & chord)) chordHeld_ = false;
+            if (chordHeld_) buttons &= ~chord;
+
+            if (!gamepadModeOverride_ && session::gamepadRequested()) gamepadMode_ = true;
+            const bool active = gamepadMode_ && !busyUp_ && !menuShown_ && !settingsShown_ && !keyboardWanted_ && !keyboardUp_;
+            setGamepadActive(active);
+            if (!active) {
+                sendGamepad(MEGLER_PAD_CONNECTED, {});
+                return;
+            }
+            sendGamepad(buttons | MEGLER_PAD_CONNECTED,
+                        {stickAxis(reading.LeftThumbstickX), stickAxis(-reading.LeftThumbstickY),
+                         stickAxis(reading.RightThumbstickX), stickAxis(-reading.RightThumbstickY),
+                         static_cast<float>(reading.LeftTrigger), static_cast<float>(reading.RightTrigger)});
+        } catch (const hresult_error& e) {
+            setGamepadActive(false);
+            if (running_) sendGamepad(0, {});
+            if (!padErrorSaid_) shellLog::write("player: Xbox gamepad: " + narrow(e.message()));
+            padErrorSaid_ = true;
+        }
+    }
+
+    void stopGamepad() {
+        if (!padTimer_) return;
+        padTimer_.Stop();
+        padTimer_ = nullptr;
+        setGamepadActive(false);
+        if (running_) sendGamepad(0, {});
+    }
+
     // MARK: Touches
 
     void wireTouches() {
         touchLayer_.PointerPressed([this](auto&&, PointerRoutedEventArgs const& e) {
+            if (padActive_) {
+                e.Handled(true);
+                return;
+            }
             auto point = e.GetCurrentPoint(touchLayer_);
             const Point position = point.Position();
             noteCornerTap(position);
@@ -1825,7 +1983,14 @@ private:
     Button endPrimary_{nullptr};
     Button endSecondary_{nullptr};
     Button endReport_{nullptr};
-    winrt::event_token keyToken_{};
+    winrt::event_token keyToken_{}, keyUpToken_{};
+    DispatcherTimer padTimer_{nullptr};
+    winrt::Windows::Gaming::Input::Gamepad gamepad_{nullptr};
+    winrt::Windows::UI::Core::CoreCursor savedCursor_{nullptr};
+    std::array<float, 6> padAxes_{};
+    unsigned padButtons_ = 0;
+    bool gamepadModeOverride_ = false;
+    bool gamepadMode_ = false, padActive_ = false, chordHeld_ = false, cursorHidden_ = false, padErrorSaid_ = false;
 
     bool started_ = false;
     bool running_ = false;

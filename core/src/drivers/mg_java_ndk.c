@@ -315,6 +315,16 @@ static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
 
 static void *vw_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(((view_surface *)p)->gl, width, height); }
 
+#if MG_MOBILE_GRAPHICS
+static bool vw_egl_swap(void *p)
+{
+    view_surface *s = (view_surface *)p;
+    int width, height;
+    if (!vw_valid(&s->w->base)) {
+        mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
+                     "EGL_BAD_NATIVE_WINDOW, as on Android");
+        return false;
+#else
 static i32 vw_egl_swap(void *p)
 {
     enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
@@ -324,6 +334,7 @@ static i32 vw_egl_swap(void *p)
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
         return EGL_BAD_NATIVE_WINDOW;
+#endif
     }
     egl_size(&s->w->base, &width, &height);
     if (s->w->texture) {
@@ -333,6 +344,29 @@ static i32 vw_egl_swap(void *p)
          * and the texture is told (meglerGpuFrame). Else, or where the shell refuses, the frame is read back for it as before.
          */
         mg_jvalue ret;
+#if MG_MOBILE_GRAPHICS
+        int id = 0, fw, fh;
+        const void *rgba;
+        memset(&ret, 0, sizeof(ret));
+        if (mg_java_gfx_textures()) {
+            if (mg_dvm_call_virtual(s->w->texture, "meglerGpuId", "()I", NULL, &ret)) id = ret.i;
+            else mg_dvm_clear_pending();
+        }
+        if (mg_java_gl_window_swap_texture(s->gl, width, height, id)) {
+            mg_jvalue args[3];
+            int gw = 0, gh = 0;
+            mg_java_gl_window_handle(s->gl, &gw, &gh);
+            args[0].i = id;
+            args[1].i = gw;
+            args[2].i = gh;
+            if (!mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) mg_dvm_clear_pending();
+            return true;
+        }
+        /* (The frame read back is kept apart from the surface, which the swap may have replaced by one of a new size.) */
+        rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
+        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
+        return true;
+#else
         int id = 0;
         i32 error;
         mg_java_gl_window_frame frame;
@@ -354,6 +388,7 @@ static i32 vw_egl_swap(void *p)
             return 0;
         }
         return vw_valid(&s->w->base) ? EGL_BAD_SURFACE : EGL_BAD_NATIVE_WINDOW;
+#endif
     }
     {
         /* The shell shows the part the app asked to draw in (ANativeWindow_setBuffersGeometry), scaled to the view. */
@@ -361,7 +396,12 @@ static i32 vw_egl_swap(void *p)
         mg_nwindow_buffer_size(&s->w->base, &bw, &bh);
         mg_java_gl_window_content(s->gl, egl_view_size() ? bw : 0, egl_view_size() ? bh : 0);
     }
+#if MG_MOBILE_GRAPHICS
+    mg_java_gl_window_swap(s->gl, width, height);
+    return true;
+#else
     return mg_java_gl_window_swap(s->gl, width, height, 0, NULL);
+#endif
 }
 
 static void vw_egl_destroy(void *p)
@@ -673,10 +713,12 @@ static bool vw_compose(mg_nwindow *b, const mg_nwindow_layer *layers, int n, int
     h.width = width;
     h.height = height;
     ok = h.id > 0 && mg_egl_ahb_compose(&w->gpu, width, height, layers, n, vw_hand, &h) && h.taken;
+#if !MG_MOBILE_GRAPHICS
     if (w->gpu_share.mutex_failed) {
         mg_egl_ahb_compose_end(&w->gpu);
         memset(&w->gpu_share, 0, sizeof(w->gpu_share));
     }
+#endif
     if (ok) {
         memset(args, 0, sizeof(args));
         args[0].i = width;
@@ -1201,6 +1243,18 @@ static void IQ_nativeTouch(mg_jcall *c)
 
 static void IQ_nativeKey(mg_jcall *c) { mg_input_queue_key((mg_input_queue *)(intptr_t)c->args[0].j, c->args[1].i, c->args[2].z); }
 
+static void IQ_nativeGamepadKey(mg_jcall *c)
+{
+    mg_input_queue_gamepad_key((mg_input_queue *)(intptr_t)c->args[0].j, c->args[1].i, c->args[2].z);
+}
+
+static void IQ_nativeGamepadMotion(mg_jcall *c)
+{
+    float axes[8];
+    for (size_t i = 0; i < MG_COUNT(axes); ++i) axes[i] = c->args[1 + i].f;
+    mg_input_queue_gamepad_motion((mg_input_queue *)(intptr_t)c->args[0].j, axes);
+}
+
 #define NA(name, sig, fn) { "android/app/NativeActivity", name, sig, fn }
 
 static const mg_jhle k_natives[] = {
@@ -1227,6 +1281,8 @@ static const mg_jhle k_natives[] = {
     { "android/view/InputQueue", "nativeDispose", "(J)V", IQ_nativeDispose },
     { "android/view/InputQueue", "nativeTouch", "(JIIFF)V", IQ_nativeTouch },
     { "android/view/InputQueue", "nativeKey", "(JIZ)V", IQ_nativeKey },
+    { "android/view/InputQueue", "nativeGamepadKey", "(JIZ)V", IQ_nativeGamepadKey },
+    { "android/view/InputQueue", "nativeGamepadMotion", "(JFFFFFFFF)V", IQ_nativeGamepadMotion },
     { NULL, NULL, NULL, NULL },
 };
 

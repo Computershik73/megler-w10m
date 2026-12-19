@@ -31,6 +31,9 @@ typedef struct mg_driver {
      * where the driver looks for it itself (the Java driver's main loop, at its next poll).
      */
     void (*resize)(void);
+    void (*gamepad_key)(int android_keycode, bool down);
+    void (*gamepad_motion)(const float axes[8]);
+    void (*gamepad_connection)(bool connected);
 } mg_driver;
 
 const mg_driver *mg_driver_find(const char *engine);

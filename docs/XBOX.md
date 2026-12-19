@@ -131,13 +131,13 @@ cookies' names (never their values), each refusal, each install.
 
 ## What else an Xbox has otherwise
 
-- **Input.** An app on an Xbox is in mouse mode unless it asks otherwise: the
-  gamepad's stick moves a pointer and A presses. Megler asks nothing, so the
-  library is used with the pointer, and the player takes a pointer's presses
-  as touches, as it takes a mouse's on a PC: an Android app is tapped with A,
-  and B is Back. A game's own gamepad input (Android's `InputDevice`, key and
-  motion events of a controller) is not there yet. (DesktopMode's notes say an
-  Xbox gives its mouse APIs only to an app signed as Microsoft's.)
+- **Input.** The library and touch apps use mouse mode. The left stick moves the
+  pointer, A taps, and B goes Back. If an APK declares `android.hardware.gamepad`,
+  the player starts in gamepad mode and gives the Android app the first connected
+  controller's buttons, D-pad, both sticks and triggers. Press **View + Menu** to
+  open Megler's menu and select **Switch input mode**. This also works for games
+  that support a controller without declaring it in the APK. The menu and
+  on-screen keyboard restore pointer interaction while they are open.
 - **The screen.** A XAML app on an Xbox is drawn at 200 percent on 1920 by
   1080: 960 by 540 of its pixels, within the television's safe area (the
   library: `UseVisible`), the player on the whole of it. The phone-shaped
@@ -290,10 +290,27 @@ also needs its `z-1.dll` and the x64 retail UWP Visual C++ runtime
 Include the compatible `dxil.dll` validator and `dxcompiler.dll` if required by
 the build.
 
-Build Mesa-UWP with Gallium `d3d12`, EGL and GLES2 enabled. The
+Build Mesa-UWP with Gallium `d3d12`, EGL and GLES2 enabled. For 26.2.2, apply
+[the windowless EGL pbuffer patch](../drivers/mesa-xbox/0001-egl-windowless-pbuffers.patch)
+in the Mesa source checkout before building. EGL pbuffers in the UWP build
+then use offscreen Gallium resources. The original driver tries to create
+a hidden Win32 window through a stub that always returns a null handle.
+
+The
 [NXbox Mesa workflow](https://github.com/Sebas365/NXbox-en-uwp/blob/main/.github/workflows/mesa-uwp.yml)
 is a reference for the Series X D3D12 and worker-context fixes. An archive
 containing only its desktop OpenGL entry points is insufficient for Megler.
+
+| x64 graphics driver | OpenGL ES versions |
+| --- | --- |
+| ANGLE over Direct3D 11 | ES 2.0 and ES 3.0. ES 3.0 requires Direct3D feature level 10_1 or higher. |
+| Mesa-UWP 26.2.2 over Direct3D 12 | ES 2.0, 3.0, and 3.1 context requests succeeded on Windows. ES 3.2 context creation failed. |
+
+For a native x86_64 APK that requires OpenGL ES 3.1, select Mesa D3D12.
+The ARM64 translator also uses the selected driver for EGL and GLES calls
+it forwards. The Mesa ES 3.1 checks ran on Windows x64. Console validation
+is still pending.
+
 
 ANGLE remains the default. In Settings, Graphics, select Mesa D3D12
 (experimental) and restart Megler if graphics were already initialized.

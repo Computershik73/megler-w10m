@@ -138,6 +138,8 @@
 // One GfxHost serves the process: shared().
 #pragma once
 
+#include "megler_graphics_config.h"
+
 #include "megler.h"
 
 #include <cstdint>
@@ -180,7 +182,9 @@ public:
     /// For a test: the graphics processor's device is taken as lost from
     /// now on, as if Direct3D had said DXGI_ERROR_DEVICE_REMOVED.
     void loseDevice();
+#if !MG_MOBILE_GRAPHICS
     void reportDeviceLoss(HRESULT reason);
+#endif
     /// The flag gfx-profile: every call timed, the drawing flushed after each one, and the calls by their time in the log
     /// every five seconds (GfxHost.cpp, "The calls profiled"). The drawing is slower meanwhile.
     void setProfiling(bool on);
@@ -207,10 +211,16 @@ public:
         /// target; it keeps the last picture, of which only the changed part
         /// is drawn again. Null: there is none, and the picture goes through
         /// the memory.
+#if MG_MOBILE_GRAPHICS
+        ID3D11Texture2D* (*target)(void* user, int width, int height) = nullptr;
+        /// What was drawn into it is to be shown now.
+        void (*show)(void* user) = nullptr;
+#else
         /// A non-null result carries one reference for the caller.
         ID3D11Texture2D* (*target)(void* user, int width, int height) = nullptr;
         /// Show the completed drawing only while its texture is still the active target.
         void (*show)(void* user, ID3D11Texture2D* texture) = nullptr;
+#endif
         /// The swap chain's back buffer itself, width x height and the same
         /// way up as the target, for the picture to be drawn straight into
         /// with no copy of the whole of it at every frame. Null: not now (the
@@ -261,8 +271,12 @@ public:
     /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
     /// texture of Mesa's ring that comes again is otherwise drawn from as it is. Before the first frame.
     void setCopyFrames(bool copy);
+#if MG_MOBILE_GRAPHICS
+    void setXboxSharedFrames(bool) {}
+#else
     /// Require a confirmed handoff for shared GL textures when running on Xbox. Before the first frame.
     void setXboxSharedFrames(bool xbox);
+#endif
 
     /// A folder with Android's own fonts in it (Roboto-Regular.ttf and the
     /// rest of Android 9's /system/fonts that its named families are made

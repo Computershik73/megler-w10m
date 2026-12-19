@@ -2470,6 +2470,20 @@ MEGLER_API bool megler_probe_breakpoints(char *out, size_t size);
 MEGLER_API void megler_touch(int phase, int pointer_id, float x, float y);
 /* An Android key code (AKEYCODE_BACK is 4), pressed or released. */
 MEGLER_API void megler_key(int android_keycode, bool down);
+
+/* One Xbox-compatible controller. Low bits are the buttons below; zero with no axes clears all held input.
+ * Before megler_run only the connection bit is kept. Send snapshots from a single host input thread. */
+enum megler_gamepad_button {
+    MEGLER_PAD_MENU = 1u << 0, MEGLER_PAD_VIEW = 1u << 1,
+    MEGLER_PAD_A = 1u << 2, MEGLER_PAD_B = 1u << 3, MEGLER_PAD_X = 1u << 4, MEGLER_PAD_Y = 1u << 5,
+    MEGLER_PAD_UP = 1u << 6, MEGLER_PAD_DOWN = 1u << 7, MEGLER_PAD_LEFT = 1u << 8, MEGLER_PAD_RIGHT = 1u << 9,
+    MEGLER_PAD_LB = 1u << 10, MEGLER_PAD_RB = 1u << 11, MEGLER_PAD_LS = 1u << 12, MEGLER_PAD_RS = 1u << 13,
+    MEGLER_PAD_CONNECTED = 1u << 14
+};
+/* Stick/hat axes follow Android's convention (down is positive). Triggers range from 0 to 1. */
+MEGLER_API void megler_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+typedef void (MEGLER_CB *megler_gamepad_request_fn)(void);
+MEGLER_API void megler_set_gamepad_request_host(megler_gamepad_request_fn notify);
 /*
  * The phone's Back key for a Java app, pressed and released, and what the app did with it, waited for at most max_ms:
  *   MEGLER_BACK_TAKEN  the app took it: a page or a dialog went, it changed what it shows, or it showed nothing new within

@@ -243,6 +243,7 @@ public final class AppRunner {
     /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting */
     private static void deliver(int[] ev) {
         int n = ev[0];
+        int gamepadAxes = 1 + 6 * n;
         for (int k = 0; k < n; k++) {
             int phase = ev[1 + 4 * k], id = ev[2 + 4 * k];
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
@@ -252,6 +253,22 @@ public final class AppRunner {
                 if (phase == 7) { InputMethods.deliverPending(); continue; }
                 if (phase == 8) { applyInsets(); continue; }
                 if (phase == 9) { Web.deliver(); continue; }
+                if (phase == 14) {
+                    long t = SystemClock.uptimeMillis();
+                    ViewRootDispatch.key(new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
+                            id, 0, 0, android.view.InputDevice.MEGLER_GAMEPAD_ID, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+                    continue;
+                }
+                if (phase == 15) {
+                    final int end = gamepadAxes + android.view.InputDevice.MEGLER_GAMEPAD_AXES.length;
+                    if (end <= ev.length) ViewRoot.dispatchGeneric(MotionEvent.meglerGamepad(ev, gamepadAxes, SystemClock.uptimeMillis()));
+                    gamepadAxes = end;
+                    continue;
+                }
+                if (phase == 16) {
+                    android.hardware.input.InputManager.meglerGamepadChanged(id != 0);
+                    continue;
+                }
                 if (phase == 4) {
                     long t = SystemClock.uptimeMillis();
                     KeyEvent ke = new KeyEvent(t, t, ev[3 + 4 * k] != 0 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, id, 0);

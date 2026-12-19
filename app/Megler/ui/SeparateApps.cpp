@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "shell/Arm64Runtime.h"
 
 #include "ui/SeparateApps.h"
 
@@ -481,9 +482,9 @@ void run(Job& job, int number, int total) {
             entry = readPicked(job);
             package = entry.report.package;
             job.package = package;
-            if (!entry.report.ready()) {
+            if (!arm64Runtime::canPackage(entry)) {
                 const std::string kept = keepCopy(job, package);
-                setStep(package, "It can't run here: " + entry.report.status() + (kept.empty() ? " It is kept in the library." : " (" + kept + ")"));
+                setStep(package, "It can't run here: " + arm64Runtime::packagingProblem(entry) + (kept.empty() ? " It is kept in the library." : " (" + kept + ")"));
                 return;
             }
             std::lock_guard<std::mutex> lock(gMutex);
@@ -517,8 +518,8 @@ void run(Job& job, int number, int total) {
             }
             package = entry.report.package;
             job.package = package;
-            if (!entry.analysed || !entry.report.ready()) {
-                setStep(package, "It can't run here: " + entry.report.status());
+            if (!entry.analysed || !arm64Runtime::canPackage(entry)) {
+                setStep(package, "It can't run here: " + arm64Runtime::packagingProblem(entry));
                 return;
             }
         }
@@ -1146,7 +1147,7 @@ std::vector<std::string> outdatedIds() {
     const auto entries = Library::instance().entries();
     std::lock_guard<std::mutex> lock(gMutex);
     for (const auto& e : entries) {
-        if (e.report.package.empty() || !e.report.ready()) continue;
+        if (e.report.package.empty() || !arm64Runtime::canPackage(e)) continue;
         const Status s = statusLocked(e.report.package);
         if (s.installed == Installed::yes && s.outdated && !s.queued) ids.push_back(e.id);
     }

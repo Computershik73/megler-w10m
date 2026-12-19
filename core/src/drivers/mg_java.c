@@ -71,7 +71,7 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_GAMEPAD_KEY = 14, EV_GAMEPAD_MOTION = 15, EV_GAMEPAD_CONNECTION = 16 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -112,6 +112,7 @@ static struct {
     char *apk_path[MAX_APKS];
     mg_lock lock;
     i32 events[MAX_EVENTS * 4];
+    i32 gamepad_axes[MAX_EVENTS][8];
     u64 event_ms[MAX_EVENTS];
     int nevents;
     volatile i32 stop, exited, ended;
@@ -921,7 +922,8 @@ static void surface_news(void)
 
 /*
  * pollInput(): what has happened since the last call, as int[1 + 6n] --
- * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words. Called by the main
+ * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words.
+ * If there are joystick events, their axes follow at 1 + 6n, eight words per joystick event. Called by the main
  * loop between messages, so this is also where a stop asked from outside
  * reaches the app: every activity is finished, on the thread they live on.
  * And where news of the battery, the network and the surface does.
@@ -941,7 +943,10 @@ N(Native_pollInput)
     mg_lock_acquire(&J.lock);
     n = J.nevents;
     if (n) {
-        a = mg_dvm_new_array("[I", 1 + 6 * n);
+        int motions = 0;
+        for (int i = 0; i < n; ++i)
+            if (J.events[4 * i] == EV_GAMEPAD_MOTION) ++motions;
+        a = mg_dvm_new_array("[I", 1 + 6 * n + 8 * motions);
         if (a) {
             i32 *v = (i32 *)a->u.arr.data;
             v[0] = n;
@@ -949,6 +954,12 @@ N(Native_pollInput)
             for (int i = 0; i < n; i++) {
                 v[1 + 4 * n + 2 * i] = (i32)(u32)J.event_ms[i];
                 v[2 + 4 * n + 2 * i] = (i32)(J.event_ms[i] >> 32);
+            }
+            int axes = 1 + 6 * n;
+            for (int i = 0; i < n; ++i) {
+                if (J.events[4 * i] != EV_GAMEPAD_MOTION) continue;
+                memcpy(v + axes, J.gamepad_axes[i], sizeof(J.gamepad_axes[i]));
+                axes += 8;
             }
             J.nevents = 0;
         }
@@ -959,6 +970,12 @@ N(Native_pollInput)
 }
 
 /* The clipboard is the app's own until the shell has one to offer. */
+N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_connected(); }
+N(Native_requestGamepad) {
+    mg_run_gamepad_request();
+    c->ret.z = mg_run_gamepad_connected();
+}
+
 N(Native_setClipboard) { J.clipboard = c->args[0].l; }
 N(Native_getClipboard) { c->ret.l = J.clipboard; }
 
@@ -2055,6 +2072,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "displayRotation", NULL, Native_displayRotation },
     { "megler/Native", "setContentView", NULL, Native_nothing },
     { "megler/Native", "pollInput", NULL, Native_pollInput },
+    { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
+    { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
     { "megler/Native", "pollText", NULL, Native_pollText },
     { "megler/Native", "pollPhone", NULL, Native_pollPhone },
     { "megler/Native", "showKeyboard", NULL, Native_showKeyboard },
@@ -3902,9 +3921,12 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     return J.main != NULL;
 }
 
-static void push_event(int phase, int id, i32 x, i32 y)
+static void push_input(int phase, int id, i32 x, i32 y, const float *axes)
 {
     mg_lock_acquire(&J.lock);
+    if (phase == EV_GAMEPAD_MOTION && J.nevents && J.events[4 * (J.nevents - 1)] == EV_GAMEPAD_MOTION) {
+        --J.nevents; /* Coalesce successive joystick samples while the main thread is busy. */
+    }
     if (J.nevents == MAX_EVENTS && phase == EV_MOVE) {
         /* A full queue means the main thread is busy: a move can be lost, what ends a gesture cannot. */
         mg_lock_release(&J.lock);
@@ -3913,6 +3935,7 @@ static void push_event(int phase, int id, i32 x, i32 y)
     if (J.nevents == MAX_EVENTS) {
         memmove(J.events, J.events + 4, sizeof(i32) * 4 * (MAX_EVENTS - 1));
         memmove(J.event_ms, J.event_ms + 1, sizeof(J.event_ms[0]) * (MAX_EVENTS - 1));
+        memmove(J.gamepad_axes, J.gamepad_axes + 1, sizeof(J.gamepad_axes[0]) * (MAX_EVENTS - 1));
         J.nevents--;
     }
     J.event_ms[J.nevents] = mg_time_monotonic_ns() / 1000000u;
@@ -3920,9 +3943,17 @@ static void push_event(int phase, int id, i32 x, i32 y)
     J.events[4 * J.nevents + 1] = id;
     J.events[4 * J.nevents + 2] = x;
     J.events[4 * J.nevents + 3] = y;
+    if (axes) {
+        for (int i = 0; i < 8; ++i) J.gamepad_axes[J.nevents][i] = bits_of(axes[i]);
+    }
     J.nevents++;
     mg_lock_release(&J.lock);
 }
+
+static void push_event(int phase, int id, i32 x, i32 y) { push_input(phase, id, x, y, NULL); }
+static void java_gamepad_key(int code, bool down) { push_event(EV_GAMEPAD_KEY, code, down, 0); }
+static void java_gamepad_motion(const float axes[8]) { push_input(EV_GAMEPAD_MOTION, 0, 0, 0, axes); }
+static void java_gamepad_connection(bool connected) { push_event(EV_GAMEPAD_CONNECTION, connected, 0, 0); }
 
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
@@ -4204,4 +4235,7 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
     return verdict;
 }
 
-const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL };
+const mg_driver mg_driver_java = {
+    "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL,
+    java_gamepad_key, java_gamepad_motion, java_gamepad_connection,
+};

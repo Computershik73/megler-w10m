@@ -215,8 +215,12 @@ static void na_set_focused(bool focused) { request(focused ? REQ_FOCUS : REQ_BLU
 static void na_stop(void) { request(REQ_STOP); }
 static void na_resize(void) { request(REQ_RESIZE); }
 
+static void na_gamepad_key(int code, bool down) { mg_input_queue_gamepad_key(N.queue, code, down); }
+static void na_gamepad_motion(const float axes[8]) { mg_input_queue_gamepad_motion(N.queue, axes); }
+
 const mg_driver mg_driver_native_activity = {
     "native-activity", na_start, na_touch, na_key, na_set_paused, na_set_focused, na_stop, NULL, na_resize,
+    na_gamepad_key, na_gamepad_motion, NULL,
 };
 
 /* ------------------------------------------- what the app calls back with

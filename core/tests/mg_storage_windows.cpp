@@ -65,6 +65,7 @@ bool append(const std::wstring&, std::string_view) { return false; }
 } // namespace files
 
 namespace platform {
+bool isXbox() { return false; }
 const std::wstring& localStateDirectory() {
     static const std::wstring none;
     return none;
