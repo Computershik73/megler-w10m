@@ -5,8 +5,8 @@
 Installs MeglerIpcA and MeglerIpcB through the phone's Device Portal, starts B (which starts A out of sight through A's app
 service and measures the ways between them), waits (90 s), ends both, and prints what each wrote in its LocalState\\probe.log.
 
---no-install: the packages are on the phone already, installed another way (packages go to the phone over MTP, Megler
-installing them from Pictures\\Megler); the portal then only starts B, ends both and reads their logs.
+--no-install: the packages are on the phone already, installed another way (the owner's rule: packages go to the phone over
+MTP, not by the portal's upload); the portal then only starts B, ends both and reads their logs.
 """
 import argparse
 import os
