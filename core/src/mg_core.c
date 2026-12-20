@@ -407,11 +407,10 @@ static bool exit_contained(mg_fault *f, int status, const char *how)
 }
 #endif
 
+static bool fault_unrepaired(mg_fault *f, mg_addr pc);
+
 static MG_HOSTCB bool on_fault(mg_fault *f)
 {
-    const char *lib = NULL, *sym;
-    const void *sym_addr = NULL, *base = NULL;
-    char report[4000];
     mg_addr pc = f->regs ? MG_CODE_ADDR(f->regs[MG_REG_PC]) : 0;
     /*
      * A page of a library's code or read-only data not filled yet, or not given its access in this copy yet (ld/mg_ld_text.c):
@@ -618,7 +617,19 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     if (f->kind == MG_FAULT_ILLEGAL && f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_signal_illegal(f))
         return true;
 #endif
-    /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
+    return fault_unrepaired(f, pc);
+}
+
+/*
+ * Not one of ours to repair. Said where it was, in the guest's terms, before the process goes -- or the thread contained.
+ * A function of its own, never inlined: its report's 4 KB were on the stack of every fault on_fault repaired, and on Windows
+ * a fault is handled on the faulting thread's own stack, below its sp (mg_host.h, MG_STACK_FAULT_ROOM).
+ */
+static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
+{
+    const char *lib = NULL, *sym;
+    const void *sym_addr = NULL, *base = NULL;
+    char report[4000];
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */
     if (f->regs) {
