@@ -9354,6 +9354,49 @@ static void test_audio_queue_max(void)
 }
 
 /*
+ * The mixer's limiter (mg_audio_limit): a mix within full scale passes as it is -- a song mastered near full scale had its
+ * peaks over 0.9 bent and the gain stepping at every 10 ms chunk (Spotify on 0.1.0.952: a buzz, "as if too loud") -- and a
+ * mix past it (voices summed) is brought under full scale with no step between neighbouring frames, a chunk's edge included.
+ */
+static void test_audio_limit(void)
+{
+    static float mix[2 * MG_AUDIO_CHUNK];
+    static i16 out[3][2 * MG_AUDIO_CHUNK];
+    float gain = 1.0f;
+    int i, k, worst = 0, step = 0, prev = 0, top = 0;
+    say("the mixer's limiter: a mix within full scale as it is, one past it brought down without steps");
+    for (i = 0; i < MG_AUDIO_CHUNK; i++)
+        mix[2 * i] = mix[2 * i + 1] = 0.97f * sinf(2.0f * 3.14159265f * 1000.0f * (float)i / (float)MG_AUDIO_RATE);
+    for (k = 0; k < 3; k++) {
+        mg_audio_limit(mix, out[k], MG_AUDIO_CHUNK, &gain);
+        for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) {
+            int d = out[k][i] - (i32)(mix[i] * 32767.0f);
+            if (d < 0) d = -d;
+            if (d > worst) worst = d;
+        }
+    }
+    say("  a song's peak at 0.97: at most %d off, the gain %.3f", worst, (double)gain);
+    CHECK(worst <= 1);
+    CHECK(gain == 1.0f);
+    gain = 1.0f;
+    for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) mix[i] = 1.6f;
+    for (k = 0; k < 3; k++) {
+        mg_audio_limit(mix, out[k], MG_AUDIO_CHUNK, &gain);
+        for (i = 0; i < MG_AUDIO_CHUNK; i++) {
+            const int v = out[k][2 * i], d = v > prev ? v - prev : prev - v;
+            if ((k || i) && d > step) step = d;
+            if (v > top) top = v;
+            prev = v;
+        }
+    }
+    say("  two voices summed to 1.6: the largest step between frames %d, the top %d, the gain %.3f", step, top, (double)gain);
+    CHECK(step <= 64);
+    CHECK(top <= 32767 && top >= 32000);
+    CHECK(gain > 0.62f && gain < 0.63f);
+}
+
+
+/*
  * Whether the app is heard (mg_audio_heard_within): the mixer says of each chunk whether a sample of it is not zero in the
  * output's 16 bits. A voice that plays silence is not heard, one that plays a tone is, and no more a moment after its last
  * buffer. The Java driver's sampler rests by it while an app in the background is silent, and the shell stops its output
@@ -15458,6 +15501,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("thermal", test_thermal());
     GROUP("audio_callback_stack", test_audio_callback_stack());
     GROUP("audio_queue_max", test_audio_queue_max());
+    GROUP("audio_limit", test_audio_limit());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());

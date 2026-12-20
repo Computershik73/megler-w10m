@@ -47,6 +47,9 @@ void mg_audio_stream_gain(int stream, float gain);
 /* The voice's stream, and a stream's gain now (for the log). */
 int mg_voice_stream(const mg_voice *v);
 float mg_audio_stream_gain_of(int stream);
+/* The mix, `frames` frames of stereo floats, to 16 bits through the mixer's limiter: brought down only where it goes past
+   full scale, the gain moving smoothly across the chunk from `*gain` (the last chunk's, 1 at first), which it updates. */
+void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain);
 /* The rate its frames are played at from now on: SoundPool's playback rate. */
 void mg_voice_set_rate(mg_voice *v, int rate);
 void mg_voice_set_done(mg_voice *v, mg_voice_done_fn fn, void *user);
