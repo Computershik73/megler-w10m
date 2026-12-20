@@ -283,8 +283,9 @@ static void config_drc_made(mg_xaac *x)
     x->drc_in = x->drc_out = NULL;
     x->drc_present = false;
     if (!drc_payloads(x, sizes, ptrs, &num_config_ext, &num_elements)) return;
+    /* (More channels than the DRC decoder is built for, MG_XAAC_DRC_CHANNELS, it refuses, non-fatally: no DRC then.) */
     if (fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_SAMP_FREQ, &x->rate)) ||
-        fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &x->channels)) ||
+        drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &x->channels) != IA_NO_ERROR ||
         fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_PCM_WDSZ, &x->wordsize)))
         return;
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_EFFECT_TYPE, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_EFFECT_TYPE, &v);

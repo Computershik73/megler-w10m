@@ -30,3 +30,6 @@ has any:
   fit fails INIT_PROCESS with IA_DRC_DEC_API_FATAL_MEM_ALLOC; libxaac wrote past the memory instead, whose
   PERSIST_MEM_SIZE is an estimate (three DRC sets of 16 gain elements each, an EQ set and their band buffers go past
   its share).
+- Its channels: MAX_CHANNEL_COUNT (impd_drc_common.h) and EQ_CHANNEL_COUNT_MAX (impd_drc_eq.h) are
+  MG_XAAC_DRC_CHANNELS where that is defined, 2 by `core/src/xaac/mg_xaac_config.h`, 8 as in libxaac elsewhere. Its
+  memory is sized by them; DRC is applied to USAC alone, which libxaac decodes with 2 channels at most.

@@ -32,7 +32,12 @@ extern "C" {
 
 #define SPEAKER_POS_COUNT_MAX (8)  // 128
 #define DOWNMIX_COEFF_COUNT_MAX 32 * 32
+/* Megler: the channels the DRC decoder is built for, as core/src/xaac/mg_xaac_config.h says. */
+#ifdef MG_XAAC_DRC_CHANNELS
+#define MAX_CHANNEL_COUNT (MG_XAAC_DRC_CHANNELS)
+#else
 #define MAX_CHANNEL_COUNT (8)  // 128
+#endif
 #define MAX_SUBBAND_CHANNEL_COUNT (128)
 #define BAND_COUNT_MAX 8
 #define SEQUENCE_COUNT_MAX 24
