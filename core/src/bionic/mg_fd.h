@@ -108,6 +108,8 @@ i64 mg_fd_shm_size(int fd);
  * A private mapping of it (mmap) is then fresh memory, with nothing to copy into it.
  */
 bool mg_fd_shm_zero(int fd);
+/* Whether it is shared memory named `name` (ashmem's name, ASHMEM_SET_NAME or ashmem_create_region's). */
+bool mg_fd_shm_named(int fd, const char *name);
 
 /* A descriptor whose object another module implements. Each call may be NULL. */
 typedef struct mg_fd_ops {

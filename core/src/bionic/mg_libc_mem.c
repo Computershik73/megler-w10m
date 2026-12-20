@@ -1294,6 +1294,26 @@ static bool pieces_wanted(size_t reserve, int prot, int flags)
     return g_pieces < 0 ? sizeof(void *) == 4 : g_pieces > 0;
 }
 
+/*
+ * And ART's main space, where the heap has a growth limit below its capacity (mg_mmap_set_heap_pieces, artvm/mg_artvm.c,
+ * "the heap's tail"): ART maps it as a new ashmem region, "dalvik-main space", MAP_PRIVATE and readable and writable, its
+ * whole capacity at once, and gives its end back as it clamps its growth limit (Heap::ClampGrowthLimit unmaps the space
+ * past the limit, as Android does for an app without largeHeap). Reserved whole, the 64 MB ART let go of stayed reserved
+ * as long as the space, which is to the end of the process: a pieced main space gives them back, a megabyte at a time.
+ * Facebook under ART (0.1.0.950, HP Elite x3) ended with the largest free stretch 7 MB and 256 MB reserved for a heap of
+ * 138 MB at its most.
+ */
+static volatile i32 g_heap_pieces;
+
+void mg_mmap_set_heap_pieces(int on) { g_heap_pieces = on ? 1 : 0; }
+
+static bool heap_pieces_wanted(int fd, bool private_shm, size_t reserve, int flags)
+{
+    if (!g_heap_pieces || !private_shm || (flags & G_MAP_FIXED) || reserve < PIECED_MIN) return false;
+    if (!(g_pieces < 0 ? sizeof(void *) == 4 : g_pieces > 0)) return false;
+    return mg_fd_shm_named(fd, "dalvik-main space");
+}
+
 /* Piece k's bytes in a pieced region of `size` bytes. */
 static size_t piece_size(size_t size, size_t k) { return size - k * PIECE < PIECE ? size - k * PIECE : PIECE; }
 static size_t piece_count(size_t size) { return (size + PIECE - 1) / PIECE; }
@@ -2898,7 +2918,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          */
         const bool searching = t_answer_refused;
         /* (A big reservation, of pieces, lasts: at the top of what is free on a 32-bit host, see mg_mem_reserve_lasting.) */
-        const bool lasting = pieces_wanted(reserve, prot, flags);
+        const bool lasting = pieces_wanted(reserve, prot, flags) || heap_pieces_wanted(fd, private_shm, reserve, flags);
         /* (Go's runtime's own, by the system call's place: they stay where Windows puts them, see reserve_app.) */
         const mg_addr site = mg_bionic_syscall_site();
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
