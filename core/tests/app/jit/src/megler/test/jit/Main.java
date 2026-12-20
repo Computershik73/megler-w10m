@@ -170,9 +170,11 @@ public class Main extends Activity {
         return "megler-swap-before";
     }
 
+    // (Not the constant's length: d8 folds "...".length() into a number as it builds the DEX file, and a string given as
+    // another of another length would not have it. The characters are read from the object the code is given.)
     static int swapLoop(int n) {
         int s = 0;
-        for (int i = 0; i < n; i++) s += "megler-swap-before".length() * 3 + "megler-swap-before".charAt(i % 17);
+        for (int i = 0; i < n; i++) s += "megler-swap-before".charAt(i % 17) * (i & 7);
         return s;
     }
 
@@ -348,19 +350,23 @@ public class Main extends Activity {
         step("swap", () -> {
             // The same answer from the first call (interpreted, or compiled ahead of time) as from the JIT's code later; the
             // same text built at run time never given as another; Build as the app's profile says (logged for run_jit).
+            Log.i(T, "build: " + android.os.Build.MODEL + " " + android.os.Build.VERSION.SDK_INT + " " + android.os.Build.MANUFACTURER);
             String first = swapConst();
             int loop = swapLoop(20000);
             int expected = 0;
-            for (int i = 0; i < 20000; i++) expected += first.length() * 3 + first.charAt(i % 17);
+            for (int i = 0; i < 20000; i++) expected += first.charAt(i % 17) * (i & 7);
             for (int r = 0; r < 30; r++) {
-                if (swapConst() != first || swapLoop(20000) != expected) { detail = "round " + r + " differs: " + swapConst(); return false; }
+                int again = swapLoop(20000);
+                if (swapConst() != first || again != expected) {
+                    detail = "round " + r + " differs: " + swapConst() + " " + first + " " + again + " " + expected;
+                    return false;
+                }
                 swapLate(20000, false);
                 pause();
             }
             String late = swapLate(10, true);
             String built = new StringBuilder("megler-swap-").append("before").toString();
             Log.i(T, "swap: " + first + " " + late + " " + loop + " " + expected);
-            Log.i(T, "build: " + android.os.Build.MODEL + " " + android.os.Build.VERSION.SDK_INT + " " + android.os.Build.MANUFACTURER);
             // (Compared by parts: a whole constant of this code may be one given as another.)
             if (built.length() != 18 || !built.startsWith("megler-swap") || !built.endsWith("-before")) { detail = "built " + built; return false; }
             return loop == expected && first == first.intern() && late == late.intern();
