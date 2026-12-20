@@ -686,6 +686,8 @@ struct CodecHost::Codec {
     int frameWidth = 0, frameHeight = 0, cropX = 0, cropY = 0, visibleWidth = 0, visibleHeight = 0, stride = 0;
     int askedWidth = 0, askedHeight = 0; // the app's format's (configure): the most a picture shows where the decoder says no size
     bool sizeLearned = false;           // the size taken from a picture (learnSize), said once
+    int learnedWidth = 0, learnedHeight = 0; // the last size so taken, and how many other sizes have been said since
+    int relearnedSaid = 0;
     int matrix = 0;
     bool fullRange = false;
     // Sound: what the output type says, and the channels the core is given.
@@ -1203,7 +1205,15 @@ struct CodecHost::Codec {
         if (!sizeLearned)
             shellLog::write(format("codec: %s (%s): its output type says no size; the pictures are %dx%d (the first one's %s), %dx%d of them shown",
                                    kindName(kind), name.c_str(), w, h, from, visibleWidth, visibleHeight));
+        else if ((w != learnedWidth || h != learnedHeight) && relearnedSaid++ < 50)
+            // (Each later size too, where it is another: a decoder an app keeps from clip to clip -- TikTok Lite's, flushed
+            // and fed the next clip -- learns each clip's size so, and only the first was said.)
+            shellLog::write(format("codec: %s (%s): its output type again says no size; the pictures are now %dx%d (the first one's %s), %dx%d of them "
+                                   "shown, the app having asked for %dx%d",
+                                   kindName(kind), name.c_str(), w, h, from, visibleWidth, visibleHeight, askedWidth, askedHeight));
         sizeLearned = true;
+        learnedWidth = w;
+        learnedHeight = h;
         return true;
     }
 
