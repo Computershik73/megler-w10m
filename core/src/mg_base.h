@@ -339,6 +339,29 @@ void mg_big_set_region(u32 mb, u32 from_mb);
 bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free);
 /* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
 bool mg_big_region_for_tests(u32 mb, u32 from_mb);
+/*
+ * A guest thread's stack from the threads' stacks' region (mg_base.c, "the threads' stacks' region"): [*lo, *hi), `size`
+ * rounded up to 64 KB, its lowest page reserved, the next the page that ends it (mg_mem_stack_end), the rest committed
+ * read-write; false where the region has no room for it (or there is none). mg_stack_region_give takes it back (by its
+ * lo) once no thread runs on it. mg_stack_region_set: the most the region may hold, in MB (the flag stack-region-<MB>; 256 on
+ * 32-bit ARM's Windows and Linux, 0 elsewhere, 0 none), and mg_stack_region_size says it. mg_stack_region_has: whether `p`
+ * is in one of its pieces. mg_stack_region_stats: false where there is none to want and none was made; else its pieces'
+ * bytes, the bytes of the stacks in it now and the most there have been, its largest free run, its pieces, its stacks now,
+ * the stacks given out and those that went past it (no room, or more than 8 MB) so far, the pieces released, and its most
+ * in MB.
+ */
+typedef struct mg_stack_region_info {
+    u64 reserved, used, most, largest_free;
+    u32 pieces, stacks, given, past, released, size_mb;
+} mg_stack_region_info;
+bool mg_stack_region_take(size_t size, void **lo, void **hi);
+void mg_stack_region_give(void *lo);
+void mg_stack_region_set(u32 mb);
+u32 mg_stack_region_size(void);
+bool mg_stack_region_has(const void *p);
+bool mg_stack_region_stats(mg_stack_region_info *out);
+/* For the tests: every piece released (no stack left in it: else false), the region `mb` MB at most (0: as the build has it), on any host where `any_host`. */
+bool mg_stack_region_for_tests(u32 mb, bool any_host);
 void *mg_realloc(void *p, size_t n);
 char *mg_strdup(const char *s);
 char *mg_sprintf(const char *fmt, ...) MG_PRINTF(1, 2); /* malloc'd */
