@@ -2789,6 +2789,9 @@ static void meter_census(void)
             census_at = now;
             mg_mmap_census(maps, sizeof(maps));
             if (maps[0]) mg_info("java: memory: the app's mappings, the largest: %s", maps);
+            /* (And the threads' stacks by how deep each was used: what ART's 1 MB more for each is spent on, bionic/mg_bionic.c.) */
+            mg_stacks_census(maps, sizeof(maps));
+            if (maps[0]) mg_info("java: memory: %s", maps);
         }
     }
     /* And the libraries whose code is filled as touched or shared, the largest first: how much of each is filled, by how many copies. */

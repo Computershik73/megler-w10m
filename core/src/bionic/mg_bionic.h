@@ -705,6 +705,8 @@ u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
 void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 /* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
+/* The threads' stacks by how deep each has been used, the deepest first, into `out` (mg_bionic.c). */
+void mg_stacks_census(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

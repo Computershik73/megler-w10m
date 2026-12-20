@@ -749,6 +749,38 @@ bool mg_mem_protect_committed(void *p, size_t size, int prot)
     DWORD native = prot_of(prot);
     return mem_runs(p, size, protect_run, &native);
 }
+/*
+ * The touched pages of a range: NtQueryVirtualMemory's MemoryWorkingSetExInformation (4), an entry a page, its Valid bit
+ * set where the page is in the working set -- touched, and kept, Windows 10 Mobile having no pagefile to put a private page
+ * in. Looked up once, as NtQueryInformationProcess is (an app's API set has no QueryWorkingSetEx).
+ */
+typedef LONG(NTAPI *query_vm_fn)(HANDLE process, PVOID base, ULONG what, PVOID out, SIZE_T size, PSIZE_T got);
+static query_vm_fn g_query_vm;
+static volatile LONG g_query_vm_tried;
+
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    struct { PVOID address; ULONG_PTR flags; } e[64];
+    const uintptr_t page = 4096;
+    uintptr_t a = ((uintptr_t)lo + page - 1) & ~(page - 1), end = (uintptr_t)hi & ~(page - 1);
+    if (!g_query_vm_tried) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_query_vm = ntdll ? (query_vm_fn)(void *)GetProcAddress(ntdll, "NtQueryVirtualMemory") : NULL;
+        g_query_vm_tried = 1;
+    }
+    if (!g_query_vm) return -1;
+    while (a < end) {
+        size_t n = (size_t)((end - a) / page), i;
+        if (n > MG_COUNT(e)) n = MG_COUNT(e);
+        for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
+        if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
+        for (i = 0; i < n; i++)
+            if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
+        a += n * page;
+    }
+    return 0;
+}
+
 i64 mg_mem_committed(const void *p, size_t size)
 {
     i64 n = 0;
