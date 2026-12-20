@@ -2901,10 +2901,22 @@ public class WebView extends AbsoluteLayout
             sMeglerDrawing = this;
             mMeglerFunctorFailed = false;
             mMeglerFunctorAsked = false;
+            // (A hardware frame Chromium draws through a bitmap of its own after all -- its "auxiliary bitmap", where it
+            // finds the platform lacks what it needs to draw on the graphics processor -- gets the WebView's own too.)
+            sMeglerAuxFor = this;
+            sMeglerAuxThread = Thread.currentThread();
+            Bitmap auxWas = mMeglerAux;
             try {
                 mProvider.getViewDelegate().onDraw(canvas);
             } finally {
+                sMeglerAuxThread = null;
+                sMeglerAuxFor = null;
                 sMeglerDrawing = null;
+            }
+            if (!mMeglerFunctorAsked && mMeglerAux != null && mMeglerAux != auxWas && !mMeglerSaidAuxHw) {
+                mMeglerSaidAuxHw = true;
+                android.util.Log.w("WebView", "Chromium drew a hardware frame through a bitmap of its own (" + mMeglerAux.getWidth() + "x"
+                        + mMeglerAux.getHeight() + "), asking for no draw functor: it found the platform lacks what it draws on the graphics processor with");
             }
             // (The flag trace-webview: whether Chromium had a frame to draw, for the first frames.)
             if (sMeglerTrace < 0) sMeglerTrace = megler.Native.flag("trace-webview") ? 1 : 0;
@@ -2920,8 +2932,15 @@ public class WebView extends AbsoluteLayout
             }
             // Not drawn on the graphics processor: this frame in software, as before.
         }
+        // (Why a frame went in software, said once a WebView: its canvas says it is not hardware-accelerated, or the functors are off.)
+        if (!mMeglerSaidSoftware) {
+            mMeglerSaidSoftware = true;
+            android.util.Log.i("WebView", "a frame drawn in software: the canvas " + canvas.getClass().getName() + " says it is"
+                    + (canvas.isHardwareAccelerated() ? "" : " not") + " hardware-accelerated, the draw functors are " + (megler.WebFunctors.on() ? "on" : "off"));
+        }
         meglerDrawThroughBitmap(canvas);
     }
+    private boolean mMeglerSaidSoftware, mMeglerSaidAuxHw;
 
     // Megler: the bitmap Chromium draws a software frame into before it draws it into the canvas it is given (its "auxiliary
     // bitmap", JavaBrowserViewRendererHelper.createBitmap: Chromium 128 draws so, and asks for no canvas's pixels through the
