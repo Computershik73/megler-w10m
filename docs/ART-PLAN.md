@@ -506,6 +506,27 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
 - **The bitmaps' region** (mg_base.c): 64 MB for pixels of 1 MB or more, reserved once 16 MB of them are live
   (`bitmap-region-<MB>`, `bitmap-region-from-<MB>`). 941, region on: six minutes, no OOM; region off: OutOfMemoryError
   on a 1152x2048 bitmap after 6.9 minutes.
+- **The threads' stacks' region** (mg_base.c; bionic/mg_pthread.c, `region_main`; 2026-12-20, branch stackregion-1220),
+  on 32-bit ARM: a guest thread's host thread has a stack of 64 KB of its own, which only starts and ends it, and the
+  thread runs on a stack of the region from its start -- the host told it (`mg_thread_stack_tell`: the TEB's StackBase,
+  StackLimit and DeallocationStack, as a fiber's switch and the system calls' stacks tell them), the stub `on_stack` moving
+  it there -- so that pthread_getattr_np (ART, the collectors), `mg_thread_whole_stack`, ART's protected page (the region
+  stack's guard page, as it was Windows' stack's) and Windows itself go by the region's. It goes back to its own stack
+  before it ends, its start returned or pthread_exit from anywhere (the stub longjmp to region_main's setjmp, the host
+  told its own first), and the region's stack is given back there: a thread never ends with the TEB saying the region,
+  whose base Windows would free. The region: pieces of 16 MB, each at the top of the largest free stretch, and only while
+  that stretch keeps 48 MB free besides (`stack-region-keep-<MB>`: Facebook on 942 died for want of 8 MB in one piece for
+  Hermes, its largest stretch 306 MB to 5 in 70 s; MEM_TOP_DOWN would take the highest stretch that holds 16 MB, however
+  few are left); up to 256 MB (`stack-region-<MB>`, `no-stack-region`), Facebook's 164-206 MB with room to spare, while an
+  app of 60 threads takes 64 MB, not 256. Stacks in grains of 64 KB, best fit (a stack given back is had by the next of
+  its size), committed as given and decommitted as given back; more than 8 MB, or no room: Windows' own. A line every ten
+  seconds says the region's pieces, its stacks now and the most, and what went past it; the address map names it.
+  Checked: on x64 Windows a stack of the region told as the thread's is the thread's to Windows -- its guard page's first
+  touch STATUS_STACK_OVERFLOW (a plain guard page's violation while not told), an exception caught by a frame's handler,
+  600 KB of frames; under qemu every thread made by pthread_create in the arm suite and in the ART runs -- ART's Java
+  threads among them -- is on it (jit ok=19, with its stack overflows on a 256 KB thread; natives' deep-callbacks, 150
+  levels; gc). Megler's own runtime's Java threads (the flag `dvm`) keep their stacks of the host's. Each thread costs 64
+  KB of addresses more at the bottom (its own stack). The phone says whether the bottom stays whole.
 
 Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
 (the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'
@@ -513,9 +534,6 @@ stacks 206 MB for some 290 threads (Facebook's pool threads ask 640 KB) -- about
 rest cut up at the bottom between stacks and the host heap's blocks. ART's own small mappings are packed and are not what
 cuts the addresses up. Open, for the owner to choose:
 
-- **Threads' stacks in a region of their own**: guest threads made with a small host stack and run on a stack of Megler's
-  (top-down, reused by size), the TEB's StackBase, StackLimit and DeallocationStack set as the arm64 system-call stacks
-  already do. Keeps ~160 MB of stacks out of the bottom; medium risk (unwinding, overflow handling), proof on the phone only.
 - **Google Play services in a process of their own**: Megler hosts their services in each client's process
   (megler/MicroG.java), so Facebook maps GmsCore's whole DEX (119 MB) for some 20 services it binds. A design change.
 - **libxaac's DRC decoder**: 17.9 MB for each xHE-AAC decoder with DRC, sized by libxaac's compile-time
