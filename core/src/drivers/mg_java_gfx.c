@@ -537,7 +537,7 @@ static gbitmap *bm_make(i64 w, i64 h, bool say)
      * java.lang.OutOfMemoryError: Bitmap 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free
      * addresses cut into stretches of 7 MB at most, both 48 MB reserves still kept.
      */
-    b->px = (u8 *)mg_big_alloc((size_t)h * (size_t)w * 4, "bitmaps' pixels");
+    b->px = (u8 *)mg_big_alloc_pixels((size_t)h * (size_t)w * 4, "bitmaps' pixels");
     if (!b->px) {
         free(b);
         /*

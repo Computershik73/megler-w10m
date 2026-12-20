@@ -2777,6 +2777,14 @@ static void meter_census(void)
     }
     /* Its own line, which the frames line had no room left for. */
     if (mem[0]) mg_info("java: memory: %s", mem);
+    /* And the bitmaps' region (mg_base.c), where there is one: what of it is in use, and how many went past it. */
+    {
+        u64 used = 0, size = 0, largest = 0;
+        u32 blocks = 0, past = 0;
+        if (mg_big_region_stats(&used, &size, &blocks, &past, &largest))
+            mg_info("java: memory: the bitmaps' region %u MB in use of %u in %u blocks, its largest free run %u MB; %u went past it so far",
+                    (unsigned)(used >> 20), (unsigned)(size >> 20), (unsigned)blocks, (unsigned)(largest >> 20), (unsigned)past);
+    }
     /*
      * And once a minute, the app's mappings by file and by the library that made them (bionic/mg_libc_mem.c, mg_mmap_census):
      * what the census by kind calls "libart.so's mappings" -- 816 MB of Facebook's 2 GB under ART on 0.1.0.938.

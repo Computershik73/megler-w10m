@@ -327,6 +327,17 @@ const char *mg_big_whose(const void *base);
 void mg_big_set_high(int on);
 /* The big blocks at the top now, and their bytes. */
 u32 mg_big_count(u64 *bytes);
+/*
+ * A bitmap's pixels: one of 1 MB or more in the bitmaps' region (mg_base.c, "the bitmaps' region"), where it fits, else as
+ * mg_big_alloc's; given back with mg_big_free. mg_big_set_region: the region's size in MB (the flag bitmap-region-<MB>; 64 by
+ * default, 0 none), before the first such block. mg_big_region_stats: false where there is no region (yet); else its bytes
+ * in use, its size, its blocks, the blocks that went past it so far, and its largest free run.
+ */
+void *mg_big_alloc_pixels(size_t n, const char *whose);
+void mg_big_set_region(u32 mb);
+bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free);
+/* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
+bool mg_big_region_for_tests(u32 mb);
 void *mg_realloc(void *p, size_t n);
 char *mg_strdup(const char *s);
 char *mg_sprintf(const char *fmt, ...) MG_PRINTF(1, 2); /* malloc'd */

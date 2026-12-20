@@ -951,6 +951,14 @@ static void reserve_size_flag(const char *rest, void *user)
     if (n > 0 && n <= 512) *(int *)user = (int)n;
 }
 
+/* The flag bitmap-region-<MB>: the bitmaps' region that many megabytes (0 to 512; 0: none). */
+static void region_size_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 512) *(int *)user = (int)n;
+}
+
 static void reserve_count_flag(const char *rest, void *user)
 {
     char *end = NULL;
@@ -1109,6 +1117,12 @@ bool mg_run_start(const megler_run_config *config)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
+    /* And their region for bitmaps' pixels of 1 MB or more (mg_base.c, "the bitmaps' region"): bitmap-region-<MB>, 0 for none. */
+    {
+        int mb = 64;
+        mg_flags_each("bitmap-region-", region_size_flag, &mb);
+        mg_big_set_region((u32)mb);
+    }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
