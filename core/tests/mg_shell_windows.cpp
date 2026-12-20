@@ -2544,49 +2544,49 @@ void testAfterUpdate() {
 /// could tell one device from another.
 /// Megler kept running out of sight (shell/ExtendedExecution.h): the session's choice, and the time a work took.
 void testExtendedExecution() {
-    using namespace extendedExecution;
+    namespace ee = extendedExecution;
     printf("Megler kept running out of sight (shell/ExtendedExecution.h)\n");
-    Facts f;
-    check(plan(f).ask == Kind::none && !plan(f).letGo, "no one wants a session, none held: nothing");
+    ee::Facts f;
+    check(ee::plan(f).ask == ee::Kind::none && !ee::plan(f).letGo, "no one wants a session, none held: nothing");
     f.work = true;
-    check(plan(f).ask == Kind::unconstrained && !plan(f).letGo, "Update All begins, Megler shown: the unconstrained session asked for");
+    check(ee::plan(f).ask == ee::Kind::unconstrained && !ee::plan(f).letGo, "Update All begins, Megler shown: the unconstrained session asked for");
     f.visible = false;
-    check(plan(f).ask == Kind::unconstrained, "... and begun with Megler out of sight: asked for all the same (Windows says whether)");
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "... and begun with Megler out of sight: asked for all the same (Windows says whether)");
     f.visible = true;
     f.unconstrainedUsable = false;
-    check(plan(f).ask == Kind::ordinary, "the unconstrained one not to be had (not granted, denied, the flag): the ordinary one");
-    f = Facts();
+    check(ee::plan(f).ask == ee::Kind::ordinary, "the unconstrained one not to be had (not granted, denied, the flag): the ordinary one");
+    f = ee::Facts();
     f.checks = true;
-    check(plan(f).ask == Kind::unconstrained, "an auto run's checks: the unconstrained one too");
-    f = Facts();
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "an auto run's checks: the unconstrained one too");
+    f = ee::Facts();
     f.app = true;
-    check(plan(f).ask == Kind::ordinary, "a Java app's Keeps Running alone: the ordinary one, as before");
-    f.held = Kind::ordinary;
-    check(plan(f).ask == Kind::none && !plan(f).letGo, "... held: nothing more");
+    check(ee::plan(f).ask == ee::Kind::ordinary, "a Java app's Keeps Running alone: the ordinary one, as before");
+    f.held = ee::Kind::ordinary;
+    check(ee::plan(f).ask == ee::Kind::none && !ee::plan(f).letGo, "... held: nothing more");
     f.work = true;
-    check(plan(f).letGo && plan(f).ask == Kind::unconstrained, "Update All begins while the app's ordinary one is held, Megler shown: changed for the unconstrained one");
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::unconstrained, "Update All begins while the app's ordinary one is held, Megler shown: changed for the unconstrained one");
     f.visible = false;
-    check(!plan(f).letGo && plan(f).ask == Kind::none, "... Megler out of sight: the ordinary one kept (between the two a hidden Megler would be suspended)");
-    f = Facts();
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "... Megler out of sight: the ordinary one kept (between the two a hidden Megler would be suspended)");
+    f = ee::Facts();
     f.app = true;
-    f.held = Kind::unconstrained;
+    f.held = ee::Kind::unconstrained;
     f.visible = false;
-    check(!plan(f).letGo && plan(f).ask == Kind::none, "the work over, the app still wanting one, out of sight: the unconstrained one kept");
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "the work over, the app still wanting one, out of sight: the unconstrained one kept");
     f.visible = true;
-    check(plan(f).letGo && plan(f).ask == Kind::ordinary, "... shown again: changed for the ordinary one");
-    f = Facts();
-    f.held = Kind::unconstrained;
-    check(plan(f).letGo && plan(f).ask == Kind::none, "no one wants it any more: let go of");
-    f = Facts();
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::ordinary, "... shown again: changed for the ordinary one");
+    f = ee::Facts();
+    f.held = ee::Kind::unconstrained;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "no one wants it any more: let go of");
+    f = ee::Facts();
     f.work = true;
     f.refused = true;
-    check(!plan(f).letGo && plan(f).ask == Kind::none, "denied or taken back since Megler was last shown: not asked again until it is shown");
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "denied or taken back since Megler was last shown: not asked again until it is shown");
     f.refused = false;
-    check(plan(f).ask == Kind::unconstrained, "... shown again: asked again");
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "... shown again: asked again");
 
     // Minimized during Update All on 0.1.0.947: out of sight at 1 s, suspended at 2 s, resumed and shown at 12 min 45 s.
-    Ledger l;
-    const Span s = Span::from(l, 1000);
+    ee::Ledger l;
+    const ee::Span s = ee::Span::from(l, 1000);
     check(!s.interrupted(l) && s.awakeMs(l, 1000) == 0, "a work begun: not interrupted, no time yet");
     l.setHidden(true, 2000);
     l.setSuspended(true, 3000);
@@ -2597,20 +2597,20 @@ void testExtendedExecution() {
     check(s.totalMs(767000) == 766000 && s.suspendedMs(l, 767000) == 762000 && s.awakeMs(l, 767000) == 4000 && s.hiddenMs(l, 767000) == 764000,
           "resumed and shown: 766 s in all, 762 suspended, 4 s run, 764 out of sight");
     check(s.suspensions(l) == 1 && s.revocations(l) == 0, "one suspension, no session taken back");
-    const std::string line = spanLine("Update All, 12 jobs", s, l, 767000);
+    const std::string line = ee::spanLine("Update All, 12 jobs", s, l, 767000);
     check(line == "background: Update All, 12 jobs is over after 12.8 min, 12.7 min of it with Megler out of sight (minimized or the screen off), "
                   "12.7 min of that suspended (1 suspension)",
           "the line at its end: " + line);
     l.revocations++;
-    check(spanLine("Update All, 12 jobs", s, l, 767000).find("; Windows took the extended execution session back once") != std::string::npos,
+    check(ee::spanLine("Update All, 12 jobs", s, l, 767000).find("; Windows took the extended execution session back once") != std::string::npos,
           "a session taken back meanwhile is said");
-    const Span later = Span::from(l, 767000);
-    check(!later.interrupted(l) && spanLine("the installs, 1 job", later, l, 770000) == "background: the installs, 1 job is over after 3.0 s: Megler was shown all along",
+    const ee::Span later = ee::Span::from(l, 767000);
+    check(!later.interrupted(l) && ee::spanLine("the installs, 1 job", later, l, 770000) == "background: the installs, 1 job is over after 3.0 s: Megler was shown all along",
           "a work while Megler was shown: \"shown all along\"");
     l.setHidden(true, 771000);
-    const Span hidden = Span::from(l, 772000);
-    check(spanLine("x", hidden, l, 782000) == "background: x is over after 10.0 s, 10.0 s of it with Megler out of sight (minimized or the screen off), never suspended",
-          "begun out of sight, never suspended: " + spanLine("x", hidden, l, 782000));
+    const ee::Span hidden = ee::Span::from(l, 772000);
+    check(ee::spanLine("x", hidden, l, 782000) == "background: x is over after 10.0 s, 10.0 s of it with Megler out of sight (minimized or the screen off), never suspended",
+          "begun out of sight, never suspended: " + ee::spanLine("x", hidden, l, 782000));
 }
 
 void testTpmHello() {
