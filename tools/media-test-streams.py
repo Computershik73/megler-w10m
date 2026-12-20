@@ -21,6 +21,9 @@ nothing here runs during a build.
   aac.mgau    AAC LC, 44100 Hz, stereo, half a second of a 440 Hz tone (made at half of full scale, and 3 dB less in
               each channel once ffmpeg makes it stereo: 8192 RMS): raw access units (the ADTS headers taken off) and the
               AudioSpecificConfig as csd-0.
+  aac-mono.mgau  the same tone as AAC LC in one channel, 64 kbit/s.
+  aac51.mgau  AAC LC 5.1 at 256 kbit/s, half a second of a tone of its own in each channel (FL 440 Hz, FR 550, FC 660,
+              LFE 110, BL 330, BR 880, each made as the 440 Hz one): libxaac's decoder mixes it down to stereo.
   mp3.mgau    the same tone as MPEG-1 Layer III at 128 kbit/s, one frame a packet, no ID3 or Xing header.
 
 With --xhe, xhe.mgau alone, which ffmpeg cannot make: a second of the same tone (44100 Hz, stereo, 8192 RMS) as xHE-AAC
@@ -155,6 +158,20 @@ def mp3_frames(data):
         i += length
 
 
+def aac(name, tmp, source, channels, bitrate):
+    """AAC LC by ffmpeg's encoder from `source` (ffmpeg's input arguments): raw access units, the AudioSpecificConfig as csd-0."""
+    path = os.path.join(tmp, "a.aac")
+    run("ffmpeg", "-v", "error", "-y", *source, "-c:a", "aac", "-b:a", bitrate, "-f", "adts", path)
+    frames = list(adts_frames(open(path, "rb").read()))
+    h = frames[0][0]
+    profile, sfi, chan = h[2] >> 6, (h[2] >> 2) & 0xF, ((h[2] & 1) << 2) | (h[3] >> 6)
+    if chan != channels:
+        raise SystemExit("%s: the encoder made channel configuration %d" % (name, chan))
+    asc = struct.pack(">H", ((profile + 1) << 11) | (sfi << 7) | (chan << 3))
+    records = [(FLAG_CONFIG, 0, asc)] + [(FLAG_KEY, k * 1024 * 1000000 // 44100, f) for k, (_, f) in enumerate(frames)]
+    write(name, "audio/mp4a-latm", 0, 0, 44100, channels, records)
+
+
 def speed(folder):
     global OUT
     OUT = folder
@@ -221,14 +238,13 @@ def main():
           (32, 33, 34), (35, 39, 40), source="nullsrc=s=168x94:r=30,format=yuv420p,geq=lum='16+8*N':cb=128:cr=128,format=yuv420p10le")
     tone = "sine=frequency=440:sample_rate=44100:duration=0.5,volume=4"
     with tempfile.TemporaryDirectory() as tmp:
-        aac = os.path.join(tmp, "a.aac")
-        run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", tone, "-ac", "2", "-c:a", "aac", "-b:a", "96k", "-f", "adts", aac)
-        frames = list(adts_frames(open(aac, "rb").read()))
-        h = frames[0][0]
-        profile, sfi, chan = h[2] >> 6, (h[2] >> 2) & 0xF, ((h[2] & 1) << 2) | (h[3] >> 6)
-        asc = struct.pack(">H", ((profile + 1) << 11) | (sfi << 7) | (chan << 3))
-        records = [(FLAG_CONFIG, 0, asc)] + [(FLAG_KEY, k * 1024 * 1000000 // 44100, f) for k, (_, f) in enumerate(frames)]
-        write("aac.mgau", "audio/mp4a-latm", 0, 0, 44100, 2, records)
+        aac("aac.mgau", tmp, ["-f", "lavfi", "-i", tone, "-ac", "2"], 2, "96k")
+        aac("aac-mono.mgau", tmp, ["-f", "lavfi", "-i", tone, "-ac", "1"], 1, "64k")
+        # 5.1: a tone of its own in each channel (FL FR FC LFE BL BR), each at the 440 Hz tone's level, the LFE's low.
+        tones = [440, 550, 660, 110, 330, 880]
+        inputs = sum((["-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=44100:duration=0.5,volume=4" % f] for f in tones), [])
+        aac("aac51.mgau", tmp, inputs + ["-filter_complex", "".join("[%d]" % k for k in range(6)) + "join=inputs=6:channel_layout=5.1"],
+            6, "256k")
         mp3 = os.path.join(tmp, "a.mp3")
         run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", tone, "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k",
             "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", mp3)

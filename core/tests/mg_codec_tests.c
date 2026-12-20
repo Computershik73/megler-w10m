@@ -10,6 +10,7 @@
 #include "../src/drivers/mg_java.h"
 #include "../src/mg_base.h"
 #include "../src/host/mg_host.h"
+#include "../src/xaac/mg_xaac.h"
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
@@ -581,6 +582,142 @@ static void test_together(const char *dir)
     if (b) mg_thread_join(b);
     say("  %d and %d of 5 runs gave everything", video.good, sound.good);
     CHECK(video.good == 5 && sound.good == 5);
+}
+
+/* ----------------------------------------------------------------------------------- libxaac itself (xaac/mg_xaac.h) */
+
+/* What a decoder of mg_xaac's gave for a stream: its PCM whole, its memory, and the blocks it allocated after its open. */
+typedef struct xaac_run {
+    i16 *pcm;
+    size_t samples, cap;
+    i64 frames, frames_after_flush;
+    i32 rate, channels;
+    u32 kb, drc_kb, drc_kb_after_flush;
+    int blocks_decoding, blocks_flushing;
+} xaac_run;
+
+static void xaac_keep(xaac_run *r, const i16 *pcm, size_t n)
+{
+    if (r->samples + n > r->cap) {
+        r->cap = (r->samples + n) * 2;
+        r->pcm = (i16 *)mg_realloc(r->pcm, r->cap * sizeof(i16));
+    }
+    memcpy(r->pcm + r->samples, pcm, n * sizeof(i16));
+    r->samples += n;
+}
+
+/*
+ * The stream's units through one decoder of mg_xaac's, its PCM kept; then, flushed (as a player seeks, or Facebook's
+ * loops), the second half again. The DRC decoder's memory fitted to the stream or not, and what is tried first, as
+ * mg_xaac_test_drc_fit says, from its open to its close.
+ */
+static bool xaac_decode(const stream *s, bool fit, u32 first, xaac_run *r)
+{
+    mg_xaac *x;
+    int k, blocks;
+    memset(r, 0, sizeof(*r));
+    if (s->ncsd < 1) return false;
+    mg_xaac_test_drc_fit(fit, first);
+    x = mg_xaac_open(s->csd[0].data, s->csd[0].size, NULL);
+    if (!x) {
+        mg_xaac_test_drc_fit(true, 0);
+        return false;
+    }
+    blocks = mg_xaac_test_new_blocks();
+    for (k = 0; k < s->nsamples; k++) {
+        i32 frames = 0;
+        const i16 *pcm = mg_xaac_decode(x, s->samples[k].data, s->samples[k].size, &frames);
+        if (pcm && frames > 0) {
+            xaac_keep(r, pcm, (size_t)frames * (size_t)mg_xaac_channels(x));
+            r->frames += frames;
+        }
+    }
+    r->blocks_decoding = mg_xaac_test_new_blocks() - blocks;
+    r->rate = mg_xaac_rate(x);
+    r->channels = mg_xaac_channels(x);
+    r->kb = mg_xaac_memory_kb(x);
+    r->drc_kb = mg_xaac_drc_memory_kb(x);
+    blocks = mg_xaac_test_new_blocks();
+    mg_xaac_flush(x);
+    for (k = s->nsamples / 2; k < s->nsamples; k++) {
+        i32 frames = 0;
+        const i16 *pcm = mg_xaac_decode(x, s->samples[k].data, s->samples[k].size, &frames);
+        if (pcm && frames > 0) {
+            xaac_keep(r, pcm, (size_t)frames * (size_t)mg_xaac_channels(x));
+            r->frames_after_flush += frames;
+        }
+    }
+    r->blocks_flushing = mg_xaac_test_new_blocks() - blocks;
+    r->drc_kb_after_flush = mg_xaac_drc_memory_kb(x);
+    mg_xaac_close(x);
+    mg_xaac_test_drc_fit(true, 0);
+    return true;
+}
+
+static bool xaac_same(const xaac_run *a, const xaac_run *b)
+{
+    return a->frames == b->frames && a->frames_after_flush == b->frames_after_flush && a->samples == b->samples &&
+           (!a->samples || !memcmp(a->pcm, b->pcm, a->samples * sizeof(i16)));
+}
+
+/*
+ * One stream through libxaac's decoder three times: its DRC decoder's memory fitted to the stream (mg_xaac.c,
+ * config_drc), libxaac's own estimate of the most a stream needs (as before the fitting), and fitted after a first try
+ * of 4 bytes, which is short (libxaac says so before it writes past it, and the estimate is taken, then fitted). The PCM
+ * the same to the bit each time, before a flush and after it. With DRC: the fitted memory 4 MB under the estimate, and
+ * a flush makes the DRC decoder again in the blocks it had. Without: no DRC decoder's memory, and none allocated at the
+ * start (it was 17.9 MB allocated and given back, until bea2b321b).
+ */
+static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels /* 0: not checked */)
+{
+    stream s;
+    xaac_run fitted, estimate, short_first;
+    if (!stream_read(&s, dir, file)) {
+        say("%s: %s/%s could not be read", name, dir, file);
+        CHECK(false);
+        return;
+    }
+    say("%s (%s) through libxaac's decoder: its DRC decoder's memory fitted to the stream, as libxaac estimates the most, "
+        "and fitted after a first try too small",
+        name, file);
+    CHECK(xaac_decode(&s, true, 0, &fitted));
+    CHECK(xaac_decode(&s, false, 0, &estimate));
+    CHECK(xaac_decode(&s, true, 4, &short_first));
+    say("  %lld frames, %lld after a flush, %d Hz, %d channels; the decoder %u KB, its DRC decoder %u KB (%u KB as libxaac "
+        "estimates), %d blocks allocated decoding, %d at the flush",
+        (long long)fitted.frames, (long long)fitted.frames_after_flush, (int)fitted.rate, (int)fitted.channels, (unsigned)fitted.kb,
+        (unsigned)fitted.drc_kb, (unsigned)estimate.drc_kb, fitted.blocks_decoding, fitted.blocks_flushing);
+    CHECK(fitted.frames > 0 && fitted.frames_after_flush > 0 && fitted.rate == 44100 && (!channels || fitted.channels == channels));
+    CHECK(xaac_same(&fitted, &estimate));
+    CHECK(xaac_same(&fitted, &short_first));
+    CHECK(fitted.drc_kb == short_first.drc_kb && fitted.drc_kb == fitted.drc_kb_after_flush);
+    CHECK(fitted.blocks_decoding == 0 && fitted.blocks_flushing == 0);
+    if (drc) {
+        /* (On ARM: the DRC decoder 4810 KB, 11379 as libxaac estimates; 17903 before 38ab9ea2c.) */
+        CHECK(fitted.drc_kb > 0 && fitted.drc_kb + 4096 < estimate.drc_kb && fitted.drc_kb < 6144);
+    } else {
+        CHECK(fitted.drc_kb == 0 && estimate.drc_kb == 0);
+    }
+    free(fitted.pcm);
+    free(estimate.pcm);
+    free(short_first.pcm);
+    stream_free(&s);
+}
+
+int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *checks)
+{
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("libxaac's decoder in the core (xaac/mg_xaac.h) on the streams in %s", streams);
+    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2);
+    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2);
+    /* (Its channels not checked: libxaac says 2 for this mono stream, as asked to mix down to stereo, and counts the bytes of
+       one -- each frame comes out half as long, its right channel silent. So before the DRC decoder's work too.) */
+    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 0);
+    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2);
+    *checks += g_checks;
+    return g_failed;
 }
 
 /* ---------------------------------------------------------------------------------------------------------- speed */
