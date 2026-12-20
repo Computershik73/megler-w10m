@@ -6501,8 +6501,8 @@ static int run_data(void)
  */
 static int run_gc(void)
 {
-    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "bitmaps" };
-    int at = -1, i, tries;
+    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "pressure", "handles", "bitmaps" };
+    int at = -1, i, tries, weak_most = -1, released = 0;
     char text[120];
     u64 collections = 0, pause_ns = 0, live;
     uint64_t bitmap_bytes = 0;
@@ -6528,6 +6528,23 @@ static int run_gc(void)
     CHECK(collections >= 5);
     CHECK(live < (64u << 20));
     CHECK(bitmaps < 20);
+    /*
+     * Under ART (tools/android9-art-app.sh gc): the bridge's handles swept as they grew, the weak global references they
+     * hold far below ART's 51200 though the step handles kept 60000 strings alive, and the unused ones let go of.
+     */
+    for (i = 0; i < g_nlines; i++) {
+        const char *p = strstr(g_lines[i], "art: handles swept");
+        int d, f, r, st, all, weak;
+        if (!p || !(p = strstr(p, "): ")) || sscanf(p, "): %d let go of, %d freed (objects collected), %d unused strings and arrays freed; %d of %d strong, %d weak",
+                                                       &d, &f, &r, &st, &all, &weak) != 6) continue;
+        if (weak > weak_most) weak_most = weak;
+        released += r;
+    }
+    if (weak_most >= 0) {
+        say("  ART's handles: at most %d weak global references in the lines said, %d unused strings and arrays let go of", weak_most, released);
+        CHECK(weak_most < 30000);
+        CHECK(released > 0);
+    }
     say_app_lines("/GcTest: ");
     return g_failed;
 }
