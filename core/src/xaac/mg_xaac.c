@@ -244,7 +244,34 @@ static void init_drc_settings(mg_xaac *x, const mg_xaac_drc *d)
     (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_EFFECT_TYPE, &v);
 }
 
-/* configMPEGDDrc: the DRC decoder set up for the stream the decoder found, fed the stream's DRC and loudness configuration. */
+/*
+ * The stream's loudness information and DRC configuration, as the decoder found them in its configuration extensions
+ * (USAC's: libxaac has them for no other stream). False where there is none for the DRC decoder to take.
+ */
+static bool drc_payloads(mg_xaac *x, WORD32 sizes[2][16], void *ptrs[2][16], WORD32 *num_config_ext, WORD32 *num_elements)
+{
+    WORD32 i;
+    bool any = false;
+    memset(sizes, 0, sizeof(WORD32[2][16]));
+    memset(ptrs, 0, sizeof(void *[2][16]));
+    *num_config_ext = *num_elements = 0;
+    if (fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_BUF_SIZES, &sizes[0][0])) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_PTR, ptrs)) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_ELE, num_elements)) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_CONFIG_EXT, num_config_ext)))
+        return false;
+    for (i = 0; i < *num_config_ext && i < 16; i++)
+        if (sizes[0][i] > 0 && sizes[0][i] <= DRC_BUF && ptrs[0][i]) any = true;
+    for (i = 0; i < *num_elements && i < 16; i++)
+        if (sizes[1][i] > 0 && sizes[1][i] <= DRC_BUF && ptrs[1][i]) any = true;
+    return any;
+}
+
+/*
+ * configMPEGDDrc: the DRC decoder set up for the stream the decoder found, fed the stream's DRC and loudness configuration.
+ * Only where the stream has some (drc_payloads): the DRC decoder's memory was made for every stream before, AAC's too,
+ * and given back at once (config_drc) -- an allocation of 17.9 MB at each start, for nothing.
+ */
 static void config_drc_made(mg_xaac *x)
 {
     WORD32 v = 0, i, num_elements = 0, num_config_ext = 0, fmt = 1, sizes[2][16];
@@ -255,6 +282,7 @@ static void config_drc_made(mg_xaac *x)
     free_list(&x->drc_mem);
     x->drc_in = x->drc_out = NULL;
     x->drc_present = false;
+    if (!drc_payloads(x, sizes, ptrs, &num_config_ext, &num_elements)) return;
     if (fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_SAMP_FREQ, &x->rate)) ||
         fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &x->channels)) ||
         fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_PCM_WDSZ, &x->wordsize)))
@@ -275,15 +303,7 @@ static void config_drc_made(mg_xaac *x)
     }
     if (!(x->drc_in = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 2, x->drc_in))) return;
     if (!(x->drc_out = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 3, x->drc_out))) return;
-    /* The stream's loudness information and DRC configuration, as the decoder found them in its configuration extensions. */
-    memset(sizes, 0, sizeof(sizes));
-    memset(ptrs, 0, sizeof(ptrs));
-    if (fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_BUF_SIZES, &sizes[0][0])) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_PTR, &ptrs)) ||
-        fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_SET_BUFF_PTR, NULL)) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_ELE, &num_elements)) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_CONFIG_EXT, &num_config_ext)))
-        return;
+    if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_SET_BUFF_PTR, NULL))) return;
     for (i = 0; i < num_config_ext && i < 16; i++) {
         if (sizes[0][i] <= 0 || sizes[0][i] > DRC_BUF || !ptrs[0][i]) continue;
         memcpy(x->drc_in, ptrs[0][i], (size_t)sizes[0][i]);
