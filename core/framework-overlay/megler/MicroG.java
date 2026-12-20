@@ -900,7 +900,7 @@ public final class MicroG {
         if (!GooglePackages.GMS.equals(pkg)) return false;
         MicroG g = get();
         if (g == null) return false;
-        asked("broadcasts", String.valueOf(intent.getAction()), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
+        asked("broadcasts", String.valueOf(intent.getAction()), byApp(from));
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
         return true;
     }
@@ -929,7 +929,7 @@ public final class MicroG {
         if (intent == null || intent.getComponent() != null || intent.getPackage() != null || !IMPLICIT.contains(intent.getAction())) return;
         MicroG g = get();
         if (g == null) return;
-        asked("broadcasts", intent.getAction(), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
+        asked("broadcasts", intent.getAction(), byApp(from));
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
     }
     private void deliver(Intent intent, boolean internal) {
@@ -1041,6 +1041,11 @@ public final class MicroG {
         android.util.Log.i("MicroG", "Google Play services hosted in " + android.app.ActivityThread.currentPackageName() + ": " + na
             + " things asked of them by the app (" + app + "), " + no + " by their own code (" + own + ")");
     }
+    /* Whether the app's code asks through `from`: not Google Play services' own context, and not their code up the stack (their
+       code sends many a broadcast through the app's context, which their package context wraps). */
+    private static boolean byApp(Context from) {
+        return (from == null || !GooglePackages.GMS.equals(from.getPackageName())) && !calledByHosted();
+    }
     /* The service an intent is bound or started for, as the summary says it: its action or data, and the service. */
     private static String askedName(Intent i, String service) {
         String what = i.getData() != null && "chimera-action".equals(i.getData().getScheme()) ? i.getData().getSchemeSpecificPart()
@@ -1064,7 +1069,7 @@ public final class MicroG {
         }
         // (Google's on-device search index is not started in an app's process: icingRefused.)
         if (icingRefused(intent, e.info.name)) return false;
-        asked("binds", askedName(intent, e.info.name), !GooglePackages.GMS.equals(from.getPackageName()));
+        asked("binds", askedName(intent, e.info.name), byApp(from));
         Intent copy = new Intent(intent);
         Binding pending = new Binding(null, copy);
         // which service an action is bound to, once each: what a client's "Unexpected service id" (a broker that does not
@@ -1175,7 +1180,7 @@ public final class MicroG {
         MicroG g = get(); Entry e = g == null ? null : g.find(intent, GooglePackages.GMS.equals(from.getPackageName()));
         if (e == null || icingRefused(intent, e.info.name)) return null;
         countStart(intent, e.info.name);
-        asked("starts", askedName(intent, e.info.name), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
+        asked("starts", askedName(intent, e.info.name), byApp(from));
         Intent copy = new Intent(intent);
         Services.postStart(g.startIds, e.info.name, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
