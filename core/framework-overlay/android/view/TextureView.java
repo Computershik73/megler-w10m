@@ -36,7 +36,40 @@ public class TextureView extends View {
     private final Matrix mMatrix = new Matrix();
     private Paint mLayerPaint;
     private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private Bitmap mShown;
+    /*
+     * The stamp of the frame in memory the view last drew (SurfaceTexture.meglerFront's), 0 for none: the listener hears of each
+     * new one the view draws, as Android's TextureView tells it at each draw that took a new frame. It went by the bitmap,
+     * and the texture's buffers take turns: two frames between two draws left the same bitmap in front, and the listener heard
+     * nothing -- every time, where the view drew at half the producer's rate (Facebook's feed video at 30 pictures a second,
+     * its views drawn 14 to 30 times a second, ART, 0.1.0.934), and an app that counts the frames shown took its video for
+     * stopped. Read with the frame, under the texture's lock.
+     */
+    private long mShownStamp;
+    private final long[] mStamp = new long[1];
+    /*
+     * Every 5 s while the view draws, a line of what its drawing was (MeglerMedia): how often it drew, how many of those drew a
+     * new frame (the listener told of each), drew the frame before again, or had none to draw (what is behind it shows), and
+     * how often the app set its alpha below 1 or its visibility -- a video that goes and comes back shows there whether the
+     * view had nothing to draw or the app hid it.
+     */
+    private int mDraws, mNewDraws, mSameDraws, mEmptyDraws, mAlphaDrops, mVisibilitySets;
+    private long mStatsAt;
+    @Override public void setAlpha(float a) { if (a < 1f && getAlpha() >= 1f) mAlphaDrops++; super.setAlpha(a); }
+    @Override public void setVisibility(int v) { if (v != getVisibility()) mVisibilitySets++; super.setVisibility(v); }
+    private void meglerDrawn(int how) {
+        mDraws++;
+        if (how > 0) mNewDraws++;
+        else if (how == 0) mSameDraws++;
+        else mEmptyDraws++;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (mStatsAt == 0) mStatsAt = now;
+        if (now - mStatsAt < 5000) return;
+        meglerSay(String.format(java.util.Locale.ROOT, "%.1f s: drawn %d times, %d with a new frame (the listener told of each), %d with the frame before, %d with "
+            + "none; its alpha set below 1 %d times (%.2f now), its visibility set %d times (%s now)", (now - mStatsAt) / 1000.0, mDraws, mNewDraws, mSameDraws,
+            mEmptyDraws, mAlphaDrops, getAlpha(), mVisibilitySets, getVisibility() == VISIBLE ? "visible" : getVisibility() == INVISIBLE ? "invisible" : "gone"));
+        mStatsAt = now;
+        mDraws = mNewDraws = mSameDraws = mEmptyDraws = mAlphaDrops = mVisibilitySets = 0;
+    }
     private Surface mCanvasSurface;
     public TextureView(android.content.Context c) { super(c); }
     public TextureView(android.content.Context c, android.util.AttributeSet a) { super(c, a); }
@@ -132,7 +165,7 @@ public class TextureView extends View {
             }
         }
         if (mCanvasSurface != null) { mCanvasSurface.release(); mCanvasSurface = null; }
-        mShown = null;
+        mShownStamp = 0;
     }
     @Override public void draw(Canvas c) {
         super.draw(c);
@@ -141,7 +174,9 @@ public class TextureView extends View {
             // A frame on the graphics processor: drawn by the shell from its copy, scaled to the view and transformed as a bitmap's.
             // The listener hears of each new one, as of each bitmap (a video decoded on the graphics processor is a frame each
             // time; the bitmap's stamp, which this went by, stays as it was).
-            if (mShownGpu != t.meglerGpuAt()) { mShownGpu = t.meglerGpuAt(); if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
+            boolean fresh = mShownGpu != t.meglerGpuAt();
+            if (fresh) { mShownGpu = t.meglerGpuAt(); if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
+            meglerDrawn(fresh ? 1 : 0);
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
@@ -149,9 +184,12 @@ public class TextureView extends View {
             c.restoreToCount(save);
             return;
         }
-        Bitmap f = t != null ? t.meglerFront() : null;
+        Bitmap f = t != null ? t.meglerFront(mStamp) : null;
+        if (f == null) meglerDrawn(-1);
         if (f != null) {
-            if (f != mShown) { mShown = f; if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
+            boolean fresh = mStamp[0] != mShownStamp;
+            if (fresh) { mShownStamp = mStamp[0]; if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
+            meglerDrawn(fresh ? 1 : 0);
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;

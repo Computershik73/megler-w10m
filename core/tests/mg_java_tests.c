@@ -3886,6 +3886,14 @@ static void natives_windows(const int tap_at[2])
     CHECK(quarters_shown(lock, painted, 30));
     CHECK(quarters_shown(texture, painted, 30));
     /*
+     * The TextureView's listener told of each new frame the view draws (WindowTest: three frames posted after the first was
+     * drawn, the texture's three bitmaps taking turns, the one in front then the one the view drew): heard of at the next
+     * draw, before any tap. It went by the bitmap in front, and heard nothing so (Facebook's feed video, 0.1.0.934).
+     */
+    CHECK(wait_line("I/NativesWindow: texture-posts rc=0 post=0 rc=0 post=0 rc=0 post=0", 0, 30) >= 0);
+    CHECK(wait_line("I/NativesWindow: texture-updated 2 after-posts", 0, 30) >= 0);
+    CHECK(find_line("I/NativesWindow: texture-updated 2 after-posts tapped", 0) < 0);
+    /*
      * The flag trace-surfaces (on for this app, mg_tests_java_run): the first frame read back just before it was handed over,
      * its centre and its 4 x 4 grid the quarters drawn (R, G, B, A: yellow the top left, magenta the rest); the view's place
      * in the window when it said it; and the views' picture over it clear at the whole grid (alpha 0: the hole).

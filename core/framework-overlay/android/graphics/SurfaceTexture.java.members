@@ -13,7 +13,8 @@
             if (mBackCanvas != null) mBackCanvas.meglerRelease();
             mBack = null;
             mBackCanvas = null;
-            mTimestamp = System.nanoTime();
+            mThird = null;
+            mTimestamp = meglerStamp();
         }
         android.view.View v = meglerView;
         if (v != null) v.postInvalidate();
