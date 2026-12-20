@@ -2080,8 +2080,11 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
 static u64 io_announced_look_ns(void)
 {
 #if MG_ARCH_ARM64
-    /* The translated scheduler cannot enter guest code from Winsock's host callbacks. */
-    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated")) return 8000000ull;
+    /* The translated scheduler cannot enter guest code from Winsock's host callbacks. (Asked once: every wait of every
+     * ARM64 Megler comes here.) */
+    static volatile i32 translated = -1;
+    if (translated < 0) translated = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
+    if (translated) return 8000000ull;
 #endif
     return 200000000ull;
 }
