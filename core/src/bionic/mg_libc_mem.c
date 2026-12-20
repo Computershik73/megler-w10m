@@ -2753,8 +2753,11 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             }
         }
     }
-    if (!(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) && !(prot & G_PROT_EXEC)) {
+    if (!addr && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) && !(prot & G_PROT_EXEC)) {
         /*
+         * (Where no address is asked for: ART maps its boot image at the address it was made for, which a view cannot be
+         * put at -- "Failed to mmap at expected address", the image left out, under qemu.)
+         *
          * Private, of a regular file, made by the Java runtime's own code (a runtime library, ld/mg_ld.h): a copy-on-write
          * view of the file (mg_fd_file_map_cow), not a copy. ART maps an app's DEX files straight from its APK where they
          * are stored (ZipEntry::MapDirectlyFromFile: PROT_READ | PROT_WRITE, MAP_PRIVATE, then read-only once opened),
@@ -3729,7 +3732,9 @@ static int g_mprotect(void *addr, size_t len, int prot)
          */
         if (r && r->cow) {
             const int host = (prot & 7) ? MG_PROT_R : MG_PROT_NONE;
+            const size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             r->cow_write = (prot & G_PROT_WRITE) != 0;
+            noaccess_mark(r, off, n, !(prot & 7));
             mg_lock_release(&g_region_lock);
             if (prot & G_PROT_EXEC) {
                 mg_set_errno(GE_ACCES);
@@ -3954,12 +3959,16 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
     region *r;
     bool wx, rwx, back = false;
     u8 *page = (u8 *)MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE);
-    if (write && !exec && g_cow_views) {
-        /* A page of a copy-on-write view the app may write (region.cow): made a copy of its own now, and the write goes on. */
+    if (!exec && g_cow_views) {
+        /*
+         * A page of a copy-on-write view the app may write (region.cow): made a copy of its own now, and the write goes on.
+         * Any fault there that is not a run is a write -- the view is readable wherever the app may read it, no-access where
+         * it may not (then cow_write is off) -- and a host that cannot tell a write from a read (Linux on ARM) says read.
+         */
         bool cow;
         mg_lock_acquire(&g_region_lock);
         r = region_of((const void *)address);
-        cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE);
+        cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
         mg_lock_release(&g_region_lock);
         if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
             mg_atomic_add(&g_fixed_cow, 1);
