@@ -21,6 +21,7 @@
 
 #include "../../include/megler.h"
 #include "../host/mg_host.h"
+#include "../mg_core.h"
 #include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 #include "mg_apk.h"
@@ -67,7 +68,7 @@ typedef struct ctx {
     /* the rule for what is kept (policy) */
     char langs[16][16];
     int nlangs, above, below;
-    bool v7;
+    bool native_abi_split, translate_arm64;
     /* where the splits are written before they take the place of the folder's old ones */
     char *work;
 } ctx;
@@ -319,8 +320,8 @@ static int languages_of(const char *list, char out[][16], int max)
 }
 
 /*
- * What is kept of the splits whose names say what they are for. A processor's: 32-bit ARM's alone (armeabi-v7a; armeabi,
- * the older ARMv5, only where there is no v7a), never another's. A density's: the nearest at or above the screen's and
+ * What is kept of the splits whose names say what they are for. A processor's: the native ABI first, followed by
+ * armeabi on ARM32 or arm64-v8a on x64 with translation. A density's: the nearest at or above the screen's and
  * the nearest below it, so that a picture is there at the density Android would choose and at the one it falls back to
  * (a bundle with one density keeps that one, whatever it is). A language's: those named. Anything else -- feature splits,
  * asset packs, a split for a texture format -- is kept. The rule is made once, from all the names (policy), and put to
@@ -330,12 +331,14 @@ static void policy(ctx *c, int density_dpi, const char *languages)
 {
     int i;
     c->nlangs = languages_of(languages, c->langs, 16);
-    c->v7 = false;
+    c->native_abi_split = false;
+    c->translate_arm64 = mg_arm64_translation_available();
     c->above = c->below = 0;
     if (density_dpi <= 0) density_dpi = 160;
     for (i = 0; i < c->nitems; i++) {
         const item *it = &c->items[i];
-        if (it->kind == K_ABI && !strcmp(it->abi, MG_APK_ABI_ARM ? "armeabi-v7a" : MG_GUEST_ABI)) c->v7 = true;
+        if (it->kind == K_ABI && !strcmp(it->abi, MG_APK_ABI_ARM ? "armeabi-v7a" : MG_GUEST_ABI))
+            c->native_abi_split = true;
         if (it->kind == K_DENSITY) {
             if (it->density >= density_dpi && (!c->above || it->density < c->above)) c->above = it->density;
             if (it->density < density_dpi && it->density > c->below) c->below = it->density;
@@ -353,12 +356,13 @@ static void decide(const ctx *c, item *it)
         mg_strlcpy(it->why, "a standalone APK, for Android versions without splits", sizeof(it->why));
     } else if (it->kind == K_ABI) {
 #if MG_APK_ABI_ARM
-        it->keep = !strcmp(it->abi, "armeabi-v7a") || (!c->v7 && !strcmp(it->abi, "armeabi"));
+        it->keep = !strcmp(it->abi, "armeabi-v7a") || (!c->native_abi_split && !strcmp(it->abi, "armeabi"));
         if (!it->keep)
             snprintf(it->why, sizeof(it->why), strcmp(it->abi, "armeabi") ? "native code for %s, which " MG_SYSTEM_NAME " cannot run" : "native code for %s, which the armeabi-v7a split stands in for", it->abi);
 #else
-        /* (The processor's own alone: MG_APK_ABI_ARM.) */
-        it->keep = !strcmp(it->abi, MG_GUEST_ABI);
+        it->keep = !strcmp(it->abi, MG_GUEST_ABI) ||
+                   (c->translate_arm64 && !c->native_abi_split && strcmp(c->base->abi, MG_GUEST_ABI) &&
+                    !strcmp(it->abi, "arm64-v8a"));
         if (!it->keep) snprintf(it->why, sizeof(it->why), "native code for %s, which this processor does not run", it->abi);
 #endif
     } else if (it->kind == K_DENSITY) {
@@ -403,7 +407,10 @@ static int standalone_score(const item *it)
         && (MG_ARCH_X86_64 || !strstr(it->e->name, "x86_64"));
 #endif
     if (it->kind != K_STANDALONE) return 0;
-    return 1 + (ours ? 2 : 0) + (strstr(it->e->name, "universal") ? 1 : 0);
+    /* (Ours before a universal one, a universal one of ours first, as ever; then, with the ARM64 translator in the package,
+     * an arm64-v8a one before the rest.) */
+    return 1 + (ours ? 4 : 0) + (strstr(it->e->name, "universal") ? 2 : 0) +
+           (mg_arm64_translation_available() && (strstr(it->e->name, "arm64-v8a") || strstr(it->e->name, "arm64_v8a")) ? 1 : 0);
 }
 
 /*
@@ -616,7 +623,7 @@ static int relearn(ctx *c, int density_dpi, const char *languages, int kept)
     for (i = 0; i < c->nitems; i++) {
         item *it = &c->items[i];
         char *path;
-        if (!it->learned || !it->keep || !it->file[0]) continue;
+        if ((!it->learned && !(c->translate_arm64 && it->kind == K_ABI)) || !it->keep || !it->file[0]) continue;
         decide(c, it);
         if (it->keep) continue;
         path = mg_sprintf("%s/%s", c->work, it->file);
@@ -772,6 +779,9 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
     base_part = mg_sprintf("%s.part", apk_path);
     if (!(base = find_base(c, base_part))) goto end;
     mg_strlcpy(c->package, c->base->package, sizeof(c->package));
+    if (c->translate_arm64) {
+        for (i = 0; i < c->nitems; i++) decide(c, &c->items[i]);
+    }
     c->total = c->done;
     for (i = 0; i < c->nitems; i++)
         if (!c->items[i].is_base && c->items[i].keep) c->total += c->items[i].e->usize;

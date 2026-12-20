@@ -288,14 +288,15 @@ static void set_java_loaded(mg_lib *lib)
  * Lite's System.load of libmetasec_ov.so stood 4.2 s in Runtime.nativeLoad on a Lumia 930 (0.1.0.758), holding the
  * Runtime's lock (as ART's load0 holds it), with the WebView's loadLibrary and then the main thread behind it.
  */
-static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, const u32 was[3])
+static void say_slow_load(const char *name, u64 began, u64 linked, u64 inited, u64 ended, const u32 was[3])
 {
     u32 now[3];
     if (ended - began < 1000000000ull) return;
     mg_core_trap_counts(&now[0], &now[1], &now[2]);
-    mg_info("dvm: %s took %u ms to load: %u ms of it until its constructors had run, %u ms its JNI_OnLoad; meanwhile, in all threads, %u system "
+    mg_info("dvm: %s took %u ms to load: %u ms finding and linking it, %u ms initializing it, %u ms in JNI_OnLoad; meanwhile, in all threads, %u system "
             "calls at a trap or a breakpoint, %u thread-pointer reads at a breakpoint and %u at their value's first use",
-            name, (unsigned)((ended - began) / 1000000u), (unsigned)((inited - began) / 1000000u), (unsigned)((ended - inited) / 1000000u),
+            name, (unsigned)((ended - began) / 1000000u), (unsigned)((linked - began) / 1000000u),
+            (unsigned)((inited - linked) / 1000000u), (unsigned)((ended - inited) / 1000000u),
             (unsigned)(now[0] - was[0]), (unsigned)(now[1] - was[1]), (unsigned)(now[2] - was[2]));
 }
 #endif
@@ -303,7 +304,7 @@ static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, co
 static bool load_native_lifted(const char *name_or_path, bool runtime, char *why, size_t why_size)
 {
 #if MG_GUEST_CODE
-    u64 began = mg_time_monotonic_ns(), inited;
+    u64 began = mg_time_monotonic_ns(), linked, inited;
     u32 traps[3];
     const char *slash = strrchr(name_or_path, '/'), *base = slash ? slash + 1 : name_or_path;
     mg_dvm_thread *t = g_dvm.running ? mg_dvm_self() : NULL;
@@ -342,6 +343,7 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
         }
         free(host);
     }
+    linked = mg_time_monotonic_ns();
     if (!lib || !mg_ld_init(lib)) {
         snprintf(why, why_size, "dlopen failed: \"%s\" could not be loaded (the layer's log says what its linker made of it)", name_or_path);
         return false;
@@ -351,7 +353,7 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
     /* Its own, or that of a library it needs (see above). */
     onload = mg_ld_sym_deep(lib, "JNI_OnLoad", &in);
     if (!onload || !in || mg_ld_lib_of(onload) != in) {
-        say_slow_load(name_or_path, began, inited, inited, traps);
+        say_slow_load(name_or_path, began, linked, inited, inited, traps);
         return true;    /* a library need not have one */
     }
     if (!runtime) {
@@ -380,7 +382,7 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
         t->onload_app = was_app;
         t->onload_scope = was_scope;
     }
-    say_slow_load(name_or_path, began, inited, mg_time_monotonic_ns(), traps);
+    say_slow_load(name_or_path, began, linked, inited, mg_time_monotonic_ns(), traps);
     if (version == -1) {
         snprintf(why, why_size, "JNI_ERR returned from JNI_OnLoad in \"%s\"", name_or_path);
         return false;

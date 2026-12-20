@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "shell/Arm64Runtime.h"
 
 #include "ui/AppShell.h"
 
@@ -558,11 +559,11 @@ void AppShell::poll() {
         if (appPackage::isSingleApp() && !singleAppOpened_ && !appPackage::singleAppProblem().empty()) singleAppOpened_ = true;
         if (appPackage::isSingleApp() && !singleAppOpened_) {
             const auto entry = Library::instance().find(appPackage::singleAppId());
-            if (entry && entry->analysed && (!entry->report.ready() || StorageHost::shared().searched())) {
+            if (entry && entry->analysed && (!arm64Runtime::canPlay(*entry) || StorageHost::shared().searched())) {
                 singleAppOpened_ = true;
                 shellLog::write("app package: opening " + entry->report.package);
                 const std::string id = entry->id;
-                if (entry->report.ready() && playStoreCanStart(entry->report.package)) {
+                if (arm64Runtime::canPlay(*entry) && playStoreCanStart(entry->report.package)) {
                     // The app's private files Megler handed over when it made this package, taken first (shell/AppPackage.h).
                     std::weak_ptr<AppShell> weak = weak_from_this();
                     const bool offerFolders = sharedFolders::wantedBy(entry->report);
@@ -1252,12 +1253,16 @@ void AppShell::importApk(std::function<void(std::string, std::string)> done) {
 void AppShell::installApkFile(winrt::Windows::Storage::StorageFile const& file) {
     const std::string name = narrow(file.Name());
     shellLog::write("import: " + name + " opened in Megler");
-    if (!separateApps::requireList(*this)) return;
+    // File activation can precede the first package list. Keep the StorageFile
+    // (and its access grant) until we can show the usual install confirmation.
+    std::weak_ptr<AppShell> weak = weak_from_this();
+    if (!separateApps::requireList(*this, [weak, file] {
+            if (auto self = weak.lock()) self->installApkFile(file);
+        })) return;
     if (import_->active) {
         alert(t("install.busy.title"), t("install.busy.open", {{"name", name}}));
         return;
     }
-    std::weak_ptr<AppShell> weak = weak_from_this();
     confirm(t("install.confirm.title", {{"name", name}}), t("install.confirm.file"), t("install.button"), false, [this, weak, file] {
                 if (!weak.lock() || import_->active) return;
                 *import_ = ImportProgress();
@@ -1394,11 +1399,11 @@ void AppShell::uninstallApp(const std::string& package, const std::string& from)
 }
 
 void AppShell::tellAskedInstalls() {
-    // An app that cannot run here is in the library but not in the phone's apps: the app that asked is told why.
+    // Tell the requesting installer why an APK in the library cannot be made into a separate app.
     for (auto it = askedInstalls_.begin(); it != askedInstalls_.end();) {
         const auto entry = Library::instance().find(it->first);
         if (entry && entry->analysed) {
-            if (!entry->report.ready()) phoneAppsList::installOutcome(it->second, "incompatible", i18n::english([&] { return entry->report.status(); }));
+            if (!arm64Runtime::canPackage(*entry)) phoneAppsList::installOutcome(it->second, "incompatible", i18n::english([&] { return entry->report.status(); }));
             it = askedInstalls_.erase(it);
         } else {
             ++it;
@@ -1452,7 +1457,7 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
         }
         std::optional<ApkEntry> found;
         for (const ApkEntry& e : Library::instance().entries())
-            if (e.report.package == package && e.report.ready()) found = e;
+            if (e.report.package == package && arm64Runtime::canPlay(e)) found = e;
         if (!found) {
             alert(t("shell.cannotStart"), t("shell.notInLibrary", {{"package", package}}));
             return;

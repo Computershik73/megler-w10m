@@ -1180,6 +1180,19 @@ void testOwnUpdate() {
     check(ou::versionInName("Megler_0.1.0.700_RT_ARM.appx", "RT_ARM") == "0.1.0.700" && ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "Xbox_x64") == "0.1.0.700" &&
               ou::versionInName("Megler_12.3.45.6789_x64.appx", "x64") == "12.3.45.6789",
           "each Windows and processor takes its own");
+    check(ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "Xbox_x64").empty() && ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "x64").empty() &&
+              ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "Xbox-Edge_x64").empty() &&
+              ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "Xbox-Edge_x64") == "0.1.0.700",
+          "a build with Edge's identity takes its own Xbox-Edge_x64 alone, and no other Megler takes it");
+    // Which a Megler takes (docs/RELEASES.md): an Xbox the Xbox's, whichever x64 Megler it runs, and never a computer's.
+    check(ou::packageSuffix("Windows.Xbox", "x64", false, false) == "Xbox_x64" && ou::packageSuffix("Windows.Desktop", "x64", false, false) == "x64" &&
+              ou::packageSuffix("Windows.Xbox", "x64", false, true) == "Xbox-Edge_x64" && ou::packageSuffix("Windows.Xbox", "x86", false, false).empty(),
+          "an Xbox takes Xbox_x64 (Xbox-Edge_x64 with Edge's identity), a computer x64, an Xbox nothing for another processor");
+    check(ou::packageSuffix("Windows.Mobile", "arm", false, false) == "ARM" && ou::packageSuffix("Windows.Desktop", "arm", false, false) == "RT_ARM" &&
+              ou::packageSuffix("Windows.Desktop", "arm", true, false) == "ARM64" && ou::packageSuffix("Windows.Mobile", "arm64", false, false) == "ARM64" &&
+              ou::packageSuffix("Windows.Desktop", "x86", false, false) == "x86" && ou::packageSuffix("Windows.Team", "arm", false, false).empty() &&
+              ou::packageSuffix("Windows.Desktop", "", false, false).empty(),
+          "the phone ARM, RT's tablets RT_ARM, ARM on an ARM64 computer and the 950 XL ARM64, x86 x86; nothing for what is not known");
     check(ou::versionInName("Megler_0.1.0.700_ARM.appx.part", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM.appx.crdownload", "ARM").empty() &&
               ou::versionInName("Megler_0.1.0.700_ARM.zip", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM", "ARM").empty(),
           "a download that is not over, a .zip, a name without its ending: not packages");

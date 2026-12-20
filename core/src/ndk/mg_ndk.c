@@ -7,6 +7,7 @@
 #include "../bionic/mg_fd.h"
 #include "../jni/mg_jni.h"
 #include "../mg_core.h"
+#include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 
 /* =========================================================== ANativeWindow */
@@ -348,10 +349,23 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
     }
 }
 
+/* A game can render and poll with timeout zero for an entire guest CPU slice.
+ * Give the translated scheduler an input turn before checking for ready events. */
+static void looper_yield_if_nonblocking(int timeout_ms)
+{
+#if MG_ARCH_ARM64
+    if (timeout_ms == 0 && !strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        mg_thread_yield();
+#else
+    (void)timeout_ms;
+#endif
+}
+
 static int g_looper_poll_once(int timeout_ms, int *out_fd, int *out_events, void **out_data)
 {
     mg_looper *l = t_looper;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     return looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
 }
 
@@ -360,6 +374,7 @@ static int g_looper_poll_all(int timeout_ms, int *out_fd, int *out_events, void 
     mg_looper *l = t_looper;
     int r;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     r = looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
     while (r == POLL_CALLBACK) r = looper_poll_once(l, 0, out_fd, out_events, out_data);
     return r;

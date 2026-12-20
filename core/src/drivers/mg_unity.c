@@ -973,7 +973,8 @@ static void unity_java_setup(const mg_apk_info *info)
 enum { IN_MAX_POINTERS = 10, IN_QUEUE = 256, IN_RING = 256 };
 
 typedef struct in_event {
-    bool is_key;
+    bool is_key, gamepad;
+    float axes[8];
     int action;                        /* MotionEvent's or KeyEvent's */
     int keycode;
     int count, ids[IN_MAX_POINTERS];
@@ -1027,7 +1028,7 @@ static void in_push(const in_event *e)
     /* A move that the engine has not taken yet is brought up to date, as Android batches them. */
     if (!e->is_key && e->action == 2 && IN.count) {
         in_event *last = &IN.queue[(IN.head + IN.count - 1) % IN_QUEUE];
-        if (!last->is_key && last->action == 2 && last->count == e->count) {
+        if (!last->is_key && last->action == 2 && last->count == e->count && last->gamepad == e->gamepad) {
             *last = *e;
             return;
         }
@@ -1088,14 +1089,32 @@ static void un_touch(int phase, int pointer_id, float x, float y)
     mg_lock_release(&IN.lock);
 }
 
-static void un_key(int keycode, bool down)
+static void un_input_key(int keycode, bool down, bool gamepad)
 {
     in_event e;
     memset(&e, 0, sizeof(e));
     e.is_key = true;
     e.action = down ? 0 : 1;
     e.keycode = keycode;
+    e.gamepad = gamepad;
     e.down_ms = e.event_ms = uptime_ms();
+    mg_lock_acquire(&IN.lock);
+    in_push(&e);
+    mg_lock_release(&IN.lock);
+}
+
+static void un_key(int keycode, bool down) { un_input_key(keycode, down, false); }
+static void un_gamepad_key(int keycode, bool down) { un_input_key(keycode, down, true); }
+static void un_gamepad_motion(const float axes[8])
+{
+    in_event e = {0};
+    e.gamepad = true;
+    e.action = 2; /* ACTION_MOVE */
+    e.count = 1;
+    e.xs[0] = axes[0];
+    e.ys[0] = axes[1];
+    e.down_ms = e.event_ms = uptime_ms();
+    memcpy(e.axes, axes, sizeof(e.axes));
     mg_lock_acquire(&IN.lock);
     in_push(&e);
     mg_lock_release(&IN.lock);
@@ -1154,12 +1173,22 @@ static void ev_one(mg_jcall *c) { c->ret.f = 1.0f; }
 static void ev_fzero(mg_jcall *c) { c->ret.f = 0.0f; }
 static void ev_event_time(mg_jcall *c) { c->ret.j = SAID->event_ms; }
 static void ev_down_time(mg_jcall *c) { c->ret.j = SAID->down_ms; }
-static void ev_source(mg_jcall *c) { c->ret.i = SAID->is_key ? 0x101 : 0x1002; }          /* SOURCE_KEYBOARD, SOURCE_TOUCHSCREEN */
-static void ev_device(mg_jcall *c) { c->ret.i = SAID->is_key ? -1 : 1; }                /* the virtual keyboard; a touch screen */
+static void ev_source(mg_jcall *c)
+{
+    const in_event *e = SAID;
+    c->ret.i = e->gamepad ? (e->is_key ? 0x401 : 0x1000010) : (e->is_key ? 0x101 : 0x1002);
+}
+static void ev_device(mg_jcall *c) { c->ret.i = SAID->gamepad ? 2 : (SAID->is_key ? -1 : 1); }
 static void ev_tool(mg_jcall *c) { c->ret.i = 1; }                                       /* TOOL_TYPE_FINGER */
 static void ev_axis(mg_jcall *c)
 {
     int axis = c->args[0].i, i = !strcmp(c->sig, "(II)F") && c->args[1].i >= 0 && c->args[1].i < SAID->count ? c->args[1].i : 0;
+    if (SAID->gamepad) {
+        c->ret.f = 0;
+        for (size_t k = 0; k < MG_COUNT(mg_gamepad_axis_ids); ++k)
+            if (mg_gamepad_axis_ids[k] == axis) c->ret.f = SAID->axes[k];
+        return;
+    }
     c->ret.f = axis == 0 ? SAID->xs[i] : axis == 1 ? SAID->ys[i] : axis == 2 ? 1.0f : 0.0f;
 }
 static void ev_keycode(mg_jcall *c) { c->ret.i = SAID->keycode; }
@@ -1309,6 +1338,19 @@ static void un_set_focused(bool focused) { mg_atomic_xchg(&U.focused, focused ? 
 static void un_stop(void) { mg_atomic_xchg(&U.stop, 1); }
 static void un_resize(void) { mg_atomic_xchg(&U.resized, 1); }
 
+static void un_device_key(int id, int code, bool down, int meta)
+{
+    (void)meta;
+    if (id >= MEGLER_DEVICE_ID_GAMEPADS) un_gamepad_key(code, down);
+    else un_key(code, down);
+}
+static void un_device_axes(int id)
+{
+    float axes[MEGLER_GAMEPAD_AXES];
+    if (mg_run_gamepad_axes_now(id, axes)) un_gamepad_motion(axes);
+}
+
 const mg_driver mg_driver_unity = {
     "unity", un_start, un_touch, un_key, un_set_paused, un_set_focused, un_stop, NULL, un_resize,
+    NULL, NULL, un_device_key, un_device_axes, NULL,
 };

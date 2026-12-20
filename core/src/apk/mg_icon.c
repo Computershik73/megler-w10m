@@ -1130,10 +1130,25 @@ static int paeth(int a, int b, int c)
     return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
+static const u8 png_signature[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+
+bool mg_png_size(const void *data, size_t size, int *width, int *height)
+{
+    const u8 *d = (const u8 *)data;
+    u32 w, h;
+    if (!d || size < 33 || memcmp(d, png_signature, sizeof(png_signature)) ||
+        memcmp(d + 8, "\0\0\0\x0dIHDR", 8)) return false;
+    w = (u32)d[16] << 24 | (u32)d[17] << 16 | (u32)d[18] << 8 | d[19];
+    h = (u32)d[20] << 24 | (u32)d[21] << 16 | (u32)d[22] << 8 | d[23];
+    if (!w || !h || w > 4096 || h > 4096) return false;
+    *width = (int)w;
+    *height = (int)h;
+    return true;
+}
+
 /* A PNG, not interlaced, of any colour type and depth, as straight RGBA. */
 static bool png_decode(const u8 *d, size_t n, image *img)
 {
-    static const u8 sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
     u32 w = 0, h = 0;
     int depth = 0, type = 0, interlace = 0, channels, y;
     u8 palette[256 * 4];
@@ -1143,7 +1158,7 @@ static bool png_decode(const u8 *d, size_t n, image *img)
     uLongf rawlen;
     bool ok = false;
     memset(palette, 255, sizeof(palette));
-    if (n < 8 || memcmp(d, sig, 8)) return false;
+    if (n < 8 || memcmp(d, png_signature, sizeof(png_signature))) return false;
     while (off + 12 <= n) {
         u32 len = (u32)d[off] << 24 | (u32)d[off + 1] << 16 | (u32)d[off + 2] << 8 | d[off + 3];
         const u8 *t = d + off + 4, *data = d + off + 8;
@@ -1229,6 +1244,27 @@ done:
     free(idat);
     free(raw);
     return ok;
+}
+
+bool mg_png_decode_bgra(const void *data, size_t size, void *pixels, int width, int height, int stride)
+{
+    image img = {0};
+    int x, y;
+    if (!data || !pixels || width <= 0 || height <= 0 || width > 4096 || height > 4096 || stride < width * 4 ||
+        !png_decode((const u8 *)data, size, &img)) return false;
+    for (y = 0; y < height; y++) {
+        const u8 *row = img.rgba + (size_t)(y * img.h / height) * img.w * 4;
+        u8 *dst = (u8 *)pixels + (size_t)y * stride;
+        for (x = 0; x < width; x++, dst += 4) {
+            const u8 *src = row + (x * img.w / width) * 4;
+            dst[0] = (u8)((src[2] * src[3] + 127) / 255);
+            dst[1] = (u8)((src[1] * src[3] + 127) / 255);
+            dst[2] = (u8)((src[0] * src[3] + 127) / 255);
+            dst[3] = src[3];
+        }
+    }
+    free(img.rgba);
+    return true;
 }
 
 static bool image_read(const ctx *c, const char *path, image *img)

@@ -68,6 +68,7 @@ struct ApkReport {
     int minSdk = 0, targetSdk = 0;
     std::vector<std::string> abis;
     std::string abi;
+    bool arm64Fallback = false;
     bool runnable = false;
     std::string reason;
     std::string engine;
@@ -75,6 +76,7 @@ struct ApkReport {
     bool microg = false;
     /// How the app's first activity asks to be held: "landscape", "portrait" or "unspecified".
     std::string orientation;
+    bool declaresGamepad = false;
     bool supported = false;
     std::string activity, nativeLibrary;
     std::vector<ApkLibrary> libraries;

@@ -2930,10 +2930,16 @@ static void *dv_egl_create(mg_nwindow *w, void *const *configs, int count) { (vo
 static void *dv_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(p, width, height); }
 
 /* As mg_java_ndk.c's swap of a window on a view: the frame to the view's layer, the surface made again where the window's size changed. */
+#if MG_MOBILE_GRAPHICS
 static bool dv_egl_swap(void *p)
 {
     mg_java_gl_window_swap(p, DV.width, DV.height);
     return true;
+#else
+static i32 dv_egl_swap(void *p)
+{
+    return mg_java_gl_window_swap(p, DV.width, DV.height, 0, NULL);
+#endif
 }
 
 static void dv_egl_destroy(void *p) { mg_java_gl_window_destroy(p); }
@@ -3091,7 +3097,11 @@ static int dava_host_run(void *window, int *out)
 }
 #endif
 
+#if MG_MOBILE_GRAPHICS
 static void dava_window(bool mesa)
+#else
+static void dava_window(bool mesa, bool timeout)
+#endif
 {
     static megler_gfx_host host;
     const megler_gfx_host *was = mg_java_gl_shell();
@@ -3106,6 +3116,9 @@ static void dava_window(bool mesa)
     host.present = dv_present;
     mg_gl_standin_reset(true, false);
     mg_gl_standin_set_mesa_sharing(mesa);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) mg_gl_standin_timeout_fence_at(2);
+#endif
     mg_java_gl_reset();
     mg_java_gl_set_shell(&host);
     mg_java_gl_start(64, 48, shown);
@@ -3146,6 +3159,15 @@ static void dava_window(bool mesa)
     CHECK_HEX((u32)out[2], 0);
     CHECK(out[3] && out[4]);
     CHECK(DV.out_of_order == 0);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) {
+        /* Wait one delivered frame 1. Wait two failed: frame 2 must never reach the shared-texture consumer. */
+        CHECK(DV.frames == 1 && last == 1);
+        CHECK(DV.nshares == 1);
+        CHECK(after.reads > before.reads);
+        goto end;
+    }
+#endif
     CHECK(DV.last_w == 32 && DV.last_h == 24);
     if (mesa) {
         /* A frame later (the last still in its pbuffer), the one swapped as the window was resized dropped with its pbuffers. */
@@ -3165,8 +3187,15 @@ end:
 static void test_dava_window(void)
 {
     say("OpenGL ES on a SurfaceView's window from native code: a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz)");
+#if MG_MOBILE_GRAPHICS
     dava_window(true);
     dava_window(false);
+#else
+    dava_window(true, false);
+    dava_window(false, false);
+    say("  a timed-out producer fence must switch the surface to readback");
+    dava_window(true, true);
+#endif
 }
 
 /*

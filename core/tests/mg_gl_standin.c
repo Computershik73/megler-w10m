@@ -37,6 +37,9 @@ typedef struct sb_surface {
 
 /* Surfaces shared as Mesa's are, without a keyed mutex (mg_gl_standin_set_mesa_sharing). */
 static volatile bool g_mesa_sharing;
+#if !MG_MOBILE_GRAPHICS
+static volatile i32 g_egl_fence_waits, g_egl_fence_timeout;
+#endif
 
 /* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. (Mesa's have none.) */
 static bool held(const sb_surface *s) { return s && (g_mesa_sharing || s->km == 1); }
@@ -208,11 +211,43 @@ static MG_GLAPI const char *e_QueryString(void *d, int name)
         return "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_device EGL_ANGLE_platform_angle "
                "EGL_ANGLE_platform_angle_d3d EGL_ANGLE_platform_angle_d3d11on12 EGL_ANGLE_device_creation EGL_ANGLE_device_creation_d3d11 "
                "EGL_ANGLE_platform_angle_null EGL_KHR_client_get_all_proc_addresses EGL_KHR_debug";
+#if MG_MOBILE_GRAPHICS
     return name == 0x3055 ? "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer "
                             "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
            : name == 0x3053 ? "Megler (stand-in)"
                             : "1.5 (stand-in)";
 }
+#else
+#define STANDIN_EGL_EXTENSIONS "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer " \
+                               "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
+    if (name == 0x3055) return g_mesa_sharing ? STANDIN_EGL_EXTENSIONS " EGL_KHR_fence_sync" : STANDIN_EGL_EXTENSIONS;
+#undef STANDIN_EGL_EXTENSIONS
+    return name == 0x3053 ? "Megler (stand-in)" : "1.5 (stand-in)";
+}
+static MG_GLAPI void *e_CreateSyncKHR(void *display, u32 type, const i32 *attrs)
+{
+    (void)display;
+    (void)attrs;
+    return g_mesa_sharing && type == 0x30F9 ? mg_alloc(1) : NULL;
+}
+
+static MG_GLAPI i32 e_ClientWaitSyncKHR(void *display, void *sync, i32 flags, u64 timeout)
+{
+    (void)display;
+    (void)flags;
+    (void)timeout;
+    if (!sync) return 0;
+    return mg_atomic_add(&g_egl_fence_waits, 1) == g_egl_fence_timeout ? 0x30F5 : 0x30F6;
+}
+
+static MG_GLAPI u32 e_DestroySyncKHR(void *display, void *sync)
+{
+    (void)display;
+    free(sync);
+    return 1;
+}
+
+#endif
 /*
  * EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE: the surface itself stands for its texture's shared handle (mg_gl_standin_shared).
  * EGL_DXGI_KEYED_MUTEX_ANGLE: its keyed mutex, which every surface has, as every pbuffer of gecko-w10m's ANGLE has.
@@ -1411,6 +1446,10 @@ static MG_GLAPI void g_GetIntegerv(u32 name, i32 *v)
     case GL_VIEWPORT: memcpy(v, t_ctx->viewport, sizeof(t_ctx->viewport)); break;
     case GL_FRAMEBUFFER_BINDING: *v = t_ctx->fb; break;
     case GL_READ_FRAMEBUFFER_BINDING: *v = t_ctx->read_fb; break;
+#if !MG_MOBILE_GRAPHICS
+    case 0x8B9A: *v = 0x1401; break; /* GL_IMPLEMENTATION_COLOR_READ_TYPE: GL_UNSIGNED_BYTE */
+    case 0x8B9B: *v = S.bgra ? GL_BGRA_EXT : GL_RGBA; break; /* GL_IMPLEMENTATION_COLOR_READ_FORMAT */
+#endif
     case GL_PACK_ALIGNMENT: *v = t_ctx->pack_align; break;
     case GL_UNPACK_ALIGNMENT: *v = t_ctx->unpack_align; break;
     case GL_PIXEL_PACK_BUFFER_BINDING: *v = (i32)t_ctx->pack_buffer; break;
@@ -1711,6 +1750,10 @@ void *mg_gl_standin(const char *name)
         { "glScissor", (void *)g_Scissor }, { "glColorMask", (void *)g_ColorMask }, { "glClearColor", (void *)g_ClearColor }, { "glClear", (void *)g_Clear },
         { "glVertexAttribPointer", (void *)g_VertexAttribPointer }, { "glEnableVertexAttribArray", (void *)g_EnableVertexAttribArray },
         { "glDisableVertexAttribArray", (void *)g_DisableVertexAttribArray }, { "glDrawArrays", (void *)g_DrawArrays },
+#if !MG_MOBILE_GRAPHICS
+        { "eglCreateSyncKHR", (void *)e_CreateSyncKHR }, { "eglClientWaitSyncKHR", (void *)e_ClientWaitSyncKHR },
+        { "eglDestroySyncKHR", (void *)e_DestroySyncKHR },
+#endif
         { "glReadPixels", (void *)g_ReadPixels }, { "glGetError", (void *)g_GetError }, { "glGetString", (void *)g_GetString },
         { "glGetIntegerv", (void *)g_GetIntegerv }, { "glGetFloatv", (void *)g_GetFloatv },
         { "glTexSubImage2D", (void *)g_TexSubImage2D }, { "eglCreateImageKHR", (void *)e_CreateImage },
@@ -1757,7 +1800,18 @@ void mg_gl_standin_reset(bool bgra, bool es1)
     g_refuse = 0;
     S.copies_fail = S.share_groups = false;
     g_mesa_sharing = false;
+#if MG_MOBILE_GRAPHICS
     mg_lock_release(&g_lock);
+#else
+    g_egl_fence_waits = g_egl_fence_timeout = 0;
+    mg_lock_release(&g_lock);
+}
+
+void mg_gl_standin_timeout_fence_at(int wait)
+{
+    mg_atomic_xchg(&g_egl_fence_waits, 0);
+    mg_atomic_xchg(&g_egl_fence_timeout, wait);
+#endif
 }
 
 void mg_gl_standin_set_mesa_sharing(bool on) { g_mesa_sharing = on; }

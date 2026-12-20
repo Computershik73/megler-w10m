@@ -52,7 +52,7 @@ std::vector<std::string> stringsOf(JsonObject const& o, const wchar_t* name) {
     return out;
 }
 
-std::string versionStamp() { return platform::packageVersion() + " core " + megler_version(); }
+std::string versionStamp() { return platform::packageVersion() + " core " + megler_version() + " with gamepad feature"; }
 
 } // namespace
 
@@ -72,11 +72,13 @@ ApkReport ApkReport::parse(const std::string& json) {
         r.targetSdk = int(numberOf(o, L"targetSdk"));
         r.abis = stringsOf(o, L"abis");
         r.abi = stringOf(o, L"abi");
+        r.arm64Fallback = boolOf(o, L"arm64Fallback");
         r.runnable = boolOf(o, L"runnable");
         r.reason = stringOf(o, L"reason");
         r.engine = stringOf(o, L"engine");
         r.microg = boolOf(o, L"microg");
         r.orientation = stringOf(o, L"orientation");
+        r.declaresGamepad = boolOf(o, L"gamepad");
         r.supported = boolOf(o, L"supported");
         r.activity = stringOf(o, L"activity");
         r.nativeLibrary = stringOf(o, L"nativeLibrary");

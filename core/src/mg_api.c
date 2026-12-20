@@ -29,6 +29,26 @@ void mg_mmap_hold_for_art(void *base);
 bool mg_artvm_presumed(void);
 const char *megler_data_dir(void) { return g_data_dir; }
 
+bool mg_arm64_translation_available(void)
+{
+#if MG_ARCH_X86_64
+    static const char *const files[] = {
+        "megler-arm64-runtime.dll", "megler-core-arm64.so", "libEGL.dll", "libGLESv2.dll"
+    };
+    char path[700];
+    mg_stat st;
+    size_t i;
+    if (!g_package_dir[0]) return false;
+    for (i = 0; i < MG_COUNT(files); i++) {
+        snprintf(path, sizeof(path), "%s/%s", g_package_dir, files[i]);
+        if (!mg_path_stat(path, &st, NULL) || st.is_dir) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
 /*
  * A switch for trying something on a device without building for it: on when
  * a file of that name is in <data_dir>/flags. (It only has to be there: a
@@ -267,6 +287,10 @@ const char *megler_last_error(void) { return mg_run_last_error(); }
 const char *megler_gles(void) { return mg_egl_gles(); }
 void megler_touch(int phase, int pointer_id, float x, float y) { mg_run_touch(phase, pointer_id, x, y); }
 void megler_key(int android_keycode, bool down) { mg_run_key(android_keycode, down); }
+void megler_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+{
+    mg_run_gamepad(buttons, lx, ly, rx, ry, lt, rt);
+}
 void megler_key_meta(int android_keycode, bool down, int meta_state) { mg_run_key_meta(android_keycode, down, meta_state); }
 void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what, x, y, amount); }
 void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }

@@ -24,6 +24,12 @@ const char *mg_run_last_error(void);
 void mg_run_set_error(const char *fmt, ...) MG_PRINTF(1, 2);
 void mg_run_touch(int phase, int pointer_id, float x, float y);
 void mg_run_key(int android_keycode, bool down);
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+bool mg_run_gamepad_connected(void);
+bool mg_run_gamepad_feature(void);
+void mg_run_gamepad_request(void);
+/* Android's axis IDs for the eight values passed to the drivers. */
+extern const int mg_gamepad_axis_ids[8];
 void mg_run_key_meta(int android_keycode, bool down, int meta_state);
 void mg_run_mouse(int what, float x, float y, float amount);
 /* megler_input_device, megler_device_key, megler_gamepad_axes: the shell's keyboards, mice and game controllers (megler.h). */

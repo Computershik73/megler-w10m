@@ -2289,7 +2289,15 @@ N(Native_toBack)
     if (late) mg_info("java: the app went to the back with no Back waiting: the next Back within five seconds is the system's");
 }
 
+N(Native_requestGamepad) {
+    mg_run_gamepad_request();
+    c->ret.z = mg_run_gamepad_feature();
+}
+N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_feature(); }
+
 static const mg_jhle k_native[] = {
+    { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
+    { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "readAsset", NULL, Native_readAsset },

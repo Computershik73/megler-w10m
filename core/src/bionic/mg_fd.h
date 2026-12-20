@@ -151,6 +151,8 @@ MG_HOSTCB void mg_fd_notify(void);
  * that looks at its object's state under the lock and then waits misses no announcement made after it looked.
  */
 void mg_fd_lock(void);
+/* Mark inherited guest-only descriptors whose open descriptions cannot be shared yet. */
+void mg_fd_fork_child(void);
 void mg_fd_unlock(void);
 void mg_fd_notify_locked(void);
 /*

@@ -116,6 +116,7 @@
 #include "../host/mg_host.h"
 #include "../mg_core.h"
 #include "../webp/mg_webp.h"
+#include "../apk/mg_icon.h"
 #include "mg_agsl.h"
 #include "mg_java_gfx.h"
 
@@ -2288,7 +2289,7 @@ N(G_bmDecode)
     i32 sample = c->args[3].i, *wh = (i32 *)elements(c->args[4].l, 'I', 2);
     int w = 0, h = 0;
     gbitmap *b;
-    bool webp, decoded = false;
+    bool webp, png = false, decoded = false;
     if (!data || off < 0 || n <= 0 || off + n > len) return;
     if (sample < 1) sample = 1;
     data += (size_t)off;
@@ -2303,6 +2304,8 @@ N(G_bmDecode)
     }
     if (webp) {
         if (!mg_webp_size(data, (size_t)n, &w, &h)) return;
+    } else if ((!G.image_size || !G.image_decode) && mg_png_size(data, (size_t)n, &w, &h)) {
+        png = true;
     } else {
         bool sized = false;
         if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, (size_t)n, &w, &h));
@@ -2317,10 +2320,11 @@ N(G_bmDecode)
         }
         return;
     }
-    if (!webp && !HAS(image_decode)) return;
+    if (!webp && !png && !HAS(image_decode)) return;
     b = bm_new(w, h);
     if (!b) return;
     if (webp) decoded = mg_webp_decode(data, (size_t)n, b->px, b->w, b->h, b->stride);
+    else if (png) decoded = mg_png_decode_bgra(data, (size_t)n, b->px, b->w, b->h, b->stride);
     else GFX(decoded = G.image_decode(G.user, data, (size_t)n, b->px, b->w, b->h, b->stride));
     if (!decoded) {
         bm_free(b);

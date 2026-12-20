@@ -33,6 +33,7 @@ struct SingleApp {
     std::string package;
     std::string label;
     std::wstring apkFolder;    // the folder with app.apk and its report (in the shared folder; in the install folder before 645)
+    std::wstring arm64Root;    // shared Android files for translated Java apps
     std::wstring androidRoot;  // Android's libcore and framework, in the shared folder
     std::wstring megler;       // the package family name of the Megler that made it; empty in a package made before Megler wrote it
     std::string gles;          // what its Graphics were when it was made (shell/Graphics.h): "mesa", Mesa's DLLs in it; "angle",

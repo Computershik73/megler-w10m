@@ -315,7 +315,8 @@ public class PackageManager {
         if (name == null) return false;
         if (name.startsWith("android.hardware.touchscreen") || name.equals(FEATURE_FAKETOUCH) || name.equals(FEATURE_SCREEN_PORTRAIT) || name.equals(FEATURE_SCREEN_LANDSCAPE)) return true;
         if (name.equals(FEATURE_WIFI) || name.equals(FEATURE_AUDIO_OUTPUT) || name.equals(FEATURE_OPENGLES_EXTENSION_PACK) || name.equals(FEATURE_SENSOR_ACCELEROMETER)) return true;
-        if (name.equals(FEATURE_INPUT_METHODS) || name.equals(FEATURE_GAMEPAD)) return true;
+        if (name.equals(FEATURE_GAMEPAD)) return megler.Native.requestGamepad();
+        if (name.equals(FEATURE_INPUT_METHODS)) return true;
         // A phone, with or without its SIM (TelephonyManager says which); and its microphone (AudioRecord, the shell's).
         if (name.equals(FEATURE_TELEPHONY) || name.equals("android.hardware.telephony.gsm") || name.equals(FEATURE_MICROPHONE)) return true;
         // The phone's cameras, as the shell finds them (megler.CameraNative, core/src/drivers/mg_java_camera.c).
@@ -359,7 +360,8 @@ public class PackageManager {
             if (!f.getName().startsWith("FEATURE_") || f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
             try {
                 String name = (String) f.get(null);
-                if (name == null || !seen.add(name) || !hasSystemFeature(name)) continue;
+                if (name == null || !seen.add(name)) continue;
+                if (!(name.equals(FEATURE_GAMEPAD) ? megler.Native.gamepadConnected() : hasSystemFeature(name))) continue;
                 FeatureInfo info = new FeatureInfo();
                 info.name = name;
                 l.add(info);

@@ -389,7 +389,7 @@ std::string startHeadless(const std::string& request) {
     // (no sound output, no extended execution, none of the phone's devices: player/Session.h)
     session::setHeadless(true);
     // (A surface nobody sees: the app starts no activity, and draws nothing; its size is a phone's.)
-    if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0)) {
+    if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0, /*gamepadConnected=*/false)) {
         gHeadless = false;
         return "an app has run in this process already";
     }

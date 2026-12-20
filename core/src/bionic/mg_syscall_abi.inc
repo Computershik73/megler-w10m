@@ -178,6 +178,7 @@ static const u16 g_abi_nr[][2] = {
     {88, 348},     /* utimensat */
     {90, 184},     /* capget */
     {91, 185},     /* capset */
+    {93, 1},       /* exit */
     {94, 248},     /* exit_group */
     {98, 240},     /* futex */
     {101, 162},    /* nanosleep */
@@ -222,12 +223,14 @@ static const u16 g_abi_nr[][2] = {
     {212, 297},    /* recvmsg */
     {214, 45},     /* brk */
     {215, 91},     /* munmap */
+    {220, 120},    /* clone */
     {222, 192},    /* mmap2, mmap here */
     {226, 125},    /* mprotect */
     {232, 219},    /* mincore */
     {233, 220},    /* madvise */
     {242, 366},    /* accept4 */
     {243, 365},    /* recvmmsg */
+    {260, 114},    /* wait4 */
     {261, 369},    /* prlimit64 */
     {267, 373},    /* syncfs */
     {269, 374},    /* sendmmsg */
