@@ -635,10 +635,60 @@ public final class Ipc {
      * where it did not come. Not on the main thread.
      */
     public static Connection connect(String pkg, int timeoutMs) {
+        // One opening at a time for a package: the threads that ask meanwhile wait for it, each as long as it waits (the
+        // main thread not long, waitFor), and none makes a channel of its own -- the first asks of an app are many at once.
+        Opening o;
+        boolean mine = false;
         synchronized (sClients) {
             Connection c = sClients.get(pkg);
             if (c != null && !c.dead()) return c;
+            o = sOpening.get(pkg);
+            if (o == null) {
+                o = new Opening();
+                sOpening.put(pkg, o);
+                mine = true;
+            }
         }
+        if (!mine) {
+            try { o.done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { /* (as it is) */ }
+            return o.result;
+        }
+        final Opening opening = o;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // (the main thread does not open it itself: a thread of its own does, as long as it takes, and the main thread waits
+            // its own while)
+            Thread t = new Thread(() -> open(pkg, opening), "ipc-open " + pkg);
+            t.setDaemon(true);
+            t.start();
+            try { o.done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { /* (as it is) */ }
+            return o.result;
+        }
+        open(pkg, o);
+        return o.result;
+    }
+
+    /* An opening of a channel to a package's process, which the threads that ask meanwhile wait for. */
+    private static final class Opening {
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        volatile Connection result;
+    }
+    private static final HashMap<String, Opening> sOpening = new HashMap<>();
+    /* How long a channel's opening is waited for, as long as the other app's cold start takes. */
+    private static final int OPEN_MS = 60000;
+
+    private static void open(String pkg, Opening o) {
+        try {
+            o.result = openNow(pkg, OPEN_MS);
+        } finally {
+            synchronized (sClients) {
+                if (o.result != null) sClients.put(pkg, o.result);
+                sOpening.remove(pkg);
+            }
+            o.done.countDown();
+        }
+    }
+
+    private static Connection openNow(String pkg, int timeoutMs) {
         new File(DIR).mkdirs();
         String me = Native.packageName();
         long ch = 0;
@@ -662,8 +712,43 @@ public final class Ipc {
         final String request = MARKER + name;
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
         c.start();
-        synchronized (sClients) { sClients.put(pkg, c); }
         return c;
+    }
+
+    /*
+     * How long a call waits for the other app's process: a thread of the app's as long as that process's cold start takes;
+     * the main thread no longer than Android lets an app's main thread stand before it calls it not responding (5 s) -- on
+     * Android Google Play services' process is there already, and an app's main thread never waits for its start. Past it the
+     * call has no answer (a provider's null, no binder), said once.
+     */
+    private static final int MAIN_WAIT_MS = 5000;
+    private static boolean sMainSaid;
+    static Connection connectForCall(String pkg, String what) {
+        boolean main = Looper.myLooper() == Looper.getMainLooper();
+        Connection c = connect(pkg, main ? MAIN_WAIT_MS : OPEN_MS);
+        if (c == null && main) {
+            synchronized (sClients) { if (sMainSaid) return null; sMainSaid = true; }
+            Log.w(TAG, what + " asked on the main thread before the process of " + pkg + " was there: not waited for longer than "
+                  + MAIN_WAIT_MS + " ms (the process goes on starting)");
+        }
+        return c;
+    }
+
+    /**
+     * The app's start (AppRunner, before its Application is made): where Google Play services run in a process of their own
+     * (gms-process) and the app's manifest says it uses them (the meta-data com.google.android.gms.version, which their client
+     * library brings), their process is asked for at once, on a thread of its own: it is there by the app's first ask of
+     * them, which waited for its cold start before (Facebook: ten seconds on the HP Elite x3, 0.1.0.947).
+     */
+    public static void warmGms() {
+        if (!MicroG.remote() || !Manifest.appMetaData.containsKey("com.google.android.gms.version")) return;
+        Thread t = new Thread(() -> {
+            long began = SystemClock.uptimeMillis();
+            Connection c = connect(GooglePackages.GMS, OPEN_MS);
+            Log.i(TAG, "Google Play services' process asked for at the app's start: " + (c != null ? "there in " + (SystemClock.uptimeMillis() - began) + " ms" : "not there"));
+        }, "ipc-warm");
+        t.setDaemon(true);
+        t.start();
     }
 
     /* A service bound over a channel: its connection, the root's number for it, and the binder it gave. */
@@ -698,7 +783,7 @@ public final class Ipc {
     private static final Handler sMain = new Handler(Looper.getMainLooper());
 
     private static void bindNow(Remote r, int again) {
-        Connection c = connect(r.pkg, 30000);
+        Connection c = connect(r.pkg, OPEN_MS);
         if (c == null) {
             Log.w(TAG, "no channel to " + r.pkg + " for " + r.intent + ": not bound");
             retry(r, again);
@@ -788,7 +873,7 @@ public final class Ipc {
     private static void oneWay(String pkg, int code, Intent intent) {
         final byte[] bytes = Flat.intent(intent);
         Thread t = new Thread(() -> {
-            Connection c = connect(pkg, 30000);
+            Connection c = connect(pkg, OPEN_MS);
             if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + intent + " is not sent"); return; }
             Parcel data = Parcel.obtain();
             try {
@@ -810,7 +895,7 @@ public final class Ipc {
 
     /** A service of the other app's bound at once, as the system binds one (Geocoder's provider): its binder, or null. */
     public static IBinder bindNow(String pkg, Intent intent, long timeoutMs) {
-        Connection c = connect(pkg, (int) Math.min(timeoutMs, 30000));
+        Connection c = Looper.myLooper() == Looper.getMainLooper() ? connectForCall(pkg, "a binding of " + intent) : connect(pkg, (int) Math.min(timeoutMs, OPEN_MS));
         if (c == null) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
@@ -850,7 +935,7 @@ public final class Ipc {
         @Override public boolean onCreate() { return true; }
 
         private Parcel ask(int code, android.net.Uri u, Object... values) {
-            Connection c = connect(pkg, 30000);
+            Connection c = connectForCall(pkg, "the provider " + authority);
             if (c == null) { Log.w(TAG, "no channel to " + pkg + " for its provider " + authority); return null; }
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
@@ -1100,6 +1185,8 @@ public final class Ipc {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             switch (code) {
             case BIND: {
+                // (its service is made once the Application is: the 20 s for its binding count from there)
+                AppRunner.awaitCreated(30000);
                 Intent intent = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
                 final Object done = new Object();
                 final IBinder[] got = new IBinder[1];
@@ -1162,6 +1249,9 @@ public final class Ipc {
 
         /* A call of the client's to a provider of this process's, its answer in `reply` (RemoteProvider). */
         private void provide(int code, Parcel data, Parcel reply) {
+            // (a call that came before this process's Application was made -- the channel is taken up first -- waits for it,
+            // as one waits on Android for the provider's process to start and publish it)
+            if (!AppRunner.awaitCreated(30000)) Log.w(TAG, "a provider call of " + conn.peerPackage + "'s before this app's Application was made, 30 s on");
             ClassLoader l = ContextImpl.app().getClassLoader();
             String authority = data.readString(), uri = data.readString();
             android.net.Uri u = uri == null ? android.net.Uri.parse("content://" + authority) : android.net.Uri.parse(uri);
