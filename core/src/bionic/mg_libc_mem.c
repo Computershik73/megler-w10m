@@ -15,6 +15,7 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 
@@ -627,6 +628,8 @@ static bool no_room(size_t bytes, mg_addr caller)
                 (unsigned)((bytes + 1023) >> 10), who, (unsigned)free_mb, (unsigned)largest, (unsigned)reserved,
                 (unsigned)committed, (unsigned)(mg_g_malloc_bytes() >> 20));
     }
+    /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".) */
+    mg_artvm_heap_short("a block of the app's malloc found no room");
     return mg_host_reserve_held(NULL) && mg_host_reserve_free_for(bytes, "a block of the app's malloc that found no room");
 }
 
@@ -2944,7 +2947,9 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
-           for a probe bigger than every reserve.) */
+           for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
+           need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
+        if (!p && reserve <= ((size_t)64 << 20)) mg_artvm_heap_short("an app's mapping found no room");
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
             p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */

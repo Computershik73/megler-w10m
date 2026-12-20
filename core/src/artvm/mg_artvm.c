@@ -1010,6 +1010,185 @@ void mg_artvm_native_allocation(i64 bytes)
     }
 }
 
+/*
+ * The heap's tail. ART reserves its heap's capacity (-Xmx, 256 MB) whole as it starts, one range -- its main space -- and
+ * Facebook's heap never took more than 138 MB of it (0.1.0.950, HP Elite x3: 89-119 MB live), while its 32-bit process
+ * ended with 104 MB of addresses free in stretches of 7 MB at most, and a picture (Bitmap 1536x2048, 12 MB) found no room.
+ * Android gives an app a growth limit below that capacity (dalvik.vm.heapgrowthlimit, 192 MB on a phone of 3 or 4 GB, its
+ * capacity dalvik.vm.heapsize 512): an app without largeHeap is clamped to it as it is bound (VMRuntime.clampGrowthLimit,
+ * whose Heap::ClampGrowthLimit unmaps the main space past the limit), one with largeHeap has it cleared (clearGrowthLimit).
+ *
+ * Here the heap starts with that limit (-XX:HeapGrowthLimit, 192 MB; the flag art-heap-limit-<MB>, 0 for none, as before)
+ * and its main space in pieces (mg_mmap_set_heap_pieces), so that what ART unmaps of it goes back to the system. An app
+ * without largeHeap is clamped as it is bound, as on Android (mg_artvm_heap_bound). For one with largeHeap -- Facebook,
+ * Spotify -- the tail is a reserve of the heap's own: cleared, the whole capacity the heap's, once the heap's footprint
+ * comes within 48 MB of the limit (Facebook's reached 155 MB on 0.1.0.939, 139 of it live; Spotify's 173 on 0.1.0.934,
+ * before the handles' leak was mended); clamped, its 64 MB the system's, once the addresses run short first: a reserve of addresses given
+ * back, a mapping or a picture that found no room, or the largest free stretch under 24 MB. Whichever comes first stands
+ * for the rest of the run. Checked on the main thread as frames are drawn (mg_artvm_heap_tick, every 5 s), and by a picture
+ * that found no room (mg_artvm_heap_give, on its own thread) -- never by a thread ART does not know, nor one inside ART's own
+ * code: a mapping that finds no room only asks for the next check (mg_artvm_heap_short).
+ */
+#define HEAP_CAPACITY_MB 256u
+#define HEAP_LIMIT_MB 192u
+#define HEAP_CLEAR_MARGIN ((u64)48 << 20)
+#define HEAP_SHORT_LARGEST_MB 24u
+
+enum { HEAP_OPEN, HEAP_CLEARED, HEAP_CLAMPED };
+
+static struct {
+    u32 limit_mb;                  /* -XX:HeapGrowthLimit, below HEAP_CAPACITY_MB; 0: none */
+    volatile i32 decided;          /* HEAP_OPEN until cleared or clamped */
+    const char *volatile short_why; /* why the addresses were said to run short (a literal), NULL while they are not */
+    u32 held_most;                 /* the reserves of addresses held at the most so far, MB */
+    u64 footprint;                 /* the heap's footprint as it was decided */
+    jref m_total, m_clamp, m_clear;
+} H;
+
+static void heap_limit_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= (long)HEAP_CAPACITY_MB) *(u32 *)user = (u32)n;
+}
+
+/* The growth limit the heap is made with (the flags art-heap-limit-<MB>, 0 or the capacity for none), its main space in pieces then. */
+static u32 heap_limit_choose(void)
+{
+    u32 mb = sizeof(void *) == 4 ? HEAP_LIMIT_MB : 0;
+    mg_flags_each("art-heap-limit-", heap_limit_flag, &mb);
+    if (mb >= HEAP_CAPACITY_MB) mb = 0;
+    if (mb && mb < 32) mb = 32;
+    H.limit_mb = mb;
+    mg_mmap_set_heap_pieces(mb != 0);
+    return mb;
+}
+
+/* Runtime.totalMemory, VMRuntime.clampGrowthLimit and clearGrowthLimit, on an attached thread. */
+static bool heap_methods(void *env)
+{
+    if (!collector_ready(env)) return false;
+    if (H.m_total && H.m_clamp && H.m_clear) return true;
+    mg_lock_acquire(&A.lock);
+    if (!H.m_total) {
+        jref c = find_class(env, "java/lang/Runtime");
+        if (c) {
+            H.m_total = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, "totalMemory", "()J");
+            del_local(env, c);
+        }
+        c = find_class(env, "dalvik/system/VMRuntime");
+        if (c) {
+            H.m_clamp = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, "clampGrowthLimit", "()V");
+            H.m_clear = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, "clearGrowthLimit", "()V");
+            del_local(env, c);
+        }
+        if (exc(env)) exc_clear(env);
+    }
+    mg_lock_release(&A.lock);
+    return H.m_total && H.m_clamp && H.m_clear;
+}
+
+static u64 heap_footprint(void *env)
+{
+    u64 total = call_a(env, A.runtime, H.m_total, 'J', NULL, false);
+    if (exc(env)) {
+        exc_clear(env);
+        total = 0;
+    }
+    return total;
+}
+
+/* The heap's limit cleared (`clamp` false) or clamped, once for the run: false where it was decided already. */
+static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
+{
+    u32 free0 = 0, largest0 = 0, free1 = 0, largest1 = 0, reserved = 0, committed = 0;
+    if (mg_atomic_cas(&H.decided, HEAP_OPEN, clamp ? HEAP_CLAMPED : HEAP_CLEARED) != HEAP_OPEN) return false;
+    H.footprint = footprint;
+    mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
+    if (exc(env)) exc_clear(env);
+    mg_host_address_space(&free1, &largest1, &reserved, &committed);
+    if (clamp)
+        mg_info("art: the heap clamped to its growth limit, %u MB of its %u (%s; its footprint %u MB): %u MB free now, the largest stretch %u "
+                "(were %u and %u)", (unsigned)H.limit_mb, HEAP_CAPACITY_MB, why, (unsigned)(footprint >> 20), (unsigned)free1, (unsigned)largest1,
+                (unsigned)free0, (unsigned)largest0);
+    else
+        mg_info("art: the heap's growth limit cleared (%s): its footprint %u MB came within %u MB of the limit, %u MB; it may grow to %u MB, "
+                "its %u MB past the limit kept reserved (%u MB of addresses free, the largest stretch %u)", why, (unsigned)(footprint >> 20),
+                (unsigned)(HEAP_CLEAR_MARGIN >> 20), (unsigned)H.limit_mb, HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb),
+                (unsigned)free1, (unsigned)largest1);
+    return true;
+}
+
+void mg_artvm_heap_short(const char *why)
+{
+    if (!H.limit_mb || H.decided != HEAP_OPEN || H.short_why) return;
+    mg_atomic_cas_ptr((void *volatile *)(void *)&H.short_why, NULL, (void *)why);
+}
+
+void mg_artvm_heap_bound(bool large_heap)
+{
+    void *env = live_env();
+    if (!H.limit_mb || !A.on || !env || !heap_methods(env)) return;
+    if (!large_heap) {
+        heap_decide(env, true, "the app has no largeHeap: as Android clamps it as it binds the app", heap_footprint(env));
+        return;
+    }
+    mg_info("art: the heap's growth limit %u MB of its %u (largeHeap): the %u MB past it kept for the heap until its footprint comes within "
+            "%u MB of the limit, or for the rest of the process once the addresses run short (the flag art-heap-limit-<MB>)",
+            (unsigned)H.limit_mb, HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb), (unsigned)(HEAP_CLEAR_MARGIN >> 20));
+}
+
+/* Whether the addresses run short (and why): said so, or a reserve of addresses given back since the most were held. */
+static const char *heap_short(void)
+{
+    const char *why = H.short_why;
+    u32 held = mg_host_reserve_held(NULL);
+    if (held > H.held_most) H.held_most = held;
+    if (!why && held < H.held_most) why = "a reserve of addresses was given back";
+    return why;
+}
+
+void mg_artvm_heap_tick(void)
+{
+    void *env;
+    const char *why;
+    u64 footprint;
+    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return;
+    footprint = heap_footprint(env);
+    if (!footprint) return;
+    if (footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
+        heap_decide(env, false, "the heap needs it", footprint);
+        return;
+    }
+    if ((why = heap_short()) != NULL) heap_decide(env, true, why, footprint);
+}
+
+bool mg_artvm_heap_give(const char *why)
+{
+    void *env;
+    u64 footprint;
+    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
+    footprint = heap_footprint(env);
+    /* (A heap that needs its tail keeps it: cleared, the picture is left to the collection.) */
+    if (!footprint || footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
+        if (footprint) heap_decide(env, false, "the heap needs it", footprint);
+        return false;
+    }
+    return heap_decide(env, true, why, footprint);
+}
+
+u32 mg_artvm_heap_limit_mb(void) { return A.on ? H.limit_mb : 0; }
+
+void mg_artvm_heap_said(char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = 0;
+    if (!H.limit_mb || !A.on) return;
+    snprintf(out, cap, "; the heap's growth limit %u MB of %u, %s", (unsigned)H.limit_mb, HEAP_CAPACITY_MB,
+             H.decided == HEAP_CLEARED ? "cleared" : H.decided == HEAP_CLAMPED ? "clamped, its tail the system's" : "its tail kept as a reserve");
+}
+
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)
 {
     /* Read from ART's heap by libart's MeglerGcTotals (tools/android9-art/patch-art.py): no Java runs for it, so a report
@@ -2864,6 +3043,14 @@ static bool create_vm(void)
     options[n++].option = "-XX:DisableHSpaceCompactForOOM";
     options[n++].option = "-Xms16m";
     options[n++].option = "-Xmx256m";
+    /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
+    {
+        static char limit[40];
+        if (heap_limit_choose()) {
+            snprintf(limit, sizeof(limit), "-XX:HeapGrowthLimit=%um", (unsigned)H.limit_mb);
+            options[n++].option = limit;
+        }
+    }
     /* A phone's heap settings, not ART's own defaults: ART alone leaves at most 2 MB free after a
        collection, so a busy app (TikTok Lite: 63 collections in 70 s, a heap 4% free) collects
        every second. Phones set more room than that through dalvik.vm.heap*; these are the 2 GB
@@ -3003,6 +3190,15 @@ void mg_artvm_handle_counts(u32 *handles, u32 *strong, u32 *weak, u32 *released)
 }
 void mg_artvm_run_finalization(void) { }
 void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
+void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
+void mg_artvm_heap_short(const char *why) { (void)why; }
+void mg_artvm_heap_tick(void) { }
+u32 mg_artvm_heap_limit_mb(void) { return 0; }
+bool mg_artvm_heap_give(const char *why) { (void)why; return false; }
+void mg_artvm_heap_said(char *out, size_t cap)
+{
+    if (cap) out[0] = 0;
+}
 bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap) { (void)cls; (void)fmt; (void)ap; return false; }
 mg_jobj *mg_artvm_pending(void) { return NULL; }
 void mg_artvm_clear_pending(void) { }
