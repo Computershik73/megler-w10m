@@ -506,27 +506,25 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
 - **The bitmaps' region** (mg_base.c): 64 MB for pixels of 1 MB or more, reserved once 16 MB of them are live
   (`bitmap-region-<MB>`, `bitmap-region-from-<MB>`). 941, region on: six minutes, no OOM; region off: OutOfMemoryError
   on a 1152x2048 bitmap after 6.9 minutes.
-- **The threads' stacks' region** (mg_base.c; bionic/mg_pthread.c, `region_main`; 2026-12-20, branch stackregion-1220),
-  on 32-bit ARM: a guest thread's host thread has a stack of 64 KB of its own, which only starts and ends it, and the
-  thread runs on a stack of the region from its start -- the host told it (`mg_thread_stack_tell`: the TEB's StackBase,
-  StackLimit and DeallocationStack, as a fiber's switch and the system calls' stacks tell them), the stub `on_stack` moving
-  it there -- so that pthread_getattr_np (ART, the collectors), `mg_thread_whole_stack`, ART's protected page (the region
-  stack's guard page, as it was Windows' stack's) and Windows itself go by the region's. It goes back to its own stack
-  before it ends, its start returned or pthread_exit from anywhere (the stub longjmp to region_main's setjmp, the host
-  told its own first), and the region's stack is given back there: a thread never ends with the TEB saying the region,
-  whose base Windows would free. The region: pieces of 16 MB, each at the top of the largest free stretch, and only while
-  that stretch keeps 48 MB free besides (`stack-region-keep-<MB>`: Facebook on 942 died for want of 8 MB in one piece for
-  Hermes, its largest stretch 306 MB to 5 in 70 s; MEM_TOP_DOWN would take the highest stretch that holds 16 MB, however
-  few are left); up to 256 MB (`stack-region-<MB>`, `no-stack-region`), Facebook's 164-206 MB with room to spare, while an
-  app of 60 threads takes 64 MB, not 256. Stacks in grains of 64 KB, best fit (a stack given back is had by the next of
-  its size), committed as given and decommitted as given back; more than 8 MB, or no room: Windows' own. A line every ten
-  seconds says the region's pieces, its stacks now and the most, and what went past it; the address map names it.
-  Checked: on x64 Windows a stack of the region told as the thread's is the thread's to Windows -- its guard page's first
-  touch STATUS_STACK_OVERFLOW (a plain guard page's violation while not told), an exception caught by a frame's handler,
-  600 KB of frames; under qemu every thread made by pthread_create in the arm suite and in the ART runs -- ART's Java
-  threads among them -- is on it (jit ok=19, with its stack overflows on a 256 KB thread; natives' deep-callbacks, 150
-  levels; gc). Megler's own runtime's Java threads (the flag `dvm`) keep their stacks of the host's. Each thread costs 64
-  KB of addresses more at the bottom (its own stack). The phone says whether the bottom stays whole.
+- **Threads' stacks: a cap, not a region** (2026-12-20, branch stackregion-1220). First tried: a region of their own
+  (mg_base.c "the threads' stacks' region"; bionic/mg_pthread.c `region_main`): a guest thread run from its start on a
+  stack of 16 MB pieces, its host thread a stack of 64 KB of its own, the host told the stack (`mg_thread_stack_tell`:
+  the TEB's StackBase, StackLimit, DeallocationStack) and the thread back on its own before it ends. It works on the
+  phone (943: the jit app's StackOverflowError at a fault inside a piece, natives' deep-callbacks), but Facebook's
+  addresses came out worse: with it its largest free stretch fell from 389 MB to 5 and it died at 3.4 minutes (malloc
+  found no room), without it the largest stayed 16-30 MB and it lived 4.75 -- pieces taken at the top of the largest
+  stretch carve the stretches large allocations want, where Windows' first fit puts a stack into a small hole. Off on
+  the phone (`stack-region` turns it on; the qemu ARM tests run every guest thread on it). The address maps of both
+  runs replayed offline (Husk/build/w10m64-tools/stackregion/replay.py, 3000 thread ends and starts on each map): any
+  placement of the stacks as asked left at most one stretch of 8 MB at the end, a stack of the core's own placed best
+  fit gained less than its thread's 64 KB cost; smaller stacks left two of 8 MB or more and 110-150 MB free, not 60. So
+  a native thread's stack is at most 384 KB where it asked for up to 1 MB (bionic/mg_pthread.c `stack_capped`; 32-bit;
+  `stack-cap-kb-<N>`, `no-stack-cap`): the most any of Facebook's, TikTok Lite's and Spotify's threads used was 104 KB,
+  and 384 KB holds Unity's 300 KB frame on its graphics thread. ART's own threads are ART's to size (`art-stack-kb-<N>`),
+  more than 1 MB asked is kept, and so are the threads of the engines that make them of bionic's 1 MB and may go deep
+  (Chromium/WebView, Unity, Mono, Flutter, Go). The log says each library's first capped thread, the stacks' census how
+  many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
+  runs out of stack: the phone's sweep of apps says whether any does.
 
 Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
 (the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'
