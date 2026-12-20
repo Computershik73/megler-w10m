@@ -82,6 +82,9 @@
 // seconds after two seconds, is made again, and the app's sound goes to XAudio2
 // after the third time in a minute.
 //
+// Windows' volume, which is Android's media volume (player/WindowsVolume.h), is followed from the owner thread's start
+// on, again on the new default output when it changes, and set where an app sets it (megler_audio_host.volume).
+//
 // Like the WindowHost, one AudioHost lives from Play to the end of the
 // process.
 #pragma once
@@ -165,6 +168,7 @@ private:
     static bool openThunk(void* user, int rate);
     static void writeThunk(void* user, const int16_t* samples, int frames);
     static void routeThunk(void* user, int route);
+    static bool volumeThunk(void* user, float level, int mute);
 
     // The core's side: open on the thread that first played a sound, write
     // on the mixer's.

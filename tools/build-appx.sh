@@ -502,7 +502,10 @@ rm -rf "$BUILD/link" && mkdir -p "$BUILD/link"
 # MediaCodec, player/CodecHost.cpp), and Direct2D's
 # d2d1.dll and DirectWrite's dwrite.dll (a Java app's drawing;
 # player/GfxHost.cpp, which reaches WIC through CoCreateInstance and so names
-# no third DLL). No /guard:cf: nothing here is built with it,
+# no third DLL), and MMDevAPI.dll (Windows' volume, player/WindowsVolume.cpp,
+# ActivateAudioInterfaceAsync: in a phone's System32 too -- the Lumia 650's
+# 10586 image has it and exports that -- but not asked for at launch all the
+# same, and its failure to load caught). No /guard:cf: nothing here is built with it,
 # and gecko-w10m found the guard's tables wrong for Thumb on these phones.
 # The interpreter's loop first in the program's code: its speed moves by up to two thirds when unrelated code before it
 # shifts the loop's head across a fetch window (docs/JAVA.md, the interpreter's speed). Pinned, a change elsewhere in the
@@ -526,7 +529,7 @@ for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rs
   /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
   /DELAYLOAD:oleaut32.dll /DELAYLOAD:xaudio2_9.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll \
-  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll delayimp.lib \
+  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:mmdevapi.dll delayimp.lib \
   /NODEFAULTLIB:kernel32.lib /NODEFAULTLIB:user32.lib /NODEFAULTLIB:advapi32.lib /NODEFAULTLIB:ole32.lib \
   /NODEFAULTLIB:oleaut32.lib /NODEFAULTLIB:shell32.lib /NODEFAULTLIB:gdi32.lib /NODEFAULTLIB:uuid.lib \
   /NODEFAULTLIB:runtimeobject.lib
