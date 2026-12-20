@@ -223,6 +223,9 @@ public:
     /// 64 px or more (Direct2D on an Adreno 530 left big glyph runs out), 1 all (the flag gfx-text-outline), 2 none
     /// (gfx-text-glyph-runs).
     void setTextOutlines(int which);
+    /// Whether what the graphics processor keeps for use again is cut while a 32-bit process's addresses run short
+    /// (GfxHost.cpp, "addresses short"): on, unless the flag no-gpu-trim.
+    void setAddressTrim(bool on);
 
     /// Where the window's picture goes when the core has it shown from a
     /// canvas without the memory (megler_gfx_host.present): the window

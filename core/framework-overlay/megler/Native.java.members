@@ -65,6 +65,14 @@
      */
     public static native void mainStarted();
     /**
+     * The app is bound (megler.AppRunner.run, once its manifest is read): under ART, the heap of an app without largeHeap is
+     * clamped to its growth limit, as Android clamps it (core/src/artvm/mg_artvm.c, "the heap's tail"); one with largeHeap
+     * keeps the rest of its capacity in reserve until it needs it or the addresses run short.
+     */
+    public static native void heapBound(boolean largeHeap);
+    /** The heap's growth limit in MB (Android's dalvik.vm.heapgrowthlimit, ActivityManager.getMemoryClass), 0 where none is set. */
+    public static native int heapLimitMb();
+    /**
      * A step of the app's start, for the processor's profile's startup line (core/src/run/mg_cpu.c): 1 the Application begins
      * to be made (and attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is
      * launched. Called by megler.AppRunner.

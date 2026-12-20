@@ -5555,6 +5555,12 @@ u64 mg_host_reserved_in(const void *base, size_t size)
     return 0;
 }
 
+u64 mg_host_combined_bytes(u32 *count)
+{
+    if (count) *count = 0;
+    return 0;
+}
+
 bool mg_host_gpu_memory(void *device, u32 *budget_mb, u32 *used_mb)
 {
     (void)device; (void)budget_mb; (void)used_mb;
