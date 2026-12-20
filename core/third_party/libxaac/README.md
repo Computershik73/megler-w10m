@@ -33,3 +33,8 @@ has any:
 - Its channels: MAX_CHANNEL_COUNT (impd_drc_common.h) and EQ_CHANNEL_COUNT_MAX (impd_drc_eq.h) are
   MG_XAAC_DRC_CHANNELS where that is defined, 2 by `core/src/xaac/mg_xaac_config.h`, 8 as in libxaac elsewhere. Its
   memory is sized by them; DRC is applied to USAC alone, which libxaac decodes with 2 channels at most.
+- The stream's part of the persistent memory as the app asks: IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM (bytes, set before
+  IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS; 0, as by default, libxaac's estimate PERSIST_STREAM_MEM_SIZE, the part of
+  PERSIST_MEM_SIZE it names), and what INIT_PROCESS used of it: IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_USED
+  (impd_drc_config_params.h, impd_drc_api.c, impd_drc_init.c, two fields of ia_drc_config_struct). The estimate is
+  6.8 MB on ARM for 2 channels; a stereo xHE-AAC stream with one DRC set uses 66 KB.

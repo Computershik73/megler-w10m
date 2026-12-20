@@ -540,6 +540,10 @@ IA_ERRORCODE impd_drc_init(ia_drc_api_struct *p_obj_drc) {
     p_obj_drc->str_config.eq_delay +=
         p_obj_drc->str_config.eq_delay_gain_dec_instance;
   }
+  /* Megler: IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_USED */
+  p_obj_drc->str_config.mg_stream_used =
+      (UWORD32)((pUWORD8)persistent_ptr[0] -
+                (pUWORD8)p_obj_drc->p_state->persistent_ptr);
 
   {
     if (p_obj_drc->str_config.parametric_drc_delay_max == -1) {
