@@ -43,6 +43,16 @@ std::string seconds(long long ms) { return format("%.1f s", double(ms) / 1000.0)
 /// package (what megler.AppRunner.startRequested takes up without an activity).
 bool requestKnown(const std::string& r) {
     if (r == aotRequest) return true;
+    // A channel's: its file's name in the services' folder, made of a package's characters and "~" (megler.Ipc).
+    if (isIpcRequest(r)) {
+        const size_t n = strlen(ipcRequest);
+        if (r.size() == n || r.size() > 240) return false;
+        for (size_t i = n; i < r.size(); i++) {
+            const char c = r[i];
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '~' || c == '-')) return false;
+        }
+        return true;
+    }
     if (r.size() > 180) return false;
     for (const char* marker : {"megler.PlayLicensing.", "megler.PlaySplits."}) {
         const size_t n = strlen(marker);
@@ -529,16 +539,21 @@ bool backgroundActivated(IBackgroundTaskInstance const& task) {
     in->connection.RequestReceived([in](AppServiceConnection const&, AppServiceRequestReceivedEventArgs const& args) { answer(in, args); });
     std::weak_ptr<Incoming> weak = in;
     std::thread([weak] {
-        for (int waited = 0; waited < LONGEST_MS; waited += 500) {
+        // (A channel's connection is kept as long as the asking app keeps it: its process's channel lives that long, megler.Ipc.)
+        for (int waited = 0;; waited += 500) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             auto in = weak.lock();
             if (!in || in->done.load()) return;
-            if (!in->requested.load() && waited + 500 >= REQUEST_WAIT_MS) {
+            const bool requested = in->requested.load();
+            if (!requested && waited + 500 >= REQUEST_WAIT_MS) {
                 finishIn(in, "no request came in " + seconds(REQUEST_WAIT_MS));
                 return;
             }
+            if (waited + 500 >= LONGEST_MS && !(requested && isIpcRequest(in->request))) {
+                finishIn(in, "it was open " + seconds(LONGEST_MS) + ", the longest a connection is kept");
+                return;
+            }
         }
-        if (auto in = weak.lock()) finishIn(in, "it was open " + seconds(LONGEST_MS) + ", the longest a connection is kept");
     }).detach();
     return true;
 }
