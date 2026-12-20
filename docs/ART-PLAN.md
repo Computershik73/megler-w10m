@@ -518,8 +518,13 @@ cuts the addresses up. Open, for the owner to choose:
   already do. Keeps ~160 MB of stacks out of the bottom; medium risk (unwinding, overflow handling), proof on the phone only.
 - **Google Play services in a process of their own**: Megler hosts their services in each client's process
   (megler/MicroG.java), so Facebook maps GmsCore's whole DEX (119 MB) for some 20 services it binds. A design change.
-- **libxaac's DRC decoder**: 17.9 MB for each xHE-AAC decoder with DRC, sized by libxaac's compile-time
-  MAX_CHANNEL_COUNT; left as it is.
+- **libxaac's DRC decoder** (done on branch xaacdrc-1220, not yet on a phone): 17.9 MB for each xHE-AAC decoder with DRC
+  was mostly not channels -- libxaac reserves 12.6 MB for what the stream's DRC sets might need (interpolation buffers
+  for three sets of 15 gain elements, an EQ set) and xhe.mgau uses 66 KB of it. Now 4.8 MB on ARM: the DRC decoder built
+  for 2 channels (DRC comes with USAC alone, which libxaac decodes with 2 channels at most), its stream memory fitted to
+  what the stream uses (libxaac's carving checked against the memory's end and told the size; Megler's changes marked
+  and listed in core/third_party/libxaac/README.md), and none made for a stream without DRC. An xHE-AAC decoder with
+  DRC: 30.7 MB before, 17.6 MB now; the same PCM to the bit (`mg_tests --xaac`).
 
 ## How to tell it worked
 
