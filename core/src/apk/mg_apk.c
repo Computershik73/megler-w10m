@@ -1024,7 +1024,9 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
 #else
     if (v7) strcpy(info->abi, MG_GUEST_ABI);
 #if MG_ARCH_X86_64
-    if (!v7 && !info->split[0]) {
+    /* (Only where this package has the ARM64 translator, MEGLER_ARM64_RUNTIME_DLL: elsewhere an app with ARM64 code alone
+     * is one with no x86_64 code, said as ever, not one waiting for a translator Megler's releases never carry.) */
+    if (!v7 && !info->split[0] && mg_arm64_translation_available()) {
         for (i = 0; i < info->nabis; i++)
             if (!strcmp(info->abis[i], "arm64-v8a")) info->arm64_fallback = true;
     }
