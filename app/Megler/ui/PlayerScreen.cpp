@@ -88,6 +88,12 @@ namespace {
 constexpr double menuCorner = 56;
 constexpr auto menuTapWindow = std::chrono::milliseconds(700);
 
+/// Whether the app's picture is presented the Xbox's way (PR #124, player/WindowHost.cpp): turned the right way up in the
+/// graphics processor's copy, the panel centred and sized by XAML. Only the Xbox's package has that presentation compiled
+/// in (core/include/megler_graphics_config.h), and it takes it on an Xbox alone; every other Megler -- the desktop's x64
+/// one put on a console among them -- turns the panel over itself, as it always did.
+bool xboxPresentation() { return !MG_MOBILE_GRAPHICS && platform::isXbox(); }
+
 // MARK: Saving the log
 //
 // The end panel's Save the Log: the shell's log of this run and of the two before (LocalState\megler.log,
@@ -269,7 +275,7 @@ public:
 
         panel_ = SwapChainPanel();
         // Row 0 of the app's texture is the bottom. On Xbox the host flips it before presenting.
-        if (platform::isXbox()) {
+        if (xboxPresentation()) {
             panel_.HorizontalAlignment(HorizontalAlignment::Center);
             panel_.VerticalAlignment(VerticalAlignment::Center);
             panel_.SizeChanged([](auto&&, SizeChangedEventArgs const& e) {
@@ -321,7 +327,7 @@ public:
 
         root.SizeChanged([this](auto&&, SizeChangedEventArgs const& e) {
             if (auto window = session::window()) {
-                if (platform::isXbox()) layoutXboxPanel(e.NewSize(), window->surfaceWidth(), window->surfaceHeight());
+                if (xboxPresentation()) layoutXboxPanel(e.NewSize(), window->surfaceWidth(), window->surfaceHeight());
                 else window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
             }
             // The display turned (the window's shape with it): the surface follows at once, not after the next poll, as
@@ -762,7 +768,7 @@ private:
         surfaceDpi_ = density;
         rotation_ = rotation;
         winrt::Windows::Foundation::Size displayPanel{float(panelWidth), float(panelHeight)};
-        if (platform::isXbox()) displayPanel = layoutXboxPanel(displayPanel, surfaceWidth, surfaceHeight);
+        if (xboxPresentation()) displayPanel = layoutXboxPanel(displayPanel, surfaceWidth, surfaceHeight);
         bool initialPad = false;
         if (platform::isXbox()) {
             try {
@@ -2000,7 +2006,8 @@ private:
                 const Point position = point.Position();
                 cornerTap(point.PointerId(), position);
                 noteInputAxes(point);
-                if (!running_ || menuShown_) return;
+                // (The controller is the app's in gamepad mode: no finger then, as on the touch layer.)
+                if (!running_ || menuShown_ || padActive_) return;
                 if (fingerDown(point.PointerId(), position, true)) {
                     lastTouch_ = upright(position);
                     lastTouchKnown_ = true;
