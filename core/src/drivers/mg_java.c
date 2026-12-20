@@ -4191,23 +4191,49 @@ static void profile_build_prop(const char *name, const char *value, void *user)
     }
 }
 
+/*
+ * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) when its Java is told
+ * `java_level`: under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28 (its minSdkVersion), as
+ * main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok Lite's profile tells its
+ * Java 31; else Java's.
+ */
+static int native_level(int java_level)
+{
+#if MG_ARCH_ARM32
+    if (mg_artvm_flagged() && java_level > 28 && J.min_sdk <= 28) return 28;
+#endif
+    return java_level;
+}
+
 static void apply_profile(void)
 {
     int sdk = 0;
+    char from[120];
     mg_flags_each("sdk-", profile_sdk_flag, &sdk);
+    if (sdk) snprintf(from, sizeof(from), "the flag sdk-%d", sdk);
+    /* (A compatibility profile's level where the user's flag says none: mg_java_compat.c.) */
+    if (!sdk && mg_java_compat_sdk()) {
+        sdk = mg_java_compat_sdk();
+        snprintf(from, sizeof(from), "%s's compatibility profile", mg_java_compat_name());
+    }
     if (sdk) {
         mg_jvalue v;
         char level[16];
         v.j = 0;
         v.i = sdk;
         if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
-            snprintf(level, sizeof(level), "%d", sdk);
+            snprintf(level, sizeof(level), "%d", native_level(sdk));
             mg_sysprop_set("ro.build.version.sdk", level);
-            mg_info("java: the app is told it runs on API %d (the flag sdk-%d)", sdk, sdk);
+            if (native_level(sdk) != sdk)
+                mg_info("java: the app is told it runs on API %d (%s), its native code API %d, ART 9's", sdk, from, native_level(sdk));
+            else
+                mg_info("java: the app is told it runs on API %d (%s)", sdk, from);
         } else {
             mg_dvm_clear_pending();
         }
     }
+    /* A compatibility profile's device, then the user's props.txt over it. */
+    mg_java_compat_props_each(profile_build_prop, NULL);
     mg_props_each(profile_build_prop, NULL);
 }
 
@@ -4394,6 +4420,10 @@ static MG_HOSTCB void main_thread(void *arg)
     jit_cache_dirs();
     /* (Before either runtime starts: under ART they go to its class linker as it is made, artvm/mg_artvm.c.) */
     mg_flags_each("string-swap-", string_swap_flag, NULL);
+    /* The app's compatibility profile, if it has one and the phone needs it (mg_java_compat.c); not where the process only
+       compiles the app's code (its string swaps would not reach dex2oat in any case). */
+    mg_java_media_set_host(&J.config->codec);
+    if (!mg_compile_only()) mg_java_compat_decide(J.package);
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);

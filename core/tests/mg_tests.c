@@ -42,6 +42,7 @@
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_agsl.h"
 #include "../src/drivers/mg_java.h"
+#include "../src/dvm/mg_dvm.h"
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
 #include "../include/megler.h"
@@ -8375,6 +8376,86 @@ static void test_codecs(void)
     mg_java_media_set_host(NULL);
 }
 
+/* A stand-in's limits that say whether H.265 is decoded on the graphics processor (compat_hevc_gpu), and H.264 is. */
+static bool g_compat_hevc_gpu;
+static MEGLER_CB bool compat_limits(void *user, int kind, megler_codec_limits *out)
+{
+    (void)user;
+    out->max_width = 1920;
+    out->max_height = 1088;
+    out->max_rate = 30;
+    out->hardware = kind == MEGLER_CODEC_H264 || g_compat_hevc_gpu;
+    return kind == MEGLER_CODEC_H264 || kind == MEGLER_CODEC_H265;
+}
+
+static void compat_prop(const char *name, const char *value, void *user)
+{
+    char *model = (char *)user;
+    if (!strcmp(name, "ro.product.model")) mg_strlcpy(model, value, 64);
+}
+
+/* Compatibility profiles (drivers/mg_java_compat.c): TikTok Lite's, only where the phone decodes no H.265 on its graphics processor. */
+static void test_compat_profiles(void)
+{
+    const char *data = megler_data_dir();
+    static megler_codec_host host;
+    char model[64];
+    const char *from, *to, *why;
+    int i;
+    bool swapped = false;
+    say("compatibility profiles: TikTok Lite's where the phone decodes no H.265 on its graphics processor, and nowhere else");
+    host = *mg_codec_standin();
+    host.limits = compat_limits;
+    mg_java_media_set_host(&host);
+    g_compat_hevc_gpu = false;
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    model[0] = 0;
+    mg_java_compat_props_each(compat_prop, model);
+    CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
+    CHECK(!strcmp(model, "Redmi Note 7S"));
+    for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
+        if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
+    CHECK(swapped);
+    /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
+    mg_java_compat_decide("com.zhiliaoapp.musically");
+    CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    g_compat_hevc_gpu = true;
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    model[0] = 0;
+    mg_java_compat_props_each(compat_prop, model);
+    CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name() && !model[0]);
+    host.limits = NULL;
+    mg_java_media_set_host(&host);
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == -1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    CHECK(mg_java_compat_sdk() == 0);
+    /* The flag no-compat-profile keeps it off where it would be on. */
+    host.limits = compat_limits;
+    g_compat_hevc_gpu = false;
+    mg_java_media_set_host(&host);
+    if (data && *data) {
+        char flags[600], flag[600];
+        FILE *f;
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/no-compat-profile", data);
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_path_remove(flag, NULL);
+        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        CHECK(mg_java_compat_sdk() == 31);
+    } else {
+        say("  (no data folder for the flag no-compat-profile: not tried)");
+    }
+    mg_java_compat_decide(NULL);
+    CHECK(mg_java_compat_sdk() == 0);
+    mg_java_media_set_host(NULL);
+}
+
 /* ---------------------------------------------------------------- cameras */
 
 enum { CAM_R, CAM_G, CAM_B, CAM_W };
@@ -14434,6 +14515,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("textures", test_textures());
     GROUP("media", test_media(scratch));
     GROUP("codecs", test_codecs());
+    GROUP("compat_profiles", test_compat_profiles());
     GROUP("camera", test_camera());
     GROUP("camera_ndk", test_camera_ndk());
     GROUP("battery", test_battery());
