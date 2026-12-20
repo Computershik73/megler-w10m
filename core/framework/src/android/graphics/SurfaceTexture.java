@@ -193,7 +193,18 @@ public class SurfaceTexture {
     }
     public void attachToGLContext(int tex) { mTex = tex; mLatched = -1; }
     /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first. */
+    private boolean mMeglerTransformSaid;
     public void getTransformMatrix(float[] m) {
+        // (Said once a texture: an app that asks draws the texture's frames with OpenGL ES itself, with this matrix, which
+        // is the whole frame turned upside down -- no crop, the frame being its picture's size.)
+        if (!mMeglerTransformSaid) {
+            mMeglerTransformSaid = true;
+            int w, h;
+            synchronized (mLock) { w = mFront != null ? mFront.getWidth() : 0; h = mFront != null ? mFront.getHeight() : 0; }
+            android.util.Log.i("MeglerMedia", "SurfaceTexture@" + Integer.toHexString(System.identityHashCode(this)) + " (" + (meglerView != null ? "shown by a "
+                + meglerView.getClass().getName() : "shown by no view") + ", its frame " + w + "x" + h + "): the app asks for its transform matrix (the "
+                + "whole frame, upside down), and draws its frames itself");
+        }
         android.opengl.Matrix.setIdentityM(m, 0);
         m[5] = -1f;
         m[13] = 1f;
