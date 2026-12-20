@@ -942,14 +942,22 @@ static inline void put_bgra(u8 *d, const u8 *clip, i32 l, i32 r, i32 g, i32 b)
     memcpy(d, &px, 4);
 }
 
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
 /*
  * Sixteen pixels of a row at a time with NEON, the same pixels as the tables give: each channel is
  * (ky (Y - y0) + 128 + the chroma's term) >> 8 brought into 0..255, in 32 bits -- what lt + rt and clip[] are; vqshrun's
  * shift takes a negative sum to 0 and the narrowing a sum past 255 to 255. 576 x 1024, TikTok Lite's videos: 15 ms on
- * the Leap with the tables.
+ * the Leap with the tables, 4 with this. MSVC's 32-bit ARM compiler has the intrinsics without defining __ARM_NEON__
+ * (Megler.exe on Windows 10 Mobile is built by it), as mg_java_gfx.c and mg_java_camera.c take them; the test
+ * test_codec_nv12_exact holds this to the tables' pixels.
  */
+#if (MG_ARCH_ARM32 && defined(_MSC_VER)) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+#define MG_MEDIA_NEON 1
 #include <arm_neon.h>
+#else
+#define MG_MEDIA_NEON 0
+#endif
+
+#if MG_MEDIA_NEON
 static inline uint8x8_t nv12_channel(int32x4_t l0, int32x4_t l1, int32x4_t c0, int32x4_t c1)
 {
     return vqmovn_u16(vcombine_u16(vqshrun_n_s32(vaddq_s32(l0, c0), 8), vqshrun_n_s32(vaddq_s32(l1, c1), 8)));
@@ -975,13 +983,12 @@ static i32 nv12_row_neon(const u8 *row0, const u8 *row1, const u8 *uv, u8 *d0, u
         uint8x8x2_t c = vld2_u8(uv + x);       /* 8 pairs: U, V */
         int16x8_t u = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(c.val[0])), vdupq_n_s16(128));
         int16x8_t v = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(c.val[1])), vdupq_n_s16(128));
-        int32x4_t r[2], g[2], b[2], e[2];
+        int32x4_t r[2], g[2], b[2];
         int k;
         r[0] = vmull_n_s16(vget_low_s16(v), (int16_t)rv), r[1] = vmull_n_s16(vget_high_s16(v), (int16_t)rv);
         g[0] = vnegq_s32(vmlal_n_s16(vmull_n_s16(vget_low_s16(u), (int16_t)gu), vget_low_s16(v), (int16_t)gv));
         g[1] = vnegq_s32(vmlal_n_s16(vmull_n_s16(vget_high_s16(u), (int16_t)gu), vget_high_s16(v), (int16_t)gv));
         b[0] = vmull_n_s16(vget_low_s16(u), (int16_t)bu), b[1] = vmull_n_s16(vget_high_s16(u), (int16_t)bu);
-        (void)e;
         for (k = 0; k < 2; k++) {
             /* (Pairs 4k..4k+3: each term twice, for the pair's two pixels.) */
             int32x4x2_t rr = vzipq_s32(r[k], r[k]), gg = vzipq_s32(g[k], g[k]), bb = vzipq_s32(b[k], b[k]);
@@ -1025,7 +1032,7 @@ static void nv12_to_bgra(const megler_codec_picture *p, u8 *dst, i32 w, i32 h, i
         u8 *d0 = dst + (size_t)y * (size_t)stride, *d1 = d0 + stride;
         bool second = y + 1 < h;
         x = 0;
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#if MG_MEDIA_NEON
         x = nv12_row_neon(row0, second ? row1 : NULL, uv, d0, d1, w, ky, y0, rv, gu, gv, bu);
 #endif
         for (; x < w; x += 2) {

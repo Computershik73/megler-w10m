@@ -8481,6 +8481,63 @@ static void test_codec_sound(void)
     CHECK_INT(after.opened - before.opened, after.closed - before.closed);
 }
 
+/*
+ * NV12 to the bitmaps' colours pixel for pixel as the formula gives them -- clamp(floor((ky (Y - y0) + 128 + term) / 256)),
+ * the chroma's term from the pair's U and V -- for random pictures, at both matrices and both ranges, of widths that leave
+ * the 16-pixel NEON path (mg_java_media.c, where the build has NEON) a tail and an odd last row: whatever path converts,
+ * the same pixels as the tables'.
+ */
+static void test_codec_nv12_exact(void)
+{
+    static const int widths[] = { 2, 16, 18, 34, 64, 70 };
+    u8 y[70 * 5], uv[70 * 3], out[70 * 5 * 4];
+    megler_codec_picture p;
+    u32 seed = 12345;
+    int wi, mode, i, bad = 0;
+    for (i = 0; i < (int)sizeof(y); i++) y[i] = (u8)((seed = seed * 1103515245u + 12345u) >> 16);
+    for (i = 0; i < (int)sizeof(uv); i++) uv[i] = (u8)((seed = seed * 1103515245u + 12345u) >> 16);
+    /* (The ends of the ranges too, where the sums clamp.) */
+    y[0] = 0, y[1] = 255, uv[0] = 0, uv[1] = 255, uv[2] = 255, uv[3] = 0;
+    for (wi = 0; wi < (int)MG_COUNT(widths); wi++)
+        for (mode = 0; mode < 4; mode++) {
+            const int w = widths[wi], h = 5;
+            const bool b709 = (mode & 1) != 0, full = (mode & 2) != 0;
+            const int ky = full ? 256 : 298, y0 = full ? 0 : 16;
+            const int rv = full ? (b709 ? 403 : 359) : (b709 ? 459 : 409), gu = full ? (b709 ? 48 : 88) : (b709 ? 55 : 100);
+            const int gv = full ? (b709 ? 120 : 183) : (b709 ? 136 : 208), bu = full ? (b709 ? 475 : 454) : (b709 ? 541 : 516);
+            int px, py;
+            memset(&p, 0, sizeof(p));
+            p.format = MEGLER_CODEC_NV12;
+            p.width = w;
+            p.height = h;
+            p.data = y;
+            p.chroma = uv;
+            p.stride = p.chroma_stride = 70;
+            p.matrix = b709 ? MEGLER_CODEC_BT709 : MEGLER_CODEC_BT601;
+            p.full_range = full;
+            memset(out, 0, sizeof(out));
+            if (!mg_mcodec_render(&p, out, w, h, w * 4)) {
+                bad++;
+                continue;
+            }
+            for (py = 0; py < h; py++)
+                for (px = 0; px < w; px++) {
+                    const int Y = y[py * 70 + px], U = uv[(py / 2) * 70 + (px & ~1)], V = uv[(py / 2) * 70 + (px & ~1) + 1];
+                    const int l = ky * (Y - y0) + 128, terms[3] = { bu * (U - 128), -(gu * (U - 128) + gv * (V - 128)), rv * (V - 128) };
+                    const u8 *got = out + (py * w + px) * 4;
+                    int ch;
+                    for (ch = 0; ch < 3; ch++) {
+                        int sum = l + terms[ch], want;
+                        want = sum < 0 ? -((-sum + 255) >> 8) : sum >> 8;
+                        want = want < 0 ? 0 : want > 255 ? 255 : want;
+                        if (got[ch] != want) bad++;
+                    }
+                    if (got[3] != 255) bad++;
+                }
+        }
+    CHECK_INT(bad, 0);
+}
+
 /* NV12 to the bitmaps' colours: red in BT.601 and BT.709 at video range, and at full range; and RGBA as it is. */
 static void test_codec_colours(void)
 {
@@ -8541,6 +8598,7 @@ static void test_codecs(void)
     test_codec_pictures();
     test_codec_sound();
     test_codec_colours();
+    test_codec_nv12_exact();
     mg_java_media_set_host(NULL);
 }
 
