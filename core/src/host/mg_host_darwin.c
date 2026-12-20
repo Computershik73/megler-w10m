@@ -1948,6 +1948,22 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
     return l.l_type != F_UNLCK;
 }
 
+/* A channel's file between two processes (mg_host.h): none on Darwin, whose locks are the process's (no OFD kind). */
+mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
+{
+    (void)path;
+    (void)size;
+    if (err) *err = MG_E_INVAL;
+    return NULL;
+}
+void mg_xfile_close(mg_xfile *f) { (void)f; }
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
+void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
+void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
+void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
+
+u32 mg_process_self_id(void) { return (u32)getpid(); }
+
 /* A handle closed: its ranges gone, and the other handles' of the file taken again (the close let all of them go). */
 static void ranges_closing(mg_file *f)
 {

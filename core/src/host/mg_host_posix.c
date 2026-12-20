@@ -3317,6 +3317,108 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 }
 
 /*
+ * A channel's file between two processes (mg_host.h): Linux's locks of an open file description alone, which each open of
+ * the file holds as its own and lets go when it is closed or its process ends; a wait is F_OFD_SETLKW (an interruption by a
+ * signal waits again), a wait by time F_OFD_SETLK tried every millisecond. Where the kernel has none, no channel: the
+ * per-process kind lets go of every lock of the process on the file when any of its descriptors is closed.
+ */
+#ifndef F_OFD_SETLKW
+#define F_OFD_SETLKW 38
+#endif
+struct mg_xfile {
+    int fd;
+};
+
+static int xfile_lock(int fd, int cmd, short type, u64 at)
+{
+    mg_flock l;
+    memset(&l, 0, sizeof(l));
+    l.l_type = type;
+    l.l_whence = SEEK_SET;
+    l.l_start = (off_t)at;
+    l.l_len = 1;
+    return fcntl(fd, cmd, &l);
+}
+
+mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
+{
+#if defined(__QNXNTO__)
+    (void)path;
+    (void)size;
+    if (err) *err = MG_E_INVAL;
+    return NULL;
+#else
+    struct stat st;
+    mg_xfile *f;
+    mg_flock l;
+    int fd = AGAIN(open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    if (fd < 0) {
+        if (err) *err = err_of(errno);
+        return NULL;
+    }
+    /* (The kernel's OFD locks, asked once: GETLK on a byte answers EINVAL where there are none.) */
+    memset(&l, 0, sizeof(l));
+    l.l_type = F_WRLCK;
+    l.l_whence = SEEK_SET;
+    l.l_len = 1;
+    if (fcntl(fd, F_OFD_GETLK, &l) != 0) {
+        close(fd);
+        if (err) *err = MG_E_INVAL;
+        return NULL;
+    }
+    if (fstat(fd, &st) == 0 && (u64)st.st_size < size && ftruncate(fd, (off_t)size) != 0) {
+        if (err) *err = err_of(errno);
+        close(fd);
+        return NULL;
+    }
+    f = (mg_xfile *)mg_alloc(sizeof(*f));
+    f->fd = fd;
+    if (err) *err = MG_E_OK;
+    return f;
+#endif
+}
+
+void mg_xfile_close(mg_xfile *f)
+{
+    if (!f) return;
+    close(f->fd);
+    free(f);
+}
+
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
+{
+    u64 until;
+    if (timeout_ms == MG_XFILE_FOREVER) {
+        for (;;) {
+            if (xfile_lock(f->fd, F_OFD_SETLKW, F_WRLCK, at) == 0) return true;
+            if (errno != EINTR) return false;
+        }
+    }
+    until = mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull;
+    for (;;) {
+        if (xfile_lock(f->fd, F_OFD_SETLK, F_WRLCK, at) == 0) return true;
+        if (errno != EAGAIN && errno != EACCES && errno != EINTR) return false;
+        if (mg_time_monotonic_ns() >= until) return false;
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+void mg_xfile_give(mg_xfile *f, u64 at) { xfile_lock(f->fd, F_OFD_SETLK, F_UNLCK, at); }
+
+void *mg_xfile_map(mg_xfile *f, size_t size)
+{
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+void mg_xfile_unmap(void *at, size_t size)
+{
+    if (at) munmap(at, size);
+}
+
+u32 mg_process_self_id(void) { return (u32)getpid(); }
+
+/*
  * A file's close, where the locks are the process's: the kernel lets go of all of them on the file, so the other holders'
  * are given to it again (through a descriptor of theirs that stays open).
  */

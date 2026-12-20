@@ -4964,6 +4964,106 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
     UnlockFileEx(f->h, 0, (DWORD)length, (DWORD)(length >> 32), &at);
 }
 
+/*
+ * A channel's file between two processes (mg_host.h): a handle of its own, overlapped, so that a wait for a lock is an
+ * event's (and can end by time) and never holds up the handle's other calls; and the file's temporary attribute, which
+ * keeps its pages in memory rather than written out.
+ */
+struct mg_xfile {
+    HANDLE h;
+    HANDLE ev;
+};
+
+mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
+{
+    CREATEFILE2_EXTENDED_PARAMETERS p;
+    LARGE_INTEGER now, want;
+    mg_xfile *f;
+    wchar_t *w = wide_path(path);
+    HANDLE h;
+    memset(&p, 0, sizeof(p));
+    p.dwSize = sizeof(p);
+    p.dwFileAttributes = FILE_ATTRIBUTE_TEMPORARY;
+    p.dwFileFlags = FILE_FLAG_OVERLAPPED;
+    h = CreateFile2(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_ALWAYS, &p);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err) *err = err_of(GetLastError());
+        return NULL;
+    }
+    want.QuadPart = (LONGLONG)size;
+    if (GetFileSizeEx(h, &now) && now.QuadPart < want.QuadPart && (!SetFilePointerEx(h, want, NULL, FILE_BEGIN) || !SetEndOfFile(h))) {
+        if (err) *err = err_of(GetLastError());
+        CloseHandle(h);
+        return NULL;
+    }
+    f = (mg_xfile *)mg_alloc(sizeof(*f));
+    f->h = h;
+    f->ev = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
+    if (!f->ev) {
+        if (err) *err = err_of(GetLastError());
+        CloseHandle(h);
+        free(f);
+        return NULL;
+    }
+    if (err) *err = MG_E_OK;
+    return f;
+}
+
+void mg_xfile_close(mg_xfile *f)
+{
+    if (!f) return;
+    CloseHandle(f->h);
+    CloseHandle(f->ev);
+    free(f);
+}
+
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
+{
+    OVERLAPPED o;
+    DWORD got;
+    memset(&o, 0, sizeof(o));
+    o.Offset = (DWORD)at;
+    o.OffsetHigh = (DWORD)(at >> 32);
+    o.hEvent = f->ev;
+    ResetEvent(f->ev);
+    if (LockFileEx(f->h, LOCKFILE_EXCLUSIVE_LOCK | (timeout_ms ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &o)) return true;
+    if (GetLastError() != ERROR_IO_PENDING) return false;
+    if (WaitForSingleObjectEx(f->ev, timeout_ms == MG_XFILE_FOREVER ? INFINITE : timeout_ms, FALSE) != WAIT_OBJECT_0) {
+        /* (Cancelled, or granted as it was cancelled: which, the result says.) */
+        CancelIoEx(f->h, &o);
+        return GetOverlappedResult(f->h, &o, &got, TRUE) != 0;
+    }
+    return GetOverlappedResult(f->h, &o, &got, FALSE) != 0;
+}
+
+void mg_xfile_give(mg_xfile *f, u64 at)
+{
+    OVERLAPPED o;
+    memset(&o, 0, sizeof(o));
+    o.Offset = (DWORD)at;
+    o.OffsetHigh = (DWORD)(at >> 32);
+    UnlockFileEx(f->h, 0, 1, 0, &o);
+}
+
+void *mg_xfile_map(mg_xfile *f, size_t size)
+{
+    HANDLE m = CreateFileMappingFromApp(f->h, NULL, PAGE_READWRITE, (ULONG64)size, NULL);
+    void *v;
+    if (!m) return NULL;
+    v = MapViewOfFileFromApp(m, FILE_MAP_READ | FILE_MAP_WRITE, 0, size);
+    CloseHandle(m);
+    return v;
+}
+
+void mg_xfile_unmap(void *at, size_t size)
+{
+    (void)size;
+    if (at) UnmapViewOfFile(at);
+}
+
+u32 mg_process_self_id(void) { return (u32)GetCurrentProcessId(); }
+
 bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 {
     int err = 0;
