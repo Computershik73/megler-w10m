@@ -32,7 +32,13 @@
 #              expandedResources: a game's share of the processor and the
 #              graphics processor). Its objects
 #              in build/appx-xbox-x64; the package
-#              Megler_<version>_Xbox_x64.appx (docs/RELEASES.md).
+#              Megler_<version>_Xbox_x64.appx (docs/RELEASES.md). Its identity
+#              and publisher are Megler's own, as on every other Windows.
+#              MEGLER_XBOX_EDGE_IDENTITY=1 (with --xbox, for one's own builds
+#              alone, never a release's: docs/XBOX.md, "Mouse support") gives
+#              it Microsoft Edge's identity and Microsoft's publisher instead,
+#              objects in obj-edge, the package Megler_<version>_Xbox-Edge_x64.appx
+#              and its certificate Megler-Xbox-Edge.cer.
 #   --auto MODES  an unattended on-device run at start-up (app/Megler/auto,
 #              tools/phone.py auto): `probe` runs megler_probe, `selftest` runs
 #              megler_selftest, or `probe,selftest`; `gfx` draws the scenes of
@@ -153,6 +159,8 @@
 #   MEGLER_GECKO        gecko-w10m's checkout, for its packaging scripts
 #                          (../gecko-w10m)
 #   MEGLER_LLVM         LLVM bin, for lld-link (C:/Program Files/LLVM/bin)
+#   MEGLER_XBOX_EDGE_IDENTITY  1 with --xbox: Microsoft Edge's identity and Microsoft's publisher (docs/XBOX.md); never a
+#                       release's package. MEGLER_PFX must then name a certificate of that publisher (made where it is not)
 #   MEGLER_PFX          the certificate to sign with, and
 #   MEGLER_PFX_PASSWORD its password (see "sign" below for the defaults)
 set -euo pipefail
@@ -223,6 +231,19 @@ while [ $# -gt 0 ]; do
 done
 # (An Xbox is an x64 machine: its Megler is x64's, with all else that x64's takes.)
 if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; exit 2; fi
+# Microsoft Edge's identity on an Xbox (docs/XBOX.md, "Mouse support"): asked for, never by default.
+EDGE=0
+case "${MEGLER_XBOX_EDGE_IDENTITY:-0}" in
+  0|"") ;;
+  1) EDGE=1 ;;
+  *) echo "MEGLER_XBOX_EDGE_IDENTITY is 1 or nothing, not \"$MEGLER_XBOX_EDGE_IDENTITY\"" >&2; exit 2 ;;
+esac
+if [ "$EDGE" = 1 ]; then
+  [ "$XBOX" = 1 ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1 goes with x64 --xbox" >&2; exit 2; }
+  [ -n "${MEGLER_PFX:-}" ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1: set MEGLER_PFX to the certificate of its publisher (made there if it is not; never app/Megler/Megler.pfx): docs/XBOX.md" >&2; exit 2; }
+  case "$(cygpath -u "$MEGLER_PFX")" in */app/Megler/Megler.pfx) echo "MEGLER_XBOX_EDGE_IDENTITY=1: MEGLER_PFX is Megler's own certificate, whose publisher is not this package's" >&2; exit 2 ;; esac
+  echo "    MEGLER_XBOX_EDGE_IDENTITY=1: Microsoft Edge's identity and Microsoft's publisher -- a package for one's own Xbox, never a release's"
+fi
 ARM64_RUNTIME_DLL=""
 if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
   [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
@@ -334,6 +355,8 @@ BUILD="$ROOT/build/appx-$ARCH"
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
 if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
+# (Edge's identity is compiled into the shell and the core's appx half: objects of their own, never mixed with Megler's.)
+[ "$EDGE" = 1 ] && OBJ="$BUILD/obj-edge"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"
 [ "$CLEAN" = 1 ] && rm -rf "$OBJ"
@@ -404,7 +427,7 @@ if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
-  MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
+  MEGLER_APPX_XBOX="$XBOX" MEGLER_XBOX_EDGE_IDENTITY="$EDGE" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
   [ -f "$DESKTOP_OUT/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
   if [ -n "$ARM64_RUNTIME_DLL" ]; then
     echo "=== ARM64 core for translation ==="
@@ -492,6 +515,7 @@ SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/
 # Device Portal, shell/AppPackage.cpp.)
 [ "$DESKTOP" = 1 ] && SHELL_FLAGS+=(/DMG_ELF_HOST=1)
 [ "$XBOX" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX=1)
+[ "$EDGE" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX_EDGE_IDENTITY=1)
 mkdir -p "$OBJ/shell"
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
 MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
@@ -640,14 +664,17 @@ grep -q "Version=\"$VERSION\"" "$STAGE/AppxManifest.xml" || { echo "couldn't set
 # packages, made from this manifest on the console, keep it: core/src/appx/mg_appx_manifest.c keeps a capability it does
 # not know).
 if [ "$XBOX" = 1 ]; then
-  python - "$(w "$STAGE/AppxManifest.xml")" <<'PY' || { echo "the Xbox's manifest could not be made" >&2; exit 1; }
+  python - "$(w "$STAGE/AppxManifest.xml")" "$EDGE" <<'PY' || { echo "the Xbox's manifest could not be made" >&2; exit 1; }
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
-assert n == 1, "Xbox package identity"
-text, n = re.subn(r'(<Identity\b[^>]*?\sPublisher=")[^"]*"', r'\g<1>CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"', text)
-assert n == 1, "Xbox package publisher"
+# Megler's own identity and publisher, as every other package has them; Microsoft Edge's and Microsoft's only when asked
+# for (MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md): an Xbox gives a mouse's input to Edge alone.
+if sys.argv[2] == "1":
+    text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
+    assert n == 1, "Xbox package identity"
+    text, n = re.subn(r'(<Identity\b[^>]*?\sPublisher=")[^"]*"', r'\g<1>CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"', text)
+    assert n == 1, "Xbox package publisher"
 families = re.findall(r'^[ \t]*<TargetDeviceFamily [^>]*/>\r?\n', text, re.M)
 assert families, "no TargetDeviceFamily"
 text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
@@ -670,6 +697,11 @@ xml.etree.ElementTree.fromstring(text.encode("utf-8"))
 open(path, "w", encoding="utf-8", newline="").write(text)
 PY
   grep -q 'Name="Windows.Universal"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Universal" >&2; exit 1; }
+  if [ "$EDGE" = 1 ]; then
+    grep -q 'Name="Microsoft.MicrosoftEdge.Megler"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has not Edge's identity" >&2; exit 1; }
+  elif grep -q 'MicrosoftEdge\|Microsoft Corporation' "$STAGE/AppxManifest.xml"; then
+    echo "the Xbox's manifest has Microsoft's identity without MEGLER_XBOX_EDGE_IDENTITY=1" >&2; exit 1
+  fi
 fi
 if [ "$RT" = 1 ]; then
   # Desktop Windows 10 on 32-bit ARM is build 15035 (docs/RT.md), whose deployment engine refuses a package none of whose
@@ -696,6 +728,8 @@ echo "=== stage: version $VERSION ($PKGARCH$([ "$RT" = 1 ] && echo ", Windows.De
 case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
 # (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
 [ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
+# (Edge's identity: a name of its own, so that no Megler takes it for the release's Xbox package, nor the other way round.)
+[ "$EDGE" = 1 ] && ARCHNAME="Xbox-Edge_$ARCH"
 # (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
 [ "$RT" = 1 ] && ARCHNAME=RT_ARM
 # The map of this very build, to put names to addresses in a log, and what it was built as: one for each package of a
@@ -1298,7 +1332,7 @@ if [ "$PACK" = 1 ]; then
   # needs one to repack an appx (tools/sign-appx.ps1 explains).
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(w "$ROOT/tools/sign-appx.ps1")" \
     -Package "$(w "$PKG")" -Certificate "$(w "$CERT")" -Password "$PASSWORD" -Subject "$PUBLISHER" \
-    -CerOut "$(w "$OUT/Megler.cer")" -SdkBin "$(w "$SDKBIN")"
+    -CerOut "$(w "$OUT/$([ "$EDGE" = 1 ] && echo Megler-Xbox-Edge.cer || echo Megler.cer)")" -SdkBin "$(w "$SDKBIN")"
   echo
   echo "PACKAGE: $PKG ($(( $(stat -c%s "$PKG") / 1024 )) KB)"
 fi

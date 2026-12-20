@@ -169,6 +169,9 @@ if [ "$WHAT" = app ]; then
   COFF_FLAGS+=(/DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG /Z7)
   COFF_OUT="$OUT/app/coff"
   if [ "$XBOX_BUILD" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
+  # (Microsoft Edge's identity for the apps' own packages made on the console, core/src/appx/mg_appx_manifest.c: only
+  # when asked for, tools/build-appx.sh's MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md.)
+  if [ "$XBOX_BUILD" = 1 ] && [ "${MEGLER_XBOX_EDGE_IDENTITY:-0}" = 1 ]; then COFF_FLAGS+=(/DMEGLER_XBOX_EDGE_IDENTITY=1); fi
 fi
 rm -f "$COFF_OUT/"*.obj
 objs=()

@@ -89,6 +89,27 @@ inline std::string progressLine(uint64_t got, uint64_t total, double bytesPerSec
     return line;
 }
 
+/// What a Megler's packages are named after (docs/RELEASES.md: Megler_<version>_<suffix>.appx), the asset of a release it
+/// takes and the files of Pictures\Megler it installs: `family` the device's (AnalyticsInfo's DeviceFamily: "Windows.Mobile",
+/// "Windows.Desktop", "Windows.Xbox"), `arch` its own package's processor ("arm", "arm64", "x64", "x86"), `onArm64` a 32-bit
+/// ARM Megler on Windows on 64-bit ARM, `edgeIdentity` an Xbox build with Microsoft Edge's identity (MEGLER_XBOX_EDGE_IDENTITY,
+/// docs/XBOX.md). An Xbox takes the Xbox's package whichever x64 Megler it runs (the desktop's too: its update makes it the
+/// Xbox's, of the same identity), and only it: never the computers' _x64; a build with Edge's identity only its own
+/// Xbox-Edge_x64, whose identity no other package has. Empty: none (the update is not looked for).
+inline std::string packageSuffix(const std::string& family, const std::string& arch, bool onArm64, bool edgeIdentity) {
+    if (family == "Windows.Xbox") return arch != "x64" ? std::string() : edgeIdentity ? "Xbox-Edge_x64" : "Xbox_x64";
+    if (arch == "arm") {
+        // The phone's own; a 32-bit ARM Megler on desktop Windows takes that Windows's: an ARM64 computer's, which runs it,
+        // or Windows RT's tablets', build 15035 on 32-bit ARM (tools/build-appx.sh --rt).
+        if (family == "Windows.Mobile") return "ARM";
+        return family != "Windows.Desktop" ? std::string() : onArm64 ? "ARM64" : "RT_ARM";
+    }
+    if (arch == "arm64") return "ARM64";
+    if (arch == "x64") return "x64";
+    if (arch == "x86") return "x86";
+    return {};
+}
+
 /// The version in the name of a package of Megler for the Windows and processor `suffix` says ("ARM", "x64", "RT_ARM"):
 /// "0.1.0.700" of "Megler_0.1.0.700_ARM.appx" (or .msix), and of what a browser names a second download of it,
 /// "Megler_0.1.0.700_ARM (1).appx". Empty for any other name: another suffix's ("Megler_0.1.0.700_RT_ARM.appx" is not

@@ -322,7 +322,8 @@ void removeUninstalled(const std::vector<appPackage::InstalledApp>& installed) {
     if (logs.empty() || appPackage::isSingleApp()) return;
     int removed = 0, left = 0;
     auto folders = files::listFolders(logs, L"MeglerApp.*");
-#if defined(MEGLER_XBOX)
+#if defined(MEGLER_XBOX) && defined(MEGLER_XBOX_EDGE_IDENTITY)
+    // (Microsoft Edge's identity, docs/XBOX.md: the apps' own packages are Microsoft.MicrosoftEdge.*.)
     for (const auto& name : files::listFolders(logs, L"Microsoft.MicrosoftEdge.*"))
         if (name.size() == 50) folders.push_back(name);
 #endif

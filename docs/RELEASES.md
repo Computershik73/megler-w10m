@@ -66,7 +66,8 @@ Megler takes neither. Its assets:
 | `Megler_X.Y.Z.N_ARM64.appx` | desktop Windows 10 and 11 on 64-bit ARM, and Windows 10 Mobile's ARM64 builds (15254 on the Lumia 950 and 950 XL): one package, linked against SDK 15063's libraries |
 | `Megler_X.Y.Z.N_x64.appx` | desktop Windows 10 and 11 on x64 |
 | `Megler_X.Y.Z.N_x86.appx` | desktop Windows 10 and 11 on 32-bit x86 |
-| `Megler_X.Y.Z.N_Xbox_x64.appx` | an Xbox One or Xbox Series X\|S in Developer Mode (`tools/build-appx.sh x64 --xbox`, docs/XBOX.md) |
+| `Megler_X.Y.Z.N_Xbox_x64.appx` | an Xbox One or Xbox Series X\|S in Developer Mode (`tools/build-appx.sh x64 --xbox`, docs/XBOX.md): Megler's own identity and publisher |
+| `Megler_X.Y.Z.N_Xbox-Edge_x64.appx` | where the owner adds one: the same with Microsoft Edge's identity and Microsoft's publisher, for a USB mouse (`MEGLER_XBOX_EDGE_IDENTITY=1`, docs/XBOX.md, "Mouse support"); signed with its own certificate, not `Megler.cer`. Megler's own build never makes it |
 | `Megler_X.Y.Z.N_RT_ARM.appx` | desktop Windows 10 on 32-bit ARM: build 15035 on Windows RT's tablets (Surface RT, Surface 2) and on Lumias ([RT.md](RT.md)) |
 | `Megler_X.Y.Z.N_iOS.deb` | iOS 6 and later, jailbroken, 32-bit ARM: Cydia's package (`tools/build-ios.sh`, [IOS.md](IOS.md)) |
 | `Megler.cer` | the certificate every package is signed with (the same one for all) |
@@ -82,7 +83,9 @@ Megler takes neither. Its assets:
   32-bit ARM Megler on desktop Windows `_RT_ARM` where that Windows is a 32-bit ARM one (15035), `_ARM64` where it is an
   ARM64 one, which runs it (IsWow64Process2 says which; a Windows without it is older than 1709, the first on ARM64); on
   an Xbox (the device family `Windows.Xbox`), `_Xbox_x64`, which it installs through the console's Device Portal, and
-  never the PC's `_x64`, whose manifest is not the Xbox's.
+  never the PC's `_x64`, whose manifest is not the Xbox's -- the desktop's x64 Megler on a console too, whose update makes
+  it the Xbox's (the same identity); a Megler built with Microsoft Edge's identity `_Xbox-Edge_x64` alone, which no
+  other Megler takes (`shell/OwnUpdate.h`, packageSuffix).
 - `.msix` in place of `.appx` is taken too, for the day the desktop's packages are MSIX.
 - Packages of other systems end otherwise, so that Windows' Megler, which takes only `Megler_X.Y.Z.N_<suffix>.appx` or
   `.msix` (`app/Megler/ui/Ota.cpp`, newestFor), never takes them: `_iOS.deb` (iOS), `_BB10.bar` (BlackBerry 10, whose

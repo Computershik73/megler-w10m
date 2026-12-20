@@ -2098,13 +2098,18 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
         return false;
     }
     gPortalWantsSignIn = false;
-    // Recognize legacy Xbox packages as well. Require the generated length and our publisher for the new prefix.
+    // Megler's apps: MeglerApp.*, of our publisher. (A build with Microsoft Edge's identity, MEGLER_XBOX_EDGE_IDENTITY,
+    // docs/XBOX.md, names them Microsoft.MicrosoftEdge.* of the generated length, and takes the MeglerApp.* of before too.)
     const std::string publisherId = narrow(Package::Current().Id().PublisherId());
     for (const devicePortal::Package& p : packages) {
         const std::string& full = p.fullName;
         const size_t first = full.find('_'), second = first == std::string::npos ? std::string::npos : full.find('_', first + 1);
         if (second == std::string::npos) continue;
+#if defined(MEGLER_XBOX_EDGE_IDENTITY)
         if (full.rfind("MeglerApp.", 0) != 0 && !(first == 50 && full.rfind("Microsoft.MicrosoftEdge.", 0) == 0)) continue;
+#else
+        if (full.rfind("MeglerApp.", 0) != 0) continue;
+#endif
         if (full.size() < publisherId.size() || full.compare(full.size() - publisherId.size(), publisherId.size(), publisherId) != 0) continue;
         const std::string version = full.substr(first + 1, second - first - 1);
         out.push_back({full.substr(0, first), madeByVersion(version), full, version});
@@ -2425,26 +2430,25 @@ bool windowsOnArm64() {
 std::string ownPackageSuffix() {
     static const std::string suffix = [] {
         using winrt::Windows::System::ProcessorArchitecture;
-        const std::string family = platform::deviceFamily();
         ProcessorArchitecture arch = ProcessorArchitecture::Unknown;
         try {
             arch = winrt::Windows::ApplicationModel::Package::Current().Id().Architecture();
         } catch (...) {
         }
-        // An Xbox's own (tools/build-appx.sh x64 --xbox: its manifest the console's, its installs its Device Portal's), the
-        // console being x64; taken by the desktop's x64 Megler too, should one have been put on a console.
-        if (family == "Windows.Xbox") return std::string(arch == ProcessorArchitecture::X64 ? "Xbox_x64" : "");
-        switch (arch) {
-        case ProcessorArchitecture::Arm:
-            // The phone's own; a 32-bit ARM Megler on desktop Windows takes that Windows's: an ARM64 computer's, which runs
-            // it, or Windows RT's tablets', build 15035 on 32-bit ARM (tools/build-appx.sh --rt).
-            if (family == "Windows.Mobile") return std::string("ARM");
-            return std::string(family != "Windows.Desktop" ? "" : windowsOnArm64() ? "ARM64" : "RT_ARM");
-        case ProcessorArchitecture::Arm64: return std::string("ARM64");
-        case ProcessorArchitecture::X64: return std::string("x64");
-        case ProcessorArchitecture::X86: return std::string("x86");
-        default: return std::string();
-        }
+        const char* name = arch == ProcessorArchitecture::Arm     ? "arm"
+                           : arch == ProcessorArchitecture::Arm64 ? "arm64"
+                           : arch == ProcessorArchitecture::X64   ? "x64"
+                           : arch == ProcessorArchitecture::X86   ? "x86"
+                                                                  : "";
+#if defined(MEGLER_XBOX_EDGE_IDENTITY)
+        const bool edge = true;
+#else
+        const bool edge = false;
+#endif
+        // (shell/OwnUpdate.h says which: an Xbox's own, tools/build-appx.sh x64 --xbox, also for the desktop's x64 Megler put
+        // on a console; the phone's, a computer's, Windows RT's.)
+        const std::string family = platform::deviceFamily();
+        return ownUpdate::packageSuffix(family, name, arch == ProcessorArchitecture::Arm && family == "Windows.Desktop" && windowsOnArm64(), edge);
     }();
     return suffix;
 }
