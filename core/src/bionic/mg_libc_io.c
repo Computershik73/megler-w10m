@@ -3530,6 +3530,21 @@ void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped
     return p;
 }
 
+void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *mapped)
+{
+    void *p = NULL;
+    mg_stat st;
+    WITH_FD(fd, o, NULL)
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+        mg_set_errno(GE_NODEV);
+    } else {
+        p = mg_file_map_cow(o->file, offset, len, base, mapped);
+        if (!p) mg_set_errno(GE_NODEV);
+    }
+    fd_put(o);
+    return p;
+}
+
 /*
  * The same view for a private read-only mapping, of a file of the host's own alone (mg_fs_mount_host_file): nobody here
  * writes such a file, so the view shows what a copy made now would hold for as long as it is mapped. NULL for any other

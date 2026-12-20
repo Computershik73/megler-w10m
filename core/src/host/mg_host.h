@@ -851,6 +851,11 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  */
 MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * A private view of [offset, offset + size) of a file: read-only as made, a page asked writable later (mg_mem_protect) a
+ * copy of its own, as MAP_PRIVATE has it. Given back by mg_section_unmap. NULL where the host cannot.
+ */
+MG_HOSTAPI void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+/*
  * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
  * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
  * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,

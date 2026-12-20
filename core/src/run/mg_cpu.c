@@ -970,7 +970,7 @@ static void say_exceptions(u64 wall)
     if (all)
         mg_info("cpu: exceptions, %.1f a second: access violations %.1f (pages the layer repaired %.1f: flipped between writable and "
                 "executable %.1f, given back by madvise and touched again %.1f, repaired by another thread %.1f, healed %.1f, filled "
-                "from their file as touched %.1f; ART's own checks %.1f: null references %.1f, stack overflows %.1f), illegal "
+                "from their file as touched or copied as written %.1f; ART's own checks %.1f: null references %.1f, stack overflows %.1f), illegal "
                 "instructions %.1f, breakpoints %.1f (svc made traps %.1f, thread-pointer reads %.1f and at their use %.1f, PLT entries in "
                 "ARM state %.1f), misaligned %.1f, C++ %.1f, interruptions back %.1f, other programs' traffic %.1f, others %.1f",
                 all / secs, d[MG_EXC_ACCESS] / secs, (wx - was_wx) / secs, (turns - was_turns) / secs, (back - was_back) / secs,
