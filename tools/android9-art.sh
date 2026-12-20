@@ -85,7 +85,7 @@ QUIET=(-Wno-everything -Werror=implicit-function-declaration -Werror=int-convers
 # its forwarding address); CMS is also cheaper for the interpreter, with no barrier on each load. Android 7's default.
 ART_DEFS=(-DART_TARGET -DART_TARGET_ANDROID -DART_DEFAULT_GC_TYPE_IS_CMS -DIMT_SIZE=43
           -DART_DEFAULT_COMPACT_DEX_LEVEL=fast
-          -DART_STACK_OVERFLOW_GAP_arm=8192 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_mips=16384
+          -DART_STACK_OVERFLOW_GAP_arm=16384 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_mips=16384
           -DART_STACK_OVERFLOW_GAP_mips64=16384 -DART_STACK_OVERFLOW_GAP_x86=8192 -DART_STACK_OVERFLOW_GAP_x86_64=8192
           -DUSE_D8_DESUGAR=1 -DART_FRAME_SIZE_LIMIT=1736 -DART_BASE_ADDRESS=0x70000000
           -DART_BASE_ADDRESS_MIN_DELTA=-0x1000000 -DART_BASE_ADDRESS_MAX_DELTA=0x1000000
@@ -255,7 +255,8 @@ link_so libopenjdkjvm.so openjdkjvm build/android9/obj/base/libbase.a -lart -lna
 # libdex2oat.so: ART's ahead-of-time compiler, dex2oat, as a library Megler's loader loads (mg_tests --dex2oat,
 # core/tests/mg_art_mode.c; tools/android9-art-image.sh makes the boot image with it): Android 9's dex2oat binary,
 # libart-compiler, libart-dexlayout, libart-dex2oat and libvixl-arm in one, on libart.so and libdexfile.so. Its main is
-# MeglerDex2oat (patch-art.py, "dex2oatmain"); it compiles ARM code with explicit null and stack checks ("explicitchecks");
+# MeglerDex2oat (patch-art.py, "dex2oatmain"); it compiles ARM code with ART's implicit null and stack checks, faults its
+# fault manager turns into exceptions (Megler's layer hands them on: sigchain.cc, MeglerHandleFault);
 # no liblzma ("xzheaders": mini debug info is not made) and no libcrypto (tools/android9-art/sha1.cc: the build ID's SHA-1).
 # MEGLER_NO_DEX2OAT=1 skips it.
 if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then

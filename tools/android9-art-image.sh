@@ -11,8 +11,8 @@
 #
 # The boot class path is the runtime's, file for file and in its order (mg_artvm.c): Megler's libcore overlay, Megler's
 # changes to boot classes (megler-art-boot.jar), then libcore's six jars. Its code is ARM's, for a Cortex-A7 (which the
-# phones' processors and qemu's -cpu cortex-a7 run), with explicit null and stack checks (patch-art.py,
-# "explicitchecks").
+# phones' processors and qemu's -cpu cortex-a7 run), with ART's implicit null and stack checks: faults ART's fault
+# handler turns into exceptions, which Megler's layer hands it (patch-art.py says how).
 #
 #   MEGLER_WSL_BUILD    where mg_tests was built (~/megler-build)
 #   MEGLER_QEMU_CPU     cortex-a7

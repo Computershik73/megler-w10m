@@ -70,7 +70,8 @@ New or to check:
      fault delivered. Slower, but no new platform work.
   2. Then, deliver faults: the vectored handler Megler already has builds a `ucontext_t` from Windows' `CONTEXT`, calls
      the guest's handler (libsigchain's), and resumes from the context it changed. Megler already resumes faulting
-     threads (`mg_fault_resume_at`), so the new part is the context translation.
+     threads (`mg_fault_resume_at`), so the new part is the context translation. (Done 2026-12-20: "Faults handed to
+     ART" below.)
 - **Thread suspension.** ART 9 suspends threads cooperatively (checkpoints and suspend flags), not by signals, so no
   `SIGUSR` delivery is needed. `SIGQUIT` (stack dumps) can be ignored.
 - **Memory layout.** ART reserves large ranges up front (the image near 0x70000000, the heap's region space, the JIT's
@@ -424,8 +425,8 @@ puts one on ART elsewhere (the qemu test runs, Android, BB10, iOS).
   (`tools/webp-fetch.sh`: Messenger and Reddit ended on their pictures); Google Play services' libraries, deflated in its
   APK, were not found by libcore (`isEntryStored`, overlay `libcore/io/ClassPathURLStreamHandler.java`) and then not in the
   right linker scope (`mg_libdl.c`, a service APK's path): Authenticator saw no network.
-- Left: faults delivered to ART (then implicit checks back on); full TikTok's window is hidden about 5 s after its
-  `libmetasec_ov.so` loads.
+- Left then: faults delivered to ART, then implicit checks back on (done 2026-12-20, below); full TikTok's window is
+  hidden about 5 s after its `libmetasec_ov.so` loads.
 
 **In Megler's own tree (0.1.0.929 on).** Measured on the HP Elite x3 with TikTok Lite (929): the compile at the first start
 took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 s), ART's own start 3 s of it.
@@ -444,6 +445,38 @@ took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 
   The framework's DEX changes with most builds, and then every app is compiled again.
 - The JIT's code cache stays writable and executable (patch `jitrwxcreate`, `jitrwxscope`): Android 9 turned the whole
   16 MB of it for each method committed, which under Megler committed, walked and flushed all of it each time.
+
+**Faults handed to ART, implicit checks on (2026-12-20).** ART's compiled code -- the boot image, the framework's odex, the
+apps' code and the JIT's -- checks null and the stack's end ART's own way, as on Android: a null object's first access
+faults, and so does a load below sp at a frame's entry when the stack is nearly used up; ART's fault manager turns the
+fault into NullPointerException or StackOverflowError. ART 9's runtime on ARM had always been set so (implicit null and
+stack checks, its fault manager made, a page protected at each thread's stack bottom); only the compiled code was explicit,
+by five patches (`explicitchecks`, `explicitsetter`, `jitexplicit`, `nosodcheck`, `explicitso`), now gone. Suspend checks
+stay explicit, as ART 9 has them on ARM.
+- A fault none of the layer's own repairs was for (pages flipped, given back, filled, healed; those come first, and ART
+  never sees them) is handed to ART: `mg_signal_runtime_fault` (bionic/mg_libc_misc.c) makes bionic's siginfo and
+  ucontext from the fault's registers and calls `MeglerHandleFault` (tools/android9-art/sigchain.cc, which artvm/mg_artvm.c
+  finds in libart.so), which runs libsigchain's special handlers for the signal -- ART's fault manager. When ART takes the
+  fault the thread goes on with the registers the ucontext holds (ART moves pc to its throw and, for a null, puts the
+  return place at sp - 4 and the address in lr). The app's own SIGSEGV handlers (crash reporters) never see these faults,
+  as libsigchain keeps ART's first on Android (the natives app's step `crash-handler`).
+- The page ART protects at the bottom of each thread's stack is real now: mprotect of the calling thread's own stack, in
+  its lowest 64 KB (on Windows that page is the stack's guard; mg_libc_mem.c). It was left alone before.
+- On Windows the fault is handled on the faulting thread's own stack, below its sp, so the gap ART keeps below a probe is
+  16 KB here (`ART_STACK_OVERFLOW_GAP_arm`, Android's is 8): at least 12 KB lie between the probe's sp and the protected
+  page, for KiUserExceptionDispatcher's frame, the layer's handler (its report's 4 KB moved out of `on_fault`) and ART's.
+  ART's word at sp - 4 lands in the 8 bytes the exception's frame leaves free at its top.
+- The exceptions line (`cpu: exceptions`) says how many access violations a second were ART's own checks, null references
+  and stack overflows; the first of each is said in the log ("art: the first null reference ART's fault handler took").
+- Checked under qemu: the jit app's null of each kind (call, field read and written, array length) with ART's message and
+  first frame, stack overflows twice and on a 256 KB thread, ART's run-tests 122-npe and 018-stack-overflow, compiled by the
+  JIT and ahead of time.
+- Smaller code: boot.oat 22.0 to 20.6 MB (-6.3%), the framework's two odex 10.1 to 9.4 MB, TikTok Lite 37.8.4's oat
+  (filter speed) 60.4 to 56.2 MB (-6.9%). Under qemu (the jit app's step bench, best of 12 rounds, 3 runs each): a loop of
+  field accesses through an array's objects 10-12% faster, compiled ahead of time and by the JIT; calls (fib) 3% faster
+  compiled ahead of time. By the JIT the calls measured 34% slower, which is qemu's: with its chaining of translated blocks
+  off (`-d nochain`) the same code is 9% faster than before (fields 32%), so the JIT's code lies differently in pages, not
+  more of it runs. The phone says what it is on a processor.
 
 ## How to tell it worked
 
