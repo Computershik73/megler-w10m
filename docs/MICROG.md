@@ -66,8 +66,20 @@ What there is now:
 - the shell takes the request `megler.Ipc:<file>` (`player/PlayService.cpp`) and keeps such a connection as long as the
   asking app does.
 
-Not yet: Google Play services' own services, providers, broadcasts and PendingIntents routed so (the flag `gms-process`,
-off), file descriptors, their activities in their own package. Until then they are hosted in each app's process as below.
+- with the flag `gms-process` (an app's own, off by default) Google Play services are reached so: their package's own
+  process, started out of sight for the app's channel (the shell's request `megler.Ipc:<file>`), runs them as the app it
+  is; the app's bindings (and the system's: Accounts, Geocoder), starts and stops, broadcasts to them and calls to their
+  exported providers (rows whole into a MatrixCursor, a call's Bundle, insert, update, delete, type; the provider's
+  `getCallingPackage` is the app) go there; a broadcast their process sends the app comes back over the channel; a
+  PendingIntent goes across as a binder its sends go through to where it was made (one of their activities' is started in
+  the app). Their manifest is still read in the app, to tell what is theirs; none of their code runs there. The test apps
+  `gmsstand` (a stand-in of their package) and `gmsuser` (`tools/gms-process-apps.sh`), and Google's own with `gmsclient`
+  (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
+  memory against the shell's limit.
+
+Not yet: file descriptors across (a provider's `openFile`, pipes), their activities in their own package (they run in the
+app as before), a client's process ended and started again while their process keeps its state for it. Without the flag
+they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 
