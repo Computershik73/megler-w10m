@@ -8,6 +8,7 @@
 #include "shell/DevicePortal.h"
 #endif
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/LogMirror.h"
@@ -67,6 +68,7 @@ bool gWorking = false;
 std::string gWorkingLine;
 std::vector<std::function<void()>> gListWaiters; // what waits for the list (askList)
 int gDone = 0, gTotal = 0;           // of the jobs since the worker started
+bool gUpdateAll = false;             // Update All asked for since the worker started (its end says "Update All")
 bool gRefused = false;               // the last install or uninstall done or refused was refused for access (installsRefused)
 bool gSettling = false;              // the shared folder's APK folders are being settled (settleApks): the worker's jobs wait
 /*
@@ -764,16 +766,29 @@ void listAnswered() {
 
 /// The worker: the jobs one after another, then the list again. UI thread.
 void startWorker(AppShell& shell) {
+    bool updateAll;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gWorking || gJobs.empty()) return;
         gWorking = true;
         gDone = 0;
         gTotal = int(gJobs.size());
+        updateAll = gUpdateAll;
     }
+    /*
+     * Megler's own work from here to the jobs' end (shell/ExtendedExecution.h): an extended execution session asked for now,
+     * while Megler is shown -- one asked for once it is minimized and suspended is too late (0.1.0.947: the owner minimized
+     * Megler during Update All, and Windows suspended it for 13 minutes) --, let go of at the end, where a line says how long
+     * the jobs took and how much of it Megler was out of sight and suspended. Taken back by Windows meanwhile, the line said
+     * then names the job under way; the jobs go on where they stopped once Megler runs again.
+     */
+    auto work = std::make_shared<extendedExecution::Work>(updateAll ? "Update All" : "the installs", [] {
+        std::lock_guard<std::mutex> lock(gMutex);
+        return format("job %d of %d", gDone, gTotal) + (gRunningNow ? ", " + (gRunning.package.empty() ? gRunning.identity : gRunning.package) : std::string());
+    });
     AppShell* shellPointer = &shell;
     shell.runInBackground(
-        [] {
+        [work] {
             // (Not while a listing settles the shared folder's APK folders: settleApks, which no longer begins once this has.)
             for (;;) {
                 {
@@ -812,6 +827,15 @@ void startWorker(AppShell& shell) {
                 gListing = true;
             }
             listInstalled();
+            int total;
+            bool updateAll;
+            {
+                std::lock_guard<std::mutex> lock(gMutex);
+                total = gTotal;
+                updateAll = gUpdateAll;
+                gUpdateAll = false;
+            }
+            work->end(format("%s, %d %s", updateAll ? "Update All" : "the installs", total, total == 1 ? "job" : "jobs"));
         },
         [shellPointer] {
             {
@@ -1227,6 +1251,10 @@ void updateAll(AppShell& shell) {
     if (!requireList(shell, [&shell] { updateAll(shell); })) return;
     const auto ids = outdatedIds();
     shellLog::write(format("separate apps: update all, %u", unsigned(ids.size())));
+    if (!ids.empty()) {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gUpdateAll = true;
+    }
     for (const auto& id : ids) install(shell, id);
 }
 

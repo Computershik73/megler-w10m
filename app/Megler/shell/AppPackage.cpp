@@ -6,6 +6,7 @@
 #include "library/Library.h"
 #include "player/Session.h"
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #if defined(MEGLER_XBOX)
 #include "shell/DevicePortal.h"
 #endif
@@ -2793,6 +2794,8 @@ InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& cer
         Updating() { gSelfUpdating = true; }
         ~Updating() { gSelfUpdating = false; }
     } updating;
+    // And Megler's own work meanwhile (shell/ExtendedExecution.h): kept running, minimized, until Windows closes it to replace it.
+    extendedExecution::Work work("Megler's own update to " + version + " " + from);
     /*
      * Windows's deployment engine reads the package where it lies (installWithPackageManager). The phone's Device Portal,
      * which was asked where the engine refused until 2026-11-07, was sent it from Megler's memory: a phone of 1 GB lets an
