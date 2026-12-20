@@ -687,6 +687,23 @@ void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
     *out = l;
 }
 
+int mg_mcodec_gpu_decodes(int kind)
+{
+    static volatile i32 said[3];
+    megler_codec_limits l;
+    int answer;
+    if (kind != MEGLER_CODEC_H264 && kind != MEGLER_CODEC_H265) return -1;
+    memset(&l, 0, sizeof(l));
+    /* (The shell's answer, asked once for each kind and kept there: on a phone, whether its graphics processor has DXVA's
+       decoder profile for it, app/Megler/player/CodecHost.cpp, probeDecoder.) */
+    answer = !g_host.limits || !g_host.limits(g_host.user, kind, &l) ? -1 : l.hardware ? 1 : 0;
+    if (!mg_atomic_xchg(&said[kind], 1))
+        mg_info("media: the phone decodes %s on its graphics processor: %s", kind_name(kind),
+                answer > 0 ? "yes" : answer == 0 ? "no (the shell's decoder of it is software alone: no DXVA decoder of it, or the shell's flag codec-no-gpu)"
+                                                 : "the shell cannot say");
+    return answer;
+}
+
 mg_mcodec *mg_mcodec_create(const char *mime)
 {
     int kind = kind_of(mime);

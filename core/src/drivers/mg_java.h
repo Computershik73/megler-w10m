@@ -97,6 +97,12 @@ bool mg_mcodec_supported(const char *mime);
 /* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
    1088 at 30 where the shell cannot say. */
 void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
+/*
+ * Whether the phone decodes MEGLER_CODEC_H264 or _H265 on its graphics processor, by the shell's limits (their `hardware`:
+ * on Windows, a DXVA decoder profile of that kind): 1 yes, 0 no, -1 where the shell cannot say (no limits from it). Said
+ * once in the log ("media: the phone decodes H.265 on its graphics processor: no"). After mg_java_media_set_host.
+ */
+int mg_mcodec_gpu_decodes(int kind);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
 /* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
