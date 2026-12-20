@@ -1428,9 +1428,19 @@ static EGLDisplay display(void)
     mg_lock_acquire(&g_egl_lock);
     if (!g_initialized) {
         made_display m;
+        u32 combined_before = 0, combined_after = 0;
+        u64 combined_bytes_before = mg_host_combined_bytes(&combined_before), combined_bytes_after;
         memset(&m, 0, sizeof(m));
         /* The flag "no-egl": there is no display, as on a device ANGLE cannot run on. */
         if (!mg_flag("no-egl")) on_service_thread(make_display_job, &m);
+        /*
+         * (What ANGLE's own Direct3D device took of the graphics driver's write-combined blocks as it was made: Facebook's
+         * 950 had seven of 32 MB, 238 MB of its addresses, and made a display it drew nothing with.)
+         */
+        combined_bytes_after = mg_host_combined_bytes(&combined_after);
+        if (combined_after || combined_before)
+            mg_info("egl: the graphics driver's write-combined memory as ANGLE's display was made: %u blocks, %u MB (%u, %u MB before)",
+                    (unsigned)combined_after, (unsigned)(combined_bytes_after >> 20), (unsigned)combined_before, (unsigned)(combined_bytes_before >> 20));
         g_display = m.d;
         g_major = m.major;
         g_minor = m.minor;

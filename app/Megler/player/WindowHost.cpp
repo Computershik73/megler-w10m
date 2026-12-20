@@ -550,7 +550,11 @@ bool WindowHost::createSwapChain(unsigned width, unsigned height) {
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 3;
+    // Three buffers; two with the flag swap-chain-2. Each is a view of the window's size in the process's addresses -- three
+    // of 14.5 MB at 1440x2560 on the HP Elite x3, beside the graphics driver's own memory (Facebook, 0.1.0.950: its largest
+    // free stretch 7 MB) -- and a third lets a picture be drawn while two wait to be shown.
+    static const bool twoBuffers = flag(L"swap-chain-2");
+    desc.BufferCount = twoBuffers ? 2 : 3;
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;

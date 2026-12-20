@@ -883,6 +883,8 @@ N(Native_askClearData) { c->ret.z = megler_ask_clear_data(J.package); }
 N(Native_askClearCache) { c->ret.z = megler_ask_clear_cache(J.package); }
 static void Native_frameMark(mg_jcall *c);
 static void Native_mainStarted(mg_jcall *c);
+static void Native_heapBound(mg_jcall *c);
+static void Native_heapLimitMb(mg_jcall *c);
 static void Native_startStep(mg_jcall *c);
 static void Native_mainWaitsForMe(mg_jcall *c);
 static void Native_mainStands(mg_jcall *c);
@@ -2356,6 +2358,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
     { "megler/Native", "frameMark", NULL, Native_frameMark },
     { "megler/Native", "mainStarted", NULL, Native_mainStarted },
+    { "megler/Native", "heapBound", NULL, Native_heapBound },
+    { "megler/Native", "heapLimitMb", NULL, Native_heapLimitMb },
     { "megler/Native", "startStep", NULL, Native_startStep },
     { "megler/Native", "mainWaitsForMe", NULL, Native_mainWaitsForMe },
     { "megler/Native", "mainStands", NULL, Native_mainStands },
@@ -2819,6 +2823,13 @@ static void meter_census(void)
                 used = strlen(mem);
                 if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve, %u stretch%s)", (unsigned)held, (unsigned)reserves,
                                    reserves == 1 ? "" : "es");
+                /* (Under ART, the heap's growth limit and its tail, kept for the heap or the system's: artvm/mg_artvm.c, "the heap's
+                   tail". Its next check clamps it where the largest stretch is this short.) */
+                if (mg_artvm_routed()) {
+                    if (largest < 24) mg_artvm_heap_short("the largest free stretch under 24 MB");
+                    used = strlen(mem);
+                    mg_artvm_heap_said(mem + used, sizeof(mem) - used);
+                }
             }
         }
         /* And the machine's free memory, by which the collector sizes its budget (mg_dvm_gc.c, memory_pressed). */
@@ -3861,6 +3872,18 @@ N(Native_mainStarted)
     hot_watch(mg_dvm_self());
 }
 
+/* megler.Native.heapBound(largeHeap), from megler.AppRunner as the app is bound: the heap's growth limit under ART (artvm/mg_artvm.c). */
+N(Native_heapBound)
+{
+    if (mg_artvm_routed()) mg_artvm_heap_bound(c->args[0].z != 0);
+}
+
+/* megler.Native.heapLimitMb(): ActivityManager.getMemoryClass's, the heap's growth limit under ART, 0 where none is set. */
+N(Native_heapLimitMb)
+{
+    c->ret.i = (i32)mg_artvm_heap_limit_mb();
+}
+
 /*
  * megler.Native.startStep(step), from megler.AppRunner on the app's main thread: 1 the Application begins to be made (and
  * attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is launched -- the
@@ -3946,6 +3969,8 @@ N(Native_frameMark)
         if (now.wall - M.window.started >= METER_EVERY_NS) {
             meter_line("", &M.window, now.wall);
             meter_start(&M.window, now.wall);
+            /* (And under ART, whether the heap's tail is the heap's or the system's yet: artvm/mg_artvm.c, "the heap's tail".) */
+            if (mg_artvm_routed()) mg_artvm_heap_tick();
         }
     }
 }

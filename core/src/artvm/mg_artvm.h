@@ -143,6 +143,22 @@ void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 bool mg_artvm_gc(const char *reason);
 void mg_artvm_run_finalization(void);
 void mg_artvm_native_allocation(i64 bytes);
+/*
+ * The heap's tail (mg_artvm.c): the heap starts with a growth limit below its capacity, its main space in pieces.
+ * mg_artvm_heap_bound: the app is bound (megler.AppRunner): without largeHeap the heap is clamped to the limit, as Android
+ * clamps it. mg_artvm_heap_short: the addresses run short (any thread, a literal `why`): the next check clamps the heap where
+ * it does not need its tail. mg_artvm_heap_tick: that check, on the main thread as frames are drawn (it clears the limit
+ * where the heap comes near it). mg_artvm_heap_give: a picture found no room (on its attached thread): the heap clamped now
+ * where it does not need its tail, true where it was. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
+ * line, or "".
+ */
+void mg_artvm_heap_bound(bool large_heap);
+void mg_artvm_heap_short(const char *why);
+void mg_artvm_heap_tick(void);
+bool mg_artvm_heap_give(const char *why);
+void mg_artvm_heap_said(char *out, size_t cap);
+/* The heap's growth limit in MB (ActivityManager.getMemoryClass's), 0 where ART does not run or none is set. */
+u32 mg_artvm_heap_limit_mb(void);
 /* The bridge's handles: all, those holding a strong reference, the weak global references they hold, and those of live strings and arrays let go of unused so far. */
 void mg_artvm_handle_counts(u32 *handles, u32 *strong, u32 *weak, u32 *released);
 bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap);

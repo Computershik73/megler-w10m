@@ -230,6 +230,12 @@ megler_gfx_host gfxCallbacks(bool translated = false) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);
     }
+    // The flag "no-gpu-trim": what the graphics processor keeps for use again is not cut when the addresses run short
+    // (GfxHost.cpp, "addresses short").
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-gpu-trim")) {
+        shellLog::write("flag: no-gpu-trim is on");
+        gfx.setAddressTrim(false);
+    }
     // The flag "gfx-profile": where the drawing's time goes, call by call (GfxHost.cpp, "The calls profiled").
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-profile")) {
         shellLog::write("flag: gfx-profile is on");

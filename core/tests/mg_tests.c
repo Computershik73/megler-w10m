@@ -3849,6 +3849,126 @@ static void test_mmap_pieces(void)
 }
 
 /*
+ * ART's main space is pieces too where its heap has a growth limit below its capacity (bionic/mg_libc_mem.c,
+ * mg_mmap_set_heap_pieces): an ashmem region named "dalvik-main space", mapped private and writable, its end made no-access
+ * past the heap's starting size (RosAllocSpace) and opened again as the heap grows (MallocSpace::MoreCore), and the part
+ * past the growth limit unmapped as Heap::ClampGrowthLimit unmaps it -- those pieces are the system's again, and what the
+ * heap wrote below the limit is still there. A region of another name stays one reservation, as before.
+ */
+static void test_mmap_heap_pieces(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, MB = 1 << 20, CAPACITY = 40 * MB, LIMIT = 24 * MB, START = 4 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    u64 given = mg_mmap_pieces_given();
+    u8 *p, *q;
+    int fd;
+    say("mmap: ART's main space is pieces where its heap has a growth limit, and its end goes back as the limit is clamped");
+    CHECK(mmap_ && mprotect_ && munmap_ && close_);
+    if (!mmap_ || !mprotect_ || !munmap_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-main space", CAPACITY);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_heap_pieces(1);
+    p = (u8 *)mmap_(NULL, CAPACITY, RW, PRIVATE, fd, 0);
+    mg_mmap_set_heap_pieces(0);
+    mg_mmap_set_pieces(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    /* The heap's start, its end no-access, and the heap grown over three pieces and more. */
+    CHECK(mprotect_(p + START, CAPACITY - START, NONE) == 0);
+    p[0] = 1;
+    p[START - 1] = 2;
+    CHECK(p[MB] == 0);
+    CHECK(mprotect_(p + START, 8 * MB, RW) == 0);
+    p[START + 6 * MB + 5] = 3;
+    /* Clamped at the growth limit: the pieces past it go back, the heap's bytes stay. */
+    CHECK(munmap_(p + LIMIT, CAPACITY - LIMIT) == 0);
+    CHECK(mg_mmap_pieces_given() - given == CAPACITY - LIMIT);
+    q = (u8 *)mg_mem_reserve_at(p + LIMIT, CAPACITY - LIMIT);
+    CHECK(q == p + LIMIT);
+    if (q) mg_mem_release(q, CAPACITY - LIMIT);
+    CHECK(p[0] == 1 && p[START - 1] == 2 && p[START + 6 * MB + 5] == 3);
+    say("  a main space of 40 MB clamped at 24: %u MB given back", (unsigned)((mg_mmap_pieces_given() - given) >> 20));
+    CHECK(munmap_(p, LIMIT) == 0);
+    given = mg_mmap_pieces_given();
+    /* Another of ART's spaces: one reservation, its end's addresses kept until the rest goes. */
+    fd = mg_fd_shm_create("dalvik-non moving space", CAPACITY);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_heap_pieces(1);
+    p = (u8 *)mmap_(NULL, CAPACITY, RW, PRIVATE, fd, 0);
+    mg_mmap_set_heap_pieces(0);
+    mg_mmap_set_pieces(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    CHECK(munmap_(p + LIMIT, CAPACITY - LIMIT) == 0);
+    CHECK(mg_mmap_pieces_given() == given);
+    CHECK(munmap_(p, LIMIT) == 0);
+}
+
+/*
+ * The census of the app's mappings (mg_mmap_census) says a private mapping of shared memory by its name -- each of ART's
+ * spaces is one, "dalvik-main space" and the rest, all "libart.so (anonymous)" before -- with what of it is no-access and
+ * what is not committed (given back by madvise).
+ */
+static void test_mmap_census_names(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, DONTNEED = 4, MB = 1 << 20, SIZE = 32 * MB, OPEN = 8 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char line[1400];
+    const char *at;
+    u8 *p;
+    int fd;
+    say("mmap: the census of the app's mappings names ART's spaces, with what of them is no-access and not committed");
+    CHECK(mmap_ && mprotect_ && munmap_ && madvise_ && close_);
+    if (!mmap_ || !mprotect_ || !munmap_ || !madvise_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-census space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    CHECK(mprotect_(p + OPEN, SIZE - OPEN, NONE) == 0);
+    p[0] = 1;
+    p[OPEN - 1] = 2;
+    CHECK(madvise_(p + 2 * MB, 2 * MB, DONTNEED) == 0);
+    mg_mmap_census(line, sizeof(line));
+    at = strstr(line, "dalvik-census space ");
+    CHECK(at != NULL);
+    if (at) {
+        CHECK(!strncmp(at, "dalvik-census space 8 MB (anonymous, ", 37));
+        CHECK(strstr(at, "; 24 MB no access") != NULL && strstr(at, "; 24 MB no access") < strchr(at, ')'));
+        /* (Where the host says what is reserved and not committed: Windows; POSIX's says nothing.) */
+#if MG_HOST_WINDOWS
+        CHECK(strstr(at, " MB not committed") != NULL && strstr(at, " MB not committed") < strchr(at, ')'));
+#endif
+    }
+    say("  %.*s", at ? (int)(strchr(at, ')') ? strchr(at, ')') - at + 1 : 80) : 0, at ? at : "");
+    CHECK(munmap_(p, SIZE) == 0);
+}
+
+/*
  * What is big and lasts is reserved at the top of what is free on a 32-bit host (bionic/mg_libc_mem.c, "where what is big and
  * lasts goes"), tried here on any host (mg_mmap_set_high, mg_mmap_set_pieces): a big reservation of pieces, as Chrome's
  * linker makes one for each process's libchrome.so, lies above the small reservations made after it, and given back whole --
@@ -15298,6 +15418,8 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());
+    GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
+    GROUP("mmap_census_names", test_mmap_census_names());
     GROUP("mmap_lasting", test_mmap_lasting());
     GROUP("mmap_two_ends", test_mmap_two_ends());
     GROUP("mmap_hint_near", test_mmap_hint_near());

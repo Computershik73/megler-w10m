@@ -1381,6 +1381,12 @@ MG_HOSTAPI bool mg_host_d3d11_options(void *device, bool *constant_buffer_offset
 /* How much graphics memory the process may use and does (megabytes), as the adapter of a Direct3D 11 device says; false where it cannot be asked. */
 MG_HOSTAPI bool mg_host_gpu_memory(void *device, u32 *budget_mb, u32 *used_mb);
 /*
+ * The process's private memory mapped write-combined or uncached (PAGE_WRITECOMBINE, PAGE_NOCACHE): what a graphics driver
+ * maps of the graphics processor's memory -- Qualcomm's Direct3D driver in blocks of 32 MB that it never gives back -- the
+ * bytes and how many allocations (`count`, may be NULL). 0 where the host cannot say.
+ */
+MG_HOSTAPI u64 mg_host_combined_bytes(u32 *count);
+/*
  * What the graphics processor is: its name as Windows gives it (DXGI's description, "Qualcomm(R) Adreno(TM) 530 GPU") and its
  * PCI vendor id, of the adapter a Direct3D 11 device of the hardware is made on (made for the question and let go). False
  * where it cannot be asked (posix, no Direct3D).

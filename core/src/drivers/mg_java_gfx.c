@@ -110,6 +110,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
@@ -587,6 +588,14 @@ static gbitmap *bm_new_collecting(i64 w, i64 h)
     u64 bytes = 0;
     u32 count = 0;
     if (b || w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return b;
+    /*
+     * Under ART, first the heap's tail, where the heap does not need it (artvm/mg_artvm.c, "the heap's tail"): 64 MB in one
+     * stretch, the system's from now on, and the picture tried there at once.
+     */
+    if (mg_artvm_routed() && mg_artvm_heap_give("a picture found no room") && (b = bm_make(w, h, false)) != NULL) {
+        mg_info("gfx: a bitmap of %dx%d was made once the heap gave back its tail", (int)w, (int)h);
+        return b;
+    }
     mg_java_gfx_stats(&bytes, &count);
     mg_info("gfx: a bitmap of %dx%d found no room (%u bitmaps hold %u MB): the heap is collected and finalized, and it is tried once more",
             (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));

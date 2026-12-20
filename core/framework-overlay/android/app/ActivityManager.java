@@ -219,7 +219,8 @@ public class ActivityManager {
         m.threshold = Math.min(128L << 20, total / 8);
         m.lowMemory = free < m.threshold;
     }
-    public int getMemoryClass() { return 256; }
+    // Android's dalvik.vm.heapgrowthlimit: the heap's growth limit under ART (megler.Native.heapLimitMb), 256 as before where none.
+    public int getMemoryClass() { int mb = megler.Native.heapLimitMb(); return mb > 0 ? mb : 256; }
     public int getLargeMemoryClass() { return 256; }
     public boolean isLowRamDevice() { return false; }
     public static boolean isRunningInTestHarness() { return false; }
