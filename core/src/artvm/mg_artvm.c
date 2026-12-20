@@ -2506,6 +2506,45 @@ bool mg_artvm_add_app_library(const char *host_path)
 
 const char *mg_artvm_app_libraries(void) { return g_app_libraries; }
 
+/*
+ * The app's string constants given to its code as others (mg_dvm_string_swap_add: the flag string-swap-<old>=<new>, a
+ * compatibility profile's), told to ART's class linker before the runtime is made: libart's MeglerStringSwapAdd
+ * (tools/android9-art/patch-art.py, "swaphelpers"), which gives one wherever a DEX file's string becomes an object -- the
+ * interpreter's const-string, compiled code's .bss entries and runtime calls, the JIT's compile -- and calls
+ * MeglerStringSwapped the first time each is given, for the log. Never in dex2oat (compile_app): the code it compiles for
+ * an app holds none of the app's strings ("stringbss"), so the oat is the same with the flag or without.
+ */
+bool mg_dvm_string_swap_at(int i, const char **from, const char **to, const char **why);
+typedef int (*f_i_ss)(const char *, const char *);
+static int g_art_swap_of[4];  /* by ART's index: Megler's */
+
+static void art_string_swapped(int i, const char *location)
+{
+    const char *from, *to, *why;
+    if (i >= 0 && i < (int)MG_COUNT(g_art_swap_of) && mg_dvm_string_swap_at(g_art_swap_of[i], &from, &to, &why))
+        mg_info("strings: a string %s names was given as \"%s\": \"%s\" of %s (ART; said once)", why, to, from, location ? location : "?");
+}
+
+static void string_swaps_to_art(mg_lib *art)
+{
+    const char *from, *to, *why;
+    void **said = (void **)mg_ld_sym(art, "MeglerStringSwapped");
+    mg_addr add = (mg_addr)mg_ld_sym(art, "MeglerStringSwapAdd");
+    int i;
+    for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++) {
+        int at;
+        if (!add || !said) {
+            mg_warn("strings: this ART gives no string constant as another (no MeglerStringSwapAdd: tools/android9-art/patch-art.py, "
+                    "\"stringswap\"): \"%s\" stays itself (%s)", from, why);
+            continue;
+        }
+        *said = (void *)art_string_swapped;
+        at = MG_GFN(f_i_ss, add)(from, to);
+        if (at >= 0 && at < (int)MG_COUNT(g_art_swap_of)) g_art_swap_of[at] = i;
+        else mg_warn("strings: ART took no more strings to give as others: \"%s\" stays itself (%s)", from, why);
+    }
+}
+
 typedef struct { const char *option; void *extra; } jvm_option;
 typedef struct { i32 version, n; jvm_option *options; u8 ignore_unrecognized; } jvm_init_args;
 
@@ -2558,6 +2597,7 @@ static bool create_vm(void)
         P.starting = false;
         return false;
     }
+    string_swaps_to_art(art);
     /* The boot class path: Megler's libcore overlay first (its classes win), then libcore's own -- as a jar with its
        resources where the root has one (framework/art/<name>.jar, ICU's and Xalan's resources are read out of it). */
     boot_path = mg_strdup("-Xbootclasspath:");
