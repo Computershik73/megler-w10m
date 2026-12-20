@@ -143,6 +143,21 @@
      * MEGLER_BACKGROUND_START (1), _STATE (2) or _END (0) answers -- for STATE, -1 failed, 0 none, 1 opening, 2 open.
      */
     public static native int backgroundApp(String packageName, String request, int what);
+    // The channel to another app's process (core/src/run/mg_ipc.c, megler.Ipc): a file in the services' shared folder, made by
+    // the client (ipcCreate) and attached to by the server (ipcAttach), each with its uid; 0 where there is none. ipcReady:
+    // whether the server attached in time. ipcSlotTake: a slot for a call of this side's, waited for (-1: the channel is
+    // dead); ipcSend and ipcReceive take turns on a slot (null: dead); ipcWatch returns when the other side has ended;
+    // ipcPeer: its pid (0) or uid (1); ipcClose: this side's end.
+    public static native long ipcCreate(String path, int uid);
+    public static native long ipcAttach(String path, int uid);
+    public static native boolean ipcReady(long channel, int timeoutMs);
+    public static native int ipcSlotTake(long channel);
+    public static native void ipcSlotGive(long channel, int slot);
+    public static native boolean ipcSend(long channel, int slot, byte[] message, int length);
+    public static native byte[] ipcReceive(long channel, int slot);
+    public static native void ipcWatch(long channel);
+    public static native int ipcPeer(long channel, int what);
+    public static native void ipcClose(long channel);
     /**
      * The activity another app asked this one for (megler_start_activity) that the app has not been handed yet, taken: what
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.

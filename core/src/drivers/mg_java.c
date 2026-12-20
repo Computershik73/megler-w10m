@@ -40,6 +40,7 @@
 #include "../ndk/mg_ndk.h"
 #include "../run/mg_run.h"
 #include "../run/mg_cpu.h"
+#include "../run/mg_ipc.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
@@ -1656,6 +1657,50 @@ N(Native_backgroundApp)
     c->ret.i = s->background_app ? s->background_app(s->user, package, request, what) : 0;
 }
 
+/*
+ * The channel to another app's process (run/mg_ipc.c) for megler.Ipc: Google Play services' own process and an app's, two
+ * packages of Megler's on Windows, through a file in the services' shared folder. A channel is a long (the core's pointer);
+ * a guest path is taken to the host's. The waits (ipcReceive, ipcSlotTake, ipcWatch) block their thread as long as they
+ * last; each thread that waits has a slot of its own.
+ */
+static mg_ipc *ipc_of(mg_jvalue v) { return (mg_ipc *)(intptr_t)v.j; }
+static void ipc_open(mg_jcall *c, bool server)
+{
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    int err = 0;
+    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, (u32)c->args[1].i, &err) : mg_ipc_create(host, (u32)c->args[1].i, &err)) : NULL;
+    if (!ipc && !server) mg_warn("java: no channel at %s (error %d)", host ? host : "(no place)", err);
+    free(host);
+    c->ret.j = (i64)(intptr_t)ipc;
+}
+N(Native_ipcCreate) { ipc_open(c, false); }
+N(Native_ipcAttach) { ipc_open(c, true); }
+N(Native_ipcReady) { c->ret.z = c->args[0].j && mg_ipc_ready(ipc_of(c->args[0]), (u32)c->args[1].i); }
+N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0])) : -1; }
+N(Native_ipcSlotGive) { if (c->args[0].j) mg_ipc_slot_give(ipc_of(c->args[0]), c->args[1].i); }
+N(Native_ipcSend)
+{
+    mg_jobj *a = c->args[2].l;
+    i32 n = c->args[3].i;
+    c->ret.z = false;
+    if (!c->args[0].j || !a || n < 0 || (u32)n > a->u.arr.len) return;
+    c->ret.z = mg_ipc_send(ipc_of(c->args[0]), c->args[1].i, a->u.arr.data, (size_t)n);
+}
+N(Native_ipcReceive)
+{
+    size_t n = 0;
+    u8 *m = c->args[0].j ? mg_ipc_receive(ipc_of(c->args[0]), c->args[1].i, &n) : NULL;
+    c->ret.l = m ? bytes_of(m, n) : NULL;
+    free(m);
+}
+N(Native_ipcWatch) { if (c->args[0].j) mg_ipc_watch(ipc_of(c->args[0])); }
+N(Native_ipcPeer)
+{
+    mg_ipc *ipc = ipc_of(c->args[0]);
+    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : (i32)mg_ipc_peer_uid(ipc);
+}
+N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
+
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
 {
@@ -2257,6 +2302,16 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
+    { "megler/Native", "ipcCreate", NULL, Native_ipcCreate },
+    { "megler/Native", "ipcAttach", NULL, Native_ipcAttach },
+    { "megler/Native", "ipcReady", NULL, Native_ipcReady },
+    { "megler/Native", "ipcSlotTake", NULL, Native_ipcSlotTake },
+    { "megler/Native", "ipcSlotGive", NULL, Native_ipcSlotGive },
+    { "megler/Native", "ipcSend", NULL, Native_ipcSend },
+    { "megler/Native", "ipcReceive", NULL, Native_ipcReceive },
+    { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
+    { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
+    { "megler/Native", "ipcClose", NULL, Native_ipcClose },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },
