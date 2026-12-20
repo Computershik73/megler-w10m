@@ -196,14 +196,27 @@ private:
     std::thread thread_;
 };
 
-/// Decoders (by name) that did not return from a call: not taken again, in this run or a later one. They are kept, a
-/// name a line, in LocalState\codec-hung.txt: on the phone HEVCVideoExtension never came back from its first
-/// ProcessOutput, and without the file every app would wait for it again, once a run. Deleting the file tries them again.
+/// Decoders (by name) that did not return from a call (CodecHost::HungMark, a line each in LocalState\codec-hung.txt): on
+/// the phone HEVCVideoExtension never came back from its first ProcessOutput, and without the file every app would wait
+/// for it again, once a run. What hung in this run is passed over for the rest of it; what an earlier run marked, as its
+/// mark says (CodecHost::hungPassedOver): a new Megler tries it again, and a decoder that had decoded is tried again by
+/// the next run. Every mark was for good until 0.1.0.943: the Elite x3's Microsoft H265 Video Decoder MFT, its call held
+/// by a hung graphics processor (0.1.0.942), was never taken again by TikTok Lite, which decoded H.265 in software from
+/// then on. A decoder given up on as its device was lost under it is not marked at all. Deleting the file tries them all
+/// again.
 std::mutex gHungMutex;
-std::vector<std::string> gHung;
+std::vector<CodecHost::HungMark> gHung; // the file's marks
+std::vector<std::string> gHungNow;      // what hung in this run: passed over for the rest of it
+std::vector<std::string> gHungSaid;     // the marks of earlier runs said in the log in this one
+std::vector<std::string> gLostWith;     // given up on in this run with the device lost under them: a second time is a hang
 bool gHungRead = false;
 
 std::wstring hungFile() { return platform::localStateDirectory() + L"\\codec-hung.txt"; }
+
+/// The Megler a mark is of: this one's version.
+std::string hungBuild() { return platform::packageVersion(); }
+
+bool listed(const std::vector<std::string>& names, const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); }
 
 /// With gHungMutex held.
 void readHung() {
@@ -217,15 +230,61 @@ void readHung() {
         if (end == std::string::npos) end = text.size();
         std::string line = text.substr(at, end - at);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) gHung.push_back(line);
+        CodecHost::HungMark mark;
+        if (CodecHost::parseHungMark(line, &mark)) gHung.push_back(mark);
         at = end + 1;
     }
+}
+
+/// With gHungMutex held: the file as gHung has it (none where it has nothing).
+void writeHung() {
+    std::string text;
+    for (const CodecHost::HungMark& m : gHung) text += CodecHost::hungMarkLine(m) + "\r\n";
+    files::write(hungFile(), text);
+}
+
+/// With gHungMutex held.
+CodecHost::HungMark* findHung(const std::string& name) {
+    for (CodecHost::HungMark& m : gHung)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+/// A mark in words, for the log.
+std::string hungSaid(const CodecHost::HungMark& m) {
+    return format("%d time%s under %s, %s", m.hangs, m.hangs == 1 ? "" : "s", m.build.empty() ? "an earlier Megler" : ("Megler " + m.build).c_str(),
+                  m.worked ? "having decoded in that run" : m.builds > 1 ? format("having given nothing, under %d Meglers", m.builds).c_str() : "having given nothing");
 }
 
 bool hung(const std::string& name) {
     std::lock_guard<std::mutex> lock(gHungMutex);
     readHung();
-    return std::find(gHung.begin(), gHung.end(), name) != gHung.end();
+    if (listed(gHungNow, name)) return true;
+    const CodecHost::HungMark* m = findHung(name);
+    if (!m) return false;
+    const bool passed = CodecHost::hungPassedOver(*m, hungBuild());
+    if (!listed(gHungSaid, name)) {
+        gHungSaid.push_back(name);
+        shellLog::write(format("codec: %s did not return from a call %s (LocalState\\codec-hung.txt): %s", name.c_str(), hungSaid(*m).c_str(),
+                               passed ? "passed over by this run" : "tried again by this run"));
+    }
+    return passed;
+}
+
+/// A decoder that decoded in this run and closed, all its calls returned: the mark an earlier run gave it taken off.
+void forgetHung(const std::string& name, uint64_t pictures, uint64_t blocks) {
+    std::lock_guard<std::mutex> lock(gHungMutex);
+    readHung();
+    if (name.empty() || listed(gHungNow, name)) return;
+    for (size_t i = 0; i < gHung.size(); i++) {
+        if (gHung[i].name != name) continue;
+        const std::string was = hungSaid(gHung[i]);
+        gHung.erase(gHung.begin() + std::ptrdiff_t(i));
+        writeHung();
+        shellLog::write(format("codec: %s decoded (%llu pictures, %llu blocks of sound) and closed: its mark of a call that did not return (%s) is taken off",
+                               name.c_str(), (unsigned long long)pictures, (unsigned long long)blocks, was.c_str()));
+        return;
+    }
 }
 
 /// The worker for supports(), which no decoder's thread is there for yet.
@@ -654,16 +713,50 @@ struct CodecHost::Codec {
         if (++failures <= 3) shellLog::write(format("codec: %s (%s): %s", kindName(kind), name.c_str(), what.c_str()));
     }
 
-    /// Its worker did not come back from a call: said, with the call, and the decoder is not taken again.
+    /// Its worker did not come back from a call: said, with the call, and the decoder given up on. Where the graphics
+    /// processor's device it decodes on was lost under it (its removed reason, or GfxHost has replaced it), the call waits
+    /// on a hung processor, not on the decoder: GfxHost is told, which makes a new device, and the decoder is not marked --
+    /// the next one is made on the new device; given up on so a second time in a run, it is passed over for the rest of
+    /// the run. Else it is marked (codec-hung.txt: CodecHost::HungMark), and passed over for the rest of this run.
     void gaveUp(const char* doing) {
-        shellLog::write(format("codec: %s (%s): %s has not returned from %s after %lld s; given up on, and not taken again (LocalState\\codec-hung.txt)",
-                               kindName(kind), name.c_str(), doing, step.load(), (long long)(callLimit.count() / 1000)));
-        std::lock_guard<std::mutex> lock(gHungMutex);
-        readHung();
-        if (!name.empty() && std::find(gHung.begin(), gHung.end(), name) == gHung.end()) {
-            gHung.push_back(name);
-            files::append(hungFile(), name + "\r\n");
+        const long long limitS = (long long)(callLimit.count() / 1000);
+        HRESULT removed = S_OK;
+        if (gpu && video && video->device) removed = video->device->GetDeviceRemovedReason();
+        if (FAILED(removed) || (gpu && video && videoGone(*video))) {
+            bool again = false;
+            {
+                std::lock_guard<std::mutex> lock(gHungMutex);
+                again = listed(gLostWith, name);
+                if (!again) gLostWith.push_back(name);
+                else if (!listed(gHungNow, name)) gHungNow.push_back(name);
+            }
+            shellLog::write(format("codec: %s (%s): %s has not returned from %s after %lld s, the graphics processor's device it decodes on lost under it "
+                                   "(its reason 0x%08X): given up on, not marked -- the next decoder is made on a new device%s",
+                                   kindName(kind), name.c_str(), doing, step.load(), limitS, unsigned(removed),
+                                   again ? "; the second time in this run, so passed over for the rest of it" : ""));
+            if (FAILED(removed)) videoFailed(video.get(), "a decoder's call that did not return", removed);
+            return;
         }
+        const bool worked = pictures > 0 || blocks > 0;
+        const std::string build = hungBuild();
+        CodecHost::HungMark mark;
+        {
+            std::lock_guard<std::mutex> lock(gHungMutex);
+            readHung();
+            CodecHost::HungMark* was = findHung(name);
+            mark = CodecHost::hungAgain(was, name, build, worked);
+            if (!listed(gHungNow, name)) gHungNow.push_back(name);
+            if (!name.empty()) {
+                if (was) *was = mark;
+                else gHung.push_back(mark);
+                writeHung();
+            }
+        }
+        shellLog::write(format("codec: %s (%s): %s has not returned from %s after %lld s; given up on, passed over for the rest of this run, and %s "
+                               "(LocalState\\codec-hung.txt: %s)",
+                               kindName(kind), name.c_str(), doing, step.load(), limitS,
+                               CodecHost::hungPassedOver(mark, build) ? "by the later runs of this Megler" : "tried again by the next run",
+                               hungSaid(mark).c_str()));
     }
 
     /// The decoder given the graphics processor's device (gpuVideo()), where it takes one: it then decodes there (DXVA).
@@ -1517,6 +1610,54 @@ void CodecHost::shownSize(int askedWidth, int askedHeight, int width, int height
     *shownHeight = padded ? askedHeight : height;
 }
 
+bool CodecHost::parseHungMark(const std::string& line, HungMark* mark) {
+    HungMark m;
+    size_t tab = line.find('\t');
+    m.name = line.substr(0, tab);
+    if (m.name.empty()) return false;
+    // (The name alone: a line of before 0.1.0.943, of a decoder taken as having given nothing, under an earlier Megler.)
+    while (tab != std::string::npos) {
+        const size_t from = tab + 1;
+        tab = line.find('\t', from);
+        const std::string field = line.substr(from, tab == std::string::npos ? std::string::npos : tab - from);
+        const size_t eq = field.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = field.substr(0, eq), value = field.substr(eq + 1);
+        const int number = std::max(0, std::min(1000000, atoi(value.c_str())));
+        if (key == "under") m.build = value;
+        else if (key == "hangs") m.hangs = std::max(1, number);
+        else if (key == "builds") m.builds = number;
+        else if (key == "decoded") m.worked = number != 0;
+    }
+    *mark = m;
+    return true;
+}
+
+std::string CodecHost::hungMarkLine(const HungMark& mark) {
+    return format("%s\tunder=%s\thangs=%d\tbuilds=%d\tdecoded=%d", mark.name.c_str(), mark.build.c_str(), mark.hangs, mark.builds, mark.worked ? 1 : 0);
+}
+
+bool CodecHost::hungPassedOver(const HungMark& mark, const std::string& build) {
+    if (mark.build == build) return !mark.worked || mark.hangs >= 3;
+    return !mark.worked && mark.builds >= 2;
+}
+
+CodecHost::HungMark CodecHost::hungAgain(const HungMark* was, const std::string& name, const std::string& build, bool worked) {
+    HungMark m;
+    m.name = name;
+    m.build = build;
+    if (was && was->build == build) {
+        m.hangs = was->hangs + 1;
+        m.worked = worked || was->worked;
+        m.builds = m.worked ? 0 : std::max(1, was->builds);
+    } else {
+        m.hangs = 1;
+        m.worked = worked;
+        m.builds = worked ? 0 : was && !was->worked ? was->builds + 1 : 1;
+    }
+    return m;
+}
+
 bool CodecHost::checkCallLimit() {
     // Left as a stuck decoder's worker is: never destroyed.
     auto* worker = new Worker();
@@ -1841,6 +1982,8 @@ void CodecHost::closeThunk(void*, void* codec) {
         c->gaveUp("closing it");
         return;
     }
+    // A decoder that decoded and came back from every call: a mark an earlier run gave it is taken off.
+    if (c->pictures > 0 || c->blocks > 0) forgetHung(c->name, c->pictures, c->blocks);
     // The worker's thread is joined here, its work done; the transform was let go where it was made.
     delete c;
 }

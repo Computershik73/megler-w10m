@@ -90,6 +90,28 @@ public:
     /// none). Never past what the graphics processor's class decodes. `why` says how it was found. Public for the tests.
     static megler_codec_limits decideLimits(const char* adapter, int featureLevel, bool known, bool profile, int probedWidth, int probedHeight, std::string* why);
 
+    /// A decoder that did not come back from a call, as LocalState\codec-hung.txt keeps it, a line each: its name, the
+    /// Megler it last hung under, how often under that one, under how many it hung having given nothing in the run, and
+    /// whether it had decoded (given pictures or sound) in the run of its last hang. A line of before 0.1.0.943 is the
+    /// name alone: taken as a hang under an earlier Megler, of a decoder that had given nothing.
+    struct HungMark {
+        std::string name;
+        std::string build;   // Megler's version ("0.1.0.943"); "" for an earlier one's line
+        int hangs = 1;       // hangs under `build`
+        int builds = 1;      // Meglers it hung under having given nothing (0: it decoded before its last hang)
+        bool worked = false; // it had decoded in the run of its last hang
+    };
+    static bool parseHungMark(const std::string& line, HungMark* mark);
+    static std::string hungMarkLine(const HungMark& mark);
+    /// Whether a decoder so marked is passed over by a run of Megler `build` other than the one that marked it (that one
+    /// passes over what hung in it, whatever its mark). The mark lasts while its Megler does: a new one tries the decoder
+    /// again -- but one that has hung under two having given nothing, which it never tries again (HEVCVideoExtension on
+    /// the phone never came back from its first sample). A decoder that had decoded is tried again by the next run, and
+    /// passed over by the runs of that Megler after it hung in three (each clean run takes its mark off: forgetHung).
+    static bool hungPassedOver(const HungMark& mark, const std::string& build);
+    /// The mark after one more hang under `build`, of a decoder that had decoded in that run (`worked`) or not.
+    static HungMark hungAgain(const HungMark* was, const std::string& name, const std::string& build, bool worked);
+
     struct Codec;
     struct Picture;
 

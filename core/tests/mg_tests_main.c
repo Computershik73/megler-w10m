@@ -1049,6 +1049,7 @@ MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
 MG_HOSTAPI void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int *shown_width, int *shown_height);
 MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
+MG_HOSTAPI int mg_codec_windows_hung_check(char *out, size_t size, int *checks);
 MG_HOSTAPI const megler_media_host *mg_media_windows_host(void);
 
 /*
@@ -1179,6 +1180,13 @@ static int codec_windows_mode(int argc, char **argv)
         static char said[4096];
         failed += mg_codec_windows_limits_check(said, sizeof(said), &checks);
         printf("%s", said);
+    }
+    {
+        /* Decoders that did not return from a call: marked, then passed over or tried again by the runs of this Megler and the
+           next (codec-hung.txt). The Elite x3's H.265 decoder, held by a hung graphics processor, was passed over for good. */
+        static char said[2048];
+        failed += mg_codec_windows_hung_check(said, sizeof(said), &checks);
+        printf("  %s", said);
     }
     printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
