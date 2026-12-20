@@ -4211,6 +4211,15 @@ static void apply_profile(void)
     mg_props_each(profile_build_prop, NULL);
 }
 
+/* The flag string-swap-<old>=<new>: a string constant of the app's code given to it as another (mg_dvm_string_swap_add). */
+static void string_swap_flag(const char *rest, void *user)
+{
+    char why[160];
+    (void)user;
+    snprintf(why, sizeof(why), "the flag string-swap-%.120s", rest);
+    mg_dvm_string_swap_add(rest, why);
+}
+
 static void call_trace_flag(const char *rest, void *user)
 {
     (void)user;
@@ -4383,6 +4392,8 @@ static MG_HOSTCB void main_thread(void *arg)
     mg_gthread_set_ui(mg_gthread_self());
     mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
+    /* (Before either runtime starts: under ART they go to its class linker as it is made, artvm/mg_artvm.c.) */
+    mg_flags_each("string-swap-", string_swap_flag, NULL);
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
