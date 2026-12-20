@@ -633,17 +633,15 @@ u32 mg_big_count(u64 *bytes)
 #define SR_ON 0xFFu
 
 /*
- * Off on the phone until a placement is found that leaves the large stretches larger: on 0.1.0.943 Facebook's largest free
- * stretch with the region fell to 5 MB and it died at 3.4 minutes (malloc found no room), without it the largest stayed at
- * 16 to 30 MB and it lived 4.75 (the flag stack-region turns it on, 256 MB). On in the 32-bit ARM tests under qemu, which
- * so run every guest thread on it; elsewhere none.
+ * Off until a placement is found that leaves the large stretches larger: on 0.1.0.943 Facebook's largest free stretch with
+ * the region fell to 5 MB and it died at 3.4 minutes (malloc found no room), without it the largest stayed at 16 to 30 MB
+ * and it lived 4.75 (the flag stack-region turns it on, 256 MB). Off in the tests under qemu too, which run as the phone
+ * does: with it on there the natives app's attached-decodes kept a decoded int[] by a word of the main thread's own stack
+ * in 2 of 8 runs, against none of 8 with it off (its stacks come back zero when reused; what it changes of the main
+ * thread's stack was not found). Its own tests turn it on (mg_stack_tests.c, mg_tests.c test_stack_region_guest).
  */
 #define SR_FLAG_MB 256
-#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS && defined(__linux__) && !defined(MG_HOST_ANDROID)
-#define SR_DEFAULT_MB SR_FLAG_MB
-#else
 #define SR_DEFAULT_MB 0
-#endif
 
 typedef struct sr_piece {
     u8 *at;

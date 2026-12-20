@@ -5856,3 +5856,60 @@ int t_stack_churn(int rounds, int detached)
     for (until = now_ms() + 5000; g_stack_ran < started && now_ms() < until;) usleep(1000);
     return g_stack_ran;
 }
+
+/*
+ * A stack that a thread has used, as the next thread of its size finds it: the first writes 300 KB of its stack with a mark
+ * and ends; the second, of the same size, looks at its stack from its lowest 16 KB up to 8 KB below its own frame. The words
+ * there that are not 0, and the two stacks' bases into lo (two). (A thread's stack of the threads' stacks' region is the
+ * same stack again, decommitted in between: none. A C library's cache of stacks may give one back as it was.)
+ */
+static void *stack_dirty(void *p)
+{
+    volatile unsigned char frame[300 * 1024];
+    pthread_attr_t a;
+    void *lo = 0;
+    size_t size = 0, i;
+    __asm__ volatile("" : : "r"((const void *)frame) : "memory");
+    for (i = 0; i < sizeof(frame); i++) frame[i] = 0xA5;
+    if (!pthread_getattr_np(pthread_self(), &a)) {
+        pthread_attr_getstack(&a, &lo, &size);
+        pthread_attr_destroy(&a);
+    }
+    *(void **)p = lo;
+    return 0;
+}
+
+static void *stack_clean(void *p)
+{
+    pthread_attr_t a;
+    void *lo = 0;
+    size_t size = 0;
+    volatile char here = 0;
+    long dirty = 0;
+    const unsigned *w, *end;
+    if (!pthread_getattr_np(pthread_self(), &a)) {
+        pthread_attr_getstack(&a, &lo, &size);
+        pthread_attr_destroy(&a);
+    }
+    ((void **)p)[0] = lo;
+    if (!lo) return (void *)-1L;
+    end = (const unsigned *)(((unsigned long)&here - 8192) & ~3ul);
+    for (w = (const unsigned *)((char *)lo + 16384); w < end; w++) dirty += *w != 0;
+    return (void *)dirty;
+}
+
+long t_stack_reused(size_t want, void **lo)
+{
+    pthread_attr_t a;
+    pthread_t t;
+    void *r = 0;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, want);
+    if (pthread_create(&t, &a, stack_dirty, &lo[0]) != 0) return -1;
+    pthread_join(t, 0);
+    usleep(200000);                                   /* (the first's stack given back after its join returned) */
+    if (pthread_create(&t, &a, stack_clean, &lo[1]) != 0) return -2;
+    pthread_join(t, &r);
+    pthread_attr_destroy(&a);
+    return (long)r;
+}

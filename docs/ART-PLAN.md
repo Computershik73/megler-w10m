@@ -513,8 +513,9 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   phone (943: the jit app's StackOverflowError at a fault inside a piece, natives' deep-callbacks), but Facebook's
   addresses came out worse: with it its largest free stretch fell from 389 MB to 5 and it died at 3.4 minutes (malloc
   found no room), without it the largest stayed 16-30 MB and it lived 4.75 -- pieces taken at the top of the largest
-  stretch carve the stretches large allocations want, where Windows' first fit puts a stack into a small hole. Off on
-  the phone (`stack-region` turns it on; the qemu ARM tests run every guest thread on it). The address maps of both
+  stretch carve the stretches large allocations want, where Windows' first fit puts a stack into a small hole. Off
+  (`stack-region` turns it on), in the qemu tests too: there it went with the natives app's attached-decodes keeping a
+  decoded int[] by a word of the main thread's own stack, 2 runs in 8 against none in 8 without it. The address maps of both
   runs replayed offline (Husk/build/w10m64-tools/stackregion/replay.py, 3000 thread ends and starts on each map): any
   placement of the stacks as asked left at most one stretch of 8 MB at the end, a stack of the core's own placed best
   fit gained less than its thread's 64 KB cost; smaller stacks left two of 8 MB or more and 110-150 MB free, not 60. So
