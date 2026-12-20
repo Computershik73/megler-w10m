@@ -88,8 +88,9 @@ public class AudioManager {
             if (kept == null && megler.Defaults.get(ZERO_MARK + VOLUME_KEYS[s]) == null) continue;
             megler.Defaults.set(VOLUME_KEYS[s], null);
             megler.Defaults.set(ZERO_MARK + VOLUME_KEYS[s], null);
-            android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") was kept at " + kept + " of " + MAX_VOLUME
-                    + " for every app by an older Megler: not used any more, the media volume is Windows'");
+            if (kept != null)
+                android.util.Log.i("Megler", "stream " + s + " (" + VOLUME_KEYS[s] + ") was kept at " + kept + " of " + MAX_VOLUME
+                        + " for every app by an older Megler: not used any more, the media volume is Windows'");
         }
     }
     /** The media volume, its mute aside: Windows' where it is followed (or the app's own below it), else the app's own. */
@@ -267,13 +268,17 @@ public class AudioManager {
             if (!took) android.util.Log.w("Megler", "Windows didn't take the media volume " + now + " of " + MAX_VOLUME + ": it is this app's own from now on");
         }
         if (!took) {
+            boolean refused;
             synchronized (AudioManager.class) {
                 sOwnMedia = sFollowed && now >= windowsStep() ? -1 : now;
+                refused = sFollowed;
                 if (!sOwnSaid && sFollowed) {
                     sOwnSaid = true;
                     android.util.Log.i("Megler", "Windows doesn't let an app set its volume here: the app's media volume is lowered in the app alone, until Windows' volume moves");
                 }
             }
+            // (Android's Settings' slider is meant for every app: its user is told where the phone's media volume is set.)
+            if (refused && megler.Native.platformApp()) megler.PhoneSettings.mediaVolumeRefused();
         }
         for (int m : MEDIA_STREAMS) megler.Audio.streamGain(m, streamGain(m));
         android.util.Log.i("Megler", "the media volume set by the app: " + now + " of " + MAX_VOLUME + (took ? ", Windows'" : ", the app's own")
