@@ -18,6 +18,8 @@
 
 #include "../ld/mg_ld_internal.h"
 
+#include <stdio.h>
+
 
 #define G_EBUSY 16
 #define G_ETIMEDOUT 110
@@ -716,18 +718,106 @@ static MG_NORETURN void region_leave(region_run *r)
 }
 #endif
 
+/*
+ * The stack a thread of native code gets of what it asked for (pthread_attr_setstacksize, or bionic's 1 MB): at most 384 KB
+ * where it asked for up to 1 MB, in a 32-bit process. Facebook under ART on 0.1.0.943 died of its addresses at 3.4 and 4.75
+ * minutes with some 240 threads holding 160-170 MB of them, 200 of the stacks 640 KB its native code asks for; the most
+ * any thread of Facebook's, TikTok Lite's or Spotify's ever used was 104 KB (the stacks' census, by the pages touched).
+ * The address maps of those runs replayed (Husk/build/w10m64-tools/stackregion/replay.py, threads ending and starting
+ * 3000 times): Windows' own placement of such stacks left no free stretch of 8 MB at the end and 60 MB free; the same
+ * stacks capped left one of 11.6 MB and 110 MB free, all stacks of up to 1 MB capped two of 8 MB and more and 152 MB --
+ * where a stack of the core's own placed best fit gained less than its thread's own 64 KB stack cost (the stacks'
+ * region, off). 384 KB: three and a half times the deepest seen, and room for the 300 KB frame Unity's texture decoder
+ * puts on its graphics thread (guest/t_basic.c, t_big_frame). A thread of ART's own libraries -- every Java thread, its
+ * thread pools' -- is ART's to size (artvm/mg_artvm.c: the flags art-stack-kb-<N>; GL and render threads, and Java
+ * threads that asked a size, keep 1 MB more); a thread that asked for more than 1 MB keeps it; and so does one of an engine
+ * that makes its threads with bionic's 1 MB and may go deep on them (no_cap: WebView's Chromium and Chrome's own, whose
+ * renderer runs in the process; Unity; Mono; Flutter; Go's runtime, which reads its threads' size from the attributes
+ * it made them with in its older versions). A thread that needs more
+ * than it got runs out of stack where it would have had room: ART's code throws StackOverflowError, native code's is
+ * reported as a thread out of stack (host/mg_host_win32.c) and the thread stops. The flags stack-cap-kb-<N> (64 to 1024)
+ * and no-stack-cap; the census of the stacks says how many were capped, and whose.
+ */
+#define CAP_MOST ((size_t)(1024 + 64) << 10)
+#define CAP_LIBS 6
+static volatile u32 g_stack_cap_kb = sizeof(void *) == 4 ? 384 : 0;
+static mg_lock g_cap_lock = MG_LOCK_INIT;
+static u32 g_capped;
+static u64 g_capped_bytes;
+static struct { char name[40]; u32 n; } g_cap_by[CAP_LIBS];     /* (by name: a library may be unloaded since) */
+
+void mg_pthread_set_stack_cap(u32 kb) { g_stack_cap_kb = kb; }
+u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
+
+/* ART's own libraries, which size their threads themselves, and the engines whose threads keep what they asked for. */
+static bool no_cap(const mg_lib *in)
+{
+    static const char *const prefixes[] = { "libart", "libdex2oat", "libopenjdkjvm", "libwebviewchromium", "libmonochrome",
+                                            "libchrome", "libunity", "libil2cpp", "libmono", "libflutter", "libapp.so" };
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    size_t i;
+    if (!name) return false;
+    for (i = 0; i < MG_COUNT(prefixes); i++)
+        if (!strncmp(name, prefixes[i], strlen(prefixes[i]))) return true;
+    return mg_ld_lib_is_go(in);
+}
+
+static size_t stack_capped(size_t asked, const mg_lib *in)
+{
+    const size_t cap = (size_t)g_stack_cap_kb << 10;
+    const char *name;
+    bool first = false;
+    int i;
+    if (!cap || asked <= cap || asked > CAP_MOST || no_cap(in)) return asked;
+    name = in ? mg_ld_lib_name(in) : "the host's code";
+    mg_lock_acquire(&g_cap_lock);
+    g_capped++;
+    g_capped_bytes += asked - cap;
+    for (i = 0; i < CAP_LIBS && g_cap_by[i].n && strcmp(g_cap_by[i].name, name) != 0; i++) {}
+    if (i < CAP_LIBS) {
+        first = !g_cap_by[i].n;
+        if (first) mg_strlcpy(g_cap_by[i].name, name, sizeof(g_cap_by[i].name));
+        g_cap_by[i].n++;
+    }
+    mg_lock_release(&g_cap_lock);
+    /* (Said for each library's first, of the first few libraries: an app's log says whose stacks were made smaller.) */
+    if (first)
+        mg_info("threads: %s's threads' stacks made %u KB where they ask for up to 1 MB (this one asked %u KB; the flags stack-cap-kb-<N>, "
+                "no-stack-cap)", name, (unsigned)g_stack_cap_kb, (unsigned)(asked >> 10));
+    return cap;
+}
+
+size_t mg_pthread_stack_cap_said(char *out, size_t cap)
+{
+    size_t at = 0;
+    int i;
+    out[0] = 0;
+    if (!g_stack_cap_kb) return 0;
+    mg_lock_acquire(&g_cap_lock);
+    at += (size_t)snprintf(out, cap, "%u threads' stacks made %u KB of the up to 1 MB they asked for, %u MB less in all",
+                           (unsigned)g_capped, (unsigned)g_stack_cap_kb, (unsigned)(g_capped_bytes >> 20));
+    for (i = 0; i < CAP_LIBS && g_cap_by[i].n && at < cap; i++)
+        at += (size_t)snprintf(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
+    if (i && at < cap) at += (size_t)snprintf(out + at, cap - at, ")");
+    mg_lock_release(&g_cap_lock);
+    return at < cap ? at : cap - 1;
+}
+
 static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *arg)
 {
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
     size_t stack = attr && attr->stack_size ? attr->stack_size : 1024 * 1024;
-    mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->start = start;
     t->arg = arg;
     /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
     {
         mg_lib *in = mg_ld_lib_of((const void *)start);
+        const size_t asked = stack;
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+        stack = stack_capped(stack, in);
+        if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
     }
+    mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
     /*
      * The creator's signal mask, as a new thread has it on Linux. ART blocks SIGQUIT and SIGUSR1 as it starts and leaves

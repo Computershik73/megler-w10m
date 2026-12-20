@@ -271,6 +271,8 @@ typedef struct mg_gthread {
      */
     void *region_lo, *region_hi;
     void *volatile region;
+    /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
+    u32 stack_asked_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
@@ -281,6 +283,14 @@ mg_gthread *mg_gthread_self(void);
  * runs on a stack of the threads' stacks' region (mg_pthread.c, region_main), which is given back there. Never returns.
  */
 MG_NORETURN void mg_gthread_exit(mg_gthread *t);
+/*
+ * The cap on a thread of native code's stack (mg_pthread.c, stack_capped): KB, 0 for none (the flags stack-cap-kb-<N> and
+ * no-stack-cap; 384 in a 32-bit process). mg_pthread_stack_cap_said: how many stacks were made smaller and whose, for the
+ * stacks' census; 0 bytes where there is no cap.
+ */
+void mg_pthread_set_stack_cap(u32 kb);
+u32 mg_pthread_stack_cap(void);
+size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);

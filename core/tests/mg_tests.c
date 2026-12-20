@@ -10027,44 +10027,66 @@ static bool stack_region_settled(u32 stacks)
  * gives the thread's value; a thread of 832 KB that has ended leaves its stack to the next of its size, in its place; and
  * 20 rounds of 16 threads of 640 KB to 1 MB, with 64 detached ones, all run and give every stack back.
  */
+/* The stack a native thread that asked for `asked` bytes gets: the cap's where it asked for more and up to 1 MB (mg_pthread.c, stack_capped). */
+static size_t stack_expected(size_t asked)
+{
+    const size_t cap = (size_t)mg_pthread_stack_cap() << 10;
+    return cap && asked > cap && asked <= ((size_t)(1024 + 64) << 10) ? cap : asked;
+}
+
 static void test_stack_region_guest(mg_lib *lib)
 {
     typedef int (*seen_fn)(void *, size_t, void *);
-    int (*threads)(int, size_t, int, seen_fn, void **, size_t *) =
-        (int (*)(int, size_t, int, seen_fn, void **, size_t *))SYM(lib, "t_stack_threads");
+    typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
+    threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
     const bool region = MG_ARCH_ARM32 && mg_stack_region_size() > 0;
+    const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
     mg_stack_region_info before, after;
-    void *los[16], *lo1 = NULL, *lo2 = NULL;
-    size_t sizes[16], size1 = 0;
+    void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
+    size_t sizes[16], size1 = 0, size2 = 0, size3 = 0;
     int i, k, distinct = 1, in_region = 0;
+    char capped[300];
     CHECK(threads != NULL);
     if (!threads) return;
-    threads = MG_GFN(int (*)(int, size_t, int, seen_fn, void **, size_t *), threads);
+    threads = MG_GFN(threads_fn, threads);
     memset(&before, 0, sizeof(before));
     (void)mg_stack_region_stats(&before);
-    CHECK_INT(threads(16, 0, 0, host_stack_seen, los, sizes), 0);
+    /* (Bionic's 1 MB where none was asked; a 32-bit process's cap of it, 384 KB.) */
+    CHECK_INT(threads(16, 0, dflt, 0, host_stack_seen, los, sizes), 0);
     for (i = 0; i < 16; i++) {
         for (k = 0; k < i; k++) distinct = distinct && los[k] != los[i];
-        in_region += mg_stack_region_has(los[i]) && sizes[i] == ((size_t)1 << 20);
+        in_region += mg_stack_region_has(los[i]) && sizes[i] == dflt;
     }
     CHECK(distinct);
     if (region) CHECK_INT(in_region, 16);
-    CHECK_INT(threads(4, (size_t)512 << 10, 450, host_stack_seen, NULL, NULL), 0);
+    /* (More than 1 MB asked: kept, capped or not.) */
+    CHECK_INT(threads(4, 1280 * kb, 1280 * kb, 450, host_stack_seen, NULL, NULL), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_stack_exit")(), 42);
     CHECK(stack_region_settled(before.stacks));
-    CHECK_INT(threads(1, (size_t)832 << 10, 0, NULL, &lo1, &size1), 0);
+    CHECK_INT(threads(1, 832 * kb, small, 0, NULL, &lo1, &size1), 0);
     CHECK(stack_region_settled(before.stacks));
-    CHECK_INT(threads(1, (size_t)832 << 10, 0, NULL, &lo2, NULL), 0);
-    if (region) CHECK(lo1 && lo2 == lo1 && size1 == ((size_t)832 << 10) && mg_stack_region_has(lo1));
+    CHECK_INT(threads(1, 832 * kb, small, 0, NULL, &lo2, NULL), 0);
+    if (region) CHECK(lo1 && lo2 == lo1 && size1 == small && mg_stack_region_has(lo1));
+    /* The cap: 640 KB asked, the cap's given (a 32-bit process); 320 KB asked, 320 KB given. */
+    CHECK_INT(threads(1, 640 * kb, stack_expected(640 * kb), 0, NULL, &lo3, &size2), 0);
+    CHECK_INT(threads(1, 320 * kb, 320 * kb, 0, NULL, &lo3, &size3), 0);
+    if (mg_pthread_stack_cap() && sizeof(void *) == 4) {
+        CHECK(size2 < 640 * kb && size2 >= (size_t)mg_pthread_stack_cap() * kb && size2 <= ((size_t)mg_pthread_stack_cap() + 64) * kb);
+        CHECK(mg_pthread_stack_cap_said(capped, sizeof(capped)) > 0 && strstr(capped, "libt_basic.so") != NULL);
+    }
+    CHECK(size3 >= 320 * kb && size3 < 640 * kb);
     CHECK_INT(FN(lib, int (*)(int, int), "t_stack_churn")(20, 64), 20 * 16 + 64);
     CHECK(stack_region_settled(before.stacks));
     memset(&after, 0, sizeof(after));
     (void)mg_stack_region_stats(&after);
-    if (region) CHECK(after.given - before.given >= 16 + 4 + 1 + 2 + 20 * 16 + 64 && after.past == before.past);
-    say("  threads' stacks %s: 16 of 1 MB as each finds its own, 4 of 512 KB 450 KB deep, pthread_exit 200 frames down, an ended "
-        "thread's 832 KB had by the next in its place, %u threads started and joined or ended (the region: %u stacks given out, "
-        "%u in %u pieces now, %u MB at the most)", region ? "in the region" : "of the host's own", 20 * 16 + 64,
-        (unsigned)(after.given - before.given), (unsigned)after.stacks, (unsigned)after.pieces, (unsigned)(after.most >> 20));
+    if (region) CHECK(after.given - before.given >= 16 + 4 + 1 + 2 + 2 + 20 * 16 + 64 && after.past == before.past);
+    capped[0] = 0;
+    (void)mg_pthread_stack_cap_said(capped, sizeof(capped));
+    say("  threads' stacks %s: 16 of the default (%u KB) as each finds its own, 4 of 1280 KB 450 KB deep, pthread_exit 200 frames "
+        "down, an ended thread's %u KB had by the next in its place, 640 KB asked given %u KB, %u threads started and joined or "
+        "ended (the region: %u stacks given out, %u in %u pieces now, %u MB at the most); %s", region ? "in the region" : "of the host's own",
+        (unsigned)(dflt >> 10), (unsigned)(small >> 10), (unsigned)(size2 >> 10), 20 * 16 + 64, (unsigned)(after.given - before.given),
+        (unsigned)after.stacks, (unsigned)after.pieces, (unsigned)(after.most >> 20), capped[0] ? capped : "no cap");
 }
 
 /*

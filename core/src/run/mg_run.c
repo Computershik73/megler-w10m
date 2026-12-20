@@ -959,6 +959,14 @@ static void region_size_flag(const char *rest, void *user)
     if (end != rest && n >= 0 && n <= 512) *(int *)user = (int)n;
 }
 
+/* The flag stack-cap-kb-<N>: native threads' stacks of at most N KB where they asked for up to 1 MB (64 to 1024). */
+static void stack_cap_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 64 && n <= 1024) *(int *)user = (int)n;
+}
+
 static void reserve_count_flag(const char *rest, void *user)
 {
     char *end = NULL;
@@ -1142,6 +1150,16 @@ bool mg_run_start(const megler_run_config *config)
         if (mg_flag("no-stack-region")) mb = 0;
         mg_stack_region_set((u32)mb);
         mg_stack_region_set_keep((u32)keep);
+    }
+    /*
+     * And the cap on a native thread's stack (bionic/mg_pthread.c, stack_capped): stack-cap-kb-<N>, N KB (64 to 1024; 384 in a
+     * 32-bit process), no-stack-cap none.
+     */
+    {
+        int kb = (int)mg_pthread_stack_cap();
+        mg_flags_each("stack-cap-kb-", stack_cap_flag, &kb);
+        if (mg_flag("no-stack-cap")) kb = 0;
+        mg_pthread_set_stack_cap((u32)kb);
     }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
