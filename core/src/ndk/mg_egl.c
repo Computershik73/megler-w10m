@@ -7435,8 +7435,14 @@ static void gl_called(u32 id, const u32 *saved)
     case 12:        /* glFramebufferTextureLayer(target, attachment, texture, level, layer) */
         mg_trace("gl %s 0x%x attachment 0x%x texture %u level %u layer %u", name, saved[0], saved[1], saved[2], saved[3], saved[6]);
         break;
-    case 13:        /* glBindRenderbuffer(target, renderbuffer); glReadBuffer(src) */
+    case 13:        /* glBindRenderbuffer(target, renderbuffer); glReadBuffer(src); glBindBuffer, glBindTexture(target, name) */
         mg_trace("gl %s 0x%x %u", name, saved[0], saved[1]);
+        break;
+    case 14:        /* glBindVertexArray(OES)(array) */
+        mg_trace("gl %s %u", name, saved[0]);
+        break;
+    case 15:        /* glDrawElements(mode, count, type, indices): an offset into the element buffer bound, else a pointer */
+        mg_trace("gl %s mode %u count %u type 0x%x indices 0x%x", name, saved[0], saved[1], saved[2], saved[3]);
         break;
     default:
         mg_trace("gl %s", name);
@@ -7460,7 +7466,10 @@ static u8 gl_kind(const char *name)
         return 10;
     if (!strcmp(name, "glInvalidateFramebuffer") || !strcmp(name, "glDiscardFramebufferEXT")) return 11;
     if (!strcmp(name, "glFramebufferTextureLayer")) return 12;
-    if (!strcmp(name, "glBindRenderbuffer") || !strcmp(name, "glReadBuffer")) return 13;
+    if (!strcmp(name, "glBindRenderbuffer") || !strcmp(name, "glReadBuffer") || !strcmp(name, "glBindBuffer") || !strcmp(name, "glBindTexture"))
+        return 13;
+    if (!strcmp(name, "glBindVertexArray") || !strcmp(name, "glBindVertexArrayOES")) return 14;
+    if (!strcmp(name, "glDrawElements")) return 15;
     return 0;
 }
 
