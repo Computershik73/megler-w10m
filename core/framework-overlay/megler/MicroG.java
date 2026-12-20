@@ -247,6 +247,7 @@ public final class MicroG {
     public static Context context(String pkg) {
         if (!GooglePackages.GMS.equals(pkg)) return null;
         MicroG g = get();
+        if (g != null) asked("package context", "", !calledByHosted());
         return g != null ? g.context : null;
     }
     /** Whether the Google Play services hosted here are microG's (its classes are org.microg's), not Google's own. */
@@ -276,6 +277,7 @@ public final class MicroG {
         if (!mayBeGmsAuthority(authority)) return null;
         MicroG g = get();
         if (g == null) return null;
+        asked("provider", authority, !calledByHosted());
         g.attachOnMain();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
@@ -898,6 +900,7 @@ public final class MicroG {
         if (!GooglePackages.GMS.equals(pkg)) return false;
         MicroG g = get();
         if (g == null) return false;
+        asked("broadcasts", String.valueOf(intent.getAction()), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
         return true;
     }
@@ -925,7 +928,9 @@ public final class MicroG {
     public static void sendImplicit(Context from, Intent intent) {
         if (intent == null || intent.getComponent() != null || intent.getPackage() != null || !IMPLICIT.contains(intent.getAction())) return;
         MicroG g = get();
-        if (g != null) g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
+        if (g == null) return;
+        asked("broadcasts", intent.getAction(), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
+        g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
     }
     private void deliver(Intent intent, boolean internal) {
         for (Receiver r : receivers) {
@@ -998,6 +1003,51 @@ public final class MicroG {
         }
     }
 
+    /*
+     * What is asked of Google Play services hosted here, and by whom: the app's own code, or their own (their boot work,
+     * their modules, their services binding each other). Which of their services, providers and broadcasts an app needs of
+     * them is what a process of their own would have to serve it across processes; the rest is their own work, which would
+     * stay in their process. Each new pair is a line ("asked of Google Play services by the app: binds ..."), and a summary
+     * of all of them is said a minute after the first ask and five minutes after it.
+     */
+    private static final LinkedHashMap<String, Boolean> sAsked = new LinkedHashMap<>();
+    private static boolean sAskedSummary;
+    static void asked(String kind, String what, boolean byApp) {
+        String key = kind + " " + what;
+        synchronized (sAsked) {
+            Boolean was = sAsked.get(key);
+            if (was != null && (was == byApp || !byApp)) return;
+            // (one asked by both is the app's: the app needs it of them wherever they run)
+            sAsked.put(key, byApp);
+            if (!sAskedSummary) {
+                sAskedSummary = true;
+                Handler h = new Handler(Looper.getMainLooper());
+                h.postDelayed(MicroG::sayAsked, 60000);
+                h.postDelayed(MicroG::sayAsked, 300000);
+            }
+        }
+        android.util.Log.i("MicroG", "asked of Google Play services by " + (byApp ? "the app" : "their own code") + ": " + key);
+    }
+    private static void sayAsked() {
+        StringBuilder app = new StringBuilder(), own = new StringBuilder();
+        int na = 0, no = 0;
+        synchronized (sAsked) {
+            for (Map.Entry<String, Boolean> e : sAsked.entrySet()) {
+                StringBuilder b = e.getValue() ? app : own;
+                b.append(b.length() > 0 ? "; " : "").append(e.getKey().replace("com.google.android.gms.", "~."));
+                if (e.getValue()) na++; else no++;
+            }
+        }
+        android.util.Log.i("MicroG", "Google Play services hosted in " + android.app.ActivityThread.currentPackageName() + ": " + na
+            + " things asked of them by the app (" + app + "), " + no + " by their own code (" + own + ")");
+    }
+    /* The service an intent is bound or started for, as the summary says it: its action or data, and the service. */
+    private static String askedName(Intent i, String service) {
+        String what = i.getData() != null && "chimera-action".equals(i.getData().getScheme()) ? i.getData().getSchemeSpecificPart()
+            : i.getAction() != null ? i.getAction() : "(by its name)";
+        return what + " -> " + service.substring(service.lastIndexOf('.') + 1);
+    }
+
     public static boolean bind(Context from, Intent intent, ServiceConnection conn) {
         if (!mayBeGms(intent)) return false;
         // (The app's own binding of Google Play services' location API settles Google Location Accuracy: megler.LocationAccuracy.)
@@ -1014,6 +1064,7 @@ public final class MicroG {
         }
         // (Google's on-device search index is not started in an app's process: icingRefused.)
         if (icingRefused(intent, e.info.name)) return false;
+        asked("binds", askedName(intent, e.info.name), !GooglePackages.GMS.equals(from.getPackageName()));
         Intent copy = new Intent(intent);
         Binding pending = new Binding(null, copy);
         // which service an action is bound to, once each: what a client's "Unexpected service id" (a broker that does not
@@ -1124,6 +1175,7 @@ public final class MicroG {
         MicroG g = get(); Entry e = g == null ? null : g.find(intent, GooglePackages.GMS.equals(from.getPackageName()));
         if (e == null || icingRefused(intent, e.info.name)) return null;
         countStart(intent, e.info.name);
+        asked("starts", askedName(intent, e.info.name), from == null || !GooglePackages.GMS.equals(from.getPackageName()));
         Intent copy = new Intent(intent);
         Services.postStart(g.startIds, e.info.name, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
@@ -1181,6 +1233,7 @@ public final class MicroG {
         @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         @Override public Context createAttributionContext(String other) { return getBaseContext().createAttributionContext(other); }
     }
+    private static final java.util.concurrent.atomic.AtomicBoolean classLoaderSaid = new java.util.concurrent.atomic.AtomicBoolean();
     private final class PackageContext extends ContextWrapper {
         private final Resources resources;
         private final boolean deviceProtected;
@@ -1250,7 +1303,13 @@ public final class MicroG {
         @Override public ApplicationInfo getApplicationInfo() { return info.applicationInfo; }
         @Override public String getPackageCodePath() { return APK; }
         @Override public String getPackageResourcePath() { return APK; }
-        @Override public ClassLoader getClassLoader() { return loader(); }
+        /* (Their code in the app's own process: the app's code that asks for it -- a remote context's code, as ProviderInstaller's
+           fallback and the dynamite loader's first version take it -- would need it there even with their services elsewhere.) */
+        @Override public ClassLoader getClassLoader() {
+            if (!calledByHosted() && classLoaderSaid.compareAndSet(false, true))
+                android.util.Log.i("MicroG", "Google Play services' class loader asked for by the app's code", new Throwable("asked by"));
+            return loader();
+        }
         @Override public Context getApplicationContext() { Application a = application != null ? application : attached; return a == null ? this : a; }
         @Override public Resources getResources() { return resources; }
         @Override public AssetManager getAssets() { return resources.getAssets(); }
