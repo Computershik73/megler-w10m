@@ -683,7 +683,7 @@ static bool xaac_same(const xaac_run *a, const xaac_run *b)
  * start (it was 17.9 MB allocated and given back, until bea2b321b).
  */
 static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels, int per_unit, double rms_low,
-                             double rms_high /* 0, 0: not a single tone */)
+                             double rms_high /* 0, 0: not a single tone */, bool narrowed /* made again once started (mg_xaac.c, narrow) */)
 {
     stream s;
     xaac_run fitted, estimate, short_first, hinted;
@@ -704,10 +704,13 @@ static void test_xaac_stream(const char *dir, const char *file, const char *name
         "estimates), %d blocks allocated decoding, %d at the flush",
         (long long)fitted.frames, (long long)fitted.frames_after_flush, (int)fitted.rate, (int)fitted.channels, (unsigned)fitted.kb,
         (unsigned)fitted.drc_kb, (unsigned)estimate.drc_kb, fitted.blocks_decoding, fitted.blocks_flushing);
-    /* A frame for each unit (libxaac's first is short), in the stream's channels: mono one, more than two mixed down to two. */
+    /*
+     * A frame for each unit (libxaac's first is short; a stream whose PCE is in its frames starts at its second, and made
+     * again for it, at its third), in the stream's channels: mono one, more than two mixed down to two.
+     */
     CHECK(fitted.rate == 44100 && fitted.channels == channels);
-    CHECK(fitted.frames >= (i64)(s.nsamples - 1) * per_unit && fitted.frames <= (i64)s.nsamples * per_unit);
-    CHECK(fitted.frames_after_flush >= (i64)(s.nsamples - s.nsamples / 2 - 1) * per_unit &&
+    CHECK(fitted.frames >= (i64)(s.nsamples - 3) * per_unit && fitted.frames <= (i64)s.nsamples * per_unit);
+    CHECK(fitted.frames_after_flush >= (i64)(s.nsamples - s.nsamples / 2 - 3) * per_unit &&
           fitted.frames_after_flush <= (i64)(s.nsamples - s.nsamples / 2) * per_unit);
     if (rms_high > 0) {
         /* (The tone of 440 Hz each stream has: in the first channel, before the flush.) */
@@ -719,7 +722,8 @@ static void test_xaac_stream(const char *dir, const char *file, const char *name
     CHECK(xaac_same(&fitted, &short_first));
     CHECK(xaac_same(&fitted, &hinted));
     CHECK(fitted.drc_kb == short_first.drc_kb && fitted.drc_kb == fitted.drc_kb_after_flush);
-    CHECK(fitted.blocks_decoding == 0 && fitted.blocks_flushing == 0);
+    /* (Made again once started, a decoder may need blocks its spare ones were too small for.) */
+    CHECK((narrowed || fitted.blocks_decoding == 0) && fitted.blocks_flushing == 0);
     if (drc) {
         /* (On ARM: the DRC decoder 4810 KB, 11379 as libxaac estimates; 17903 before 38ab9ea2c.) */
         CHECK(fitted.drc_kb > 0 && fitted.drc_kb + 4096 < estimate.drc_kb && fitted.drc_kb < 6144);
@@ -747,10 +751,13 @@ int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *c
      * less); xHE-AAC's as its MPEG-D DRC makes it, about 1960 (mg_codec_tests_run). Until 355198236 the mono stream came out
      * as stereo of half its frames (libxaac asked to mix down to stereo): 11666 frames for 23332, a sample a channel.
      */
-    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2, 2048, 1500, 2600);
-    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2, 1024, 6500, 10000);
-    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 1, 1024, 9500, 14000);
-    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2, 1024, 0, 0);
+    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2, 2048, 1500, 2600, false);
+    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2, 1024, 6500, 10000, false);
+    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 1, 1024, 9500, 14000, false);
+    /* (And mono whose channels a PCE says: in its AudioSpecificConfig, as an MP4's, and in its frames, as ADTS's.) */
+    test_xaac_stream(streams, "aac-mono-pce.mgau", "AAC LC, mono, its PCE in its AudioSpecificConfig", false, 1, 1024, 9500, 14000, false);
+    test_xaac_stream(streams, "aac-mono-pce-adts.mgau", "AAC LC, mono, its PCE in its frames", false, 1, 1024, 9500, 14000, true);
+    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2, 1024, 0, 0, false);
     *checks += g_checks;
     return g_failed;
 }

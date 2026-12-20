@@ -40,10 +40,12 @@ int mg_codec_gpu_lost_run(const char *streams, const struct megler_codec_host *h
                           void *user, int *checks);
 /*
  * libxaac's decoder in the core (xaac/mg_xaac.h) on its own, no host needed: xhe.mgau (xHE-AAC with MPEG-D DRC),
- * aac.mgau, aac-mono.mgau and aac51.mgau (tools/media-test-streams.py) in `streams` decoded whole and again after a
- * flush, with the DRC decoder's memory fitted to the stream, as libxaac estimates the most, and fitted after a first
- * try too small: the PCM the same to the bit each way; the fitted DRC decoder's memory well under the estimate, none
- * for a stream without DRC, and no block allocated while decoding or at a flush. mg_tests --xaac.
+ * aac.mgau, aac-mono.mgau, aac-mono-pce.mgau, aac-mono-pce-adts.mgau and aac51.mgau (tools/media-test-streams.py) in
+ * `streams` decoded whole and again after a flush, with the DRC decoder's memory fitted to the stream, as libxaac
+ * estimates the most, and fitted after a first try too small: the PCM the same to the bit each way; each stream in its
+ * channels (mono in one, 5.1 mixed down to two), a frame for each unit, the 440 Hz tone at its level; the fitted DRC
+ * decoder's memory well under the estimate, none for a stream without DRC, and no block allocated while decoding (but
+ * where the decoder is made again for a mono stream it finds) or at a flush. mg_tests --xaac.
  */
 MEGLER_API int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *checks);
 /* Only the tests of H.265, Main and Main 10 (`how` says in their names what is different about the host this time). */

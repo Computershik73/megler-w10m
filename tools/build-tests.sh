@@ -150,9 +150,9 @@
 #
 # The arm, arm64 and win builds run libxaac's decoder in the core on its own
 # (mg_tests --xaac, core/tests/mg_codec_tests.c): xHE-AAC with MPEG-D DRC and
-# AAC stereo, mono and 5.1 from core/tests/app/data/assets, the PCM the same to
-# the bit with the DRC decoder's memory fitted to the stream and as libxaac
-# estimates it, and that memory.
+# AAC stereo, mono (in one channel) and 5.1 from core/tests/app/data/assets,
+# the PCM the same to the bit with the DRC decoder's memory fitted to the
+# stream and as libxaac estimates it, and that memory.
 #
 # The arm and arm64 builds run a Unity "game" through the Unity driver in a
 # process of its own (mg_tests --unity, unity-test.apk of
