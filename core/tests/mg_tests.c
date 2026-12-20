@@ -4099,6 +4099,85 @@ static void test_mmap_file(const char *scratch)
 }
 
 /*
+ * A private mapping of a file the Java runtime's code makes is a copy-on-write view of it (bionic/mg_libc_mem.c,
+ * region.cow; the tests' mg_mmap_set_cow_any for any code): mapped read-write, its bytes are the file's and none of it the
+ * process's memory (on Windows, where that is said); a page written becomes a copy of its own and keeps what was written,
+ * the file and the other pages as they were, through mprotect read-only and read-write again; another such mapping of the
+ * file sees the file's bytes, not what the first wrote; unmapped like any other.
+ */
+static void test_mmap_cow(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, LEN = 5 * 4096 + 77 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/cow.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *back = NULL, *p, *q;
+    mg_file *f;
+    size_t back_size = 0;
+    int err = 0, fd, i;
+    bool same = true, rest = true;
+    i64 c;
+    say("mmap: a private mapping of a file the runtime makes is a copy-on-write view of it");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 11 + (i >> 9));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    p = (u8 *)mmap_(NULL, 4 * PAGE, READ | WRITE, PRIVATE, fd, PAGE);
+    q = (u8 *)mmap_(NULL, 4 * PAGE, READ | WRITE, PRIVATE, fd, PAGE);
+    mg_mmap_set_cow_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        for (i = 0; i < 4 * PAGE; i++)
+            if (p[i] != data[PAGE + i]) same = false;
+        CHECK(same);
+        c = mg_mem_committed(p, 4 * PAGE);
+        CHECK(c == -1 || c == 0);
+        say("  16 KB of it from 4 KB on: %s; %lld bytes of the process's own (-1: the host does not say)", same ? "its bytes" : "NOT its bytes",
+            (long long)c);
+        /* A page written: a copy of its own, the write kept; the page before and after it the file's. */
+        p[PAGE + 10] = 0xAB;
+        p[PAGE + 11] = 0xCD;
+        CHECK(p[PAGE + 10] == 0xAB && p[PAGE + 11] == 0xCD);
+        CHECK(p[0] == data[PAGE] && p[2 * PAGE] == data[3 * PAGE] && p[PAGE + 12] == data[2 * PAGE + 12]);
+        /* Read-only now: the written bytes stay, and so do the file's. */
+        CHECK(mprotect_(p, 4 * PAGE, READ) == 0);
+        CHECK(p[PAGE + 10] == 0xAB && p[PAGE + 11] == 0xCD && p[3 * PAGE + 5] == data[4 * PAGE + 5]);
+        /* Writable again, a second page written; read-only again, both kept. */
+        CHECK(mprotect_(p + 3 * PAGE, PAGE, READ | WRITE) == 0);
+        p[3 * PAGE + 7] = 0x5A;
+        CHECK(mprotect_(p, 4 * PAGE, READ) == 0);
+        CHECK(p[3 * PAGE + 7] == 0x5A && p[PAGE + 10] == 0xAB && p[3 * PAGE + 8] == data[4 * PAGE + 8]);
+        /* The other mapping: the file's bytes, not the first's writes. */
+        CHECK(q[PAGE + 10] == data[2 * PAGE + 10] && q[3 * PAGE + 7] == data[4 * PAGE + 7]);
+        say("  written pages copies of their own: %s; the other mapping the file's: %s", p[PAGE + 10] == 0xAB && p[3 * PAGE + 7] == 0x5A ? "yes" : "NO",
+            q[PAGE + 10] == data[2 * PAGE + 10] ? "yes" : "NO");
+        CHECK(munmap_(p, 4 * PAGE) == 0);
+        CHECK(munmap_(q, 4 * PAGE) == 0);
+    }
+    close_(fd);
+    /* The file as it was. */
+    back = (u8 *)mg_file_read_all(path, &back_size);
+    CHECK(back && back_size == LEN);
+    for (i = 0; back && i < LEN && i < (int)back_size; i++)
+        if (back[i] != data[i]) rest = false;
+    CHECK(rest);
+out:
+    free(back);
+    free(data);
+    free(path);
+}
+
+/*
  * The host's own fonts in Android's font list (bionic/mg_libc_io.c, mg_fs_host_fonts; megler_run_config.host_fonts,
  * issue #7): the list the app reads is the root's with a family for each font whose file is there, before its end, the
  * root's own left as it was; a font's file is read where the host has it under a name of the guest's, is not opened for
@@ -14539,6 +14618,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("trim_level", test_trim_level());
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));

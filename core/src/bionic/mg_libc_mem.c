@@ -1174,6 +1174,10 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
 
 /* Whether a copy-on-write view of the runtime's was made (region.cow): the faults to look for one (fix_fault_kind). */
 static volatile i32 g_cow_views;
+/* The tests' copy-on-write views of any code's private file mappings, not the runtime's alone (mg_mmap_set_cow_any). */
+static volatile i32 g_cow_any;
+
+void mg_mmap_set_cow_any(int on) { g_cow_any = on ? 1 : 0; }
 
 typedef struct region {
     u8 *base;
@@ -2761,7 +2765,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          */
         const mg_addr site = mg_bionic_syscall_site();
         const mg_lib *maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-        if (maker && mg_ld_lib_is_runtime(maker)) {
+        if ((maker && mg_ld_lib_is_runtime(maker)) || g_cow_any) {
             void *base = NULL;
             size_t mapped = 0;
             const int was = *mg_errno_ptr();
