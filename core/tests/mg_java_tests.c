@@ -6530,14 +6530,48 @@ static int run_gc(void)
  * `jit`: ART's JIT as an app meets it (core/tests/app/jit; docs/ART-PLAN.md, milestone 6; run under ART by
  * tools/android9-art-app.sh jit). Methods made hot until the JIT compiles them, their answers the interpreter's; null, an
  * index out of bounds and a stack too deep thrown from compiled code; a class loaded after a method was compiled seen by it;
- * four threads at once; the compiled rounds faster than the first.
+ * four threads at once; the compiled rounds faster than the first; string constants given as others by the flags
+ * string-swap-<old>=<new> where its data folder has them, and Build as its props.txt and sdk-<N> say (the step swap).
  */
+/* Whether the data folder's flags have `name`. */
+static bool jit_flag(const char *name)
+{
+    char *path = mg_sprintf("%s/flags/%s", megler_data_dir(), name);
+    mg_stat st;
+    bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    return there;
+}
+
+/* The value of the data folder's props.txt line that starts with `prefix` ("ro.product.model="), into `value`; false: none. */
+static bool jit_prop(const char *prefix, char *value, size_t n)
+{
+    char *path = mg_sprintf("%s/props.txt", megler_data_dir());
+    size_t size = 0;
+    char *text = (char *)mg_file_read_all(path, &size), *p;
+    bool found = false;
+    free(path);
+    if (!text) return false;
+    for (p = text; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (!strncmp(p, prefix, strlen(prefix))) {
+            size_t k = 0;
+            p += strlen(prefix);
+            while (p[k] && p[k] != '\n' && p[k] != '\r' && k + 1 < n) k++;
+            memcpy(value, p, k);
+            value[k] = 0;
+            found = true;
+            break;
+        }
+    free(text);
+    return found;
+}
+
 static int run_jit(void)
 {
     static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "bounds", "stack",
-                                         "throw", "deopt", "threads", "speed" };
+                                         "throw", "deopt", "threads", "speed", "swap" };
     int at = -1, i, tries;
-    char text[120];
+    char text[240];
     expect_line("I/JitTest: onCreate", &at, 120);
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
         snprintf(text, sizeof(text), "I/JitTest: %s ok", steps[i]);
@@ -6545,6 +6579,28 @@ static int run_jit(void)
     }
     snprintf(text, sizeof(text), "I/JitTest: done ok=%d failed=0", (int)MG_COUNT(steps));
     expect_line(text, &at, 120);
+    {
+        /*
+         * The step swap's string constants: given as others where the data folder's flags say so -- in the interpreter,
+         * the JIT's code and code compiled ahead of time alike, which the step checks are the same -- themselves otherwise;
+         * the log says each swap once. And Build as the app's profile says: props.txt's model, the flag sdk-<N>'s level.
+         */
+        const bool before = jit_flag("string-swap-megler-swap-before=megler-swap-after"), late = jit_flag("string-swap-megler-swap-late=megler-swap-later");
+        char model[80] = "Pixel";
+        int sdk;
+        snprintf(text, sizeof(text), "I/JitTest: swap: %s %s ", before ? "megler-swap-after" : "megler-swap-before", late ? "megler-swap-later" : "megler-swap-late");
+        CHECK(find_line(text, 0) >= 0);
+        CHECK(count_lines("strings: a string the flag string-swap-megler-swap-before=megler-swap-after names was given as \"megler-swap-after\"") == (before ? 1 : 0));
+        CHECK(count_lines("strings: a string the flag string-swap-megler-swap-late=megler-swap-later names was given as \"megler-swap-later\"") == (late ? 1 : 0));
+        jit_prop("ro.product.model=", model, sizeof(model));
+        for (sdk = 99; sdk >= 16; sdk--) {
+            snprintf(text, sizeof(text), "sdk-%d", sdk);
+            if (jit_flag(text)) break;
+        }
+        snprintf(text, sizeof(text), "I/JitTest: build: %s %d ", model, sdk >= 16 ? sdk : 34);
+        CHECK(find_line(text, 0) >= 0);
+        if (find_line(text, 0) < 0) say("  (expected \"%s\")", text);
+    }
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
