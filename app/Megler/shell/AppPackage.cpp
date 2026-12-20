@@ -2070,21 +2070,27 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
     /*
      * On an Xbox, the console's Device Portal, which installs them: its list has every package of the console, whichever
      * user it was registered for (a package the portal installed may be the console's DefaultAccount's alone, which
-     * Windows's package manager would not list for Megler's user). Installs may begin once it has answered at all.
+     * Windows's package manager would not list for Megler's user).
+     * An answer from /api/os/info does not mean the package list is available.
      */
-    devicePortal::Client portal = consolePortal();
-    if (const devicePortal::Answer opened = portal.open(); !opened.ok) {
-        error = portalSaid(opened);
-        return false;
-    }
-    if (reachable) reachable();
     std::vector<devicePortal::Package> packages;
-    if (const devicePortal::Answer listed = portal.packages(packages); !listed.ok) {
-        error = portalSaid(listed);
+    for (int attempt = 0; ; ++attempt) {
+        auto portal = consolePortal();
+        auto answer = portal.open();
+        const bool opened = answer.ok;
+        if (opened) answer = portal.packages(packages);
+        if (answer.ok) break;
+        const std::string stage = opened ? "package list" : "connection";
+        shellLog::write("device portal: " + stage + " failed: " + answer.said);
+        // Only retry a read, once, on a transport error or a temporarily unavailable service.
+        if (attempt == 0 && (!answer.reached || answer.status == 502 || answer.status == 503 || answer.status == 504)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(750));
+            continue;
+        }
+        error = portalSaid(answer);
         return false;
     }
     gPortalWantsSignIn = false;
-    // Each package's full name is "<name>_<version>_<processor>_<resource>_<publisher id>": an app's own package's name is
     // Recognize legacy Xbox packages as well. Require the generated length and our publisher for the new prefix.
     const std::string publisherId = narrow(Package::Current().Id().PublisherId());
     for (const devicePortal::Package& p : packages) {
@@ -2096,6 +2102,9 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
         const std::string version = full.substr(first + 1, second - first - 1);
         out.push_back({full.substr(0, first), madeByVersion(version), full, version});
     }
+    shellLog::write(format("device portal: %u packages listed, %u matching Megler apps",
+                           unsigned(packages.size()), unsigned(out.size())));
+    if (reachable) reachable();
     return true;
 #else
     /*

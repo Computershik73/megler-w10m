@@ -1251,12 +1251,16 @@ void AppShell::importApk(std::function<void(std::string, std::string)> done) {
 void AppShell::installApkFile(winrt::Windows::Storage::StorageFile const& file) {
     const std::string name = narrow(file.Name());
     shellLog::write("import: " + name + " opened in Megler");
-    if (!separateApps::requireList(*this)) return;
+    // File activation can precede the first package list. Keep the StorageFile
+    // (and its access grant) until we can show the usual install confirmation.
+    std::weak_ptr<AppShell> weak = weak_from_this();
+    if (!separateApps::requireList(*this, [weak, file] {
+            if (auto self = weak.lock()) self->installApkFile(file);
+        })) return;
     if (import_->active) {
         alert(t("install.busy.title"), t("install.busy.open", {{"name", name}}));
         return;
     }
-    std::weak_ptr<AppShell> weak = weak_from_this();
     confirm(t("install.confirm.title", {{"name", name}}), t("install.confirm.file"), t("install.button"), false, [this, weak, file] {
                 if (!weak.lock() || import_->active) return;
                 *import_ = ImportProgress();

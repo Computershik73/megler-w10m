@@ -314,7 +314,10 @@ Answer Client::packages(std::vector<Package>& out, unsigned timeoutSeconds) {
         JsonObject json{nullptr};
         if (!JsonObject::TryParse(answer.Content().ReadAsStringAsync().get(), json))
             return {false, int(answer.StatusCode()), true, "The Device Portal's list of the packages could not be read."};
-        for (auto const& value : json.GetNamedArray(L"InstalledPackages", JsonArray())) {
+        if (!json.HasKey(L"InstalledPackages") || json.GetNamedValue(L"InstalledPackages").ValueType() != JsonValueType::Array)
+            return {false, int(answer.StatusCode()), true, "The Device Portal response has no InstalledPackages array."};
+        const auto installed = json.GetNamedArray(L"InstalledPackages");
+        for (auto const& value : installed) {
             if (value.ValueType() != JsonValueType::Object) continue;
             const JsonObject item = value.GetObject();
             Package p;
@@ -329,6 +332,8 @@ Answer Client::packages(std::vector<Package>& out, unsigned timeoutSeconds) {
             }
             if (!p.fullName.empty()) out.push_back(std::move(p));
         }
+        if (out.empty() && installed.Size() != 0)
+            return {false, int(answer.StatusCode()), true, "The Device Portal returned no readable package names."};
         return {true, int(answer.StatusCode()), true, {}};
     } catch (hresult_error const& e) {
         return unreachable(e);
