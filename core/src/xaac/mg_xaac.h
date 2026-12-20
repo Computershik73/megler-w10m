@@ -72,6 +72,10 @@ void mg_xaac_close(mg_xaac *x);
 void mg_xaac_test_fail_alloc(int n);
 /* For the tests: how many blocks of memory the decoders have allocated so far (a flush makes its decoder again in its own). */
 int mg_xaac_test_new_blocks(void);
+/* The memory a decoder holds now, its DRC decoder's with it, in KB. */
+u32 mg_xaac_memory_kb(const mg_xaac *x);
+/* For the tests: a decoder with room for 2 channels made again with the default's, as for a stream with more (false: none to widen, or dead). */
+bool mg_xaac_test_widen(mg_xaac *x);
 
 #ifdef __cplusplus
 }

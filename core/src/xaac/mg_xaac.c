@@ -6,6 +6,7 @@
 
 #include "ixheaacd_type_def.h"
 #include "ixheaacd_error_standards.h"
+#include "ixheaacd_error_codes.h"
 #include "ixheaacd_apicmd_standards.h"
 #include "ixheaacd_memory_standards.h"
 #include "ixheaacd_aac_config.h"
@@ -29,6 +30,7 @@ struct mg_xaac {
     void *dec, *drc;                   /* the two modules' API objects */
     bool made;                         /* init_decoder went through: the decoder has all its memory and takes calls */
     bool dead;                         /* it could not be made again at a flush: nothing of libxaac's is left, every call fails (mg_xaac_dead) */
+    WORD32 max_channels;               /* the channels it has room for: 2 (stream_room), or 0 for libxaac's default of 6 */
     xblocks mem;                       /* the decoder's memory */
     xblocks drc_mem;                   /* the DRC decoder's, made again with each configuration */
     xblocks spare;                     /* at a flush, the memory of the decoder before, for the new one to take (xalloc) */
@@ -72,6 +74,39 @@ u32 mg_xaac_object_type(const u8 *d, size_t n)
     aot = d[0] >> 3;
     if (aot == 31) aot = n < 2 ? 0 : 32 + (((u32)(d[0] & 7) << 3) | (d[1] >> 5));
     return aot;
+}
+
+/* `k` bits of `d` from bit *at on (most significant first); 0 past its end, *at counting on so the caller can tell. */
+static u32 asc_bits(const u8 *d, size_t n, u32 *at, u32 k)
+{
+    u32 v = 0;
+    while (k--) {
+        const u32 i = *at >> 3;
+        v = v << 1 | (i < n ? (u32)(d[i] >> (7 - (*at & 7))) & 1 : 0);
+        (*at)++;
+    }
+    return v;
+}
+
+/*
+ * The channels the decoder is to have room for. libxaac's default is 6, and an AAC decoder's memory is sized for 7: 20 MB,
+ * most of it buffers for each channel -- and an xHE-AAC stream's DRC decoder 17.9 MB more, so that Facebook's process held
+ * some 38 MB for each of its up to three decoders (0.1.0.940). Room for 2 where the stream has no more: USAC (xHE-AAC),
+ * whose decoder in libxaac takes 2 channels at most (MAX_NUM_CHANNELS_USAC_LVL2), and AAC whose AudioSpecificConfig says 1
+ * or 2 channels (its channelConfiguration; 0, a PCE's, says nothing). libxaac checks a stream's channels against the room
+ * before it uses memory for them (IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX, and each frame's
+ * IA_XHEAAC_DEC_CONFIG_NONFATAL_INVALID_MAX_CHANNEL): a stream that has more after all is made again with the default's
+ * room (widen), never decoded past its memory.
+ */
+static WORD32 stream_room(u32 aot, const u8 *asc, size_t n)
+{
+    u32 at = 0, sfi, cfg;
+    if (aot == 42) return 2;
+    if (asc_bits(asc, n, &at, 5) == 31) (void)asc_bits(asc, n, &at, 6);
+    sfi = asc_bits(asc, n, &at, 4);
+    if (sfi == 15) (void)asc_bits(asc, n, &at, 24);
+    cfg = asc_bits(asc, n, &at, 4);
+    return at <= (u32)n * 8 && (cfg == 1 || cfg == 2) ? 2 : 0;
 }
 
 /* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. And the blocks allocated so far. */
@@ -149,6 +184,8 @@ static bool fatal(IA_ERRORCODE e) { return (e & IA_FATAL_ERROR) != 0; }
 
 static IA_ERRORCODE dec(mg_xaac *x, WORD32 cmd, WORD32 idx, void *v) { return ixheaacd_dec_api(x->dec, cmd, idx, v); }
 static IA_ERRORCODE drc(mg_xaac *x, WORD32 cmd, WORD32 idx, void *v) { return ia_drc_dec_api(x->drc, cmd, idx, v); }
+static void unmake(mg_xaac *x);
+static bool widen(mg_xaac *x, const char *why);
 
 /* initXAACDecoder: the API object, the configuration before memory, the memory tables and the memory. */
 static bool init_decoder(mg_xaac *x)
@@ -164,6 +201,8 @@ static bool init_decoder(mg_xaac *x)
     if (fatal(dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MP4FLAG, &flag))) return false;
     /* Two channels at most: more are mixed down by the decoder. */
     (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
+    /* And its memory for the channels the stream has, where it says (stream_room): before the memory tables are made. */
+    if (x->max_channels) (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MAX_CHANNEL, &x->max_channels);
     if (fatal(dec(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(dec(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p))) return false;
     if (fatal(dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return false;
@@ -206,7 +245,7 @@ static void init_drc_settings(mg_xaac *x, const mg_xaac_drc *d)
 }
 
 /* configMPEGDDrc: the DRC decoder set up for the stream the decoder found, fed the stream's DRC and loudness configuration. */
-static void config_drc(mg_xaac *x)
+static void config_drc_made(mg_xaac *x)
 {
     WORD32 v = 0, i, num_elements = 0, num_config_ext = 0, fmt = 1, sizes[2][16];
     UWORD32 sbr_mode = 0, size = 0;
@@ -272,6 +311,20 @@ static void config_drc(mg_xaac *x)
     }
 }
 
+/*
+ * And the DRC decoder's memory given back where the stream has no DRC of its own to apply (or its configuration was not
+ * taken): 17.9 MB, for nothing -- decode calls the DRC decoder only where drc_present says so, and a configuration that
+ * finds DRC later (a new header) makes the memory again here.
+ */
+static void config_drc(mg_xaac *x)
+{
+    config_drc_made(x);
+    if (!x->drc_present) {
+        free_list(&x->drc_mem);
+        x->drc_in = x->drc_out = NULL;
+    }
+}
+
 /* getXAACStreamInfo */
 static bool stream_info(mg_xaac *x)
 {
@@ -321,28 +374,37 @@ mg_xaac *mg_xaac_open(const u8 *asc, size_t n, const mg_xaac_drc *drc_settings)
     x = (mg_xaac *)mg_try_alloc(sizeof(*x));
     if (!x) return NULL;
     x->object_type = (i32)aot;
+    x->max_channels = stream_room(aot, asc, n);
     if (drc_settings) d = *drc_settings;
     else mg_xaac_drc_default(&d);
-    if (!init_decoder(x)) {
-        mg_warn("xaac: libxaac's decoder could not be made");
-        mg_xaac_close(x);
-        return NULL;
-    }
-    init_drc_settings(x, &d);
-    if (!config(x, asc, n)) {
-        mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig (%u bytes, audio object type %u)", (unsigned)n, aot);
-        mg_xaac_close(x);
-        return NULL;
-    }
     x->settings = d;
+    for (;;) {
+        if (!init_decoder(x)) {
+            mg_warn("xaac: libxaac's decoder could not be made");
+            mg_xaac_close(x);
+            return NULL;
+        }
+        init_drc_settings(x, &d);
+        if (config(x, asc, n)) break;
+        if (!x->max_channels) {
+            mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig (%u bytes, audio object type %u)", (unsigned)n, aot);
+            mg_xaac_close(x);
+            return NULL;
+        }
+        /* (Room for 2 where the stream had more: made again with the default's, in what it had of memory.) */
+        mg_warn("xaac: the AudioSpecificConfig was not taken with room for 2 channels: the decoder made again with room for 6");
+        x->max_channels = 0;
+        unmake(x);
+    }
     x->asc = (u8 *)mg_try_alloc(n);
     if (x->asc) {
         memcpy(x->asc, asc, n);
         x->asc_size = n;
     }
-    mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s; its memory %u KB, the DRC decoder's %u KB", aot,
-            aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels, x->drc_present ? ", with the stream's MPEG-D DRC" : "", blocks_kb(&x->mem),
-            blocks_kb(&x->drc_mem));
+    free_list(&x->spare);
+    mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s; its memory %u KB (room for %d channels), the DRC decoder's %u KB",
+            aot, aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels, x->drc_present ? ", with the stream's MPEG-D DRC" : "", blocks_kb(&x->mem),
+            x->max_channels ? (int)x->max_channels : 6, blocks_kb(&x->drc_mem));
     return x;
 }
 
@@ -398,14 +460,24 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames)
         return x->initialized ? silence(x, frames) : NULL;
     }
     /* The decoder expects its first frame through its start when the configuration did not finish it (C2SoftXaacDec). */
-    if (!x->initialized && (!config(x, unit, n) || !x->initialized)) {
-        if (!x->failed++) mg_warn("xaac: the decoder has not started after %lld access units", (long long)x->units);
-        return NULL;
+    if (!x->initialized) {
+        bool ok = config(x, unit, n);
+        /* (With room for 2 channels, a start not taken is tried again with the default's: the stream may have more.) */
+        if (!ok && x->max_channels && x->asc && widen(x, "an access unit was not taken as the stream's start")) ok = x->initialized || config(x, unit, n);
+        if (!ok || !x->initialized) {
+            if (!x->failed++) mg_warn("xaac: the decoder has not started after %lld access units", (long long)x->units);
+            return NULL;
+        }
     }
     x->config_flush = true;
     memcpy(x->in, unit, n);
     (void)dec(x, IA_API_CMD_SET_INPUT_BYTES, 0, &bytes);
     e = dec(x, IA_API_CMD_EXECUTE, IA_CMD_TYPE_DO_EXECUTE, NULL);
+    /* A unit of more channels than the decoder has room for: refused by libxaac before it used memory for them (stream_room). */
+    if (x->max_channels && (e == IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX || e == IA_XHEAAC_DEC_CONFIG_NONFATAL_INVALID_MAX_CHANNEL)) {
+        if (!widen(x, "an access unit had more channels")) return NULL;
+        return silence(x, frames);
+    }
     (void)dec(x, IA_API_CMD_EXECUTE, IA_CMD_TYPE_DONE_QUERY, &done);
     (void)dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_GET_NUM_PRE_ROLL_FRAMES, &prerolls);
     /*
@@ -459,15 +531,21 @@ i32 mg_xaac_channels(const mg_xaac *x) { return !x ? 0 : x->channels > 2 ? 2 : x
  * (IA_CMD_TYPE_FLUSH_MEM twice): after that every access unit failed (0x80000000), and a video that looped or was sought
  * in went on in silence -- Facebook's, whose player flushes at each loop (0.1.0.874: 234 of 558 units).
  */
-void mg_xaac_flush(mg_xaac *x)
+/* The decoder unmade, its memory kept for the one made next (xalloc). */
+static void unmake(mg_xaac *x)
 {
-    if (!x || !x->asc || x->dead) return;
     keep_blocks(x, &x->drc_mem);
     keep_blocks(x, &x->mem);
     x->dec = x->drc = NULL;
     x->in = x->out = x->drc_in = x->drc_out = NULL;
     x->in_size = x->out_size = 0;
     x->initialized = x->config_flush = x->drc_present = x->made = false;
+}
+
+/* The decoder made again and started with its AudioSpecificConfig and settings. False: it could not be, and is dead. */
+static bool make_again(mg_xaac *x)
+{
+    unmake(x);
     if (!init_decoder(x)) {
         /*
          * Dead, and nothing of libxaac's kept: init_decoder can stop with an API object made and its tables not (the
@@ -484,13 +562,32 @@ void mg_xaac_flush(mg_xaac *x)
         x->in_size = x->out_size = 0;
         x->made = false;
         x->dead = true;
-        mg_warn("xaac: libxaac's decoder could not be made again at a flush: the codec has failed (its app is told)");
-        return;
+        mg_warn("xaac: libxaac's decoder could not be made again: the codec has failed (its app is told)");
+        return false;
     }
     init_drc_settings(x, &x->settings);
-    if (!config(x, x->asc, x->asc_size)) mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig again at a flush");
+    if (!config(x, x->asc, x->asc_size)) mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig again");
     free_list(&x->spare);
+    return true;
 }
+
+/* With room for 2 channels where the stream has more (stream_room): made again with libxaac's default room. False: dead. */
+static bool widen(mg_xaac *x, const char *why)
+{
+    mg_warn("xaac: %s with room for 2 channels: the decoder made again with room for 6", why);
+    x->max_channels = 0;
+    return make_again(x);
+}
+
+void mg_xaac_flush(mg_xaac *x)
+{
+    if (!x || !x->asc || x->dead) return;
+    (void)make_again(x);
+}
+
+u32 mg_xaac_memory_kb(const mg_xaac *x) { return x ? blocks_kb(&x->mem) + blocks_kb(&x->drc_mem) : 0; }
+
+bool mg_xaac_test_widen(mg_xaac *x) { return x && x->asc && !x->dead && x->max_channels && widen(x, "the test asked"); }
 
 void mg_xaac_close(mg_xaac *x)
 {
