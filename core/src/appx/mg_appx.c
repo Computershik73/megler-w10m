@@ -29,9 +29,6 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
-#if defined(_MSC_VER) && WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
-#pragma comment(lib, "crypt32.lib")
-#endif
 #include <stdio.h>
 #include <time.h>
 
@@ -296,6 +293,25 @@ static void der_name(buf *b, const char *cn)
     der_wrap(b, 0x30, &name);
 }
 
+/* CertStrToNameW, for a publisher of several parts alone (Microsoft's, in a build with MEGLER_XBOX_EDGE_IDENTITY:
+   docs/XBOX.md): crypt32.dll loaded by name from system32 when one is met, as host/mg_tpm_probe.c loads it. A Megler.exe
+   that imported it would have to find it on every Windows it starts on, Windows 10 Mobile's and RT's among them, and
+   Megler's own publisher, one CN=, never needs it. */
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+#if !WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+WINBASEAPI HMODULE WINAPI LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags);
+#endif
+typedef BOOL(WINAPI *cert_str_to_name_fn)(DWORD encoding, LPCWSTR text, DWORD type, void *reserved, BYTE *out, DWORD *size,
+                                         LPCWSTR *error);
+
+static cert_str_to_name_fn cert_str_to_name(void)
+{
+    HMODULE m = LoadLibraryExW(L"crypt32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return m ? (cert_str_to_name_fn)(void *)GetProcAddress(m, "CertStrToNameW") : NULL;
+}
+
 /* The manifest has the display order of an X.500 name. Match Windows'
    X500DistinguishedName encoding, including quoted commas and reversed RDNs.
    Preserve the original UTF8String encoding for existing single-CN keys. */
@@ -312,13 +328,15 @@ static bool publisher_name(buf *out, const char *publisher)
         der_name(out, publisher + 3);
         return !out->bad;
     }
+    const cert_str_to_name_fn to_name = cert_str_to_name();
+    if (!to_name) return false;
     count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, publisher, -1, NULL, 0);
     if (!count || !(wide = (wchar_t *)calloc(count, sizeof(*wide)))) return false;
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, publisher, -1, wide, count) &&
-        CertStrToNameW(X509_ASN_ENCODING, wide, flags, NULL, NULL, &bytes, NULL) && bytes > 2 &&
+        to_name(X509_ASN_ENCODING, wide, flags, NULL, NULL, &bytes, NULL) && bytes > 2 &&
         (out->p = (u8 *)malloc(bytes)) != NULL) {
         out->cap = bytes;
-        ok = CertStrToNameW(X509_ASN_ENCODING, wide, flags, NULL, out->p, &bytes, NULL) != 0;
+        ok = to_name(X509_ASN_ENCODING, wide, flags, NULL, out->p, &bytes, NULL) != 0;
         if (ok) out->n = bytes;
     }
     free(wide);
