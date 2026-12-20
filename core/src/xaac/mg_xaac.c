@@ -93,24 +93,62 @@ static u32 asc_bits(const u8 *d, size_t n, u32 *at, u32 k)
 }
 
 /*
+ * The channels of a program_config_element (ISO/IEC 14496-3, 4.4.1.1) from bit *at on: its front, side and back elements,
+ * a CPE two and an SCE one, and its LFEs. 0 where it runs past the end.
+ */
+static u32 pce_channels(const u8 *d, size_t n, u32 *at)
+{
+    u32 elements, lfe, i, ch;
+    (void)asc_bits(d, n, at, 4 + 2 + 4); /* element_instance_tag, object_type, sampling_frequency_index */
+    elements = asc_bits(d, n, at, 4);
+    elements += asc_bits(d, n, at, 4);
+    elements += asc_bits(d, n, at, 4);
+    lfe = asc_bits(d, n, at, 2);
+    (void)asc_bits(d, n, at, 3 + 4); /* num_assoc_data_elements, num_valid_cc_elements */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 4); /* mono_mixdown_present, its element */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 4); /* stereo_mixdown_present, its element */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 3); /* matrix_mixdown_idx_present, its index, pseudo_surround */
+    for (ch = lfe, i = 0; i < elements; i++) ch += asc_bits(d, n, at, 5) >> 4 ? 2 : 1; /* is_cpe, tag_select */
+    return *at <= (u32)n * 8 ? ch : 0;
+}
+
+/* The object types whose AudioSpecificConfig goes on with a GASpecificConfig (AAC's own, and AAC under SBR and PS). */
+static bool ga_specific(u32 aot)
+{
+    return (aot >= 1 && aot <= 4) || aot == 6 || aot == 7 || aot == 17 || (aot >= 19 && aot <= 23);
+}
+
+/*
  * The channels the decoder is to have room for. libxaac's default is 6, and an AAC decoder's memory is sized for 7: 20 MB,
  * most of it buffers for each channel -- and an xHE-AAC stream's DRC decoder 17.9 MB more, so that Facebook's process held
  * some 38 MB for each of its up to three decoders (0.1.0.940). Room for 2 where the stream has no more: USAC (xHE-AAC),
  * whose decoder in libxaac takes 2 channels at most (MAX_NUM_CHANNELS_USAC_LVL2), and AAC whose AudioSpecificConfig says 1
- * or 2 channels (its channelConfiguration; 0, a PCE's, says nothing). libxaac checks a stream's channels against the room
- * before it uses memory for them (IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX, and each frame's
+ * or 2 channels: its channelConfiguration, or for 0 the program_config_element that follows in its GASpecificConfig, as
+ * an MP4's has it (one not there, in the stream itself, says nothing here). libxaac checks a stream's channels against
+ * the room before it uses memory for them (IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX, and each frame's
  * IA_XHEAAC_DEC_CONFIG_NONFATAL_INVALID_MAX_CHANNEL): a stream that has more after all is made again with the default's
  * room (widen), never decoded past its memory.
  */
 static WORD32 stream_room(u32 aot, const u8 *asc, size_t n)
 {
-    u32 at = 0, sfi, cfg;
+    u32 at = 0, sfi, cfg, core = aot, ch;
     if (aot == 42) return 2;
     if (asc_bits(asc, n, &at, 5) == 31) (void)asc_bits(asc, n, &at, 6);
     sfi = asc_bits(asc, n, &at, 4);
     if (sfi == 15) (void)asc_bits(asc, n, &at, 24);
     cfg = asc_bits(asc, n, &at, 4);
-    return at <= (u32)n * 8 && (cfg == 1 || cfg == 2) ? 2 : 0;
+    if (cfg != 0) return at <= (u32)n * 8 && (cfg == 1 || cfg == 2) ? 2 : 0;
+    if (aot == 5 || aot == 29) {
+        /* (Explicit SBR or PS: the extension's sampling frequency, then the object type of the AAC under it.) */
+        if (asc_bits(asc, n, &at, 4) == 15) (void)asc_bits(asc, n, &at, 24);
+        if ((core = asc_bits(asc, n, &at, 5)) == 31) core = 32 + asc_bits(asc, n, &at, 6);
+    }
+    if (!ga_specific(core)) return 0;
+    (void)asc_bits(asc, n, &at, 1); /* frameLengthFlag */
+    if (asc_bits(asc, n, &at, 1)) (void)asc_bits(asc, n, &at, 14); /* dependsOnCoreCoder, coreCoderDelay */
+    (void)asc_bits(asc, n, &at, 1); /* extensionFlag */
+    ch = pce_channels(asc, n, &at);
+    return ch == 1 || ch == 2 ? 2 : 0;
 }
 
 /* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. And the blocks allocated so far. */
