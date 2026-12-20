@@ -1138,7 +1138,7 @@ bool mg_run_start(const megler_run_config *config)
     /*
      * And the threads' stacks' region (mg_base.c, "the threads' stacks' region"; bionic/mg_pthread.c, region_main): a guest
      * thread's stack from pieces of 16 MB at the top of the free addresses, not Windows' own at the bottom among the heap's
-     * blocks. Off on the phone (0.1.0.943: Facebook's largest free stretches came out smaller with it): stack-region turns
+     * blocks. Off (0.1.0.943: Facebook's largest free stretches came out smaller with it): stack-region turns
      * it on, 256 MB; stack-region-<MB>, the most it holds (0 to 512); no-stack-region or 0, none;
      * stack-region-keep-<MB>, what of the largest free stretch a piece of it must leave free (0 to 512; 48).
      */

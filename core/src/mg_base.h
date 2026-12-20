@@ -344,7 +344,7 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb);
  * rounded up to 64 KB, its lowest page reserved, the next the page that ends it (mg_mem_stack_end), the rest committed
  * read-write; false where the region has no room for it (or there is none). mg_stack_region_give takes it back (by its
  * lo) once no thread runs on it. mg_stack_region_set: the most the region may hold, in MB (the flag stack-region-<MB>;
- * 256 under the flag stack-region, and by default in the 32-bit ARM tests under qemu alone; 0 none), and
+ * 256 under the flag stack-region; 0, none, by default), and
  * mg_stack_region_size says it. mg_stack_region_has: whether `p` is in one of its pieces. mg_stack_region_stats: false where there is none to want and none was made; else its pieces'
  * bytes, the bytes of the stacks in it now and the most there have been, its largest free run, its pieces, its stacks now,
  * the stacks given out and those that went past it (no room, or more than 8 MB) so far, the pieces released, the times a

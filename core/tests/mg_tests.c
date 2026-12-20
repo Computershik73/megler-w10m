@@ -10039,7 +10039,9 @@ static void test_stack_region_guest(mg_lib *lib)
     typedef int (*seen_fn)(void *, size_t, void *);
     typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
     threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
-    const bool region = MG_ARCH_ARM32 && mg_stack_region_size() > 0;
+    /* (The region turned on for this test where it can be had -- 32-bit ARM's -- and put back as it was after.) */
+    const u32 region_was = mg_stack_region_size();
+    const bool region = MG_ARCH_ARM32 && (mg_stack_region_set(256), mg_stack_region_size() > 0);
     const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
     mg_stack_region_info before, after;
     void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
@@ -10047,7 +10049,10 @@ static void test_stack_region_guest(mg_lib *lib)
     int i, k, distinct = 1, in_region = 0;
     char capped[300];
     CHECK(threads != NULL);
-    if (!threads) return;
+    if (!threads) {
+        mg_stack_region_set(region_was);
+        return;
+    }
     threads = MG_GFN(threads_fn, threads);
     memset(&before, 0, sizeof(before));
     (void)mg_stack_region_stats(&before);
@@ -10067,6 +10072,17 @@ static void test_stack_region_guest(mg_lib *lib)
     CHECK(stack_region_settled(before.stacks));
     CHECK_INT(threads(1, 832 * kb, small, 0, NULL, &lo2, NULL), 0);
     if (region) CHECK(lo1 && lo2 == lo1 && size1 == small && mg_stack_region_has(lo1));
+    /* A stack of the region had again holds nothing of the thread before it (it is decommitted between them). */
+    {
+        void *two[2] = { NULL, NULL };
+        long dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
+        if (region) {
+            CHECK(two[0] && two[1] == two[0]);
+            CHECK_INT(dirty, 0);
+        } else {
+            CHECK(dirty >= 0);
+        }
+    }
     /* The cap: 640 KB asked, the cap's given (a 32-bit process); 320 KB asked, 320 KB given. */
     CHECK_INT(threads(1, 640 * kb, stack_expected(640 * kb), 0, NULL, &lo3, &size2), 0);
     CHECK_INT(threads(1, 320 * kb, 320 * kb, 0, NULL, &lo3, &size3), 0);
@@ -10080,6 +10096,7 @@ static void test_stack_region_guest(mg_lib *lib)
     memset(&after, 0, sizeof(after));
     (void)mg_stack_region_stats(&after);
     if (region) CHECK(after.given - before.given >= 16 + 4 + 1 + 2 + 2 + 20 * 16 + 64 && after.past == before.past);
+    mg_stack_region_set(region_was);
     capped[0] = 0;
     (void)mg_pthread_stack_cap_said(capped, sizeof(capped));
     say("  threads' stacks %s: 16 of the default (%u KB) as each finds its own, 4 of 1280 KB 450 KB deep, pthread_exit 200 frames "
