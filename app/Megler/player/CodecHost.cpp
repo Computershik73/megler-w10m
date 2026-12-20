@@ -714,15 +714,21 @@ struct CodecHost::Codec {
     }
 
     /// Its worker did not come back from a call: said, with the call, and the decoder given up on. Where the graphics
-    /// processor's device it decodes on was lost under it (its removed reason, or GfxHost has replaced it), the call waits
-    /// on a hung processor, not on the decoder: GfxHost is told, which makes a new device, and the decoder is not marked --
-    /// the next one is made on the new device; given up on so a second time in a run, it is passed over for the rest of
-    /// the run. Else it is marked (codec-hung.txt: CodecHost::HungMark), and passed over for the rest of this run.
+    /// processor's device it decodes on was lost under it (its removed reason, or GfxHost has replaced it), GfxHost is told,
+    /// which makes a new device. A decoder that had decoded in this run then waited on a hung processor, not on itself: it
+    /// is not marked -- the next one is made on the new device; given up on so a second time in a run, it is passed over
+    /// for the rest of the run. Else -- and a decoder that gave nothing, the device lost or not, which may be what hangs
+    /// it, every time -- it is marked (codec-hung.txt: CodecHost::HungMark), and passed over for the rest of this run.
     void gaveUp(const char* doing) {
         const long long limitS = (long long)(callLimit.count() / 1000);
         HRESULT removed = S_OK;
         if (gpu && video && video->device) removed = video->device->GetDeviceRemovedReason();
-        if (FAILED(removed) || (gpu && video && videoGone(*video))) {
+        const bool lost = FAILED(removed) || (gpu && video && videoGone(*video));
+        if (lost && !(pictures > 0 || blocks > 0)) {
+            shellLog::write(format("codec: %s (%s): the graphics processor's device it decodes on was lost under it (its reason 0x%08X), before it gave anything",
+                                   kindName(kind), name.c_str(), unsigned(removed)));
+            if (FAILED(removed)) videoFailed(video.get(), "a decoder's call that did not return", removed);
+        } else if (lost) {
             bool again = false;
             {
                 std::lock_guard<std::mutex> lock(gHungMutex);
