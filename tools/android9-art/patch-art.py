@@ -37,6 +37,25 @@ def patch(rel, edits):
         p.write_text(s, encoding='utf-8')
         print(f'patch-art: patched {rel}')
 
+
+def unpatch(rel, edits):
+    """Edits made here once and taken back since: where a tree still has one (its marker is there), the text it put in is
+    made the text it replaced again. A tree fetched since never had them; one patched before has them taken out."""
+    p = art / rel
+    s = p.read_text(encoding='utf-8')
+    changed = False
+    for tag, anchor, text, where in edits:
+        if MARK + tag not in s:
+            continue
+        made = text + anchor if where == 'before' else text if where == 'replace' else anchor + text
+        if s.count(made) != 1:
+            sys.exit(f'patch-art: {rel}: the retired edit {tag} is there, not as it was made: take it out by hand')
+        s = s.replace(made, anchor)
+        changed = True
+    if changed:
+        p.write_text(s, encoding='utf-8')
+        print(f'patch-art: retired edits taken out of {rel}')
+
 HELPERS = '''
 // MEGLER: fallbacks (tools/android9-art/patch-art.py)
 // What an app built for a later Android names that Android 9's boot classes lack, found as Megler's runtime finds it.
@@ -722,19 +741,6 @@ patch('dex2oat/dex2oat.cc', [
 
 int main(int argc, char** argv) {
   int result = static_cast<int>(art::Dex2oat(argc, argv));''', 'replace'),
-    # Explicit null and stack-overflow checks in what it compiles for ARM: Megler does not hand ART the faults implicit
-    # checks are (docs/ART-PLAN.md, milestone 6). The runtime's own setting does not decide this; the compiled code does.
-    ('explicitchecks', '''      case InstructionSet::kArm:
-      case InstructionSet::kThumb2:
-      case InstructionSet::kArm64:
-      case InstructionSet::kX86:''', '''      case InstructionSet::kArm:
-      case InstructionSet::kThumb2:
-        // MEGLER: explicitchecks
-        compiler_options_->implicit_null_checks_ = false;
-        compiler_options_->implicit_so_checks_ = false;
-        break;
-      case InstructionSet::kArm64:
-      case InstructionSet::kX86:''', 'replace'),
 ])
 
 # Mini debug info (--generate-mini-debug-info, off in Megler's runs) is the one user of xz (liblzma): not built here.
@@ -786,9 +792,31 @@ patch('runtime/jit/jit.cc', [
     ('jitlibrary', '''      kIsDebugBuild ? "libartd-compiler.so" : "libart-compiler.so", RTLD_NOW);''',
      '''      "libdex2oat.so", RTLD_NOW);  // MEGLER: jitlibrary''', 'replace'),
 ])
-# What the JIT compiles for ARM checks null and the stack's end in its code, as the boot image's does (explicitchecks):
-# until Megler hands ART its faults, an implicit check's fault would end the app.
-patch('compiler/driver/compiler_options.h', [
+# What ART compiles for ARM -- the boot image, the framework's odex, the apps' code and the JIT's -- checks null and the
+# stack's end ART's own implicit way, as on Android: the object's first access, and a load 16 KB below sp at a frame's entry
+# (ART_STACK_OVERFLOW_GAP_arm, tools/android9-art.sh), fault where the check fails, and ART's fault manager turns the fault
+# into NullPointerException or StackOverflowError. Megler's layer hands it such a fault when none of the layer's own
+# repairs was for it (tools/android9-art/sigchain.cc, MeglerHandleFault; core/src/bionic/mg_libc_misc.c,
+# mg_signal_runtime_fault) and makes the page ART protects at the bottom of each thread's stack no-access (mg_libc_mem.c,
+# mprotect). Until 2026-12-20 the faults were not handed on, and five edits here made the compiled code check explicitly
+# (explicitchecks, explicitsetter, jitexplicit, nosodcheck, explicitso): an explicit check's code is a load of the
+# thread's stack end, a compare and a branch at each frame's entry, and a compare and branch to a slow path of its own
+# for each null check.
+# Those five, retired: taken out of a tree patched with them before (unpatch).
+unpatch('dex2oat/dex2oat.cc', [
+    ('explicitchecks', '''      case InstructionSet::kArm:
+      case InstructionSet::kThumb2:
+      case InstructionSet::kArm64:
+      case InstructionSet::kX86:''', '''      case InstructionSet::kArm:
+      case InstructionSet::kThumb2:
+        // MEGLER: explicitchecks
+        compiler_options_->implicit_null_checks_ = false;
+        compiler_options_->implicit_so_checks_ = false;
+        break;
+      case InstructionSet::kArm64:
+      case InstructionSet::kX86:''', 'replace'),
+])
+unpatch('compiler/driver/compiler_options.h', [
     ('explicitsetter', '''  void SetNonPic() {''', '''  void MeglerExplicitChecks() {  // MEGLER: explicitsetter
     implicit_null_checks_ = false;
     implicit_so_checks_ = false;
@@ -797,20 +825,13 @@ patch('compiler/driver/compiler_options.h', [
 
   void SetNonPic() {''', 'replace'),
 ])
-patch('compiler/jit/jit_compiler.cc', [
+unpatch('compiler/jit/jit_compiler.cc', [
     ('jitexplicit', '''  compiler_options_->SetNonPic();
 ''', '''  compiler_options_->SetNonPic();
   compiler_options_->MeglerExplicitChecks();  // MEGLER: jitexplicit
 ''', 'replace'),
 ])
-
-# ART 9's ARM code generator checks the stack only the implicit way: a load 8 KB below sp, whose fault on the guard pages
-# ART's handler turns into StackOverflowError. Megler does not hand ART its faults (yet), so a recursion too deep in compiled
-# code ended the app (core/tests/app/jit, the step "stack"). Where the compiler options ask for explicit checks
-# ("explicitchecks", "jitexplicit"), the frame's entry compares sp against the thread's stack end instead, before it pushes
-# anything, and jumps (lr untouched) to art_quick_throw_stack_overflow: the error is thrown as from the caller's call, the
-# way ART's Quick compiler did it.
-patch('compiler/optimizing/code_generator_arm_vixl.cc', [
+unpatch('compiler/optimizing/code_generator_arm_vixl.cc', [
     ('nosodcheck', '''  DCHECK(GetCompilerOptions().GetImplicitStackOverflowChecks());
   __ Bind(&frame_entry_label_);''', '''  __ Bind(&frame_entry_label_);  // MEGLER: nosodcheck''', 'replace'),
     ('explicitso', '''  if (!skip_overflow_check) {

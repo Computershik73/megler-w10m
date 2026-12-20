@@ -130,8 +130,85 @@ public class Main extends Activity {
         return a[i];
     }
 
+    // What compiled code checks for null by the fault of its own access (ART's implicit checks, its fault handler):
+    // a call on a null receiver, a field written, an array's length.
+    static int callOn(Base b) {
+        return b.get() * 3;
+    }
+
+    static void store(Box b, int v) {
+        b.v = v;
+    }
+
+    static int length(int[] a) {
+        return a.length + 1;
+    }
+
     static int depth(int n) {
         return n <= 0 ? 0 : 1 + depth(n - 1);
+    }
+
+    /** The method a throwable's stack trace names first, or what it has instead. */
+    static String top(Throwable t) {
+        StackTraceElement[] st = t.getStackTrace();
+        return st.length == 0 ? "(no stack trace)" : st[0].getMethodName();
+    }
+
+    /** Whether a NullPointerException from compiled code is one ART made at the right instruction: its message names it. */
+    static boolean npeSays(NullPointerException e, String method, String says) {
+        String m = String.valueOf(e.getMessage());
+        boolean right = method.equals(top(e)) && m.contains(says);
+        Log.i(T, "  " + method + ": " + m + " (first frame " + top(e) + ")");
+        return right;
+    }
+
+    // The micro-benchmark: a loop of field accesses through objects of an array (each a null check of its own), and calls
+    // (each a frame with its check of the stack's end).
+    static final class Pt {
+        int x, y;
+        Pt(int x, int y) { this.x = x; this.y = y; }
+    }
+
+    static int fields(Pt[] pts, int rounds) {
+        int s = 0;
+        for (int r = 0; r < rounds; r++) {
+            for (int i = 0; i < pts.length; i++) {
+                Pt p = pts[i];
+                s += p.x * 3 + p.y;
+                p.x = s & 7;
+            }
+        }
+        return s;
+    }
+
+    static int fib(int n) {
+        return n < 2 ? n : fib(n - 1) + fib(n - 2);
+    }
+
+    // ART's run-test 018-stack-overflow's recursions (art/test/018-stack-overflow/src/Main.java, Apache 2.0).
+    static void soe3(double pad1, double pad2, double pad3) {
+        soe3(pad1, pad2, pad3);
+    }
+
+    static void soe10(double pad1, double pad2, double pad3, double pad4, double pad5, double pad6, double pad7, double pad8,
+                      double pad9, double pad10) {
+        soe10(pad1, pad2, pad3, pad4, pad5, pad6, pad7, pad8, pad9, pad10);
+    }
+
+    static void foo(double pad1, double pad2, double pad3) {
+        bar(pad1, pad2, pad3);
+    }
+
+    static void bar(double pad1, double pad2, double pad3) {
+        baz(pad1, pad2, pad3);
+    }
+
+    static void baz(double pad1, double pad2, double pad3) {
+        qux(pad1, pad2, pad3);
+    }
+
+    static void qux(double pad1, double pad2, double pad3) {
+        foo(pad1, pad2, pad3);
     }
 
     static int throwing(int i) {
@@ -255,8 +332,48 @@ public class Main extends Activity {
                 detail = "no NullPointerException";
                 return false;
             } catch (NullPointerException e) {
-                return s == 20 * 20000 * 5;
+                return s == 20 * 20000 * 5 && npeSays(e, "unbox", "read from field 'int megler.test.jit.Main$Box.v' on a null object reference");
             }
+        });
+        step("null-kinds", () -> {
+            // Compiled, then each given null: the exception thrown where the compiled code touched the object, its message
+            // saying the instruction (ART finds it by the fault's place), the method first in its stack trace; twice each.
+            Base only = new Only();
+            Box box = new Box(1);
+            int[] a = new int[5];
+            int s = 0;
+            for (int r = 0; r < 20; r++) {
+                for (int i = 0; i < 20000; i++) {
+                    s += callOn(only) + length(a);
+                    store(box, i);
+                }
+                pause();
+            }
+            boolean right = s == 20 * 20000 * 12 && box.v == 19999;
+            for (int k = 0; k < 2; k++) {
+                try {
+                    callOn(null);
+                    detail = "no NullPointerException from a call";
+                    return false;
+                } catch (NullPointerException e) {
+                    right &= npeSays(e, "callOn", "invoke virtual method 'int megler.test.jit.Main$Base.get()' on a null object reference");
+                }
+                try {
+                    store(null, 5);
+                    detail = "no NullPointerException from a store";
+                    return false;
+                } catch (NullPointerException e) {
+                    right &= npeSays(e, "store", "write to field 'int megler.test.jit.Main$Box.v' on a null object reference");
+                }
+                try {
+                    length(null);
+                    detail = "no NullPointerException from a length";
+                    return false;
+                } catch (NullPointerException e) {
+                    right &= npeSays(e, "length", "get length of null array");
+                }
+            }
+            return right;
         });
         step("bounds", () -> {
             int[] a = { 5, 6, 7 };
@@ -284,9 +401,67 @@ public class Main extends Activity {
                 detail = "no StackOverflowError";
                 return false;
             } catch (StackOverflowError e) {
-                // The thread goes on as before after it.
-                return s == 20 * 200 * 100 && depth(500) == 500;
+                // The thread goes on as before after it, and a second overflow is caught as the first was (ART's guard of
+                // the stack's end put back after the first).
+                Log.i(T, "  depth: " + e + " (first frame " + top(e) + ", " + e.getStackTrace().length + " frames)");
+                if (s != 20 * 200 * 100 || depth(500) != 500 || !"depth".equals(top(e))) return false;
             }
+            try {
+                depth(10000000);
+                detail = "no second StackOverflowError";
+                return false;
+            } catch (StackOverflowError e) {
+                return depth(500) == 500 && "depth".equals(top(e));
+            }
+        });
+        step("stack-thread", () -> {
+            // The same on a thread of a stack of its own size (256 KB), started after depth was compiled.
+            final String[] said = new String[1];
+            Thread th = new Thread(null, () -> {
+                try {
+                    depth(10000000);
+                    said[0] = "no StackOverflowError";
+                } catch (StackOverflowError e) {
+                    said[0] = "depth".equals(top(e)) && depth(300) == 300 ? "ok" : "first frame " + top(e);
+                }
+            }, "jit-deep", 256 * 1024);
+            th.start();
+            th.join();
+            detail = "ok".equals(said[0]) ? null : said[0];
+            return "ok".equals(said[0]);
+        });
+        step("art-122-npe", () -> {
+            // ART's own run-test 122-npe (src/Main.java, as AOSP has it, in no package): a NullPointerException from each
+            // kind of instruction -- fields of every type, volatile ones too, arrays, calls of each kind, monitors -- its
+            // stack trace's line checked against the source. Compiled ahead of time, each is the fault of its access.
+            try {
+                Class.forName("Main").getMethod("main", String[].class).invoke(null, (Object) new String[0]);
+                return true;
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                detail = String.valueOf(e.getCause());
+                return false;
+            }
+        });
+        step("art-018-soe", () -> {
+            // ART's own run-test 018-stack-overflow: recursion with three and ten doubles, and four methods by turns.
+            int caught = 0;
+            try {
+                soe3(0.0, 1.0, 2.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            try {
+                soe10(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            try {
+                foo(0.0, 0.0, 0.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            detail = caught == 3 ? null : caught + " of 3 caught";
+            return caught == 3;
         });
         step("throw", () -> {
             int first = 0;
@@ -370,6 +545,29 @@ public class Main extends Activity {
             // (Compared by parts: a whole constant of this code may be one given as another.)
             if (built.length() != 18 || !built.startsWith("megler-swap") || !built.endsWith("-before")) { detail = "built " + built; return false; }
             return loop == expected && first == first.intern() && late == late.intern();
+        });
+        step("bench", () -> {
+            // Not a check: the best of 12 rounds once compiled, for comparing builds (implicit against explicit checks).
+            Pt[] pts = new Pt[4096];
+            for (int i = 0; i < pts.length; i++) pts[i] = new Pt(i, i ^ 5);
+            long bestFields = Long.MAX_VALUE, bestCalls = Long.MAX_VALUE;
+            int h = 0;
+            for (int r = 0; r < 24; r++) {
+                long t0 = System.nanoTime();
+                h += fields(pts, 50);
+                long t1 = System.nanoTime();
+                h += fib(20);
+                long t2 = System.nanoTime();
+                if (r >= 12) {
+                    bestFields = Math.min(bestFields, t1 - t0);
+                    bestCalls = Math.min(bestCalls, t2 - t1);
+                }
+                pause();
+            }
+            // fib(20) makes 21891 calls.
+            Log.i(T, "bench: fields " + (bestFields * 1000 / (50L * pts.length)) / 1000.0 + " ns an element, calls "
+                    + (bestCalls * 1000 / 21891) / 1000.0 + " ns a call " + h);
+            return true;
         });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
         runOnUiThread(this::finish);

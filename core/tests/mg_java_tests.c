@@ -4167,7 +4167,7 @@ static int run_natives(void)
                                          "bitmap", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
                                          "missing-method", "looper-watched", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "system-sound", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
-                                         "art-dexfile" };
+                                         "art-dexfile", "crash-handler" };
     int at = -1, layout, pic[4], i;
     char want[120];
     memset(pic, 0, sizeof(pic));
@@ -6537,9 +6537,13 @@ static int run_gc(void)
 /*
  * `jit`: ART's JIT as an app meets it (core/tests/app/jit; docs/ART-PLAN.md, milestone 6; run under ART by
  * tools/android9-art-app.sh jit). Methods made hot until the JIT compiles them, their answers the interpreter's; null, an
- * index out of bounds and a stack too deep thrown from compiled code; a class loaded after a method was compiled seen by it;
- * four threads at once; the compiled rounds faster than the first; string constants given as others by the flags
- * string-swap-<old>=<new> where its data folder has them, and Build as its props.txt and sdk-<N> say (the step swap).
+ * index out of bounds and a stack too deep thrown from compiled code -- null from a call, a field read and written and an
+ * array's length, each with ART's message for its instruction, and a stack too deep twice and on a thread of its own size
+ * (ART's implicit checks: the fault of the compiled code's own access, its handler's), and ART's own run-tests 122-npe (each
+ * kind of instruction's NullPointerException, its line) and 018-stack-overflow; a class loaded after a method was
+ * compiled seen by it; four threads at once; the compiled rounds faster than the first; a micro-benchmark said (bench);
+ * string constants given as others by the flags string-swap-<old>=<new> where its data folder has them, and Build as its
+ * props.txt and sdk-<N> say (the step swap).
  */
 /* Whether the data folder's flags have `name`. */
 static bool jit_flag(const char *name)
@@ -6576,8 +6580,9 @@ static bool jit_prop(const char *prefix, char *value, size_t n)
 
 static int run_jit(void)
 {
-    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "bounds", "stack",
-                                         "throw", "deopt", "threads", "speed", "swap" };
+    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
+                                         "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
+                                         "speed", "bench", "swap" };
     int at = -1, i, tries;
     char text[240];
     expect_line("I/JitTest: onCreate", &at, 120);

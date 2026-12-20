@@ -18,6 +18,7 @@
 #include <android/sensor.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1549,4 +1550,47 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jcla
     if (want) (*env)->ReleaseStringUTFChars(env, apk, want);
     (void)cls;
     return why[0] ? (*env)->NewStringUTF(env, why) : NULL;
+}
+
+/* ------------------------------------------------- an app's own SIGSEGV handler */
+
+/*
+ * A SIGSEGV handler of the app's own, as a crash reporter installs one: in place while the step crash-handler makes ART's
+ * implicit checks fault in compiled code (a null object's field, a stack too deep). Those faults are ART's, its handler
+ * ahead of this one (libsigchain's order on Android; Megler hands a fault to ART's alone), so this one is never called; if
+ * it is, it says so and ends the app (returning would run the faulting instruction again).
+ */
+static volatile int g_segv_calls;
+static struct sigaction g_segv_before;
+
+static void segv_handler(int sig, siginfo_t *info, void *context)
+{
+    (void)sig;
+    (void)context;
+    g_segv_calls++;
+    __android_log_print(ANDROID_LOG_ERROR, "NativesLib", "the app's own SIGSEGV handler was called (address %p)", info ? info->si_addr : NULL);
+    abort();
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_segvHandler(JNIEnv *env, jclass cls, jboolean on)
+{
+    (void)env;
+    (void)cls;
+    if (on) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = segv_handler;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &g_segv_before);
+    } else {
+        sigaction(SIGSEGV, &g_segv_before, NULL);
+    }
+}
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_segvHandlerCalls(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return g_segv_calls;
 }

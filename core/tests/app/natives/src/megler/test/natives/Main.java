@@ -635,6 +635,52 @@ public class Main extends Activity {
             return cookie.length >= 2 && cookie[0] == 0 && cookie[1] > 0 && (cookie[1] & 3) == 0
                     && cookie == field(dexFile.getClass(), "mInternalCookie").get(dexFile);
         });
+        step("crash-handler", () -> {
+            /*
+             * The app's own SIGSEGV handler in place, as a crash reporter's is in nearly every app: a null object's field and
+             * a stack too deep in compiled code are still ART's (its implicit checks are faults, which its handler turns into
+             * exceptions, ahead of any of the app's, as libsigchain keeps it on Android), and the app's handler is never
+             * called for them. Compiled by the JIT first (or ahead of time).
+             */
+            Holder h = new Holder(3);
+            int s = 0;
+            for (int r = 0; r < 20; r++) {
+                for (int i = 0; i < 20000; i++) s += readX(h) + down(i & 15);
+                Thread.sleep(20);
+            }
+            Lib.segvHandler(true);
+            boolean npe = false, soe = false;
+            try {
+                try {
+                    readX(null);
+                } catch (NullPointerException e) {
+                    npe = true;
+                }
+                try {
+                    down(10000000);
+                } catch (StackOverflowError e) {
+                    soe = true;
+                }
+            } finally {
+                Lib.segvHandler(false);
+            }
+            int calls = Lib.segvHandlerCalls();
+            detail = "null " + npe + ", stack " + soe + ", the app's handler called " + calls + " times";
+            return npe && soe && calls == 0 && s > 0;
+        });
+    }
+
+    static final class Holder {
+        int x;
+        Holder(int x) { this.x = x; }
+    }
+
+    static int readX(Holder h) {
+        return h.x + 1;
+    }
+
+    static int down(int n) {
+        return n <= 0 ? 0 : 1 + down(n - 1);
     }
 
     private static Field field(Class<?> c, String name) throws NoSuchFieldException {

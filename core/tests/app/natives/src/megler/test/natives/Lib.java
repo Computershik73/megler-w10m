@@ -261,4 +261,12 @@ public class Lib {
 
     /** Declared and in no library. */
     static native void notThere();
+
+    /**
+     * An app's own SIGSEGV handler, as a crash reporter installs one (jni/natives.c, "an app's own SIGSEGV handler"): put in
+     * place (true) or the one before put back (false). It ends the app should it ever be called.
+     */
+    static native void segvHandler(boolean on);
+    /** How many times that handler was called. */
+    static native int segvHandlerCalls();
 }
