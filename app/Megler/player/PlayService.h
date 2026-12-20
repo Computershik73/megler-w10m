@@ -53,6 +53,8 @@ constexpr int LONGEST_MS = 10 * 60000;
 constexpr int TAKEN_WAIT_MS = 90000;
 /// The longest a start of a package in front waits for its process started with no window to end (waitForHeadlessEnd).
 constexpr int HEADLESS_END_WAIT_MS = 15000;
+/// The tries of an app's compile ahead of time cut off by Megler's suspension (compileAhead), in all.
+constexpr int AOT_TRIES = 3;
 
 /// megler_system_host.background_app: MEGLER_BACKGROUND_START, _STATE or _END for `package` and `request`.
 int backgroundApp(const std::string& package, const std::string& request, int what);
@@ -69,9 +71,11 @@ void setCoreStarter(std::function<void()> start);
 
 /// `package`'s app's code compiled ahead of time in its own package's process, started out of sight for that alone (aotRequest),
 /// waited for: Megler's install and Update All (ui/SeparateApps.cpp), as Android compiles an app when it installs it. Empty
-/// when it went (or there was nothing to compile: the app does not run on ART); else why not. A worker thread: it takes
-/// as long as dex2oat does (TikTok Lite's, 31 s on the HP Elite x3).
-std::string compileAhead(const std::string& package);
+/// when it went (or there was nothing to compile: the app does not run on ART); else why not, and `cutOff` true where it was
+/// cut off -- Megler suspended, its extended execution session taken back, or out of sight meanwhile -- rather than failed:
+/// started again at once up to AOT_TRIES times while Megler is shown, else to be tried again once it is. A worker thread: it
+/// takes as long as dex2oat does (TikTok Lite's, 31 s on the HP Elite x3; Facebook's some 200 s).
+std::string compileAhead(const std::string& package, bool* cutOff = nullptr);
 
 /// App::OnBackgroundActivated: a connection to megler.play. False for any other task.
 bool backgroundActivated(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& task);

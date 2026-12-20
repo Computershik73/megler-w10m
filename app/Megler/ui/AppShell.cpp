@@ -545,6 +545,8 @@ void AppShell::poll() {
         androidSettings::tick(*this);
         // The first start of a new Megler that finds apps made by another: Update All by itself, once (ui/AfterUpdate.h).
         afterUpdate::tick(*this);
+        // An app's compile ahead of time cut off while Megler was suspended or out of sight: taken up again once it is shown.
+        if (windowVisible_) separateApps::takeUpCutOff(*this);
         // A newer Megler on GitHub, for this Windows and processor: offered, downloaded and installed (ui/Ota.h).
         ota::tick(*this);
         // An app's own package opens its app as soon as the library has it read: straight into the player when it can

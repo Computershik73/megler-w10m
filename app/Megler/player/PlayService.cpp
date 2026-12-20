@@ -8,6 +8,7 @@
 #include "player/Session.h"
 #include "player/SystemHost.h"
 #include "shell/AppPackage.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/LogMirror.h"
 #include "shell/Platform.h"
@@ -74,6 +75,9 @@ struct Outgoing {
     std::atomic<int> state{MEGLER_BACKGROUND_OPENING};
     std::atomic<bool> ended{false};
     Clock::time_point started = Clock::now();
+    /// The time Megler ran since: TAKEN_WAIT_MS counts that alone (a start Megler was suspended in the middle of is not one
+    /// that never answered).
+    extendedExecution::Stopwatch watch;
 };
 
 std::mutex gOutMutex;
@@ -222,8 +226,8 @@ int stateOut(const std::string& package, const std::string& request) {
     if (it == gOut.end()) return MEGLER_BACKGROUND_NONE;
     const auto& o = it->second;
     // (A start no answer came to in so long is not to be had: Windows keeps an OpenAsync waiting for a process it cannot start.)
-    if (o->state.load() == MEGLER_BACKGROUND_OPENING && msSince(o->started) > TAKEN_WAIT_MS)
-        failedOut(o, "it did not take the request in " + seconds(TAKEN_WAIT_MS));
+    if (o->state.load() == MEGLER_BACKGROUND_OPENING && o->watch.awakeMs() > TAKEN_WAIT_MS)
+        failedOut(o, "it did not take the request in " + seconds(TAKEN_WAIT_MS) + " of Megler's running");
     return o->state.load();
 }
 
@@ -307,6 +311,27 @@ void finishIn(const std::shared_ptr<Incoming>& in, const std::string& why) {
         }
         if (none && gGeneration.load() == generation) endProcess(format("no connection is left, %.1f s after the last went", LINGER_MS / 1000.0));
     }).detach();
+}
+
+/// BackgroundTaskCancellationReason's name: why Windows ended a connection's task -- a compile's among them, whose asking
+/// Megler went out of sight (ExecutionTimeExceeded, SystemPolicy, ResourceRevocation are Windows's limits on a background
+/// task; extendedBackgroundTaskTime, Package.appxmanifest, is to lift the first).
+const char* cancellationName(BackgroundTaskCancellationReason reason) {
+    switch (int(reason)) {
+    case 0: return "Abort";
+    case 1: return "Terminating";
+    case 2: return "LoggingOff";
+    case 3: return "ServicingUpdate";
+    case 4: return "IdleTask";
+    case 5: return "Uninstall";
+    case 6: return "ConditionLoss";
+    case 7: return "SystemPolicy";
+    case 8: return "QuietHoursEntered";
+    case 9: return "ExecutionTimeExceeded";
+    case 10: return "ResourceRevocation";
+    case 11: return "EnergySaver";
+    default: return "a reason not known here";
+    }
 }
 
 /// Where the app's package started for aotRequest says how its compile went (compileAhead): <shared>\aot\<package>.result,
@@ -444,31 +469,63 @@ void waitForHeadlessEnd(const std::string& package) {
 
 void setCoreStarter(std::function<void()> start) { gCoreStarter = std::move(start); }
 
-std::string compileAhead(const std::string& package) {
+std::string compileAhead(const std::string& package, bool* cutOff) {
+    if (cutOff) *cutOff = false;
     const std::wstring result = aotResultFile(package);
-    files::remove(result);
     const Clock::time_point t = Clock::now();
-    if (!startOut(package, aotRequest)) return "its package could not be started out of sight";
     std::string got, why;
-    int failedFor = 0;
-    for (;;) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-        if (files::read(result, got) && !got.empty()) break;
-        got.clear();
-        const int state = stateOut(package, aotRequest);
-        // (Closed by the other side as its process ends: its result is written first, and read on the next turns.)
-        if (state == MEGLER_BACKGROUND_FAILED || state == MEGLER_BACKGROUND_NONE) {
-            if (++failedFor >= 6) {
-                why = "its process ended without saying how the compile went";
+    /*
+     * A compile Megler was suspended in the middle of, or whose extended execution session Windows took back, or that went
+     * on while Megler was out of sight -- where Windows keeps an app service's task for an asking app that is not in front
+     * for so long -- is cut off, not failed: Subway Surfers' was "let go of, 777.8 s after its start (it had failed)" as the
+     * owner minimized Megler during Update All (0.1.0.947, suspended for 13 minutes). Started again at once, up to
+     * AOT_TRIES in all, where Megler is shown now; else said so (`cutOff`), for a later try (ui/SeparateApps.cpp). Its ten
+     * minutes count the time Megler ran alone.
+     */
+    for (int attempt = 1;; attempt++) {
+        files::remove(result);
+        why.clear();
+        // (The process of the try before, where it still ends, has its end waited for: a start meanwhile would find it ending.)
+        if (attempt > 1) waitForHeadlessEnd(package);
+        const extendedExecution::Stopwatch watch;
+        if (!startOut(package, aotRequest)) return "its package could not be started out of sight";
+        int failedFor = 0;
+        bool hidden = !extendedExecution::visible();
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            if (files::read(result, got) && !got.empty()) break;
+            got.clear();
+            hidden = hidden || !extendedExecution::visible();
+            const int state = stateOut(package, aotRequest);
+            // (Closed by the other side as its process ends: its result is written first, and read on the next turns.)
+            if (state == MEGLER_BACKGROUND_FAILED || state == MEGLER_BACKGROUND_NONE) {
+                if (++failedFor >= 6) {
+                    why = "its process ended without saying how the compile went";
+                    break;
+                }
+            }
+            if (watch.awakeMs() > LONGEST_MS) {
+                why = "it was not over in " + seconds(LONGEST_MS) + " of Megler's running";
                 break;
             }
         }
-        if (msSince(t) > LONGEST_MS) {
-            why = "it was not over in " + seconds(LONGEST_MS);
-            break;
+        endOut(package, aotRequest);
+        if (why.empty()) break;
+        const bool interrupted = watch.interrupted();
+        if (!interrupted && !hidden) break;
+        const std::string how = std::string(interrupted ? "Megler was suspended or its extended execution session taken back" : "Megler was out of sight") +
+                                " during it (" + extendedExecution::duration(watch.totalMs()) + ", " + extendedExecution::duration(watch.awakeMs()) +
+                                " of them running)";
+        if (attempt < AOT_TRIES && extendedExecution::visible()) {
+            shellLog::write("play service: " + package + "'s compile was cut off: " + why + "; " + how + ": started again, try " + std::to_string(attempt + 1) +
+                            " of " + std::to_string(AOT_TRIES));
+            continue;
         }
+        shellLog::write("play service: " + package + "'s compile was cut off: " + why + "; " + how + ": " +
+                        (attempt < AOT_TRIES ? "Megler is out of sight now, and it is tried again once Megler is shown" : "tried " + std::to_string(attempt) + " times"));
+        if (cutOff) *cutOff = true;
+        break;
     }
-    endOut(package, aotRequest);
     if (!why.empty()) {
         shellLog::write("play service: " + package + "'s code was not compiled ahead of time: " + why + ", after " + seconds(msSince(t)));
         return why;
@@ -531,7 +588,7 @@ bool backgroundActivated(IBackgroundTaskInstance const& task) {
                            gHeadless.load() ? "runs with no window" : session::snapshot().state == session::State::running ? "runs" : "does not run yet") +
                     platform::memorySummary());
     task.Canceled([in](IBackgroundTaskInstance const&, BackgroundTaskCancellationReason reason) {
-        finishIn(in, format("Windows canceled the task (BackgroundTaskCancellationReason %d)", int(reason)));
+        finishIn(in, format("Windows canceled the task (BackgroundTaskCancellationReason %d, ", int(reason)) + cancellationName(reason) + ")");
     });
     in->connection.ServiceClosed([in](AppServiceConnection const&, AppServiceClosedEventArgs const& e) {
         finishIn(in, format("the asking app closed the connection (AppServiceClosedStatus %d)", int(e.Status())));

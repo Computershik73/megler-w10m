@@ -72,6 +72,9 @@ std::optional<bool> packageHasMesa(const std::string& androidPackage);
 void updateAll(AppShell& shell);
 /// What is going on, "Updating Instagram (2 of 3): Packing…"; empty when nothing is.
 std::string working();
+/// Megler's window is shown (AppShell::poll): an app's compile ahead of time cut off by Megler's suspension, or while Megler
+/// was out of sight, is taken up again now, where nothing else is going on (playService::compileAhead, cutOff). UI thread.
+void takeUpCutOff(AppShell& shell);
 /// Whether Windows refused an install or an uninstall for access since Megler started, and has done none since: Megler has
 /// not got packageManagement (appPackage::accessDeniedText), and the Library says so once for all its apps.
 bool installsRefused();

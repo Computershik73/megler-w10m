@@ -6,6 +6,7 @@
 #include "library/Library.h"
 #include "player/Session.h"
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #if defined(MEGLER_XBOX)
 #include "shell/DevicePortal.h"
 #endif
@@ -940,9 +941,10 @@ struct __declspec(novtable) IInstallOperation : ::IInspectable {
 bool waitInstallation(void* raw, bool removing, const std::function<void(const std::string&)>& progress, std::string& said) {
     const winrt::Windows::Foundation::IInspectable operation{raw, winrt::take_ownership_from_abi};
     const auto info = operation.as<winrt::Windows::Foundation::IAsyncInfo>();
-    const auto began = std::chrono::steady_clock::now();
+    // (Twenty minutes of Megler's running: Windows installs on while Megler is suspended, and its answer is there at the resume.)
+    const extendedExecution::Stopwatch began;
     while (info.Status() == winrt::Windows::Foundation::AsyncStatus::Started) {
-        if (std::chrono::steady_clock::now() - began > std::chrono::minutes(20)) {
+        if (began.awakeMs() > 20 * 60000) {
             said = "it did not finish in 20 minutes";
             return false;
         }
@@ -2793,6 +2795,8 @@ InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& cer
         Updating() { gSelfUpdating = true; }
         ~Updating() { gSelfUpdating = false; }
     } updating;
+    // And Megler's own work meanwhile (shell/ExtendedExecution.h): kept running, minimized, until Windows closes it to replace it.
+    extendedExecution::Work work("Megler's own update to " + version + " " + from);
     /*
      * Windows's deployment engine reads the package where it lies (installWithPackageManager). The phone's Device Portal,
      * which was asked where the engine refused until 2026-11-07, was sent it from Megler's memory: a phone of 1 GB lets an
