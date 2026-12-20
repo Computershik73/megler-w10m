@@ -56,6 +56,14 @@ void KeyboardHost::writeClipboard(void* user, const uint16_t* text, int length) 
             Clipboard::SetContent(data);
         } catch (const winrt::hresult_error&) {
             shellLog::write("clipboard: Windows refused the write");
+            return;
+        }
+        // SetContent alone leaves the text in this process's DataPackage: once Megler closes (Back out of the app on a
+        // phone, or the window closed) Windows' clipboard is empty again. Flush hands the text to Windows itself.
+        try {
+            Clipboard::Flush();
+        } catch (const winrt::hresult_error&) {
+            shellLog::write("clipboard: Windows kept the text only while Megler runs (Flush refused)");
         }
     });
 }
