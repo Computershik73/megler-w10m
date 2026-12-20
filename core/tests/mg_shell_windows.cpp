@@ -65,6 +65,11 @@
 //   - an app's own package that ends to be started again where Windows restarts no package (shell/Relaunch.h): the file its
 //     process holds while it ends, unshared, and Megler's wait for its end -- not over while the file is held, over at once
 //     when it is let go of (as at the process's end), the file removed then -- and names that are no package's refused.
+//   - Windows' volume, which Android's media volume is (player/WindowsVolume.cpp): the phone's volumes read from the bytes
+//     of the state its audio policy service publishes (a Lumia 650's), and state that is not volumes refused; which volume
+//     is followed where -- a phone's Media + apps volume, never a phone's endpoint volume (the call's, which refuses every
+//     change), a PC's endpoint volume --; Android's 15 steps of a level; and this PC's own endpoint volume asked once
+//     through ActivateAudioInterfaceAsync, nothing set (a desktop process's answer, not an app container's);
 //   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
 //     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
 //     with their long runs of hex or base64 taken out.
@@ -80,6 +85,7 @@
 #include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/WindowsVolume.h"
 #include "shell/AfterUpdate.h"
 #include "shell/AppPackage.h"
 #include "shell/BundledApks.h"
@@ -135,6 +141,7 @@ namespace platform {
 const std::wstring& localStateDirectory() { return gLocal; }
 const std::wstring& installDirectory() { return gInstall; }
 std::string packageVersion() { return "0.1.0.0"; }
+bool isMobile() { return false; }
 } // namespace platform
 
 namespace appPackage {
@@ -2682,6 +2689,67 @@ void testRelaunch(const std::wstring& root) {
     check(relaunch::hold(L"", "com.viber.voip") == nullptr && relaunch::hold(shared, "a\\b") == nullptr, "relaunch: no file is held for no shared folder or no package");
 }
 
+/*
+ * Windows' volume, which Android's media volume is (player/WindowsVolume.h). The phone's volumes come as its audio policy
+ * service publishes them, 32 bytes: three floats -- the ringer's and notifications', the call's, Media + apps' -- and a
+ * word; anything else is not taken for them. A phone follows its Media + apps volume, never its endpoint volume, which
+ * there is the call's and refuses every change; a PC its default output's endpoint volume. Then this PC's endpoint volume,
+ * asked once, nothing set.
+ */
+void testWindowsVolume() {
+    namespace wv = windowsVolume;
+    printf("Windows' volume, Android's media volume (player/WindowsVolume.h)\n");
+    uint8_t state[32] = {};
+    const float three[3] = {0.53f, 0.6f, 0.73f};
+    memcpy(state, three, sizeof(three));
+    state[16] = 1;
+    const wv::PhoneVolumes v = wv::decodePhone(state, sizeof(state));
+    check(v.valid && v.ringer == 0.53f && v.call == 0.6f && v.media == 0.73f && v.context == 1,
+          format("the phone's volumes read: ringer %.2f, call %.2f, Media + apps %.2f, word %u", double(v.ringer), double(v.call), double(v.media), unsigned(v.context)));
+    check(!wv::decodePhone(state, 31).valid && !wv::decodePhone(state, 64).valid && !wv::decodePhone(nullptr, 32).valid,
+          "state of another size, or none: not the phone's volumes");
+    const float odd[3] = {0.5f, std::nanf(""), 0.5f}, over[3] = {0.5f, 0.5f, 2.0f}, edge[3] = {1.0005f, -0.0005f, 0.25f};
+    memcpy(state, odd, sizeof(odd));
+    check(!wv::decodePhone(state, sizeof(state)).valid, "a volume that is no number: not the phone's volumes");
+    memcpy(state, over, sizeof(over));
+    check(!wv::decodePhone(state, sizeof(state)).valid, "a volume of 2: not the phone's volumes");
+    memcpy(state, edge, sizeof(edge));
+    const wv::PhoneVolumes n = wv::decodePhone(state, sizeof(state));
+    check(n.valid && n.ringer == 1 && n.call == 0 && n.media == 0.25f, "a hair over 1 or under 0 (the float's rounding): 1 and 0");
+
+    check(wv::choose(true, true, true) == wv::Source::phone && wv::choose(true, false, true) == wv::Source::phone,
+          "a phone whose volumes read: its Media + apps volume followed");
+    check(wv::choose(true, true, false) == wv::Source::none && wv::choose(true, false, false) == wv::Source::none,
+          "a phone whose volumes do not read: nothing followed, not its endpoint volume (the call's) even where it reads");
+    check(wv::choose(false, true, false) == wv::Source::endpoint && wv::choose(false, true, true) == wv::Source::endpoint,
+          "a PC: its default output's endpoint volume");
+    check(wv::choose(false, false, true) == wv::Source::none && wv::choose(false, false, false) == wv::Source::none,
+          "a PC whose endpoint volume is refused: nothing followed");
+
+    check(wv::step(0) == 0 && wv::step(-1) == 0 && wv::step(std::nanf("")) == 0 && wv::step(1) == 15 && wv::step(1.5f) == 15,
+          "Android's steps: silence and below 0; the highest and above");
+    check(wv::step(0.4f) == 6 && wv::step(0.6f) == 9 && wv::step(0.8f) == 12 && wv::step(0.5f) == 8 && wv::step(0.94f) == 14 && wv::step(0.03f) == 0 &&
+              wv::step(0.04f) == 1,
+          format("Android's steps between: 0.4 %d, 0.6 %d, 0.8 %d, 0.5 %d, 0.94 %d, 0.03 %d, 0.04 %d", wv::step(0.4f), wv::step(0.6f), wv::step(0.8f),
+                 wv::step(0.5f), wv::step(0.94f), wv::step(0.03f), wv::step(0.04f)));
+    wv::Reading a, b;
+    b.level = 0.5f;
+    b.muted = true;
+    check(a == b, "not followed is not followed, whatever else it says");
+    a.followed = b.followed = true;
+    check(a != b, "followed: the level and the mute count");
+    b.level = 0;
+    b.muted = false;
+    check(a == b, "... the same again is no news");
+
+    const ULONGLONG began = GetTickCount64();
+    const std::vector<std::string> lines = wv::probeEndpoint();
+    const ULONGLONG took = GetTickCount64() - began;
+    for (const std::string& line : lines) printf("    %s\n", line.c_str());
+    check(!lines.empty() && (lines[0].rfind("activation ", 0) == 0 || lines[0].rfind("no default output", 0) == 0) && took < 15000,
+          format("this PC's endpoint volume asked, nothing set, in %llu ms", took));
+}
+
 void testNetwork() {
     using networkState::Profile;
     auto profile = [](int level, bool wlan, bool wwan, int cost) {
@@ -2789,6 +2857,7 @@ int wmain(int argc, wchar_t** argv) {
     testScreenSaver();
     testAfterUpdate();
     testExtendedExecution();
+    testWindowsVolume();
     testNetwork();
     testRelaunch(root);
     testTpmHello();

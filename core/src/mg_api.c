@@ -489,6 +489,21 @@ void megler_set_audio_output(int type, const char *name)
             now.type, now.id);
 }
 
+void megler_set_media_volume(float level, bool muted, bool settable)
+{
+    /* (The first forty changes are said: a volume key held down is a change every few hundred milliseconds.) */
+    static volatile i32 said;
+    mg_media_volume now;
+    if (!mg_media_volume_set(level, muted, settable)) return;
+    mg_media_volume_read(&now);
+    if (mg_atomic_add(&said, 1) > 40) return;
+    if (!now.followed)
+        mg_info("audio: Windows' volume is not followed here: Android's media volume is each app's own");
+    else
+        mg_info("audio: Windows' volume, Android's media volume: %.3f%s, %s by an app", (double)now.level, now.muted ? ", muted" : "",
+                now.settable ? "may be set" : "not to be set");
+}
+
 void megler_set_battery(const megler_battery *now)
 {
     mg_battery b;

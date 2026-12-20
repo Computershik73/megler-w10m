@@ -421,12 +421,20 @@ typedef struct megler_window_host {
  *           MEGLER_AUDIO_ROUTE_SPEAKER on speaker (setSpeakerphoneOn, setCommunicationDevice). Called on the app's threads
  *           when it changes. May be left NULL.
  */
+/*
+ *   volume  an app set Android's media volume (AudioManager.setStreamVolume or adjustStreamVolume: a video player's swipe,
+ *           Android's Settings' slider), which is Windows' (megler_set_media_volume): Windows' volume to `level`, 0 to 1
+ *           as Windows' own slider has it, and `mute` 1 muted, 0 unmuted, -1 left as it is. Asked only while
+ *           megler_set_media_volume said Windows lets it be set. True when Windows took it; Windows' word of the change
+ *           comes back through megler_set_media_volume as any other. Called on the app's threads. May be left NULL.
+ */
 enum { MEGLER_AUDIO_ROUTE_DEFAULT = 0, MEGLER_AUDIO_ROUTE_EARPIECE = 1, MEGLER_AUDIO_ROUTE_SPEAKER = 2 };
 typedef struct megler_audio_host {
     void *user;
     bool (MEGLER_CB *open)(void *user, int rate);
     void (MEGLER_CB *write)(void *user, const int16_t *samples, int frames);
     void (MEGLER_CB *route)(void *user, int route);
+    bool (MEGLER_CB *volume)(void *user, float level, int mute);
 } megler_audio_host;
 
 /*
@@ -450,6 +458,19 @@ enum {
     MEGLER_AUDIO_OUT_USB_HEADSET = 22,     /* TYPE_USB_HEADSET */
 };
 MEGLER_API void megler_set_audio_output(int type, const char *name);
+
+/*
+ * Windows' volume, which is Android's media volume: what an app reads (AudioManager.getStreamVolume of STREAM_MUSIC and of
+ * the streams Android keeps with it, the speech's and accessibility's), what its controls show, and what an app sets
+ * (megler_audio_host.volume). `level` is where Windows' volume stands, 0 to 1 as Windows' own slider shows it -- a PC's
+ * default output's master volume, the phone's Media + apps volume; `muted` whether Windows has it muted; `settable` whether
+ * Windows lets an app set it. A `level` below 0: Windows' volume cannot be followed here, and Android's media volume is
+ * then each app's own, at its highest as the app starts and kept by no other. Any thread, any time, also before an app
+ * starts; until it is said, not followed. The same again is no news; each change is told to the app as Android tells it
+ * (VOLUME_CHANGED_ACTION, its media sessions' controllers), and the media streams are no quieter in the app's own mixer than
+ * Windows has them, so that the volume is not taken off twice.
+ */
+MEGLER_API void megler_set_media_volume(float level, bool muted, bool settable);
 
 /*
  * Films. An app that plays a video file hands it to Android's decoders; here

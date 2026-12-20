@@ -989,14 +989,14 @@ elif [ "$MODE" = win ]; then
              "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
              "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/app/Megler/shell/HttpRange.cpp")" "$(w "$ROOT/app/Megler/shell/OwnDelta.cpp")"
-             "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
+             "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj" "$OUT/shelltext"
   # (Megler's texts, which these files say theirs through: tools/strings-gen.py, docs/I18N.md. It writes the header only
   # when its contents change, so that what includes it is not compiled again for nothing.)
   python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/shellobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" -- "${SHELL_SRC[@]}"
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   echo "compiled $COMPILED files (the others' objects were up to date)"
@@ -1030,7 +1030,7 @@ elif [ "$MODE" = win ]; then
       [ -f "$OUT/mg-dl-$src.dll" ] || { echo "mg-dl-$src.dll was not made" >&2; exit 1; }
     done
   fi
-  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib || exit 1
+  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib mmdevapi.lib || exit 1
   echo "built $OUT/mg_shell_tests.exe"
   fi
   if [ "$RUN" = 1 ]; then

@@ -39,6 +39,8 @@ public final class MediaSession {
 
     /** The active sessions, the one made active last at the end: it is the one the phone hears from and sends keys to. */
     private static final java.util.ArrayList<MediaSession> sActive = new java.util.ArrayList<>();
+    /** Every session of the process not released, active or not (meglerVolumeChanged): its own lock. */
+    private static final java.util.WeakHashMap<MediaSession, Boolean> sAll = new java.util.WeakHashMap<>();
     private final String mTag, mPackageName;
     private final android.os.Bundle mSessionInfo;
     private final Token mToken;
@@ -81,6 +83,7 @@ public final class MediaSession {
         mSessionInfo = sessionInfo == null ? null : new android.os.Bundle(sessionInfo);
         mToken = new Token(android.os.Process.myUid(), new ControllerBinder(this));
         mController = new MediaController(context, mToken);
+        synchronized (sAll) { sAll.put(this, Boolean.TRUE); }
     }
     protected void finalize() {}
     /** The package of the controller whose call the callback is in, null outside of one. */
@@ -104,6 +107,24 @@ public final class MediaSession {
     }
     public android.media.session.MediaSession.Token getSessionToken() { return mToken; }
     public boolean isActive() { return mActive; }
+    /**
+     * The phone's volume of a stream moved (android.media.AudioManager: Windows' volume, which the media streams' is, or an
+     * app that set it): the controllers of each local session that plays on that volume, active or not, hear where it stands
+     * now, through onAudioInfoChanged, so that a player's own volume bar follows the phone's keys.
+     */
+    public static void meglerVolumeChanged(int stream) {
+        java.util.ArrayList<MediaSession> sessions;
+        synchronized (sAll) { sessions = new java.util.ArrayList<>(sAll.keySet()); }
+        for (MediaSession s : sessions) {
+            if (s.mVolumeProvider != null || s.mReleased) continue;
+            int own = s.volumeStream();
+            boolean media = stream == android.media.AudioManager.STREAM_MUSIC || stream == android.media.AudioManager.STREAM_TTS
+                    || stream == android.media.AudioManager.STREAM_ACCESSIBILITY;
+            boolean ownMedia = own == android.media.AudioManager.STREAM_MUSIC || own == android.media.AudioManager.STREAM_TTS
+                    || own == android.media.AudioManager.STREAM_ACCESSIBILITY;
+            if (own == stream || (media && ownMedia)) s.tellControllers(MediaController.MSG_UPDATE_VOLUME, s.playbackInfo(), null);
+        }
+    }
     /** A remote session's volume changed (its VolumeProvider says so itself, too): the controllers hear the new one. */
     public void notifyRemoteVolumeChanged(android.media.VolumeProvider provider) {
         if (provider == null || provider != mVolumeProvider) return;
@@ -115,6 +136,7 @@ public final class MediaSession {
         setCallback(null);
         if (mReleased) return;
         mReleased = true;
+        synchronized (sAll) { sAll.remove(this); }
         tellControllers(MediaController.MSG_DESTROYED, null, null);
     }
     public void sendSessionEvent(java.lang.String event, android.os.Bundle extras) {

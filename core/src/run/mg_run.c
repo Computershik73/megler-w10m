@@ -217,6 +217,44 @@ bool mg_audio_output_set(int type, const char *name)
 
 u32 mg_audio_output_changes(void) { return (u32)g_audio_output_changes; }
 
+/* ------------------------------------------------- Windows' volume (mg_run.h) */
+
+static mg_media_volume g_media_volume;
+static volatile i32 g_media_volume_changes;
+static mg_lock g_media_volume_lock = MG_LOCK_INIT;
+
+void mg_media_volume_read(mg_media_volume *out)
+{
+    mg_lock_acquire(&g_media_volume_lock);
+    *out = g_media_volume;
+    mg_lock_release(&g_media_volume_lock);
+}
+
+bool mg_media_volume_set(float level, bool muted, bool settable)
+{
+    mg_media_volume now;
+    bool changed;
+    memset(&now, 0, sizeof(now));
+    /* (NaN is no level either: not followed.) */
+    now.followed = level >= 0;
+    if (now.followed) {
+        now.level = level > 1 ? 1 : level;
+        now.muted = muted;
+        now.settable = settable;
+    }
+    mg_lock_acquire(&g_media_volume_lock);
+    changed = now.followed != g_media_volume.followed || now.level != g_media_volume.level || now.muted != g_media_volume.muted ||
+              now.settable != g_media_volume.settable;
+    if (changed) {
+        g_media_volume = now;
+        mg_atomic_add(&g_media_volume_changes, 1);
+    }
+    mg_lock_release(&g_media_volume_lock);
+    return changed;
+}
+
+u32 mg_media_volume_changes(void) { return (u32)g_media_volume_changes; }
+
 /* ----------------------------------------------------- the SIM (mg_run.h) */
 
 static mg_cellular g_cellular;

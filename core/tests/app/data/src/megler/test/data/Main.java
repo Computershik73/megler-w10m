@@ -3139,6 +3139,7 @@ public class Main extends Activity {
         spellCheckers();
         phoneSettingsStore();
         streamVolumes();
+        mediaVolumes();
         lockSettings();
         keystore();
         spinnerEntries();
@@ -16380,53 +16381,127 @@ public class Main extends Activity {
     }
 
     /*
-     * The streams' volumes, the phone's for every app (AudioManager over the shared store): the maximum until set, any app's
-     * setStreamVolume kept for every app (and read in Settings.System, as Android's audio service writes it there), the
-     * maximum taking the setting out again; volumes are not fixed.
+     * The streams' volumes. The media streams' (music, speech, accessibility) is Windows' volume (megler_set_media_volume),
+     * which the C side moves later (mediaVolumes); here, the shell having said none yet, it is the app's own: the highest at
+     * first, set by the app for itself and kept for no other app, muted and unmuted by the app (read as 0 while it is muted,
+     * Android's convention; its volume kept under the mute), one volume for the three streams. A media volume an older Megler
+     * kept for every app (volume_music 5, which the test's C side puts in the store before the run) is taken out as the
+     * process first reads the media volume, and used no more. The other streams' volumes are the phone's for every app (the shared
+     * store): the maximum until set, any app's setStreamVolume kept for every app (and read in Settings.System, as Android's
+     * audio service writes it there), the maximum taking the setting out again; a 0 an older Megler kept without its mark
+     * taken out as it is read, one the app sets now kept. Volumes are not fixed.
      */
     private void streamVolumes() {
         step("stream-volumes", () -> {
             android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             Class<?> defaults = Class.forName("megler.Defaults");
-            java.lang.reflect.Method get = defaults.getMethod("get", String.class);
-            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM), before = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
-            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, 4, 0);
-            int alarm = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+            java.lang.reflect.Method get = defaults.getMethod("get", String.class), set = defaults.getMethod("set", String.class, String.class);
+            int alarmStream = android.media.AudioManager.STREAM_ALARM;
+            int max = am.getStreamMaxVolume(alarmStream), before = am.getStreamVolume(alarmStream);
+            am.setStreamVolume(alarmStream, 4, 0);
+            int alarm = am.getStreamVolume(alarmStream);
             Object kept = get.invoke(null, "volume_alarm");
             int read = android.provider.Settings.System.getInt(getContentResolver(), "volume_alarm", -1);
-            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, max, 0);
+            am.setStreamVolume(alarmStream, max, 0);
             Object after = get.invoke(null, "volume_alarm");
+            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's alarm at its highest again.
+            // One the app sets now stays 0, read again and again, and goes with the next volume set.
+            set.invoke(null, "volume_alarm", "0");
+            int legacy = am.getStreamVolume(alarmStream);
+            Object legacyKept = get.invoke(null, "volume_alarm");
+            am.setStreamVolume(alarmStream, 0, 0);
+            int zero = am.getStreamVolume(alarmStream), zeroAgain = am.getStreamVolume(alarmStream);
+            Object zeroKept = get.invoke(null, "volume_alarm"), mark = get.invoke(null, "megler.zero.volume_alarm");
+            am.setStreamVolume(alarmStream, max, 0);
+            Object markAfter = get.invoke(null, "megler.zero.volume_alarm"), alarmAfter = get.invoke(null, "volume_alarm");
+            boolean alarmZero = legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
+                    && markAfter == null && alarmAfter == null;
+            // The media volume, the app's own.
+            int music = android.media.AudioManager.STREAM_MUSIC, tts = 9; /* STREAM_TTS, hidden in the SDK */
+            int mediaBefore = am.getStreamVolume(music);
+            Object olderKept = get.invoke(null, "volume_music");
+            am.setStreamVolume(music, 6, 0);
+            int six = am.getStreamVolume(music), speech = am.getStreamVolume(tts);
+            Object ownKept = get.invoke(null, "volume_music");
             // Muted and unmuted, its volume kept under the mute, as Android's audio service has it: ADJUST_MUTE set every app's
             // volume to 0, and ADJUST_UNMUTE gave nothing back.
-            int music = android.media.AudioManager.STREAM_MUSIC;
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_MUTE, 0);
-            boolean muted = am.isStreamMute(music);
-            int under = am.getStreamVolume(music);
-            Object keptUnder = get.invoke(null, "volume_music");
+            boolean muted = am.isStreamMute(music) && am.isStreamMute(tts);
+            // (getLastAudibleStreamVolume is hidden in the SDK: by reflection)
+            int under = am.getStreamVolume(music), audible = (Integer) android.media.AudioManager.class.getMethod("getLastAudibleStreamVolume", int.class).invoke(am, music);
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_UNMUTE, 0);
-            boolean unmuted = !am.isStreamMute(music);
+            boolean unmuted = !am.isStreamMute(music) && am.getStreamVolume(music) == 6;
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
             boolean toggled = am.isStreamMute(music);
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
             toggled &= !am.isStreamMute(music);
-            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's music at its highest again.
-            // One the app sets now stays 0, read again and again, and goes with the next volume set.
-            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
-            set.invoke(null, "volume_music", "0");
-            int legacy = am.getStreamVolume(music);
-            Object legacyKept = get.invoke(null, "volume_music");
-            am.setStreamVolume(music, 0, 0);
-            int zero = am.getStreamVolume(music), zeroAgain = am.getStreamVolume(music);
-            Object zeroKept = get.invoke(null, "volume_music"), mark = get.invoke(null, "megler.zero.volume_music");
-            am.setStreamVolume(music, 15, 0);
-            Object markAfter = get.invoke(null, "megler.zero.volume_music"), musicAfter = get.invoke(null, "volume_music");
-            toggled &= legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
-                    && markAfter == null && musicAfter == null;
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_RAISE, 0);
+            int raised = am.getStreamVolume(music);
+            am.setStreamVolume(music, max, 0);
+            int mediaAfter = am.getStreamVolume(music);
             detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed()
-                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled + " legacy " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + musicAfter;
-            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed()
-                    && muted && under == 15 && keptUnder == null && unmuted && toggled;
+                    + ", an older 0 " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + alarmAfter
+                    + "; media " + mediaBefore + " older " + olderKept + ", own " + six + "/" + speech + " kept " + ownKept + ", muted " + muted + " " + under + "/" + audible
+                    + " unmuted " + unmuted + " toggled " + toggled + " raised " + raised + " after " + mediaAfter;
+            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed() && alarmZero
+                    && mediaBefore == 15 && olderKept == null && six == 6 && speech == 6 && ownKept == null && muted && under == 0 && audible == 6
+                    && unmuted && toggled && raised == 7 && mediaAfter == 15;
         });
+    }
+
+    /*
+     * Windows' volume, Android's media volume, which the test's C side moves as the shell would once this says it is ready
+     * (megler_set_media_volume; mg_java_tests.c, media_volume_changes): each VOLUME_CHANGED_ACTION and STREAM_MUTE_CHANGED_ACTION
+     * a line with what AudioManager says then, and a local media session's controller's onAudioInfoChanged a line of its
+     * own. The app answers as an app's own volume control would: Windows' first move, to 6, with a volume of its own, 9;
+     * Windows' mute with a step up; a move to 12 with a volume of 5.
+     */
+    private Object mVolumeSession;
+    private void mediaVolumes() {
+        final android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        final int music = android.media.AudioManager.STREAM_MUSIC;
+        // (Android's names of these broadcasts and their extras are hidden in the SDK: spelt out.)
+        android.content.IntentFilter filter = new android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+        filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                if ("android.media.STREAM_MUTE_CHANGED_ACTION".equals(intent.getAction())) {
+                    boolean muted = intent.getBooleanExtra("android.media.EXTRA_STREAM_VOLUME_MUTED", false);
+                    Log.i("DataTest", "volume-muted stream=" + stream + " muted=" + muted + " now=" + am.getStreamVolume(music) + where);
+                    if (stream == music && muted) {
+                        am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_RAISE, 0);
+                        Log.i("DataTest", "volume-raised now=" + am.getStreamVolume(music) + " muted=" + am.isStreamMute(music));
+                    }
+                    return;
+                }
+                int value = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+                int prev = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+                Log.i("DataTest", "volume-changed stream=" + stream + " value=" + value + " prev=" + prev + " alias="
+                                  + intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE_ALIAS", -1) + " now=" + am.getStreamVolume(music) + where);
+                if (stream != music) return;
+                if (value == 6 && prev == 15) {
+                    am.setStreamVolume(music, 9, 0);
+                    Log.i("DataTest", "volume-set 9 now=" + am.getStreamVolume(music));
+                } else if (value == 12) {
+                    am.setStreamVolume(music, 5, 0);
+                    Log.i("DataTest", "volume-set 5 now=" + am.getStreamVolume(music));
+                }
+            }
+        }, filter);
+        // (Kept by the activity, as an app's player keeps its session: one nobody holds is collected, and its controllers with it.)
+        final android.media.session.MediaSession session = new android.media.session.MediaSession(this, "media-volume");
+        mVolumeSession = session;
+        session.getController().registerCallback(new android.media.session.MediaController.Callback() {
+            @Override
+            public void onAudioInfoChanged(android.media.session.MediaController.PlaybackInfo info) {
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                Log.i("DataTest", "volume-info " + info.getCurrentVolume() + "/" + info.getMaxVolume() + where);
+            }
+        }, new android.os.Handler(android.os.Looper.getMainLooper()));
+        Log.i("DataTest", "volume-ready now=" + am.getStreamVolume(music) + " fixed=" + am.isVolumeFixed());
     }
 
     /*

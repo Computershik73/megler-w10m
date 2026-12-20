@@ -136,6 +136,19 @@ public final class PhoneSettings {
         }
     }
 
+    /**
+     * Android's Settings moved the media volume where Windows lets no app set it (a phone: android.media.AudioManager): the
+     * user told once that the phone's volume keys set it -- the slider lowers Settings' own sound alone.
+     */
+    public static void mediaVolumeRefused() {
+        synchronized (PhoneSettings.class) {
+            if (sMediaVolumeSaid) return;
+            sMediaVolumeSaid = true;
+        }
+        say(ContextImpl.app(), "Windows keeps the phone's media volume: set it with the phone's volume keys.");
+    }
+    private static boolean sMediaVolumeSaid;
+
     /** AlarmManager.setTime or setTimeZone, which Windows keeps to itself: the user told, nothing changed. */
     public static void clockRefused(String what) {
         android.util.Log.w("Megler", "the phone's " + what + " is Windows' own, which an app may not set: not changed");
