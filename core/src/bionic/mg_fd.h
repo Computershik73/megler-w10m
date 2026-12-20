@@ -110,6 +110,8 @@ i64 mg_fd_shm_size(int fd);
 bool mg_fd_shm_zero(int fd);
 /* Whether it is shared memory named `name` (ashmem's name, ASHMEM_SET_NAME or ashmem_create_region's). */
 bool mg_fd_shm_named(int fd, const char *name);
+/* Its name, malloc'd; NULL for a descriptor that is not shared memory, or one of no name. */
+char *mg_fd_shm_name(int fd);
 
 /* A descriptor whose object another module implements. Each call may be NULL. */
 typedef struct mg_fd_ops {

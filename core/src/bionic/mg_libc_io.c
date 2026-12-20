@@ -5763,6 +5763,14 @@ bool mg_fd_shm_named(int fd, const char *name)
     return r;
 }
 
+char *mg_fd_shm_name(int fd)
+{
+    gobj *o = fd_get(fd);
+    char *name = o && o->type == OBJ_MEM && o->shm && o->path && !strncmp(o->path, "/dev/ashmem/", 12) && o->path[12] ? mg_strdup(o->path + 12) : NULL;
+    if (o) fd_put(o);
+    return name;
+}
+
 i64 mg_fd_shm_size(int fd)
 {
     gobj *o = fd_get(fd);
