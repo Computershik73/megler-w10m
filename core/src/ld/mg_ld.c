@@ -1350,7 +1350,7 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
     return n;
 }
 
-static __thread u64 t_map_steps[6];
+static MG_THREAD_LOCAL u64 t_map_steps[6];
 
 static mg_lib *map_library(const char *name, const lib_source *src)
 {
