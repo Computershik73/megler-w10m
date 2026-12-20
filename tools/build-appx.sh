@@ -80,7 +80,8 @@
 #              tools/build-framework.sh builds in the folder `android`): what
 #              a phone needs to show a Java app's picture. The library offers
 #              to add them while it is empty, as it offers the demo.
-#   Xbox uses build/gapps/x86_64/GApps-x64-core.zip by default.
+#   Xbox: build/gapps/x86_64/GApps-x64-core.zip where it is there and no --bitgapps is given (Visual Studio's Xbox
+#              configuration passes none); the release's build gives --bitgapps.
 #   --bitgapps ZIP  include the GMS, GSF and Play Store APKs from a locally
 #              supplied BiTGApps archive in bitgapps/; implies --java. The
 #              archive and its extracted APKs are not stored in the repository.
@@ -148,8 +149,10 @@
 #                          nothing is chosen. "mesa": Mesa where nothing is chosen
 #                          (gles-default.txt), and no package without it; "angle":
 #                          ANGLE alone, no Mesa (some 20 MB less, no Graphics setting)
-#   MEGLER_MESA_XBOX    optional folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only)
-#   MEGLER_ARM64_RUNTIME_DLL  overrides build/arm64-probe/Release/megler-arm64-runtime.dll (x64 Desktop and Xbox)
+#   MEGLER_MESA_XBOX    a folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only): Mesa D3D12 goes into the
+#                          package only when this names one -- prebuilt binaries, never in a release's package
+#   MEGLER_ARM64_RUNTIME_DLL  the ARM64 translator's DLL (tools/arm64-translation, x64 Desktop and Xbox): it, the ARM64
+#                          core and its Android root go into the package only when this names one -- never in a release's
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -249,9 +252,8 @@ if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
   [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
   ARM64_RUNTIME_DLL="$(cygpath -u "$MEGLER_ARM64_RUNTIME_DLL")"
   [ -f "$ARM64_RUNTIME_DLL" ] || { echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL" >&2; exit 2; }
-elif [ "$ARCH" = x64 ] && [ -f "$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll" ]; then
-  ARM64_RUNTIME_DLL="$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll"
 fi
+# (Only when asked for: a DLL left in build/arm64-probe by an earlier build is not taken into a package of its own accord.)
 AUTO_MODES=""
 [ "$AUTO_PROBE" = 1 ] && AUTO_MODES="probe"
 [ "$AUTO_SELFTEST" = 1 ] && AUTO_MODES="${AUTO_MODES:+$AUTO_MODES,}selftest"
@@ -268,9 +270,10 @@ if [ "$AUTO_JAVA" = 1 ] && { [ "$AUTO_SELFTEST" = 1 ] || [ "$AUTO_PLAY" = 1 ]; }
 if [ "$AUTO_JAVA" = 1 ]; then JAVA=1; fi
 # (Windows RT's tablets are 32-bit ARM; the desktop packages of the other processors are Windows.Universal already.)
 if [ "$RT" = 1 ] && [ "$ARCH" != arm ]; then echo "--rt goes with arm: desktop Windows on 32-bit ARM" >&2; exit 2; fi
-# For the Xbox, use the local Google Play APKs unless an archive was passed explicitly.
-if [ "$XBOX" = 1 ] && [ -z "$BITGAPPS" ]; then
+# For the Xbox, the local Google Play APKs where they are there and no archive was passed (Visual Studio's Xbox build).
+if [ "$XBOX" = 1 ] && [ -z "$BITGAPPS" ] && [ -f "$ROOT/build/gapps/x86_64/GApps-x64-core.zip" ]; then
   BITGAPPS="$ROOT/build/gapps/x86_64/GApps-x64-core.zip"
+  echo "    Google's apps from $BITGAPPS (no --bitgapps given)"
 fi
 if [ -n "$BITGAPPS" ]; then
   [ -f "$BITGAPPS" ] || { echo "--bitgapps archive not found: $BITGAPPS" >&2; exit 2; }
@@ -1174,10 +1177,10 @@ if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
     *) echo "MEGLER_GLES: \"$MEGLER_GLES\" is neither mesa nor angle" >&2; exit 2 ;;
   esac
 elif [ "$XBOX" = 1 ]; then
-  mesa_xbox="${MEGLER_MESA_XBOX:-$ROOT/build/mesa-xbox/dist}"
-  if [ -n "${MEGLER_MESA_XBOX:-}" ] || [ -d "$mesa_xbox" ]; then
+  # (Only when asked for: prebuilt DLLs of another project's are not taken into a package because a folder is there.)
+  if [ -n "${MEGLER_MESA_XBOX:-}" ]; then
     echo "=== Mesa D3D12 (Xbox experimental) ==="
-    stage_mesa_xbox "$mesa_xbox" || exit 1
+    stage_mesa_xbox "$(cygpath -u "$MEGLER_MESA_XBOX")" || exit 1
   fi
 elif [ -n "${MEGLER_GLES:-}" ]; then
   echo "    (MEGLER_GLES is for Windows 10 Mobile's package)"

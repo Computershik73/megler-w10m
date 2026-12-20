@@ -389,9 +389,11 @@ On this PC, 2026-11-07:
 
 ### Experimental Mesa D3D12
 
-The Xbox x64 layout can carry Mesa-UWP alongside ANGLE. The build looks in
-`build/mesa-xbox/dist`. Set `MEGLER_MESA_XBOX` before starting Visual Studio or
-running `tools/build-appx.sh x64 --xbox --java` to select a different directory.
+The Xbox x64 layout can carry Mesa-UWP alongside ANGLE: only when
+`MEGLER_MESA_XBOX` names the folder of its DLLs (for example
+`build/mesa-xbox/dist`), set before starting Visual Studio or running
+`tools/build-appx.sh x64 --xbox --java`. They are prebuilt binaries, which
+Megler's build does not make, so Megler's release packages leave them out.
 
 Supply `libEGL.dll`, `libGLESv2.dll` and `libgallium_wgl.dll` from the same x64 UWP
 build, with the corresponding notices in `LICENSES/`. The

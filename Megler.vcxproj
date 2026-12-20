@@ -50,6 +50,11 @@
     <MeglerBuildOption Condition="'$(Configuration)' == 'Xbox'">--xbox</MeglerBuildOption>
     <MeglerBuildOption Condition="'$(Configuration)' == 'Windows RT'">--rt</MeglerBuildOption>
     <MeglerBuildEnvironment>MEGLER_BUILD_DIR=$(MeglerOutput)</MeglerBuildEnvironment>
+    <!-- Local development layouts take the separately built ARM64 translator and the prebuilt Mesa-UWP DLLs where they
+         are; tools/build-appx.sh itself (and so a release's package) takes them only when told. -->
+    <MeglerArm64RuntimeDll Condition="'$(MeglerArm64RuntimeDll)' == '' and Exists('$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll')">$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll</MeglerArm64RuntimeDll>
+    <MeglerMesaXbox Condition="'$(MeglerMesaXbox)' == '' and '$(MEGLER_MESA_XBOX)' == '' and Exists('$(MSBuildProjectDirectory)\build\mesa-xbox\dist')">$(MSBuildProjectDirectory)\build\mesa-xbox\dist</MeglerMesaXbox>
+    <MeglerBuildEnvironment Condition="'$(MeglerMesaXbox)' != '' and '$(Configuration)' == 'Xbox'">$(MeglerBuildEnvironment);MEGLER_MESA_XBOX=$(MeglerMesaXbox)</MeglerBuildEnvironment>
     <MeglerBuildEnvironment Condition="'$(MeglerArm64RuntimeDll)' != '' and '$(Platform)' == 'x64'">$(MeglerBuildEnvironment);MEGLER_ARM64_RUNTIME_DLL=$(MeglerArm64RuntimeDll)</MeglerBuildEnvironment>
     <MeglerBuildEnvironment Condition="'$(Configuration)' == 'Windows 10 Mobile'">$(MeglerBuildEnvironment);MEGLER_SDK_VERSION=$(WindowsTargetPlatformVersion);MEGLER_SDK_LIB=$(WindowsTargetPlatformVersion)</MeglerBuildEnvironment>
     <OutDir>$(MeglerOutput)\link\</OutDir>
