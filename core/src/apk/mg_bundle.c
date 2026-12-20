@@ -407,11 +407,10 @@ static int standalone_score(const item *it)
         && (MG_ARCH_X86_64 || !strstr(it->e->name, "x86_64"));
 #endif
     if (it->kind != K_STANDALONE) return 0;
-    if (ours) return 4;
-    if (strstr(it->e->name, "universal")) return 3;
-    if (mg_arm64_translation_available() &&
-        (strstr(it->e->name, "arm64-v8a") || strstr(it->e->name, "arm64_v8a"))) return 2;
-    return 1;
+    /* (Ours before a universal one, a universal one of ours first, as ever; then, with the ARM64 translator in the package,
+     * an arm64-v8a one before the rest.) */
+    return 1 + (ours ? 4 : 0) + (strstr(it->e->name, "universal") ? 2 : 0) +
+           (mg_arm64_translation_available() && (strstr(it->e->name, "arm64-v8a") || strstr(it->e->name, "arm64_v8a")) ? 1 : 0);
 }
 
 /*
