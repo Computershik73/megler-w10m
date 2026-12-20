@@ -96,16 +96,22 @@ void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user)
     g_linking_hook = fn;
 }
 
+/* (The loading thread lifted above the app's others while it loads, mg_thread_lift_begin: QNX's turns.) */
+static int g_load_lift = -1;
+
 static void load_lock(void)
 {
     u32 me = mg_thread_self_id();
+    int lift;
     if (g_load_owner == me) {
         g_load_depth++;
         return;
     }
+    lift = mg_thread_lift_begin();
     mg_lock_acquire(&g_load_lock);
     g_load_owner = me;
     g_load_depth = 1;
+    g_load_lift = lift;
 }
 
 static void note_code_range(const u8 *map, size_t size);
@@ -113,8 +119,11 @@ static void note_code_range(const u8 *map, size_t size);
 static void load_unlock(void)
 {
     if (--g_load_depth == 0) {
+        int lift = g_load_lift;
+        g_load_lift = -1;
         g_load_owner = 0;
         mg_lock_release(&g_load_lock);
+        mg_thread_lift_end(lift);
     }
 }
 
@@ -1341,6 +1350,8 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
     return n;
 }
 
+static __thread u64 t_map_steps[6];
+
 static mg_lib *map_library(const char *name, const lib_source *src)
 {
     ElfW(Ehdr) ehdr;
@@ -1412,7 +1423,9 @@ static mg_lib *map_library(const char *name, const lib_source *src)
     lib->vmax = vmax;
     lib->phnum = (int)phnum;
     lib->phdr = ph;
+    t_map_steps[0] = mg_time_monotonic_ns();
     read_code_sections(lib, src, eh);
+    t_map_steps[1] = mg_time_monotonic_ns();
 
     /*
      * One reservation: [island] image [island]. A Thumb branch reaches 16 MB,
@@ -1505,6 +1518,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         lib->island_size[1] = isl;
     }
 
+    t_map_steps[2] = mg_time_monotonic_ns();
     for (i = 0; i < lib->phnum; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
         mg_addr lo, hi;
@@ -1547,6 +1561,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         committed += hi - lo;
     }
     if (text && !mg_ld_text_fill_own(lib, src)) goto bad;
+    t_map_steps[3] = mg_time_monotonic_ns();
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
     if (!parse_dynamic(lib)) goto bad;
@@ -1559,6 +1574,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) goto bad;
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
     }
+    t_map_steps[4] = mg_time_monotonic_ns();
     /* (A placed image is in the app's own mapping, a reservation of no access to it, which mg_mmap_usage does not count.) */
     lib->committed = committed;
     mg_lock_acquire(&g_lock);
@@ -1714,14 +1730,37 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
 }
 
 /* A library loaded, whatever its name: load_lib's, and the system's libc.so's (system_libc). */
+/*
+ * A load of half a second or more, said step by step (the loader's lock waited for, the file found, mapped, what it needs,
+ * relocated and patched, sealed): Google Play services' libraries took 1.4 to 5.4 s each to load in Play Store's process on
+ * the BlackBerry Leap, a 72 KB one among them, on the way to Play Store's first request.
+ */
+static void say_slow_steps(const char *name, const u64 *t, int n)
+{
+    static const char *const k[] = { "the loader's lock", "the file found", "mapped", "what it needs", "relocated and patched", "sealed" };
+    char line[400];
+    size_t at = 0;
+    int i;
+    if (t[n - 1] - t[0] < 500000000ull) return;
+    for (i = 1; i < n && at < sizeof(line); i++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
+    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u",
+            name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
+            (unsigned)((t_map_steps[2] - t_map_steps[1]) / 1000000u), (unsigned)((t_map_steps[3] - t_map_steps[2]) / 1000000u),
+            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
+}
+
 static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
     lib_source src;
     bool owned = false, found;
     int i;
+    u64 steps[7];
     name = base_name(name);
+    steps[0] = mg_time_monotonic_ns();
     load_lock();
+    steps[1] = mg_time_monotonic_ns();
     lib = find_lib(name, runtime);
     if (lib) {
         load_unlock();
@@ -1740,7 +1779,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         load_unlock();
         return NULL;
     }
+    steps[2] = mg_time_monotonic_ns();
     lib = map_library(name, &src);
+    steps[3] = mg_time_monotonic_ns();
     if (owned) free((void *)src.file);
     close_lib_source(&src);
     /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
@@ -1769,6 +1810,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         lib->needed[i] = load_lib(lib->needed_names[i], runtime, NULL);
         if (!lib->needed[i]) mg_warn("ld: %s needs %s, which did not load", lib->name, lib->needed_names[i]);
     }
+    steps[4] = mg_time_monotonic_ns();
     build_scope(lib);
     for (i = 0; i < lib->phnum; i++) {
         if (lib->phdr[i].p_type == PT_TLS) {
@@ -1794,6 +1836,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         return NULL;
     }
     if (!relocate(lib, 2)) mg_err("ld: %s: an IFUNC relocation failed; the library may not work", lib->name);
+    steps[5] = mg_time_monotonic_ns();
     if (g_load_root == lib) g_load_root = NULL;
     lib->relocated = true;
     mg_tls_ready(lib);
@@ -1802,6 +1845,8 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         load_unlock();
         return NULL;
     }
+    steps[6] = mg_time_monotonic_ns();
+    say_slow_steps(lib->name, steps, 7);
     note_code_range(lib->map, lib->map_size);
     if (lib->placed && lib->island[0]) note_code_range(lib->island[0], lib->island_size[0]);
     /* (In the linker's list once linked and before its constructors run, as bionic adds it.) */
