@@ -1102,21 +1102,25 @@ static u64 heap_footprint(void *env)
 static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
 {
     u32 free0 = 0, largest0 = 0, free1 = 0, largest1 = 0, reserved = 0, committed = 0;
+    char addresses[120];
+    bool said;
     if (mg_atomic_cas(&H.decided, HEAP_OPEN, clamp ? HEAP_CLAMPED : HEAP_CLEARED) != HEAP_OPEN) return false;
     H.footprint = footprint;
-    mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
-    mg_host_address_space(&free1, &largest1, &reserved, &committed);
+    /* (The addresses as they are now and were, where the host says them: Windows does, POSIX's does not.) */
+    addresses[0] = 0;
+    if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
+        snprintf(addresses, sizeof(addresses), ": %u MB of addresses free now, the largest stretch %u (were %u and %u)", (unsigned)free1,
+                 (unsigned)largest1, (unsigned)free0, (unsigned)largest0);
     if (clamp)
-        mg_info("art: the heap clamped to its growth limit, %u MB of its %u (%s; its footprint %u MB): %u MB free now, the largest stretch %u "
-                "(were %u and %u)", (unsigned)H.limit_mb, HEAP_CAPACITY_MB, why, (unsigned)(footprint >> 20), (unsigned)free1, (unsigned)largest1,
-                (unsigned)free0, (unsigned)largest0);
+        mg_info("art: the heap clamped to its growth limit, %u MB of its %u (%s; its footprint %u MB)%s", (unsigned)H.limit_mb, HEAP_CAPACITY_MB, why,
+                (unsigned)(footprint >> 20), addresses);
     else
         mg_info("art: the heap's growth limit cleared (%s): its footprint %u MB came within %u MB of the limit, %u MB; it may grow to %u MB, "
-                "its %u MB past the limit kept reserved (%u MB of addresses free, the largest stretch %u)", why, (unsigned)(footprint >> 20),
-                (unsigned)(HEAP_CLEAR_MARGIN >> 20), (unsigned)H.limit_mb, HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb),
-                (unsigned)free1, (unsigned)largest1);
+                "its %u MB past the limit kept reserved%s", why, (unsigned)(footprint >> 20), (unsigned)(HEAP_CLEAR_MARGIN >> 20), (unsigned)H.limit_mb,
+                HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb), addresses);
     return true;
 }
 
@@ -1130,6 +1134,8 @@ void mg_artvm_heap_bound(bool large_heap)
 {
     void *env = live_env();
     if (!H.limit_mb || !A.on || !env || !heap_methods(env)) return;
+    /* (The flag art-heap-large: as an app with largeHeap, its tail kept for it -- to try Facebook's way with another app.) */
+    if (!large_heap && mg_flag("art-heap-large")) large_heap = true;
     if (!large_heap) {
         heap_decide(env, true, "the app has no largeHeap: as Android clamps it as it binds the app", heap_footprint(env));
         return;
