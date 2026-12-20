@@ -944,7 +944,6 @@ HRESULT WindowHost::presentFrame(const char** notPresented) {
         return hr;
     }
 #if MG_MOBILE_GRAPHICS
-    markShown();
     afterPresent(false, presenting - copying, presented - presenting);
     return hr;
 }
@@ -1463,7 +1462,6 @@ void WindowHost::showBackBuffer() {
         return;
     }
 #if MG_MOBILE_GRAPHICS
-    markShown();
     afterPresent(true, 0, presented - presenting);
 #else
     if (hr == S_OK) {
