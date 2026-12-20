@@ -334,8 +334,6 @@ BUILD="$ROOT/build/appx-$ARCH"
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
 if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
-# RT and Mobile can share BUILD, but their graphics callbacks have different ABIs.
-[ "$RT" = 1 ] && OBJ="$BUILD/obj-rt"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"
 [ "$CLEAN" = 1 ] && rm -rf "$OBJ"
@@ -351,7 +349,6 @@ COMMON=(/nologo /c /O2 /MT /utf-8 /Zi /FS
         /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN
         /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DNDEBUG)
 [ "$ARCH" = arm ] && COMMON+=(/D_ARM_)
-[ "$RT" = 1 ] && COMMON+=(/DMEGLER_WINDOWS_RT=1)
 CXX=(/EHsc /GR /permissive- /Zc:__cplusplus)
 CXXSTD=/std:c++20
 [ "$VS2017" = 1 ] && CXXSTD="/std:c++17 /await /Zm400"
@@ -399,16 +396,20 @@ compile_group() {
   echo "    $(basename "$objdir"): ${#stale[@]} compiled"
 }
 
+# (tools/build-desktop.sh's folders: the Xbox's core is one of its own, with the Xbox's presentation compiled in.)
+DESKTOP_OUT="$ROOT/build/desktop-$ARCH"
+ARM64_CORE_OUT="$ROOT/build/desktop-arm64"
+[ "$XBOX" = 1 ] && DESKTOP_OUT="$ROOT/build/desktop-xbox-$ARCH" && ARM64_CORE_OUT="$ROOT/build/desktop-xbox-arm64"
 if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
   MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
-  [ -f "$ROOT/build/desktop-$ARCH/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
+  [ -f "$DESKTOP_OUT/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
   if [ -n "$ARM64_RUNTIME_DLL" ]; then
     echo "=== ARM64 core for translation ==="
-    bash "$ROOT/tools/build-desktop.sh" arm64 core | sed 's/^/    /'
-    [ -f "$ROOT/build/desktop-arm64/app/megler-core.so" ] || { echo "the ARM64 core's ELF was not built" >&2; exit 1; }
+    MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" arm64 core | sed 's/^/    /'
+    [ -f "$ARM64_CORE_OUT/app/megler-core.so" ] || { echo "the ARM64 core's ELF was not built" >&2; exit 1; }
   fi
 else
 echo "=== zlib ==="
@@ -513,13 +514,17 @@ compile_group "$OBJ/shell" "$SHELL_HEADERS" "${SHELL_FLAGS[@]}" /Yu"pch.h" -- "$
 # A Java app's drawing (player/GfxHost.cpp: Direct2D, DirectWrite, WIC) is plain COM with no WinRT in it and is also
 # built into the core's test program on a PC (tools/build-tests.sh win): the one shell file compiled without the
 # precompiled header, so that it cannot come to lean on what that brings in.
-compile_group "$OBJ/gfx" "$SHELL_HEADERS" "${CXX[@]}" $CXXSTD /W3 "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" -- "$APP/player/GfxHost.cpp"
+# (The Xbox's with MEGLER_XBOX as the rest of its shell: GfxHost.h's window callbacks are the Xbox's there,
+# core/include/megler_graphics_config.h.)
+GFX_XBOX=()
+[ "$XBOX" = 1 ] && GFX_XBOX=(/DMEGLER_XBOX=1)
+compile_group "$OBJ/gfx" "$SHELL_HEADERS" "${CXX[@]}" $CXXSTD /W3 "${GFX_XBOX[@]}" "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" -- "$APP/player/GfxHost.cpp"
 
 # MARK: Link
 
 echo "=== link Megler.exe ==="
 if [ "$DESKTOP" = 1 ]; then
-  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" "$ROOT/build/desktop-$ARCH/app/coff" -name '*.obj' | sort)
+  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" "$DESKTOP_OUT/app/coff" -name '*.obj' | sort)
 else
   mapfile -t OBJS < <(find "$OBJ/zlib" "$OBJ/core" "$OBJ/tests" "$OBJ/shell" "$OBJ/gfx" -name '*.obj' | sort)
 fi
@@ -704,12 +709,12 @@ echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
 cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
-  cp "$ROOT/build/desktop-$ARCH/app/megler-core.so" "$STAGE/"
+  cp "$DESKTOP_OUT/app/megler-core.so" "$STAGE/"
   echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
 fi
 if [ -n "$ARM64_RUNTIME_DLL" ]; then
   cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
-  cp "$ROOT/build/desktop-arm64/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  cp "$ARM64_CORE_OUT/app/megler-core.so" "$STAGE/megler-core-arm64.so"
   echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
 fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).

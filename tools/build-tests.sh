@@ -861,6 +861,14 @@ elif [ "$MODE" = win ]; then
   # turns itself off with all sixteen of its busy.)
   MP="/MP${MEGLER_JOBS:-}"
   OUT="${MEGLER_TESTS_OUT:-$ROOT/build/tests-win}"
+  # (MEGLER_TESTS_XBOX_GRAPHICS=1: the Xbox's presentation compiled in, MG_TEST_XBOX_GRAPHICS (core/include/
+  # megler_graphics_config.h), in a folder of its own, build/tests-win-xbox unless MEGLER_TESTS_OUT says another: what only
+  # the Xbox's package has, tried on a PC.)
+  XBOX_GFX=()
+  if [ "${MEGLER_TESTS_XBOX_GRAPHICS:-0}" = 1 ]; then
+    XBOX_GFX=(/DMG_TEST_XBOX_GRAPHICS=1)
+    OUT="${MEGLER_TESTS_OUT:-$ROOT/build/tests-win-xbox}"
+  fi
   if [ "$LIST" = 0 ]; then
   mkdir -p "$OUT"
   CL="$VC/bin/Hostx64/x64/cl.exe"
@@ -912,14 +920,14 @@ elif [ "$MODE" = win ]; then
   # Xbox build's Device Portal client and the shell's window in it, and loads ANGLE itself; mg_tests_main.c's --gfx-windows,
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
-  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" \
+  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
     "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
   # lines that hand it to the tests: C++, with the shell's own flags.
   GFX_SRC=("$(w "$ROOT/app/Megler/player/GfxHost.cpp")" "$(w "$ROOT/core/tests/mg_gfx_windows.cpp")")
   GFX_FLAGS=(/nologo /c /MT /W3 /EHsc /GR /permissive- /std:c++20 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS
-             "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")")
+             "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" ${XBOX_GFX[@]+"${XBOX_GFX[@]}"})
   cl_group "$OUT/gfxobj" "${GFX_FLAGS[@]}" /O2 "$MP" -- "${GFX_SRC[@]}"
   for obj in GfxHost mg_gfx_windows; do
     [ -f "$OUT/gfxobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }

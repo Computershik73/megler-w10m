@@ -59,6 +59,11 @@ BUILTINS="$(ls "$NDK"/toolchains/llvm/prebuilt/windows-x86_64/lib64/clang/*/lib/
 [ -x "$LLVM/clang.exe" ] || { echo "no clang in $LLVM (set MEGLER_LLVM)" >&2; exit 1; }
 
 OUT="$ROOT/build/desktop-$ARCH"
+# (The Xbox's package, MEGLER_APPX_XBOX=1 from tools/build-appx.sh --xbox: a core of its own, the Xbox's presentation
+# compiled in (MG_APPX_XBOX, core/include/megler_graphics_config.h), in a folder of its own, so that the desktop's
+# packages never take it nor the Xbox's theirs.)
+XBOX_BUILD="${MEGLER_APPX_XBOX:-0}"
+[ "$XBOX_BUILD" = 1 ] && OUT="$ROOT/build/desktop-xbox-$ARCH"
 mkdir -p "$OUT/elf" "$OUT/coff" "$OUT/app/coff"
 cd "$ROOT"
 # (clang.exe is handed the ELF's paths as msys writes them, /c/...: tools/build-appx.sh, which calls this, has turned
@@ -78,6 +83,7 @@ ELF_FLAGS=(--target=$TRIPLE "--sysroot=$SYSROOT" -std=gnu11 -O2 -g -fPIC -fvisib
   -Werror=implicit-function-declaration -Werror=int-conversion)
 # (ARM64: x18 is Windows' own, the thread's TEB, and the core's code must never touch it; Android's code does not either.)
 [ "$ARCH" = arm64 ] && ELF_FLAGS+=(-ffixed-x18)
+[ "$XBOX_BUILD" = 1 ] && ELF_FLAGS+=(-DMG_APPX_XBOX=1)
 # (x86: Windows' callers leave the stack at 4 bytes; what Windows calls realigns it (MG_HOSTCB, MEGLER_API).)
 mapfile -t SRCS < <(find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' ! -path 'core/src/host/*' ! -path 'core/src/appx/*' | sort)
 mapfile -t ZSRCS < <(find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
@@ -162,7 +168,7 @@ if [ "$WHAT" = app ]; then
   # As the phone's package compiles the core: for an app container, whose headers show what an app may call.
   COFF_FLAGS+=(/DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG /Z7)
   COFF_OUT="$OUT/app/coff"
-  if [ "${MEGLER_APPX_XBOX:-0}" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
+  if [ "$XBOX_BUILD" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
 fi
 rm -f "$COFF_OUT/"*.obj
 objs=()
