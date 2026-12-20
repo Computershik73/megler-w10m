@@ -1280,8 +1280,13 @@ void WindowHost::recoverWindowDevice(bool backToDrawing) {
     const bool sharedGone = sharedDevice_ && (!gfx.device() || gfx.deviceGeneration() != gfxGeneration_);
     const bool back = backToDrawing && !sharedDevice_ && ownDeviceState_ != 0 && gfx.device();
     if (!sharedGone && !back && (ownDeviceState_ == 0 || SUCCEEDED(deviceRemoved_))) return;
-    shellLog::write(back ? "window: the app's views are drawn on the graphics processor again: the swap chain goes back on that device"
-                         : "window: releasing the lost presentation device; the next memory frame can recreate it");
+    // (Said as the other packages' checkDevice says it, so that a log reads the same on every Windows.)
+    shellLog::write(sharedGone && !gfx.device()
+                        ? "window: the device the app's views were drawn on is lost: the pictures go on a device of the shell's own until it is made again"
+                    : sharedGone ? "window: the app's views are drawn on a new device of the graphics processor's (the one before was lost): the swap chain goes on it"
+                    : back       ? "window: the app's views are drawn on the graphics processor again: the swap chain goes back on that device, the pictures shown "
+                                   "from there"
+                                 : "window: the shell's own device is lost: a new one is made for the next picture");
     setOwnTrimDevice({});
     deviceRemoved_ = S_OK;
     resetXboxCopy();
