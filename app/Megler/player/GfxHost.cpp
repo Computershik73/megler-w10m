@@ -8600,9 +8600,46 @@ const char* levelName(D3D_FEATURE_LEVEL level) {
 /// A hardware Direct3D 11 device that Direct2D can draw with (BGRA support;
 /// or WARP, for a test), Direct2D's device on it and a context to make what
 /// canvases share; null, with why in `why`, where there is none.
+/// The process's private memory mapped write-combined or uncached -- what the graphics driver maps of the processor's memory,
+/// Qualcomm's in blocks of 32 MB (gpuTrimForAddresses) -- in MB, and in how many allocations.
+uint32_t combinedMb(uint32_t* count) {
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    uintptr_t at = uintptr_t(si.lpMinimumApplicationAddress), end = uintptr_t(si.lpMaximumApplicationAddress);
+    void* base = nullptr;
+    uint64_t bytes = 0, current = 0;
+    uint32_t n = 0;
+    bool combined = false;
+    for (;;) {
+        const bool more = at < end && VirtualQuery(reinterpret_cast<LPCVOID>(at), &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        if (base && (!more || info.Type != MEM_PRIVATE || info.State == MEM_FREE || info.AllocationBase != base)) {
+            if (combined) {
+                bytes += current;
+                n++;
+            }
+            base = nullptr;
+            current = 0;
+            combined = false;
+        }
+        if (!more) break;
+        if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
+            base = info.AllocationBase;
+            current += info.RegionSize;
+            if ((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) combined = true;
+        }
+        at = uintptr_t(info.BaseAddress) + info.RegionSize;
+    }
+    *count = n;
+    return uint32_t(bytes >> 20);
+}
+
 GpuDevice* makeGpuDevice(std::string* why) {
     State& s = G();
     const bool warp = s.drawingAsked == GfxHost::Drawing::warp;
+    // (What the device takes of the graphics driver's write-combined blocks as it is made, for the line below.)
+    uint32_t combinedBefore = 0, combinedAfter = 0;
+    const uint32_t combinedMbBefore = combinedMb(&combinedBefore);
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
                                                D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,  D3D_FEATURE_LEVEL_9_1};
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_9_1;
@@ -8650,7 +8687,12 @@ GpuDevice* makeGpuDevice(std::string* why) {
     // of it in use and no 16 MB stretch of addresses left (package 540). 48 MB is a screen of 1440x2560 three times over.
     const UINT64 kept = d->d2dDevice->GetMaximumTextureMemory();
     d->d2dDevice->SetMaximumTextureMemory(48ull << 20);
-    if (!s.dev.load()) say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB)", static_cast<unsigned long long>(kept >> 20));
+    if (!s.dev.load()) {
+        const uint32_t combinedMbAfter = combinedMb(&combinedAfter);
+        say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB); the graphics driver's write-combined memory "
+            "as its device was made: %u blocks, %u MB (%u, %u MB before)", static_cast<unsigned long long>(kept >> 20), unsigned(combinedAfter),
+            unsigned(combinedMbAfter), unsigned(combinedBefore), unsigned(combinedMbBefore));
+    }
     if (!drawsOnGpu(d.get())) {
         snprintf(text, sizeof(text), "a canvas on %s does not draw or read back as it should", described);
         *why = text;
