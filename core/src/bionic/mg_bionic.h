@@ -379,6 +379,9 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
  * mg_gwait's own are "a futex word".
  */
 bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what);
+/* How often a wait on an app's pthread condition came back with the condition neither signalled nor broadcast, and waited
+   again (mg_pthread.c, cond_wait_as): what a wait with no predicate around it would have taken for being told. */
+int mg_pthread_cond_rewaits(void);
 /*
  * sched_yield, by its function or its number: the host's yield, each call counted -- on the thread of the runtime's that
  * makes it (mg_dvm_thread.yields) and for the process (mg_g_yields) -- for the main thread's census (drivers/mg_java.c): a

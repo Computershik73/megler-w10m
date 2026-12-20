@@ -10329,6 +10329,14 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_pause")(), 0);
     /* tkill and tgkill by a thread's id (Mono's collector stops threads so): the handler runs on the thread named. */
     CHECK_INT(FN(lib, int (*)(void), "t_tkill")(), 0);
+    /* A wait on a condition ends when it is signalled or broadcast: not when another waiter of it is sent a signal, nor
+       after a handler ran on the waiting thread -- such a return waits again (TikTok Lite's libavmdlv2.so waits once, with
+       no predicate, for its task's run to end, and released what the running task read). */
+    {
+        int before = mg_pthread_cond_rewaits();
+        CHECK_INT(FN(lib, int (*)(void), "t_cond_waits_kept")(), 0);
+        CHECK(mg_pthread_cond_rewaits() > before);
+    }
     /* A thread stopped as the collector stops one, 20000 times while signals keep sending it back: its registers its own. */
     test_stop_signalled(lib);
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)

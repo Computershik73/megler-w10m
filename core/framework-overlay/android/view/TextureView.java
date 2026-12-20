@@ -110,7 +110,35 @@ public class TextureView extends View {
     public boolean isAvailable() { return mTexture != null && mAvailable; }
     public boolean isOpaque() { return mOpaque; }
     public void setOpaque(boolean o) { mOpaque = o; invalidate(); }
-    public void setTransform(Matrix m) { mMatrix.set(m); invalidate(); }
+    public void setTransform(Matrix m) {
+        // (A transform the app sets, said where it changes: a player that fits or crops its video by it shows there what it
+        // asked for. At most 20 a view: an app that animates its video's transform sets one each frame.)
+        if (m == null ? !mMatrix.isIdentity() : !m.equals(mMatrix)) {
+            if (mTransformsSaid++ < 20) meglerSay("its transform set by the app: " + (m == null || m.isIdentity() ? "none" : m.toShortString()));
+        }
+        if (m == null) mMatrix.reset(); else mMatrix.set(m);
+        invalidate();
+    }
+    private int mTransformsSaid, mDrawsSaid;
+    private int mSaidFrameW, mSaidFrameH, mSaidViewW, mSaidViewH;
+    private boolean mSaidTransformed;
+    /*
+     * What the view draws, said where it changes (at most 50 a view): the frame's size, its own, and whether a transform is
+     * on it -- a frame of another shape than the view's is stretched to it (as Android's TextureView stretches it), which a
+     * player avoids by sizing the view or setting a transform; a video shown squashed shows there which of those it had.
+     */
+    private void meglerDrawsSaid(int fw, int fh) {
+        int vw = getWidth(), vh = getHeight();
+        boolean transformed = !mMatrix.isIdentity();
+        if (fw == mSaidFrameW && fh == mSaidFrameH && vw == mSaidViewW && vh == mSaidViewH && transformed == mSaidTransformed) return;
+        mSaidFrameW = fw; mSaidFrameH = fh; mSaidViewW = vw; mSaidViewH = vh; mSaidTransformed = transformed;
+        if (mDrawsSaid++ >= 50 || fw <= 0 || fh <= 0 || vw <= 0 || vh <= 0) return;
+        float frame = (float) fw / fh, view = (float) vw / vh;
+        boolean stretched = Math.abs(frame / view - 1f) > 0.02f;
+        meglerSay("draws frames of " + fw + "x" + fh + " into itself, " + vw + "x" + vh + (transformed ? ", under the transform " + mMatrix.toShortString() : "")
+            + (stretched ? String.format(java.util.Locale.ROOT, "; the frame's shape (%.3f) is not the view's (%.3f)%s", frame, view,
+                transformed ? "" : ": it is stretched to the view") : ""));
+    }
     public Matrix getTransform(Matrix m) { if (m == null) m = new Matrix(); m.set(mMatrix); return m; }
     public void setLayerPaint(Paint p) { mLayerPaint = p; invalidate(); }
     public void setLayerType(int type, Paint p) { mLayerPaint = p; }
@@ -177,6 +205,7 @@ public class TextureView extends View {
             boolean fresh = mShownGpu != t.meglerGpuAt();
             if (fresh) { mShownGpu = t.meglerGpuAt(); if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
             meglerDrawn(fresh ? 1 : 0);
+            meglerDrawsSaid(t.meglerGpuWidth(), t.meglerGpuHeight());
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
@@ -190,6 +219,7 @@ public class TextureView extends View {
             boolean fresh = mStamp[0] != mShownStamp;
             if (fresh) { mShownStamp = mStamp[0]; if (mListener != null) mListener.onSurfaceTextureUpdated(t); }
             meglerDrawn(fresh ? 1 : 0);
+            meglerDrawsSaid(f.getWidth(), f.getHeight());
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
