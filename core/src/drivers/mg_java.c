@@ -1111,9 +1111,26 @@ N(Native_gamepadAxes)
     c->ret.l = a;
 }
 
-/* The clipboard is the app's own until the shell has one to offer. */
-N(Native_setClipboard) { J.clipboard = c->args[0].l; }
-N(Native_getClipboard) { c->ret.l = J.clipboard; }
+static void MEGLER_CB clipboard_result(void *context, const uint16_t *text, int length)
+{
+    *(mg_jobj **)context = mg_dvm_new_string_utf16(text, length);
+}
+
+N(Native_setClipboard)
+{
+    const megler_keyboard_host *k = &J.config->keyboard;
+    i32 length;
+    const u16 *text = mg_dvm_string_utf16(c->args[0].l, &length);
+    J.clipboard = c->args[0].l;
+    if (k->write_clipboard) k->write_clipboard(k->user, text, length);
+}
+
+N(Native_getClipboard)
+{
+    const megler_keyboard_host *k = &J.config->keyboard;
+    c->ret.l = J.clipboard;
+    if (k->read_clipboard) k->read_clipboard(k->user, clipboard_result, &c->ret.l);
+}
 
 /* The battery as the core has it (mg_battery_read, run/mg_run.h), in the order megler.Native.battery's comment gives. */
 N(Native_battery)

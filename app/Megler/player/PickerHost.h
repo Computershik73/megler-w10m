@@ -90,6 +90,11 @@ struct LinkedFolder {
 /// UI thread, once (systemHost::attach): the links a picked folder is found among (StorageHost::links), and how a folder in
 /// none of them is added as one for the apps' next start (StorageHost::add on the UI thread: the name it got, or empty).
 void setStorage(std::function<std::vector<LinkedFolder>()> links, std::function<std::string(winrt::Windows::Storage::StorageFolder const&)> add);
+/// UI thread, once (systemHost::attach): what is done, off the UI thread, when a folder picked for the running app was added
+/// for its next start and the request is to be answered as failed (issue #118) -- the user told so, `answer` called (the
+/// request answered; at most once, and anyway once this returns), and the app maybe restarted. Kept out of this file, which
+/// the shell's tests build alone (mg_shell_tests): the question and the restart are systemHost's and session's.
+void setFolderAdded(std::function<void(std::function<void()> answer)> added);
 /// The path under /sdcard of Windows' folder `path`: "<link>" for a link's own folder, "<link>/<parts>" for one within it
 /// (letters compared without their case, '\' made '/'); empty when it is in none of `links`.
 std::string pathInStorage(const std::wstring& path, const std::vector<LinkedFolder>& links);

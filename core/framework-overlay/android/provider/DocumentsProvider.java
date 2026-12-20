@@ -81,6 +81,13 @@ public abstract class DocumentsProvider extends ContentProvider {
             throw new SecurityException("Document " + child + " is not a descendant of " + parent);
     }
 
+    private String checkedDocumentId(String authority, Uri uri) {
+        if (uri == null || !authority.equals(uri.getAuthority()))
+            throw new SecurityException("Document must belong to " + authority);
+        enforceTree(uri);
+        return DocumentsContract.getDocumentId(uri);
+    }
+
     public boolean isChildDocument(String parentDocumentId, String documentId) { return false; }
 
     public abstract Cursor queryRoots(String[] projection) throws FileNotFoundException;
@@ -292,12 +299,12 @@ public abstract class DocumentsProvider extends ContentProvider {
             deleteDocument(documentId);
         } else if (DocumentsContract.METHOD_COPY_DOCUMENT.equals(method)) {
             Uri target = extras.getParcelable(DocumentsContract.EXTRA_TARGET_URI);
-            String copied = copyDocument(documentId, DocumentsContract.getDocumentId(target));
-            if (copied != null) out.putParcelable(DocumentsContract.EXTRA_URI, DocumentsContract.buildDocumentUriMaybeUsingTree(documentUri, copied));
+            String copied = copyDocument(documentId, checkedDocumentId(authority, target));
+            if (copied != null) out.putParcelable(DocumentsContract.EXTRA_URI, DocumentsContract.buildDocumentUriMaybeUsingTree(target, copied));
         } else if (DocumentsContract.METHOD_MOVE_DOCUMENT.equals(method)) {
             Uri parent = extras.getParcelable(DocumentsContract.EXTRA_PARENT_URI), target = extras.getParcelable(DocumentsContract.EXTRA_TARGET_URI);
-            String moved = moveDocument(documentId, DocumentsContract.getDocumentId(parent), DocumentsContract.getDocumentId(target));
-            if (moved != null) out.putParcelable(DocumentsContract.EXTRA_URI, DocumentsContract.buildDocumentUriMaybeUsingTree(documentUri, moved));
+            String moved = moveDocument(documentId, checkedDocumentId(authority, parent), checkedDocumentId(authority, target));
+            if (moved != null) out.putParcelable(DocumentsContract.EXTRA_URI, DocumentsContract.buildDocumentUriMaybeUsingTree(target, moved));
         } else if (DocumentsContract.METHOD_REMOVE_DOCUMENT.equals(method)) {
             Uri parent = extras.getParcelable(DocumentsContract.EXTRA_PARENT_URI);
             removeDocument(documentId, DocumentsContract.getDocumentId(parent));

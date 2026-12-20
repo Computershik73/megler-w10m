@@ -910,6 +910,36 @@ static MEGLER_CB void keyboard_hide(void *user)
     mg_atomic_add(&K.hidden, 1);
 }
 
+/*
+ * The host's clipboard (megler_keyboard_host's write_clipboard and read_clipboard), played by the test as Windows' is
+ * (player/KeyboardHost.cpp): what the app copies is kept, as UTF-16, and read back; the test may put another app's text
+ * there, empty it, or have the reads fail (`fail`: no answer, as when Windows refuses or is slower than its bound), when
+ * the core gives the app its own last copy.
+ */
+static struct {
+    volatile i32 writes, reads;
+    volatile i32 fail;
+    u16 text[64];
+    volatile i32 len;
+} CB;
+
+static MEGLER_CB void clipboard_write(void *user, const uint16_t *text, int length)
+{
+    (void)user;
+    if (length < 0) length = 0;
+    if (length > (int)(sizeof(CB.text) / sizeof(CB.text[0]))) length = (int)(sizeof(CB.text) / sizeof(CB.text[0]));
+    if (length) memcpy(CB.text, text, (size_t)length * sizeof(u16));
+    CB.len = length;
+    mg_atomic_add(&CB.writes, 1);
+}
+
+static MEGLER_CB void clipboard_read(void *user, megler_clipboard_result result, void *context)
+{
+    (void)user;
+    mg_atomic_add(&CB.reads, 1);
+    if (!CB.fail) result(context, CB.text, CB.len);
+}
+
 static int g_screen_w = 480, g_screen_h = 800, g_screen_dpi = 160;
 
 void mg_tests_java_set_screen(int width, int height, int dpi)
@@ -2123,6 +2153,9 @@ static bool start(const char *apk, const char *android_root)
     if (getenv("MG_GFX_RECORD") && *getenv("MG_GFX_RECORD")) g_recording = mg_gfx_record_wrap(&cfg.gfx, getenv("MG_GFX_RECORD"));
     cfg.keyboard.show = keyboard_show;
     cfg.keyboard.hide = keyboard_hide;
+    memset((void *)&CB, 0, sizeof(CB));
+    cfg.keyboard.write_clipboard = clipboard_write;
+    cfg.keyboard.read_clipboard = clipboard_read;
     cfg.bars.wanted = bars_wanted;
     cfg.audio.volume = volume_asked;
     g_bars_heard[0] = 0;
@@ -3149,6 +3182,28 @@ static bool again_times(i32 count)
     return K.again >= count;
 }
 
+/* A key typed with the left Ctrl held, as the Windows shell sends one (META_CTRL_ON | META_CTRL_LEFT_ON). */
+static void ctrl_key(int code)
+{
+    megler_key_meta(code, true, 0x3000);
+    megler_key_meta(code, false, 0x3000);
+}
+
+/* Waits until the app has written to the host's clipboard `count` times in all, a few seconds at most. */
+static bool clipboard_writes(i32 count)
+{
+    int tries;
+    for (tries = 0; tries < 1000 && CB.writes < count && running(); tries++) mg_sleep_ns(10000000ull);
+    return CB.writes == count;
+}
+
+/* Another app's copy in the host's clipboard (NULL: emptied). */
+static void clipboard_holds(const u16 *text, i32 len)
+{
+    if (len) memcpy(CB.text, text, (size_t)len * sizeof(u16));
+    CB.len = len;
+}
+
 /*
  * The row "typing" of the demos list opens a screen with four text fields and a box of one digit (core/tests/app/demos,
  * Typing). The test is the keyboard: a touch of a field must ask for it, with the field's kind; what it then sends must
@@ -3367,6 +3422,50 @@ static void type_into_fields(const int row[4], int *at)
     settle();
     megler_text_commit("#");
     expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=1", at, 30);
+    /*
+     * The clipboard with a keyboard's Ctrl held (issue #109): Ctrl+A and Ctrl+C give the field's text to the host's clipboard,
+     * as UTF-16; Ctrl+V pastes another app's text from there over the selection, an emoji's surrogate pair whole, and types
+     * no "v"; with the host's read failing it pastes the app's own last copy; with the host's clipboard empty, nothing (and
+     * still no "v": the Backspace after it takes the "?"). In the password field Ctrl+C and Ctrl+X give the host nothing and
+     * cut nothing, and Ctrl+V pastes. Ctrl+V typed a "v" and copies never left the app before.
+     */
+    {
+        static const u16 copied[] = { '#', 0x436, 'H', 'e', 'X', 'l', 'l', '!', '?' };
+        static const u16 other[] = { 'W', 'i', 'n', ' ', 0x2713, ' ', 0xD83D, 0xDE00 };
+        static const u16 ok[] = { 'o', 'k' };
+        i32 writes = CB.writes;
+        say("the clipboard: Ctrl+A, Ctrl+C and Ctrl+V between a field and the host's clipboard");
+        ctrl_key(29);                                           /* KEYCODE_A */
+        ctrl_key(31);                                           /* KEYCODE_C */
+        CHECK(clipboard_writes(writes + 1) && CB.len == 9 && !memcmp(CB.text, copied, sizeof(copied)));
+        clipboard_holds(other, 8);
+        ctrl_key(50);                                           /* KEYCODE_V */
+        expect_line("I/DemoTest: typing: name=\"Win \xE2\x9C\x93 \xF0\x9F\x98\x80\" cursor=8", at, 30);
+        CB.fail = 1;
+        ctrl_key(29);
+        ctrl_key(50);
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+        CB.fail = 0;
+        clipboard_holds(NULL, 0);
+        ctrl_key(50);
+        megler_text_key(MEGLER_TEXT_BACKSPACE);
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!\" cursor=8", at, 30);
+        megler_text_commit("?");
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+        CHECK(CB.reads >= 3 && CB.writes == writes + 1);
+        shown = K.shown;
+        tap(secret[0] + 60, secret[1] + secret[3] / 2);
+        CHECK(shown_times(shown + 1) && K.kind == MEGLER_KEYBOARD_PASSWORD);
+        settle();
+        ctrl_key(29);
+        ctrl_key(31);
+        ctrl_key(52);                                           /* KEYCODE_X */
+        clipboard_holds(ok, 2);
+        ctrl_key(50);
+        expect_line("I/DemoTest: typing: secret=\"ok\"", at, 30);
+        say("  the host's clipboard: %d writes, %d reads", (int)CB.writes, (int)CB.reads);
+        CHECK(CB.writes == writes + 1 && find_line("I/DemoTest: typing: secret=\"\"", 0) < 0);
+    }
     /* Back: the screen goes, and with it the field that wanted the keyboard. */
     megler_key(4, true);
     megler_key(4, false);
