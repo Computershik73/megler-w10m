@@ -2777,6 +2777,20 @@ static void meter_census(void)
     }
     /* Its own line, which the frames line had no room left for. */
     if (mem[0]) mg_info("java: memory: %s", mem);
+    /*
+     * And once a minute, the app's mappings by file and by the library that made them (bionic/mg_libc_mem.c, mg_mmap_census):
+     * what the census by kind calls "libart.so's mappings" -- 816 MB of Facebook's 2 GB under ART on 0.1.0.938.
+     */
+    if (process) {
+        static u64 census_at;
+        const u64 now = mg_time_monotonic_ns();
+        if (!census_at || now - census_at >= 60000000000ull) {
+            char maps[1400];
+            census_at = now;
+            mg_mmap_census(maps, sizeof(maps));
+            if (maps[0]) mg_info("java: memory: the app's mappings, the largest: %s", maps);
+        }
+    }
     /* And the libraries whose code is filled as touched or shared, the largest first: how much of each is filled, by how many copies. */
     if (process) {
         char libs[600];

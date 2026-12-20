@@ -4180,6 +4180,70 @@ void mg_mmap_usage(u64 *anon, u64 *files)
 }
 
 /*
+ * The app's mappings by what they are, the largest first, said in `out`: a file's (by its name, a copy of its bytes or a
+ * view of the file) and anonymous memory by the library whose code mapped it. What holds the addresses of a 32-bit process
+ * where the census by kind says only "libart.so's mappings" (Facebook under ART on 0.1.0.938: 816 MB of them, out of
+ * addresses at 3.5 minutes where Megler's own runtime kept 385 MB free).
+ */
+void mg_mmap_census(char *out, size_t cap)
+{
+    enum { KEYS = 96, SAY = 14 };
+    struct { const char *name; const char *maker; u8 kind; u64 bytes; u32 count; } k[KEYS];
+    int nk = 0, i, j, said;
+    size_t used = 0;
+    region *r;
+    out[0] = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        const char *name = NULL, *maker = r->maker ? mg_ld_lib_name(r->maker) : "the layer";
+        u8 kind;
+        size_t page, pages = r->size / MG_PAGE;
+        u64 n = 0;
+        for (page = 0; page < pages; page++)
+            if (live_has(r, page) && !noaccess_has(r, page)) n++;
+        if (!n) continue;
+        if (r->path) {
+            name = strrchr(r->path, '/');
+            name = name ? name + 1 : r->path;
+            kind = r->view ? 1 : 2;          /* a view of the file; a copy of its bytes */
+        } else {
+            kind = r->view ? 3 : r->anon ? 0 : 4;    /* shared memory; anonymous; a file mapped over another mapping */
+        }
+        for (i = 0; i < nk; i++)
+            if (k[i].kind == kind && (name ? k[i].name && !strcmp(k[i].name, name) : !k[i].name && !strcmp(k[i].maker, maker))) break;
+        if (i == nk) {
+            if (nk == KEYS) continue;
+            k[nk].name = name;
+            k[nk].maker = maker;
+            k[nk].kind = kind;
+            k[nk].bytes = 0;
+            k[nk].count = 0;
+            nk++;
+        }
+        k[i].bytes += n * MG_PAGE;
+        k[i].count++;
+    }
+    /* (Said while the lock is held: the names are the regions' own.) */
+    for (said = 0; said < SAY && said < nk; said++) {
+        static const char *const kinds[] = { "anonymous", "a view", "a copy", "shared memory", "over another mapping" };
+        int best = said;
+        for (j = said + 1; j < nk; j++) if (k[j].bytes > k[best].bytes) best = j;
+        if (best != said) {
+            char t[sizeof(k[0])];
+            memcpy(t, &k[said], sizeof(t));
+            memcpy(&k[said], &k[best], sizeof(t));
+            memcpy(&k[best], t, sizeof(t));
+        }
+        if (k[said].bytes < ((u64)1 << 20)) break;
+        used += (size_t)snprintf(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u)", said ? "; " : "",
+                                 k[said].name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
+                                 k[said].name ? k[said].maker : "", k[said].name ? ", " : "", (unsigned)k[said].count);
+        if (used >= cap) break;
+    }
+    mg_lock_release(&g_region_lock);
+}
+
+/*
  * The addresses of the app's views: of shared memory, and of files mapped read-only (a font of Windows's, a resource file),
  * each view once however many mappings share it (view_again: each of them counts its part). The memory census's views by kind.
  */
