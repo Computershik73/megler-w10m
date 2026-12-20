@@ -461,7 +461,12 @@ stay explicit, as ART 9 has them on ARM.
   return place at sp - 4 and the address in lr). The app's own SIGSEGV handlers (crash reporters) never see these faults,
   as libsigchain keeps ART's first on Android (the natives app's step `crash-handler`).
 - The page ART protects at the bottom of each thread's stack is real now: mprotect of the calling thread's own stack, in
-  its lowest 64 KB (on Windows that page is the stack's guard; mg_libc_mem.c). It was left alone before.
+  its lowest 64 KB (mg_libc_mem.c); it was left alone before. Under Linux (qemu) no access; on Windows a guard page, as the
+  stack's own guard already is there (`mg_mem_stack_end`): its first touch is STATUS_STACK_OVERFLOW with the address
+  (checked on x64 Windows with a stack laid out as `mg_thread_whole_stack` lays it), which the layer hands on as an access
+  fault when 16 KB or more of the stack lie below sp -- ART's probe -- and otherwise reports as a thread out of stack from
+  a stack of its own, as before. A no-access page would have left Windows no room for the exception's frame of a thread
+  out of stack in native code, and the process would have ended with no word.
 - On Windows the fault is handled on the faulting thread's own stack, below its sp, so the gap ART keeps below a probe is
   16 KB here (`ART_STACK_OVERFLOW_GAP_arm`, Android's is 8): at least 12 KB lie between the probe's sp and the protected
   page, for KiUserExceptionDispatcher's frame, the layer's handler (its report's 4 KB moved out of `on_fault`) and ART's.

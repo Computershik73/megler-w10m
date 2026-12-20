@@ -714,6 +714,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
+bool mg_mem_stack_end(void *p, size_t size) { return vprotect(p, size, PAGE_READWRITE | PAGE_GUARD) != 0; }
+
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)
 {
@@ -3923,6 +3925,14 @@ static __declspec(noinline) void overflow_report(void)
     for (;;) Sleep(INFINITE);
 }
 
+/* How much of the calling thread's stack lies below `sp`: 0 where sp is not on it. */
+static size_t stack_room(DWORD_PTR sp)
+{
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    return sp > lo && sp <= hi ? (size_t)(sp - lo) : 0;
+}
+
 static void overflow_landing(void)
 {
     /* The stack's bounds as Windows knows them, for whatever checks them (stack probes do) from here on. */
@@ -4081,6 +4091,20 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         break;
 #if defined(_M_ARM)
     case EXCEPTION_STACK_OVERFLOW:
+        /*
+         * The page that ends the stack (a guard, mg_mem_stack_end) touched with 16 KB or more of the stack still below sp:
+         * no thread out of stack, but a probe of ART's compiled code -- a load 16 KB below sp at a frame's entry -- of the
+         * page ART protects (bionic/mg_libc_mem.c, mprotect). Windows says the address; the fault goes to the core as an
+         * access, where ART's handler turns it into StackOverflowError (bionic/mg_libc_misc.c, mg_signal_runtime_fault),
+         * or it is reported. The guard is off the page now, as off any stack's once touched; ART guards it again after its
+         * error. With less below sp a thread out of stack, reported from a stack kept for that (below).
+         */
+        if (er->NumberParameters >= 2 && stack_room((DWORD_PTR)ep->ContextRecord->Sp) >= 16 * 1024) {
+            f.kind = MG_FAULT_ACCESS;
+            f.write = er->ExceptionInformation[0] == 1;
+            f.address = (mg_addr)er->ExceptionInformation[1];
+            break;
+        }
         if (InterlockedCompareExchange(&g_spare_stack_taken, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
         g_overflow_record = *er;
         g_overflow_context = *ep->ContextRecord;

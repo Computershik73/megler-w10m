@@ -844,6 +844,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
+bool mg_mem_stack_end(void *p, size_t size) { return mprotect(p, size, PROT_NONE) == 0; }
+
 bool mg_mem_decommit(void *p, size_t size)
 {
     void *q;

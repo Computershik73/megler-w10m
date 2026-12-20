@@ -3642,10 +3642,11 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * (Thread::InstallImplicitProtection, ProtectStack and UnprotectStack): a frame's entry loads 16 KB below sp, and
          * the fault on that page is a stack overflow ART's fault handler turns into StackOverflowError
          * (mg_libc_misc.c, mg_signal_runtime_fault). Done as asked, within the stack's lowest 64 KB and above its lowest
-         * page -- on Windows the page above that is the stack's guard, which no-access ends the stack as the guard did
-         * (a thread that runs Android code has the rest committed, mg_thread_whole_stack). Where the host cannot, as before.
+         * page; no access is the host's end of a stack (mg_mem_stack_end): on Windows a guard page, as the page above the
+         * lowest one is already (a thread that runs Android code has its stack committed so, mg_thread_whole_stack), and
+         * guarded again after ART's StackOverflowError. Where the host cannot, as before.
          */
-        if (own_stack_bottom(p, size) && mg_mem_protect(p, size, host_prot(prot))) {
+        if (own_stack_bottom(p, size) && ((prot & 7) ? mg_mem_protect(p, size, host_prot(prot)) : mg_mem_stack_end(p, size))) {
             mg_trace("mprotect(%p, %u, prot %d): the bottom of the thread's own stack, as asked", addr, (unsigned)len, prot);
             return 0;
         }

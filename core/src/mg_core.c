@@ -644,7 +644,9 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
         char regs[900];
         registers_line(f, regs, sizeof(regs));
         snprintf(report, sizeof(report), "fault: %s (code 0x%x)%s%s at pc %0*llx%s%s%s%s, address %0*llx%s",
-                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction" : f->kind == MG_FAULT_ACCESS ? "access violation" : fault_name(f->code), f->code,
+                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction"
+                 : f->kind == MG_FAULT_ACCESS ? (f->code == 0xC00000FDu ? "stack overflow (the page that ends the stack touched)" : "access violation")
+                 : fault_name(f->code), f->code,
                  f->write ? " writing" : "", f->exec ? " executing" : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)pc, lib ? " in " : "",
                  lib ? lib : "", sym ? " " : "", sym ? sym : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)f->address, regs);
         if (lib && base) {

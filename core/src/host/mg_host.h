@@ -67,6 +67,14 @@ MG_HOSTAPI bool mg_mem_protect(void *p, size_t size, int prot);
 MG_HOSTAPI bool mg_mem_decommit(void *p, size_t size);
 /* mg_mem_protect for the committed pages of [p, p + size) alone, the others left reserved (Windows); mg_mem_protect elsewhere. */
 MG_HOSTAPI bool mg_mem_protect_committed(void *p, size_t size, int prot);
+/*
+ * Pages at the bottom of the calling thread's own stack made the end of it, as ART protects one for its implicit stack
+ * checks (bionic/mg_libc_mem.c, mprotect). On Windows a guard page, as the stack's own guard is: its first touch is
+ * STATUS_STACK_OVERFLOW with the address touched, and the page is the stack's from then on until it is guarded again -- so
+ * a thread that runs out of stack in native code is still reported from a stack of its own (mg_host_win32.c), where a
+ * no-access page would leave the system no room for the exception's frame. Elsewhere no access (SIGSEGV).
+ */
+MG_HOSTAPI bool mg_mem_stack_end(void *p, size_t size);
 /* How many bytes of [p, p + size) are the process's own memory committed (not views of files or sections): Windows says; -1 where the host does not (POSIX, which commits as pages are touched). */
 MG_HOSTAPI i64 mg_mem_committed(const void *p, size_t size);
 /*
