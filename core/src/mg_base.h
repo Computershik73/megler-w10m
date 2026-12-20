@@ -347,17 +347,21 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb);
  * 32-bit ARM's Windows and Linux, 0 elsewhere, 0 none), and mg_stack_region_size says it. mg_stack_region_has: whether `p`
  * is in one of its pieces. mg_stack_region_stats: false where there is none to want and none was made; else its pieces'
  * bytes, the bytes of the stacks in it now and the most there have been, its largest free run, its pieces, its stacks now,
- * the stacks given out and those that went past it (no room, or more than 8 MB) so far, the pieces released, and its most
- * in MB.
+ * the stacks given out and those that went past it (no room, or more than 8 MB) so far, the pieces released, the times a
+ * piece was looked for and none had (mg_stack_region_set_keep), its most in MB, and what it keeps free.
+ * mg_stack_region_set_keep: a piece is made only where the largest free stretch keeps that many MB free besides it (the
+ * flag stack-region-keep-<MB>; 48 by default; Windows alone looks).
  */
 typedef struct mg_stack_region_info {
     u64 reserved, used, most, largest_free;
-    u32 pieces, stacks, given, past, released, size_mb;
+    u32 pieces, stacks, given, past, released, declined, size_mb, keep_mb;
 } mg_stack_region_info;
 bool mg_stack_region_take(size_t size, void **lo, void **hi);
 void mg_stack_region_give(void *lo);
 void mg_stack_region_set(u32 mb);
 u32 mg_stack_region_size(void);
+void mg_stack_region_set_keep(u32 mb);
+u32 mg_stack_region_keep(void);
 bool mg_stack_region_has(const void *p);
 bool mg_stack_region_stats(mg_stack_region_info *out);
 /* For the tests: every piece released (no stack left in it: else false), the region `mb` MB at most (0: as the build has it), on any host where `any_host`. */

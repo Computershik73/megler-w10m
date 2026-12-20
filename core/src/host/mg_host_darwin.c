@@ -90,6 +90,12 @@ void *mg_mem_reserve(size_t size)
  * fits, as any other.)
  */
 void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
+/* (No stretch looked at here: placed as mg_mem_reserve places it.) */
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    (void)keep;
+    return mg_mem_reserve(size);
+}
 
 /* Sections: a Mach memory entry, each view a vm_map of it. */
 struct mg_section {

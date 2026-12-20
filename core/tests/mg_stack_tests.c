@@ -180,6 +180,33 @@ static void test_region_pieces(void)
     CHECK_INT(stats().stacks, 0);
 }
 
+/*
+ * A piece only where the largest free stretch keeps what it is to keep (mg_mem_reserve_largest; Windows, which walks the
+ * space, alone looks): keeping more than any stretch has, no piece is had and the stack goes past the region, counted, and
+ * no piece is looked for again within the second; keeping nothing, a piece is had at a free stretch's top.
+ */
+static void test_region_keep(void)
+{
+    const u32 keep = mg_stack_region_keep();
+    void *lo = NULL, *hi = NULL, *p;
+    mg_stack_region_info r;
+    p = mg_mem_reserve_largest(16 * MB, 0);
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, 16 * MB);
+    if (!MG_HOST_WINDOWS) return;
+    CHECK(mg_mem_reserve_largest(16 * MB, (size_t)-1 - 16 * MB) == NULL);
+    CHECK(mg_stack_region_for_tests(32, true));
+    mg_stack_region_set_keep(0xFFFFFFFFu);
+    CHECK(!mg_stack_region_take(MB, &lo, &hi));
+    CHECK(!mg_stack_region_take(MB, &lo, &hi));
+    r = stats();
+    CHECK_INT(r.pieces, 0);
+    CHECK_INT(r.declined, 1);
+    CHECK_INT(r.past, 2);
+    mg_stack_region_set_keep(keep);
+    say("  keeping more free than any stretch has: no piece, %u stacks past the region, one look in the second", (unsigned)r.past);
+}
+
 /* Eight threads taking and giving back stacks of 64 KB to 1 MB at once, each marking its stacks' ends and finding its marks: no two given the same grains. */
 typedef struct churn {
     u32 seed;
@@ -403,6 +430,7 @@ int mg_stack_tests_run(mg_test_sink sink, void *user, int *checks)
         return 0;
     }
     test_region_pieces();
+    test_region_keep();
     test_region_threads();
 #if defined(STACK_TESTS_X64)
     test_told_x64();

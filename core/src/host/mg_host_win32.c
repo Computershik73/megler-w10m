@@ -284,6 +284,32 @@ void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_R
 
 void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
 
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end, best_lo = 0, best_hi = 0;
+    size = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE) {
+            /* (On Windows' 64 KB granularity: a free range after a DLL's image may start and end on a page.) */
+            mg_addr lo = ((mg_addr)info.BaseAddress + 0xFFFF) & ~(mg_addr)0xFFFF;
+            mg_addr hi = ((mg_addr)info.BaseAddress + (mg_addr)info.RegionSize) & ~(mg_addr)0xFFFF;
+            if (hi > lo && hi - lo > best_hi - best_lo) {
+                best_lo = lo;
+                best_hi = hi;
+            }
+        }
+        at = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+    }
+    if (best_hi - best_lo < size || best_hi - best_lo - size < keep) return NULL;
+    /* (Taken meanwhile by an allocation of anyone's: NULL, and the caller looks again later.) */
+    return valloc((void *)(best_hi - size), size, MEM_RESERVE, PAGE_READWRITE);
+}
+
 /*
  * Sections: pagefile-backed file mappings, viewed with MapViewOfFile(FromApp), whose offsets are on the 64 KB granularity.
  * A section is made with execute rights where the system grants them (the package's codeGeneration capability), so that a

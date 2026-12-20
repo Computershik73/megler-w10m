@@ -607,16 +607,22 @@ u32 mg_big_count(u64 *bytes)
  * The threads' stacks' region. A guest thread's stack was Windows' own, made by CreateThread from the bottom of the free
  * addresses up, among the heap's segments of 1 MB and what comes and goes there: Facebook under ART (HP Elite x3, 0.1.0.940)
  * had 240 to 290 threads, their stacks 160 to 206 MB of its 2 GB, cut in with the host heap's blocks at the bottom, and at
- * its OutOfMemoryError 133 MB were free in 215 stretches, the largest 9.5 MB. So a guest thread runs on a stack of this
- * region (bionic/mg_pthread.c, region_main): pieces of 16 MB, each reserved at the top of the free addresses
- * (mg_mem_reserve_high) when the stacks need one -- an app of 60 threads takes four, Facebook some thirteen -- up to 256 MB in
- * all, Facebook's most with room to spare (the flag stack-region-<MB>, 0 to 512; 0 or no-stack-region: none), in a 32-bit
- * process. A stack is given out in grains of 64 KB, Windows' own stacks' grain, best fit (the smallest free run that holds
- * it, of those the highest, the stack at its top: a stack given back is had by the next of its size), committed as a
- * thread's stack is for Android code (mg_thread_whole_stack: its lowest page reserved, the next the page that ends it, the
- * rest read-write) as it is given out and decommitted as it is given back. A piece no stack is left in is released while
- * another stands empty. A stack of more than 8 MB, and one that finds no room (the region at its most, or no free stretch
- * of 16 MB for a piece; looked for again a second later), is Windows' own as before: how many were is counted.
+ * its OutOfMemoryError 133 MB were free in 215 stretches, the largest 9.5 MB; on 0.1.0.942 its largest fell from 306 MB to
+ * 5 in 70 seconds as its threads went from 134 to 243, and Hermes, which wants 8 MB in one piece for its young generation,
+ * ended the app. So a guest thread runs on a stack of this region (bionic/mg_pthread.c, region_main): pieces of 16 MB, each
+ * reserved when the stacks need one -- an app of 60 threads takes four, Facebook some eleven -- up to 256 MB in all,
+ * Facebook's most with room to spare (the flag stack-region-<MB>, 0 to 512; 0 or no-stack-region: none), in a 32-bit
+ * process. A piece goes at the top of the largest free stretch, and only while that stretch keeps 48 MB free besides
+ * (mg_mem_reserve_largest; the flag stack-region-keep-<MB>): early, the space still whole, a piece is had from the
+ * largest stretch's top, beside what lasts up there; late, it never takes one of the last stretches an allocation of
+ * some megabytes wants (MEM_TOP_DOWN would take the highest that holds it, however few of that size are left), and a
+ * thread whose stack finds no room has Windows' own at the bottom, as before. A stack is given out in grains of 64 KB,
+ * Windows' own stacks' grain, best fit (the smallest free run that holds it, of those the highest, the stack at its top: a
+ * stack given back is had by the next of its size), committed as a thread's stack is for Android code
+ * (mg_thread_whole_stack: its lowest page reserved, the next the page that ends it, the rest read-write) as it is given out
+ * and decommitted as it is given back. A piece no stack is left in is released while another stands empty. A stack of
+ * more than 8 MB, and one that finds no room (the region at its most, or no piece to be had; looked for again a second
+ * later), is Windows' own as before: how many were is counted.
  */
 #define SR_GRAIN ((size_t)64 << 10)
 #define SR_PIECE ((size_t)16 << 20)
@@ -643,12 +649,15 @@ static mg_lock g_sr_lock = MG_LOCK_INIT;
 static sr_piece *g_sr[SR_PIECES];
 static u32 g_sr_n;
 static volatile i32 g_sr_mb = SR_DEFAULT_MB;
+static volatile u32 g_sr_keep_mb = 48;
 static bool g_sr_any_host, g_sr_said;
 static u64 g_sr_used, g_sr_most, g_sr_missed_at;
-static u32 g_sr_stacks, g_sr_past, g_sr_given, g_sr_released;
+static u32 g_sr_stacks, g_sr_past, g_sr_given, g_sr_released, g_sr_declined;
 
 void mg_stack_region_set(u32 mb) { g_sr_mb = (i32)(mb > 512 ? 512 : mb); }
 u32 mg_stack_region_size(void) { return (u32)g_sr_mb; }
+void mg_stack_region_set_keep(u32 mb) { g_sr_keep_mb = mb; }
+u32 mg_stack_region_keep(void) { return g_sr_keep_mb; }
 
 /* Whether this process has a region to want: a 32-bit one (or the tests'), a size. */
 static bool sr_wanted(void) { return g_sr_mb > 0 && (sizeof(void *) == 4 || g_sr_any_host); }
@@ -696,7 +705,10 @@ static u8 *sr_take(u32 n)
     return best->at + (size_t)best_at * SR_GRAIN;
 }
 
-/* With the lock held: one piece more, where the region may grow and a free stretch holds it (not looked for again within a second of none). */
+/*
+ * With the lock held: one piece more, where the region may grow, at the top of the largest free stretch where that keeps its
+ * stretch free below (not looked for again within a second of none).
+ */
 static bool sr_grow(void)
 {
     const u64 now = mg_time_monotonic_ns();
@@ -705,10 +717,14 @@ static bool sr_grow(void)
     if (g_sr_n == SR_PIECES || (u64)(g_sr_n + 1) * (SR_PIECE >> 20) > (u64)(u32)g_sr_mb) return false;
     if (g_sr_missed_at && now - g_sr_missed_at < 1000000000ull) return false;
     s = (sr_piece *)calloc(1, sizeof(*s));
-    at = s ? (u8 *)mg_mem_reserve_high(SR_PIECE) : NULL;
+    at = s ? (u8 *)mg_mem_reserve_largest(SR_PIECE, (size_t)g_sr_keep_mb << 20) : NULL;
     if (!at) {
         free(s);
         g_sr_missed_at = now;
+        if (!g_sr_declined++)
+            mg_info("threads: no piece more for the threads' stacks' region (%u of %u MB made): no free stretch keeps %u MB free besides "
+                    "one; threads' stacks are Windows' own until one does (the flag stack-region-keep-<MB>)", (unsigned)(g_sr_n * (SR_PIECE >> 20)),
+                    (unsigned)g_sr_mb, (unsigned)g_sr_keep_mb);
         return false;
     }
     g_sr_missed_at = 0;
@@ -837,7 +853,9 @@ bool mg_stack_region_stats(mg_stack_region_info *out)
     out->given = g_sr_given;
     out->past = g_sr_past;
     out->released = g_sr_released;
+    out->declined = g_sr_declined;
     out->size_mb = (u32)g_sr_mb;
+    out->keep_mb = g_sr_keep_mb;
     mg_lock_release(&g_sr_lock);
     return true;
 }
@@ -856,7 +874,7 @@ bool mg_stack_region_for_tests(u32 mb, bool any_host)
         g_sr_any_host = any_host;
         g_sr_mb = mb ? (i32)mb : SR_DEFAULT_MB;
         g_sr_used = g_sr_most = 0;
-        g_sr_past = g_sr_given = g_sr_released = 0;
+        g_sr_past = g_sr_given = g_sr_released = g_sr_declined = 0;
         g_sr_missed_at = 0;
         done = true;
     }
