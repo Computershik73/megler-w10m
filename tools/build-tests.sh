@@ -252,6 +252,14 @@
 # in WSL, as WSL's own shell reads it (quoted here, so that this shell leaves
 # the ~ alone: MEGLER_WSL_BUILD='~/megler-build-two'): two checkouts
 # building at once must not share one.
+#
+# MEGLER_INTEGRITY_TOOLS=1 builds and tests what tools/build-appx.sh builds
+# with it (docs/DROIDGUARD-PROGRESS.md): the core with the integrity tools'
+# define, the framework with them, and the data app's steps integrity-profile
+# and keybox-attestation run in full -- mg_java_tests.c checks which way they
+# ran. Without it, as a release is built, those steps find the tools not there
+# and check that the framework does without them. (A WSL folder of its own for
+# it, MEGLER_WSL_BUILD, keeps both builds incremental.)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WB="${MEGLER_WSL_BUILD:-}"
@@ -423,6 +431,18 @@ if [ -f "$ROOT/build/webp/src/dec/webp_dec.c" ] && [ -f "$ROOT/build/webp/src/we
 else
   echo "(no build/webp/src: the core is built without its WebP decoder, and the tests that need it are left out)"
 fi
+# The integrity tools (docs/DROIDGUARD-PROGRESS.md), only with MEGLER_INTEGRITY_TOOLS=1 as in tools/build-appx.sh: the core
+# compiled with the define (megler_set_integrity_profile; mg_java_tests.c then wants the data app's steps of them run in
+# full), and the framework with them (tools/build-framework.sh reads the variable too). Without it, as a release is built,
+# those steps find the tools not there and check that the framework does without them.
+INTEGRITY_GCC=""
+INTEGRITY_CL=()
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) INTEGRITY_GCC="-DMEGLER_INTEGRITY_TOOLS=1"; INTEGRITY_CL=(/DMEGLER_INTEGRITY_TOOLS=1)
+     echo "(MEGLER_INTEGRITY_TOOLS=1: the core, the tests and the framework with the integrity tools)" ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
 AGAIN="the tests again, the Dalvik runtime on Android's libcore (build/android9/root)"
 mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' | sort)
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
@@ -456,7 +476,7 @@ if [ "$MODE" = arm ]; then
     SIDE_GUEST=$!
     BUILT=1
     wsl_build "$ROOT/build/tests-arm" "$WB" arm-linux-gnueabihf-gcc \
-      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC -fdebug-prefix-map=$WROOT=." \
+      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." \
       "-mthumb"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-arm.sh" || BUILT=0
     GUEST_OK=1
@@ -740,7 +760,7 @@ elif [ "$MODE" = linux64 ]; then
     { [ -f "$ROOT/build/guest/x86_64/libt_basic.so" ] \
       && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
     wsl_build "$ROOT/build/tests-linux64" "$WB" gcc \
-      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC -fdebug-prefix-map=$WROOT=." ""
+      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." ""
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-linux64.sh"
   fi
   if [ "$RUN" = 1 ]; then
@@ -780,7 +800,7 @@ elif [ "$MODE" = arm64 ]; then
     # The linux64 build's flags, for Android's ABI; atomics inline (NDK r21e's compiler-rt has no __aarch64_ldadd4_acq_rel
     # and its kin, which clang's outline atomics call).
     FLAGS=(--target=aarch64-linux-android29 "--sysroot=$SYSROOT" -std=gnu11 -O1 -g -mno-outline-atomics -Wall -Wextra -Wno-unused-parameter
-           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
+           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC)
     [ "$(cat "$OUT/obj/flags" 2>/dev/null)" = "${FLAGS[*]}" ] || rm -f "$OUT/obj/"*.o
     echo "${FLAGS[*]}" > "$OUT/obj/flags"
     newest_header="$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) | xargs ls -t | head -1)"
@@ -920,7 +940,7 @@ elif [ "$MODE" = win ]; then
   # Xbox build's Device Portal client and the shell's window in it, and loads ANGLE itself; mg_tests_main.c's --gfx-windows,
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
-  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
+  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
     "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
