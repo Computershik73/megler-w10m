@@ -94,7 +94,19 @@ typedef struct scanvas {
     i32 depth, cap;
     u8 *mask;                          /* w * h: which pixels the shape being drawn covers; all zero between calls */
     i32 box[4];                        /* the part of the mask that may be set */
+    /*
+     * A fill of the whole canvas not written yet (pend_out writes it): every pixel is pend_c. An app's window begins every
+     * frame so -- a clear, then often an opaque rectangle over all of it -- and TikTok Lite's then covers every pixel with
+     * its video's opaque picture: two passes over 720x1280 for nothing, 4-6 ms a frame on the Leap, whose memory writes a
+     * screen in 3. Written at the first drawing that needs the pixels, at flush and canvas_free (the contract's reading
+     * points), and where a picture covers some of it; dropped where an opaque picture covers it all, or when the memory is
+     * touched.
+     */
+    bool pend;
+    u32 pend_c;
 } scanvas;
+
+static void pend_out(scanvas *v);
 
 /* A shader: the stand-in's own is one colour (premultiplied); a shell's own has its colour at each point (mg_gfx_standin.h). */
 typedef mg_gfx_standin_shader sshader;
@@ -272,6 +284,7 @@ static MEGLER_CB void s_canvas_free(void *user, void *canvas)
     scanvas *v = (scanvas *)canvas;
     (void)user;
     if (!v) return;
+    pend_out(v);
     /* (A blurred layer left open: its own pixels go.) */
     for (; v->depth > 0; v->depth--)
         if (state(v)->under) {
@@ -283,10 +296,18 @@ static MEGLER_CB void s_canvas_free(void *user, void *canvas)
     free(v);
 }
 
-static MEGLER_CB void s_nothing(void *user, void *canvas)
+/* flush: what was drawn is in the memory when this returns (the fill not written yet too). */
+static MEGLER_CB void s_flush(void *user, void *canvas)
 {
     (void)user;
-    (void)canvas;
+    if (canvas) pend_out((scanvas *)canvas);
+}
+
+/* touched: the memory is the picture now, someone else's writing over any fill not written yet. */
+static MEGLER_CB void s_touched(void *user, void *canvas)
+{
+    (void)user;
+    if (canvas) ((scanvas *)canvas)->pend = false;
 }
 
 static MEGLER_CB void s_save(void *user, void *canvas)
@@ -312,6 +333,7 @@ static MEGLER_CB void s_save(void *user, void *canvas)
  */
 static MEGLER_CB void s_save_layer(void *user, void *canvas, const float *bounds, int alpha, int blend)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     sstate *s;
     i32 box[4], y, h, w;
@@ -373,6 +395,7 @@ static void layer_put(scanvas *v, sstate *s)
  */
 static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     sstate *s;
     u8 *own;
@@ -481,6 +504,7 @@ static void blur_put(scanvas *v, sstate *s)
 
 static MEGLER_CB void s_restore(void *user, void *canvas)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     float m[6];
     (void)user;
@@ -787,10 +811,38 @@ static void mask_paint(scanvas *v, u32 color, int blend)
     v->box[2] = v->box[3] = 0;
 }
 
+/*
+ * Bytes copied, 64 at a time with NEON and the next fetched ahead where the processor has it: the C library's memcpy is
+ * QNX's slow one on BlackBerry 10 (a 720x1280 picture in 6 ms on the Leap, this 1).
+ */
+static void copy_bytes(u8 *d, const u8 *s, size_t n)
+{
+#if STANDIN_NEON
+    for (; n >= 64; n -= 64, s += 64, d += 64) {
+        __builtin_prefetch(s + 512);
+        vst1q_u8(d, vld1q_u8(s));
+        vst1q_u8(d + 16, vld1q_u8(s + 16));
+        vst1q_u8(d + 32, vld1q_u8(s + 32));
+        vst1q_u8(d + 48, vld1q_u8(s + 48));
+    }
+#endif
+    if (n) memcpy(d, s, n);
+}
+
 /* [x0, x1) x [y0, y1) of the canvas (inside the bitmap) set to a premultiplied colour, a row at a time. */
 static void fill_rows(scanvas *v, i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
 {
     i32 x, y;
+#if STANDIN_NEON
+    /* (Sixteen bytes a store: a 720x1280 picture in about 1 ms on the Leap, a word at a time 3 to 4.) */
+    const uint32x4_t c4 = vdupq_n_u32(c);
+    for (y = y0; y < y1; y++) {
+        u8 *row = v->px + (size_t)y * (size_t)v->stride + 4 * (size_t)x0;
+        for (x = x0; x + 4 <= x1; x += 4, row += 16) vst1q_u8(row, vreinterpretq_u8_u32(c4));
+        for (; x < x1; x++, row += 4) mg_wr32(row, c);
+    }
+    return;
+#endif
     for (y = y0; y < y1; y++) {
         u8 *row = v->px + (size_t)y * (size_t)v->stride + 4 * (size_t)x0;
         if (!((mg_addr)row & 3)) {
@@ -800,6 +852,33 @@ static void fill_rows(scanvas *v, i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
             for (x = x0; x < x1; x++, row += 4) mg_wr32(row, c);
         }
     }
+}
+
+/* The fill not written yet, written. */
+static void pend_out(scanvas *v)
+{
+    if (!v->pend) return;
+    v->pend = false;
+    fill_rows(v, 0, 0, v->w, v->h, v->pend_c);
+}
+
+/*
+ * Whether fills wait at all: a shell's choice (mg_gfx_standin_defer_fills), whose canvases' memory is read only after a
+ * flush, as the contract has it; off, every drawing is in the memory when its call returns, which the tests read so.
+ */
+static volatile bool g_defer_fills;
+
+void mg_gfx_standin_defer_fills(bool on) { g_defer_fills = on; }
+
+/* Whether a fill of the whole canvas can wait: no layer open (each has pixels of its own), no clip but the canvas, nothing cut out. */
+static bool pend_can(const scanvas *v, const i32 *box)
+{
+    i32 i;
+    if (!g_defer_fills) return false;
+    if (box[0] > 0 || box[1] > 0 || box[2] < v->w || box[3] < v->h) return false;
+    for (i = 0; i <= v->depth; i++)
+        if (v->st[i].own || v->st[i].under || v->st[i].cuts) return false;
+    return true;
 }
 
 /*
@@ -816,7 +895,9 @@ static void over_row(u8 *row, i32 x0, i32 x1, u32 c)
         const uint8x8_t k = vdup_n_u8((uint8_t)(255 - (c >> 24)));
         const uint8x16_t src = vreinterpretq_u8_u32(vdupq_n_u32(c));
         for (; x + 4 <= x1; x += 4) {
-            uint8x16_t d = vld1q_u8(row + 4 * (size_t)x);
+            uint8x16_t d;
+            __builtin_prefetch(row + 4 * (size_t)x + 256);
+            d = vld1q_u8(row + 4 * (size_t)x);
             uint16x8_t lo = vmull_u8(vget_low_u8(d), k), hi = vmull_u8(vget_high_u8(d), k);
             lo = vaddq_u16(lo, vrshrq_n_u16(lo, 8));
             hi = vaddq_u16(hi, vrshrq_n_u16(hi, 8));
@@ -902,6 +983,76 @@ static u32 shade_of(scanvas *v, const megler_gfx_paint *p, const sshader *sh, do
 /* Whether a call paints with a shell's own shader, pixel by pixel. */
 static bool shaded(const void *shader) { return shader && ((const sshader *)shader)->at; }
 
+/*
+ * The colours of n pixels of a row, from pixel (x0, y), as shade_of gives each: the drawing's point of the first pixel's
+ * centre and the step to the next through the canvas's matrix once, the shader asked for the whole row where it can (span),
+ * then the paint's alpha and filter and the layers' alpha. A full-screen gradient not the same along x -- TikTok Lite's
+ * at every change of video -- took 0.34 s (linear) to 0.68 s (radial) on the Leap pixel by pixel.
+ */
+static void shade_span(scanvas *v, const megler_gfx_paint *p, const sshader *sh, i32 x0, i32 y, i32 n, u32 *out)
+{
+    const float *m = state(v)->m;
+    double det = (double)m[0] * m[4] - (double)m[1] * m[3], dx, dy, x, y0, sx, sy;
+    u32 alpha = p->color >> 24, layer = state(v)->alpha;
+    i32 i;
+    if (!(fabs(det) > 1e-30)) {
+        memset(out, 0, (size_t)n * 4);
+        return;
+    }
+    dx = x0 + 0.5 - m[2];
+    dy = y + 0.5 - m[5];
+    x = (m[4] * dx - m[1] * dy) / det;
+    y0 = (m[0] * dy - m[3] * dx) / det;
+    sx = m[4] / det;
+    sy = -m[3] / det;
+    if (sh->span) sh->span(sh, x, y0, sx, sy, n, out);
+    else
+        for (i = 0; i < n; i++) out[i] = sh->at(sh, x + i * sx, y0 + i * sy);
+    if (alpha >= 255 && p->filter_mode < 0 && layer >= 255) return;
+    for (i = 0; i < n; i++) {
+        u32 c = faded(out[i], alpha);
+        if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
+        out[i] = faded(c, layer);
+    }
+}
+
+/* Pixels of their own colours over [x0, x0 + n) of a row by SRC_OVER, to the bit as blended() makes them: four at a time with NEON. */
+static void over_span(u8 *row, i32 x0, i32 n, const u32 *src)
+{
+    i32 i = 0;
+    u8 *d = row + 4 * (size_t)x0;
+#if STANDIN_NEON
+    for (; i + 4 <= n; i += 4) {
+        uint32x4_t s = vld1q_u32(src + i);
+        uint8x16_t k = vreinterpretq_u8_u32(vmulq_n_u32(vsubq_u32(vdupq_n_u32(255), vshrq_n_u32(s, 24)), 0x01010101u));
+        uint8x16_t dd = vld1q_u8(d + 4 * (size_t)i);
+        uint16x8_t lo = vmull_u8(vget_low_u8(dd), vget_low_u8(k)), hi = vmull_u8(vget_high_u8(dd), vget_high_u8(k));
+        lo = vaddq_u16(lo, vrshrq_n_u16(lo, 8));
+        hi = vaddq_u16(hi, vrshrq_n_u16(hi, 8));
+        vst1q_u8(d + 4 * (size_t)i, vaddq_u8(vreinterpretq_u8_u32(s), vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8))));
+    }
+    if (n >= 4) {
+        /* (The vector registers zeroed after, as over_row says why.) */
+#if defined(__aarch64__)
+        __asm__ volatile("movi v0.16b, #0\n\tmovi v1.16b, #0\n\tmovi v2.16b, #0\n\tmovi v3.16b, #0\n\t"
+                         "movi v4.16b, #0\n\tmovi v5.16b, #0\n\tmovi v6.16b, #0\n\tmovi v7.16b, #0\n\t"
+                         "movi v16.16b, #0\n\tmovi v17.16b, #0\n\tmovi v18.16b, #0\n\tmovi v19.16b, #0\n\t"
+                         "movi v20.16b, #0\n\tmovi v21.16b, #0\n\tmovi v22.16b, #0\n\tmovi v23.16b, #0\n\t"
+                         "movi v24.16b, #0\n\tmovi v25.16b, #0\n\tmovi v26.16b, #0\n\tmovi v27.16b, #0\n\t"
+                         "movi v28.16b, #0\n\tmovi v29.16b, #0\n\tmovi v30.16b, #0\n\tmovi v31.16b, #0"
+                         ::: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+                           "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#elif defined(__arm__)
+        __asm__ volatile("vmov.i32 q0, #0\n\tvmov.i32 q1, #0\n\tvmov.i32 q2, #0\n\tvmov.i32 q3, #0\n\t"
+                         "vmov.i32 q8, #0\n\tvmov.i32 q9, #0\n\tvmov.i32 q10, #0\n\tvmov.i32 q11, #0\n\t"
+                         "vmov.i32 q12, #0\n\tvmov.i32 q13, #0\n\tvmov.i32 q14, #0\n\tvmov.i32 q15, #0"
+                         ::: "q0", "q1", "q2", "q3", "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15");
+#endif
+    }
+#endif
+    for (; i < n; i++) mg_wr32(d + 4 * (size_t)i, blended(MEGLER_GFX_BLEND_SRC_OVER, src[i], mg_rd32(d + 4 * (size_t)i)));
+}
+
 /* [x0, x1) x [y0, y1) painted with such a shader: a row at a time in one colour where it is the same along x, no turn. */
 static void shade_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 y1, const megler_gfx_paint *p, const sshader *sh)
 {
@@ -913,9 +1064,21 @@ static void shade_rows(scanvas *v, const sstate *s, i32 x0, i32 y0, i32 x1, i32 
             blend_rows(v, s, x0, y, x1, y + 1, shade_of(v, p, sh, x0 + 0.5, y + 0.5), p->blend);
             continue;
         }
-        for (x = x0; x < x1; x++) {
-            if (s->cuts && cut_out(s, x, y)) continue;
-            mg_wr32(row + 4 * (size_t)x, blended(p->blend, shade_of(v, p, sh, x + 0.5, y + 0.5), mg_rd32(row + 4 * (size_t)x)));
+        {
+            /* (A row's colours at once, then laid on: SRC_OVER four at a time where nothing is cut out.) */
+            u32 buf[512];
+            for (x = x0; x < x1; x += 512) {
+                i32 n = x1 - x < 512 ? x1 - x : 512, i;
+                shade_span(v, p, sh, x, y, n, buf);
+                if (!s->cuts && p->blend == MEGLER_GFX_BLEND_SRC_OVER) {
+                    over_span(row, x, n, buf);
+                    continue;
+                }
+                for (i = 0; i < n; i++) {
+                    if (s->cuts && cut_out(s, x + i, y)) continue;
+                    mg_wr32(row + 4 * (size_t)(x + i), blended(p->blend, buf[i], mg_rd32(row + 4 * (size_t)(x + i))));
+                }
+            }
         }
     }
 }
@@ -930,11 +1093,31 @@ static void mask_shade(scanvas *v, const megler_gfx_paint *p, const sshader *sh)
     for (y = v->box[1]; y < v->box[3]; y++) {
         u8 *m = v->mask + (size_t)y * (size_t)v->w, *row = v->px + (size_t)y * (size_t)v->stride;
         u32 c = rows ? shade_of(v, p, sh, v->box[0] + 0.5, y + 0.5) : 0;
+        if (!rows) {
+            /* (The row's runs of the mask's pixels: their colours a run at a time, as shade_rows does.) */
+            u32 buf[512];
+            x = v->box[0];
+            while (x < v->box[2]) {
+                i32 run, i;
+                while (x < v->box[2] && !m[x]) x++;
+                for (run = 0; x + run < v->box[2] && m[x + run] && run < 512; run++) m[x + run] = 0;
+                if (!run) break;
+                shade_span(v, p, sh, x, y, run, buf);
+                if (!s->cuts && p->blend == MEGLER_GFX_BLEND_SRC_OVER) over_span(row, x, run, buf);
+                else
+                    for (i = 0; i < run; i++) {
+                        if (s->cuts && cut_out(s, x + i, y)) continue;
+                        mg_wr32(row + 4 * (size_t)(x + i), blended(p->blend, buf[i], mg_rd32(row + 4 * (size_t)(x + i))));
+                    }
+                x += run;
+            }
+            continue;
+        }
         for (x = v->box[0]; x < v->box[2]; x++) {
             if (!m[x]) continue;
             m[x] = 0;
             if (s->cuts && cut_out(s, x, y)) continue;
-            mg_wr32(row + 4 * (size_t)x, blended(p->blend, rows ? c : shade_of(v, p, sh, x + 0.5, y + 0.5), mg_rd32(row + 4 * (size_t)x)));
+            mg_wr32(row + 4 * (size_t)x, blended(p->blend, c, mg_rd32(row + 4 * (size_t)x)));
         }
     }
     v->box[0] = v->w;
@@ -953,6 +1136,7 @@ static double stroke_half(scanvas *v, const megler_gfx_paint *p)
 
 static void draw_points(scanvas *v, spoints *p, int rule, const megler_gfx_paint *paint, void *shader)
 {
+    pend_out(v);
     spoints outline;
     if (paint->style != MEGLER_GFX_STROKE) mask_fill(v, p, rule);
     if (paint->style != MEGLER_GFX_FILL) {
@@ -981,8 +1165,17 @@ static MEGLER_CB void s_draw_rect(void *user, void *canvas, float left, float to
         if (box[2] > st->clip[2]) box[2] = st->clip[2];
         if (box[3] > st->clip[3]) box[3] = st->clip[3];
         if (box[0] < box[2] && box[1] < box[3]) {
+            u32 c = shaded(shader) ? 0 : source_of(v, paint, (const sshader *)shader);
+            /* (One colour over every pixel, replacing them: a fill that can wait, pend.) */
+            if (!shaded(shader) && !st->cuts && pend_can(v, box) &&
+                (paint->blend == MEGLER_GFX_BLEND_SRC || paint->blend == MEGLER_GFX_BLEND_CLEAR || (paint->blend == MEGLER_GFX_BLEND_SRC_OVER && (c >> 24) == 255))) {
+                v->pend = true;
+                v->pend_c = paint->blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c;
+                return;
+            }
+            pend_out(v);
             if (shaded(shader)) shade_rows(v, st, box[0], box[1], box[2], box[3], paint, (const sshader *)shader);
-            else blend_rows(v, st, box[0], box[1], box[2], box[3], source_of(v, paint, (const sshader *)shader), paint->blend);
+            else blend_rows(v, st, box[0], box[1], box[2], box[3], c, paint->blend);
         }
         return;
     }
@@ -1055,9 +1248,16 @@ static MEGLER_CB void s_draw_color(void *user, void *canvas, uint32_t color, int
     /* (Nothing to do: drawing nothing over, or the destination kept.) */
     if (blend == MEGLER_GFX_BLEND_DST || (blend == MEGLER_GFX_BLEND_SRC_OVER && !c)) return;
     if (!s->cuts && (blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || (blend == MEGLER_GFX_BLEND_SRC_OVER && (c >> 24) == 255))) {
+        if (pend_can(v, s->clip)) {
+            v->pend = true;
+            v->pend_c = blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c;
+            return;
+        }
+        pend_out(v);
         fill_rows(v, s->clip[0], s->clip[1], s->clip[2], s->clip[3], blend == MEGLER_GFX_BLEND_CLEAR ? 0 : c);
         return;
     }
+    pend_out(v);
     for (y = s->clip[1]; y < s->clip[3]; y++) {
         u8 *row = v->px + (size_t)y * (size_t)v->stride;
         for (x = s->clip[0]; x < s->clip[2]; x++) {
@@ -1112,7 +1312,7 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
              * 1024 rows on 1280 -- is a copy of it; and opaque pixels four at a time. 576x1024 on 720x1280: 9-16 ms -> 6-12
              * ms on the Leap, TikTok Lite's videos' every frame.)
              */
-            bool every = !s->cuts && plain, row_whole = false;
+            bool every = !s->cuts && plain, row_whole = false, cover;
             i32 last_sy = -1;
             const u8 *last_row = NULL;
             for (x = box[0]; x < box[2]; x++) {
@@ -1126,26 +1326,38 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                 sx = pixel_at(floor(src[0] + (lx - dst[0]) * ((double)src[2] - src[0]) / ((double)dst[2] - dst[0])));
                 cols[x - box[0]] = sx < sx0 ? sx0 : sx > sx1 ? sx1 : sx;
             }
+            /*
+             * (A plain picture over all of a canvas whose fill is still to be written (pend): the fill goes only under its
+             * pixels that are not opaque, and rows it leaves out -- a video's opaque picture over the black it covers: one
+             * pass over the screen and not two.)
+             */
+            cover = v->pend && every && box[0] == 0 && box[1] == 0 && box[2] == v->w && box[3] == v->h && pend_can(v, box);
+            if (!cover) pend_out(v);
             for (y = box[1]; y < box[3]; y++) {
                 u8 *row = v->px + (size_t)y * (size_t)v->stride;
                 const u8 *from;
                 dy = (double)y + 0.5 - m[5];
                 ly = (m[0] * dy - m[3] * 0.0) / det;
-                if (!(ly >= dst[1] && ly < dst[3])) continue;
+                if (!(ly >= dst[1] && ly < dst[3])) {
+                    if (cover) fill_rows(v, box[0], y, box[2], y + 1, v->pend_c);
+                    continue;
+                }
                 sy = pixel_at(floor(src[1] + (ly - dst[1]) * ((double)src[3] - src[1]) / ((double)dst[3] - dst[1])));
                 if (sy < sy0) sy = sy0;
                 if (sy > sy1) sy = sy1;
                 from = (const u8 *)image->pixels + (size_t)sy * (size_t)image->stride;
                 if (every) {
                     if (row_whole && sy == last_sy) {
-                        memcpy(row + 4 * (size_t)box[0], last_row + 4 * (size_t)box[0], 4 * (size_t)(box[2] - box[0]));
+                        copy_bytes(row + 4 * (size_t)box[0], last_row + 4 * (size_t)box[0], 4 * (size_t)(box[2] - box[0]));
                         last_row = row;
                         continue;
                     }
                     row_whole = true;
+                    __builtin_prefetch(from + 4 * (size_t)cols[0] + (size_t)image->stride);
                     for (x = box[0]; x + 4 <= box[2]; x += 4) {
                         const i32 *cx4 = cols + (x - box[0]);
                         const u32 c0 = mg_rd32(from + 4 * (size_t)cx4[0]), c1 = mg_rd32(from + 4 * (size_t)cx4[1]);
+                        __builtin_prefetch(from + 4 * (size_t)cx4[0] + 256);
                         const u32 c2 = mg_rd32(from + 4 * (size_t)cx4[2]), c3 = mg_rd32(from + 4 * (size_t)cx4[3]);
                         if ((c0 & c1 & c2 & c3) >> 24 == 255) {
                             mg_wr32(row + 4 * (size_t)x, c0);
@@ -1156,7 +1368,8 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                         }
                         break;
                     }
-                    /* (the rest of the row, or from where a pixel was not opaque, one by one) */
+                    /* (the rest of the row, or from where a pixel was not opaque, one by one; on the fill there) */
+                    if (cover && x < box[2]) fill_rows(v, x, y, box[2], y + 1, v->pend_c);
                     for (; x < box[2]; x++) {
                         c = mg_rd32(from + 4 * (size_t)cols[x - box[0]]);
                         if ((c >> 24) == 255) mg_wr32(row + 4 * (size_t)x, c);
@@ -1183,10 +1396,12 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                     mg_wr32(row + 4 * (size_t)x, blended(paint->blend, faded(c, s->alpha), mg_rd32(row + 4 * (size_t)x)));
                 }
             }
+            if (cover) v->pend = false;
             if (cols != stack_cols) free(cols);
             return;
         }
     }
+    pend_out(v);
     for (y = box[1]; y < box[3]; y++) {
         u8 *row = v->px + (size_t)y * (size_t)v->stride;
         for (x = box[0]; x < box[2]; x++) {
@@ -1291,6 +1506,7 @@ static MEGLER_CB void s_text_widths(void *user, const uint16_t *text, int count,
 static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
                         void *shader)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     float advance = advance_of(paint), width = (float)count * advance;
     spoints p;
@@ -1795,6 +2011,7 @@ bool mg_gfx_write_bmp(const char *host_path, const void *pixels, int width, int 
 
 bool mg_gfx_standin_pixels(void *canvas, const void **pixels, int *width, int *height, int *stride)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     if (!v) return false;
     *pixels = v->px;
@@ -1822,6 +2039,7 @@ bool mg_gfx_standin_matrix(void *canvas, float *m)
  */
 void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, int pitch, int x, int y, const megler_gfx_paint *paint, void *shader)
 {
+    if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
     const sstate *s;
     u32 c;
@@ -1851,8 +2069,8 @@ const megler_gfx_host *mg_gfx_standin(void)
     static const megler_gfx_host host = {
         .canvas_new = s_canvas_new,
         .canvas_free = s_canvas_free,
-        .flush = s_nothing,
-        .touched = s_nothing,
+        .flush = s_flush,
+        .touched = s_touched,
         .save = s_save,
         .save_layer = s_save_layer,
         .save_layer_blur = s_save_layer_blur,
