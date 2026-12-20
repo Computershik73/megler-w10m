@@ -811,7 +811,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     if (const std::string error = keepInShared(entry, identity, splits, picked, progress, folder); !error.empty()) return fail(error);
     made.apkFolder = folder.substr(shared.size() + 1);
     // For a migrated app this shared copy can be the only one left.
-    progress("Drawing the app's icon on its tiles…");
+    progress(i18n::t("make.drawingIcon"));
     const auto logos = logosForKeptApk(folder + L"\\app.apk", entry.iconPath);
     shellLog::write(logos.empty() ? std::string("app package: Megler's own logos, the app's icon is not drawn")
                                   : "app package: the app's icon drawn on " + std::to_string(logos.size()) + " logos");
@@ -820,7 +820,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     // What the package declares to Windows: what the app's permissions need and Megler's own, not everything Megler declares
     // (megler_appx_capabilities). A report an older core made says nothing of the permissions: Megler's, as before.
     const int capabilities = r.capabilities();
-    shellLog::write("app package: " + r.package + " declares " + describeCapabilities(capabilities) + " to Windows, from " +
+    shellLog::write("app package: " + r.package + " declares " + i18n::english([&] { return describeCapabilities(capabilities); }) + " to Windows, from " +
                     (r.permissionsKnown ? std::to_string(r.permissions.size()) + " permissions of its manifest" : std::string("a report that names no permissions")));
     char* manifest = megler_appx_app_manifest(meglerManifest.c_str(), r.package.c_str(), label.c_str(), logos.empty() ? nullptr : "transparent",
                                             nullptr, capabilities, err, sizeof(err));
