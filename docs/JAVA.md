@@ -4298,7 +4298,8 @@ apps (`android/provider/Settings.java`, "the phone's own settings").
   (`accelerometer_rotation`), the clock's switches (`auto_time`,
   `auto_time_zone`, `time_12_24`), Show taps, Pointer location, Don't keep
   activities, Display size (`display_density_forced`), the streams' volumes
-  (`volume_music`...), Show layout bounds (the system property
+  but the media streams' (`volume_ring`...: the media volume is Windows', see
+  "Windows' volume" below), Show layout bounds (the system property
   `debug.layout`). Until one is set, it is Android's default, but Sleep, which
   is 30 minutes (before, the screen stayed on while an app ran), and the
   24-hour format, Megler's as before. Date & time's "Use locale default" is
@@ -4321,6 +4322,7 @@ apps (`android/provider/Settings.java`, "the phone's own settings").
     (`megler.Audio.streamGain`, `ndk/mg_audio.c`). `AudioTrack`, `MediaPlayer`
     and `SoundPool` say their stream (their stream type, or their attributes'
     usage). Native code's sound is music's. Windows' own volume stays over it.
+    The media streams' gain is 1: their volume is Windows' own.
   - Sleep, Stay awake while charging, and the windows that keep the screen on
     (`FLAG_KEEP_SCREEN_ON`, `View.setKeepScreenOn`) decide whether the screen
     stays on while an app runs (`megler_display_host.keep_awake`). The shell
@@ -5148,6 +5150,77 @@ The test app `data` (`audioOutputs`) and `audio_output_changes` in
 `mg_java_tests.c` check it. Not yet run on a phone: whether a phone's jack
 changes Windows' default endpoint, and what form factor it says, its log will
 tell.
+
+### Windows' volume
+
+Android's media volume -- `STREAM_MUSIC` and the streams Android keeps with it
+on a phone, the speech's (`STREAM_TTS`) and accessibility's -- is Windows'
+volume, the one the phone's volume keys and Windows' own slider move. Before,
+it was a volume of Megler's own, kept for every app in the shared store and
+applied by the mixer under Windows': an app or Android's Settings that left
+`volume_music` low left every app quiet, and the phone's keys, which are
+Windows', could not raise it (a user's apps were quiet until he raised it in
+Android's Settings).
+
+The shell (`player/WindowsVolume.cpp`, from the sound host's start) finds out
+what Windows allows, says it in the log (`volume:` lines), and follows:
+
+- on a PC, the default output's `IAudioEndpointVolume`, activated through
+  `ActivateAudioInterfaceAsync` on `MediaDevice`'s default render endpoint (an
+  activation Windows' documentation calls explicitly safe for a UWP app): its
+  master volume scalar, which is Windows' slider, read, set
+  (`SetMasterVolumeLevelScalar`, `SetMute`) and heard
+  (`RegisterControlChangeNotify`); again on a new default output;
+- on Windows 10 Mobile, the phone's Media + apps volume, which its audio
+  policy service publishes as a Windows Notification Facility state (WNF state
+  41821B2C A3BFE075: the ringer's and notifications', the call's and Media +
+  apps' volumes, 0 to 1), read with `RtlQueryWnfStateData` and heard with
+  `RtlSubscribeWnfStateChangeNotification`. Not the endpoint's volume: there
+  `ActivateAudioInterfaceAsync` gives `PhoneAudioSes.dll`'s stand-in (through
+  `AudiocorePalWp.dll`), whose setters all return `E_ACCESSDENIED` and whose
+  level is the call's (the Lumia 650's 10586 image, disassembled). Setting the
+  phone's volume goes over RPC to the policy service (PhoneAudio.dll's
+  `PhoneAudioSetContextualVolume`, AudioSrvPolicyMgrRpc procedure 14), whose
+  stub asks for `ID_CAP_AUDIO_INTERNAL`, which the SecurityManager's
+  capability classes give no app -- not a developer-unlocked one's, nor an
+  interop-unlocked one's. It is tried all the same at the start (Media +
+  apps set to the level it has, the state read back): the token's capability
+  and the answer are in the log, and where the phone takes it, an app sets
+  the phone's volume. `tools/build-appx.sh --capability id_CAP_AUDIO_INTERNAL`
+  makes a test package that asks for it (the schema's camel-case pattern
+  takes the name with a lower-case first letter, which names the same SID).
+
+It tells the core (`megler_set_media_volume`: the level, 0 to 1, muted,
+settable; a level below 0, not followed), and `android.media.AudioManager`
+answers from it, from the Java driver's poll (`mg_media_volume_changes`):
+
+- `getStreamVolume` of the media streams is Windows' level in Android's 15
+  steps, 0 while it is muted (Android's convention, also for an app's own mute);
+  `isStreamMute` says Windows' mute too;
+- each move is told as Android tells it: `VOLUME_CHANGED_ACTION` for each of
+  the three streams whose volume moved, with `EXTRA_VOLUME_STREAM_TYPE_ALIAS`
+  music, `STREAM_MUTE_CHANGED_ACTION` for a mute, the `volume_music` setting's
+  observers, and `onAudioInfoChanged` for the controllers of every local media
+  session on that volume;
+- an app's `setStreamVolume` and `adjustStreamVolume` (a video player's swipe,
+  Android's Settings' slider, a local session's controller's `setVolumeTo`) set
+  Windows' volume where Windows lets an app (`megler_audio_host.volume`), above
+  silence unmuting Windows too; where it does not (a phone), the app's own
+  volume below Windows', in the app's own mixer, kept by no other app and only
+  until Windows' volume next moves, so that the phone's keys always have the
+  last word; where Windows' volume is not followed at all, the app's own, at its
+  highest as the app starts. `ADJUST_MUTE` is the app's own mute, as before;
+- the mixer plays the media streams as loud as Windows has them, gain 1 (no
+  volume taken off twice), less only for an app's own lowering. A
+  `volume_music` an older Megler kept for every app is taken out of the store
+  as a process first reads the media volume (`stream 3 (volume_music) was kept
+  at 5 of 15 for every app by an older Megler: not used any more`).
+
+The test app `data` (`streamVolumes`, `mediaVolumes`) with
+`media_volume_changes` in `mg_java_tests.c`, and `testWindowsVolume` in
+`mg_shell_windows.cpp`, check it. Not yet run on a phone: whether the phone
+lets an app container read and watch its volumes' state, and how the phone's
+keys move it, its log will tell (`volume: the phone's volumes ...`).
 
 ### A media session's controllers
 

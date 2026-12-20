@@ -15,6 +15,7 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 
@@ -627,6 +628,8 @@ static bool no_room(size_t bytes, mg_addr caller)
                 (unsigned)((bytes + 1023) >> 10), who, (unsigned)free_mb, (unsigned)largest, (unsigned)reserved,
                 (unsigned)committed, (unsigned)(mg_g_malloc_bytes() >> 20));
     }
+    /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".) */
+    mg_artvm_heap_short("a block of the app's malloc found no room");
     return mg_host_reserve_held(NULL) && mg_host_reserve_free_for(bytes, "a block of the app's malloc that found no room");
 }
 
@@ -1249,6 +1252,12 @@ typedef struct region {
     u64 path_offset;
     u8 path_prot;
     bool path_shared;
+    /*
+     * A private mapping of shared memory: the region's name (ashmem's, malloc'd; NULL for none), for the census alone -- ART
+     * maps each of its spaces so ("dalvik-main space", "dalvik-LinearAlloc", "dalvik-data-code-cache"), and the census said
+     * all of them as "libart.so 242 MB (anonymous)" (Facebook, 0.1.0.950).
+     */
+    char *shm_name;
     struct region *next;
 } region;
 
@@ -1292,6 +1301,26 @@ static bool pieces_wanted(size_t reserve, int prot, int flags)
 {
     if ((prot & 7) || !(flags & G_MAP_ANONYMOUS) || (flags & (G_MAP_SHARED | G_MAP_FIXED)) || reserve < PIECED_MIN) return false;
     return g_pieces < 0 ? sizeof(void *) == 4 : g_pieces > 0;
+}
+
+/*
+ * And ART's main space, where the heap has a growth limit below its capacity (mg_mmap_set_heap_pieces, artvm/mg_artvm.c,
+ * "the heap's tail"): ART maps it as a new ashmem region, "dalvik-main space", MAP_PRIVATE and readable and writable, its
+ * whole capacity at once, and gives its end back as it clamps its growth limit (Heap::ClampGrowthLimit unmaps the space
+ * past the limit, as Android does for an app without largeHeap). Reserved whole, the 64 MB ART let go of stayed reserved
+ * as long as the space, which is to the end of the process: a pieced main space gives them back, a megabyte at a time.
+ * Facebook under ART (0.1.0.950, HP Elite x3) ended with the largest free stretch 7 MB and 256 MB reserved for a heap of
+ * 138 MB at its most.
+ */
+static volatile i32 g_heap_pieces;
+
+void mg_mmap_set_heap_pieces(int on) { g_heap_pieces = on ? 1 : 0; }
+
+static bool heap_pieces_wanted(int fd, bool private_shm, size_t reserve, int flags)
+{
+    if (!g_heap_pieces || !private_shm || (flags & G_MAP_FIXED) || reserve < PIECED_MIN) return false;
+    if (!(g_pieces < 0 ? sizeof(void *) == 4 : g_pieces > 0)) return false;
+    return mg_fd_shm_named(fd, "dalvik-main space");
 }
 
 /* Piece k's bytes in a pieced region of `size` bytes. */
@@ -2898,7 +2927,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          */
         const bool searching = t_answer_refused;
         /* (A big reservation, of pieces, lasts: at the top of what is free on a 32-bit host, see mg_mem_reserve_lasting.) */
-        const bool lasting = pieces_wanted(reserve, prot, flags);
+        const bool lasting = pieces_wanted(reserve, prot, flags) || heap_pieces_wanted(fd, private_shm, reserve, flags);
         /* (Go's runtime's own, by the system call's place: they stay where Windows puts them, see reserve_app.) */
         const mg_addr site = mg_bionic_syscall_site();
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
@@ -2924,7 +2953,9 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
-           for a probe bigger than every reserve.) */
+           for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
+           need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
+        if (!p && reserve <= ((size_t)64 << 20)) mg_artvm_heap_short("an app's mapping found no room");
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
             p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
@@ -2953,6 +2984,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!(prot & 7)) noaccess_mark(r, 0, size, true);
         r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
         if (!(flags & G_MAP_ANONYMOUS)) region_name(r, fd, offset, prot, flags);
+        if (private_shm) r->shm_name = mg_fd_shm_name(fd);
         t_last_answer = p;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
@@ -3126,6 +3158,7 @@ static size_t region_cut(region *r, size_t offset, size_t size)
         t->gone_pages = gone;
         t->noaccess = bits_from(r->noaccess, from, pages, NULL);
         t->path = r->path ? mg_strdup(r->path) : NULL;
+        t->shm_name = r->shm_name ? mg_strdup(r->shm_name) : NULL;
         t->path_offset = r->path_offset + cut_hi;
         if (lo == 0) {
             /* (r is t from now on: its old bitmaps go, and t's record, its contents moved into r.) */
@@ -3133,6 +3166,7 @@ static size_t region_cut(region *r, size_t offset, size_t size)
             free(r->gone);
             free(r->noaccess);
             free(r->path);
+            free(r->shm_name);
             t->next = r->next;
             t->serial = r->serial;
             *r = *t;
@@ -3223,6 +3257,7 @@ static int g_munmap(void *addr, size_t len)
             free(r->gone);
             free(r->noaccess);
             free(r->path);
+            free(r->shm_name);
             free(r);
             continue;
         }
@@ -4277,7 +4312,7 @@ void mg_mmap_usage(u64 *anon, u64 *files)
 void mg_mmap_census(char *out, size_t cap)
 {
     enum { KEYS = 96, SAY = 14 };
-    struct { const char *name; const char *maker; u8 kind; u64 bytes; u32 count; } k[KEYS];
+    struct { const char *name; const char *maker; u8 kind; u64 bytes, closed, reserved; u32 count; } k[KEYS];
     int nk = 0, i, j, said;
     size_t used = 0;
     region *r;
@@ -4287,16 +4322,28 @@ void mg_mmap_census(char *out, size_t cap)
         const char *name = NULL, *maker = r->maker ? mg_ld_lib_name(r->maker) : "the layer";
         u8 kind;
         size_t page, pages = r->size / MG_PAGE;
-        u64 n = 0;
+        u64 n = 0, closed = 0, reserved;
         for (page = 0; page < pages; page++)
-            if (live_has(r, page) && !noaccess_has(r, page)) n++;
-        if (!n) continue;
+            if (live_has(r, page)) {
+                if (!noaccess_has(r, page)) n++;
+                else closed++;
+            }
+        /*
+         * (A view other mappings share, view_again, counted a part each: Android's ICU data is mapped by libjavacore and by
+         * ICU4J, one view of 23 MB that the line said as 45, on 0.1.0.950.)
+         */
+        if (r->view && r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
+        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses.) */
+        reserved = r->view ? 0 : mg_host_reserved_in(r->base, r->size);
+        if (!n && !closed && reserved < ((u64)1 << 20)) continue;
         if (r->path) {
             name = strrchr(r->path, '/');
             name = name ? name + 1 : r->path;
             kind = r->view ? 1 : 2;          /* a view of the file; a copy of its bytes */
         } else {
             kind = r->view ? 3 : r->anon ? 0 : 4;    /* shared memory; anonymous; a file mapped over another mapping */
+            /* (A private mapping of shared memory by its name: each of ART's spaces is one, "dalvik-main space" and the rest.) */
+            name = r->shm_name;
         }
         for (i = 0; i < nk; i++)
             if (k[i].kind == kind && (name ? k[i].name && !strcmp(k[i].name, name) : !k[i].name && !strcmp(k[i].maker, maker))) break;
@@ -4306,27 +4353,39 @@ void mg_mmap_census(char *out, size_t cap)
             k[nk].maker = maker;
             k[nk].kind = kind;
             k[nk].bytes = 0;
+            k[nk].closed = 0;
+            k[nk].reserved = 0;
             k[nk].count = 0;
             nk++;
         }
         k[i].bytes += n * MG_PAGE;
+        k[i].closed += closed * MG_PAGE;
+        k[i].reserved += reserved;
         k[i].count++;
     }
     /* (Said while the lock is held: the names are the regions' own.) */
     for (said = 0; said < SAY && said < nk; said++) {
         static const char *const kinds[] = { "anonymous", "a view", "a copy", "shared memory", "over another mapping" };
         int best = said;
-        for (j = said + 1; j < nk; j++) if (k[j].bytes > k[best].bytes) best = j;
+        /* (By what they span with the app's pages, no-access ones too.) */
+        for (j = said + 1; j < nk; j++) if (k[j].bytes + k[j].closed > k[best].bytes + k[best].closed) best = j;
         if (best != said) {
             char t[sizeof(k[0])];
             memcpy(t, &k[said], sizeof(t));
             memcpy(&k[said], &k[best], sizeof(t));
             memcpy(&k[best], t, sizeof(t));
         }
-        if (k[said].bytes < ((u64)1 << 20)) break;
-        used += (size_t)snprintf(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u)", said ? "; " : "",
+        if (k[said].bytes < ((u64)1 << 20) && k[said].closed < ((u64)1 << 20) && k[said].reserved < ((u64)1 << 20)) break;
+        used += (size_t)snprintf(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u", said ? "; " : "",
                                  k[said].name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
                                  k[said].name ? k[said].maker : "", k[said].name ? ", " : "", (unsigned)k[said].count);
+        /* (And what of them the app made no-access -- the part of a reservation not opened yet -- and what is reserved and not
+           committed: no-access and never given access, or given back by madvise and not touched since.) */
+        if (used < cap && k[said].closed >= ((u64)1 << 20))
+            used += (size_t)snprintf(out + used, cap - used, "; %u MB no access", (unsigned)(k[said].closed >> 20));
+        if (used < cap && k[said].reserved >= ((u64)1 << 20))
+            used += (size_t)snprintf(out + used, cap - used, "; %u MB not committed", (unsigned)(k[said].reserved >> 20));
+        if (used < cap) used += (size_t)snprintf(out + used, cap - used, ")");
         if (used >= cap) break;
     }
     mg_lock_release(&g_region_lock);

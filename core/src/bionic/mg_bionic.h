@@ -467,6 +467,11 @@ u64 mg_mmap_kept_unmapped(void);
 u64 mg_mmap_pieces_given(void);
 void mg_mmap_set_pieces(int on);
 /*
+ * ART's main space ("dalvik-main space", private) made of pieces as well, from now on: where its heap's growth limit is
+ * below its capacity, so that what ART unmaps of it as it clamps that limit goes back to the system (mg_libc_mem.c).
+ */
+void mg_mmap_set_heap_pieces(int on);
+/*
  * Address space for what is big and lasts -- a library's image, a big reservation of the app's -- at the top of what is free
  * on a 32-bit host (mg_mem_reserve_high), apart from the small allocations that come and go at the bottom (mg_libc_mem.c,
  * "where what is big and lasts goes"); where any other reservation goes elsewhere. mg_mmap_set_high(1) places them so on any

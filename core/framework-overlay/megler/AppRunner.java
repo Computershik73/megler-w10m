@@ -211,6 +211,8 @@ public final class AppRunner {
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
         // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
         dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
+        // And its heap's growth limit, as handleBindApplication has it: clamped without largeHeap (Native.heapBound).
+        Native.heapBound(Manifest.largeHeap);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
         // (the locale's formats made beside the start, as the zygote has them made on Android: megler.Preload)

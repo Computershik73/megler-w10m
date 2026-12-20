@@ -52,6 +52,12 @@
     /** Where the app's sound is to go, as its AudioManager has it: 0 as ever, 1 the earpiece, 2 the loudspeaker, for a
      *  call (megler_audio_host.route, core/src/drivers/mg_java.c). */
     public static native void audioRoute(int route);
+    /** Windows' volume, which is Android's media volume, as the shell said it (megler_set_media_volume, mg_media_volume_read):
+     *  {followed 1 or 0, where it stands 0 to 1, muted 1 or 0, settable 1 or 0} (android.media.AudioManager). */
+    public static native float[] mediaVolume();
+    /** An app set the media volume: Windows' volume to `level` (0 to 1), `mute` 1 muted, 0 unmuted, -1 as it is
+     *  (megler_audio_host.volume); whether Windows took it. */
+    public static native boolean setMediaVolume(float level, int mute);
     /** The battery's kind as Android names it, "Li-ion". */
     public static native String batteryTechnology();
     /**
@@ -64,6 +70,14 @@
      * on, where its time goes and what it waits on (core/src/drivers/mg_java.c, hot_main), not only from its first frame.
      */
     public static native void mainStarted();
+    /**
+     * The app is bound (megler.AppRunner.run, once its manifest is read): under ART, the heap of an app without largeHeap is
+     * clamped to its growth limit, as Android clamps it (core/src/artvm/mg_artvm.c, "the heap's tail"); one with largeHeap
+     * keeps the rest of its capacity in reserve until it needs it or the addresses run short.
+     */
+    public static native void heapBound(boolean largeHeap);
+    /** The heap's growth limit in MB (Android's dalvik.vm.heapgrowthlimit, ActivityManager.getMemoryClass), 0 where none is set. */
+    public static native int heapLimitMb();
     /**
      * A step of the app's start, for the processor's profile's startup line (core/src/run/mg_cpu.c): 1 the Application begins
      * to be made (and attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is

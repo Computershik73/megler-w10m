@@ -95,6 +95,17 @@
 #   --microg APK  with --bitgapps: microG's Google Play services, as
 #              bitgapps/MicroGGmsCore.apk, which the library publishes for
 #              the apps set to microG (Settings, Google Services).
+#   --capability NAME  a restricted capability more in the package's
+#              manifest (rescap:Capability), for a test package: a phone's
+#              legacy ID_CAP_* capability spelt with its first letter in
+#              lower case (id_CAP_AUDIO_INTERNAL), which the schema's
+#              camel-case pattern takes and which names the same capability
+#              SID (DeriveCapabilitySidsFromName upper-cases the name). Not
+#              in a release: whether a phone's deployment refuses a package
+#              that asks for what its SecurityManager does not grant is not
+#              known. Again for more than one. The apps' own packages keep
+#              it (core/src/appx/mg_appx_manifest.c keeps a capability it
+#              does not know).
 #   --clean    recompile everything
 #   --no-pack  stop after staging (no makeappx, no signing)
 #
@@ -175,6 +186,7 @@ BITGAPPS=""
 GMS_APK=""
 PLAY_STORE_APK=""
 MICROG_APK=""
+EXTRA_CAPS=()
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -212,6 +224,8 @@ while [ $# -gt 0 ]; do
     --gms=*) GMS_APK="${arg#--gms=}" ;;
     --play-store) [ $# -gt 0 ] || { echo "--play-store needs an APK path" >&2; exit 2; }; PLAY_STORE_APK="$1"; shift ;;
     --play-store=*) PLAY_STORE_APK="${arg#--play-store=}" ;;
+    --capability) [ $# -gt 0 ] || { echo "--capability needs a name" >&2; exit 2; }; EXTRA_CAPS+=("$1"); shift ;;
+    --capability=*) EXTRA_CAPS+=("${arg#--capability=}") ;;
     --clean) CLEAN=1 ;;
     --no-pack) PACK=0 ;;
     -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
@@ -502,7 +516,10 @@ rm -rf "$BUILD/link" && mkdir -p "$BUILD/link"
 # MediaCodec, player/CodecHost.cpp), and Direct2D's
 # d2d1.dll and DirectWrite's dwrite.dll (a Java app's drawing;
 # player/GfxHost.cpp, which reaches WIC through CoCreateInstance and so names
-# no third DLL). No /guard:cf: nothing here is built with it,
+# no third DLL), and MMDevAPI.dll (Windows' volume, player/WindowsVolume.cpp,
+# ActivateAudioInterfaceAsync: in a phone's System32 too -- the Lumia 650's
+# 10586 image has it and exports that -- but not asked for at launch all the
+# same, and its failure to load caught). No /guard:cf: nothing here is built with it,
 # and gecko-w10m found the guard's tables wrong for Thumb on these phones.
 # The interpreter's loop first in the program's code: its speed moves by up to two thirds when unrelated code before it
 # shifts the loop's head across a fetch window (docs/JAVA.md, the interpreter's speed). Pinned, a change elsewhere in the
@@ -526,7 +543,7 @@ for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rs
   /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
   /DELAYLOAD:oleaut32.dll /DELAYLOAD:xaudio2_9.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll \
-  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll delayimp.lib \
+  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:mmdevapi.dll delayimp.lib \
   /NODEFAULTLIB:kernel32.lib /NODEFAULTLIB:user32.lib /NODEFAULTLIB:advapi32.lib /NODEFAULTLIB:ole32.lib \
   /NODEFAULTLIB:oleaut32.lib /NODEFAULTLIB:shell32.lib /NODEFAULTLIB:gdi32.lib /NODEFAULTLIB:uuid.lib \
   /NODEFAULTLIB:runtimeobject.lib
@@ -590,6 +607,23 @@ sed -e "/<Identity/,/\/>/ s/Version=\"[0-9.]*\"/Version=\"$VERSION\"/" \
     -e "/<Identity/,/\/>/ s/ProcessorArchitecture=\"[a-z0-9]*\"/ProcessorArchitecture=\"$PKGARCH\"/" \
     "$APP/Package.appxmanifest" > "$STAGE/AppxManifest.xml"
 grep -q "Version=\"$VERSION\"" "$STAGE/AppxManifest.xml" || { echo "couldn't set the version in the manifest" >&2; exit 1; }
+# --capability: each one a rescap:Capability more, before the first DeviceCapability, as the schema orders them (a name of
+# the restricted capabilities' pattern only: [a-z][-_.A-Za-z0-9]+).
+for cap in ${EXTRA_CAPS[@]+"${EXTRA_CAPS[@]}"}; do
+  [[ "$cap" =~ ^[a-z][-_.A-Za-z0-9]{2,127}$ ]] || { echo "--capability $cap: not a restricted capability's name ([a-z][-_.A-Za-z0-9]+)" >&2; exit 2; }
+  python - "$(w "$STAGE/AppxManifest.xml")" "$cap" <<'PY' || { echo "--capability $cap could not be put in the manifest" >&2; exit 1; }
+import sys
+path, cap = sys.argv[1], sys.argv[2]
+xml = open(path, 'rb').read().decode('utf-8')
+at = xml.find('<DeviceCapability')
+if at < 0: at = xml.find('</Capabilities>')
+if at < 0: sys.exit(1)
+line = xml.rfind('\n', 0, at) + 1
+xml = xml[:line] + '    <rescap:Capability Name="' + cap + '" />\n' + xml[line:]
+open(path, 'wb').write(xml.encode('utf-8'))
+PY
+  echo "    the manifest asks for the restricted capability $cap too (--capability: a test package)"
+done
 # The Xbox's manifest: Megler's, for the device family Windows.Xbox alone (the console's Windows of 2020 and later, which every
 # Xbox in Developer Mode has: Developer Mode keeps it up to date; and not a PC, whose package is the plain x64 one), without
 # the capabilities of a phone's text messages and call history, which an Xbox has not got, and with expandedResources, which

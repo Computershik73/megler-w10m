@@ -3,6 +3,7 @@
 #include "player/AudioHost.h"
 
 #include "player/MediaControls.h"
+#include "player/WindowsVolume.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
@@ -436,8 +437,11 @@ megler_audio_host AudioHost::callbacks() {
     host.open = &AudioHost::openThunk;
     host.write = &AudioHost::writeThunk;
     host.route = &AudioHost::routeThunk;
+    host.volume = &AudioHost::volumeThunk;
     return host;
 }
+
+bool AudioHost::volumeThunk(void*, float level, int mute) { return windowsVolume::set(level, mute); }
 
 void AudioHost::routeThunk(void* user, int route) {
     AudioHost* self = static_cast<AudioHost*>(user);
@@ -651,6 +655,16 @@ void AudioHost::ownerLoop() {
         megler_set_audio_output(output.type, output.name.c_str());
     };
     tellOutput("is");
+    /*
+     * Windows' volume, which Android's media volume is (player/WindowsVolume.h), followed from now on, once in the process:
+     * on a thread of its own, as finding out what Windows allows waits for Windows' answers, and the app's first sound is
+     * not to wait for them. (That thread ends in the multithreaded apartment, which the volume's objects live in, as this
+     * one does.)
+     */
+    std::thread([] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        windowsVolume::start([](const windowsVolume::Reading& r) { megler_set_media_volume(r.followed ? r.level : -1.0f, r.muted, r.settable); });
+    }).detach();
     unsigned long long outputLookedAt = GetTickCount64();
     winrt::event_token outputToken{};
     try {
@@ -745,10 +759,13 @@ void AudioHost::ownerLoop() {
                 if (said || id != output.id) {
                     output = lookOutput();
                     tellOutput(said ? "is now, as Windows says," : "is now, as a look finds,");
+                    // (A PC's volume is the default output's: followed on the new one.)
+                    windowsVolume::outputChanged();
                     remake = true;
                 }
             }
         }
+        windowsVolume::poll();
         // Windows.Media's player taking far more than it plays, span after span (AudioHost.h): made again.
         unsigned stuckSerial = 0;
         {

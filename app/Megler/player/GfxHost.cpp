@@ -406,6 +406,9 @@ struct State {
     /// Which glyphs on the graphics processor are filled as their outlines (GfxHost::setTextOutlines, drawGlyphs): 0 the
     /// big ones, 1 all (the flag gfx-text-outline), 2 none (gfx-text-glyph-runs).
     std::atomic<int> textOutlines{0};
+    // Addresses short (gpuTrimForAddresses): whether to cut what is kept, and whether it is cut now.
+    std::atomic<bool> addressTrim{true};
+    bool trimmed = false;
     std::atomic<DWORD> presentThread{0};
     /// Clips found to be one rounded rectangle (clipPath), and the drawings under such clips: with the box alone, filled
     /// through the rectangle (fillThroughRound), with a layer.
@@ -1149,7 +1152,8 @@ void giveBitmap(Ref<ID2D1Bitmap1>&& bitmap, bool readable, const GpuDevice* d) {
     const uint64_t bytes = uint64_t(size.width) * size.height * 4;
     if (bytes > freeBitmapBytes / 2) return;
     std::lock_guard<std::mutex> lock(s.gpuMutex);
-    if (s.freeDev != d) return;
+    // (None kept while the addresses run short: gpuTrimForAddresses.)
+    if (s.freeDev != d || s.trimmed) return;
     (readable ? s.freeReadables : s.freeTargets).push_back(std::move(bitmap));
     s.freeBytes += bytes;
     while (s.freeBytes > freeBitmapBytes) {
@@ -3820,6 +3824,9 @@ void sayProfile(double seconds) {
     }
 }
 
+/// Addresses short: what the graphics processor keeps cut, or kept again (below, after the kept bitmaps).
+void gpuTrimForAddresses();
+
 /// Every 5 s while canvases are flushed: where the drawing's time went since the last line. Direct2D's own drawing
 /// is what remains of the core's "the shell's drawing" after these.
 void noteDrawing() {
@@ -3979,6 +3986,8 @@ void noteDrawing() {
             ull(v[State::videoAmongTurned]), ull(v[State::videoAmongFlag]));
     s.statsLast = t;
     s.statsAt = now;
+    // (And whether what the graphics processor keeps is to be cut for the addresses, or kept again.)
+    gpuTrimForAddresses();
 }
 
 void flush(void*, void* canvas) {
@@ -6109,12 +6118,15 @@ constexpr int64_t sharedFromPixels = 256 * 256;
 /// larger than half of it (six million pixels) is not kept: the part drawn
 /// is copied for each drawing, as in memory.
 constexpr uint64_t keptBudget = 48ull << 20;
+/// What they may hold now: keptBudget, or less while the addresses run short (gpuTrimForAddresses).
+std::atomic<uint64_t> keptBudgetNow{keptBudget};
 
 /// Room for `bytes` more among the kept bitmaps, plain and tinted: the least
 /// recently drawn go. Under keptMutex.
 void makeRoomForKept(uint64_t bytes) {
     State& s = G();
-    while (s.keptBytes + bytes > keptBudget && (!s.kept.empty() || !s.tinted.empty())) {
+    const uint64_t budget = keptBudgetNow.load(std::memory_order_relaxed);
+    while (s.keptBytes + bytes > budget && (!s.kept.empty() || !s.tinted.empty())) {
         auto oldest = s.kept.begin();
         for (auto it = s.kept.begin(); it != s.kept.end(); ++it)
             if (it->second.used < oldest->second.used) oldest = it;
@@ -6130,6 +6142,74 @@ void makeRoomForKept(uint64_t bytes) {
         }
     }
 }
+
+/// The largest stretch of free addresses of the process, in MB.
+uint32_t largestFreeMb() {
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    uintptr_t at = uintptr_t(si.lpMinimumApplicationAddress), end = uintptr_t(si.lpMaximumApplicationAddress);
+    SIZE_T largest = 0;
+    while (at < end && VirtualQuery(reinterpret_cast<LPCVOID>(at), &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE && info.RegionSize > largest) largest = info.RegionSize;
+        at = uintptr_t(info.BaseAddress) + info.RegionSize;
+    }
+    return uint32_t(largest >> 20);
+}
+
+/*
+ * Addresses short. Qualcomm's Direct3D driver maps the graphics processor's memory into the process, write-combined, in
+ * blocks of 32 MB that it makes as the memory in use grows and never gives back: Facebook on the HP Elite x3 (0.1.0.950)
+ * had seven of them, 238 MB of its 2 GB of addresses -- the next made as its videos came on screen -- and a picture of
+ * 12 MB found no room once its largest free stretch was 7 MB. Of that memory, what Direct2D keeps of its textures for use
+ * again (48 MB at most), the core's bitmaps kept (48 MB) and the canvases' spare bitmaps (12 MB) are what nothing draws
+ * with now. While the largest free stretch of a 32-bit process is under 32 MB they are cut -- Direct2D's to 8 MB, the kept
+ * bitmaps to 16 MB, no spare ones -- so that what the app draws next finds room in the blocks there are rather than in a
+ * new one; as before once the stretch is 128 MB again -- not at 64, which the heap's tail given back makes it at once
+ * (core/src/artvm/mg_artvm.c), and whose room is for what found none then. Checked every 5 s while canvases are flushed
+ * (noteDrawing). The flag no-gpu-trim: never.
+ */
+void gpuTrimForAddresses() {
+    State& s = G();
+    if (sizeof(void*) != 4 || !s.addressTrim.load(std::memory_order_relaxed)) return;
+    GpuDevice* d = gpuDev();
+    if (!d || gpuGone()) return;
+    const uint32_t largest = largestFreeMb();
+    if (!s.trimmed && largest < 32) {
+        uint64_t keptWas, spare;
+        {
+            std::lock_guard<std::mutex> lock(s.gpuMutex);
+            s.trimmed = true;
+            spare = s.freeBytes;
+            s.freeTargets.clear();
+            s.freeReadables.clear();
+            s.freeBytes = 0;
+        }
+        {
+            std::lock_guard<std::mutex> lock(s.keptMutex);
+            keptWas = s.keptBytes;
+            keptBudgetNow.store(16ull << 20, std::memory_order_relaxed);
+            makeRoomForKept(0);
+        }
+        if (d->d2dDevice) {
+            d->d2dDevice->SetMaximumTextureMemory(8ull << 20);
+            d->d2dDevice->ClearResources(0);
+        }
+        say("addresses short (the largest free stretch %u MB): what the graphics processor keeps for use again is cut -- the kept bitmaps "
+            "%.1f MB to 16 at most, Direct2D's own textures to 8 MB, %.1f MB of spare canvases' bitmaps let go of -- so that the driver "
+            "needs no new block of 32 MB (the flag no-gpu-trim keeps them)", unsigned(largest), double(keptWas) / 1048576.0,
+            double(spare) / 1048576.0);
+    } else if (s.trimmed && largest >= 128) {
+        {
+            std::lock_guard<std::mutex> lock(s.gpuMutex);
+            s.trimmed = false;
+        }
+        keptBudgetNow.store(keptBudget, std::memory_order_relaxed);
+        if (d->d2dDevice) d->d2dDevice->SetMaximumTextureMemory(48ull << 20);
+        say("addresses no longer short (the largest free stretch %u MB): the graphics processor keeps as before", unsigned(largest));
+    }
+}
+
 
 /// The core's bitmap through a paint's colour filter at the paint's alpha
 /// (each pixel what megler.h's filter makes of it, as bitmapCopy makes it), on
@@ -6232,6 +6312,23 @@ Ref<ID2D1Bitmap1> keptBitmap(const GpuDevice* d, const megler_gfx_image& image) 
     return out;
 }
 
+/*
+ * The core's bitmap `id` no longer among the kept where what is kept of it is not `version`: a version a canvas's slot has
+ * taken over from (bitmapForDrawing), which no drawing asks of the kept again -- one asking for a newer one uploads that. A video's frames come in
+ * bitmaps that change as it plays (a SurfaceTexture's three, SurfaceTexture.meglerPostRgba): each was kept as first
+ * drawn, then drawn from a slot, and its first frame stayed among the kept, 3.5 MB at 720x1280, until 48 MB of them
+ * pushed it out. Facebook keeps a video's SurfaceTexture when its view goes, and the graphics driver's 32 MB blocks of
+ * write-combined memory grew 3 -> 5 -> 6 -> 7 as its feed's videos came (0.1.0.950, HP Elite x3), never given back.
+ */
+void forgetKept(uint32_t id, uint32_t version) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.keptMutex);
+    auto found = s.kept.find(id);
+    if (found == s.kept.end() || found->second.version == version) return;
+    s.keptBytes -= found->second.bytes;
+    s.kept.erase(found);
+}
+
 // Repeated versions of one large source should not allocate a GPU texture
 // every frame. Keep this texture private to the drawing canvas: global kept
 // images may still be referenced by other contexts or long-lived shaders.
@@ -6258,6 +6355,7 @@ Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
     slot->used = ++cv.changingClock;
     if (slot->bitmap && slot->version == image.version) return slot->bitmap;
     if (!slot->bitmap && slot->version == image.version) return keptBitmap(d, image);
+    forgetKept(image.id, image.version);
     const uint64_t started = ticksNow();
     HRESULT hr;
     if (slot->bitmap) {
@@ -8520,9 +8618,46 @@ const char* levelName(D3D_FEATURE_LEVEL level) {
 /// A hardware Direct3D 11 device that Direct2D can draw with (BGRA support;
 /// or WARP, for a test), Direct2D's device on it and a context to make what
 /// canvases share; null, with why in `why`, where there is none.
+/// The process's private memory mapped write-combined or uncached -- what the graphics driver maps of the processor's memory,
+/// Qualcomm's in blocks of 32 MB (gpuTrimForAddresses) -- in MB, and in how many allocations.
+uint32_t combinedMb(uint32_t* count) {
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    uintptr_t at = uintptr_t(si.lpMinimumApplicationAddress), end = uintptr_t(si.lpMaximumApplicationAddress);
+    void* base = nullptr;
+    uint64_t bytes = 0, current = 0;
+    uint32_t n = 0;
+    bool combined = false;
+    for (;;) {
+        const bool more = at < end && VirtualQuery(reinterpret_cast<LPCVOID>(at), &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        if (base && (!more || info.Type != MEM_PRIVATE || info.State == MEM_FREE || info.AllocationBase != base)) {
+            if (combined) {
+                bytes += current;
+                n++;
+            }
+            base = nullptr;
+            current = 0;
+            combined = false;
+        }
+        if (!more) break;
+        if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
+            base = info.AllocationBase;
+            current += info.RegionSize;
+            if ((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) combined = true;
+        }
+        at = uintptr_t(info.BaseAddress) + info.RegionSize;
+    }
+    *count = n;
+    return uint32_t(bytes >> 20);
+}
+
 GpuDevice* makeGpuDevice(std::string* why) {
     State& s = G();
     const bool warp = s.drawingAsked == GfxHost::Drawing::warp;
+    // (What the device takes of the graphics driver's write-combined blocks as it is made, for the line below.)
+    uint32_t combinedBefore = 0, combinedAfter = 0;
+    const uint32_t combinedMbBefore = combinedMb(&combinedBefore);
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
                                                D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,  D3D_FEATURE_LEVEL_9_1};
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_9_1;
@@ -8569,8 +8704,14 @@ GpuDevice* makeGpuDevice(std::string* why) {
     // graphics processor's memory is the process's own 2 GB of addresses: Yandex Maps ended in GL_OUT_OF_MEMORY with 357 MB
     // of it in use and no 16 MB stretch of addresses left (package 540). 48 MB is a screen of 1440x2560 three times over.
     const UINT64 kept = d->d2dDevice->GetMaximumTextureMemory();
-    d->d2dDevice->SetMaximumTextureMemory(48ull << 20);
-    if (!s.dev.load()) say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB)", static_cast<unsigned long long>(kept >> 20));
+    // (A device made again after a loss while the addresses run short keeps as little as the one before: gpuTrimForAddresses.)
+    d->d2dDevice->SetMaximumTextureMemory(s.trimmed ? 8ull << 20 : 48ull << 20);
+    if (!s.dev.load()) {
+        const uint32_t combinedMbAfter = combinedMb(&combinedAfter);
+        say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB); the graphics driver's write-combined memory "
+            "as its device was made: %u blocks, %u MB (%u, %u MB before)", static_cast<unsigned long long>(kept >> 20), unsigned(combinedAfter),
+            unsigned(combinedMbAfter), unsigned(combinedBefore), unsigned(combinedMbBefore));
+    }
     if (!drawsOnGpu(d.get())) {
         snprintf(text, sizeof(text), "a canvas on %s does not draw or read back as it should", described);
         *why = text;
@@ -9017,6 +9158,11 @@ void GfxHost::setTextOutlines(int which) {
     G().textOutlines.store(which);
     if (which == 1) say("the flag gfx-text-outline: every glyph on the graphics processor is filled as its outline, not drawn as a glyph run");
     if (which == 2) say("the flag gfx-text-glyph-runs: glyphs on the graphics processor are drawn as glyph runs, the big ones too");
+}
+
+void GfxHost::setAddressTrim(bool on) {
+    G().addressTrim.store(on);
+    if (!on) say("the flag no-gpu-trim: what the graphics processor keeps for use again is kept when the addresses run short too");
 }
 
 void GfxHost::setProfiling(bool on) {
