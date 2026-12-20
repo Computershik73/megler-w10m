@@ -8686,7 +8686,8 @@ GpuDevice* makeGpuDevice(std::string* why) {
     // graphics processor's memory is the process's own 2 GB of addresses: Yandex Maps ended in GL_OUT_OF_MEMORY with 357 MB
     // of it in use and no 16 MB stretch of addresses left (package 540). 48 MB is a screen of 1440x2560 three times over.
     const UINT64 kept = d->d2dDevice->GetMaximumTextureMemory();
-    d->d2dDevice->SetMaximumTextureMemory(48ull << 20);
+    // (A device made again after a loss while the addresses run short keeps as little as the one before: gpuTrimForAddresses.)
+    d->d2dDevice->SetMaximumTextureMemory(s.trimmed ? 8ull << 20 : 48ull << 20);
     if (!s.dev.load()) {
         const uint32_t combinedMbAfter = combinedMb(&combinedAfter);
         say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB); the graphics driver's write-combined memory "
