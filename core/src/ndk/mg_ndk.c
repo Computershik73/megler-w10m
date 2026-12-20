@@ -115,7 +115,53 @@ static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
     mg_note_once("ANativeWindow_lock: the app's whole window is drawn with OpenGL ES alone here; a software buffer is refused");
     return -1;
 }
-static int g_nw_unlock(mg_nwindow *w) { return w && w->ops && w->ops->unlock ? w->ops->unlock(w) : -1; }
+/*
+ * Pictures posted to native windows (ANativeWindow_unlockAndPost) over 10 s, said for each window while they come: a video
+ * player that converts its frames itself and posts them into a TextureView's window (TikTok Lite's own) shows its frame
+ * rate on the screen here. At most 6 windows a time.
+ */
+static mg_lock g_posts_lock = MG_LOCK_INIT;
+static struct { const mg_nwindow *window; int w, h; i32 n; } g_posts[6];
+static u64 g_posts_since_ns;
+
+static void posts_count(const mg_nwindow *win)
+{
+    u64 now = mg_time_monotonic_ns();
+    int i, free_at = -1;
+    mg_lock_acquire(&g_posts_lock);
+    for (i = 0; i < 6; i++) {
+        if (g_posts[i].window == win) break;
+        if (!g_posts[i].window && free_at < 0) free_at = i;
+    }
+    if (i == 6 && free_at >= 0) i = free_at, g_posts[i].window = win, g_posts[i].n = 0;
+    if (i < 6) g_posts[i].n++, g_posts[i].w = win->width, g_posts[i].h = win->height;
+    if (!g_posts_since_ns) g_posts_since_ns = now;
+    if (now - g_posts_since_ns >= 10000000000ull) {
+        char line[400];
+        size_t k = 0;
+        double secs = (double)(now - g_posts_since_ns) / 1e9;
+        for (i = 0; i < 6; i++) {
+            if (!g_posts[i].window) continue;
+            if (g_posts[i].n && k < sizeof(line) - 60)
+                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
+            if (!g_posts[i].n) g_posts[i].window = NULL;
+            g_posts[i].n = 0;
+        }
+        line[k] = 0;
+        g_posts_since_ns = now;
+        mg_lock_release(&g_posts_lock);
+        if (k) mg_info("ndk: window posts 10 s: %s", line);
+        return;
+    }
+    mg_lock_release(&g_posts_lock);
+}
+
+static int g_nw_unlock(mg_nwindow *w)
+{
+    if (!w || !w->ops || !w->ops->unlock) return -1;
+    posts_count(w);
+    return w->ops->unlock(w);
+}
 static int g_nw_ok(mg_nwindow *w) { (void)w; return 0; }
 /*
  * The buffers' dataspace (Android 9: ANativeWindow_setBuffersDataSpace, getBuffersDataSpace; 14: getBuffersDefaultDataSpace),

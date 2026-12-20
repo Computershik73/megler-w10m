@@ -1067,6 +1067,22 @@ static i64 bitmap_of(mg_jobj *bitmap)
     return v.j;
 }
 
+/* A decoder's frames put on the screen (renderFrame, showFrame) over 10 s, said while they come: a Java app's video frame rate. */
+static volatile i32 g_shown_frames;
+static u64 g_shown_since_ns;
+
+static void shown_count(void)
+{
+    u64 now = mg_time_monotonic_ns();
+    mg_atomic_add(&g_shown_frames, 1);
+    if (!g_shown_since_ns) g_shown_since_ns = now;
+    if (now - g_shown_since_ns >= 10000000000ull) {
+        i32 n = mg_atomic_xchg(&g_shown_frames, 0);
+        mg_info("media codec: 10 s: %d frames put on the screen, %.1f a second", n, n * 1e9 / (double)(now - g_shown_since_ns));
+        g_shown_since_ns = now;
+    }
+}
+
 /* renderFrame(long frame, Bitmap dst): the frame's picture into a Bitmap of its size */
 N(Media_renderFrame)
 {
@@ -1077,12 +1093,17 @@ N(Media_renderFrame)
     if (!mg_mcodec_render(mg_mcodec_frame_picture((mg_mframe *)(mg_addr)c->args[0].j), b.pixels, b.width, b.height, b.stride)) return;
     mg_java_gfx_bitmap_changed(bm);
     c->ret.j = 1;
+    shown_count();
 }
 
 /* showFrame(long frame, int texture): a picture on the graphics processor made the newest frame of a TextureView's texture
    (SurfaceTexture.meglerGpuId), drawn from there: 1, for the view to draw; 2, shown already under the views, the view not to
    be drawn again; 0 where it is not on it or cannot be shown so (renderFrame then). */
-N(Media_showFrame) { c->ret.i = mg_mcodec_frame_show((mg_mframe *)(mg_addr)c->args[0].j, c->args[1].i); }
+N(Media_showFrame)
+{
+    c->ret.i = mg_mcodec_frame_show((mg_mframe *)(mg_addr)c->args[0].j, c->args[1].i);
+    if (c->ret.i) shown_count();
+}
 
 N(Media_freeFrame) { mg_mcodec_free_frame((mg_mframe *)(mg_addr)c->args[0].j); }
 N(Media_flush) { mg_mcodec_flush(CODEC); }
