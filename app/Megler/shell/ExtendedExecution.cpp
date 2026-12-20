@@ -82,11 +82,14 @@ std::string worksLocked() {
     return all;
 }
 
+void settle();
+
 /// Windows took the session `id` back: let go of, said, and each that wanted it told; Megler's works say where they stand.
-/// Windows's thread.
+/// Taken back as Megler was resumed, or while it is shown, it is asked for again at once; out of sight (system policy: the
+/// ten minutes up, the screen locked), not until Megler is shown again. Windows's thread.
 void revoked(int id, bool resumed) {
     Kind was;
-    bool visible;
+    bool visible, again;
     std::string reasons;
     std::vector<std::function<void(bool)>> tell;
     std::vector<std::pair<std::string, std::function<std::string()>>> works;
@@ -103,8 +106,11 @@ void revoked(int id, bool resumed) {
         gHeld = Kind::none;
         gSessionId++;
         gLedger.revocations++;
-        gRefused = true;
         visible = gVisible;
+        // (Taken back as Megler was resumed, maybe after its window was shown again: no word of Windows's against running on,
+        // and no "shown" to come that would ask again.)
+        again = resumed || visible;
+        if (!again) gRefused = true;
         reasons = reasonsLocked();
         for (auto& w : gWants)
             if (w.on && w.revoked) tell.push_back(w.revoked);
@@ -112,9 +118,7 @@ void revoked(int id, bool resumed) {
     }
     shellLog::writeNow(std::string("background: Windows took back ") + kindName(was) + (resumed ? ", as Megler was resumed" : " (system policy)") +
                        ", held for " + reasons +
-                       (resumed ? ": asked for again when Megler is shown"
-                        : visible ? ": asked for again when Megler is shown again"
-                                  : ": out of sight, Megler is suspended from now on, until it is shown again"));
+                       (again ? ": asked for again now" : ": out of sight, Megler is suspended from now on, until it is shown again"));
     for (const auto& [what, where] : works) {
         std::string at;
         try {
@@ -136,13 +140,14 @@ void revoked(int id, bool resumed) {
         }
     }
     shellLog::flush();
+    if (again) settle();
 }
 
 std::string hresultText(const winrt::hresult_error& e) { return format("0x%08X ", unsigned(e.code())) + narrow(std::wstring(e.message())); }
 
 /// What is held brought to what is wanted (plan), one step at a time, until nothing is left to do; one settle at a time --
 /// a change meanwhile is looked at by the one under way. Any thread.
-winrt::fire_and_forget settle() {
+winrt::fire_and_forget settling() {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSettling) {
@@ -281,6 +286,8 @@ winrt::fire_and_forget settle() {
         }
     }
 }
+
+void settle() { settling(); }
 
 /// The capabilities the unconstrained session and the apps' compiles go by, as Megler's manifest declares them and as its
 /// token has them, said once; whether the unconstrained one is tried goes by the token where it can be read.
