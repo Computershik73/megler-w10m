@@ -2763,6 +2763,17 @@ static void meter_census(void)
             size_t used = strlen(mem);
             if (available) snprintf(mem + used, sizeof(mem) - used, "; the machine %u MB free", (unsigned)(available >> 20));
         }
+        /*
+         * And under ART, the bridge's handles of the objects Megler's natives were handed (artvm/mg_artvm.c): each live one
+         * holds a weak global reference, of which ART allows 51200 (Spotify ended so on 0.1.0.937).
+         */
+        if (mg_artvm_routed()) {
+            u32 handles = 0, strong = 0, weak = 0, released = 0;
+            size_t used = strlen(mem);
+            mg_artvm_handle_counts(&handles, &strong, &weak, &released);
+            snprintf(mem + used, sizeof(mem) - used, "; ART: %u handles (%u strong), %u weak global references, %u unused strings and arrays let go of",
+                     (unsigned)handles, (unsigned)strong, (unsigned)weak, (unsigned)released);
+        }
     }
     /* Its own line, which the frames line had no room left for. */
     if (mem[0]) mg_info("java: memory: %s", mem);
