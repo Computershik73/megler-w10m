@@ -29,6 +29,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.DeadObjectException;
 import android.os.Handler;
 import android.os.IBinder;
@@ -65,7 +66,12 @@ public final class Ipc {
     private static final int OK = 0, NOT_HANDLED = 1, NO_TARGET = 2;
     /* The root's handle, and its transactions. */
     static final int ROOT = 0;
-    private static final int BIND = 1, UNBIND = 2;
+    private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, BROADCAST = 5, P_QUERY = 6, P_INSERT = 7, P_UPDATE = 8,
+        P_DELETE = 9, P_TYPE = 10, P_CALL = 11;
+    /* The client's root: what the server's process sends the client's app (a broadcast for it). */
+    private static final int DELIVER = 21;
+    /* A PendingIntent's sender (Pending): its send. */
+    private static final int SEND = 1;
     /* The client's calls: the first 8 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 4. */
     private static final int UP = 8, SLOTS = 12;
 
@@ -201,11 +207,51 @@ public final class Ipc {
             return proxy(id, true);
         }
 
+        /*
+         * A PendingIntent: who made it, its kind, request code, flags and intent, and a binder that sends it where it was made
+         * (Pending) -- or its own one, back where it came from. The other side makes a PendingIntent of it whose sends go
+         * there (PendingIntent.meglerRemote); an activity's of Google Play services' is started in the app's process, where
+         * their activities run.
+         */
+        @Override public void writePending(DataOutputStream out, android.app.PendingIntent pi) throws IOException {
+            IBinder sender = pi.meglerRemoteSender();
+            if (sender == null) sender = Pending.of(pi);
+            out.writeUTF(pi.getCreatorPackage());
+            out.writeInt(pi.meglerKind());
+            out.writeInt(pi.meglerRequest());
+            out.writeInt(pi.meglerFlags());
+            byte[] intent = Flat.intent(pi.meglerIntent());
+            out.writeInt(intent.length);
+            out.write(intent);
+            writeBinder(out, sender);
+        }
+
+        @Override public android.app.PendingIntent readPending(DataInputStream in) throws IOException {
+            String creator = in.readUTF();
+            int kind = in.readInt(), request = in.readInt(), flags = in.readInt();
+            byte[] intent = new byte[in.readInt()];
+            in.readFully(intent);
+            IBinder sender = readBinder(in);
+            if (sender instanceof Pending) return ((Pending) sender).pi;
+            if (sender == null) return null;
+            synchronized (lock) {
+                java.lang.ref.WeakReference<android.app.PendingIntent> had = pendings.get(sender);
+                android.app.PendingIntent p = had == null ? null : had.get();
+                if (p != null) return p;
+                p = android.app.PendingIntent.meglerRemote(creator, kind, request, flags, Flat.intent(intent, ContextImpl.app().getClassLoader()), sender);
+                pendings.put(sender, new java.lang.ref.WeakReference<>(p));
+                return p;
+            }
+        }
+        /* The PendingIntents made for the other side's, by their sender's proxy: one PendingIntent for one of theirs. */
+        private final java.util.WeakHashMap<IBinder, java.lang.ref.WeakReference<android.app.PendingIntent>> pendings = new java.util.WeakHashMap<>();
+
         private RemoteBinder proxy(int id, boolean counted) {
             synchronized (lock) {
                 ProxyRef r = proxies.get(id);
                 RemoteBinder p = r == null ? null : r.get();
                 if (p == null) {
+                    reap();
                     p = new RemoteBinder(this, id);
                     r = new ProxyRef(p, this, id);
                     proxies.put(id, r);
@@ -418,6 +464,54 @@ public final class Ipc {
         return ((m[at] & 0xff) << 24) | ((m[at + 1] & 0xff) << 16) | ((m[at + 2] & 0xff) << 8) | (m[at + 3] & 0xff);
     }
 
+    /** The package of the other app whose call this thread serves now (a provider's getCallingPackage), or null. */
+    public static String callingPackage() {
+        Serving s = Serving.top();
+        return s == null ? null : s.conn.peerPackage;
+    }
+
+    /** A PendingIntent of this process's, sent for the other side (Connection.writePending): its binder, one for each. */
+    private static final class Pending extends Binder {
+        private static final java.util.WeakHashMap<android.app.PendingIntent, Pending> ALL = new java.util.WeakHashMap<>();
+        final android.app.PendingIntent pi;
+        private Pending(android.app.PendingIntent pi) { this.pi = pi; }
+        static Pending of(android.app.PendingIntent pi) {
+            synchronized (ALL) {
+                Pending p = ALL.get(pi);
+                if (p == null) ALL.put(pi, p = new Pending(pi));
+                return p;
+            }
+        }
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code != SEND) return super.onTransact(code, data, reply, flags);
+            int resultCode = data.readInt();
+            byte[] fill = data.createByteArray();
+            try {
+                pi.send(ContextImpl.app(), resultCode, fill == null ? null : Flat.intent(fill, ContextImpl.app().getClassLoader()));
+                if (reply != null) reply.writeInt(0);
+            } catch (android.app.PendingIntent.CanceledException e) {
+                if (reply != null) reply.writeInt(1);
+            }
+            return true;
+        }
+    }
+
+    /** A PendingIntent of another process's sent where it was made (PendingIntent.meglerRemote's send): false when it was canceled. */
+    public static boolean sendRemote(IBinder sender, int code, Intent fill) {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInt(code);
+            data.writeByteArray(fill == null ? null : Flat.intent(fill));
+            sender.transact(SEND, data, reply, 0);
+            return reply.readInt() == 0;
+        } catch (RemoteException e) {
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     /** A binder this side handed the other: its number, and how many times it went (the other side's proxies of it). */
     private static final class Export {
         final int id;
@@ -500,7 +594,12 @@ public final class Ipc {
         int received;
         ProxyRef(RemoteBinder p, Connection conn, int id) { super(p, sGone); this.conn = conn; this.id = id; }
     }
-    static {
+    /* (Its thread is started with the first proxy: every app's broadcasts ask this class whether one is for a client of its
+       process, deliverToClient, and an app that has no channel has no thread of it.) */
+    private static boolean sReaping;
+    private static synchronized void reap() {
+        if (sReaping) return;
+        sReaping = true;
         Thread t = new Thread(() -> {
             for (;;) {
                 try {
@@ -558,6 +657,7 @@ public final class Ipc {
             return null;
         }
         Connection c = new Connection(ch, false, pkg);
+        c.setRoot(new ClientRoot(pkg));
         Log.i(TAG, "a channel to " + pkg + " (pid " + c.peerPid + ", uid " + c.peerUid + ") in " + (SystemClock.uptimeMillis() - began) + " ms: " + name);
         final String request = MARKER + name;
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
@@ -680,6 +780,218 @@ public final class Ipc {
         return true;
     }
 
+    /*
+     * The client's other asks of the other app's process, through its root: a service started or stopped, a broadcast sent
+     * there (each one-way, on a thread of its own: Android's are not waited for either), a binding made at once (bindNow), and
+     * that process's providers (RemoteProvider).
+     */
+    private static void oneWay(String pkg, int code, Intent intent) {
+        final byte[] bytes = Flat.intent(intent);
+        Thread t = new Thread(() -> {
+            Connection c = connect(pkg, 30000);
+            if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + intent + " is not sent"); return; }
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeByteArray(bytes);
+                c.root().transact(code, data, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException e) {
+                Log.w(TAG, "the process of " + pkg + " ended before " + intent + " reached it");
+            } finally { data.recycle(); }
+        }, "ipc-send " + pkg);
+        t.setDaemon(true);
+        t.start();
+    }
+    /** startService of a service of the other app's process. */
+    public static void start(String pkg, Intent intent) { oneWay(pkg, START, intent); }
+    /** stopService there. */
+    public static void stop(String pkg, Intent intent) { oneWay(pkg, STOP, intent); }
+    /** A broadcast to the other app's receivers. */
+    public static void broadcast(String pkg, Intent intent) { oneWay(pkg, BROADCAST, intent); }
+
+    /** A service of the other app's bound at once, as the system binds one (Geocoder's provider): its binder, or null. */
+    public static IBinder bindNow(String pkg, Intent intent, long timeoutMs) {
+        Connection c = connect(pkg, (int) Math.min(timeoutMs, 30000));
+        if (c == null) return null;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeByteArray(Flat.intent(intent));
+            c.root().transact(BIND, data, reply, 0);
+            reply.readException();
+            int number = reply.readInt();
+            reply.readString();
+            IBinder b = reply.readStrongBinder();
+            return number != 0 ? b : null;
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "binding " + intent + " in the process of " + pkg + " at once failed", e);
+            return null;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private static final HashMap<String, RemoteProvider> sProviders = new HashMap<>();
+    /** A provider of the other app's process, by its authority: its calls go there (one object for each authority). */
+    public static android.content.ContentProvider provider(String pkg, String authority) {
+        synchronized (sProviders) {
+            RemoteProvider p = sProviders.get(authority);
+            if (p == null) sProviders.put(authority, p = new RemoteProvider(pkg, authority));
+            return p;
+        }
+    }
+
+    /**
+     * A provider of another app's process: each call a transaction of its root, as the caller's. A query's rows come whole,
+     * each value by its type (Flat), into a MatrixCursor; a call's Bundle and an insert's values go as Parcelables do.
+     */
+    static final class RemoteProvider extends android.content.ContentProvider {
+        private final String pkg, authority;
+        RemoteProvider(String pkg, String authority) { this.pkg = pkg; this.authority = authority; }
+        @Override public boolean onCreate() { return true; }
+
+        private Parcel ask(int code, android.net.Uri u, Object... values) {
+            Connection c = connect(pkg, 30000);
+            if (c == null) { Log.w(TAG, "no channel to " + pkg + " for its provider " + authority); return null; }
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                data.writeString(authority);
+                data.writeString(u == null ? null : u.toString());
+                for (Object v : values) data.writeValue(v);
+                c.root().transact(code, data, reply, 0);
+                reply.readException();
+                return reply;
+            } catch (RemoteException | RuntimeException e) {
+                Log.w(TAG, "the provider " + authority + " of the process of " + pkg + " failed", e);
+                reply.recycle();
+                return null;
+            } finally {
+                data.recycle();
+            }
+        }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] projection, String selection, String[] args, String sort) {
+            Parcel r = ask(P_QUERY, u, projection, selection, args, sort);
+            if (r == null) return null;
+            try {
+                if (r.readInt() == 0) return null;
+                String[] columns = r.createStringArray();
+                int rows = r.readInt();
+                android.database.MatrixCursor m = new android.database.MatrixCursor(columns, rows);
+                for (int k = 0; k < rows; k++) {
+                    Object[] row = new Object[columns.length];
+                    for (int j = 0; j < columns.length; j++) row[j] = r.readValue(getClass().getClassLoader());
+                    m.addRow(row);
+                }
+                Bundle extras = r.readBundle(getClass().getClassLoader());
+                if (extras != null) m.setExtras(extras);
+                return m;
+            } finally { r.recycle(); }
+        }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] projection, Bundle args, android.os.CancellationSignal cancel) {
+            if (args == null) return query(u, projection, null, null, null);
+            return query(u, projection, args.getString("android:query-arg-sql-selection"), args.getStringArray("android:query-arg-sql-selection-args"),
+                         args.getString("android:query-arg-sql-sort-order"));
+        }
+        @Override public String getType(android.net.Uri u) {
+            Parcel r = ask(P_TYPE, u);
+            if (r == null) return null;
+            try { return r.readString(); } finally { r.recycle(); }
+        }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) {
+            Parcel r = ask(P_INSERT, u, valuesOf(v));
+            if (r == null) return null;
+            try { String s = r.readString(); return s == null ? null : android.net.Uri.parse(s); } finally { r.recycle(); }
+        }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String selection, String[] args) {
+            Parcel r = ask(P_UPDATE, u, valuesOf(v), selection, args);
+            if (r == null) return 0;
+            try { return r.readInt(); } finally { r.recycle(); }
+        }
+        @Override public int delete(android.net.Uri u, String selection, String[] args) {
+            Parcel r = ask(P_DELETE, u, selection, args);
+            if (r == null) return 0;
+            try { return r.readInt(); } finally { r.recycle(); }
+        }
+        @Override public Bundle call(String method, String arg, Bundle extras) {
+            Parcel r = ask(P_CALL, null, method, arg, extras);
+            if (r == null) return null;
+            try { return r.readBundle(getClass().getClassLoader()); } finally { r.recycle(); }
+        }
+        @Override public Bundle call(String authority, String method, String arg, Bundle extras) { return call(method, arg, extras); }
+    }
+
+    /* ContentValues across, as a map of its keys and values (Megler's ContentValues keeps itself in a parcel's table, this
+       process's object), and back. */
+    static java.util.HashMap<String, Object> valuesOf(android.content.ContentValues v) {
+        if (v == null) return null;
+        java.util.HashMap<String, Object> m = new java.util.HashMap<>();
+        for (String k : v.keySet()) m.put(k, v.get(k));
+        return m;
+    }
+    @SuppressWarnings("unchecked")
+    static android.content.ContentValues contentValues(Object o) {
+        if (!(o instanceof java.util.Map)) return null;
+        android.content.ContentValues v = new android.content.ContentValues();
+        for (java.util.Map.Entry<Object, Object> e : ((java.util.Map<Object, Object>) o).entrySet()) {
+            String k = String.valueOf(e.getKey());
+            Object x = e.getValue();
+            if (x == null) v.putNull(k);
+            else if (x instanceof String) v.put(k, (String) x);
+            else if (x instanceof Integer) v.put(k, (Integer) x);
+            else if (x instanceof Long) v.put(k, (Long) x);
+            else if (x instanceof Double) v.put(k, (Double) x);
+            else if (x instanceof Float) v.put(k, (Float) x);
+            else if (x instanceof Boolean) v.put(k, (Boolean) x);
+            else if (x instanceof Short) v.put(k, (Short) x);
+            else if (x instanceof Byte) v.put(k, (Byte) x);
+            else if (x instanceof byte[]) v.put(k, (byte[]) x);
+            else v.put(k, x.toString());
+        }
+        return v;
+    }
+
+    /** The client's root: what the other app's process sends this app -- a broadcast for it (deliverToClient). */
+    private static final class ClientRoot extends Binder {
+        private final String pkg;
+        ClientRoot(String pkg) { this.pkg = pkg; }
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code != DELIVER) return super.onTransact(code, data, reply, flags);
+            Intent i = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
+            if (i == null) return true;
+            Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
+            sMain.post(() -> app.sendBroadcast(i));
+            Log.i(TAG, "a broadcast from the process of " + pkg + " for this app: " + i);
+            return true;
+        }
+    }
+
+    /**
+     * A broadcast this process sends for another app whose process has a channel to it (its client, Google Play services'
+     * FCM message for an app): sent there through the client's root, and true; false where there is no such client.
+     */
+    public static boolean deliverToClient(Intent i) {
+        synchronized (sServed) { if (sServed.isEmpty()) return false; }
+        String pkg = packageOf(i);
+        if (pkg == null || pkg.equals(Native.packageName())) return false;
+        Connection c = null;
+        synchronized (sServed) {
+            for (Connection s : sServed.values()) if (!s.dead() && pkg.equals(s.peerPackage)) c = s;
+        }
+        if (c == null) return false;
+        final Connection to = c;
+        final byte[] bytes = Flat.intent(i);
+        Thread t = new Thread(() -> {
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeByteArray(bytes);
+                to.root().transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException e) { Log.w(TAG, "the process of " + pkg + " ended before a broadcast for it reached it"); }
+            finally { data.recycle(); }
+        }, "ipc-deliver " + pkg);
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
     // ------------------------------------------------------------------------------------------------ the server
 
     /* The channels this process serves, by their file's name. */
@@ -718,9 +1030,40 @@ public final class Ipc {
         c.setRoot(host);
         c.onDeath(host::clientEnded);
         synchronized (sServed) { sServed.put(name, c); }
-        Log.i(TAG, "the channel of " + client + " (pid " + c.peerPid + ", uid " + c.peerUid + ") taken up: " + name);
+        Log.i(TAG, "the channel of " + client + " (pid " + c.peerPid + ", uid " + c.peerUid + ") taken up: " + name + "; memory "
+              + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
+        watchServed();
         c.start();
         return true;
+    }
+
+    /*
+     * While this process serves channels, once a minute: which, and its memory against the limit the shell has (Windows'
+     * for a package out of sight was 70 MB on the HP): whether Windows lets a process serving Google Play services live
+     * out of sight, and how big it is there, is for a phone's log to say (with the shell's own lines: the limit changed,
+     * the use counted over it, suspended, the task canceled).
+     */
+    private static boolean sWatching;
+    private static void watchServed() {
+        synchronized (sServed) {
+            if (sWatching) return;
+            sWatching = true;
+        }
+        Thread t = new Thread(() -> {
+            long began = SystemClock.uptimeMillis();
+            for (;;) {
+                SystemClock.sleep(60000);
+                StringBuilder who = new StringBuilder();
+                int n = 0;
+                synchronized (sServed) {
+                    for (Connection c : sServed.values()) if (!c.dead()) { who.append(n++ > 0 ? ", " : "").append(c.peerPackage); }
+                }
+                Log.i(TAG, "serving " + n + " channel(s)" + (n > 0 ? " (" + who + ")" : "") + " " + (SystemClock.uptimeMillis() - began) / 60000
+                      + " min after the first; memory " + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
+            }
+        }, "ipc-served");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** The flag ipc-host-scan: this process looks for channels made for it (the tests' two processes, which no shell starts). */
@@ -791,6 +1134,21 @@ public final class Ipc {
                 reply.writeStrongBinder(got[0]);
                 return true;
             }
+            case START: case STOP: case BROADCAST: {
+                Intent intent = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
+                if (intent == null) return true;
+                Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
+                Log.i(TAG, conn.peerPackage + (code == START ? " starts " : code == STOP ? " stops " : " sends ") + intent);
+                sMain.post(() -> {
+                    if (code == START) app.startService(intent);
+                    else if (code == STOP) app.stopService(intent);
+                    else app.sendBroadcast(intent);
+                });
+                return true;
+            }
+            case P_QUERY: case P_INSERT: case P_UPDATE: case P_DELETE: case P_TYPE: case P_CALL:
+                provide(code, data, reply);
+                return true;
             case UNBIND: {
                 ServiceConnection sc;
                 synchronized (bound) { sc = bound.remove(data.readInt()); }
@@ -799,6 +1157,62 @@ public final class Ipc {
             }
             default:
                 return super.onTransact(code, data, reply, flags);
+            }
+        }
+
+        /* A call of the client's to a provider of this process's, its answer in `reply` (RemoteProvider). */
+        private void provide(int code, Parcel data, Parcel reply) {
+            ClassLoader l = ContextImpl.app().getClassLoader();
+            String authority = data.readString(), uri = data.readString();
+            android.net.Uri u = uri == null ? android.net.Uri.parse("content://" + authority) : android.net.Uri.parse(uri);
+            android.content.ContentResolver r = ContextImpl.app().getContentResolver();
+            reply.writeNoException();
+            switch (code) {
+            case P_QUERY: {
+                String[] projection = (String[]) data.readValue(l);
+                String selection = (String) data.readValue(l);
+                String[] args = (String[]) data.readValue(l);
+                String sort = (String) data.readValue(l);
+                android.database.Cursor c = r.query(u, projection, selection, args, sort);
+                if (c == null) { reply.writeInt(0); return; }
+                try {
+                    reply.writeInt(1);
+                    String[] columns = c.getColumnNames();
+                    reply.writeStringArray(columns);
+                    reply.writeInt(c.getCount());
+                    c.moveToPosition(-1);
+                    while (c.moveToNext())
+                        for (int j = 0; j < columns.length; j++) {
+                            switch (c.getType(j)) {
+                            case android.database.Cursor.FIELD_TYPE_NULL: reply.writeValue(null); break;
+                            case android.database.Cursor.FIELD_TYPE_INTEGER: reply.writeValue(c.getLong(j)); break;
+                            case android.database.Cursor.FIELD_TYPE_FLOAT: reply.writeValue(c.getDouble(j)); break;
+                            case android.database.Cursor.FIELD_TYPE_BLOB: reply.writeValue(c.getBlob(j)); break;
+                            default: reply.writeValue(c.getString(j));
+                            }
+                        }
+                    reply.writeBundle(c.getExtras());
+                } finally { c.close(); }
+                return;
+            }
+            case P_TYPE: reply.writeString(r.getType(u)); return;
+            case P_INSERT: {
+                android.net.Uri made = r.insert(u, contentValues(data.readValue(l)));
+                reply.writeString(made == null ? null : made.toString());
+                return;
+            }
+            case P_UPDATE:
+                reply.writeInt(r.update(u, contentValues(data.readValue(l)), (String) data.readValue(l), (String[]) data.readValue(l)));
+                return;
+            case P_DELETE:
+                reply.writeInt(r.delete(u, (String) data.readValue(l), (String[]) data.readValue(l)));
+                return;
+            case P_CALL: {
+                String method = (String) data.readValue(l), arg = (String) data.readValue(l);
+                Bundle extras = (Bundle) data.readValue(l);
+                reply.writeBundle(r.call(u, method, arg, extras));
+                return;
+            }
             }
         }
 
