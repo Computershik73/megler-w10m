@@ -1,5 +1,7 @@
 // An opt-in profile for a hosted DroidGuard, following PlayIntegrityFork's three default modes.
 // GMS runs inside the app here: Build and native properties belong to that whole process.
+// In the framework only of a build made with MEGLER_INTEGRITY_TOOLS=1 (tools/build-framework.sh); the rest of the framework
+// reaches it through IntegrityTools, which every build has.
 package megler;
 
 import android.os.Build;
@@ -160,5 +162,11 @@ public final class IntegrityProfile {
         for (StackTraceElement frame : Thread.currentThread().getStackTrace())
             if (frame.getClassName().toLowerCase(Locale.ROOT).contains("droidguard")) return true;
         return false;
+    }
+
+    /** What IntegrityTools finds by name in a build that has this class. */
+    static final class Hook implements IntegrityTools.Profile {
+        @Override public void install() { IntegrityProfile.install(); }
+        @Override public boolean blocksCertificateChain() { return IntegrityProfile.blocksCertificateChain(); }
     }
 }

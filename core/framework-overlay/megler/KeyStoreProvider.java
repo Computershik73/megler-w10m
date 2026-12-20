@@ -12,8 +12,8 @@
 // MX Player's Amazon sign-in storage (com.amazon.identity.auth.device, LocalDataStorageV2RSAKeyPairManager) three times a
 // start. The check is for apps that ask for BouncyCastle by name; here it is the platform's own key store using it, as
 // Android's AndroidKeyStore uses its keymaster. And in the certificates of its key pairs (X.509, self-signed, as Android's:
-// see selfSigned) and in a pair asked for with an attestation challenge (opt-in external signer: see KeyboxAttestation). Everything else is
-// the original's, unchanged.
+// see selfSigned) and in a pair asked for with an attestation challenge (opt-in external signer: see KeyboxAttestation, which only
+// a build made with MEGLER_INTEGRITY_TOOLS=1 has, reached through IntegrityTools). Everything else is the original's, unchanged.
 package megler;
 
 import java.io.*;
@@ -699,7 +699,7 @@ public final class KeyStoreProvider extends Provider {
     public static final class Store extends KeyStoreSpi {
         @Override public Key engineGetKey(String alias, char[] password) { Entry e = entry(alias, true); return e == null ? null : e.secretOrPrivate; }
         @Override public Certificate[] engineGetCertificateChain(String alias) {
-            if (IntegrityProfile.blocksCertificateChain()) throw new UnsupportedOperationException();
+            if (IntegrityTools.blocksCertificateChain()) throw new UnsupportedOperationException();
             Certificate[] c = certificates(alias);
             return c == null ? null : c.clone();
         }
@@ -795,8 +795,8 @@ public final class KeyStoreProvider extends Provider {
             boolean challenged = mKeySpec != null && mKeySpec.getAttestationChallenge() != null;
             if (challenged && Native.flag("trace-attestation"))
                 android.util.Log.i("KeyboxAttestation", "Requested " + mAlgorithm + "; challenge bytes "
-                        + mKeySpec.getAttestationChallenge().length + "; keybox mode " + KeyboxAttestation.enabled());
-            if (challenged && !KeyboxAttestation.enabled()) {
+                        + mKeySpec.getAttestationChallenge().length + "; keybox mode " + IntegrityTools.keyboxEnabled());
+            if (challenged && !IntegrityTools.keyboxEnabled()) {
                 // Android's key store attests a pair made with a challenge: its keymaster signs the pair's certificate, in a chain up to
                 // Google's root. There is no keymaster here, so the answer is a device's whose keymaster cannot attest
                 // (AndroidKeyStoreKeyPairGeneratorSpi): ProviderException, and nothing under the alias. Google Play services' device
@@ -825,14 +825,14 @@ public final class KeyStoreProvider extends Provider {
                 if (mSpec != null) g.initialize(mSpec, random);
                 else if ("EC".equals(mAlgorithm)) g.initialize(new ECGenParameterSpec(mSize == 384 ? "secp384r1" : mSize == 521 ? "secp521r1" : "secp256r1"), random);
                 else g.initialize(new RSAKeyGenParameterSpec(mSize, RSAKeyGenParameterSpec.F4), random);
-                KeyboxAttestation.Issuer issuer = challenged ? KeyboxAttestation.issuer(mKeySpec, mAlgorithm) : null;
+                Object issuer = challenged ? IntegrityTools.keyboxIssuer(mKeySpec, mAlgorithm) : null;
                 KeyPair kp = g.generateKeyPair();
                 if (mAlias != null) {
                     Entry e = new Entry();
                     e.secretOrPrivate = kp.getPrivate();
                     e.publicKey = kp.getPublic();
                     if (issuer != null) {
-                        e.chain = KeyboxAttestation.chain(kp.getPublic(), mKeySpec, issuer);
+                        e.chain = IntegrityTools.keyboxChain(kp.getPublic(), mKeySpec, issuer);
                     } else try {
                         e.chain = new byte[][] { selfSigned(kp.getPublic(), kp.getPrivate(), mKeySpec) };
                     } catch (GeneralSecurityException | RuntimeException x) {
