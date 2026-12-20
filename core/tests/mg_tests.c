@@ -6720,6 +6720,71 @@ static void test_big_blocks(void)
 }
 
 /*
+ * The bitmaps' region (mg_base.c): pixels of 1 MB or more in a region of their own, best fit in grains of 64 KB, each block
+ * at the top of the free run it goes in. In a region of 8 MB, blocks of 3, 1 and 2 MB go from its top down; the 1 MB one
+ * given back, the next of 1 MB takes its place (the smallest run that holds it, not the 2 MB left at the bottom), with its
+ * memory zero, and one of 2 MB the bottom; the region full, a block of 1 MB goes past it, counted, and one under 1 MB never
+ * goes in. The address map names the region at its base, a block by its owner.
+ */
+static void test_bitmap_region(void)
+{
+    static const char whose[] = "the test's pixels";
+    const size_t mb = (size_t)1 << 20;
+    u8 *a, *b, *c, *d, *e, *f, *small, *base = NULL;
+    u64 used = 0, size = 0, largest = 0;
+    u32 blocks = 0, past = 0;
+    bool zero = true;
+    size_t i;
+    say("the bitmaps' region: pixels of 1 MB or more, best fit in a region of their own");
+    if (!mg_big_region_for_tests(8)) {
+        CHECK(!"the bitmaps' region has no blocks left in it before the test");
+        return;
+    }
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 8);
+    if (a) base = a - 5 * mb;
+    b = (u8 *)mg_big_alloc_pixels(mb, whose);
+    c = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(base && b == base + 4 * mb && c == base + 2 * mb);
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)(used >> 20), 6);
+    CHECK_INT(blocks, 3);
+    CHECK_INT((u32)(largest >> 20), 2);
+    CHECK(mg_big_whose(a) == whose && mg_big_whose(base) != NULL && strcmp(mg_big_whose(base), "the bitmaps' region") == 0);
+    if (b) memset(b, 0x77, mb);
+    mg_big_free(b);
+    d = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(base && d == base + 4 * mb);
+    for (i = 0; d && i < mb; i += 4096) zero = zero && d[i] == 0 && d[i + 4095] == 0;
+    CHECK(zero);
+    e = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(base && e == base);
+    f = (u8 *)mg_big_alloc_pixels(mb, whose);
+    small = (u8 *)mg_big_alloc_pixels((size_t)512 << 10, whose);
+    CHECK(f != NULL && small != NULL);
+    CHECK(base && (f < base || f >= base + 8 * mb) && (small < base || small >= base + 8 * mb));
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)(used >> 20), 8);
+    CHECK_INT(blocks, 4);
+    CHECK_INT(past, 1);
+    CHECK_INT((u32)largest, 0);
+    say("  an 8 MB region: blocks of 3, 1, 2 MB from its top, a freed 1 MB taken again in place, the last 2 MB, then %u past it", (unsigned)past);
+    mg_big_free(a);
+    mg_big_free(c);
+    mg_big_free(d);
+    mg_big_free(e);
+    mg_big_free(f);
+    mg_big_free(small);
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)used, 0);
+    CHECK_INT(blocks, 0);
+    CHECK_INT((u32)(largest >> 20), 8);
+    CHECK(mg_big_region_for_tests(0));
+}
+
+/*
  * The smallest free stretch first (mg_mem_alloc_fit, host/mg_host_win32.c), in a window of addresses of the test's own:
  * free stretches of 1 MB and 64 KB, 3 MB, 8 MB and 16 MB between reserved megabytes. Allocations of 1 MB go into the
  * stretch of 1 MB first, then into the 3 MB one from its bottom up, then into the 8 MB one, and never into the largest:
@@ -14641,6 +14706,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("free_stretches", test_free_stretches());
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());
+    GROUP("bitmap_region", test_bitmap_region());
     GROUP("alloc_fit", test_alloc_fit());
     GROUP("input", test_input());
     GROUP("looper_wake", test_looper_wake());
