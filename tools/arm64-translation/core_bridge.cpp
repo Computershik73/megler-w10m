@@ -945,6 +945,14 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("invalid guest reserve count output");
         return 0;
     });
+    // (Host calls the core came to make after PR #124's base, on every EGL display and window swap: mg_egl.c's line of
+    // the driver's write-combined memory, and ANGLE's uniforms way read from the environment. Nothing to say here.)
+    imports.bind("mg_host_combined_bytes", [this](const auto& a) {
+        if (a[0] && !memory.write(a[0], std::uint32_t{0}))
+            throw std::runtime_error("invalid guest write-combined count output");
+        return 0;
+    });
+    imports.bind("mg_host_getenv", [](const auto&) { return false; });
     imports.bind("mg_host_address_space", [](const auto&) { return false; });
     imports.bind("mg_host_address_census", [](const auto&) { return false; });
     imports.bind("mg_mem_page_faults", [](const auto&) { return 0; });
