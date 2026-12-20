@@ -1869,7 +1869,9 @@ static u64 apk_dex_bytes(const char *host_apk)
  * addresses for good -- Facebook 588's base.apk 186 MB of a 2 GB process in 31 views (0.1.0.950, HP Elite x3), which ran
  * out of room for Hermes's 8 MB young generation at five minutes. Copied into the vdex as CompactDex the APK is not mapped;
  * the DEX takes some 9% less (Facebook 583's 22 files, 156.2 MB: 141.8 MB in the vdex, under qemu), in one piece beside the
- * app's compiled code (the oat file keeps the vdex's room after its own, "oatdex"), and a copy of it is on the disk. Android
+ * app's compiled code (the oat file keeps the vdex's room after its own, "oatdex"), and a copy of it is on the disk. With
+ * the DEX in it, a compile by a profile puts the quickening information there too, which it leaves out for a DEX it does
+ * not copy (OatWriter::WriteQuickeningInfo): 9.4 MB more for Facebook 583, so the addresses fall by some 3%. Android
  * 9's CompactDex stores no string or type once for all the files (its shared data section is each file's data in turn;
  * only code items within a file and debug information are deduplicated), and 9% is not worth a second copy of the DEX on
  * the phone's disk: no app takes it unless asked, the list is empty. Nor is it for every app: native code that reads the
