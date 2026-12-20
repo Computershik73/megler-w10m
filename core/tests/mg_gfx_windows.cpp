@@ -30,10 +30,17 @@ struct TestWindow {
     ID3D11Texture2D* texture = nullptr;
     int width = 0, height = 0;
     int shown = 0;
+    unsigned generation = 0; // which of GfxHost's devices the texture is on (GfxHost::deviceGeneration)
 } g_window;
 
+#if MG_MOBILE_GRAPHICS
 ID3D11Texture2D* windowTarget(void*, int width, int height) {
-    if (g_window.texture && (g_window.width != width || g_window.height != height)) {
+#else
+ID3D11Texture2D* testWindowTexture(int width, int height) {
+#endif
+    // (Made again on GfxHost's device once a lost one is replaced, as WindowHost makes its swap chain again.)
+    const unsigned generation = megler::app::GfxHost::shared().deviceGeneration();
+    if (g_window.texture && (g_window.width != width || g_window.height != height || g_window.generation != generation)) {
         g_window.texture->Release();
         g_window.texture = nullptr;
     }
@@ -52,10 +59,12 @@ ID3D11Texture2D* windowTarget(void*, int width, int height) {
         if (FAILED(device->CreateTexture2D(&td, nullptr, &g_window.texture))) return nullptr;
         g_window.width = width;
         g_window.height = height;
+        g_window.generation = generation;
     }
     return g_window.texture;
 }
 
+#if MG_MOBILE_GRAPHICS
 void windowShow(void*) { g_window.shown++; }
 
 /// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
@@ -63,6 +72,23 @@ void windowShow(void*) { g_window.shown++; }
 ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
     *age = 0;
     return windowTarget(user, width, height);
+#else
+ID3D11Texture2D* windowTarget(void*, int width, int height) {
+    ID3D11Texture2D* texture = testWindowTexture(width, height);
+    if (texture) texture->AddRef();
+    return texture;
+}
+
+void windowShow(void*, ID3D11Texture2D* texture) {
+    if (texture && texture == g_window.texture) g_window.shown++;
+}
+
+/// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
+/// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
+ID3D11Texture2D* windowBack(void*, int width, int height, int* age) {
+    *age = 0;
+    return testWindowTexture(width, height);
+#endif
 }
 
 /// What the window shows, top row first, read through a staging copy under
@@ -152,6 +178,15 @@ int mg_gfx_windows_on_gpu(void) {
 
 /// The graphics processor's device taken as lost, for the test of what a canvas does then.
 void mg_gfx_windows_lose_device(void) { megler::app::GfxHost::shared().loseDevice(); }
+
+/// The waits between tries at a new device after losses in a row, in units of this many milliseconds (GfxHost::setRecoveryDelays).
+void mg_gfx_windows_recovery_delays(unsigned unit_ms) { megler::app::GfxHost::shared().setRecoveryDelays(unit_ms); }
+
+/// Which of the graphics processor's devices canvases are drawn with (GfxHost::deviceGeneration); 0 for none.
+unsigned mg_gfx_windows_generation(void) { return megler::app::GfxHost::shared().deviceGeneration(); }
+
+/// Whether the host has given up on the graphics processor after losses in a row: drawn in memory for good.
+int mg_gfx_windows_gave_up(void) { return megler::app::GfxHost::shared().counts().gaveUp; }
 
 /// The window composed of an OpenGL ES view's frames and the views
 /// (megler_gfx_host.gl_frame, gl_place): a second Direct3D device stands for
@@ -673,7 +708,11 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         megler::app::GfxHost::Window frames = window;
         if (straight) {
             frames.back = windowBack;
+#if MG_MOBILE_GRAPHICS
             frames.showBack = windowShow;
+#else
+            frames.showBack = [](void* user) { windowShow(user, g_window.texture); };
+#endif
         }
         gfx.setWindow(frames);
         const int fw = 512, fh = 512;
@@ -755,6 +794,166 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         }
     }
     gfx.setWindow(megler::app::GfxHost::Window());
+    if (g_window.texture) g_window.texture->Release();
+    g_window = TestWindow();
+    return failed;
+}
+
+/// The graphics processor's device lost under the window and made again (GfxHost.h, "A lost device"): while it is lost the
+/// window is not shown from the canvas (present says no; the core then shows the memory); the next call of a canvas makes a
+/// new device -- at once, the first loss of a run -- and the canvas comes back to it, its memory going up before its next
+/// drawing; the window is shown from there again, on a texture of the new device as the window host makes its swap chain
+/// again, composed with an OpenGL ES view's frame opened anew on the new device by the same handle; and a decoder's picture
+/// made on the lost device is not shown from there (read back instead), one made on the new device is, under the views.
+/// The device made again is a new one, the lost one never freed. Lines to `line`; checks that failed. Run before the test
+/// of losses in a row, which gives the device up.
+int mg_gfx_windows_check_recovery(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
+    megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
+    int failed = 0;
+    char text[300];
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (ok) return;
+        ++failed;
+        snprintf(text, sizeof(text), "  FAIL the device lost under the window and made again: %s", what);
+        line(text, nullptr);
+    };
+    line("  the graphics processor's device lost under the window and made again: the canvas, the window, an OpenGL ES view's frame and a "
+         "video's picture back on the new device", nullptr);
+    ID3D11Device* old = gfx.device();
+    check(old != nullptr, "no device");
+    if (!old) return failed;
+    old->AddRef();
+    // "ANGLE's" device on the adapter GfxHost's is on, and its surface's texture, shared: 32 x 24 of yellow.
+    ID3D11Device* angle = nullptr;
+    ID3D11DeviceContext* angleContext = nullptr;
+    IDXGIDevice* drawing = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    old->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&drawing));
+    if (drawing) drawing->GetAdapter(&adapter);
+    D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                      D3D11_SDK_VERSION, &angle, nullptr, &angleContext);
+    if (adapter) adapter->Release();
+    if (drawing) drawing->Release();
+    const int fw = 32, fh = 24;
+    std::vector<uint32_t> frame(size_t(fw) * fh, 0xFFFFFF00u);
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = UINT(fw);
+    td.Height = UINT(fh);
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    D3D11_SUBRESOURCE_DATA frameData = {frame.data(), UINT(fw * 4), 0};
+    ID3D11Texture2D* surface = nullptr;
+    IDXGIResource* resource = nullptr;
+    HANDLE handle = nullptr;
+    const bool shared = angle && SUCCEEDED(angle->CreateTexture2D(&td, &frameData, &surface)) &&
+                        SUCCEEDED(surface->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(&resource))) &&
+                        SUCCEEDED(resource->GetSharedHandle(&handle));
+    if (shared) {
+        // (The frame finished on "ANGLE's" device before it is handed over, as glFinish leaves it.)
+        D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+        ID3D11Query* done = nullptr;
+        if (SUCCEEDED(angle->CreateQuery(&qd, &done))) {
+            angleContext->End(done);
+            angleContext->Flush();
+            while (angleContext->GetData(done, nullptr, 0, 0) == S_FALSE) SwitchToThread();
+            done->Release();
+        }
+    }
+    check(shared, "no shared texture on a second device");
+    // A decoder's picture, 16 x 16 of one colour, on a device.
+    auto picture = [&](ID3D11Device* on, uint32_t colour) {
+        std::vector<uint32_t> px(16 * 16, colour);
+        D3D11_TEXTURE2D_DESC pd = {};
+        pd.Width = pd.Height = 16;
+        pd.MipLevels = pd.ArraySize = 1;
+        pd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        pd.SampleDesc.Count = 1;
+        pd.Usage = D3D11_USAGE_DEFAULT;
+        pd.BindFlags = D3D11_BIND_RENDER_TARGET;
+        D3D11_SUBRESOURCE_DATA data = {px.data(), 16 * 4, 0};
+        ID3D11Texture2D* t = nullptr;
+        if (!on || FAILED(on->CreateTexture2D(&pd, &data, &t))) t = nullptr;
+        return t;
+    };
+    ID3D11Texture2D* oldPicture = picture(old, 0xFF00C000u);
+    megler::app::GfxHost::Window window;
+    window.target = windowTarget;
+    window.show = windowShow;
+    gfx.setWindow(window);
+    const int w = 64, hgt = 48, id = 13;
+    std::vector<uint32_t> memory(size_t(w) * hgt, 0), shown;
+    void* cv = h->canvas_new(h->user, memory.data(), w, hgt, w * 4);
+    check(cv != nullptr, "no canvas");
+    megler_gfx_paint p = {};
+    p.miter_limit = 4;
+    p.text_size = 12;
+    p.text_scale_x = 1;
+    p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+    p.filter_mode = -1;
+    // The views: white, a hole for the GL view at 8,8 (32 x 24), a red square at 48,4.
+    const auto views = [&]() {
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        p.blend = MEGLER_GFX_BLEND_CLEAR;
+        h->draw_rect(h->user, cv, 8, 8, 40, 32, &p, nullptr);
+        p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+        p.color = 0xFFFF0000u;
+        h->draw_rect(h->user, cv, 48, 4, 56, 12, &p, nullptr);
+    };
+    const unsigned before = gfx.deviceGeneration();
+    if (cv && shared) {
+        views();
+        h->gl_place(h->user, 0, 8, 8, fw, fh, 0);
+        check(h->gl_frame(h->user, 0, handle, fw, fh), "the frame was not taken before the loss");
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && (shown[20 * w + 20] & 0x00FFFFFFu) == 0x00FFFF00u && shown[6 * w + 50] == 0xFFFF0000u,
+              "the window was not shown composed of the views and the frame before the loss");
+        gfx.loseDevice();
+        const megler::app::GfxHost::Counts lost = gfx.counts();
+        check(lost.gpuLost && !gfx.device(), "the device was not taken as lost");
+        check(!h->gl_frame(h->user, 1, nullptr, fw, fh), "a frame with no texture was taken");
+        check(h->gl_frame(h->user, 0, handle, fw, fh), "a frame while the device is lost was refused (the core would compose the window itself for good)");
+        // The next call of a canvas: a new device, and the canvas back on it.
+        views();
+        ID3D11Device* now = gfx.device();
+        const megler::app::GfxHost::Counts after = gfx.counts();
+        check(now && now != old && gfx.deviceGeneration() == before + 1 && !after.gpuLost && after.generation == before + 1,
+              "no new device was made at the canvas's next call");
+        snprintf(text, sizeof(text), "    devices %u then %u (%s), %s", before, gfx.deviceGeneration(), after.device, now != old ? "another device" : "the same device");
+        line(text, nullptr);
+        // The window shown from the canvas again, the views on the new device, the frame opened there again by its handle.
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown), "the window was not shown from the canvas on the new device");
+        check(shown.size() == memory.size() && shown[6 * w + 50] == 0xFFFF0000u && shown[2 * w + 2] == 0xFFFFFFFFu,
+              "the views are not what the window shows on the new device (red at 50,6, white at 2,2)");
+        check(h->gl_frame(h->user, 0, handle, fw, fh) && readWindow(shown) && shown.size() == memory.size() && (shown[20 * w + 20] & 0x00FFFFFFu) == 0x00FFFF00u,
+              "the OpenGL ES view's frame is not under the views' hole on the new device (yellow at 20,20)");
+        // A decoder's picture on the lost device: not shown from there (0, read back); one on the new device: kept, and shown
+        // where its view draws it.
+        ID3D11Texture2D* newPicture = picture(now, 0xFF0000C0u);
+        check(oldPicture && gfx.showVideoFrame(id, oldPicture, 16, 16) == 0, "a picture made on the lost device was taken on the new one");
+        check(newPicture && gfx.showVideoFrame(id, newPicture, 16, 16) >= 1, "a picture made on the new device was not taken");
+        h->gl_place(h->user, 0, 0, 0, 0, 0, 0);
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown.size() == memory.size() && shown[20 * w + 30] == 0xFF0000C0u,
+              "the video's picture on the new device is not where its view drew it (blue at 30,20)");
+        // And the memory, brought up to date as the core does before it reads it, is the picture shown.
+        h->flush(h->user, cv);
+        check(memory[20 * w + 30] == 0 && memory[2 * w + 2] == 0xFFFFFFFFu,
+              "the memory after a flush is not the views' picture on the new device (the video's hole at 30,20, white at 2,2)");
+        h->texture_frame(h->user, id, nullptr, 0, 0);
+        if (newPicture) newPicture->Release();
+    }
+    if (cv) h->canvas_free(h->user, cv);
+    if (oldPicture) oldPicture->Release();
+    if (resource) resource->Release();
+    if (surface) surface->Release();
+    if (angleContext) angleContext->Release();
+    if (angle) angle->Release();
+    old->Release();
     if (g_window.texture) g_window.texture->Release();
     g_window = TestWindow();
     return failed;

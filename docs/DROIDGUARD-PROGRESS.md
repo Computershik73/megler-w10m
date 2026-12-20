@@ -38,6 +38,22 @@ the resulting device signals or issues a device key.
 All three mechanisms below remain opt-in. No keybox, private signing key,
 automatic keybox downloader or fixed device profile is shipped with them.
 
+**Only in builds made with `MEGLER_INTEGRITY_TOOLS=1`.** Two of them -- the
+PlayIntegrityFork-style profiles (`megler.IntegrityProfile`, with the Play
+Integrity section of Megler's Settings, the core's `megler_set_integrity_profile`
+and the templates of `profiles/pif`) and the external-keybox attestation
+(`megler.KeyboxAttestation`) -- stay in the source but are compiled into a build
+only when it is made with that flag (`tools/build-appx.sh`,
+`tools/build-framework.sh` and `tools/build-tests.sh` read it). Default builds,
+Megler's releases among them, are without them: a profile in an app's data is
+not read, no certificate chain is withheld, and a key pair asked for with an
+attestation challenge is refused (`KeyStoreException` -100), as on a phone whose
+keymaster cannot attest. One's own build with the flag has both, working as
+described below; `build-appx.sh` says in a line of its own whether a package
+has them ("integrity tools: ..."), and refuses a package whose framework was
+built the other way. The `play-integrity-break` flag is not one of them and is
+in every build.
+
 **PlayIntegrityFork-style profiles.** A client's data directory can hold
 `custom.pif.prop`, `custom.pif.json`, `pif.prop` or `pif.json`. The implementation
 supports Build fields, explicit native/Java property names, and DroidGuard-specific
@@ -45,7 +61,11 @@ certificate-chain blocking. It validates unsupported options and profile values.
 Signature spoofing and Play Store-specific spoof modes are not implemented;
 wildcard properties must be expanded into explicit names. Because hosted GMS
 shares the client's process, the configured Build/property changes affect that
-whole process. Without a profile, they are inactive.
+whole process. Without a profile, they are inactive. Ready-made templates for
+common arm64 and arm32 devices are in `profiles/pif/` (see its README): copy one into
+a client's data directory as `pif.json`. They carry a device identity only -- enough
+for BASIC, and for DEVICE while the fingerprint stays certified -- and do not attempt a
+keybox or STRONG.
 
 **Play Integrity Break-style error handling.** The `play-integrity-break` flag
 enables synthetic error callbacks for applications that can take an alternate

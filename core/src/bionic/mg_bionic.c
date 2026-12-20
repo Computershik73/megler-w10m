@@ -62,8 +62,9 @@ void mg_bionic_register(const mg_sym *table)
             if (++g_reg_count > REG_SLOTS * 3 / 4) mg_fatal("bionic: symbol registry is full");
             g_reg[i].name = table->name;
         }
-        /* A later table overrides an earlier one: a driver may replace a system function. */
-        g_reg[i].addr = table->addr;
+        /* A later table overrides an earlier one: a driver may replace a system function. A host function goes in as the
+           address guest code may call (mg_host_entry: on iOS, one that keeps the guest's r9). */
+        g_reg[i].addr = mg_host_entry(table->addr);
     }
 }
 
@@ -84,6 +85,10 @@ void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *
         if (g_reg[i].name && g_reg[i].addr) cb(g_reg[i].name, g_reg[i].addr, user);
 }
 
+static bool g_art_runtime;
+void mg_bionic_set_art_runtime(bool art) { g_art_runtime = art; }
+bool mg_bionic_art_runtime(void) { return g_art_runtime; }
+
 bool mg_bionic_is_system_lib(const char *soname)
 {
     static const char *const libs[] = {
@@ -96,6 +101,8 @@ bool mg_bionic_is_system_lib(const char *soname)
         "libopenjdkjvm.so",
     };
     size_t i;
+    /* Under ART, its own libopenjdkjvm.so is loaded (mg_bionic_set_art_runtime). */
+    if (g_art_runtime && !strcmp(soname, "libopenjdkjvm.so")) return false;
     for (i = 0; i < MG_COUNT(libs); i++)
         if (!strcmp(soname, libs[i])) return true;
     return false;
@@ -169,6 +176,81 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
     }
     thread_unlock();
     mg_fatal("bionic: out of thread ids");
+}
+
+/*
+ * The threads' stacks by how deep each has been used (mg_mem_touched_from: the pages touched of a stack committed whole and
+ * touched only as it grows), the deepest first, said in `out`. ART gives each of its threads a stack of its own size and 1
+ * MB more for native code (Thread::FixStackSize): Facebook's 243 threads held 213 MB of addresses under ART on 0.1.0.938,
+ * 110 MB under Megler's own runtime; what they use says how much of that they need.
+ */
+typedef struct { char name[32]; i32 tid; void *lo, *hi; } stack_seen;
+typedef struct { stack_seen *v; int n, cap; } stacks_seen;
+
+static void stack_note(mg_gthread *t, void *user)
+{
+    stacks_seen *s = (stacks_seen *)user;
+    if (!t->stack_lo || !t->stack_hi || s->n == s->cap) return;
+    memcpy(s->v[s->n].name, t->name, sizeof(s->v[s->n].name));
+    s->v[s->n].name[sizeof(s->v[s->n].name) - 1] = 0;
+    s->v[s->n].tid = t->tid;
+    s->v[s->n].lo = t->stack_lo;
+    s->v[s->n].hi = t->stack_hi;
+    s->n++;
+}
+
+void mg_stacks_census(char *out, size_t cap)
+{
+    enum { MOST = 1024, SAY = 6 };
+    stacks_seen s;
+    u32 *used;
+    u64 reserved = 0;
+    u32 buckets[6] = { 0 }, deepest_kb = 0;
+    int i, j, said, unknown = 0;
+    size_t at = 0;
+    static const u32 limits_kb[] = { 32, 64, 128, 256, 512 };
+    out[0] = 0;
+    s.cap = MOST;
+    s.n = 0;
+    s.v = (stack_seen *)malloc(sizeof(*s.v) * MOST);
+    used = (u32 *)malloc(sizeof(*used) * MOST);
+    if (!s.v || !used) { free(s.v); free(used); return; }
+    mg_gthreads_each(stack_note, &s);
+    for (i = 0; i < s.n; i++) {
+        const i64 u = mg_mem_touched_from(s.v[i].lo, s.v[i].hi);
+        reserved += (u64)((u8 *)s.v[i].hi - (u8 *)s.v[i].lo);
+        if (u < 0) { unknown++; used[i] = 0; continue; }
+        used[i] = (u32)((u64)u >> 10);
+        if (used[i] > deepest_kb) deepest_kb = used[i];
+        for (j = 0; j < 5 && used[i] > limits_kb[j]; j++) {}
+        buckets[j]++;
+    }
+    at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%d threads' stacks, %u MB of addresses; by the most each has used: 32 KB or less %u, "
+                           "64 %u, 128 %u, 256 %u, 512 %u, more %u%s; the deepest", s.n, (unsigned)(reserved >> 20), buckets[0], buckets[1], buckets[2],
+                           buckets[3], buckets[4], buckets[5], unknown ? " (some the host could not say)" : "");
+    for (said = 0; said < SAY && said < s.n && at < cap; said++) {
+        int best = said;
+        stack_seen t;
+        u32 tu;
+        for (j = said + 1; j < s.n; j++) if (used[j] > used[best]) best = j;
+        t = s.v[said]; s.v[said] = s.v[best]; s.v[best] = t;
+        tu = used[said]; used[said] = used[best]; used[best] = tu;
+        at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%s %s (%d) %u KB of %u", said ? "," : "", s.v[said].name[0] ? s.v[said].name : "?",
+                               (int)s.v[said].tid, (unsigned)used[said], (unsigned)(((u8 *)s.v[said].hi - (u8 *)s.v[said].lo) >> 10));
+    }
+    /* (And the main thread's and the render thread's, wherever they stand.) */
+    for (i = 0; i < s.n && at < cap; i++)
+        if (i >= SAY && (s.v[i].tid == 1 || !strcmp(s.v[i].name, "RenderThread")))
+            at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
+                                   (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
+    /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
+    if (at + 3 < cap) {
+        char capped[300];
+        if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += (size_t)snprintf(out + at, cap - at, "; %s", capped);
+    }
+    (void)deepest_kb;
+    free(s.v);
+    free(used);
 }
 
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
@@ -320,11 +402,25 @@ static int priority_of_nice(int nice)
  */
 static mg_thread *volatile g_ui_host;
 
-void mg_gthread_set_ui(mg_gthread *t) { g_ui_host = t ? t->sig_thread : NULL; }
+/*
+ * On QNX, whose priorities are strict and whose threads of one priority take turns of 4 ms, the UI thread at nice 0 to 9 is
+ * above normal, as the app in front's is on Android: the app's other threads at normal stay out of its way
+ * (mg_thread_set_priority in mg_host_posix.c).
+ */
+void mg_gthread_set_ui(mg_gthread *t)
+{
+    g_ui_host = t ? t->sig_thread : NULL;
+#if defined(__QNXNTO__)
+    if (t && t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(g_ui_host, t->nice));
+#endif
+}
 
 int mg_gthread_level_of_nice(const mg_thread *host, int nice)
 {
     const int level = priority_of_nice(nice);
+#if defined(__QNXNTO__)
+    if (host && host == g_ui_host && nice < 10 && level < 1) return 1;
+#endif
     return host && host == g_ui_host && nice < 10 && level < 0 ? 0 : level;
 }
 
@@ -552,17 +648,20 @@ static bool code_at(mg_addr a, char *out, size_t size)
     return false;
 }
 
-static void stacks_round(native_stack *stacks, int *lines)
+/* One round: at most `most` threads (stacks has room for them), said while *lines is under `limit`. */
+static void stacks_round(native_stack *stacks, int most, int *lines, int limit)
 {
     int n = 0, i, k;
 #if !MG_HOST_WINDOWS
+    (void)most;
+    (void)limit;
     if (!*lines) mg_info("stacks: native threads are not looked at on this host (a thread is stopped by a signal here, which it may hold back)");
     ++*lines;
     return;
 #endif
     mg_dvm_lock();
     thread_lock("stacks_round");
-    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && n < 60; i++) {
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && n < most; i++) {
         mg_gthread *g = g_tid_thread[i];
         mg_thread *h = g ? g->sig_thread : NULL;
         mg_thread_regs regs;
@@ -583,7 +682,7 @@ static void stacks_round(native_stack *stacks, int *lines)
     }
     thread_unlock();
     mg_dvm_unlock();
-    for (i = 0; i < n && *lines < 1500; i++) {
+    for (i = 0; i < n && *lines < limit; i++) {
         native_stack *s = &stacks[i];
         char text[900], where[128];
         size_t at;
@@ -612,9 +711,40 @@ static MG_HOSTCB void stacks_observer(void *unused)
     while (lines < 1500) {
         mg_sleep_ns(10000000000ull);
         if (lines < 1500 && mg_atomic_add(&g_stacks_round, 1) >= 0) mg_info("stacks: native round, every thread that runs guest code (the flag trace-native-stacks)");
-        stacks_round(stacks, &lines);
+        stacks_round(stacks, 60, &lines, 1500);
     }
     free(stacks);
+}
+
+/*
+ * Where every thread is now, once (mg_core.c, megler_say_stacks: the shell's flag ui-stacks-<n>, set while the app runs):
+ * every Java thread's stack (mg_dvm_stacks_say), then a native round of every thread that runs guest code. Where an app that
+ * stands still waits, asked for when it does: trace-stacks and trace-native-stacks are read at the start and have said
+ * their lines in the first minutes -- TikTok Lite stood still at a swipe after eight (0.1.0.916), nothing of its threads
+ * said by then. On a thread of its own, the caller (the shell's UI thread) not held while threads are stopped and said.
+ */
+static MG_HOSTCB void stacks_now(void *unused)
+{
+    enum { MOST = 256 };
+    native_stack *stacks;
+    int lines = 0;
+    (void)unused;
+    mg_dvm_stacks_say();
+    stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
+    if (!stacks) {
+        mg_warn("stacks: no memory for the native threads' round");
+        return;
+    }
+    mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
+    stacks_round(stacks, MOST, &lines, MOST);
+    free(stacks);
+}
+
+void mg_bionic_stacks_now(void)
+{
+    mg_thread *t = mg_thread_start(stacks_now, NULL, 64u * 1024u, "stacks-now");
+    if (t) mg_thread_detach(t);
+    else mg_warn("stacks: the thread that says them could not start");
 }
 
 void mg_bionic_native_stacks_start(void)
@@ -657,6 +787,19 @@ void mg_bionic_native_stacks_start(void)
 #define PROF_TOP 6
 #define PROF_CHAINS 4096u
 #define PROF_CALLERS 3
+/*
+ * The flag trace-profile-stacks, beside trace-profile: each sample's pc and its callers as far as Windows unwinds them from
+ * the copy of the thread's stack (mg_host_unwind: the frames of modules with unwinding tables -- ANGLE, Direct3D, the
+ * driver, Windows' own -- up to the first without, the core's or an app's library), PROF_DEPTH at most, into
+ * LocalState\profile-stacks.txt, a line each ("<thread id> <module> 0x<offset> <module> 0x<offset> ...", innermost first),
+ * rewritten every ten seconds: what each of ANGLE's functions costs with everything below it (tools/profile-names.py
+ * --stacks). At most PROF_STACK_WORDS words of them, then no more.
+ */
+#define PROF_DEPTH 32
+#define PROF_STACK_WORDS (2u << 20)
+static int g_pstack_on = -1;
+static mg_addr *g_pstack;              /* each sample: its thread's id, how many addresses, the addresses */
+static u32 g_pstack_used;
 
 enum { PROF_OTHER, PROF_SYSTEM, PROF_LAYER };
 
@@ -887,6 +1030,17 @@ static void prof_sample(prof_slot *s, mg_addr *words)
     pc = MG_CODE_ADDR(regs.pc);
     s->samples++;
     s->w_samples++;
+    if (g_pstack_on < 0) g_pstack_on = mg_flag("trace-profile-stacks") ? 1 : 0;
+    if (g_pstack_on && !g_pstack) g_pstack = (mg_addr *)mg_alloc(PROF_STACK_WORDS * sizeof(mg_addr));
+    if (g_pstack_on && g_pstack && n > 0 && g_pstack_used + 3 + PROF_DEPTH <= PROF_STACK_WORDS) {
+        mg_addr *e = g_pstack + g_pstack_used;
+        int found = mg_host_unwind(&regs, words, stack_at, (size_t)n * sizeof(mg_addr), e + 3, PROF_DEPTH);
+        e[0] = (mg_addr)s->tid;
+        e[1] = (mg_addr)(found + 1);
+        e[2] = pc;
+        for (k = 0; k < found; k++) e[3 + k] = MG_CODE_ADDR(e[3 + k]);
+        g_pstack_used += 3 + (u32)found;
+    }
     m = pc >= 0x10000 ? prof_module_of(pc, NULL) : -1;
     if (m >= 0 && g_pmod[m].mesa && n > 0) {
         /* Who called what ran in Mesa (its memcmp and memcpy are called from everywhere): unwound on the copy, the thread running again. */
@@ -1075,6 +1229,29 @@ static void prof_report(prof_slot *slots, double seconds, double since)
         if (!mg_file_write_all(path, file, at) && prof_line_left()) mg_info("profile: %s could not be written", path);
     }
     free(file);
+    /* trace-profile-stacks: every sample's stack so far. */
+    if (g_pstack && g_pstack_used) {
+        size_t cap2 = (size_t)g_pstack_used * 40 + 4096, at2 = 0;
+        char *file2 = (char *)mg_alloc(cap2), path[700];
+        u32 w = 0, c;
+        at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "# Megler trace-profile-stacks, %.0f s after it began: a sample a line, its thread's id, then "
+                                                         "its pc and the callers unwound (module, offset in it), innermost first\n", since);
+        while (w < g_pstack_used && at2 + 64 * (PROF_DEPTH + 2) < cap2) {
+            const u32 cnt = (u32)g_pstack[w + 1];
+            at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "%u", (unsigned)g_pstack[w]);
+            for (c = 0; c < cnt; c++) {
+                mg_addr off = 0;
+                const int cm = prof_module_of(g_pstack[w + 2 + c], &off);
+                at2 += (size_t)snprintf(file2 + at2, cap2 - at2, " %s 0x%llx", cm >= 0 ? g_pmod[cm].name : "?",
+                                        (unsigned long long)(cm >= 0 ? off : g_pstack[w + 2 + c]));
+            }
+            at2 += (size_t)snprintf(file2 + at2, cap2 - at2, "\n");
+            w += 2 + cnt;
+        }
+        snprintf(path, sizeof(path), "%s/profile-stacks.txt", megler_data_dir());
+        if (!mg_file_write_all(path, file2, at2) && prof_line_left()) mg_info("profile: %s could not be written", path);
+        free(file2);
+    }
     /* Addresses that were in no module are looked at again: a library may have been loaded there since. */
     for (k = 0; k < 65536u; k++)
         if (g_ppage[k] == 0xFFFF) g_ppage[k] = 0;
@@ -1336,6 +1513,9 @@ void mg_bionic_fast_cores_start(void)
     return;
 #endif
     mg_info("cores: the app's two busiest threads go to the fastest cores at normal priority, a service's busy ones to the lowest (some cores are faster here; the flag no-fast-cores keeps it off)");
+    if (mg_flag("fast-cores-hard"))
+        mg_info(mg_host_fast_cores_hard() ? "cores: the flag fast-cores-hard: those threads are kept on the fastest cores alone (an affinity mask, not a wish of CPU sets)"
+                                          : "cores: the flag fast-cores-hard: no mask of the fastest cores here, CPU sets as before");
     t = mg_thread_start(place_observer, NULL, 64u * 1024u, "fast-cores");
     if (t) mg_thread_detach(t);
 }
@@ -1878,6 +2058,13 @@ int mg_sdk_level(void)
     return n > 0 ? n : 28;
 }
 
+/* A property of the app's profile (props.txt: mg_props_each), over the device's. */
+static void profile_prop(const char *name, const char *value, void *user)
+{
+    (void)user;
+    mg_sysprop_set(name, value);
+}
+
 static void default_props(void)
 {
     /* Android 9: the newest release whose devices were still commonly 32-bit. */
@@ -1926,6 +2113,10 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_arm64_translation_available()) {
+        mg_sysprop_set("ro.product.cpu.abilist", "x86_64,arm64-v8a");
+        mg_sysprop_set("ro.product.cpu.abilist64", "x86_64,arm64-v8a");
+    }
     if (mg_flag("device-midrange")) {
         /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
         static const char *const m[][2] = {
@@ -1937,6 +2128,8 @@ static void default_props(void)
         for (i = 0; i < MG_COUNT(m); i++) mg_sysprop_set(m[i][0], m[i][1]);
         mg_info("device: told of a Moto G5 Plus (Snapdragon 625, Adreno 506): the flag device-midrange");
     }
+    /* The app's profile over all of these (the Android shell's, docs/ANDROID.md, "Profiles"): the device it is told of. */
+    mg_props_each(profile_prop, NULL);
     /* A zone the shell named before this ran is not undone by the default. */
     if (g_timezone[0]) mg_sysprop_set("persist.sys.timezone", g_timezone);
     /* (Likewise the language and region.) */

@@ -8,6 +8,8 @@
 #include "player/Session.h"
 #include "player/SystemHost.h"
 #include "shell/AppPackage.h"
+#include "shell/ExtendedExecution.h"
+#include "shell/Files.h"
 #include "shell/LogMirror.h"
 #include "shell/Platform.h"
 #include "shell/Relaunch.h"
@@ -41,6 +43,17 @@ std::string seconds(long long ms) { return format("%.1f s", double(ms) / 1000.0)
 /// The requests a package of Megler's may be started for: megler.PlayLicensing's and megler.PlaySplits' words and an app's
 /// package (what megler.AppRunner.startRequested takes up without an activity).
 bool requestKnown(const std::string& r) {
+    if (r == aotRequest) return true;
+    // A channel's: its file's name in the services' folder, made of a package's characters and "~" (megler.Ipc).
+    if (isIpcRequest(r)) {
+        const size_t n = strlen(ipcRequest);
+        if (r.size() == n || r.size() > 240) return false;
+        for (size_t i = n; i < r.size(); i++) {
+            const char c = r[i];
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '~' || c == '-')) return false;
+        }
+        return true;
+    }
     if (r.size() > 180) return false;
     for (const char* marker : {"megler.PlayLicensing.", "megler.PlaySplits."}) {
         const size_t n = strlen(marker);
@@ -62,6 +75,9 @@ struct Outgoing {
     std::atomic<int> state{MEGLER_BACKGROUND_OPENING};
     std::atomic<bool> ended{false};
     Clock::time_point started = Clock::now();
+    /// The time Megler ran since: TAKEN_WAIT_MS counts that alone (a start Megler was suspended in the middle of is not one
+    /// that never answered).
+    extendedExecution::Stopwatch watch;
 };
 
 std::mutex gOutMutex;
@@ -210,8 +226,8 @@ int stateOut(const std::string& package, const std::string& request) {
     if (it == gOut.end()) return MEGLER_BACKGROUND_NONE;
     const auto& o = it->second;
     // (A start no answer came to in so long is not to be had: Windows keeps an OpenAsync waiting for a process it cannot start.)
-    if (o->state.load() == MEGLER_BACKGROUND_OPENING && msSince(o->started) > TAKEN_WAIT_MS)
-        failedOut(o, "it did not take the request in " + seconds(TAKEN_WAIT_MS));
+    if (o->state.load() == MEGLER_BACKGROUND_OPENING && o->watch.awakeMs() > TAKEN_WAIT_MS)
+        failedOut(o, "it did not take the request in " + seconds(TAKEN_WAIT_MS) + " of Megler's running");
     return o->state.load();
 }
 
@@ -234,6 +250,11 @@ std::atomic<bool> gHeadless{false}, gRelaunch{false}, gEnding{false};
 /// Each time the last connection goes, a number: the end waits LINGER_MS for none to come in its place.
 std::atomic<int> gGeneration{0};
 constexpr int LINGER_MS = 3000;
+/// A process that took a channel's request (megler.Ipc: Google Play services' own, serving apps' processes) is kept this long
+/// after its last connection went -- Windows suspends it meanwhile, and wakes it for the next app that asks -- so that the
+/// next app's start does not wait for their process's cold start (some ten seconds on the HP Elite x3).
+constexpr int IPC_LINGER_MS = 10 * 60000;
+std::atomic<bool> gServedIpc{false};
 Clock::time_point gHeadlessAt;
 std::function<void()> gCoreStarter;
 std::once_flag gCoreOnce;
@@ -286,18 +307,60 @@ void finishIn(const std::shared_ptr<Incoming>& in, const std::string& why) {
     }
     if (!last || !gHeadless.load()) return;
     const int generation = ++gGeneration;
-    std::thread([generation] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(LINGER_MS));
+    // (Kept longer where it serves channels -- but not when its user asked to have it shown: that start waits for this end.)
+    const int linger = gServedIpc.load() && !gRelaunch.load() ? IPC_LINGER_MS : LINGER_MS;
+    if (linger != LINGER_MS) shellLog::write(format("play service: no connection is left; this process serves channels and is kept %d min for the next", linger / 60000));
+    std::thread([generation, linger] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(linger));
         bool none;
         {
             std::lock_guard<std::mutex> lock(gInMutex);
             none = gIn.empty();
         }
-        if (none && gGeneration.load() == generation) endProcess(format("no connection is left, %.1f s after the last went", LINGER_MS / 1000.0));
+        if (none && gGeneration.load() == generation) endProcess(format("no connection is left, %.1f s after the last went", linger / 1000.0));
     }).detach();
 }
 
+/// BackgroundTaskCancellationReason's name: why Windows ended a connection's task -- a compile's among them, whose asking
+/// Megler went out of sight (ExecutionTimeExceeded, SystemPolicy, ResourceRevocation are Windows's limits on a background
+/// task; extendedBackgroundTaskTime, Package.appxmanifest, is to lift the first).
+const char* cancellationName(BackgroundTaskCancellationReason reason) {
+    switch (int(reason)) {
+    case 0: return "Abort";
+    case 1: return "Terminating";
+    case 2: return "LoggingOff";
+    case 3: return "ServicingUpdate";
+    case 4: return "IdleTask";
+    case 5: return "Uninstall";
+    case 6: return "ConditionLoss";
+    case 7: return "SystemPolicy";
+    case 8: return "QuietHoursEntered";
+    case 9: return "ExecutionTimeExceeded";
+    case 10: return "ResourceRevocation";
+    case 11: return "EnergySaver";
+    default: return "a reason not known here";
+    }
+}
+
+/// Where the app's package started for aotRequest says how its compile went (compileAhead): <shared>\aot\<package>.result,
+/// its first line MEGLER_COMPILED and the rest, the second what the core said.
+std::wstring aotResultFile(const std::string& package) { return appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L".result"; }
+
+/// megler_compile_ahead_only's answer, on the core's thread: written where the asking Megler reads it, and this process ended.
+void MEGLER_CB compiledHere(void*, int result, const char* said) {
+    const std::string package = appPackage::isSingleApp() ? appPackage::single().package : std::string();
+    const std::string line = format("%d\n", result) + (said ? said : "") + "\n";
+    if (!package.empty()) {
+        files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
+        if (!files::write(aotResultFile(package), line))
+            shellLog::write(format("play service: how the compile went could not be written (error %lu)", GetLastError()));
+    }
+    shellLog::write(format("play service: the app's code compiled ahead of time here (%d): ", result) + (said ? said : ""));
+    endProcess("the app's code was compiled ahead of time, which was all it was started for");
+}
+
 /// The app started here, with no window and no activity, for `request`: its first. Empty when it started; else why not.
+/// For aotRequest, the core only compiles the app's code ahead of time and ends (megler_compile_ahead_only).
 std::string startHeadless(const std::string& request) {
     if (!appPackage::isSingleApp()) return "Megler's own package serves no request so";
     std::call_once(gCoreOnce, [] {
@@ -315,7 +378,8 @@ std::string startHeadless(const std::string& request) {
     if (!entry || !entry->analysed) return "the library has not read the app";
     if (!entry->report.ready()) return "the app is not ready to run";
     appPackage::takeHandover();
-    megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
+    if (request == aotRequest) megler_compile_ahead_only(compiledHere, nullptr);
+    else megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
     gHeadlessAt = Clock::now();
     gHeadless = true;
     // The file that says, to a package that starts this one in front, that this process still runs (waitForHeadlessEnd):
@@ -325,7 +389,7 @@ std::string startHeadless(const std::string& request) {
     // (no sound output, no extended execution, none of the phone's devices: player/Session.h)
     session::setHeadless(true);
     // (A surface nobody sees: the app starts no activity, and draws nothing; its size is a phone's.)
-    if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0)) {
+    if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0, /*gamepadConnected=*/false)) {
         gHeadless = false;
         return "an app has run in this process already";
     }
@@ -336,9 +400,12 @@ std::string startHeadless(const std::string& request) {
 /// A request: handed to the app that runs here, or the app started for it. Empty when it is taken; else why not.
 std::string takeRequest(const std::string& request) {
     if (!requestKnown(request)) return "no request of a kind known: " + request;
+    if (isIpcRequest(request)) gServedIpc = true;
     std::lock_guard<std::mutex> lock(gStartMutex);
     if (gEnding.load()) return "this process is ending";
     const session::State state = session::snapshot().state;
+    if (request == aotRequest && (state == session::State::running || state == session::State::starting))
+        return "the app runs here: its code is compiled when it does not";
     if (state == session::State::running || state == session::State::starting) {
         megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
         shellLog::write(std::string("play service: ") + request + " handed to the app that runs here" + (gHeadless.load() ? " (with no window)" : ""));
@@ -411,6 +478,75 @@ void waitForHeadlessEnd(const std::string& package) {
 
 void setCoreStarter(std::function<void()> start) { gCoreStarter = std::move(start); }
 
+std::string compileAhead(const std::string& package, bool* cutOff) {
+    if (cutOff) *cutOff = false;
+    const std::wstring result = aotResultFile(package);
+    const Clock::time_point t = Clock::now();
+    std::string got, why;
+    /*
+     * A compile Megler was suspended in the middle of, or whose extended execution session Windows took back, or that went
+     * on while Megler was out of sight -- where Windows keeps an app service's task for an asking app that is not in front
+     * for so long -- is cut off, not failed: Subway Surfers' was "let go of, 777.8 s after its start (it had failed)" as the
+     * owner minimized Megler during Update All (0.1.0.947, suspended for 13 minutes). Started again at once, up to
+     * AOT_TRIES in all, where Megler is shown now; else said so (`cutOff`), for a later try (ui/SeparateApps.cpp). Its ten
+     * minutes count the time Megler ran alone.
+     */
+    for (int attempt = 1;; attempt++) {
+        files::remove(result);
+        why.clear();
+        // (The process of the try before, where it still ends, has its end waited for: a start meanwhile would find it ending.)
+        if (attempt > 1) waitForHeadlessEnd(package);
+        const extendedExecution::Stopwatch watch;
+        if (!startOut(package, aotRequest)) return "its package could not be started out of sight";
+        int failedFor = 0;
+        bool hidden = !extendedExecution::visible();
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            if (files::read(result, got) && !got.empty()) break;
+            got.clear();
+            hidden = hidden || !extendedExecution::visible();
+            const int state = stateOut(package, aotRequest);
+            // (Closed by the other side as its process ends: its result is written first, and read on the next turns.)
+            if (state == MEGLER_BACKGROUND_FAILED || state == MEGLER_BACKGROUND_NONE) {
+                if (++failedFor >= 6) {
+                    why = "its process ended without saying how the compile went";
+                    break;
+                }
+            }
+            if (watch.awakeMs() > LONGEST_MS) {
+                why = "it was not over in " + seconds(LONGEST_MS) + " of Megler's running";
+                break;
+            }
+        }
+        endOut(package, aotRequest);
+        if (why.empty()) break;
+        const bool interrupted = watch.interrupted();
+        if (!interrupted && !hidden) break;
+        const std::string how = std::string(interrupted ? "Megler was suspended or its extended execution session taken back" : "Megler was out of sight") +
+                                " during it (" + extendedExecution::duration(watch.totalMs()) + ", " + extendedExecution::duration(watch.awakeMs()) +
+                                " of them running)";
+        if (attempt < AOT_TRIES && extendedExecution::visible()) {
+            shellLog::write("play service: " + package + "'s compile was cut off: " + why + "; " + how + ": started again, try " + std::to_string(attempt + 1) +
+                            " of " + std::to_string(AOT_TRIES));
+            continue;
+        }
+        shellLog::write("play service: " + package + "'s compile was cut off: " + why + "; " + how + ": " +
+                        (attempt < AOT_TRIES ? "Megler is out of sight now, and it is tried again once Megler is shown" : "tried " + std::to_string(attempt) + " times"));
+        if (cutOff) *cutOff = true;
+        break;
+    }
+    if (!why.empty()) {
+        shellLog::write("play service: " + package + "'s code was not compiled ahead of time: " + why + ", after " + seconds(msSince(t)));
+        return why;
+    }
+    const size_t nl = got.find('\n');
+    const int code = atoi(got.c_str());
+    std::string said = nl == std::string::npos ? std::string() : got.substr(nl + 1);
+    while (!said.empty() && (said.back() == '\n' || said.back() == '\r')) said.pop_back();
+    shellLog::write(format("play service: %s's code compiled ahead of time out of sight (%d) in ", package.c_str(), code) + seconds(msSince(t)) + ": " + said);
+    return code == MEGLER_COMPILED || code == MEGLER_COMPILED_ALREADY || code == MEGLER_COMPILE_NONE ? std::string() : said;
+}
+
 bool headless() { return gHeadless.load(); }
 
 void launchedWhileHeadless() {
@@ -461,7 +597,7 @@ bool backgroundActivated(IBackgroundTaskInstance const& task) {
                            gHeadless.load() ? "runs with no window" : session::snapshot().state == session::State::running ? "runs" : "does not run yet") +
                     platform::memorySummary());
     task.Canceled([in](IBackgroundTaskInstance const&, BackgroundTaskCancellationReason reason) {
-        finishIn(in, format("Windows canceled the task (BackgroundTaskCancellationReason %d)", int(reason)));
+        finishIn(in, format("Windows canceled the task (BackgroundTaskCancellationReason %d, ", int(reason)) + cancellationName(reason) + ")");
     });
     in->connection.ServiceClosed([in](AppServiceConnection const&, AppServiceClosedEventArgs const& e) {
         finishIn(in, format("the asking app closed the connection (AppServiceClosedStatus %d)", int(e.Status())));
@@ -469,16 +605,21 @@ bool backgroundActivated(IBackgroundTaskInstance const& task) {
     in->connection.RequestReceived([in](AppServiceConnection const&, AppServiceRequestReceivedEventArgs const& args) { answer(in, args); });
     std::weak_ptr<Incoming> weak = in;
     std::thread([weak] {
-        for (int waited = 0; waited < LONGEST_MS; waited += 500) {
+        // (A channel's connection is kept as long as the asking app keeps it: its process's channel lives that long, megler.Ipc.)
+        for (int waited = 0;; waited += 500) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             auto in = weak.lock();
             if (!in || in->done.load()) return;
-            if (!in->requested.load() && waited + 500 >= REQUEST_WAIT_MS) {
+            const bool requested = in->requested.load();
+            if (!requested && waited + 500 >= REQUEST_WAIT_MS) {
                 finishIn(in, "no request came in " + seconds(REQUEST_WAIT_MS));
                 return;
             }
+            if (waited + 500 >= LONGEST_MS && !(requested && isIpcRequest(in->request))) {
+                finishIn(in, "it was open " + seconds(LONGEST_MS) + ", the longest a connection is kept");
+                return;
+            }
         }
-        if (auto in = weak.lock()) finishIn(in, "it was open " + seconds(LONGEST_MS) + ", the longest a connection is kept");
     }).detach();
     return true;
 }

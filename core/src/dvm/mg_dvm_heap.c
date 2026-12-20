@@ -217,6 +217,12 @@ static bool add_arena(bool fixed)
      * took the watch from every arena before, for good: each second stop of WhatsApp's after it looked at every marked
      * object of a heap of 400 MB again, 1.4 to 1.6 s with the app stopped (0.1.0.671).
      */
+    /* (The flag no-write-watch: none, every collection stopping the app while it marks, as before a host had one.) */
+    if (!g_watch_tried && mg_flag("no-write-watch")) {
+        g_watch_tried = true;
+        g_watch = false;
+        mg_info("heap: the arenas' pages are not watched for writes (the flag no-write-watch): every collection stops the app while it marks");
+    }
     if (!g_watch_tried || g_watch) {
         a = arena_fitted(true);
         fitted = a != NULL;
@@ -709,6 +715,21 @@ void mg_dvm_heap_watch_restart(void)
     for (i = 0; i < n; i++)
         if (!((block *)(void *)arenas[i])->unwatched) mg_mem_written_pages(arenas[i], ARENA_SIZE, pages, (int)MG_COUNT(pages), true);
     free(arenas);
+}
+
+/*
+ * Every arena's watch let go, every page taken for written until mg_dvm_heap_watch_restart: after the second stop, before
+ * the sweep, which writes nearly every page of the heap (the marks cleared, the free cells linked), and before the app's
+ * own writes between collections -- where the watch is made of page protection each was a fault into the host. Nobody asks
+ * what was written from here to the next first stop. With the heap's lock held (the arenas stay as they are).
+ */
+void mg_dvm_heap_watch_open(void)
+{
+    u32 i;
+    if (!g_watch) return;
+    g_all_written = true;
+    for (i = 0; i < g_narenas; i++)
+        if (!((block *)(void *)g_arenas[i])->unwatched) mg_mem_watch_open(g_arenas[i], ARENA_SIZE);
 }
 
 /* The marked objects of block `b` any of whose bytes lie in [lo, hi). */

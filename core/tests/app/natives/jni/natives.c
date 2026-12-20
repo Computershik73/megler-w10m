@@ -18,10 +18,13 @@
 #include <android/sensor.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
 #include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
@@ -655,6 +658,7 @@ JNIEXPORT jobject JNICALL Java_megler_test_natives_Lib_hardwareBuffer(JNIEnv *en
     uint32_t i;
     (void)cls;
     if (!android) return NULL;
+    (void)dlerror();                   /* (an earlier failed lookup on this thread cleared: ART finds native methods with dlsym) */
     allocate = (int (*)(const nat_ahb_desc *, void **))dlsym(android, "AHardwareBuffer_allocate");
     lock = (int (*)(void *, uint64_t, int32_t, const void *, void **))dlsym(android, "AHardwareBuffer_lock");
     unlock = (int (*)(void *, int32_t *))dlsym(android, "AHardwareBuffer_unlock");
@@ -1257,6 +1261,167 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_dlopenAnswer(JNIEnv *env, jc
     return answer ? answer() : -1;
 }
 
+/*
+ * The system's libraries as an app's code opens them by name, and a sound stream through each of the two ways to play it:
+ * what Megler's runtime and ART must give alike. (Under ART native code is told API 28, at which Spotify's Oboe takes
+ * OpenSL ES, and the stream's open failed there: 0.1.0.934.) Into out:
+ *  0  a bit for each of libaaudio, libOpenSLES, libmediandk, libandroid, libEGL, libGLESv2 and libjnigraphics that opened
+ *     by name; bit 7 libvulkan's, which is said not to be there
+ *  1  a bit for each of them in which a function of its own was found
+ *  2  an AAudio stream of stereo float at 44.1 kHz fed by its callback: its callbacks, ten waited for at most a second
+ *  3  the step of an OpenSL ES float player's open, made as Oboe 1.9 makes it from API 28 on, that failed (0: none)
+ *  4  that player's callbacks, one buffer of 192 frames given from each, ten waited for at most a second
+ */
+static volatile int g_sound_calls;
+static float g_sound_buf[2][192 * 2];
+
+static int32_t sound_aaudio_fill(void *stream, void *user, void *data, int32_t frames)
+{
+    float *out = (float *)data;
+    int32_t i;
+    (void)stream; (void)user;
+    for (i = 0; i < frames * 2; i++) out[i] = 0.1f;
+    g_sound_calls++;
+    return 0;                          /* AAUDIO_CALLBACK_RESULT_CONTINUE */
+}
+
+static void sound_sl_fill(SLAndroidSimpleBufferQueueItf queue, void *context)
+{
+    float *b = g_sound_buf[g_sound_calls & 1];
+    int i;
+    (void)context;
+    for (i = 0; i < 192 * 2; i++) b[i] = 0.1f;
+    (*queue)->Enqueue(queue, b, sizeof(g_sound_buf[0]));
+    g_sound_calls++;
+}
+
+/* Callbacks counted from 0 until there are ten or a second has gone. */
+static int sound_wait(void)
+{
+    int waited;
+    for (waited = 0; waited < 100 && g_sound_calls < 10; waited++) usleep(10000);
+    return g_sound_calls;
+}
+
+static int sound_aaudio(void *lib)
+{
+    int32_t (*create)(void **) = (int32_t (*)(void **))dlsym(lib, "AAudio_createStreamBuilder");
+    void (*set_rate)(void *, int32_t) = (void (*)(void *, int32_t))dlsym(lib, "AAudioStreamBuilder_setSampleRate");
+    void (*set_channels)(void *, int32_t) = (void (*)(void *, int32_t))dlsym(lib, "AAudioStreamBuilder_setChannelCount");
+    void (*set_format)(void *, int32_t) = (void (*)(void *, int32_t))dlsym(lib, "AAudioStreamBuilder_setFormat");
+    void (*set_callback)(void *, void *, void *) = (void (*)(void *, void *, void *))dlsym(lib, "AAudioStreamBuilder_setDataCallback");
+    int32_t (*open_stream)(void *, void **) = (int32_t (*)(void *, void **))dlsym(lib, "AAudioStreamBuilder_openStream");
+    int32_t (*delete_builder)(void *) = (int32_t (*)(void *))dlsym(lib, "AAudioStreamBuilder_delete");
+    int32_t (*start)(void *) = (int32_t (*)(void *))dlsym(lib, "AAudioStream_requestStart");
+    int32_t (*stop)(void *) = (int32_t (*)(void *))dlsym(lib, "AAudioStream_requestStop");
+    int32_t (*close_stream)(void *) = (int32_t (*)(void *))dlsym(lib, "AAudioStream_close");
+    void *b = NULL, *s = NULL;
+    int calls;
+    if (!create || !set_rate || !set_channels || !set_format || !set_callback || !open_stream || !delete_builder || !start || !stop || !close_stream) return -2;
+    if (create(&b) != 0 || !b) return -3;
+    set_rate(b, 44100);
+    set_channels(b, 2);
+    set_format(b, 2);                  /* AAUDIO_FORMAT_PCM_FLOAT */
+    set_callback(b, (void *)sound_aaudio_fill, NULL);
+    if (open_stream(b, &s) != 0 || !s) {
+        delete_builder(b);
+        return -4;
+    }
+    delete_builder(b);
+    g_sound_calls = 0;
+    if (start(s) != 0) calls = -5;
+    else calls = sound_wait();
+    stop(s);
+    close_stream(s);
+    return calls;
+}
+
+#define SOUND_STEP(n, ok) do { if (!step && !(ok)) step = (n); } while (0)
+static int sound_opensl(void *lib, int *calls)
+{
+    SLresult (*create)(SLObjectItf *, SLuint32, const SLEngineOption *, SLuint32, const SLInterfaceID *, const SLboolean *) =
+        (SLresult (*)(SLObjectItf *, SLuint32, const SLEngineOption *, SLuint32, const SLInterfaceID *, const SLboolean *))dlsym(lib, "slCreateEngine");
+    const SLInterfaceID *iid_engine = (const SLInterfaceID *)dlsym(lib, "SL_IID_ENGINE"), *iid_play = (const SLInterfaceID *)dlsym(lib, "SL_IID_PLAY"),
+                        *iid_queue = (const SLInterfaceID *)dlsym(lib, "SL_IID_BUFFERQUEUE"),
+                        *iid_simple = (const SLInterfaceID *)dlsym(lib, "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"),
+                        *iid_config = (const SLInterfaceID *)dlsym(lib, "SL_IID_ANDROIDCONFIGURATION");
+    SLObjectItf engine_object = NULL, mix = NULL, player = NULL;
+    SLEngineItf engine = NULL;
+    SLPlayItf play = NULL;
+    SLAndroidSimpleBufferQueueItf queue = NULL;
+    SLAndroidConfigurationItf config = NULL;
+    SLDataLocator_AndroidSimpleBufferQueue locator = { SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 2 };
+    SLAndroidDataFormat_PCM_EX format = { SL_ANDROID_DATAFORMAT_PCM_EX, 2, SL_SAMPLINGRATE_44_1, 32, 32,
+                                          SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT, SL_BYTEORDER_LITTLEENDIAN,
+                                          SL_ANDROID_PCM_REPRESENTATION_FLOAT };
+    SLDataLocator_OutputMix out_locator = { SL_DATALOCATOR_OUTPUTMIX, NULL };
+    SLDataSource source = { &locator, &format };
+    SLDataSink sink = { &out_locator, NULL };
+    SLInterfaceID ids[2];
+    SLboolean required[2] = { SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE };
+    SLuint32 mode = SL_ANDROID_PERFORMANCE_POWER_SAVING, told = 0, size = sizeof(told);
+    SLint32 type = SL_ANDROID_STREAM_MEDIA;
+    SLAndroidSimpleBufferQueueState st = { 99, 0 };
+    int step = 0;
+    *calls = -1;
+    if (!create || !iid_engine || !iid_play || !iid_queue || !iid_simple || !iid_config) return 100;
+    ids[0] = *iid_queue;
+    ids[1] = *iid_config;
+    SOUND_STEP(1, create(&engine_object, 0, NULL, 0, NULL, NULL) == SL_RESULT_SUCCESS && engine_object);
+    SOUND_STEP(2, (*engine_object)->Realize(engine_object, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS);
+    SOUND_STEP(3, (*engine_object)->GetInterface(engine_object, *iid_engine, &engine) == SL_RESULT_SUCCESS && engine);
+    SOUND_STEP(4, (*engine)->CreateOutputMix(engine, &mix, 0, NULL, NULL) == SL_RESULT_SUCCESS && mix);
+    SOUND_STEP(5, (*mix)->Realize(mix, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS);
+    out_locator.outputMix = mix;
+    SOUND_STEP(6, (*engine)->CreateAudioPlayer(engine, &player, &source, &sink, 2, ids, required) == SL_RESULT_SUCCESS && player);
+    SOUND_STEP(7, (*player)->GetInterface(player, *iid_config, &config) == SL_RESULT_SUCCESS && config);
+    SOUND_STEP(8, (*config)->SetConfiguration(config, SL_ANDROID_KEY_PERFORMANCE_MODE, &mode, sizeof(mode)) == SL_RESULT_SUCCESS);
+    SOUND_STEP(9, (*config)->SetConfiguration(config, SL_ANDROID_KEY_STREAM_TYPE, &type, sizeof(type)) == SL_RESULT_SUCCESS);
+    SOUND_STEP(10, (*player)->Realize(player, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS);
+    SOUND_STEP(11, (*player)->GetInterface(player, *iid_play, &play) == SL_RESULT_SUCCESS && play);
+    SOUND_STEP(12, (*player)->GetInterface(player, *iid_simple, &queue) == SL_RESULT_SUCCESS && queue);
+    SOUND_STEP(13, (*queue)->RegisterCallback(queue, sound_sl_fill, NULL) == SL_RESULT_SUCCESS);
+    SOUND_STEP(14, (*config)->GetConfiguration(config, SL_ANDROID_KEY_PERFORMANCE_MODE, &size, &told) == SL_RESULT_SUCCESS && told == mode);
+    SOUND_STEP(15, (*queue)->GetState(queue, &st) == SL_RESULT_SUCCESS && st.count == 0);
+    if (!step) {
+        sound_sl_fill(queue, NULL);
+        g_sound_calls = 0;
+        SOUND_STEP(16, (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS);
+        if (!step) *calls = sound_wait();
+        (*play)->SetPlayState(play, SL_PLAYSTATE_STOPPED);
+        (*queue)->Clear(queue);
+    }
+    if (player) (*player)->Destroy(player);
+    if (mix) (*mix)->Destroy(mix);
+    if (engine_object) (*engine_object)->Destroy(engine_object);
+    return step;
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_systemSound(JNIEnv *env, jclass cls, jintArray out)
+{
+    static const char *const libs[][2] = {
+        { "libaaudio.so", "AAudio_createStreamBuilder" }, { "libOpenSLES.so", "slCreateEngine" },
+        { "libmediandk.so", "AMediaCodec_createDecoderByType" }, { "libandroid.so", "ANativeWindow_fromSurface" },
+        { "libEGL.so", "eglGetDisplay" }, { "libGLESv2.so", "glDrawArrays" }, { "libjnigraphics.so", "AndroidBitmap_getInfo" },
+        { "libvulkan.so", "vkCreateInstance" },
+    };
+    void *handle[8];
+    jint r[5] = { 0, 0, -1, -1, -1 };
+    int i, calls = -1;
+    (void)cls;
+    for (i = 0; i < 8; i++) {
+        handle[i] = dlopen(libs[i][0], RTLD_NOW);
+        if (handle[i]) r[0] |= 1 << i;
+        if (handle[i] && dlsym(handle[i], libs[i][1])) r[1] |= 1 << i;
+    }
+    if (handle[0]) r[2] = sound_aaudio(handle[0]);
+    if (handle[1]) {
+        r[3] = sound_opensl(handle[1], &calls);
+        r[4] = calls;
+    }
+    (*env)->SetIntArrayRegion(env, out, 0, 5, r);
+}
+
 JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_icuVersion(JNIEnv *env, jclass cls)
 {
     static const uint16_t text[] = { 'M', 'e', 'g', 'l', 'e', 'r', 0 };
@@ -1297,9 +1462,23 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_manyArgs(JNIEnv *env, jclass
  * of a native layout's size, holding a string of its own that only this frame refers to while Java runs below it
  * (where the collector runs: Lib.deepest). A million more when the string is not what it was after.
  */
+/* The stack pointer at the first level of pingPong and at its last: what a level of it takes (Lib.levelBytes). */
+static uintptr_t g_ping_first_sp, g_ping_last_sp;
+static int g_ping_first_n;
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_levelBytes(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return g_ping_first_n > 1 && g_ping_first_sp > g_ping_last_sp ? (jint)((g_ping_first_sp - g_ping_last_sp) / (uintptr_t)(g_ping_first_n - 1)) : -1;
+}
+
 JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_pingPong(JNIEnv *env, jclass cls, jint n)
 {
     volatile char frame[384];
+    const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    if (n > g_ping_first_n || !g_ping_first_n) g_ping_first_n = n, g_ping_first_sp = sp;
+    if (n == 1) g_ping_last_sp = sp;
     char want[32];
     const char *got;
     jmethodID down = (*env)->GetStaticMethodID(env, cls, "down", "(I)I");
@@ -1366,12 +1545,12 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jcla
         slots = (*env)->GetLongArrayElements(env, cookie, NULL);
         obj = (const uintptr_t *)(uintptr_t)slots[1];
         why[0] = 0;
-        if (slots[0] != 0) snprintf(why, sizeof(why), "an oat file %llx", (unsigned long long)slots[0]);
-        else if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
+        /* ([0], the oat file, is one where Megler compiled the app ahead of time, as on a phone, and none before.) */
+        if (!obj || ((uintptr_t)obj & 3)) snprintf(why, sizeof(why), "[1] is %llx", (unsigned long long)slots[1]);
         (*env)->ReleaseLongArrayElements(env, cookie, slots, JNI_ABORT);
         if (why[0]) break;
         begin = (const uint8_t *)obj[1];
-        if (!begin || memcmp(begin, "dex\n", 4)) snprintf(why, sizeof(why), "begin_ %p is no DEX file", (const void *)begin);
+        if (!begin || memcmp(begin, "dex\n", 4)) snprintf(why, sizeof(why), "begin_ %p is no DEX file (%02x %02x %02x %02x)", (const void *)begin, begin ? begin[0] : 0, begin ? begin[1] : 0, begin ? begin[2] : 0, begin ? begin[3] : 0);
         else if (obj[2] != *(const uint32_t *)(begin + 32) || obj[3] != (uintptr_t)begin || obj[4] != obj[2])
             snprintf(why, sizeof(why), "size_ %lu, header's %u", (unsigned long)obj[2], *(const uint32_t *)(begin + 32));
         else if ((obj[5] & 1) == 0 || obj[6] != strlen(want) || memcmp((const char *)obj[7], want, obj[6]))
@@ -1385,4 +1564,47 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_dexFile(JNIEnv *env, jcla
     if (want) (*env)->ReleaseStringUTFChars(env, apk, want);
     (void)cls;
     return why[0] ? (*env)->NewStringUTF(env, why) : NULL;
+}
+
+/* ------------------------------------------------- an app's own SIGSEGV handler */
+
+/*
+ * A SIGSEGV handler of the app's own, as a crash reporter installs one: in place while the step crash-handler makes ART's
+ * implicit checks fault in compiled code (a null object's field, a stack too deep). Those faults are ART's, its handler
+ * ahead of this one (libsigchain's order on Android; Megler hands a fault to ART's alone), so this one is never called; if
+ * it is, it says so and ends the app (returning would run the faulting instruction again).
+ */
+static volatile int g_segv_calls;
+static struct sigaction g_segv_before;
+
+static void segv_handler(int sig, siginfo_t *info, void *context)
+{
+    (void)sig;
+    (void)context;
+    g_segv_calls++;
+    __android_log_print(ANDROID_LOG_ERROR, "NativesLib", "the app's own SIGSEGV handler was called (address %p)", info ? info->si_addr : NULL);
+    abort();
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_segvHandler(JNIEnv *env, jclass cls, jboolean on)
+{
+    (void)env;
+    (void)cls;
+    if (on) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = segv_handler;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &g_segv_before);
+    } else {
+        sigaction(SIGSEGV, &g_segv_before, NULL);
+    }
+}
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_segvHandlerCalls(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return g_segv_calls;
 }

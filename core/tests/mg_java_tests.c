@@ -122,6 +122,7 @@
 #include "../src/mg_base.h"
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
+#include "../src/ndk/mg_audio.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/run/mg_run.h"
 #include "../src/zip/mg_zip.h"
@@ -228,6 +229,22 @@ static void expect_line(const char *text, int *at, int seconds)
     } else {
         *at = found;
     }
+}
+
+/*
+ * The app's line `text`, said as its activity resumed, looked for after line `from` (where the pause was said) as
+ * expect_line looks; *said is where it was. The gl app says "onResume" after glView.onResume() has let its GL thread go,
+ * as an app does, so what that thread says next may come before it in the log: the thread's own lines are looked for from
+ * the pause on, not from the resume. resumed_end then takes `*at` past both.
+ */
+static void expect_resumed(const char *text, int from, int *said)
+{
+    *said = from;
+    expect_line(text, said, 30);
+}
+static void resumed_end(int *at, int said)
+{
+    if (said > *at) *at = said;
 }
 
 /* "…name=x,y,WxH…" of a line: the four numbers. */
@@ -452,11 +469,16 @@ static void gl_compose(void)
     mg_atomic_add(&GL.composed, 1);
 }
 
+static bool g_angle_on;                /* MG_JAVA_ANGLE: AT.on, below */
+static bool angle_gl_frame(int layer, void *share_handle, int width, int height);
+
 static MEGLER_CB bool gl_frame(void *user, int layer, void *share_handle, int width, int height)
 {
     const u8 *rgba;
     int w, h;
     (void)user;
+    /* With ANGLE itself the handle is Direct3D's: its frames are taken as the shell takes them (angle_gl_frame). */
+    if (g_angle_on && !GL.refuse && layer >= 0 && layer < GL_LAYERS) return angle_gl_frame(layer, share_handle, width, height);
     if (GL.refuse || layer < 0 || layer >= GL_LAYERS || !mg_gl_standin_shared(share_handle, &rgba, &w, &h) || w != width || h != height) return false;
     /* (While natives_stack asks: another thread's call of OpenGL ES meanwhile.) */
     if (GL.probe_turns > 0 && mg_atomic_add(&GL.probe_turns, -1) >= 0) {
@@ -527,7 +549,12 @@ static struct {
     volatile i32 frames, refused, drawn;
 } AT = { MG_LOCK_INIT };
 
-static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle, int width, int height)
+/*
+ * A frame of ANGLE's read back by its shared handle, rows bottom first as OpenGL reads them (R, G, B, A), through ANGLE's own
+ * EGL: a pbuffer of that texture (EGL_ANGLE_d3d_share_handle_client_buffer) on a context of the test's own, under the
+ * texture's keyed mutex; the calling thread's context and surfaces current again after it. With AT.lock held.
+ */
+static bool angle_read_shared(void *share_handle, int width, int height, u8 *rgba)
 {
     enum {
         EGL_NONE_ = 0x3038, EGL_WIDTH_ = 0x3057, EGL_HEIGHT_ = 0x3056, EGL_SURFACE_TYPE_ = 0x3033, EGL_PBUFFER_BIT_ = 1, EGL_RED_SIZE_ = 0x3024,
@@ -542,7 +569,6 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     typedef unsigned (*fn_destroy)(void *, void *);
     typedef void *(*fn_current)(void);
     typedef void *(*fn_current_surface)(int);
-    typedef int (*fn_error)(void);
     typedef void (*fn_read)(int, int, int, int, unsigned, unsigned, void *);
     static const int want[] = { EGL_SURFACE_TYPE_, EGL_PBUFFER_BIT_, EGL_RED_SIZE_, 8, EGL_GREEN_SIZE_, 8, EGL_BLUE_SIZE_, 8, EGL_ALPHA_SIZE_, 8, EGL_NONE_ };
     static const int es2[] = { EGL_CONTEXT_CLIENT_VERSION_, 2, EGL_NONE_ };
@@ -551,32 +577,18 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     fn_destroy destroy_surface = (fn_destroy)mg_egl_host("eglDestroySurface");
     fn_current current_display = (fn_current)mg_egl_host("eglGetCurrentDisplay"), current_context = (fn_current)mg_egl_host("eglGetCurrentContext");
     fn_current_surface current_surface = (fn_current_surface)mg_egl_host("eglGetCurrentSurface");
-    fn_error egl_error = (fn_error)mg_egl_host("eglGetError");
     fn_read read_pixels = (fn_read)mg_egl_host("glReadPixels");
     void *was_display, *was_draw, *was_read, *was_context, *pb = NULL, *mutex;
     int attribs[] = { EGL_WIDTH_, width, EGL_HEIGHT_, height, EGL_NONE_ };
-    u8 *rgba;
     bool ok = false;
-    int slot = -1, i, r;
-    (void)user;
-    if (!share_handle) {
-        mg_lock_acquire(&AT.lock);
-        for (i = 0; i < (int)MG_COUNT(AT.kept); i++)
-            if (AT.kept[i].id == id) {
-                free(AT.kept[i].bgra);
-                memset(&AT.kept[i], 0, sizeof(AT.kept[i]));
-            }
-        mg_lock_release(&AT.lock);
-        return true;
-    }
-    if (id <= 0 || width <= 0 || height <= 0 || !client_buffer || !make_current || !destroy_surface || !current_display || !current_context
-        || !current_surface || !read_pixels || !egl_error)
+    int i;
+    if (!share_handle || width <= 0 || height <= 0 || !rgba || !client_buffer || !make_current || !destroy_surface || !current_display
+        || !current_context || !current_surface || !read_pixels)
         return false;
     was_display = current_display();
     was_draw = current_surface(EGL_DRAW_);
     was_read = current_surface(EGL_READ_);
     was_context = current_context();
-    mg_lock_acquire(&AT.lock);
     if (!AT.display) {
         fn_get_display get_display = (fn_get_display)mg_egl_host("eglGetDisplay");
         fn_choose choose = (fn_choose)mg_egl_host("eglChooseConfig");
@@ -599,8 +611,7 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
             AT.context ? "made" : "NOT made");
     }
     if (AT.context) pb = client_buffer(AT.display, EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE_, share_handle, AT.config, attribs);
-    rgba = pb ? (u8 *)malloc((size_t)width * (size_t)height * 4) : NULL;
-    if (rgba && make_current(AT.display, pb, pb, AT.context)) {
+    if (pb && make_current(AT.display, pb, pb, AT.context)) {
         mutex = mg_egl_surface_mutex(AT.display, pb);
         if (!mutex || mg_egl_keyed_mutex(mutex, true)) {
             read_pixels(0, 0, width, height, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba);
@@ -611,6 +622,31 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     if (was_context) make_current(was_display, was_draw, was_read, was_context);
     else make_current(AT.display, NULL, NULL, NULL);
     if (pb) destroy_surface(AT.display, pb);
+    return ok;
+}
+
+static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle, int width, int height)
+{
+    typedef int (*fn_error)(void);
+    fn_error egl_error = (fn_error)mg_egl_host("eglGetError");
+    u8 *rgba;
+    bool ok = false;
+    int slot = -1, i, r;
+    (void)user;
+    if (!share_handle) {
+        mg_lock_acquire(&AT.lock);
+        for (i = 0; i < (int)MG_COUNT(AT.kept); i++)
+            if (AT.kept[i].id == id) {
+                free(AT.kept[i].bgra);
+                memset(&AT.kept[i], 0, sizeof(AT.kept[i]));
+            }
+        mg_lock_release(&AT.lock);
+        return true;
+    }
+    if (id <= 0 || width <= 0 || height <= 0 || !egl_error) return false;
+    rgba = (u8 *)malloc((size_t)width * (size_t)height * 4);
+    mg_lock_acquire(&AT.lock);
+    ok = rgba && angle_read_shared(share_handle, width, height, rgba);
     if (ok) {
         for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
             if (AT.kept[i].id == id) slot = i;
@@ -639,6 +675,45 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     if (ok) mg_atomic_add(&AT.frames, 1);
     else if (mg_atomic_add(&AT.refused, 1) < 3)
         say("  (a picture by its shared handle could not be taken: EGL error 0x%x)", (unsigned)egl_error());
+    return ok;
+}
+
+/*
+ * megler_gfx_host.gl_frame with ANGLE itself (a game's window surface): the frame taken as a shell takes it, the core having
+ * let go of its keyed mutex meanwhile, and read back for the window's picture (gl_compose) at a layer's first frame and then
+ * every two seconds -- MG_JAVA_ANGLE_READBACK=every: each frame -- so that what the game's thread does for a frame, which
+ * the processor's profile measures here (a game's speed on ANGLE, docs/PERFORMANCE.md), is the game's, ANGLE's and the
+ * core's, as on a phone whose shell copies the frame on its own device, and not a whole frame read back each time.
+ */
+static bool angle_gl_frame(int layer, void *share_handle, int width, int height)
+{
+    static u64 read_at[GL_LAYERS];
+    static int every = -1;
+    const u64 now = mg_time_monotonic_ns();
+    u8 *rgba;
+    bool ok = true;
+    if (every < 0) every = getenv("MG_JAVA_ANGLE_READBACK") && !strcmp(getenv("MG_JAVA_ANGLE_READBACK"), "every") ? 1 : 0;
+    if (!share_handle || width <= 0 || height <= 0) return false;
+    if (every || !read_at[layer] || now - read_at[layer] >= 2000000000ull || GL.layers[layer].fw != width || GL.layers[layer].fh != height) {
+        read_at[layer] = now;
+        rgba = (u8 *)mg_alloc((size_t)width * (size_t)height * 4);
+        mg_lock_acquire(&AT.lock);
+        ok = rgba && angle_read_shared(share_handle, width, height, rgba);
+        mg_lock_release(&AT.lock);
+        if (ok) {
+            mg_lock_acquire(&GL.lock);
+            GL.used = true;
+            free(GL.layers[layer].frame);
+            GL.layers[layer].frame = rgba;
+            rgba = NULL;
+            GL.layers[layer].fw = width;
+            GL.layers[layer].fh = height;
+            if (GL.layers[layer].w > 0) gl_compose();
+            mg_lock_release(&GL.lock);
+        }
+        free(rgba);
+    }
+    if (ok) mg_atomic_add(&GL.frames, 1);
     return ok;
 }
 
@@ -835,6 +910,36 @@ static MEGLER_CB void keyboard_hide(void *user)
     mg_atomic_add(&K.hidden, 1);
 }
 
+/*
+ * The host's clipboard (megler_keyboard_host's write_clipboard and read_clipboard), played by the test as Windows' is
+ * (player/KeyboardHost.cpp): what the app copies is kept, as UTF-16, and read back; the test may put another app's text
+ * there, empty it, or have the reads fail (`fail`: no answer, as when Windows refuses or is slower than its bound), when
+ * the core gives the app its own last copy.
+ */
+static struct {
+    volatile i32 writes, reads;
+    volatile i32 fail;
+    u16 text[64];
+    volatile i32 len;
+} CB;
+
+static MEGLER_CB void clipboard_write(void *user, const uint16_t *text, int length)
+{
+    (void)user;
+    if (length < 0) length = 0;
+    if (length > (int)(sizeof(CB.text) / sizeof(CB.text[0]))) length = (int)(sizeof(CB.text) / sizeof(CB.text[0]));
+    if (length) memcpy(CB.text, text, (size_t)length * sizeof(u16));
+    CB.len = length;
+    mg_atomic_add(&CB.writes, 1);
+}
+
+static MEGLER_CB void clipboard_read(void *user, megler_clipboard_result result, void *context)
+{
+    (void)user;
+    mg_atomic_add(&CB.reads, 1);
+    if (!CB.fail) result(context, CB.text, CB.len);
+}
+
 static int g_screen_w = 480, g_screen_h = 800, g_screen_dpi = 160;
 
 void mg_tests_java_set_screen(int width, int height, int dpi)
@@ -975,6 +1080,39 @@ static MEGLER_CB void bars_wanted(void *user, int bars)
     n = strlen(g_bars_heard);
     if (n + 8 < sizeof(g_bars_heard)) snprintf(g_bars_heard + n, sizeof(g_bars_heard) - n, ",%d", bars);
     mg_lock_release(&g_bars_lock);
+}
+
+/* What the app asked of Windows' volume (megler_audio_host.volume, on its threads), in order: "0.600 -1;0.667 0;". Windows takes each. */
+static char g_volume_asked[256];
+static mg_lock g_volume_lock = MG_LOCK_INIT;
+
+static MEGLER_CB bool volume_asked(void *user, float level, int mute)
+{
+    size_t n;
+    (void)user;
+    mg_lock_acquire(&g_volume_lock);
+    n = strlen(g_volume_asked);
+    if (n + 16 < sizeof(g_volume_asked)) snprintf(g_volume_asked + n, sizeof(g_volume_asked) - n, "%.3f %d;", (double)level, mute);
+    mg_lock_release(&g_volume_lock);
+    return true;
+}
+
+/* Whether the app has asked that of Windows' volume by now, waited for up to `seconds`. */
+static bool wait_volume_asked(const char *asked, int seconds)
+{
+    int tries;
+    for (tries = 0; tries <= seconds * 50; tries++) {
+        bool same;
+        mg_lock_acquire(&g_volume_lock);
+        same = !strcmp(g_volume_asked, asked);
+        mg_lock_release(&g_volume_lock);
+        if (same) return true;
+        mg_sleep_ns(20000000ull);
+    }
+    mg_lock_acquire(&g_volume_lock);
+    say("  Windows' volume was asked \"%s\", not \"%s\"", g_volume_asked, asked);
+    mg_lock_release(&g_volume_lock);
+    return false;
 }
 
 /* How the app asked for the screen to be held (megler_display_host.orientation, on one of its threads), in order: ",-1,7,0". */
@@ -1866,6 +2004,9 @@ static const char *phone_apps_fixture(void)
                another process's.) */
             path = mg_sprintf("%s/defaults.ini", dir);
             if (!g_any_app) remove(path);
+            /* The data app finds the media volume an older Megler kept for every app, 5 of 15, which kept every app quiet: taken
+               out as it first reads the media volume, which is Windows' now (media_volume_changes, stream-volumes). */
+            if (g_data_app) mg_file_write_all(path, "volume_music=5\n", 15);
             free(path);
         }
         /* Which APK that is, as the shell writes it beside the description (PhoneAppsList.cpp): the file is where the data
@@ -2012,7 +2153,11 @@ static bool start(const char *apk, const char *android_root)
     if (getenv("MG_GFX_RECORD") && *getenv("MG_GFX_RECORD")) g_recording = mg_gfx_record_wrap(&cfg.gfx, getenv("MG_GFX_RECORD"));
     cfg.keyboard.show = keyboard_show;
     cfg.keyboard.hide = keyboard_hide;
+    memset((void *)&CB, 0, sizeof(CB));
+    cfg.keyboard.write_clipboard = clipboard_write;
+    cfg.keyboard.read_clipboard = clipboard_read;
     cfg.bars.wanted = bars_wanted;
+    cfg.audio.volume = volume_asked;
     g_bars_heard[0] = 0;
     cfg.display.orientation = display_orientation;
     g_orientations_heard[0] = 0;
@@ -3037,6 +3182,28 @@ static bool again_times(i32 count)
     return K.again >= count;
 }
 
+/* A key typed with the left Ctrl held, as the Windows shell sends one (META_CTRL_ON | META_CTRL_LEFT_ON). */
+static void ctrl_key(int code)
+{
+    megler_key_meta(code, true, 0x3000);
+    megler_key_meta(code, false, 0x3000);
+}
+
+/* Waits until the app has written to the host's clipboard `count` times in all, a few seconds at most. */
+static bool clipboard_writes(i32 count)
+{
+    int tries;
+    for (tries = 0; tries < 1000 && CB.writes < count && running(); tries++) mg_sleep_ns(10000000ull);
+    return CB.writes == count;
+}
+
+/* Another app's copy in the host's clipboard (NULL: emptied). */
+static void clipboard_holds(const u16 *text, i32 len)
+{
+    if (len) memcpy(CB.text, text, (size_t)len * sizeof(u16));
+    CB.len = len;
+}
+
 /*
  * The row "typing" of the demos list opens a screen with four text fields and a box of one digit (core/tests/app/demos,
  * Typing). The test is the keyboard: a touch of a field must ask for it, with the field's kind; what it then sends must
@@ -3255,6 +3422,50 @@ static void type_into_fields(const int row[4], int *at)
     settle();
     megler_text_commit("#");
     expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=1", at, 30);
+    /*
+     * The clipboard with a keyboard's Ctrl held (issue #109): Ctrl+A and Ctrl+C give the field's text to the host's clipboard,
+     * as UTF-16; Ctrl+V pastes another app's text from there over the selection, an emoji's surrogate pair whole, and types
+     * no "v"; with the host's read failing it pastes the app's own last copy; with the host's clipboard empty, nothing (and
+     * still no "v": the Backspace after it takes the "?"). In the password field Ctrl+C and Ctrl+X give the host nothing and
+     * cut nothing, and Ctrl+V pastes. Ctrl+V typed a "v" and copies never left the app before.
+     */
+    {
+        static const u16 copied[] = { '#', 0x436, 'H', 'e', 'X', 'l', 'l', '!', '?' };
+        static const u16 other[] = { 'W', 'i', 'n', ' ', 0x2713, ' ', 0xD83D, 0xDE00 };
+        static const u16 ok[] = { 'o', 'k' };
+        i32 writes = CB.writes;
+        say("the clipboard: Ctrl+A, Ctrl+C and Ctrl+V between a field and the host's clipboard");
+        ctrl_key(29);                                           /* KEYCODE_A */
+        ctrl_key(31);                                           /* KEYCODE_C */
+        CHECK(clipboard_writes(writes + 1) && CB.len == 9 && !memcmp(CB.text, copied, sizeof(copied)));
+        clipboard_holds(other, 8);
+        ctrl_key(50);                                           /* KEYCODE_V */
+        expect_line("I/DemoTest: typing: name=\"Win \xE2\x9C\x93 \xF0\x9F\x98\x80\" cursor=8", at, 30);
+        CB.fail = 1;
+        ctrl_key(29);
+        ctrl_key(50);
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+        CB.fail = 0;
+        clipboard_holds(NULL, 0);
+        ctrl_key(50);
+        megler_text_key(MEGLER_TEXT_BACKSPACE);
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!\" cursor=8", at, 30);
+        megler_text_commit("?");
+        expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+        CHECK(CB.reads >= 3 && CB.writes == writes + 1);
+        shown = K.shown;
+        tap(secret[0] + 60, secret[1] + secret[3] / 2);
+        CHECK(shown_times(shown + 1) && K.kind == MEGLER_KEYBOARD_PASSWORD);
+        settle();
+        ctrl_key(29);
+        ctrl_key(31);
+        ctrl_key(52);                                           /* KEYCODE_X */
+        clipboard_holds(ok, 2);
+        ctrl_key(50);
+        expect_line("I/DemoTest: typing: secret=\"ok\"", at, 30);
+        say("  the host's clipboard: %d writes, %d reads", (int)CB.writes, (int)CB.reads);
+        CHECK(CB.writes == writes + 1 && find_line("I/DemoTest: typing: secret=\"\"", 0) < 0);
+    }
     /* Back: the screen goes, and with it the field that wanted the keyboard. */
     megler_key(4, true);
     megler_key(4, false);
@@ -3812,6 +4023,14 @@ static void natives_windows(const int tap_at[2])
     CHECK(quarters_shown(lock, painted, 30));
     CHECK(quarters_shown(texture, painted, 30));
     /*
+     * The TextureView's listener told of each new frame the view draws (WindowTest: three frames posted after the first was
+     * drawn, the texture's three bitmaps taking turns, the one in front then the one the view drew): heard of at the next
+     * draw, before any tap. It went by the bitmap in front, and heard nothing so (Facebook's feed video, 0.1.0.934).
+     */
+    CHECK(wait_line("I/NativesWindow: texture-posts rc=0 post=0 rc=0 post=0 rc=0 post=0", 0, 30) >= 0);
+    CHECK(wait_line("I/NativesWindow: texture-updated 2 after-posts", 0, 30) >= 0);
+    CHECK(find_line("I/NativesWindow: texture-updated 2 after-posts tapped", 0) < 0);
+    /*
      * The flag trace-surfaces (on for this app, mg_tests_java_run): the first frame read back just before it was handed over,
      * its centre and its 4 x 4 grid the quarters drawn (R, G, B, A: yellow the top left, magenta the rest); the view's place
      * in the window when it said it; and the views' picture over it clear at the whole grid (alpha 0: the hole).
@@ -4084,8 +4303,8 @@ static int run_natives(void)
                                          "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
                                          "bitmap", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
-                                         "missing-method", "looper-watched", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
-                                         "art-dexfile" };
+                                         "missing-method", "looper-watched", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "system-sound", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
+                                         "art-dexfile", "crash-handler" };
     int at = -1, layout, pic[4], i;
     char want[120];
     memset(pic, 0, sizeof(pic));
@@ -5153,6 +5372,74 @@ static void audio_output_changes(void)
 }
 
 /*
+ * Windows' volume, which is Android's media volume, moved under the app as the shell moves it (megler_set_media_volume;
+ * android.media.AudioManager). The app has, from volume-ready on, a receiver of VOLUME_CHANGED_ACTION and
+ * STREAM_MUTE_CHANGED_ACTION and a local media session's controller, and its media volume is its own, 15 (the stream-volumes
+ * step's). Then:
+ *   - Windows' volume at 0.4, which an app may set: the app hears 6 for each of the three media streams (music, speech,
+ *     accessibility), told the stream whose volume they are (alias 3), its controller hears 6/15; it sets 9 itself, which
+ *     goes to Windows (0.600, the mute as it is) and is heard as 9;
+ *   - Windows' word of that (0.6): no news;
+ *   - Windows muted: the app hears its media streams muted and reads 0; it steps the volume up, which goes to Windows (10 of
+ *     15, unmuted) and is heard as 10, unmuted;
+ *   - Windows' volume at 0.8, which an app may not set (a phone's): 12 heard; the app sets 5, which stays the app's own --
+ *     Windows is not asked -- and its mixer plays the media streams that much quieter than Windows has them (5 under 12 on
+ *     its 48 dB curve), not quieter twice;
+ *   - Windows' volume at 0.94: Windows' move ends the app's own lowering, 14 heard and the mixer's gain 1 again;
+ *   - not followed any more: the app's own, its highest, 15.
+ * Each broadcast and callback on the main thread. And the media volume an older Megler kept for every app, which the run
+ * began with in the store (phone_apps_fixture), was taken out as the app first read it, and said.
+ */
+static void media_volume_changes(void)
+{
+    int at = -1;
+    float gain;
+    CHECK(wait_line("I/DataTest: volume-ready now=15 fixed=false", 0, 30) >= 0);
+    at = find_line("I/DataTest: volume-ready ", 0);
+
+    megler_set_media_volume(0.4f, false, true);
+    expect_line("I/DataTest: volume-changed stream=3 value=6 prev=15 alias=3 now=6", &at, 30);
+    CHECK(wait_line("I/DataTest: volume-changed stream=9 value=6 prev=15 alias=3", 0, 30) >= 0 &&
+          wait_line("I/DataTest: volume-changed stream=10 value=6 prev=15 alias=3", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: volume-info 6/15", 0, 30) >= 0);
+    expect_line("I/DataTest: volume-set 9 now=9", &at, 30);
+    CHECK(wait_volume_asked("0.600 -1;", 30));
+    expect_line("I/DataTest: volume-changed stream=3 value=9 prev=6 alias=3 now=9", &at, 30);
+    CHECK(wait_line("I/DataTest: volume-info 9/15", 0, 30) >= 0);
+
+    megler_set_media_volume(0.6f, false, true);
+    megler_set_media_volume(0.6f, true, true);
+    expect_line("I/DataTest: volume-muted stream=3 muted=true now=0", &at, 30);
+    expect_line("I/DataTest: volume-raised now=10 muted=false", &at, 30);
+    CHECK(wait_volume_asked("0.600 -1;0.667 0;", 30));
+    CHECK(wait_line("I/DataTest: volume-muted stream=3 muted=false now=10", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: volume-changed stream=3 value=10 prev=9 alias=3 now=10", 0, 30) >= 0);
+
+    megler_set_media_volume(0.8f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=12 prev=10 alias=3", &at, 30);
+    expect_line("I/DataTest: volume-set 5 now=5", &at, 30);
+    expect_line("I/DataTest: volume-changed stream=3 value=5 prev=12 alias=3 now=5", &at, 30);
+    gain = mg_audio_stream_gain_of(3);
+    say("  the music stream's gain in the app's mixer, 5 under Windows' 12: %.4f", (double)gain);
+    CHECK(gain > 0.07f && gain < 0.08f && mg_audio_stream_gain_of(9) == gain);
+
+    megler_set_media_volume(0.94f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=14 prev=5 alias=3 now=14", &at, 30);
+    CHECK(mg_audio_stream_gain_of(3) == 1.0f);
+
+    megler_set_media_volume(-1.0f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=15 prev=14 alias=3 now=15", &at, 30);
+
+    /* A moment for anything told twice to come, then each count. */
+    mg_sleep_ns(1000000000ull);
+    CHECK(count_lines("I/DataTest: volume-changed stream=3 ") == 7 && count_lines("I/DataTest: volume-muted stream=3 ") == 2 &&
+          count_lines("I/DataTest: volume-set ") == 2 && count_lines("I/DataTest: volume-raised ") == 1);
+    CHECK(wait_volume_asked("0.600 -1;0.667 0;", 0));
+    CHECK(count_lines("OFF THE MAIN THREAD") == 0);
+    CHECK(find_line("stream 3 (volume_music) was kept at 5 of 15 for every app by an older Megler", 0) >= 0);
+}
+
+/*
  * The phone's bars, as the shell has them. Said to cover 60 pixels at the top and 90 at the bottom (megler_set_insets), they
  * keep the app's content off them: its decor moves it down by 60 and shortens it by 150. Then the app hides and shows them
  * -- the status bar by its window's WindowInsetsController, both by its decor's system UI flags -- and the shell is asked
@@ -5402,6 +5689,10 @@ static int run_data(void)
                                          /* And a Parcelable kept as its marshalled bytes and restored from them in another parcel, as Facebook
                                             keeps an activity's (OpaqueParcelable): the objects it wrote come back with the bytes. */
                                          "parcel-marshall",
+                                         /* And PathMeasure along lines and curves, its segments and contours, as Lottie moves and trims shapes. */
+                                         "path-measure",
+                                         /* And Path.addPath with a matrix or an offset mapping the added path alone, as Lottie fills a group's shapes. */
+                                         "path-add",
                                          /* And Android 13's PackageManager calls with a flags object, answered as those with an int. */
                                          "package-flags",
                                          /* And a module's resources as Google Play services' DynamiteLoader makes them: the platform's
@@ -5638,16 +5929,23 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "audio-track-notifications", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
+                                         "audio-track", "audio-track-notifications", "audio-track-paused", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",
                                          /* And MediaCodec over the stand-in for the shell's decoders: H.264 shown on a Surface in display
-                                            order, a flush, parameter sets in a codec-config buffer, the asynchronous mode, AAC with an
-                                            AudioSpecificConfig and with ADTS headers, a decoder that fills while its pictures wait, MP3;
-                                            AAC's profiles, xHE-AAC's found the AAC decoder; xHE-AAC decoded by libxaac. */
-                                         "codec-avc", "codec-avc-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts", "codec-avc-full",
-                                         "codec-mp3", "codec-aac-profiles", "codec-xhe",
+                                            order, a flush, a flush with an input and an output the app held from before it (refused,
+                                            as on Android, and none of the pictures after it lost), the asynchronous mode's flush with
+                                            start() from the callbacks' thread as TikTok Lite's player makes it, parameter sets in a
+                                            codec-config buffer, the asynchronous mode, AAC with an AudioSpecificConfig and with ADTS
+                                            headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
+                                            the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
+                                            by libxaac. */
+                                         "codec-avc", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-mp3", "codec-aac-profiles", "codec-xhe",
+                                         /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
+                                            said available again when attached again; not given back, a new one (textureview-kept-done). */
+                                         "textureview-kept",
                                          /* And protected media, of which Megler plays none and says so as an Android device without the
                                             scheme does: no scheme supported by MediaDrm or MediaCrypto, neither to be made
                                             (UnsupportedSchemeException, MediaCryptoException), no decoder of protected content, an
@@ -5878,6 +6176,20 @@ static int run_data(void)
     {
         int said = find_line("I/Megler: keystore: an EC key pair with an attestation challenge (", 0);
         CHECK(said >= 0 && strstr(line_at(said), " asked for by megler.test.data.Main.lambda$keystoreCertificates$"));
+    }
+    /* The integrity tools -- the device profile (integrity-profile) and the keybox attestation (keybox-attestation) -- run in
+       full where this build has them (MEGLER_INTEGRITY_TOOLS=1, its framework too), and otherwise were found not there: the
+       framework without them, as a release's, a profile in the app's data not applied, a challenged pair still refused. */
+    {
+        int profile = find_line("I/DataTest: integrity-profile ", 0), keybox = find_line("I/DataTest: keybox-attestation ", 0);
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+        CHECK(profile >= 0 && strstr(line_at(profile), "integrity-profile absent=true fields=true properties=true ordinary=true blocked=true invalid=true json=true props-disabled=true unblocked=true"));
+        CHECK(keybox >= 0 && strstr(line_at(keybox), " cases: EC/RSA, challenge, caller"));
+#else
+        CHECK(profile >= 0 && strstr(line_at(profile), "integrity-profile not in this build (MEGLER_INTEGRITY_TOOLS): run "));
+        CHECK(keybox >= 0 && strstr(line_at(keybox), "keybox-attestation not in this build (MEGLER_INTEGRITY_TOOLS): "));
+#endif
+        say("  the integrity tools: %s", profile >= 0 && strstr(line_at(profile), "not in this build") ? "not in this build" : "in this build");
     }
     /* Android's screens of the phone's lock (the step lock-screens: SET_NEW_PASSWORD, the security settings) opened Windows'
        sign-in options, where the phone's PIN and Windows Hello are set up. */
@@ -6232,6 +6544,9 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: idle-handler-done ok", 0, 30) >= 0);
     /* The asynchronous decoder of "codec-avc-async": every picture came to its callback, in display order, on its handler's thread. */
     CHECK(wait_line("I/DataTest: codec-avc-async-done ok", 0, 30) >= 0);
+    /* "textureview-kept": a texture the listener kept and the app gave back is shown again without onSurfaceTextureAvailable,
+       one not given back is replaced by a new one, said available (as Android's TextureView; TikTok Lite at a swipe, 0.1.0.917). */
+    CHECK(wait_line("I/DataTest: textureview-kept-done ", 0, 90) >= 0 && find_line("I/DataTest: textureview-kept-done ok", 0) >= 0);
     /* The window's insets, when its views are first laid out, say the frame they are relative to: the screen, which the window fills. */
     {
         int frame = wait_line("I/DataTest: insets-frame ", 0, 30), fw = 0, fh = 0;
@@ -6279,6 +6594,7 @@ static int run_data(void)
     phone_events();
     network_changes();
     audio_output_changes();
+    media_volume_changes();
     bars_and_insets();
     media_session_keys();
     system_requests();
@@ -6347,6 +6663,22 @@ static int run_data(void)
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
+     * Every thread said at once when asked while the app runs (megler_say_stacks: the shell's flag ui-stacks-<n>), here while
+     * stuckHolder holds its monitor 6 s and the main thread waits to enter it: the main thread's wait with the holder's number,
+     * and the holder's stack, then the native round. TikTok Lite stood still at a swipe eight minutes in (0.1.0.916), when
+     * trace-stacks had said its lines long before and nothing said where its threads were.
+     */
+    mg_sleep_ns(1500000000ull);
+    megler_say_stacks();
+    {
+        int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
+        CHECK(head >= 0);
+        for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
+        CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
+        CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        CHECK(wait_line("stacks: native round now", head, 30) >= 0);
+    }
+    /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
      * of stuckMain's (looked for once the holder's step is over: said at the end of its 10 s), by the class of the object and
      * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
@@ -6390,8 +6722,8 @@ static int run_data(void)
  */
 static int run_gc(void)
 {
-    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "bitmaps" };
-    int at = -1, i, tries;
+    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "pressure", "handles", "bitmaps" };
+    int at = -1, i, tries, weak_most = -1, released = 0;
     char text[120];
     u64 collections = 0, pause_ns = 0, live;
     uint64_t bitmap_bytes = 0;
@@ -6417,7 +6749,114 @@ static int run_gc(void)
     CHECK(collections >= 5);
     CHECK(live < (64u << 20));
     CHECK(bitmaps < 20);
+    /*
+     * Under ART (tools/android9-art-app.sh gc): the bridge's handles swept as they grew, the weak global references they
+     * hold far below ART's 51200 though the step handles kept 60000 strings alive, and the unused ones let go of.
+     */
+    for (i = 0; i < g_nlines; i++) {
+        const char *p = strstr(g_lines[i], "art: handles swept");
+        int d, f, r, st, all, weak;
+        if (!p || !(p = strstr(p, "): ")) || sscanf(p, "): %d let go of, %d freed (objects collected), %d unused strings and arrays freed; %d of %d strong, %d weak",
+                                                       &d, &f, &r, &st, &all, &weak) != 6) continue;
+        if (weak > weak_most) weak_most = weak;
+        released += r;
+    }
+    if (weak_most >= 0) {
+        say("  ART's handles: at most %d weak global references in the lines said, %d unused strings and arrays let go of", weak_most, released);
+        CHECK(weak_most < 30000);
+        CHECK(released > 0);
+    }
     say_app_lines("/GcTest: ");
+    return g_failed;
+}
+
+/* ------------------------------------------------------------------ jit */
+
+/*
+ * `jit`: ART's JIT as an app meets it (core/tests/app/jit; docs/ART-PLAN.md, milestone 6; run under ART by
+ * tools/android9-art-app.sh jit). Methods made hot until the JIT compiles them, their answers the interpreter's; null, an
+ * index out of bounds and a stack too deep thrown from compiled code -- null from a call, a field read and written and an
+ * array's length, each with ART's message for its instruction, and a stack too deep twice and on a thread of its own size
+ * (ART's implicit checks: the fault of the compiled code's own access, its handler's), and ART's own run-tests 122-npe (each
+ * kind of instruction's NullPointerException, its line) and 018-stack-overflow; a class loaded after a method was
+ * compiled seen by it; four threads at once; the compiled rounds faster than the first;
+ * string constants given as others by the flags string-swap-<old>=<new> where its data folder has them, and Build as its
+ * props.txt and sdk-<N> say (the step swap); a micro-benchmark said (bench).
+ */
+/* Whether the data folder's flags have `name`. */
+static bool jit_flag(const char *name)
+{
+    char *path = mg_sprintf("%s/flags/%s", megler_data_dir(), name);
+    mg_stat st;
+    bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    return there;
+}
+
+/* The value of the data folder's props.txt line that starts with `prefix` ("ro.product.model="), into `value`; false: none. */
+static bool jit_prop(const char *prefix, char *value, size_t n)
+{
+    char *path = mg_sprintf("%s/props.txt", megler_data_dir());
+    size_t size = 0;
+    char *text = (char *)mg_file_read_all(path, &size), *p;
+    bool found = false;
+    free(path);
+    if (!text) return false;
+    for (p = text; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (!strncmp(p, prefix, strlen(prefix))) {
+            size_t k = 0;
+            p += strlen(prefix);
+            while (p[k] && p[k] != '\n' && p[k] != '\r' && k + 1 < n) k++;
+            memcpy(value, p, k);
+            value[k] = 0;
+            found = true;
+            break;
+        }
+    free(text);
+    return found;
+}
+
+static int run_jit(void)
+{
+    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
+                                         "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
+                                         "speed", "swap", "bench" };
+    int at = -1, i, tries;
+    char text[240];
+    expect_line("I/JitTest: onCreate", &at, 120);
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        snprintf(text, sizeof(text), "I/JitTest: %s ok", steps[i]);
+        expect_line(text, &at, 900);
+    }
+    snprintf(text, sizeof(text), "I/JitTest: done ok=%d failed=0", (int)MG_COUNT(steps));
+    expect_line(text, &at, 120);
+    {
+        /*
+         * The step swap's string constants: given as others where the data folder's flags say so -- in the interpreter,
+         * the JIT's code and code compiled ahead of time alike, which the step checks are the same -- themselves otherwise;
+         * the log says each swap once. And Build as the app's profile says: props.txt's model, the flag sdk-<N>'s level.
+         */
+        const bool before = jit_flag("string-swap-megler-swap-before=megler-swap-after"), late = jit_flag("string-swap-megler-swap-late=megler-swap-later");
+        char model[80] = "Pixel";
+        int sdk;
+        snprintf(text, sizeof(text), "I/JitTest: swap: %s %s ", before ? "megler-swap-after" : "megler-swap-before", late ? "megler-swap-later" : "megler-swap-late");
+        CHECK(find_line(text, 0) >= 0);
+        CHECK(count_lines("strings: a string the flag string-swap-megler-swap-before=megler-swap-after names was given as \"megler-swap-after\"") == (before ? 1 : 0));
+        CHECK(count_lines("strings: a string the flag string-swap-megler-swap-late=megler-swap-later names was given as \"megler-swap-later\"") == (late ? 1 : 0));
+        jit_prop("ro.product.model=", model, sizeof(model));
+        for (sdk = 99; sdk >= 16; sdk--) {
+            snprintf(text, sizeof(text), "sdk-%d", sdk);
+            if (jit_flag(text)) break;
+        }
+        snprintf(text, sizeof(text), "I/JitTest: build: %s %d ", model, sdk >= 16 ? sdk : 34);
+        CHECK(find_line(text, 0) >= 0);
+        if (find_line(text, 0) < 0) say("  (expected \"%s\")", text);
+    }
+    for (i = 0; i < g_nlines; i++)
+        if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(g_exited && g_status == 0);
+    say_app_lines("/JitTest: ");
     return g_failed;
 }
 
@@ -6561,7 +7000,7 @@ static bool gl_swapped_since(u64 before)
  */
 static int run_gl(void)
 {
-    int at = -1, line, gl[4], label[4], egl[4], tries;
+    int at = -1, said = -1, line, gl[4], label[4], egl[4], tries;
     long ms = -1;
     char text[200];
     mg_java_gl_stats st0, st1;
@@ -6701,9 +7140,10 @@ static int run_gl(void)
     mg_java_gl_get_stats(&st1);
     CHECK(st1.swaps == st0.swaps);
     megler_set_paused(false);
-    expect_line("I/GlTest: onResume", &at, 30);
+    expect_resumed("I/GlTest: onResume", at, &said);
     expect_line("I/GlTest: created 2 thread=GLThread ", &at, 60);
     expect_line("I/GlTest: changed ", &at, 30);
+    resumed_end(&at, said);
     for (tries = 0; tries < 1000 && st1.swaps == st0.swaps && running(); tries++) {
         mg_sleep_ns(10000000ull);
         mg_java_gl_get_stats(&st1);
@@ -6729,8 +7169,9 @@ static int run_gl(void)
         mg_sleep_ns(300000000ull);
         before = gl_swaps();
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 3 keeps-context=true", &at, 30);
+        expect_resumed("I/GlTest: onResume 3 keeps-context=true", at, &said);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         CHECK(find_line("I/GlTest: created 3", 0) < 0 && find_line("has no surface to draw on", 0) < 0);
         megler_set_paused(true);
@@ -6739,13 +7180,14 @@ static int run_gl(void)
         before = gl_swaps();
         mg_gl_standin_refuse_surfaces(1, sw, sh);
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 4", &at, 30);
+        expect_resumed("I/GlTest: onResume 4", at, &said);
         expect_line("egl: eglCreatePbufferSurface was refused (EGL error 0x3003)", &at, 30);
         expect_line("egl: as it was refused, the Direct3D device is not known; memory: ", &at, 30);
         expect_line("java: GLThread 1 has no surface to draw on beside what its context holds: the context is lost", &at, 30);
         expect_line("I/GlTest: created 3 thread=GLThread ", &at, 60);
         CHECK(strstr(line_at(at), "current=true version=2") != NULL);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         mg_gl_standin_stats_get(&sb);
         CHECK(sb.refused_surfaces == 1 && find_line("asks again every second", 0) < 0);
@@ -6755,12 +7197,13 @@ static int run_gl(void)
         before = gl_swaps();
         mg_gl_standin_refuse_surfaces(2, sw, sh);
         megler_set_paused(false);
-        expect_line("I/GlTest: onResume 5", &at, 30);
+        expect_resumed("I/GlTest: onResume 5", at, &said);
         expect_line("java: GLThread 1 has no surface to draw on beside what its context holds: the context is lost", &at, 30);
         expect_line("java: GLThread 1 has no surface to draw on; it goes on without one and asks again every second", &at, 30);
         expect_line("java: GLThread 1 has a surface again", &at, 30);
         expect_line("I/GlTest: created 4 thread=GLThread ", &at, 60);
         expect_line("I/GlTest: changed ", &at, 30);
+        resumed_end(&at, said);
         CHECK(gl_swapped_since(before));
         mg_gl_standin_stats_get(&sb);
         CHECK(sb.refused_surfaces == 3 && count_lines("the context is lost") == 2 && find_line("I/GlTest: created 5", 0) < 0);
@@ -8451,6 +8894,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         /* ANGLE itself, loaded from that folder; EGL then finds it loaded by its name (ndk/mg_egl.c, angle). */
         char *gles = mg_sprintf("%s/libGLESv2.dll", getenv("MG_JAVA_ANGLE")), *egl = mg_sprintf("%s/libEGL.dll", getenv("MG_JAVA_ANGLE"));
         AT.on = mg_dl_open(gles) != NULL && mg_dl_open(egl) != NULL;
+        g_angle_on = AT.on;
         say("OpenGL ES is %s (MG_JAVA_ANGLE)", AT.on ? "ANGLE itself, from that folder" : "nothing: ANGLE did not load from that folder");
         free(gles);
         free(egl);
@@ -8525,6 +8969,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "crash")) run_crash();
         else if (!strcmp(which, "data")) run_data();
         else if (!strcmp(which, "gc")) run_gc();
+        else if (!strcmp(which, "jit")) run_jit();
         else if (!strcmp(which, "gl")) run_gl();
         else if (!strcmp(which, "webview")) run_webview();
         else if (!strcmp(which, "camera")) run_camera();

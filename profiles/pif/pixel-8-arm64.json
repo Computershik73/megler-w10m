@@ -1,0 +1,22 @@
+{
+  "FINGERPRINT": "google/shiba/shiba:14/AP2A.240805.005/12025142:user/release-keys",
+  "ID": "AP2A.240805.005",
+  "DISPLAY": "AP2A.240805.005",
+  "TAGS": "release-keys",
+  "TYPE": "user",
+  "MODEL": "Pixel 8",
+  "MANUFACTURER": "Google",
+  "BRAND": "google",
+  "PRODUCT": "shiba",
+  "DEVICE": "shiba",
+  "HARDWARE": "zuma",
+  "RELEASE": "14",
+  "INCREMENTAL": "12025142",
+  "SECURITY_PATCH": "2024-08-05",
+  "SDK_INT": "34",
+  "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist32": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist64": "arm64-v8a",
+  "ro.board.platform": "zuma",
+  "ro.product.first_api_level": "34"
+}

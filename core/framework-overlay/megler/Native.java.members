@@ -52,6 +52,12 @@
     /** Where the app's sound is to go, as its AudioManager has it: 0 as ever, 1 the earpiece, 2 the loudspeaker, for a
      *  call (megler_audio_host.route, core/src/drivers/mg_java.c). */
     public static native void audioRoute(int route);
+    /** Windows' volume, which is Android's media volume, as the shell said it (megler_set_media_volume, mg_media_volume_read):
+     *  {followed 1 or 0, where it stands 0 to 1, muted 1 or 0, settable 1 or 0} (android.media.AudioManager). */
+    public static native float[] mediaVolume();
+    /** An app set the media volume: Windows' volume to `level` (0 to 1), `mute` 1 muted, 0 unmuted, -1 as it is
+     *  (megler_audio_host.volume); whether Windows took it. */
+    public static native boolean setMediaVolume(float level, int mute);
     /** The battery's kind as Android names it, "Li-ion". */
     public static native String batteryTechnology();
     /**
@@ -64,6 +70,14 @@
      * on, where its time goes and what it waits on (core/src/drivers/mg_java.c, hot_main), not only from its first frame.
      */
     public static native void mainStarted();
+    /**
+     * The app is bound (megler.AppRunner.run, once its manifest is read): under ART, the heap of an app without largeHeap is
+     * clamped to its growth limit, as Android clamps it (core/src/artvm/mg_artvm.c, "the heap's tail"); one with largeHeap
+     * keeps the rest of its capacity in reserve until it needs it or the addresses run short.
+     */
+    public static native void heapBound(boolean largeHeap);
+    /** The heap's growth limit in MB (Android's dalvik.vm.heapgrowthlimit, ActivityManager.getMemoryClass), 0 where none is set. */
+    public static native int heapLimitMb();
     /**
      * A step of the app's start, for the processor's profile's startup line (core/src/run/mg_cpu.c): 1 the Application begins
      * to be made (and attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is
@@ -143,6 +157,21 @@
      * MEGLER_BACKGROUND_START (1), _STATE (2) or _END (0) answers -- for STATE, -1 failed, 0 none, 1 opening, 2 open.
      */
     public static native int backgroundApp(String packageName, String request, int what);
+    // The channel to another app's process (core/src/run/mg_ipc.c, megler.Ipc): a file in the services' shared folder, made by
+    // the client (ipcCreate) and attached to by the server (ipcAttach), each with its uid; 0 where there is none. ipcReady:
+    // whether the server attached in time. ipcSlotTake: a slot for a call of this side's, waited for (-1: the channel is
+    // dead); ipcSend and ipcReceive take turns on a slot (null: dead); ipcWatch returns when the other side has ended;
+    // ipcPeer: its pid (0) or uid (1); ipcClose: this side's end.
+    public static native long ipcCreate(String path, int uid);
+    public static native long ipcAttach(String path, int uid);
+    public static native boolean ipcReady(long channel, int timeoutMs);
+    public static native int ipcSlotTake(long channel);
+    public static native void ipcSlotGive(long channel, int slot);
+    public static native boolean ipcSend(long channel, int slot, byte[] message, int length);
+    public static native byte[] ipcReceive(long channel, int slot);
+    public static native void ipcWatch(long channel);
+    public static native int ipcPeer(long channel, int what);
+    public static native void ipcClose(long channel);
     /**
      * The activity another app asked this one for (megler_start_activity) that the app has not been handed yet, taken: what
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.

@@ -35,6 +35,12 @@ static volatile i32 g_active, g_ended, g_frames;
 /* What mg_run_set_paused was last told (mg_run_paused). */
 static volatile i32 g_paused;
 static const mg_driver *g_driver;
+static unsigned g_gamepad_buttons;
+static volatile i32 g_gamepad_connected;
+static volatile i32 g_gamepad_requested;
+static megler_gamepad_request_fn g_gamepad_request_host;
+static float g_gamepad_axes[8];
+const int mg_gamepad_axis_ids[8] = { 0, 1, 11, 14, 17, 18, 15, 16 }; /* X/Y, Z/RZ, triggers, hat */
 static bool g_started_once;
 
 void mg_run_set_error(const char *fmt, ...)
@@ -210,6 +216,44 @@ bool mg_audio_output_set(int type, const char *name)
 }
 
 u32 mg_audio_output_changes(void) { return (u32)g_audio_output_changes; }
+
+/* ------------------------------------------------- Windows' volume (mg_run.h) */
+
+static mg_media_volume g_media_volume;
+static volatile i32 g_media_volume_changes;
+static mg_lock g_media_volume_lock = MG_LOCK_INIT;
+
+void mg_media_volume_read(mg_media_volume *out)
+{
+    mg_lock_acquire(&g_media_volume_lock);
+    *out = g_media_volume;
+    mg_lock_release(&g_media_volume_lock);
+}
+
+bool mg_media_volume_set(float level, bool muted, bool settable)
+{
+    mg_media_volume now;
+    bool changed;
+    memset(&now, 0, sizeof(now));
+    /* (NaN is no level either: not followed.) */
+    now.followed = level >= 0;
+    if (now.followed) {
+        now.level = level > 1 ? 1 : level;
+        now.muted = muted;
+        now.settable = settable;
+    }
+    mg_lock_acquire(&g_media_volume_lock);
+    changed = now.followed != g_media_volume.followed || now.level != g_media_volume.level || now.muted != g_media_volume.muted ||
+              now.settable != g_media_volume.settable;
+    if (changed) {
+        g_media_volume = now;
+        mg_atomic_add(&g_media_volume_changes, 1);
+    }
+    mg_lock_release(&g_media_volume_lock);
+    return changed;
+}
+
+u32 mg_media_volume_changes(void) { return (u32)g_media_volume_changes; }
 
 /* ----------------------------------------------------- the SIM (mg_run.h) */
 
@@ -788,6 +832,94 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+/*
+ * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
+ * The choice is a file named after the package (or ".default" for the global one) in the shared storage's folder "integrity",
+ * whose text is the name of a profile carried in the package under profiles/pif, or "off". At the app's start the chosen
+ * template is copied into its data as ".pif-selected.json", which IntegrityProfile reads (a pif.json the user put there wins).
+ * It is identity only -- Build fields and properties, for BASIC -- not the key attestation. Only in a build made with
+ * MEGLER_INTEGRITY_TOOLS=1, whose framework has IntegrityProfile (tools/build-framework.sh); every other build, a release's
+ * among them, has neither this nor the Settings' choice.
+ */
+static char *read_small(const char *path)
+{
+    size_t n = 0;
+    u8 *b = mg_file_read_all(path, &n);
+    char *s;
+    if (!b) return NULL;
+    while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' ' || b[n - 1] == '\t')) n--;
+    s = (char *)mg_alloc(n + 1);
+    memcpy(s, b, n);
+    s[n] = 0;
+    free(b);
+    return s;
+}
+
+/* A profile name may name a file under profiles/pif, so only letters, digits and -_. , and never "..". */
+static bool safe_profile_name(const char *s)
+{
+    size_t i;
+    if (!s || !s[0]) return false;
+    for (i = 0; s[i]; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_' || s[i] == '.'))
+            return false;
+    return strstr(s, "..") == NULL;
+}
+
+static void integrity_apply(const char *storage_dir, const char *package, const char *internal)
+{
+    char *path, *name, *src, *dst;
+    size_t n = 0;
+    u8 *b;
+    if (!storage_dir || !storage_dir[0] || !package || !package[0] || strchr(package, '/')) return;
+    dst = mg_sprintf("%s/.pif-selected.json", internal);
+    path = mg_sprintf("%s/integrity/%s", storage_dir, package);
+    name = read_small(path);
+    free(path);
+    if (!name) {
+        path = mg_sprintf("%s/integrity/.default", storage_dir);
+        name = read_small(path);
+        free(path);
+    }
+    if (!name || !strcmp(name, "off") || !safe_profile_name(name)) {
+        mg_path_remove(dst, NULL);
+        free(name);
+        free(dst);
+        return;
+    }
+    src = mg_sprintf("%s/profiles/pif/%s.json", megler_package_dir(), name);
+    b = mg_file_read_all(src, &n);
+    if (b) {
+        mg_path_mkdirs(internal);
+        if (mg_file_write_all(dst, b, n)) mg_info("integrity: profile %s applied to %s", name, package);
+        else mg_warn("integrity: could not write %s", dst);
+        free(b);
+    } else {
+        mg_warn("integrity: profile %s has no file at %s; not applied", name, src);
+        mg_path_remove(dst, NULL);
+    }
+    free(src);
+    free(name);
+    free(dst);
+}
+
+/* Megler's Settings set it (ui/SettingsScreen.cpp): the choice above, written or removed in the shared storage. */
+void megler_set_integrity_profile(const char *package, const char *name)
+{
+    const char *storage = megler_storage_dir();
+    char *dir, *path;
+    if (!storage || !storage[0] || (package && strchr(package, '/'))) return;
+    dir = mg_sprintf("%s/integrity", storage);
+    mg_path_mkdirs(dir);
+    path = mg_sprintf("%s/%s", dir, (package && package[0]) ? package : ".default");
+    if (!name || !name[0]) mg_path_remove(path, NULL);
+    else mg_file_write_all(path, name, strlen(name));
+    free(dir);
+    free(path);
+}
+#endif
+
 void mg_run_files(const char *data_dir, const char *storage_dir, const char *package, const megler_storage_host *storage)
 {
     char *services = mg_sprintf("%s/services/%s", storage_dir, services_folder());
@@ -799,6 +931,9 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
     internal = internal_dir(data_dir, storage_dir, package);
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+    integrity_apply(storage_dir, package, internal);
+#endif
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
     mg_fs_mount(SERVICES_GUEST, services);
@@ -864,6 +999,22 @@ static void reserve_size_flag(const char *rest, void *user)
 {
     long n = strtol(rest, NULL, 10);
     if (n > 0 && n <= 512) *(int *)user = (int)n;
+}
+
+/* The flag bitmap-region-<MB>: the bitmaps' region that many megabytes (0 to 512; 0: none). */
+static void region_size_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 512) *(int *)user = (int)n;
+}
+
+/* The flag stack-cap-kb-<N>: native threads' stacks of at most N KB where they asked for up to 1 MB (64 to 1024). */
+static void stack_cap_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 64 && n <= 1024) *(int *)user = (int)n;
 }
 
 static void reserve_count_flag(const char *rest, void *user)
@@ -996,6 +1147,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_core_set_crash_hook(on_crash);
     /* The surface the drivers read from now on: the config's until megler_set_surface says otherwise. */
     mg_run_surface_start(config->width, config->height, config->density_dpi, config->rotation);
+    g_gamepad_buttons = g_gamepad_connected ? MEGLER_PAD_CONNECTED : 0;
+    memset(g_gamepad_axes, 0, sizeof(g_gamepad_axes));
     mg_atomic_xchg(&g_active, 1);
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
@@ -1014,6 +1167,8 @@ bool mg_run_start(const megler_run_config *config)
      * the flag no-starved-watch keeps it off).
      */
     if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
+    /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
+    if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
@@ -1022,6 +1177,42 @@ bool mg_run_start(const megler_run_config *config)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
+    /*
+     * And their region for bitmaps' pixels of 1 MB or more (mg_base.c, "the bitmaps' region"): bitmap-region-<MB>, 0 for
+     * none; bitmap-region-from-<MB>, the live pixels in such blocks from which it is reserved (0: at the first block).
+     */
+    {
+        int mb = 64, from = 16;
+        mg_flags_each("bitmap-region-", region_size_flag, &mb);
+        mg_flags_each("bitmap-region-from-", region_size_flag, &from);
+        mg_big_set_region((u32)mb, (u32)from);
+    }
+    /*
+     * And the threads' stacks' region (mg_base.c, "the threads' stacks' region"; bionic/mg_pthread.c, region_main): a guest
+     * thread's stack from pieces of 16 MB at the top of the free addresses, not Windows' own at the bottom among the heap's
+     * blocks. Off (0.1.0.943: Facebook's largest free stretches came out smaller with it): stack-region turns
+     * it on, 256 MB; stack-region-<MB>, the most it holds (0 to 512); no-stack-region or 0, none;
+     * stack-region-keep-<MB>, what of the largest free stretch a piece of it must leave free (0 to 512; 48).
+     */
+    {
+        int mb = (int)mg_stack_region_size(), keep = (int)mg_stack_region_keep();
+        if (!mb && mg_flag("stack-region")) mb = 256;
+        mg_flags_each("stack-region-", region_size_flag, &mb);
+        mg_flags_each("stack-region-keep-", region_size_flag, &keep);
+        if (mg_flag("no-stack-region")) mb = 0;
+        mg_stack_region_set((u32)mb);
+        mg_stack_region_set_keep((u32)keep);
+    }
+    /*
+     * And the cap on a native thread's stack (bionic/mg_pthread.c, stack_capped): stack-cap-kb-<N>, N KB (64 to 1024; 384 in a
+     * 32-bit process), no-stack-cap none.
+     */
+    {
+        int kb = (int)mg_pthread_stack_cap();
+        mg_flags_each("stack-cap-kb-", stack_cap_flag, &kb);
+        if (mg_flag("no-stack-cap")) kb = 0;
+        mg_pthread_set_stack_cap((u32)kb);
+    }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
@@ -1049,6 +1240,51 @@ void mg_run_touch(int phase, int pointer_id, float x, float y)
 void mg_run_key(int android_keycode, bool down)
 {
     if (g_active && g_driver && g_driver->key) g_driver->key(android_keycode, down);
+}
+
+/* The host sends snapshots on its input thread. Report edges and changed axes in order. */
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+{
+    static const int keycodes[] = { 108, 109, 96, 97, 99, 100, 19, 20, 21, 22, 102, 103, 106, 107 };
+    const float axes[] = { lx, ly, rx, ry, lt, rt,
+        (float)(!!(buttons & MEGLER_PAD_RIGHT) - !!(buttons & MEGLER_PAD_LEFT)),
+        (float)(!!(buttons & MEGLER_PAD_DOWN) - !!(buttons & MEGLER_PAD_UP)) };
+    const int id = MEGLER_DEVICE_ID_GAMEPADS;
+    const unsigned changed = buttons ^ g_gamepad_buttons;
+    const bool connected = (buttons & MEGLER_PAD_CONNECTED) != 0;
+    if (connected && !g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, true, "Xbox Controller", 0, 0);
+    for (unsigned i = 0; i < MG_COUNT(keycodes); ++i) {
+        const unsigned bit = 1u << i;
+        if (changed & bit) mg_run_device_key(id, keycodes[i], (buttons & bit) != 0, 0);
+    }
+    if (memcmp(axes, g_gamepad_axes, sizeof(axes))) {
+        mg_run_gamepad_axes(id, axes);
+        memcpy(g_gamepad_axes, axes, sizeof(axes));
+    }
+    if (!connected && g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, false, "", 0, 0);
+    mg_atomic_xchg(&g_gamepad_connected, connected);
+    g_gamepad_buttons = buttons;
+}
+
+bool mg_run_gamepad_connected(void) { return g_gamepad_connected != 0; }
+
+/* Whether the app is told it has android.hardware.gamepad (PackageManager.hasSystemFeature): where the shell follows a
+ * controller itself and asks to be told of an app that wants one (megler_set_gamepad_request_host: the Xbox's), whether
+ * one is connected; anywhere else always, as before PR #124. */
+bool mg_run_gamepad_feature(void) { return !g_gamepad_request_host || g_gamepad_connected; }
+
+void megler_set_gamepad_request_host(megler_gamepad_request_fn notify)
+{
+    g_gamepad_request_host = notify;
+    mg_atomic_xchg(&g_gamepad_requested, 0);
+}
+
+void mg_run_gamepad_request(void)
+{
+    if (g_gamepad_request_host && !mg_atomic_xchg(&g_gamepad_requested, 1))
+        g_gamepad_request_host();
 }
 
 /* A keyboard's key with its meta state: to a driver that takes one; any other has the key alone. */

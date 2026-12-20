@@ -24,6 +24,12 @@ const char *mg_run_last_error(void);
 void mg_run_set_error(const char *fmt, ...) MG_PRINTF(1, 2);
 void mg_run_touch(int phase, int pointer_id, float x, float y);
 void mg_run_key(int android_keycode, bool down);
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+bool mg_run_gamepad_connected(void);
+bool mg_run_gamepad_feature(void);
+void mg_run_gamepad_request(void);
+/* Android's axis IDs for the eight values passed to the drivers. */
+extern const int mg_gamepad_axis_ids[8];
 void mg_run_key_meta(int android_keycode, bool down, int meta_state);
 void mg_run_mouse(int what, float x, float y, float amount);
 /* megler_input_device, megler_device_key, megler_gamepad_axes: the shell's keyboards, mice and game controllers (megler.h). */
@@ -141,6 +147,23 @@ void mg_audio_output_read(mg_audio_output *out);
 /* False when it is what it was already. */
 bool mg_audio_output_set(int type, const char *name);
 u32 mg_audio_output_changes(void);
+
+/*
+ * Windows' volume, Android's media volume, as megler_set_media_volume says it (megler.h): whether it is followed at all,
+ * where it stands (0 to 1, Windows' slider), muted, and whether an app may set it. Until it is said, not followed.
+ * mg_media_volume_changes counts the times it became another; the Java driver tells the app of each
+ * (android.media.AudioManager.meglerWindowsVolume).
+ */
+typedef struct mg_media_volume {
+    bool followed;
+    float level;
+    bool muted;
+    bool settable;
+} mg_media_volume;
+void mg_media_volume_read(mg_media_volume *out);
+/* False when it is what it was already. A level below 0: not followed (the rest is then nothing). */
+bool mg_media_volume_set(float level, bool muted, bool settable);
+u32 mg_media_volume_changes(void);
 
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */
 typedef struct mg_cellular {

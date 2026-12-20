@@ -143,6 +143,9 @@ static void a32_far_jump(u8 *site, const u8 *piece)
 
 /* -------------------------------------------------- thread-pointer reads */
 
+/* Whether the register the host's thread block is read from carries other bits to clear first (mg_host.h). */
+#define TP_MASKED MG_GUEST_TP_MASKED
+
 static bool is_t32_tp_read(const u8 *p, int *reg)
 {
     u16 hw2;
@@ -161,6 +164,15 @@ static bool is_a32_tp_read(const u8 *p, int *reg)
     return *reg != 13 && *reg != 15;
 }
 
+#if defined(__QNXNTO__)
+/* SWP or SWPB (`swp{b}<cond> Rt, Rt2, [Rn]`, ARM) under a condition, none of its registers pc. */
+static bool is_cond_swp(u32 w)
+{
+    return (w & 0x0fb00ff0u) == 0x01000090u && (w >> 28) < 14 && ((w >> 16) & 15) != 15 && ((w >> 12) & 15) != 15 && (w & 15) != 15;
+}
+
+#endif
+
 /*
  * Island space the loader keeps for a library (ld/mg_ld.c, island_estimate, 16 bytes for each one counted): a thread
  * pointer's read its 12 bytes, and an ARM svc 0 the 32 of its way out, whether or not the library is one whose calls are
@@ -175,6 +187,9 @@ u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size)
         if (is_t32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && is_a32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && mg_rd32(bytes + i) == 0xEF000000u) n += 2;
+#if defined(__QNXNTO__)
+        else if (!(i & 3) && is_cond_swp(mg_rd32(bytes + i))) n++;     /* (patch_cond_swp's 8 bytes) */
+#endif
     }
     return n;
 }
@@ -190,6 +205,46 @@ static bool in_code(const mg_lib *lib, const u8 *at, size_t n)
     return false;
 }
 
+/*
+ * The same through a chain of loads from a fixed address (mg_guest_tp_chain: QNX), `count` offsets after the first load:
+ *
+ *     movw reg, #lo(start) ; movt reg, #hi(start) ; ldr reg, [reg] ; ldr reg, [reg, #offsets[i]]... ; b back
+ *
+ * Only `reg` changes, as with the coprocessor read: no flags, no other register.
+ */
+static bool patch_tp_read_chain(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr start, const u32 *offsets, int count)
+{
+    u32 lo = (u32)start & 0xFFFF, hi = (u32)start >> 16, r = (u32)reg;
+    size_t size = 8 + 4 * (size_t)(count + 1) + 4;
+    u8 *tr = mg_island_alloc(lib, (mg_addr)site, size, thumb ? (1u << 24) - 32 : (1u << 25) - 32);
+    u8 *p;
+    int i;
+    if (!tr) return false;
+    p = tr;
+    if (thumb) {
+        /* movw (T3) / movt (T1): imm16 = imm4:i:imm3:imm8 */
+        mg_wr16(p + 0, (u16)(0xF240 | ((lo >> 1) & 0x400) | (lo >> 12)));
+        mg_wr16(p + 2, (u16)(((lo << 4) & 0x7000) | (r << 8) | (lo & 0xFF)));
+        mg_wr16(p + 4, (u16)(0xF2C0 | ((hi >> 1) & 0x400) | (hi >> 12)));
+        mg_wr16(p + 6, (u16)(((hi << 4) & 0x7000) | (r << 8) | (hi & 0xFF)));
+        p += 8;
+        for (i = -1; i < count; i++) {
+            mg_wr16(p, (u16)(0xF8D0 | r));                         /* ldr.w reg, [reg, #imm12] */
+            mg_wr16(p + 2, (u16)((r << 12) | (i < 0 ? 0 : offsets[i])));
+            p += 4;
+        }
+        return t32_b_w(p, (mg_addr)p, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+    }
+    mg_wr32(p + 0, 0xE3000000u | ((lo >> 12) << 16) | (r << 12) | (lo & 0xFFF));  /* movw */
+    mg_wr32(p + 4, 0xE3400000u | ((hi >> 12) << 16) | (r << 12) | (hi & 0xFFF));  /* movt */
+    p += 8;
+    for (i = -1; i < count; i++) {
+        mg_wr32(p, 0xE5900000u | (r << 16) | (r << 12) | (i < 0 ? 0 : offsets[i]));  /* ldr reg, [reg, #imm12] */
+        p += 4;
+    }
+    return a32_b(p, (mg_addr)p, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+}
+
 /* One read made a branch to the island, which reads the guest's thread pointer: false when it could not be. */
 /* The tests' way to the far form without a library of 64 MB: no island taken to be in a branch's reach. */
 static bool g_far_only;
@@ -197,23 +252,42 @@ void mg_patch_set_far_only(bool on) { g_far_only = on; }
 
 static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
 {
-    u32 opc2 = 0, offset = 0;
+    u32 opc2 = 0, offset = 0, offsets[3];
+    mg_addr start = 0;
+    int count = 0;
     u8 *tr;
+    u8 *at;
+    if (mg_guest_tp_chain(&start, offsets, &count) && count >= 0 && count <= 3)
+        return patch_tp_read_chain(lib, site, thumb, reg, start, offsets, count);
     if (!mg_guest_tp_where(&opc2, &offset) || g_far_only) return false;
-    tr = mg_island_alloc(lib, (mg_addr)site, 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
+    tr = mg_island_alloc(lib, (mg_addr)site, TP_MASKED ? 16 : 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
     if (!tr) return false;
+    at = tr;
     if (thumb) {
-        /* mrc p15, 0, reg, c13, c0, opc2 ; ldr.w reg, [reg, #offset] ; b.w back */
-        mg_wr16(tr + 0, 0xEE1D);
-        mg_wr16(tr + 2, (u16)((reg << 12) | 0x0F10 | (opc2 << 5)));
-        mg_wr16(tr + 4, (u16)(0xF8D0 | reg));
-        mg_wr16(tr + 6, (u16)((reg << 12) | offset));
+        /* mrc p15, 0, reg, c13, c0, opc2 ; [bic.w reg, reg, #3 ;] ldr.w reg, [reg, #offset] ; b.w back */
+        mg_wr16(at + 0, 0xEE1D);
+        mg_wr16(at + 2, (u16)((reg << 12) | 0x0F10 | (opc2 << 5)));
+        at += 4;
+        if (TP_MASKED) {
+            mg_wr16(at + 0, (u16)(0xF020 | reg));
+            mg_wr16(at + 2, (u16)((reg << 8) | 3));
+            at += 4;
+        }
+        mg_wr16(at + 0, (u16)(0xF8D0 | reg));
+        mg_wr16(at + 2, (u16)((reg << 12) | offset));
+        at += 4;
         /* The site is untouched when its own branch could not be encoded (it is written last). */
-        return t32_b_w(tr + 8, (mg_addr)tr + 8, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+        return t32_b_w(at, (mg_addr)at, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
     }
-    mg_wr32(tr + 0, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
-    mg_wr32(tr + 4, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
-    return a32_b(tr + 8, (mg_addr)tr + 8, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+    mg_wr32(at, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
+    at += 4;
+    if (TP_MASKED) {
+        mg_wr32(at, 0xE3C00003u | ((u32)reg << 16) | ((u32)reg << 12));   /* bic reg, reg, #3 */
+        at += 4;
+    }
+    mg_wr32(at, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
+    at += 4;
+    return a32_b(at, (mg_addr)at, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
 }
 
 /*
@@ -233,19 +307,27 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     u32 opc2 = 0, offset = 0, n;
     u8 *piece;
     if (!lib->go || !in_code(lib, site, 8) || !mg_guest_tp_where(&opc2, &offset)) return false;
-    piece = mg_island_alloc(lib, 0, 28, 0);
+    u8 *body;
+    piece = mg_island_alloc(lib, 0, TP_MASKED ? 32 : 28, 0);
     if (!piece) return false;
-    mg_wr32(piece + 0, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
-    mg_wr32(piece + 4, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
-    n = a32_moved(piece + 8, mg_rd32(site + 4), (mg_addr)site + 4, piece + 24);
+    body = piece;
+    mg_wr32(body, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
+    body += 4;
+    if (TP_MASKED) {
+        mg_wr32(body, 0xE3C00003u | ((u32)reg << 16) | ((u32)reg << 12));   /* bic reg, reg, #3: iOS's TPIDRURO */
+        body += 4;
+    }
+    mg_wr32(body, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
+    body += 4;
+    n = a32_moved(body, mg_rd32(site + 4), (mg_addr)site + 4, body + 16);
     /* (A piece not used stays in the island: a few bytes nothing jumps to.) */
     if (!n) return false;
-    mg_wr32(piece + 8 + n, 0xE51FF004u);        /* ldr pc, [pc, #-4] */
-    mg_wr32(piece + 12 + n, (u32)(mg_addr)site + 8);
+    mg_wr32(body + n, 0xE51FF004u);             /* ldr pc, [pc, #-4] */
+    mg_wr32(body + 4 + n, (u32)(mg_addr)site + 8);
     a32_far_jump(site, piece);
     /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
-    mg_patch_abs(lib, piece + 12 + n);
-    if (n == 8) mg_patch_abs(lib, piece + 24);
+    mg_patch_abs(lib, body + 4 + n);
+    if (n == 8) mg_patch_abs(lib, body + 16);
     mg_patch_abs(lib, site + 4);
     lib->stats.far_sites++;
     return true;
@@ -1353,6 +1435,50 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
     if (svc || tp) mg_gthreads_arm_breakpoints();
 }
 
+#if defined(__QNXNTO__)
+/*
+ * SWP under a condition. On QNX the processor runs SWP itself (the core's emulation is never reached) and exchanges even
+ * when the condition fails (probe/swpprobe.c: swpne after a compare of a register with itself still exchanged). So each
+ * conditional one becomes a branch under its condition to the island, where the same SWP stands unconditional, and a
+ * branch back: a failed condition skips it, as the architecture says.
+ */
+/*
+ * Whether `at` is inside a function of the library's in ARM state, as its symbols say (an even address, a size). A word of
+ * Thumb code or of data can read as a conditional SWP -- libjavacore.so's Thumb code had four such, and rewriting them
+ * broke ICU's code under it (a stack check failed in libicuuc.so) -- so only ARM functions' words are taken as SWPs.
+ */
+static bool in_arm_function(const mg_lib *lib, const u8 *at)
+{
+    u32 v = (u32)(at - lib->base), i;
+    if (!lib->symtab) return false;
+    for (i = 1; i < lib->nsyms; i++) {
+        const ElfW(Sym) *s = &lib->symtab[i];
+        if (s->st_shndx == SHN_UNDEF || ELF_ST_TYPE(s->st_info) != STT_FUNC || (s->st_value & 1) || !s->st_size) continue;
+        if (v >= s->st_value && v - s->st_value < s->st_size) return true;
+    }
+    return false;
+}
+
+static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
+{
+    size_t i;
+    u32 done = 0;
+    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+        u8 *site = seg + i, *tr;
+        u32 w = mg_rd32(site);
+        i32 off;
+        if (!is_cond_swp(w) || !in_code(lib, site, 4) || !in_arm_function(lib, site)) continue;
+        tr = mg_island_alloc(lib, (mg_addr)site, 8, (1u << 25) - 16);
+        if (!tr) continue;
+        mg_wr32(tr, (w & 0x0fffffffu) | 0xE0000000u);
+        if (!a32_b(tr + 4, (mg_addr)tr + 4, (mg_addr)site + 4)) continue;
+        off = (i32)((mg_addr)tr - ((mg_addr)site + 8));
+        mg_wr32(site, (w & 0xF0000000u) | 0x0A000000u | (((u32)off >> 2) & 0x00FFFFFFu));
+        done++;
+    }
+    if (done) mg_info("ld: %s: %u SWP under a condition made a branch under it (QNX runs SWP whatever its condition)", lib->name, (unsigned)done);
+}
+#endif
 /* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
 u32 mg_patch_env(const mg_lib *lib)
 {
@@ -1482,6 +1608,9 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     patch_plt(lib, seg, size);
     patch_tp_reads(lib, seg, size);
     patch_svc(lib, seg, size);
+#if defined(__QNXNTO__)
+    patch_cond_swp(lib, seg, size);
+#endif
 }
 
 /* ------------------------------------------------------ unresolved imports */
@@ -1502,7 +1631,7 @@ mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name)
     mg_wr16(st + 4, 0xF8DF);           /* ldr.w pc, [pc, #4] */
     mg_wr16(st + 6, 0xF004);
     mg_wr32(st + 8, (u32)(mg_addr)name);
-    mg_wr32(st + 12, (u32)(mg_addr)unresolved_called);
+    mg_wr32(st + 12, (u32)(mg_addr)mg_host_entry((void *)unresolved_called));
     return (mg_addr)st | 1u;
 #else
     (void)lib; (void)name; (void)unresolved_called;

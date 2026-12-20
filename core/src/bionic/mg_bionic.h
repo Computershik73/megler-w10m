@@ -90,6 +90,13 @@ void *mg_bionic_find(const char *name);
 void mg_bionic_each(void (*cb)(const char *name, void *addr, void *user), void *user);
 bool mg_bionic_is_system_lib(const char *soname);
 /*
+ * Which Java runtime the process runs (docs/ART-PLAN.md): false, the default, Megler's own (dvm/), whose layer answers
+ * libopenjdkjvm.so's names; true, Android's ART (libart.so, loaded as guest code), whose libopenjdkjvm.so is a library of
+ * its own that the linker loads -- it is then not one of the system's names. Set before anything loads libopenjdk.so.
+ */
+void mg_bionic_set_art_runtime(bool art);
+bool mg_bionic_art_runtime(void);
+/*
  * A library asked for by its path (System.load, dlopen) that is to be loaded from that file: one with something in it, in the
  * app's own data folder, that is not the copy the Java driver put in the library folder (ApplicationInfo.nativeLibraryDir) --
  * nor, where the APK stores a large library of that name as it is, a copy of its bytes (mg_libdl.c). On Android System.load
@@ -183,8 +190,15 @@ int mg_errno_of(int host_err);
 #define MG_PTHREAD_KEYS 160
 
 typedef struct mg_gthread {
-    void **tp;                         /* the guest thread pointer block */
+    /*
+     * As bionic's pthread_internal_t begins: the next and the previous of the process's threads, then the thread's id. Crash
+     * reporters read them through pthread_self(): TikTok's libnpth.so (its pthreads.txt) goes from thread to thread by the
+     * first word until it is NULL, then back by the second. The thread pointer block was here, whose own first word is its
+     * own address: "npth-dumper-thread" went round in it for good, half a core of a Lumia 830. NULL, both: the one thread.
+     */
+    void *bionic_next, *bionic_prev;
     i32 tid;                           /* small and unique among live threads: what gettid() returns */
+    void **tp;                         /* the guest thread pointer block */
     int gerrno;
     void *keys[MG_PTHREAD_KEYS];
     u32 key_seq[MG_PTHREAD_KEYS];
@@ -217,6 +231,8 @@ typedef struct mg_gthread {
     /* The last undefined instruction whose SIGILL went to the app's plain handler (mg_signal_illegal): where, and the stack
        pointer the handler was given -- the handler come back to it with that stack has not moved the thread on. */
     mg_addr sigill_pc, sigill_sp;
+    /* In ART's fault handler, a fault of its own handed to it (mg_signal_runtime_fault): a fault meanwhile is not handed again. */
+    volatile i32 in_runtime_fault;
     mg_cond *volatile sig_wait_cond;   /* or the condition */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
@@ -248,11 +264,33 @@ typedef struct mg_gthread {
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
     volatile i32 process_code[64];
+    /*
+     * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
+     * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the
+     * thread's way back there (pthread_exit, mg_gthread_exit).
+     */
+    void *region_lo, *region_hi;
+    void *volatile region;
+    /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
+    u32 stack_asked_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
 /* The calling thread's guest state, made on first use (a host thread that walks into guest code is adopted). */
 mg_gthread *mg_gthread_self(void);
+/*
+ * The calling thread, `t`, ended where it stands, as mg_thread_exit ends it: by way of its host thread's own stack where it
+ * runs on a stack of the threads' stacks' region (mg_pthread.c, region_main), which is given back there. Never returns.
+ */
+MG_NORETURN void mg_gthread_exit(mg_gthread *t);
+/*
+ * The cap on a thread of native code's stack (mg_pthread.c, stack_capped): KB, 0 for none (the flags stack-cap-kb-<N> and
+ * no-stack-cap; 384 in a 32-bit process). mg_pthread_stack_cap_said: how many stacks were made smaller and whose, for the
+ * stacks' census; 0 bytes where there is no cap.
+ */
+void mg_pthread_set_stack_cap(u32 kb);
+u32 mg_pthread_stack_cap(void);
+size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);
@@ -309,11 +347,22 @@ int mg_signal_mask(int how, const gulong *set, gulong *old); /* pthread_sigmask:
 MG_HOSTCB void mg_signals_check(void);
 /* Whether the app may write [p, p + n), as a system call finds out before it writes its answer there: false for EFAULT. */
 bool mg_mmap_writable(void *p, size_t n);
+/* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
+bool mg_mmap_readable(const void *p, size_t n);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
    says to go on there. */
 bool mg_signal_illegal(mg_fault *f);
+/*
+ * ART's fault handler (tools/android9-art/sigchain.cc, MeglerHandleFault; artvm/mg_artvm.c sets it, 0 for none): an access
+ * fault the layer did not repair is handed to it as SIGSEGV with a siginfo and ucontext as Linux's, and true when it took
+ * the fault as its own (an implicit null or stack-overflow check of ART's compiled code) and f says where to go on.
+ * mg_signal_runtime_counts: how many it took, at a null reference (an address in the first page) and elsewhere.
+ */
+void mg_signal_set_runtime_handler(mg_addr fn);
+bool mg_signal_runtime_fault(mg_fault *f);
+void mg_signal_runtime_counts(u32 *nulls, u32 *others);
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
@@ -340,6 +389,9 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
  * mg_gwait's own are "a futex word".
  */
 bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what);
+/* How often a wait on an app's pthread condition came back with the condition neither signalled nor broadcast, and waited
+   again (mg_pthread.c, cond_wait_as): what a wait with no predicate around it would have taken for being told. */
+int mg_pthread_cond_rewaits(void);
 /*
  * sched_yield, by its function or its number: the host's yield, each call counted -- on the thread of the runtime's that
  * makes it (mg_dvm_thread.yields) and for the process (mg_g_yields) -- for the main thread's census (drivers/mg_java.c): a
@@ -368,6 +420,8 @@ void mg_bionic_hang_watch_start(void);
 size_t mg_bionic_hang_heading(char *out, size_t cap, size_t at);
 /* The flag trace-native-stacks: a thread that says every ten seconds where each of the app's threads is (pc, lr, its stack's way back). */
 void mg_bionic_native_stacks_start(void);
+/* Every Java thread's stack and a native round of every guest thread, now, once, on a thread of their own (megler_say_stacks). */
+void mg_bionic_stacks_now(void);
 /* The flag trace-profile: the busiest threads sampled sixty times a second, by module and address (LocalState\profile.txt). */
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
@@ -412,6 +466,11 @@ u64 mg_mmap_kept_unmapped(void);
  */
 u64 mg_mmap_pieces_given(void);
 void mg_mmap_set_pieces(int on);
+/*
+ * ART's main space ("dalvik-main space", private) made of pieces as well, from now on: where its heap's growth limit is
+ * below its capacity, so that what ART unmaps of it as it clamps that limit goes back to the system (mg_libc_mem.c).
+ */
+void mg_mmap_set_heap_pieces(int on);
 /*
  * Address space for what is big and lasts -- a library's image, a big reservation of the app's -- at the top of what is free
  * on a 32-bit host (mg_mem_reserve_high), apart from the small allocations that come and go at the bottom (mg_libc_mem.c,
@@ -516,6 +575,8 @@ void mg_fs_set_process(const char *process);
 
 /* Writes what an app wrote into shared file mappings back to their files (mg_libc_mem.c); at the app's end. */
 void mg_mem_write_back(void);
+bool mg_mmap_fork_unsupported(void);
+bool mg_bionic_has_arm64_process_host(void);
 /* The same, waiting for each mapping's turn, for the mappings of up to `largest` bytes (0: all): every few seconds. */
 void mg_mem_write_back_all(size_t largest);
 /* All of them, waiting for the lock no later than `deadline` (monotonic ns), false when it gave up: as the app is suspended. */
@@ -534,11 +595,18 @@ bool mg_mem_file_copies(void);
 void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
 /* What madvise has given back to the host so far, and how much of it was touched (committed) again since. */
 void mg_mmap_given_back(u64 *given, u64 *again);
+/* The faults the mmap layer repaired, by kind, since the start: given back and touched again, repaired by another thread
+   meanwhile, healed, flipped between writable and executable, filled from their file as touched (mg_libc_mem.c, fix_fault). */
+void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy);
 /* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
 u32 mg_mmap_code_change_lookups(void);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);
+/* The app's mappings by file (a copy or a view) and anonymous ones by the library that made them, the largest first, into `out` (mg_libc_mem.c). */
+void mg_mmap_census(char *out, size_t cap);
+/* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
+void mg_mmap_set_cow_any(int on);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
@@ -596,6 +664,13 @@ void mg_locale_parts(char *language, size_t language_size, char *region, size_t 
 
 /* exit() from guest code: the driver decides what it means (the default ends the process). */
 extern void (*mg_guest_exit_hook)(int status);
+/*
+ * A fatal error the app's own code ran into that Android's libc ends with abort() -- __android_log_assert, __assert and
+ * __assert2, a pure virtual or bad cast, a torn stack frame, a fortified call's bad argument, raise(SIGABRT) with no handler:
+ * said in the log as an error, then ended as abort() from guest code ends (mg_libc_misc.c): the app's process alone where it
+ * is one of its other processes, else the run, told to the driver (mg_guest_exit_hook, status 134) before the host's abort().
+ */
+MG_NORETURN void mg_guest_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 /*
  * The tests' runs of an app that ends itself (core/tests/mg_java_tests.c): exit() from guest code tells the hook and then
  * stops the calling thread there for good, where it would end the process, so that the test goes on to read what the end
@@ -664,6 +739,8 @@ u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
 void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 /* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
+/* The threads' stacks by how deep each has been used, the deepest first, into `out` (mg_bionic.c). */
+void mg_stacks_census(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

@@ -111,6 +111,11 @@
  *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
  *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
+ *   mg_tests --xaac <streams dir>
+ *       libxaac's decoder in the core on the streams there (core/tests/app/data/assets), on its own (mg_codec_tests.h,
+ *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono (its channels said three ways) and 5.1, each in
+ *       its channels and with its tone, the PCM the same to the bit with the DRC decoder's memory fitted to the stream
+ *       and as libxaac estimates it, and that memory
  *   mg_tests --bundles <test apps dir> <scratch dir> [real bundles dir]
  *       bundles of split APKs (.apks, .xapk, .apkm) unpacked as the shell unpacks them, and the APK report of what comes out
  *       (mg_bundle_tests.c): the test app `splits` in the folder of the test apps (build/guest/java), and the real bundles
@@ -131,6 +136,8 @@
  *       in the data folder, or ten minutes
  *   mg_tests --adbd-tests <scratch dir>
  *       only the adb daemon's tests (mg_adbd_tests.c), which the first form runs with the rest
+ *   mg_tests --art <art libs> <natives> <android root> <data dir> <dex> <class> [argument...]
+ *       Android's own runtime, ART, loaded as guest code and run on one class's main (mg_art_mode.c, docs/ART-PLAN.md)
  *   mg_tests --load <dir> <library>...
  *       load real Android libraries from a folder, say what each needed and what was done to it,
  *       run their constructors, and try the few functions known by name (OpenSSL's); with MG_TESTS_LOAD_LIBS=<apk>, from
@@ -155,6 +162,7 @@
 #include "../src/ndk/mg_sensors.h"
 #include "../src/run/mg_bluetooth.h"
 #include "mg_adbd_tests.h"
+#include "mg_art_mode.h"
 #include "mg_codec_tests.h"
 #include "mg_gfx_record.h"
 #include "mg_gfx_scenes.h"
@@ -260,6 +268,10 @@ static int load_mode(int argc, char **argv)
     if (getenv("MG_TESTS_LOAD_LIBS") && !mg_ld_add_apk(getenv("MG_TESTS_LOAD_LIBS")))
         printf("%s: not an APK the libraries can be taken from\n", getenv("MG_TESTS_LOAD_LIBS"));
     mg_ld_set_verbosity(2);
+#if MG_ARCH_ARM64
+    /* MG_TESTS_LOAD_VIRTUAL_X18=1: x18 made virtual in the libraries that write it (arm64/mg_x18_arm64.c), as on Windows. */
+    if (getenv("MG_TESTS_LOAD_VIRTUAL_X18")) mg_patch_set_virtual_x18(1);
+#endif
     mg_ld_add_search_dir(argv[2]);
     /* MG_TESTS_LOAD_JNI=1: a Dalvik runtime of the core's own classes alone started first, and each library's JNI_OnLoad run
        after its constructors, as System.loadLibrary runs it, with that runtime's JavaVM (a protection unpacks its code there). */
@@ -283,6 +295,59 @@ static int load_mode(int argc, char **argv)
             if (getenv("MG_TESTS_LOAD_NO_INIT")) continue;
         }
 #endif
+        /*
+         * MG_TESTS_LOAD_CODE_DUMP=PREFIX: the library as the loader left it, before its constructors -- its image from its base
+         * to the end of its last segment in PREFIX.image, each island it has (its patches' pieces: the virtual x18's among
+         * them) in PREFIX.island<k>, and their addresses in PREFIX.txt -- for tools/x18-verify.py, which checks every
+         * instruction the rewriting changed against the file's. With MG_TESTS_LOAD_NO_INIT its constructors are not run.
+         */
+        if (getenv("MG_TESTS_LOAD_CODE_DUMP")) {
+            const char *prefix = getenv("MG_TESTS_LOAD_CODE_DUMP");
+            char *name = mg_sprintf("%s.txt", prefix);
+            FILE *t = fopen(name, "w"), *f;
+            static u8 zeros[MG_PAGE], copy[MG_PAGE];
+            u8 *page, *base = (u8 *)mg_ld_lib_base(lib);
+            size_t size = mg_ld_lib_span(lib);
+            int k;
+            free(name);
+            name = mg_sprintf("%s.image", prefix);
+            f = fopen(name, "wb");
+            free(name);
+            for (page = base; f && page < base + size; page += MG_PAGE) {
+                bool committed = false, in_load = false;
+                int prot = -1;
+                /* (A page of a PT_LOAD not yet committed is a shared text's, filled as it is touched: read, it is filled.) */
+                for (k = 0; k < lib->phnum && !in_load; k++)
+                    in_load = lib->phdr[k].p_type == PT_LOAD && (mg_addr)(page - base) + MG_PAGE > lib->phdr[k].p_vaddr &&
+                              (mg_addr)(page - base) < lib->phdr[k].p_vaddr + lib->phdr[k].p_memsz;
+                /* (Copied first: the kernel's write() of a page not yet filled fails, where a read of it here fills it.) */
+                memcpy(copy, (mg_mem_page_state(page, &committed, &prot) && committed && prot != MG_PROT_NONE) || in_load ? page : zeros, MG_PAGE);
+                fwrite(copy, 1, MG_PAGE, f);
+            }
+            if (f) fclose(f);
+            if (t) {
+                u32 where = 1, offset = 0;
+                /* (Where the pieces find the guest's thread block: 1 TPIDR_EL0 itself, 0 a word at TPIDR_EL0 + offset.) */
+                if (!mg_guest_tp_native()) mg_guest_tp_where(&where, &offset);
+                fprintf(t, "base %llx %llx\ntp %u %u\n", (unsigned long long)(mg_addr)base, (unsigned long long)size, (unsigned)where,
+                        (unsigned)offset);
+            }
+            for (k = 0; k < 2; k++) {
+                if (!lib->island[k] || !lib->island_used[k]) continue;
+                name = mg_sprintf("%s.island%d", prefix, k);
+                f = fopen(name, "wb");
+                free(name);
+                if (f) {
+                    fwrite(lib->island[k], 1, lib->island_used[k], f);
+                    fclose(f);
+                }
+                if (t) fprintf(t, "island%d %llx %llx\n", k, (unsigned long long)(mg_addr)lib->island[k], (unsigned long long)lib->island_used[k]);
+            }
+            if (t) fclose(t);
+            printf("%s: its image and islands before its constructors written to %s.*\n", argv[i], prefix);
+            fflush(stdout);
+            if (getenv("MG_TESTS_LOAD_NO_INIT")) continue;
+        }
         mg_ld_init(lib);
         last = lib;
         /* MG_TESTS_LOAD_DUMP=FILE: its image as its constructors left it -- what a library that unpacks its own code made of
@@ -727,6 +792,10 @@ MG_HOSTAPI const megler_gfx_host *mg_gfx_windows_host(void (MEGLER_CB *line)(con
 MG_HOSTAPI void mg_gfx_windows_counts(char *out, size_t size);
 MG_HOSTAPI int mg_gfx_windows_on_gpu(void);
 MG_HOSTAPI void mg_gfx_windows_lose_device(void);
+MG_HOSTAPI void mg_gfx_windows_recovery_delays(unsigned unit_ms);
+MG_HOSTAPI unsigned mg_gfx_windows_generation(void);
+MG_HOSTAPI int mg_gfx_windows_gave_up(void);
+MG_HOSTAPI int mg_gfx_windows_check_recovery(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_present(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_gl(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_canvas(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
@@ -745,21 +814,31 @@ static int gfx_loss_pixel(const u32 *px, int x, int y, u32 want, const char *wha
 
 /*
  * The graphics processor's device lost under canvases that are in use, which
- * a phone does when its driver resets: the memory keeps what the last flush
- * put there, a canvas draws on in memory, a layer that was open is put on at
- * its restore with what was drawn into it after the loss, and a shader and a
- * bitmap made before the loss still draw. Last in a run: the loss is for good.
+ * a phone does when its driver resets, and made again (GfxHost.h, "A lost
+ * device"): the memory keeps what the last flush put there, a canvas whose
+ * layer was open draws on in memory and the layer is put on at its restore
+ * with what was drawn into it after the loss, and from its next call with no
+ * layer open the canvas is drawn on the new device, made at once at the first
+ * call after the loss; a shader and a bitmap made before the loss still draw.
+ * Then losses in a row, each soon after the device was made: the next device
+ * is made only after a wait that grows (1, 4, 16 units), and the fifth loss in
+ * a row gives the graphics processor up -- drawn in memory for good, a canvas
+ * made after it too. Last in a run: the loss is for good then.
  */
 static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
 {
     static const u32 two[2] = { 0xFF00FF00u, 0xFF00FF00u };
     static const float ends[2] = { 0, 1 };
-    static u32 px[32 * 32], picture[4 * 4], later[32 * 32];
+    static const unsigned waits[3] = { 1, 4, 16 };
+    static const char *const nth[3] = { "2nd", "3rd", "4th" };
+    enum { UNIT_MS = 40 };
+    static u32 px[32 * 32], picture[4 * 4], later[32 * 32], small[4 * 4];
     megler_gfx_paint p;
     megler_gfx_image image;
-    void *cv, *after, *shader;
+    void *cv, *after, *shader, *touch;
     float src[4] = { 0, 0, 4, 4 }, dst[4] = { 24, 24, 28, 28 }, corner[4] = { 28, 28, 32, 32 };
-    int failed = 0, i;
+    unsigned generation;
+    int failed = 0, i, waited_right = 1, made_right = 1;
     memset(&p, 0, sizeof(p));
     p.color = 0xFFFF0000u;
     p.miter_limit = 4;
@@ -774,7 +853,9 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     image.stride = 16;
     image.id = 0x7FFFFFF0u;
     image.version = 1;
-    printf("  the graphics processor's device lost under a canvas in use\n");
+    printf("  the graphics processor's device lost under a canvas in use, and made again\n");
+    /* (The waits in units of 40 ms, and the losses in a row counted from none: the check before this one lost the device too.) */
+    mg_gfx_windows_recovery_delays(UNIT_MS);
     cv = h->canvas_new(h->user, px, 32, 32, 128);
     if (!cv) {
         printf("  FAIL: no canvas\n");
@@ -788,6 +869,7 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     h->flush(h->user, cv);
     h->save_layer(h->user, cv, NULL, 255, MEGLER_GFX_BLEND_SRC_OVER);
     h->draw_rect(h->user, cv, 16, 16, 24, 24, &p, NULL);
+    generation = mg_gfx_windows_generation();
     mg_gfx_windows_lose_device();
     p.color = 0xFF0000FFu;
     h->draw_rect(h->user, cv, 16, 0, 32, 8, &p, NULL);
@@ -801,23 +883,55 @@ static int gfx_windows_loss(const megler_gfx_host *h, int *checks)
     failed += gfx_loss_pixel(px, 20, 4, 0xFF0000FFu, "what was drawn into the open layer after the loss");
     failed += gfx_loss_pixel(px, 20, 10, 0xFF00FF00u, "a shader made before the loss");
     failed += gfx_loss_pixel(px, 20, 30, 0xFFFFFFFFu, "the background");
+    if (mg_gfx_windows_generation() != generation + 1 || !mg_gfx_windows_on_gpu()) {
+        printf("  FAIL after the device was lost: no new device was made at the next call (devices %u, then %u)\n", generation, mg_gfx_windows_generation());
+        failed++;
+    }
     h->canvas_free(h->user, cv);
     h->shader_free(h->user, shader);
-    /* A canvas made after the loss draws in memory from the start. */
+    /* Losses in a row, each soon after its device was made: the next device only after its wait, which grows. */
+    touch = h->canvas_new(h->user, small, 4, 4, 16);
+    for (i = 0; touch && i < 3; i++) {
+        unsigned was = mg_gfx_windows_generation();
+        mg_gfx_windows_lose_device();
+        h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        if (mg_gfx_windows_generation() != was || mg_gfx_windows_on_gpu()) {
+            printf("  FAIL: the device lost the %s time in a row was made again before its wait of %u ms\n", nth[i], waits[i] * UNIT_MS);
+            waited_right = 0;
+        }
+        mg_sleep_ns((u64)(waits[i] * UNIT_MS + 60) * 1000000u);
+        h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        if (mg_gfx_windows_generation() != was + 1 || !mg_gfx_windows_on_gpu()) {
+            printf("  FAIL: the device lost the %s time in a row was not made again after its wait of %u ms\n", nth[i], waits[i] * UNIT_MS);
+            made_right = 0;
+        }
+    }
+    failed += !waited_right + !made_right + !touch;
+    /* The fifth in a row: given up, for good. */
+    generation = mg_gfx_windows_generation();
+    mg_gfx_windows_lose_device();
+    mg_sleep_ns((u64)(20 * UNIT_MS) * 1000000u);
+    if (touch) h->draw_color(h->user, touch, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+    if (!mg_gfx_windows_gave_up() || mg_gfx_windows_on_gpu() || mg_gfx_windows_generation() != generation) {
+        printf("  FAIL: the fifth loss in a row did not give the graphics processor up (devices %u, then %u)\n", generation, mg_gfx_windows_generation());
+        failed++;
+    }
+    if (touch) h->canvas_free(h->user, touch);
+    /* A canvas made after that draws in memory from the start. */
     after = h->canvas_new(h->user, later, 32, 32, 128);
     if (after) {
         h->draw_color(h->user, after, 0xFF102030u, MEGLER_GFX_BLEND_SRC);
         h->draw_rect(h->user, after, 8, 8, 16, 16, &p, NULL);
         h->flush(h->user, after);
-        failed += gfx_loss_pixel(later, 10, 10, 0xFF0000FFu, "a canvas made after the loss");
+        failed += gfx_loss_pixel(later, 10, 10, 0xFF0000FFu, "a canvas made after the graphics processor was given up");
         failed += gfx_loss_pixel(later, 2, 2, 0xFF102030u, "its background");
         h->canvas_free(h->user, after);
     } else {
-        printf("  FAIL: no canvas after the device was lost\n");
+        printf("  FAIL: no canvas after the graphics processor was given up\n");
         failed++;
     }
     h->bitmap_gone(h->user, image.id);
-    *checks += 9;
+    *checks += 13;
     return failed;
 }
 #endif
@@ -846,6 +960,7 @@ static int gfx_windows_mode(int argc, char **argv)
         failed += mg_gfx_windows_check_gl(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_video(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_texture_9_3(config.host, print_line, &checks);
+        failed += mg_gfx_windows_check_recovery(config.host, print_line, &checks);
         failed += gfx_windows_loss(config.host, &checks);
     } else if (config.host->present) {
         /* Drawn in memory there is no picture of the shell's own to show: the layer is told no, and flushes as before. */
@@ -937,7 +1052,9 @@ MG_HOSTAPI const megler_codec_host *mg_codec_windows_host(void);
 MG_HOSTAPI void mg_codec_windows_summary(char *out, size_t size);
 MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
+MG_HOSTAPI void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int *shown_width, int *shown_height);
 MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
+MG_HOSTAPI int mg_codec_windows_hung_check(char *out, size_t size, int *checks);
 MG_HOSTAPI const megler_media_host *mg_media_windows_host(void);
 
 /*
@@ -981,6 +1098,15 @@ static void media_sound_check(const char *dir, const char *file, int *checks, in
 }
 #endif
 
+#if defined(MG_CODEC_WINDOWS) && defined(MG_GFX_WINDOWS)
+/* The graphics processor's device taken as lost, each loss the first of a row, so that the next call makes a new one at once. */
+static void codec_lose_device(void)
+{
+    mg_gfx_windows_recovery_delays(1000);
+    mg_gfx_windows_lose_device();
+}
+#endif
+
 static int codec_windows_mode(int argc, char **argv)
 {
 #ifdef MG_CODEC_WINDOWS
@@ -1014,6 +1140,8 @@ static int codec_windows_mode(int argc, char **argv)
         if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_run(argv[2], mg_codec_windows_host(), gfx, NULL, NULL, &checks);
         else printf("  (no graphics processor to draw on here: pictures decoded on it are not tried)\n");
         if (argc >= 5 && mg_gfx_windows_on_gpu()) failed += mg_codec_speed_run(argv[4], mg_codec_windows_host(), NULL, NULL, &checks);
+        /* And its device lost and made again under the decoders (GfxHost.h, "A lost device"): last, as the losses change the device. */
+        if (mg_gfx_windows_on_gpu()) failed += mg_codec_gpu_lost_run(argv[2], mg_codec_windows_host(), gfx, codec_lose_device, NULL, NULL, &checks);
     }
 #endif
     /* A decoder that does not come back from a call (the phone's HEVCVideoExtension did not, from its first sample): the
@@ -1029,10 +1157,41 @@ static int codec_windows_mode(int argc, char **argv)
         printf("  FAIL: a call that does not return in time was not given up on as it should be\n");
     }
     {
+        /* How much of a picture is shown where its decoder said no size (the Elite x3's H.265 on the graphics processor): the
+           app's configured size where the texture is that padded to the decoder's blocks, else all of it. TikTok Lite configures
+           720x1280 for every clip, and a landscape one's 1024x576 was cut to 720x576. */
+        static const int cases[][6] = {
+            {720, 1280, 1024, 576, 1024, 576}, /* landscape clip, portrait format: all of it */
+            {720, 1280, 1280, 720, 1280, 720}, /* the same size turned */
+            {540, 960, 544, 960, 540, 960},    /* a texture padded to the blocks: the asked size */
+            {720, 1280, 576, 1024, 576, 1024}, /* a smaller clip than asked */
+            {0, 0, 576, 1024, 576, 1024},      /* no size asked */
+            {720, 1280, 720, 1280, 720, 1280},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            const int *c = cases[i];
+            int w = 0, h = 0;
+            mg_codec_windows_shown_size(c[0], c[1], c[2], c[3], &w, &h);
+            checks++;
+            if (w != c[4] || h != c[5]) {
+                failed++;
+                printf("  FAIL: pictures of %dx%d, %dx%d asked: %dx%d shown, not %dx%d\n", c[2], c[3], c[0], c[1], w, h, c[4], c[5]);
+            }
+        }
+        printf("  pictures of a size their decoder does not say are shown whole unless the app's size is theirs padded\n");
+    }
+    {
         /* How large and how fast pictures may be: for classes of phone this PC is not, and this PC's own (CodecHost::decideLimits). */
         static char said[4096];
         failed += mg_codec_windows_limits_check(said, sizeof(said), &checks);
         printf("%s", said);
+    }
+    {
+        /* Decoders that did not return from a call: marked, then passed over or tried again by the runs of this Megler and the
+           next (codec-hung.txt). The Elite x3's H.265 decoder, held by a hung graphics processor, was passed over for good. */
+        static char said[2048];
+        failed += mg_codec_windows_hung_check(said, sizeof(said), &checks);
+        printf("  %s", said);
     }
     printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
@@ -2186,6 +2345,20 @@ MEGLER_API int mg_tests_main(int argc, char **argv)
 int main(int argc, char **argv)
 #endif
 {
+#if defined(__QNXNTO__)
+    /* (Run over SSH into a file under a watchdog: a line at a time, so the log ends where the run stopped.) */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
+#if defined(__APPLE__) && defined(__arm__)
+    /* (Android's floating point on the main thread, as the shell's calls have it: no flushing of denormals, NaNs as they
+       are -- iOS starts a thread with FPSCR's FZ and DN set. mg_ios_asm.S, mg_call_aligned.) */
+    {
+        unsigned fpscr;
+        __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+        fpscr &= ~0x03000000u;
+        __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
+    }
+#endif
     /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone. Its function
        is among the guest code's tests, which a build without guest code -- the Windows tests' -- does not have.) */
 #if MG_GUEST_CODE
@@ -2251,6 +2424,11 @@ int main(int argc, char **argv)
         megler_free(bytes);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "--xaac")) {
+        int checks = 0, failed = mg_codec_xaac_run(argv[2], NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
     if (argc >= 4 && !strcmp(argv[1], "--bundles")) {
         /* The scratch folder is the data folder too: a bundle's expansion files go into the app's storage under it. */
         megler_config config;
@@ -2275,6 +2453,7 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 4 && !strcmp(argv[1], "--sqlite-hold")) return mg_tests_sqlite_hold(argv[2], argv[3]);
+    if (argc >= 3 && !strcmp(argv[1], "--ipc-serve")) return mg_tests_ipc_serve(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--adbd"))
         return mg_adbd_serve(argv[2], argc >= 4 ? atoi(argv[3]) : 5555, !(argc >= 5 && !strcmp(argv[4], "refuse")));
     if (argc >= 3 && !strcmp(argv[1], "--adbd-tests")) {
@@ -2290,6 +2469,8 @@ int main(int argc, char **argv)
     }
 #if MG_GUEST_CODE
     if (argc >= 4 && !strcmp(argv[1], "--load")) return load_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "--art")) return mg_art_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "--dex2oat")) return mg_dex2oat_mode(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "--run")) {
         megler_config config;
         memset(&config, 0, sizeof(config));

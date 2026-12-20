@@ -739,7 +739,7 @@ static void patch_range(mg_lib *lib, u8 *lo, u8 *hi, bool have, u32 where, u32 o
     for (; p + 4 <= hi; p += 4) {
         u32 w = mg_rd32(p);
         if (vx && mg_x18_maybe(w)) mg_x18_see(vx, (u32)(p - lib->base), w, (u32)(lo - lib->base), (u32)(hi - lib->base));
-        if (writes_x18(w) && !mg_patch_in_data(lib, (mg_addr)(p - lib->base))) {
+        if (x18_first && writes_x18(w) && !mg_patch_in_data(lib, (mg_addr)(p - lib->base))) {
             if (!*x18_first) *x18_first = (mg_addr)(p - lib->base);
             lib->stats.x18_writes++;
         }
@@ -796,16 +796,19 @@ void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     trap = g_trap_svc > 0;
     if (!have) mg_err("ld: %s: the host has no place for the guest's thread pointer; its reads are left as they are", lib->name);
+    /* The x64 translator owns the guest's x18. Native Windows ARM64 uses it for the TEB. */
+    const bool guest_x18 = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
+    mg_addr *const x18_site = guest_x18 ? NULL : &x18_first;
     /* The instructions that name x18, found by the walk as it goes (arm64/mg_x18_arm64.c): rewritten after, where some write it. */
-    vx18 = have ? mg_x18_begin(lib) : NULL;
+    vx18 = have && !guest_x18 ? mg_x18_begin(lib) : NULL;
     if (!lib->ncode) {
-        patch_range(lib, seg, seg + size, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed, vx18);
+        patch_range(lib, seg, seg + size, have, where, offset, trap, &svc, &failed, x18_site, &ctr_failed, vx18);
     } else {
         for (k = 0; k < lib->ncode; k++) {
             u8 *lo = lib->base + lib->code[k][0], *hi = lib->base + lib->code[k][1];
             if (lo < seg) lo = seg;
             if (hi > seg + size) hi = seg + size;
-            if (lo < hi) patch_range(lib, lo, hi, have, where, offset, trap, &svc, &failed, &x18_first, &ctr_failed, vx18);
+            if (lo < hi) patch_range(lib, lo, hi, have, where, offset, trap, &svc, &failed, x18_site, &ctr_failed, vx18);
         }
     }
     rewrite = vx18 && mg_x18_writes(vx18) > 0;

@@ -32,7 +32,13 @@
 #              expandedResources: a game's share of the processor and the
 #              graphics processor). Its objects
 #              in build/appx-xbox-x64; the package
-#              Megler_<version>_Xbox_x64.appx (docs/RELEASES.md).
+#              Megler_<version>_Xbox_x64.appx (docs/RELEASES.md). Its identity
+#              and publisher are Megler's own, as on every other Windows.
+#              MEGLER_XBOX_EDGE_IDENTITY=1 (with --xbox, for one's own builds
+#              alone, never a release's: docs/XBOX.md, "Mouse support") gives
+#              it Microsoft Edge's identity and Microsoft's publisher instead,
+#              objects in obj-edge, the package Megler_<version>_Xbox-Edge_x64.appx
+#              and its certificate Megler-Xbox-Edge.cer.
 #   --auto MODES  an unattended on-device run at start-up (app/Megler/auto,
 #              tools/phone.py auto): `probe` runs megler_probe, `selftest` runs
 #              megler_selftest, or `probe,selftest`; `gfx` draws the scenes of
@@ -74,6 +80,8 @@
 #              tools/build-framework.sh builds in the folder `android`): what
 #              a phone needs to show a Java app's picture. The library offers
 #              to add them while it is empty, as it offers the demo.
+#   Xbox: build/gapps/x86_64/GApps-x64-core.zip where it is there and no --bitgapps is given (Visual Studio's Xbox
+#              configuration passes none); the release's build gives --bitgapps.
 #   --bitgapps ZIP  include the GMS, GSF and Play Store APKs from a locally
 #              supplied BiTGApps archive in bitgapps/; implies --java. The
 #              archive and its extracted APKs are not stored in the repository.
@@ -95,6 +103,17 @@
 #   --microg APK  with --bitgapps: microG's Google Play services, as
 #              bitgapps/MicroGGmsCore.apk, which the library publishes for
 #              the apps set to microG (Settings, Google Services).
+#   --capability NAME  a restricted capability more in the package's
+#              manifest (rescap:Capability), for a test package: a phone's
+#              legacy ID_CAP_* capability spelt with its first letter in
+#              lower case (id_CAP_AUDIO_INTERNAL), which the schema's
+#              camel-case pattern takes and which names the same capability
+#              SID (DeriveCapabilitySidsFromName upper-cases the name). Not
+#              in a release: whether a phone's deployment refuses a package
+#              that asks for what its SecurityManager does not grant is not
+#              known. Again for more than one. The apps' own packages keep
+#              it (core/src/appx/mg_appx_manifest.c keeps a capability it
+#              does not know).
 #   --clean    recompile everything
 #   --no-pack  stop after staging (no makeappx, no signing)
 #
@@ -141,6 +160,10 @@
 #                          nothing is chosen. "mesa": Mesa where nothing is chosen
 #                          (gles-default.txt), and no package without it; "angle":
 #                          ANGLE alone, no Mesa (some 20 MB less, no Graphics setting)
+#   MEGLER_MESA_XBOX    a folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only): Mesa D3D12 goes into the
+#                          package only when this names one -- prebuilt binaries, never in a release's package
+#   MEGLER_ARM64_RUNTIME_DLL  the ARM64 translator's DLL (tools/arm64-translation, x64 Desktop and Xbox): it, the ARM64
+#                          core and its Android root go into the package only when this names one -- never in a release's
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -150,6 +173,13 @@
 #   MEGLER_GECKO        gecko-w10m's checkout, for its packaging scripts
 #                          (../gecko-w10m)
 #   MEGLER_LLVM         LLVM bin, for lld-link (C:/Program Files/LLVM/bin)
+#   MEGLER_INTEGRITY_TOOLS  1: the integrity tools in the package, for one's own build -- never a release's
+#                          (docs/DROIDGUARD-PROGRESS.md): the Play Integrity device profile (the framework's
+#                          IntegrityProfile, the core's megler_set_integrity_profile, Settings' Play Integrity section,
+#                          the templates of profiles/pif) and the external-keybox attestation (KeyboxAttestation).
+#                          Unset (or 0): none of them, which the build says in a line of its own
+#   MEGLER_XBOX_EDGE_IDENTITY  1 with --xbox: Microsoft Edge's identity and Microsoft's publisher (docs/XBOX.md); never a
+#                       release's package. MEGLER_PFX must then name a certificate of that publisher (made where it is not)
 #   MEGLER_PFX          the certificate to sign with, and
 #   MEGLER_PFX_PASSWORD its password (see "sign" below for the defaults)
 set -euo pipefail
@@ -175,6 +205,7 @@ BITGAPPS=""
 GMS_APK=""
 PLAY_STORE_APK=""
 MICROG_APK=""
+EXTRA_CAPS=()
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -212,6 +243,8 @@ while [ $# -gt 0 ]; do
     --gms=*) GMS_APK="${arg#--gms=}" ;;
     --play-store) [ $# -gt 0 ] || { echo "--play-store needs an APK path" >&2; exit 2; }; PLAY_STORE_APK="$1"; shift ;;
     --play-store=*) PLAY_STORE_APK="${arg#--play-store=}" ;;
+    --capability) [ $# -gt 0 ] || { echo "--capability needs a name" >&2; exit 2; }; EXTRA_CAPS+=("$1"); shift ;;
+    --capability=*) EXTRA_CAPS+=("${arg#--capability=}") ;;
     --clean) CLEAN=1 ;;
     --no-pack) PACK=0 ;;
     -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
@@ -220,6 +253,34 @@ while [ $# -gt 0 ]; do
 done
 # (An Xbox is an x64 machine: its Megler is x64's, with all else that x64's takes.)
 if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; exit 2; fi
+# Microsoft Edge's identity on an Xbox (docs/XBOX.md, "Mouse support"): asked for, never by default.
+EDGE=0
+case "${MEGLER_XBOX_EDGE_IDENTITY:-0}" in
+  0|"") ;;
+  1) EDGE=1 ;;
+  *) echo "MEGLER_XBOX_EDGE_IDENTITY is 1 or nothing, not \"$MEGLER_XBOX_EDGE_IDENTITY\"" >&2; exit 2 ;;
+esac
+if [ "$EDGE" = 1 ]; then
+  [ "$XBOX" = 1 ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1 goes with x64 --xbox" >&2; exit 2; }
+  [ -n "${MEGLER_PFX:-}" ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1: set MEGLER_PFX to the certificate of its publisher (made there if it is not; never app/Megler/Megler.pfx): docs/XBOX.md" >&2; exit 2; }
+  case "$(cygpath -u "$MEGLER_PFX")" in */app/Megler/Megler.pfx) echo "MEGLER_XBOX_EDGE_IDENTITY=1: MEGLER_PFX is Megler's own certificate, whose publisher is not this package's" >&2; exit 2 ;; esac
+  echo "    MEGLER_XBOX_EDGE_IDENTITY=1: Microsoft Edge's identity and Microsoft's publisher -- a package for one's own Xbox, never a release's"
+fi
+# The integrity tools: only when asked for, never by default (tools/build-framework.sh and tools/build-desktop.sh read the
+# same variable; the core and the shell are compiled with MEGLER_INTEGRITY_TOOLS=1 for them).
+INTEGRITY=0
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) INTEGRITY=1 ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
+ARM64_RUNTIME_DLL=""
+if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
+  [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
+  ARM64_RUNTIME_DLL="$(cygpath -u "$MEGLER_ARM64_RUNTIME_DLL")"
+  [ -f "$ARM64_RUNTIME_DLL" ] || { echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL" >&2; exit 2; }
+fi
+# (Only when asked for: a DLL left in build/arm64-probe by an earlier build is not taken into a package of its own accord.)
 AUTO_MODES=""
 [ "$AUTO_PROBE" = 1 ] && AUTO_MODES="probe"
 [ "$AUTO_SELFTEST" = 1 ] && AUTO_MODES="${AUTO_MODES:+$AUTO_MODES,}selftest"
@@ -236,8 +297,17 @@ if [ "$AUTO_JAVA" = 1 ] && { [ "$AUTO_SELFTEST" = 1 ] || [ "$AUTO_PLAY" = 1 ]; }
 if [ "$AUTO_JAVA" = 1 ]; then JAVA=1; fi
 # (Windows RT's tablets are 32-bit ARM; the desktop packages of the other processors are Windows.Universal already.)
 if [ "$RT" = 1 ] && [ "$ARCH" != arm ]; then echo "--rt goes with arm: desktop Windows on 32-bit ARM" >&2; exit 2; fi
+# For the Xbox, the local Google Play APKs where they are there and no archive was passed (Visual Studio's Xbox build).
+if [ "$XBOX" = 1 ] && [ -z "$BITGAPPS" ] && [ -f "$ROOT/build/gapps/x86_64/GApps-x64-core.zip" ]; then
+  BITGAPPS="$ROOT/build/gapps/x86_64/GApps-x64-core.zip"
+  echo "    Google's apps from $BITGAPPS (no --bitgapps given)"
+fi
 if [ -n "$BITGAPPS" ]; then
   [ -f "$BITGAPPS" ] || { echo "--bitgapps archive not found: $BITGAPPS" >&2; exit 2; }
+  if [ ! -s "$ROOT/build/sqlite/sqlite3.c" ] || [ ! -s "$ROOT/build/sqlite/sqlite3.h" ]; then
+    echo "Google Play requires SQLite. Run tools/sqlite-fetch.sh before building." >&2
+    exit 2
+  fi
   JAVA=1
 fi
 for apk in "$GMS_APK" "$PLAY_STORE_APK" "$MICROG_APK"; do
@@ -300,10 +370,23 @@ export VSLANG=1033
 # msys2 would rewrite /switches as paths; every path below goes through cygpath.
 export MSYS2_ARG_CONV_EXCL="*"
 
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  ARM64_LAUNCH_ABI=$(awk '$1 == "#define" && $2 == "MEGLER_ARM64_LAUNCH_ABI" { print $3 }' "$ROOT/core/include/megler_arm64_runtime.h")
+  if ! "$VC/bin/Hostx64/x64/dumpbin.exe" /nologo /exports "$(w "$ARM64_RUNTIME_DLL")" |
+       awk -v entry="megler_arm64_execute_v$ARM64_LAUNCH_ABI" '{ sub(/\r$/, ""); if ($4 == entry) found = 1 } END { exit !found }'; then
+    echo "ARM64 runtime DLL does not export the launch ABI $ARM64_LAUNCH_ABI: $ARM64_RUNTIME_DLL" >&2
+    echo "Rebuild the megler-arm64-runtime target in Release and point MEGLER_ARM64_RUNTIME_DLL at the new DLL." >&2
+    exit 1
+  fi
+fi
+
 BUILD="$ROOT/build/appx-$ARCH"
 # (The Xbox's in a folder of its own: its shell is compiled with MEGLER_XBOX, and has the portal's client.)
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
+if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
+# (Edge's identity is compiled into the shell and the core's appx half: objects of their own, never mixed with Megler's.)
+[ "$EDGE" = 1 ] && OBJ="$BUILD/obj-edge"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"
 [ "$CLEAN" = 1 ] && rm -rf "$OBJ"
@@ -366,12 +449,21 @@ compile_group() {
   echo "    $(basename "$objdir"): ${#stale[@]} compiled"
 }
 
+# (tools/build-desktop.sh's folders: the Xbox's core is one of its own, with the Xbox's presentation compiled in.)
+DESKTOP_OUT="$ROOT/build/desktop-$ARCH"
+ARM64_CORE_OUT="$ROOT/build/desktop-arm64"
+[ "$XBOX" = 1 ] && DESKTOP_OUT="$ROOT/build/desktop-xbox-$ARCH" && ARM64_CORE_OUT="$ROOT/build/desktop-xbox-arm64"
 if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
-  bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
-  [ -f "$ROOT/build/desktop-$ARCH/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
+  MEGLER_APPX_XBOX="$XBOX" MEGLER_XBOX_EDGE_IDENTITY="$EDGE" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
+  [ -f "$DESKTOP_OUT/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    echo "=== ARM64 core for translation ==="
+    MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" arm64 core | sed 's/^/    /'
+    [ -f "$ARM64_CORE_OUT/app/megler-core.so" ] || { echo "the ARM64 core's ELF was not built" >&2; exit 1; }
+  fi
 else
 echo "=== zlib ==="
 ZLIB="$ROOT/core/third_party/zlib"
@@ -383,7 +475,7 @@ CORE="$ROOT/core/src"
 TESTS="$ROOT/core/tests"
 # One newest-header time for the core and its tests: they include each other
 # (mg_diag.c the tests' header, the tests the core's).
-CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h')"
+CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h' '*.inc')"
 CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 [ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 # SQLite is compiled into the core where its amalgamation is (build/sqlite/sqlite3.c: tools/sqlite-fetch.sh fetches it;
@@ -404,12 +496,14 @@ if [ -f "$ROOT/build/webp/src/dec/webp_dec.c" ] && [ -f "$ROOT/build/webp/src/we
 else
   echo "    WITHOUT the WebP decoder: no build/webp/src (tools/webp-fetch.sh)"
 fi
+# The integrity tools' half in the core (megler_set_integrity_profile, core/src/run/mg_run.c) and the tests that know of them.
+[ "$INTEGRITY" = 1 ] && CORE_FLAGS+=(/DMEGLER_INTEGRITY_TOOLS=1)
 # The Dalvik runtime's generated sources and its tests' DEX files, before anything is compiled.
 SQLITE_FEATURE=0
 WEBP_FEATURE=0
 [[ " ${CORE_FLAGS[*]} " == *" /DMG_HAVE_SQLITE=1 "* ]] && SQLITE_FEATURE=1
 [[ " ${CORE_FLAGS[*]} " == *" /DMG_HAVE_WEBP=1 "* ]] && WEBP_FEATURE=1
-python "$(w "$ROOT/tools/invalidate-core-features.py")" "$(w "$ROOT")" "$(w "$OBJ")" "$SQLITE_FEATURE" "$WEBP_FEATURE"
+python "$(w "$ROOT/tools/invalidate-core-features.py")" "$(w "$ROOT")" "$(w "$OBJ")" "$SQLITE_FEATURE" "$WEBP_FEATURE" "$INTEGRITY"
 bash "$ROOT/tools/build-dvm-fixtures.sh"
 mapfile -t CORE_DIRS < <(find "$CORE" -type f -name '*.c' -printf '%h\n' | sort -u)
 for dir in "${CORE_DIRS[@]}"; do
@@ -453,9 +547,14 @@ SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/
 # Device Portal, shell/AppPackage.cpp.)
 [ "$DESKTOP" = 1 ] && SHELL_FLAGS+=(/DMG_ELF_HOST=1)
 [ "$XBOX" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX=1)
+[ "$EDGE" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX_EDGE_IDENTITY=1)
+# (Settings' Play Integrity section, ui/SettingsScreen.cpp: the integrity tools'. The precompiled header is made with the
+# flags it is used with, so a change of the flag makes it, and with it the whole shell, again.)
+[ "$INTEGRITY" = 1 ] && SHELL_FLAGS+=(/DMEGLER_INTEGRITY_TOOLS=1)
 mkdir -p "$OBJ/shell"
+[ "$(cat "$OBJ/shell/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] || { rm -f "$OBJ/shell/pch.pch"; echo "$INTEGRITY" > "$OBJ/shell/integrity-tools"; }
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
-MEGLER_H="$(stat -c %Y "$ROOT/core/include/megler.h")"
+MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
 [ "$MEGLER_H" -gt "$SHELL_HEADERS" ] && SHELL_HEADERS="$MEGLER_H"
 if [ ! -f "$OBJ/shell/pch.pch" ] || [ "$APP/pch.h" -nt "$OBJ/shell/pch.pch" ]; then
   rm -f "$OBJ/shell/pch.pch"
@@ -475,13 +574,17 @@ compile_group "$OBJ/shell" "$SHELL_HEADERS" "${SHELL_FLAGS[@]}" /Yu"pch.h" -- "$
 # A Java app's drawing (player/GfxHost.cpp: Direct2D, DirectWrite, WIC) is plain COM with no WinRT in it and is also
 # built into the core's test program on a PC (tools/build-tests.sh win): the one shell file compiled without the
 # precompiled header, so that it cannot come to lean on what that brings in.
-compile_group "$OBJ/gfx" "$SHELL_HEADERS" "${CXX[@]}" $CXXSTD /W3 "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" -- "$APP/player/GfxHost.cpp"
+# (The Xbox's with MEGLER_XBOX as the rest of its shell: GfxHost.h's window callbacks are the Xbox's there,
+# core/include/megler_graphics_config.h.)
+GFX_XBOX=()
+[ "$XBOX" = 1 ] && GFX_XBOX=(/DMEGLER_XBOX=1)
+compile_group "$OBJ/gfx" "$SHELL_HEADERS" "${CXX[@]}" $CXXSTD /W3 "${GFX_XBOX[@]}" "/I$(w "$APP")" "/I$(w "$ROOT/core/include")" -- "$APP/player/GfxHost.cpp"
 
 # MARK: Link
 
 echo "=== link Megler.exe ==="
 if [ "$DESKTOP" = 1 ]; then
-  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" "$ROOT/build/desktop-$ARCH/app/coff" -name '*.obj' | sort)
+  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" "$DESKTOP_OUT/app/coff" -name '*.obj' | sort)
 else
   mapfile -t OBJS < <(find "$OBJ/zlib" "$OBJ/core" "$OBJ/tests" "$OBJ/shell" "$OBJ/gfx" -name '*.obj' | sort)
 fi
@@ -502,7 +605,10 @@ rm -rf "$BUILD/link" && mkdir -p "$BUILD/link"
 # MediaCodec, player/CodecHost.cpp), and Direct2D's
 # d2d1.dll and DirectWrite's dwrite.dll (a Java app's drawing;
 # player/GfxHost.cpp, which reaches WIC through CoCreateInstance and so names
-# no third DLL). No /guard:cf: nothing here is built with it,
+# no third DLL), and MMDevAPI.dll (Windows' volume, player/WindowsVolume.cpp,
+# ActivateAudioInterfaceAsync: in a phone's System32 too -- the Lumia 650's
+# 10586 image has it and exports that -- but not asked for at launch all the
+# same, and its failure to load caught). No /guard:cf: nothing here is built with it,
 # and gecko-w10m found the guard's tables wrong for Thumb on these phones.
 # The interpreter's loop first in the program's code: its speed moves by up to two thirds when unrelated code before it
 # shifts the loop's head across a fetch window (docs/JAVA.md, the interpreter's speed). Pinned, a change elsewhere in the
@@ -526,7 +632,7 @@ for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rs
   /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
   /DELAYLOAD:oleaut32.dll /DELAYLOAD:xaudio2_9.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll \
-  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll delayimp.lib \
+  /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:mmdevapi.dll delayimp.lib \
   /NODEFAULTLIB:kernel32.lib /NODEFAULTLIB:user32.lib /NODEFAULTLIB:advapi32.lib /NODEFAULTLIB:ole32.lib \
   /NODEFAULTLIB:oleaut32.lib /NODEFAULTLIB:shell32.lib /NODEFAULTLIB:gdi32.lib /NODEFAULTLIB:uuid.lib \
   /NODEFAULTLIB:runtimeobject.lib
@@ -590,6 +696,23 @@ sed -e "/<Identity/,/\/>/ s/Version=\"[0-9.]*\"/Version=\"$VERSION\"/" \
     -e "/<Identity/,/\/>/ s/ProcessorArchitecture=\"[a-z0-9]*\"/ProcessorArchitecture=\"$PKGARCH\"/" \
     "$APP/Package.appxmanifest" > "$STAGE/AppxManifest.xml"
 grep -q "Version=\"$VERSION\"" "$STAGE/AppxManifest.xml" || { echo "couldn't set the version in the manifest" >&2; exit 1; }
+# --capability: each one a rescap:Capability more, before the first DeviceCapability, as the schema orders them (a name of
+# the restricted capabilities' pattern only: [a-z][-_.A-Za-z0-9]+).
+for cap in ${EXTRA_CAPS[@]+"${EXTRA_CAPS[@]}"}; do
+  [[ "$cap" =~ ^[a-z][-_.A-Za-z0-9]{2,127}$ ]] || { echo "--capability $cap: not a restricted capability's name ([a-z][-_.A-Za-z0-9]+)" >&2; exit 2; }
+  python - "$(w "$STAGE/AppxManifest.xml")" "$cap" <<'PY' || { echo "--capability $cap could not be put in the manifest" >&2; exit 1; }
+import sys
+path, cap = sys.argv[1], sys.argv[2]
+xml = open(path, 'rb').read().decode('utf-8')
+at = xml.find('<DeviceCapability')
+if at < 0: at = xml.find('</Capabilities>')
+if at < 0: sys.exit(1)
+line = xml.rfind('\n', 0, at) + 1
+xml = xml[:line] + '    <rescap:Capability Name="' + cap + '" />\n' + xml[line:]
+open(path, 'wb').write(xml.encode('utf-8'))
+PY
+  echo "    the manifest asks for the restricted capability $cap too (--capability: a test package)"
+done
 # The Xbox's manifest: Megler's, for the device family Windows.Xbox alone (the console's Windows of 2020 and later, which every
 # Xbox in Developer Mode has: Developer Mode keeps it up to date; and not a PC, whose package is the plain x64 one), without
 # the capabilities of a phone's text messages and call history, which an Xbox has not got, and with expandedResources, which
@@ -597,13 +720,20 @@ grep -q "Version=\"$VERSION\"" "$STAGE/AppxManifest.xml" || { echo "couldn't set
 # packages, made from this manifest on the console, keep it: core/src/appx/mg_appx_manifest.c keeps a capability it does
 # not know).
 if [ "$XBOX" = 1 ]; then
-  python - "$(w "$STAGE/AppxManifest.xml")" <<'PY' || { echo "the Xbox's manifest could not be made" >&2; exit 1; }
+  python - "$(w "$STAGE/AppxManifest.xml")" "$EDGE" <<'PY' || { echo "the Xbox's manifest could not be made" >&2; exit 1; }
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
+# Megler's own identity and publisher, as every other package has them; Microsoft Edge's and Microsoft's only when asked
+# for (MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md): an Xbox gives a mouse's input to Edge alone.
+if sys.argv[2] == "1":
+    text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
+    assert n == 1, "Xbox package identity"
+    text, n = re.subn(r'(<Identity\b[^>]*?\sPublisher=")[^"]*"', r'\g<1>CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"', text)
+    assert n == 1, "Xbox package publisher"
 families = re.findall(r'^[ \t]*<TargetDeviceFamily [^>]*/>\r?\n', text, re.M)
 assert families, "no TargetDeviceFamily"
-text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
+text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
 for extra in families[1:]:
     text = text.replace(extra, "", 1)
 text = text.replace("<!-- Windows 10 Mobile 1703 (Creators Update) and later. -->",
@@ -622,7 +752,12 @@ import xml.etree.ElementTree
 xml.etree.ElementTree.fromstring(text.encode("utf-8"))
 open(path, "w", encoding="utf-8", newline="").write(text)
 PY
-  grep -q 'Name="Windows.Xbox"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Xbox" >&2; exit 1; }
+  grep -q 'Name="Windows.Universal"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Universal" >&2; exit 1; }
+  if [ "$EDGE" = 1 ]; then
+    grep -q 'Name="Microsoft.MicrosoftEdge.Megler"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has not Edge's identity" >&2; exit 1; }
+  elif grep -q 'MicrosoftEdge\|Microsoft Corporation' "$STAGE/AppxManifest.xml"; then
+    echo "the Xbox's manifest has Microsoft's identity without MEGLER_XBOX_EDGE_IDENTITY=1" >&2; exit 1
+  fi
 fi
 if [ "$RT" = 1 ]; then
   # Desktop Windows 10 on 32-bit ARM is build 15035 (docs/RT.md), whose deployment engine refuses a package none of whose
@@ -649,6 +784,8 @@ echo "=== stage: version $VERSION ($PKGARCH$([ "$RT" = 1 ] && echo ", Windows.De
 case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
 # (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
 [ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
+# (Edge's identity: a name of its own, so that no Megler takes it for the release's Xbox package, nor the other way round.)
+[ "$EDGE" = 1 ] && ARCHNAME="Xbox-Edge_$ARCH"
 # (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
 [ "$RT" = 1 ] && ARCHNAME=RT_ARM
 # The map of this very build, to put names to addresses in a log, and what it was built as: one for each package of a
@@ -662,8 +799,13 @@ echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
 cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
-  cp "$ROOT/build/desktop-$ARCH/app/megler-core.so" "$STAGE/"
+  cp "$DESKTOP_OUT/app/megler-core.so" "$STAGE/"
   echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
+fi
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
+  cp "$ARM64_CORE_OUT/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
 fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).
 ANDROID_ROOT="$ROOT/build/android9/root"
@@ -678,6 +820,15 @@ for f in Roboto-Regular.ttf Roboto-Medium.ttf Roboto-Bold.ttf DroidSansMono.ttf;
   elif [ -f "$ROOT/build/android9/system/fonts/$f" ]; then cp "$ROOT/build/android9/system/fonts/$f" "$STAGE/fonts/"; fi
 done
 echo "    fonts: $(ls "$STAGE/fonts" | tr '\n' ' ')"
+
+# PlayIntegrityFork device-profile templates (profiles/pif): carried in the package so one can be copied into a client's data
+# folder as pif.json, which megler.IntegrityProfile reads there (profiles/pif/README.md). Device identity only -- enough for
+# BASIC, no keybox. Harmless if the folder is absent. Only with the integrity tools (MEGLER_INTEGRITY_TOOLS=1), whose line
+# below names them.
+if [ "$INTEGRITY" = 1 ] && [ -d "$ROOT/profiles/pif" ]; then
+  mkdir -p "$STAGE/profiles/pif"
+  cp "$ROOT/profiles/pif/"* "$STAGE/profiles/pif/"
+fi
 
 # The self-test's guest libraries: megler_selftest loads them from
 # <package>/selftest (core/src/mg_diag.c).
@@ -734,7 +885,38 @@ if [ "$LIBCORE" = 1 ]; then
   # The Android root, where megler_run looks for it (core/src/drivers/mg_java.c) and the runtime's tests do (core/tests/mg_tests.c).
   bash "$ROOT/tools/dvm-android-root.sh" --abi "$ABI" > /dev/null
   cp -r "$ANDROID_ROOT" "$STAGE/android"
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    bash "$ROOT/tools/dvm-android-root.sh" --abi arm64-v8a > /dev/null
+    cp -r "$ROOT/build/android9/root-arm64-v8a" "$STAGE/android-arm64"
+  fi
   echo "    android: Android 9's libcore$([ -f "$STAGE/android/framework/megler-framework.dex" ] && echo " and the Java framework"), $(find "$STAGE/android" -type f | wc -l) files, $(du -sk "$STAGE/android" | cut -f1) KB"
+fi
+# The integrity tools, in one line, and the package's framework checked against the flag: a framework built the other way
+# (build/framework, tools/build-framework.sh, or an Android root that took another checkout's) is refused, not packed.
+INTEGRITY_FW=""
+if ls "$STAGE"/android*/framework/megler-framework*.dex > /dev/null 2>&1; then
+  INTEGRITY_FW=0
+  if grep -a -q -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$STAGE"/android*/framework/megler-framework*.dex; then INTEGRITY_FW=1; fi
+  if [ "$INTEGRITY_FW" != "$INTEGRITY" ]; then
+    if [ "$INTEGRITY" = 1 ]; then echo "MEGLER_INTEGRITY_TOOLS=1, but the package's framework is without the integrity tools: MEGLER_INTEGRITY_TOOLS=1 tools/build-framework.sh, or build with --java" >&2
+    else echo "the package's framework has the integrity tools (built with MEGLER_INTEGRITY_TOOLS=1), which this build is without: tools/build-framework.sh, or build with --java" >&2; fi
+    exit 1
+  fi
+fi
+# (ART's odex of the framework, tools/android9-art-image.sh's, from build/android9/image/oat: its vdex holds the DEX files it
+# was made from. One made from a framework with the tools is not this package's framework, which ART would run without it
+# all the same (the vdex's checksums differ), and a build without the tools carries none of their code: it is left out.)
+for oat in "$STAGE"/android*/framework/oat; do
+  [ "$INTEGRITY" = 0 ] && [ -d "$oat" ] || continue
+  if grep -a -q -r -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$oat"; then
+    rm -rf "$oat"
+    echo "    WARNING: the framework's odex (build/android9/image/oat) was made from a framework with the integrity tools, not this package's: left out (${oat#$STAGE/}); tools/android9-art-image.sh after tools/build-framework.sh makes this one's" >&2
+  fi
+done
+if [ "$INTEGRITY" = 1 ]; then
+  echo "    integrity tools: IN the package (MEGLER_INTEGRITY_TOOLS=1, one's own build, never a release's): Settings' Play Integrity$([ "$INTEGRITY_FW" = 1 ] && echo ", the framework's IntegrityProfile and KeyboxAttestation"), profiles/pif: $(ls "$STAGE/profiles/pif" 2> /dev/null | tr '\n' ' ')"
+else
+  echo "    integrity tools: not in the package (no Play Integrity device profile, no keybox attestation, no profiles/pif; MEGLER_INTEGRITY_TOOLS=1 has them)"
 fi
 # What the auto run `codec` decodes (app/Megler/auto/AutoRun.cpp): the data app's streams, and streams to time the
 # decoders by, made here with ffmpeg (they are not in the repository: 4 MB) -- without Python or ffmpeg, only the first.
@@ -1015,6 +1197,43 @@ stage_mesa() {
   cp "$ROOT/drivers/mesa-arm32/LICENSES/"* "$STAGE/mesa-licenses/"
   echo "    Mesa (freedreno, D3DKMT) from $mesa: libEGL_mesa.dll, libGLESv2_mesa.dll, libgallium_wgl.dll ($(stat -c %s "$STAGE/libgallium_wgl.dll") bytes), beside ANGLE; its licences in mesa-licenses\\ ($(ls "$STAGE/mesa-licenses" | tr '\n' ' '))"
 }
+# Keep the Gallium D3D12 EGL and GLES names distinct from ANGLE.
+stage_mesa_xbox() {
+  local mesa="$1" dll details need
+  local readobj="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}/llvm-readobj.exe"
+  local -a files=(libEGL.dll libGLESv2.dll libgallium_wgl.dll)
+  local -A names=([libEGL.dll]=libEGL_mesa.dll [libGLESv2.dll]=libGLESv2_mesa.dll)
+  local -a licenses=("$mesa"/LICENSES/*)
+  [ -f "${licenses[0]}" ] || { echo "Mesa Xbox: no licence files in $mesa/LICENSES" >&2; return 1; }
+  local -a runtime=(dxil.dll dxcompiler.dll z-1.dll msvcp140_app.dll vcruntime140_app.dll vcruntime140_1_app.dll)
+  for dll in "${runtime[@]}"; do
+    [ ! -f "$mesa/$dll" ] || files+=("$dll")
+  done
+  for dll in "${files[@]}"; do
+    [ -f "$mesa/$dll" ] || { echo "Mesa Xbox: missing $mesa/$dll" >&2; return 1; }
+    details=$("$readobj" --file-headers --coff-imports "$(w "$mesa/$dll")") || return 1
+    if ! grep -q 'Machine: IMAGE_FILE_MACHINE_AMD64' <<< "$details"; then
+      echo "Mesa Xbox: $mesa/$dll is not x64" >&2
+      return 1
+    fi
+    while IFS= read -r need; do
+      case "${need,,}" in
+        libgallium_wgl.dll|dxil.dll|dxcompiler.dll|z-1.dll|msvcp140_app.dll|vcruntime140_app.dll|vcruntime140_1_app.dll)
+          if [ ! -f "$mesa/${need,,}" ]; then
+            echo "Mesa Xbox: $dll requires $need in $mesa" >&2
+            return 1
+          fi ;;
+      esac
+    done < <(sed -n 's/^  Name: //p' <<< "$details" | tr -d '\r')
+  done
+  for dll in "${files[@]}"; do
+    cp "$mesa/$dll" "$STAGE/${names[$dll]:-$dll}" || return 1
+  done
+  mkdir -p "$STAGE/mesa-licenses" || return 1
+  cp "${licenses[@]}" "$STAGE/mesa-licenses/" || return 1
+  echo "    Mesa D3D12 (experimental) from $mesa"
+}
+
 # (Nothing of a stage of before: each build stages them anew, or not at all.)
 rm -f "$STAGE"/libEGL_mesa.dll "$STAGE"/libGLESv2_mesa.dll "$STAGE"/libgallium_wgl.dll "$STAGE"/gles-default.txt
 rm -rf "$STAGE/mesa-licenses"
@@ -1037,8 +1256,14 @@ if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
     angle) echo "=== Mesa: left out (MEGLER_GLES=angle): ANGLE alone ===" ;;
     *) echo "MEGLER_GLES: \"$MEGLER_GLES\" is neither mesa nor angle" >&2; exit 2 ;;
   esac
+elif [ "$XBOX" = 1 ]; then
+  # (Only when asked for: prebuilt DLLs of another project's are not taken into a package because a folder is there.)
+  if [ -n "${MEGLER_MESA_XBOX:-}" ]; then
+    echo "=== Mesa D3D12 (Xbox experimental) ==="
+    stage_mesa_xbox "$(cygpath -u "$MEGLER_MESA_XBOX")" || exit 1
+  fi
 elif [ -n "${MEGLER_GLES:-}" ]; then
-  echo "    (MEGLER_GLES is for Windows 10 Mobile's package: this one has ANGLE alone)"
+  echo "    (MEGLER_GLES is for Windows 10 Mobile's package)"
 fi
 
 # On desktop Windows: Megler's own build of the same ANGLE for the processor (python tools/build-angle.py --arch <arch>), its
@@ -1084,7 +1309,9 @@ fi
 # MSVC's C runtime and C++ library for ARM64 mark the functions that sign their return address (pac_sign_lr, packed CR 2),
 # which that Windows' unwinder refuses: no C++ exception there can be dispatched, and the first one Megler throws, caught
 # or not, ends it (0.1.0.813 on the Lumia 950 XL, while making its screens). tools/arm64-unwind-1703.py writes them as the
-# nops pacibsp and autibsp are on those processors; desktop ARM64 Windows unwinds the result the same. It also makes the C
+# nops pacibsp and autibsp are on those processors, and makes those two instructions nops in the code as well, so that code
+# and unwind data agree where the processor has pointer authentication (desktop ARM64, a Snapdragon X: 0.1.0.233 ended at
+# its first C++ exception without it). It also makes the C
 # runtime's `mrs Xt, CurrentEL` (its LSE atomics check) `movz Xt, #0`: that Windows does not emulate the read for user mode
 # and ends the process (0.1.0.814: AIDA64 in libGLESv2.dll), and user mode is EL0 everywhere; any other read of a register
 # user mode may not read stops the build.
@@ -1119,7 +1346,7 @@ PRI_PLACEHOLDER="MeglerApp.00000000000000000000000000000000000000Xy"
 PRI_PROBE="MeglerApp.10000000000000000000000000000000000000Xy"
 make_pri() {  # <folder> <identity name> <out>
   rm -rf "$1" && mkdir -p "$1/Assets"
-  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "0,/Name=\"Megler\"/s//Name=\"$2\"/" > "$1/AppxManifest.xml"
+  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "/<Identity[[:space:]]*$/,/\/>/s/Name=\"[^\"]*\"/Name=\"$2\"/" > "$1/AppxManifest.xml"
   cp "$STAGE/Assets/"* "$1/Assets/"
   "$SDKBIN/makepri.exe" createconfig /cf "$(w "$1/priconfig.xml")" /dq en-US /pv 10.0.0 /o > /dev/null
   "$SDKBIN/makepri.exe" new /pr "$(w "$1")" /cf "$(w "$1/priconfig.xml")" /mn "$(w "$1/AppxManifest.xml")" /of "$(w "$3")" /o > /dev/null
@@ -1137,6 +1364,26 @@ echo "    staged $(find "$STAGE" -type f | wc -l) files, $(du -sk "$STAGE" | cut
 if [ "$PACK" = 1 ]; then
   # (ARCHNAME: the stage's, above.)
   PKG="$OUT/Megler_${VERSION}_${ARCHNAME}.appx"
+  # MEGLER_FROM_RELEASE=<a released Megler ARM .appx>: what this build could not make here, taken finished
+  # from that package -- ANGLE (libEGL.dll, libGLESv2.dll and mozglue.dll as the phone needs them, already through the
+  # steps of "ANGLE" above), the app-local C runtime, the api-set forwarders, Google's apps (bitgapps/) and the
+  # platform's apps (platform-apps/) -- each only where the stage has no file of that name. For a PC without
+  # gecko-w10m's object directory (tools/build-angle.py needs it) or the Google apps' ZIP.
+  if [ -n "${MEGLER_FROM_RELEASE:-}" ]; then
+    [ -f "$MEGLER_FROM_RELEASE" ] || { echo "MEGLER_FROM_RELEASE: no such package: $MEGLER_FROM_RELEASE" >&2; exit 1; }
+    echo "=== from $(basename "$MEGLER_FROM_RELEASE") ==="
+    taken=0
+    while IFS= read -r f; do
+      case "$f" in
+        libEGL.dll|libGLESv2.dll|mozglue.dll|msvcp140.dll|vcruntime140.dll|api-ms-win-*.dll|bitgapps/*.apk|platform-apps/*.apk) ;;
+        *) continue ;;
+      esac
+      [ -e "$STAGE/$f" ] && continue
+      mkdir -p "$STAGE/$(dirname "$f")"
+      unzip -p "$MEGLER_FROM_RELEASE" "$f" > "$STAGE/$f" && taken=$((taken + 1))
+    done < <(unzip -Z1 "$MEGLER_FROM_RELEASE" | tr -d '\r')
+    echo "    $taken files taken"
+  fi
   echo "=== pack ==="
   rm -f "$PKG"
   "$SDKBIN/makeappx.exe" pack /d "$(w "$STAGE")" /p "$(w "$PKG")" /o /nv > /dev/null
@@ -1168,7 +1415,7 @@ if [ "$PACK" = 1 ]; then
   # needs one to repack an appx (tools/sign-appx.ps1 explains).
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(w "$ROOT/tools/sign-appx.ps1")" \
     -Package "$(w "$PKG")" -Certificate "$(w "$CERT")" -Password "$PASSWORD" -Subject "$PUBLISHER" \
-    -CerOut "$(w "$OUT/Megler.cer")" -SdkBin "$(w "$SDKBIN")"
+    -CerOut "$(w "$OUT/$([ "$EDGE" = 1 ] && echo Megler-Xbox-Edge.cer || echo Megler.cer)")" -SdkBin "$(w "$SDKBIN")"
   echo
   echo "PACKAGE: $PKG ($(( $(stat -c%s "$PKG") / 1024 )) KB)"
 fi

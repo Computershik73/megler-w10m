@@ -61,6 +61,23 @@ const RenderChoice renderChoices[] = {
     {0, "settings.render.native.detail"},
 };
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+// The Play Integrity device profiles carried in the package (profiles/pif). The name is the template's file name without
+// .json; the core copies the chosen one into the app's data at its start (megler_set_integrity_profile). Only in a build
+// made with MEGLER_INTEGRITY_TOOLS=1 (tools/build-appx.sh), as the profiles and the framework's IntegrityProfile.
+struct PifProfile {
+    const char* name;
+    const char* title;
+    const char* detail;
+};
+const PifProfile pifProfiles[] = {
+    {"pixel-8-arm64", "Pixel 8", "Google Pixel 8, Android 14 (64-bit): BASIC, and DEVICE while the fingerprint is certified"},
+    {"galaxy-s23-arm64", "Galaxy S23", "Samsung Galaxy S23, Android 14 (64-bit): BASIC, and DEVICE while certified"},
+    {"redmi-6a-arm32", "Redmi 6A", "Xiaomi Redmi 6A, Android 9 (32-bit): BASIC only"},
+    {"galaxy-j2-core-arm32", "Galaxy J2 Core", "Samsung Galaxy J2 Core, Android 8.1 (32-bit): BASIC only"},
+};
+#endif
+
 int capOf(const std::string& value) {
     char* end = nullptr;
     const long parsed = strtol(value.c_str(), &end, 10);
@@ -225,24 +242,34 @@ private:
     }
 
     /// What is said of Mesa when it is chosen: it has been tried on one phone's processor only (its row says so too).
-    static std::string mesaTested() { return t("settings.graphics.mesaTested"); }
 
     /// Graphics (shell/Graphics.h): ANGLE, or Mesa's freedreno, where Megler's package carries it (Windows 10 Mobile's). Mesa's
     /// DLLs are in an app's own package only while the app goes by it: a change has the package made again, which the
     /// Library marks (Update, Update All) and this says.
+    static const char* mesaDriverName() {
+        return platform::isXbox() ? "Mesa D3D12" : "Mesa freedreno";
+    }
+
+    static std::string mesaTested() {
+        return platform::isXbox()
+            ? "Mesa D3D12 is experimental on Xbox Series X|S. Frames are copied through the CPU. "
+              "If an app fails to draw, select ANGLE and restart Megler."
+            : t("settings.graphics.mesaTested");
+    }
+
     UIElement graphicsSection() {
         const std::string fallback = graphics::packageDefault(platform::installDirectory());
         const auto mine = own(settings::gles);
         const bool set = !forApp() || (mine && !mine->empty());
         const std::string meglers = graphics::resolve(std::nullopt, settings::megler(settings::gles), fallback, true);
         const std::string chosen = forApp() ? (set ? graphics::resolve(mine, std::nullopt, fallback, true) : meglers) : meglers;
-        auto name = [](const std::string& gles) { return gles == "mesa" ? std::string("Mesa freedreno") : std::string("ANGLE (Direct3D 11)"); };
+        auto name = [](const std::string& gles) { return gles == "mesa" ? std::string(mesaDriverName()) : std::string("ANGLE (Direct3D 11)"); };
         std::vector<UIElement> rows;
         if (forApp())
             rows.push_back(choice(t("settings.asInMegler"), name(meglers), !set, [this] { putGraphics(std::nullopt); }));
         rows.push_back(choice("ANGLE (Direct3D 11)", t("settings.graphics.angle.detail"), set && chosen != "mesa",
                               [this] { putGraphics(std::string("angle")); }));
-        rows.push_back(choice(t("settings.graphics.mesa"), t("settings.graphics.mesa.detail"), set && chosen == "mesa",
+        rows.push_back(choice(platform::isXbox() ? std::string("Mesa D3D12 (experimental)") : t("settings.graphics.mesa"), platform::isXbox() ? mesaTested() : t("settings.graphics.mesa.detail"), set && chosen == "mesa",
                               [this] { putGraphics(std::string("mesa")); }));
         std::string footer = t("settings.graphics.footer") + " ";
         if (!forApp()) {
@@ -260,6 +287,8 @@ private:
             else
                 footer += " " + t("settings.applies.app");
         }
+        if (platform::isXbox())
+            footer += " Restart Megler to change the driver if graphics have already been initialized.";
         return listSection(t("settings.graphics"), rows, footer);
     }
 
@@ -375,6 +404,38 @@ private:
         }
         return listSection(t("settings.links"), rows, t("settings.links.footer"));
     }
+
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+    /// The device identity an app presents to Google Play's integrity checks (megler.IntegrityProfile): off, or one of the
+    /// profiles carried in the package (profiles/pif). Identity only (fingerprint and properties) -- for BASIC, and DEVICE
+    /// while the fingerprint is certified; not the key attestation (keybox).
+    void applyIntegrity(const std::optional<std::string>& value) {
+        put(settings::integrity, value);
+        megler_set_integrity_profile(forApp() ? scope_.package.c_str() : nullptr, value ? value->c_str() : nullptr);
+    }
+    UIElement integritySection() {
+        const auto mine = own(settings::integrity);
+        const std::string chosen = mine.value_or(meglerOr(settings::integrity, ""));
+        const bool set = !forApp() || mine.has_value();
+        const bool off = chosen.empty() || chosen == "off";
+        std::vector<UIElement> rows;
+        if (forApp()) {
+            const std::string meglerValue = meglerOr(settings::integrity, "");
+            rows.push_back(choice("As in Megler", meglerValue.empty() || meglerValue == "off" ? "Off" : meglerValue, !mine,
+                                  [this] { applyIntegrity(std::nullopt); }));
+        }
+        rows.push_back(choice("Off", "No device profile; the app sees Megler's own device", set && off,
+                              [this] { applyIntegrity(std::string("off")); }));
+        for (const PifProfile& prof : pifProfiles) {
+            const std::string name = prof.name;
+            rows.push_back(choice(prof.title, prof.detail, set && chosen == name, [this, name] { applyIntegrity(name); }));
+        }
+        return listSection("Play Integrity", rows,
+                           "Presents a certified device's identity to Google Play's integrity checks -- enough for BASIC, and DEVICE "
+                           "while the fingerprint stays certified. Identity only, not key attestation; may upset apps that read the "
+                           "device model, so it is off by default." + applies());
+    }
+#endif
 
     /// Megler's own updates from GitHub (ui/Ota.h): asked for at start or only when asked, and Check Now with where it stands.
     UIElement updatesSection() {
@@ -1013,6 +1074,9 @@ private:
         // (Where Megler's package carries Mesa's freedreno: Windows 10 Mobile's.)
         if (appPackage::mesaChoosable()) add(column, graphicsSection());
         add(column, servicesSection());
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+        add(column, integritySection());
+#endif
         add(column, backgroundSection());
         if (!forApp() && !appPackage::isSingleApp()) {
             add(column, browserSection());
@@ -1053,6 +1117,9 @@ private:
                                     {listItem("LV", t("settings.thanks.lv")),
                                      listItem("mayconus", t("settings.thanks.mayconus")),
                                      listItem("zemonkamin (WinArchive)", t("settings.thanks.zemonkamin")),
+                                     listItem("a7ex-turcan", t("settings.thanks.a7ex")),
+                                     listItem("airisu-dev", t("settings.thanks.airisu")),
+                                     listItem("Starkka15", t("settings.thanks.starkka")),
                                      listItem(t("settings.thanks.testers"), t("settings.thanks.testers.names", {{"names", "wukenadela, DimaSWE, JOHN-decm, Jevil7452, Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x"}}))}));
             add(column, developerSection());
 

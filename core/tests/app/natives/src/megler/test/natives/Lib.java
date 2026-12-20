@@ -125,6 +125,8 @@ public class Lib {
 
     /* A layout n levels deep, each measured by native code that calls back here for the next (pingPong), with three Java calls between; deepest run at the bottom. */
     static native int pingPong(int n);
+    /* What a level of pingPong took of the thread's stack, the last time it went down: native frame, bridge and Java's three. */
+    static native int levelBytes();
     static Runnable deepest;
     static int down(int n) {
         if (n > 0) return measure(n);
@@ -195,6 +197,11 @@ public class Lib {
     static native int watchSensors(SensorReport report);
     /** The system's ICU opened by name and a function of each of its two libraries found by its versioned name: the version, or below 1. */
     static native int icuVersion();
+    /**
+     * The system's libraries opened by name and a function found in each, and a sound stream through AAudio and one through
+     * OpenSL ES as Oboe opens it: five results, natives.c says which.
+     */
+    static native void systemSound(int[] out);
     /** A copy of libnatives_dep.so dlopen'd by its path: its natives_dep_answer (4242, its constructor run), or -1 when it did not open. */
     static native int dlopenAnswer(String path);
     /** A system property as native code reads it: "" when there is none. */
@@ -256,4 +263,12 @@ public class Lib {
 
     /** Declared and in no library. */
     static native void notThere();
+
+    /**
+     * An app's own SIGSEGV handler, as a crash reporter installs one (jni/natives.c, "an app's own SIGSEGV handler"): put in
+     * place (true) or the one before put back (false). It ends the app should it ever be called.
+     */
+    static native void segvHandler(boolean on);
+    /** How many times that handler was called. */
+    static native int segvHandlerCalls();
 }

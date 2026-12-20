@@ -302,7 +302,10 @@ public class Main extends Activity {
         step("configuration", () -> {
             DisplayMetrics dm = getResources().getDisplayMetrics();
             String told = Lib.configuration(getAssets());
-            String want = "density=" + dm.densityDpi + " sdk=" + Build.VERSION.SDK_INT + " orientation=" + (dm.widthPixels >= dm.heightPixels ? 2 : 1) + " w="
+            /* Native code's level: Java's SDK_INT, or under ART 28, ART 9's, whose structures it may read (mg_java.c). */
+            String sdk = String.valueOf(Build.VERSION.SDK_INT);
+            if (told.contains(" sdk=28 ") && Build.VERSION.SDK_INT > 28) sdk = "28";
+            String want = "density=" + dm.densityDpi + " sdk=" + sdk + " orientation=" + (dm.widthPixels >= dm.heightPixels ? 2 : 1) + " w="
                     + dm.widthPixels * 160 / dm.densityDpi + " h=" + dm.heightPixels * 160 / dm.densityDpi + " lang=en";
             detail = told + " for " + want;
             return want.equals(told);
@@ -537,6 +540,18 @@ public class Main extends Activity {
             detail = "version=" + v;
             return v == 60;
         });
+        step("system-sound", () -> {
+            /*
+             * The system's libraries opened by name from the app's code, a function found in each (libvulkan.so is said not to be
+             * there), and sound through AAudio and through OpenSL ES as Oboe opens it from API 28 on: alike on Megler's runtime
+             * and on ART, whose native code is told API 28 (Spotify's Oboe took OpenSL ES there and its stream's open failed).
+             */
+            int[] r = new int[5];
+            Lib.systemSound(r);
+            detail = "opened=0x" + Integer.toHexString(r[0]) + " found=0x" + Integer.toHexString(r[1]) + " aaudio-callbacks=" + r[2]
+                    + " opensl-failed-step=" + r[3] + " opensl-callbacks=" + r[4];
+            return r[0] == 0x7F && r[1] == 0x7F && r[2] >= 10 && r[3] == 0 && r[4] >= 10;
+        });
         step("abi", () -> {
             /*
              * What SoLoader asks to choose an app's libraries: the hidden ApplicationInfo.primaryCpuAbi by reflection, then
@@ -592,17 +607,25 @@ public class Main extends Activity {
                 try { got[0] = Lib.down(150); } catch (Throwable e) { failed[0] = e; }
             }, "deep-layout");
             t.start();
-            atBottom.await();
+            /* (Not waited for where the thread could not go so deep: what stopped it is said, and the step fails.) */
+            while (!atBottom.await(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (!t.isAlive()) {
+                    Lib.deepest = null;
+                    detail = "the thread ended at depth " + got[0] + ": " + failed[0];
+                    return false;
+                }
+            }
             System.gc();
             collected.countDown();
             t.join();
             Lib.deepest = null;
-            detail = "depth " + got[0] + (failed[0] != null ? " " + failed[0] : "");
+            detail = "depth " + got[0] + ", " + Lib.levelBytes() + " bytes of stack a level" + (failed[0] != null ? " " + failed[0] : "");
+            Log.i("NativesTest", "deep-callbacks: " + detail);
             return got[0] == 150 && failed[0] == null;
         });
         step("art-dexfile", () -> {
             /*
-             * DexFile.mCookie as Android 9 has it: [0] the oat file (none here), [1] the art::DexFile of the APK's classes.dex,
+             * DexFile.mCookie as Android 9 has it: [0] the oat file (the app's code compiled ahead of time, or none), [1] the art::DexFile of the APK's classes.dex,
              * whose fields native code reads (AppGuard, Ark ReCode's protection); and the same cookie through reflection.
              */
             String apk = getPackageCodePath();
@@ -620,6 +643,52 @@ public class Main extends Activity {
             return cookie.length >= 2 && cookie[0] == 0 && cookie[1] > 0 && (cookie[1] & 3) == 0
                     && cookie == field(dexFile.getClass(), "mInternalCookie").get(dexFile);
         });
+        step("crash-handler", () -> {
+            /*
+             * The app's own SIGSEGV handler in place, as a crash reporter's is in nearly every app: a null object's field and
+             * a stack too deep in compiled code are still ART's (its implicit checks are faults, which its handler turns into
+             * exceptions, ahead of any of the app's, as libsigchain keeps it on Android), and the app's handler is never
+             * called for them. Compiled by the JIT first (or ahead of time).
+             */
+            Holder h = new Holder(3);
+            int s = 0;
+            for (int r = 0; r < 20; r++) {
+                for (int i = 0; i < 20000; i++) s += readX(h) + down(i & 15);
+                Thread.sleep(20);
+            }
+            Lib.segvHandler(true);
+            boolean npe = false, soe = false;
+            try {
+                try {
+                    readX(null);
+                } catch (NullPointerException e) {
+                    npe = true;
+                }
+                try {
+                    down(10000000);
+                } catch (StackOverflowError e) {
+                    soe = true;
+                }
+            } finally {
+                Lib.segvHandler(false);
+            }
+            int calls = Lib.segvHandlerCalls();
+            detail = "null " + npe + ", stack " + soe + ", the app's handler called " + calls + " times";
+            return npe && soe && calls == 0 && s > 0;
+        });
+    }
+
+    static final class Holder {
+        int x;
+        Holder(int x) { this.x = x; }
+    }
+
+    static int readX(Holder h) {
+        return h.x + 1;
+    }
+
+    static int down(int n) {
+        return n <= 0 ? 0 : 1 + down(n - 1);
     }
 
     private static Field field(Class<?> c, String name) throws NoSuchFieldException {

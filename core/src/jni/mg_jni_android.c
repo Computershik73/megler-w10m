@@ -332,9 +332,9 @@ bool mg_jni_android_load_library(const char *name)
     if (mg_ld_has_lib(file)) {
         snprintf(path, sizeof(path), "%s/%s", g_lib_dir, file);
     } else if (mg_bionic_is_system_lib(file)) {
-        snprintf(path, sizeof(path), "/system/lib/%s", file);
+        snprintf(path, sizeof(path), MG_SYSTEM_LIB_DIR "/%s", file);
     } else {
-        snprintf(why, sizeof(why), "dalvik.system.PathClassLoader[DexPathList[[zip file \"%s\"],nativeLibraryDirectories=[%s, /system/lib]]] couldn't find \"%s\"",
+        snprintf(why, sizeof(why), "dalvik.system.PathClassLoader[DexPathList[[zip file \"%s\"],nativeLibraryDirectories=[%s, " MG_SYSTEM_LIB_DIR "]]] couldn't find \"%s\"",
                  g_apk_guest, g_lib_dir, file);
         mg_jni_throw("java/lang/UnsatisfiedLinkError", why);
         return false;
@@ -774,7 +774,7 @@ mg_jobj *mg_jni_android_setup(const char *activity_class, const char *package, c
     mg_jni_init();
     mg_strlcpy(g_package, package, sizeof(g_package));
     snprintf(g_apk_guest, sizeof(g_apk_guest), "/data/app/%s-1/base.apk", package);
-    snprintf(g_lib_dir, sizeof(g_lib_dir), "/data/app/%s-1/lib/arm", package);
+    snprintf(g_lib_dir, sizeof(g_lib_dir), "/data/app/%s-1/lib/" MG_GUEST_ISA, package);
     g_width = width;
     g_height = height;
     g_density = density_dpi > 0 ? density_dpi : 320;

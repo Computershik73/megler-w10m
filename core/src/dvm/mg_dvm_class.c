@@ -9,6 +9,7 @@
  * that lock. What went wrong is carried out in a link_error and thrown once
  * the lock is released.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 
 #include <stdio.h>
@@ -413,6 +414,7 @@ void mg_dvm_register_fallback(const mg_jhle *table)
 
 void mg_dvm_register(const mg_jhle *table)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_register(table));
     mg_dvm_lock();
     if (g_ntables < (int)MG_COUNT(g_tables)) g_tables[g_ntables++] = table;
     else mg_err("dvm: too many tables of native methods");
@@ -779,6 +781,7 @@ static int stub_cmp(const void *a, const void *b)
 
 bool mg_dvm_stubs_load(const char *path)
 {
+    MG_ART_ROUTE(((void)path, true));
     size_t size = 0, n = 0, cap = 0;
     const char *line, *end, *stop;
     u8 *text = mg_file_read_all(path, &size);
@@ -811,7 +814,14 @@ bool mg_dvm_stub_listed(const char *cls, const char *name, const char *sig)
     n = snprintf(key, sizeof(key), "%s %s %s", cls, name, sig);
     if (n <= 0 || n >= (int)sizeof(key)) return false;
     h = stub_hash(key, (size_t)n);
-    return bsearch(&h, g_stubs, g_nstubs, sizeof(*g_stubs), stub_cmp) != NULL;
+    size_t first = 0, last = g_nstubs;
+    while (first < last) {
+        size_t middle = first + (last - first) / 2;
+        if (g_stubs[middle] < h) first = middle + 1;
+        else if (g_stubs[middle] > h) last = middle;
+        else return true;
+    }
+    return false;
 }
 
 static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u32 code_off, link_error *err)
@@ -1124,12 +1134,22 @@ mg_dvm_class *mg_dvm_find_desc_scope(const char *descriptor, int scope)
     char name[512];
     size_t n = strlen(descriptor);
     u8 was;
-    /* (An array's descriptor is its name; a class's is its name between L and ;. Found before: no lock, as known_class.) */
+    /*
+     * (An array's descriptor is its name; a class's is its name between L and ;; a primitive's a letter for its name. Found
+     * before: no lock, as known_class. A primitive's took the runtime's lock every time: each Field of an int, a long or a
+     * boolean that reflection made (Class.getFields, Gson's, Kotlin's) stopped every thread that loaded a class meanwhile
+     * -- VK's main thread waited a quarter of its time for the lock so held.)
+     */
     if (descriptor[0] == '[') c = known_class(descriptor, scope);
     else if (descriptor[0] == 'L' && n > 2 && n - 2 < sizeof(name) && descriptor[n - 1] == ';') {
         memcpy(name, descriptor + 1, n - 2);
         name[n - 2] = 0;
         c = known_class(name, scope);
+    } else if (n == 1) {
+        static const char letters[] = "IJFDZBCSV";
+        static const char *const prims[] = { "int", "long", "float", "double", "boolean", "byte", "char", "short", "void" };
+        const char *at = strchr(letters, descriptor[0]);
+        if (at) c = known_class(prims[at - letters], 0);
     }
     if (c) return c;
     was = mg_dvm_doing_self(DVM_DOING_CLASS);

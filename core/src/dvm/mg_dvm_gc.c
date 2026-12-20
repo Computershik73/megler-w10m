@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 #include "../mg_core.h"
 
@@ -41,6 +42,7 @@ static volatile i32 g_nroots;
 
 void mg_dvm_add_root(mg_jobj **slot)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_add_root(slot));
     i32 i, n = g_nroots;
     for (i = 0; i < n; i++)
         if (g_roots[i] == slot) return;
@@ -1360,12 +1362,26 @@ static void outer_stacks_scanned(marker *k, mg_dvm_thread *t)
     scanning(k, KEPT_NONE, NULL, 0);
 }
 
+/*
+ * Where the collecting thread's own stack is scanned from: the frame of the call that collects on it (mg_dvm_gc,
+ * mg_dvm_gc_census), with the registers its callers left there by setjmp -- not the collector's own frames below that.
+ * Those hold nothing of the app's, but their words were scanned as roots all the same, buffers never written whole among
+ * them (collect's text of the large objects and classes, 1.5 KB; gc_here's line of roots): words left there by earlier
+ * calls kept whatever they happened to point into. The natives app's loose-words step had one of its 4 MB int[] kept so,
+ * by a word 1.0 to 1.6 KB into the main thread's stack in System.gc, through every collection after (the arm suite, 4 runs
+ * in 5 on 2026-12-19, once megler.Preload's allocations beside the step moved where the arrays were made). 0 where no such
+ * call is under way on the thread: scanned from scan_own_stack's own frame, as before.
+ */
+static MG_THREAD_LOCAL mg_addr t_own_from;
+
 static MG_NOINLINE void scan_own_stack(void)
 {
     volatile mg_addr here = 0;
     mg_dvm_thread *t = g_collector;
-    scanning(&G.main, KEPT_OWN, t, (mg_addr)&here);
-    if (t && t->stack_hi) scan_words(&G.main, (mg_addr)&here, t->stack_hi);
+    mg_addr from = (mg_addr)&here;
+    if (t && t_own_from > from && t_own_from < t->stack_hi) from = t_own_from;
+    scanning(&G.main, KEPT_OWN, t, from);
+    if (t && t->stack_hi) scan_words(&G.main, from, t->stack_hi);
     scanning(&G.main, KEPT_NONE, NULL, 0);
     if (t) outer_stacks_scanned(&G.main, t);
 }
@@ -1479,15 +1495,54 @@ static void enqueue(mg_jobj *r)
  * kept for their finalize(), with everything they reach; then phantom references whose referent is still not reached are
  * cleared and enqueued -- Java's order.
  */
-static void process_references(bool clear_soft)
+/* What the last process_references took, part by part (the second stop's line says it): the references it looked at, the
+   objects to finalize it found, and ms for the soft, the weak, the finalizable (what they reach marked) and the phantom. */
+static u32 g_refs_n, g_refs_finalized, g_refs_reached, g_refs_weak_cleared, g_refs_phantom_cleared, g_refs_phantom;
+static double g_refs_soft_ms, g_refs_weak_ms, g_refs_final_ms, g_refs_phantom_ms;
+
+/*
+ * Phantom references whose referent nothing reached: cleared and enqueued. Their referent can no longer be had (get()
+ * gives none), so this may wait until the threads run again, as long as it is before the sweep frees the referents and
+ * while the marks stand: a collection alongside the app does it then (phantoms_after), not in its second stop -- Play
+ * Store's on the Leap cleared 8,000 to 54,000 of them each (the framework's Cleaners, one for each native Matrix, Path,
+ * Paint ...), 22 to 166 ms of the stop. `locked`: the reference thread's lock taken here (it may be taking the list).
+ */
+static void phantoms_cleared(bool locked)
+{
+    u32 i, cleared0 = (u32)G.cleared;
+    u64 t0 = mg_time_monotonic_ns();
+    g_refs_phantom = 0;
+    if (locked) mg_lock_acquire(&g_final_lock);
+    for (i = 0; i < (u32)G.nfound; i++) {
+        mg_jobj *r = G.found[i], *referent;
+        volatile mg_jvalue *slots = (volatile mg_jvalue *)mg_dvm_slots(r);
+        if (mg_dvm_class_of(r)->gc_ref != 3) continue;
+        g_refs_phantom++;
+        referent = slots[g_referent].l;
+        if (!referent || mg_dvm_heap_is_marked(referent)) continue;
+        slots[g_referent].l = NULL;
+        G.cleared++;
+        enqueue(r);
+    }
+    if (locked) mg_lock_release(&g_final_lock);
+    g_refs_phantom_cleared = (u32)G.cleared - cleared0;
+    g_refs_phantom_ms = (double)(mg_time_monotonic_ns() - t0) / 1e6;
+}
+
+/* `phantoms`: the phantom references too, now; else the caller does them later (phantoms_cleared). */
+static void process_references(bool clear_soft, bool phantoms)
 {
     u32 i;
+    u64 marked0, t0 = mg_time_monotonic_ns(), t1, t2, t3;
+    g_refs_n = (u32)G.nfound;
+    g_refs_finalized = 0;
     /* (While soft references are kept none is on the list -- follow reaches their referents -- and nothing is to be done for them.) */
     if (!clear_soft && !g_soft_kept) {
         for (i = 0; i < (u32)G.nfound; i++)
             if (mg_dvm_class_of(G.found[i])->gc_ref == 1) reach_ref(mg_dvm_slots(G.found[i])[g_referent].l, NULL);
         drain_all();
     }
+    t1 = mg_time_monotonic_ns();
     for (i = 0; i < (u32)G.nfound; i++) {
         mg_jobj *r = G.found[i];
         mg_jvalue *slots = mg_dvm_slots(r);
@@ -1501,6 +1556,8 @@ static void process_references(bool clear_soft)
      * is no room to queue for (its list could not grow) is kept as it is, reached, for a later collection: freed on its
      * list, it would have been finalized later at an address another object had by then.
      */
+    t2 = mg_time_monotonic_ns();
+    marked0 = G.main.marked;
     for (i = 0; i < g_nfinalizable;) {
         mg_jobj *o = g_finalizable[i];
         if (mg_dvm_heap_is_marked(o)) {
@@ -1515,17 +1572,19 @@ static void process_references(bool clear_soft)
         g_to_finalize[g_nto_finalize++] = o;
         g_finalizable[i] = g_finalizable[--g_nfinalizable];
         G.finalizable++;
+        g_refs_finalized++;
         reach_ref(o, NULL);
     }
     drain_all();
-    for (i = 0; i < (u32)G.nfound; i++) {
-        mg_jobj *r = G.found[i];
-        mg_jvalue *slots = mg_dvm_slots(r);
-        if (mg_dvm_class_of(r)->gc_ref != 3 || !slots[g_referent].l || mg_dvm_heap_is_marked(slots[g_referent].l)) continue;
-        slots[g_referent].l = NULL;
-        G.cleared++;
-        enqueue(r);
-    }
+    g_refs_reached = (u32)(G.main.marked - marked0);
+    g_refs_weak_cleared = (u32)G.cleared;
+    t3 = mg_time_monotonic_ns();
+    g_refs_soft_ms = (double)(t1 - t0) / 1e6;
+    g_refs_weak_ms = (double)(t2 - t1) / 1e6;
+    g_refs_final_ms = (double)(t3 - t2) / 1e6;
+    g_refs_phantom = g_refs_phantom_cleared = 0;
+    g_refs_phantom_ms = 0;
+    if (phantoms) phantoms_cleared(false);
 }
 
 /* Everything reachable marked; the counts in G. With the runtime's locks held and the other threads stopped. */
@@ -1690,6 +1749,7 @@ u64 mg_dvm_gc_budget(void) { return g_budget; }
 
 void mg_dvm_gc_totals(u64 *collections, u64 *pause_ns)
 {
+    MG_ART_ROUTE_VOID(mg_artvm_gc_totals(collections, pause_ns));
     if (collections) *collections = (u64)(u32)g_collections;
     if (pause_ns) *pause_ns = g_pause_ns;
 }
@@ -1702,6 +1762,8 @@ static void count(volatile i32 *sum, u64 bytes)
 
 void mg_dvm_gc_native(i64 bytes)
 {
+    /* (ART's collector, when ART runs the app: mg_artvm_native_allocation.) */
+    MG_ART_ROUTE_VOID(mg_artvm_native_allocation(bytes));
     /* Only what grows counts toward the next collection; what is freed is freed. */
     if (bytes > 0) count(&g_native_since, (u64)bytes);
 }
@@ -1964,7 +2026,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
         g_soft_kept = sweep && !clear_soft;
         mark();
         /* A census decides nothing: what it found stays as it is. (Nor does a stop the watch gave up.) */
-        if (sweep && g_referent >= 0 && stop_committed()) process_references(clear_soft);
+        if (sweep && g_referent >= 0 && stop_committed()) process_references(clear_soft, true);
         g_soft_kept = false;
     }
     if (!resume_threads()) ok = false;
@@ -2003,6 +2065,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     mg_dvm_unlock();
     /* The others go on; the heap stays locked while what nothing reached is freed, so nothing is made meanwhile. */
     if (ok && sweep) {
+        mg_dvm_heap_watch_open();
         out->sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &out->freed_objects, &out->freed_bytes);
         t3 = mg_time_monotonic_ns();
         out->sweep_ns = t3 - t2;
@@ -2047,8 +2110,15 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
 
 bool mg_dvm_gc_census(mg_dvm_gc_result *out)
 {
+    jmp_buf registers;
+    const mg_addr outer = t_own_from;
+    bool ok;
     mg_dvm_gc_alongside_wait();
-    return collect("census", false, out);
+    /* (As mg_dvm_gc: the collector's own stack scanned from this frame up.) */
+    if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
+    ok = collect("census", false, out);
+    t_own_from = outer;
+    return ok;
 }
 
 /* ------------------------------------------------- marking alongside the app */
@@ -2949,7 +3019,7 @@ static void collect_alongside(void)
     const bool later = roots_later(), preclean = preclean_on(), decide_ahead = ahead_on();
     bool strings_held = false;
     char made_by[200], large[600], classes[900], compacted[600];
-    bool ok, hurried;
+    bool ok, hurried, phantoms_after = false;
     mg_dvm_gc_result r;
     mg_dvm_heap_info hi;
     roots_took first, second;
@@ -3107,7 +3177,10 @@ static void collect_alongside(void)
         tq = mg_time_monotonic_ns();
         td = tq - td;
         /* (From here the stop is not given up; one given up before clears no reference, and nothing is freed after it.) */
-        if (g_referent >= 0 && stop_committed()) process_references(false);
+        if (g_referent >= 0 && stop_committed()) {
+            process_references(false, false);
+            phantoms_after = true;
+        }
         tq = mg_time_monotonic_ns() - tq;
     }
     faults3 = mg_mem_page_faults();
@@ -3118,7 +3191,11 @@ static void collect_alongside(void)
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
+    /* The written pages were looked at: the watch let go until the next collection, before the sweep writes the heap over. */
+    mg_dvm_heap_watch_open();
     g_soft_kept = false;
+    /* The phantom references, the threads running, before the sweep and while the marks stand (phantoms_cleared). */
+    if (phantoms_after) phantoms_cleared(true);
     if (ok) {
         u64 t8;
         r.sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &r.freed_objects, &r.freed_bytes);
@@ -3195,6 +3272,12 @@ static void collect_alongside(void)
                 (unsigned)mg_dvm_heap_objects(), (double)g_budget / 1048576.0, (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas,
                 (unsigned)released, (unsigned)G.peak, (unsigned)G.main.cap, G.rescans ? ", overflowed" : "", (unsigned)g_nstopped, (unsigned)g_nheld,
                 made_by[0] ? "; made since the last by " : "", made_by, frozen);
+        /* (The references at the second stop, part by part: Play Store's on the Leap were 71 and 143 ms of it, 2026-12-16.) */
+        if (tq >= 10000000u || g_refs_phantom_ms >= 10)
+            mg_info("gc: the references at the second stop: %u looked at; soft %.1f ms, weak %.1f, to finalize %u and what they reach %u "
+                    "objects %.1f; after it, the threads running, phantom %.1f (%u of them, %u cleared; weak and soft cleared, %u)",
+                    (unsigned)g_refs_n, g_refs_soft_ms, g_refs_weak_ms, (unsigned)g_refs_finalized, (unsigned)g_refs_reached, g_refs_final_ms,
+                    g_refs_phantom_ms, (unsigned)g_refs_phantom, (unsigned)g_refs_phantom_cleared, (unsigned)g_refs_weak_cleared);
         compact_after("alongside the app", compacted, sizeof(compacted));
         if (compacted[0]) mg_info("%s", compacted);
     }
@@ -3329,7 +3412,9 @@ static void reference_work(void)
 
 void mg_dvm_gc_run_finalization(void)
 {
-    u64 until = mg_time_monotonic_ns() + 10000000000ull;
+    u64 until;
+    MG_ART_ROUTE_VOID(mg_artvm_run_finalization());
+    until = mg_time_monotonic_ns() + 10000000000ull;
     mg_lock_acquire(&g_final_lock);
     while ((g_nto_finalize || g_finalizing) && mg_time_monotonic_ns() < until) mg_cond_wait_ns(&g_final_cond, &g_final_lock, 100000000ull);
     mg_lock_release(&g_final_lock);
@@ -3352,8 +3437,21 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out);
 /* (The collector's work on a thread of the runtime's, for the processor's profile: its own threads are known by their names.) */
 bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
 {
-    const u8 was = mg_dvm_doing_self(DVM_DOING_GC);
-    const bool ok = gc_here(reason, out);
+    jmp_buf registers;
+    mg_addr outer;
+    u8 was;
+    bool ok;
+    /* ART's collector, when ART runs the app (mg_artvm_gc): Megler's own does not run then. */
+    if (mg_artvm_routed()) {
+        if (out) memset(out, 0, sizeof(*out));
+        return mg_artvm_gc(reason);
+    }
+    outer = t_own_from;
+    was = mg_dvm_doing_self(DVM_DOING_GC);
+    /* (Its callers' registers onto its frame: the collector's own stack is scanned from here up, t_own_from.) */
+    if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
+    ok = gc_here(reason, out);
+    t_own_from = outer;
     mg_dvm_done_self(was);
     return ok;
 }

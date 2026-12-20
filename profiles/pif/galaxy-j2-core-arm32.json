@@ -1,0 +1,22 @@
+{
+  "FINGERPRINT": "samsung/j2corelteub/j2corelte:8.1.0/M1AJQ/J260FXXU4ASK1:user/release-keys",
+  "ID": "M1AJQ",
+  "DISPLAY": "M1AJQ",
+  "TAGS": "release-keys",
+  "TYPE": "user",
+  "MODEL": "SM-J260F",
+  "MANUFACTURER": "samsung",
+  "BRAND": "samsung",
+  "PRODUCT": "j2corelteub",
+  "DEVICE": "j2corelte",
+  "HARDWARE": "samsungexynos7570",
+  "RELEASE": "8.1.0",
+  "INCREMENTAL": "J260FXXU4ASK1",
+  "SECURITY_PATCH": "2019-01-01",
+  "SDK_INT": "27",
+  "ro.product.cpu.abilist": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist32": "armeabi-v7a,armeabi",
+  "ro.product.cpu.abilist64": "",
+  "ro.board.platform": "universal7570",
+  "ro.product.first_api_level": "27"
+}

@@ -774,6 +774,7 @@ int mg_dvm_dex_process_scope(mg_dvm_dex *d);
 bool mg_dvm_scope_child(int scope, int *parent, bool *own_first);
 /* The service scope a scope is under: itself for a service's, a child's parent's root, 0 for the app's. */
 int mg_dvm_scope_root(int scope);
+int mg_dvm_art_scope_of_loader(mg_jobj *loader);
 /* The linker's scope for a class scope's native code: its own, an isolated split's that of the scope it is under (mg_dvm_art.c). */
 int mg_dvm_library_scope(int scope);
 mg_jobj *mg_dvm_scope_loader(int scope);
@@ -945,6 +946,9 @@ void mg_dvm_fault_frames(char *out, size_t cap);
 bool mg_dvm_in_frames(const mg_dvm_thread *t, const void *p, size_t size);
 void mg_dvm_monitor_trace_start(void);
 void mg_dvm_stacks_trace_start(void);
+/* Every Java thread's stack now, once, in the log: its top 32 frames, the monitor it waits to enter, the object it waits on
+   (megler_say_stacks: asked for while the app runs, where trace-stacks is read at its start). */
+void mg_dvm_stacks_say(void);
 /* The main thread standing in a wait for `seconds`: its stack said, with what it waits on, and those of the threads that wait
    to enter a monitor (mg_dvm_object.c); true when said. False when the wait is its looper's, for its next message: then
    `idle_on` is the queue it waits on. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
@@ -1434,6 +1438,8 @@ void mg_dvm_gc_has_fields(mg_jobj *o);
 void mg_dvm_gc_fields_gone(mg_jobj *o);
 bool mg_dvm_heap_watched(void);
 void mg_dvm_heap_watch_restart(void);
+/* The watch let go until it is next started again, every page taken for written: before a sweep (mg_mem_watch_open). With the heap's lock held. */
+void mg_dvm_heap_watch_open(void);
 u32 mg_dvm_heap_each_written(void (*fn)(void *o));
 /* The same an arena at a time, for the collector's threads to share (mg_dvm_heap.c); how many pages. */
 u32 mg_dvm_heap_arenas(void);
@@ -1516,6 +1522,8 @@ bool mg_dvm_boot_string_init(const char *sig, const mg_jvalue *args, mg_jobj **o
 bool mg_dvm_art_start(void);
 /* mg_dvm_art_reflect.c: java.lang.reflect and what of java.lang.Class is about members. */
 void mg_dvm_art_reflect_start(void);
+/* Megler's natives for libcore's classes that an app's process needs under ART too (mg_dvm_art.c, k_art_on_art). */
+void mg_dvm_art_register_on_art(void);
 /* mg_dvm_art_host.c: the few natives of libcore's own libraries that are done here, for where those libraries cannot run. */
 void mg_dvm_art_host_start(void);
 

@@ -439,13 +439,22 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public CharSequence onCreateDescription() { return null; }
     public Object onRetainNonConfigurationInstance() { return null; }
     public Object getLastNonConfigurationInstance() { return mLastNonConfig; }
+    /*
+     * Copied under the lists' locks, as Android's collectActivityLifecycleCallbacks copies them: Play Store registers one on a
+     * thread of its own while its first activity is created, and a copy taken meanwhile held a null -- a
+     * NullPointerException from onActivityPreCreated that ended the app at its start (the BlackBerry Leap, 0.1.0.28).
+     */
     private ArrayList<Application.ActivityLifecycleCallbacks> callbacks() {
-        ArrayList<Application.ActivityLifecycleCallbacks> r = new ArrayList<>(mLifecycleCallbacks);
-        if (mApplication != null) r.addAll(mApplication.meglerLifecycleCallbacks());
+        ArrayList<Application.ActivityLifecycleCallbacks> r;
+        synchronized (mLifecycleCallbacks) { r = new ArrayList<>(mLifecycleCallbacks); }
+        if (mApplication != null) {
+            ArrayList<Application.ActivityLifecycleCallbacks> a = mApplication.meglerLifecycleCallbacks();
+            synchronized (a) { r.addAll(a); }
+        }
         return r;
     }
-    public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { mLifecycleCallbacks.add(c); }
-    public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { mLifecycleCallbacks.remove(c); }
+    public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { synchronized (mLifecycleCallbacks) { mLifecycleCallbacks.add(c); } }
+    public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { synchronized (mLifecycleCallbacks) { mLifecycleCallbacks.remove(c); } }
     public boolean isResumed() { return mResumed; }
     public final boolean isResumedMegler() { return mResumed; }
     public final boolean meglerStarted() { return mStarted; }

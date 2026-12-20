@@ -17,6 +17,7 @@
 #include "player/LocationHost.h"
 #include "player/MicrophoneHost.h"
 #include "player/MediaHost.h"
+#include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
@@ -26,7 +27,9 @@
 #include "player/WifiHost.h"
 
 #include "shell/AppPackage.h"
+#include "shell/Arm64Runtime.h"
 #include "shell/Checks.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/LogMirror.h"
@@ -38,6 +41,8 @@
 #include "shell/Text.h"
 
 #include "megler.h"
+
+#include <cstring>
 
 namespace megler::app::session {
 namespace {
@@ -51,6 +56,19 @@ std::mutex gMutex;
 Snapshot gSnapshot;
 std::shared_ptr<WindowHost> gWindow;
 std::shared_ptr<AudioHost> gAudio;
+std::shared_ptr<arm64Runtime::Controls> gArm64;
+// Whether gArm64 is set, read without gMutex: touches, keys and the gamepad of an app that is not translated (every app
+// but on an x64 Megler with the ARM64 translator) go to the core with no lock taken, as before PR #124.
+std::atomic<bool> gArm64Set{false};
+std::atomic<bool> gGamepadRequested{false};
+
+void MEGLER_CB requestNativeGamepad() { gGamepadRequested.store(true); }
+
+std::shared_ptr<arm64Runtime::Controls> arm64Controls() {
+    if (!gArm64Set.load(std::memory_order_acquire)) return nullptr;
+    std::lock_guard<std::mutex> lock(gMutex);
+    return gArm64;
+}
 // A failed start's screen and sound are kept, not freed: nothing says the
 // core has let go of their callbacks.
 std::vector<std::shared_ptr<WindowHost>> gOldWindows;
@@ -72,96 +90,46 @@ bool gBackgroundAudio = false;
 std::atomic<bool> gHeadless{false};
 
 /*
- * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app holds an extended execution session
+ * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app wants an extended execution session
  * (ExtendedExecutionReason::Unspecified) while it is on the screen, asked for at its start and each time it is shown again,
  * so that minimized it runs on for as long as Windows lets it -- some ten minutes on a phone (a Lumia 650's was taken back
  * at ten, "system policy", 0.1.0.655) -- where it was suspended 0.3 s after it was minimized: Telegram on an HP Elite x3
  * (0.1.0.696, 731 and 732, its output XAudio2's or Windows.Media's player's alike). A messenger gets a message sent, a
  * download goes on, for those minutes. Rests holds none; an app that ends lets go of it. What Windows answers, and when it
- * takes the session back, is said in the log. gKeepMutex guards gKeep and gKeepAsking.
+ * takes the session back, is said in the log. The session is the process's one, which Megler's own work (Update All) may
+ * want at the same time: shell/ExtendedExecution.h holds it for both, and lets it go when neither wants it.
  */
-std::mutex gKeepMutex;
-winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession gKeep{nullptr};
-bool gKeepAsking = false;
 /*
- * The app's media session plays (setMediaPlays): no extended execution session is held meanwhile. Windows' background
+ * The app's media session plays (setMediaPlays): no extended execution session is wanted meanwhile. Windows' background
  * media playback keeps such an app running, minimized or with the screen locked, as it did before Keeps Running held one
  * (Spotify on a Lumia 650, 0.1.0.657: 18 minutes with the screen off). Held, the session was taken back as the screen
  * locked ("system policy") and Windows suspended the app a second later while its Windows.Media player played, the
  * player's own media controls saying so: Spotify on an HP Elite x3, 0.1.0.894-897, silent on the lock screen; with Rests
- * (no session) it played on. Asked for again once the session stops playing while the app is shown.
+ * (no session) it played on. Asked for again once the session stops playing while the app is shown. (Megler's own work
+ * still holds the session meanwhile, where it wants it: Update All in Megler's own package while its app plays.)
  */
 std::atomic<bool> gMediaPlays{false};
 
-void keepRunningEnd(const char* why) {
-    winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession held{nullptr};
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        held = gKeep;
-        gKeep = nullptr;
-    }
-    if (!held) return;
-    try {
-        held.Close();
-    } catch (const winrt::hresult_error&) {
-    }
-    shellLog::write(std::string("background: the extended execution session is let go of: ") + why);
-}
+void keepRunningEnd(const char* why) { extendedExecution::unwant(extendedExecution::Holder::app, why); }
 
-winrt::fire_and_forget keepRunning() {
-    using namespace winrt::Windows::ApplicationModel::ExtendedExecution;
+void keepRunning() {
     if (settings::get(settings::background, "") == "rest") {
         keepRunningEnd("Settings, In the Background: Rests");
-        co_return;
+        return;
     }
     if (gMediaPlays) {
         keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
-        co_return;
+        return;
     }
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        if (gKeep || gKeepAsking) co_return;
-        gKeepAsking = true;
-    }
-    ExtendedExecutionSession asked{nullptr};
-    ExtendedExecutionResult result = ExtendedExecutionResult::Denied;
-    std::string failed;
-    try {
-        asked = ExtendedExecutionSession();
-        asked.Reason(ExtendedExecutionReason::Unspecified);
-        asked.Description(L"Runs on in the background (Settings, In the Background: Keeps Running)");
-        asked.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
-            const bool resumed = e.Reason() == ExtendedExecutionRevokedReason::Resumed;
-            // (A media app whose session plays is Windows' background media playback's to keep running from here on: what
-            // plays its sound and which controls are its own are said, for whether Windows does.)
-            std::shared_ptr<AudioHost> heard = audio();
-            const bool plays = heard && heard->sessionPlays();
-            keepRunningEnd(resumed ? "Windows took it back as the app was resumed; asked for again when it is shown"
-                           : plays ? ("Windows took it back (system policy, the screen locked?): the app's media plays, which Windows' background media "
-                                      "playback is to keep running: " + heard->describe() + "; the media controls: " + mediaControls::describe()).c_str()
-                                   : "Windows took it back (system policy): minimized, the app is suspended from now on, until it is shown again");
-        });
-        result = co_await asked.RequestExtensionAsync();
-    } catch (const winrt::hresult_error& e) {
-        failed = narrow(std::wstring(e.message()));
-    }
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        gKeepAsking = false;
-        if (failed.empty() && result == ExtendedExecutionResult::Allowed) gKeep = asked;
-    }
-    if (!failed.empty()) {
-        shellLog::write("background: no extended execution session: " + failed);
-    } else if (result == ExtendedExecutionResult::Allowed) {
-        shellLog::write("background: an extended execution session is held: minimized, the app runs on for as long as Windows lets it "
-                        "(Settings, In the Background: Keeps Running)");
-    } else {
-        shellLog::write("background: Windows denied an extended execution session: minimized, the app is suspended");
-        try {
-            if (asked) asked.Close();
-        } catch (const winrt::hresult_error&) {
-        }
-    }
+    extendedExecution::want(extendedExecution::Holder::app, "the app (Settings, In the Background: Keeps Running)", [](bool resumed) {
+        // (A media app whose session plays is Windows' background media playback's to keep running from here on: what plays
+        // its sound and which controls are its own are said, for whether Windows does.)
+        std::shared_ptr<AudioHost> heard = audio();
+        const bool plays = heard && heard->sessionPlays();
+        if (!resumed && plays)
+            shellLog::write("background: the app's media plays, which Windows' background media playback is to keep running: " + heard->describe() +
+                            "; the media controls: " + mediaControls::describe());
+    });
 }
 
 // The surface the app was started with or last told of (megler_set_surface), and one asked for while it was still
@@ -171,38 +139,54 @@ struct Surface {
 };
 Surface gSurface, gSurfaceWaiting;
 
+megler_arm64_event arm64Surface(const Surface& surface) {
+    return {MEGLER_ARM64_SURFACE, {surface.width, surface.height, surface.dpi, surface.rotation}, 0, 0};
+}
+
 // What the app was last told, and the order it is told in: held across the
 // calls, by the one thread telling.
 std::mutex gTellMutex;
 bool gPausedTold = false, gFocusedTold = true;
+
+// Called under gMutex so a visibility event also reaches a session that is still starting.
+void updateXboxPresentation() {
+    if (gWindow && platform::isXbox()) gWindow->setPresentationPaused(gSuspended || !gVisible);
+}
 
 /// Tells the running app what changed about its place on the phone.
 void tell() {
     std::lock_guard<std::mutex> telling(gTellMutex);
     bool paused, focused, silenced;
     std::shared_ptr<AudioHost> audio;
+    std::shared_ptr<arm64Runtime::Controls> arm64;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSnapshot.state != State::running) return;
         paused = gSuspended || !gVisible || gCovered;
         focused = gFocused;
         audio = gAudio;
+        arm64 = gArm64;
         silenced = gSuspended || ((!gVisible || gCovered) && !gBackgroundAudio);
     }
+    const auto tellFocus = [&](bool value) {
+        if (arm64) arm64->post({MEGLER_ARM64_FOCUS, {value}, 0, 0});
+        else megler_set_focused(value);
+    };
     // Focus goes before a pause and comes back after a resume, as Android's
     // own order has it.
     if (!focused && gFocusedTold) {
-        megler_set_focused(false);
+        tellFocus(false);
         gFocusedTold = false;
     }
     if (paused != gPausedTold) {
-        megler_set_paused(paused);
+        if (arm64) arm64->post({MEGLER_ARM64_PAUSE, {paused}, 0, 0});
+        else megler_set_paused(paused);
         gPausedTold = paused;
         shellLog::write(paused ? "session: paused" : "session: resumed");
     }
     if (audio) audio->setPaused(silenced);
     if (focused && !gFocusedTold) {
-        megler_set_focused(true);
+        tellFocus(true);
         gFocusedTold = true;
     }
 }
@@ -216,13 +200,14 @@ void tell() {
 /// flag "gfx-copy" has every canvas drawn in memory and copied to a WIC
 /// bitmap and back: the slowest way, for a phone on which the others show
 /// wrong pictures.
-megler_gfx_host gfxCallbacks() {
+megler_gfx_host gfxCallbacks(bool translated = false) {
     GfxHost& gfx = GfxHost::shared();
     gfx.setLog([](const char* line, void*) { shellLog::write(line); }, nullptr);
     // Android's own fonts, where the package has them (tools/dvm-android-root.sh): an app's text is then as wide and
     // as tall as its layout was made for.
     // (An app's own package Windows gave no shared folder has no Android root: the system's fonts, none looked for at the drive's root.)
-    const std::wstring androidRoot = appPackage::isSingleApp() ? appPackage::single().androidRoot : platform::installDirectory() + L"\\android";
+    const std::wstring androidRoot = translated ? platform::installDirectory() + L"\\android-arm64"
+        : appPackage::isSingleApp() ? appPackage::single().androidRoot : platform::installDirectory() + L"\\android";
     gfx.setFontFolder(androidRoot.empty() ? L"" : (androidRoot + L"\\fonts").c_str());
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-copy")) {
         shellLog::write("flag: gfx-copy is on");
@@ -234,6 +219,7 @@ megler_gfx_host gfxCallbacks() {
     }
     // The flag "gfx-video-drawn": a TextureView's video drawn among the views, the window drawn again for each picture, as
     // before 636, instead of laid under them (GfxHost::setVideoUnder) -- to compare.
+    gfx.setXboxSharedFrames(platform::isXbox());
     // The flag "gl-copy-frames": every OpenGL ES frame copied out of its texture, none drawn from Mesa's as it is
     // (GfxHost::setCopyFrames) -- to tell a frame read too early from one drawn wrong.
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gl-copy-frames")) {
@@ -243,6 +229,12 @@ megler_gfx_host gfxCallbacks() {
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-video-drawn")) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);
+    }
+    // The flag "no-gpu-trim": what the graphics processor keeps for use again is not cut when the addresses run short
+    // (GfxHost.cpp, "addresses short").
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-gpu-trim")) {
+        shellLog::write("flag: no-gpu-trim is on");
+        gfx.setAddressTrim(false);
     }
     // The flag "gfx-profile": where the drawing's time goes, call by call (GfxHost.cpp, "The calls profiled").
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-profile")) {
@@ -276,6 +268,9 @@ megler_gfx_host gfxCallbacks() {
 void onExit(void*, int status, const char* reason) {
     const std::string why = reason ? reason : "";
     shellLog::write(format("session: the app has ended, status %d%s%s", status, why.empty() ? "" : ": ", why.c_str()));
+    if (platform::isXbox()) {
+        if (auto current = window()) current->detachPanel();
+    }
     /*
      * To be started again: its process ended with activities still to come (megler_restart_asked; ProcessPhoenix's way, Viber's
      * at every start of 0.1.0.758), which the core has written down for its next start. This process is about to end -- the
@@ -336,6 +331,8 @@ void forget() {
     if (gAudio) gOldAudio.push_back(std::move(gAudio));
     gWindow = nullptr;
     gAudio = nullptr;
+    gArm64 = nullptr;
+    gArm64Set.store(false, std::memory_order_release);
 }
 
 std::string unavailable() {
@@ -360,12 +357,15 @@ std::shared_ptr<AudioHost> audio() {
 }
 
 bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPanel const& panel, int width, int height,
-           int densityDpi, int rotation) {
+           int densityDpi, int rotation, bool gamepadConnected) {
     std::shared_ptr<WindowHost> window;
     std::shared_ptr<AudioHost> audio;
+    auto arm64 = arm64Runtime::canRun(apk) ? std::make_shared<arm64Runtime::Controls>() : nullptr;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSnapshot.state != State::idle) return false;
+        gArm64 = arm64;
+        gArm64Set.store(arm64 != nullptr, std::memory_order_release);
         gSnapshot = Snapshot();
         gSnapshot.state = State::starting;
         gSnapshot.apkId = apk.id;
@@ -374,6 +374,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // An app in several APKs: the folder of its splits beside its base (library/Library.h).
         gSplitsDir = apk.splitsDir.empty() ? std::string() : narrow(apk.splitsDir);
         window = gWindow = std::make_shared<WindowHost>(panel, width, height);
+        updateXboxPresentation();
         audio = gAudio = std::make_shared<AudioHost>();
         // (An app may be started with Megler in the background already.)
         audio->setBackground(gBackground);
@@ -386,6 +387,48 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         gAppsDir = !apps.empty() && files::exists(apps + L"\\apps.txt") ? narrow(apps) : std::string();
     }
     systemHost::setRunningApp(apk.title(), apk.report.package);
+    if (arm64) {
+        // Read the initial profile on the UI thread before the translated runtime takes its snapshot.
+        networkState::watch();
+        audio->prepare(44100);
+        const bool java = apk.report.engine == "java";
+        if (java) GfxHost::shared().setWindow(window->gfxWindow());
+        std::thread([arm64, window, audio, apk, width, height, densityDpi, rotation, gamepadConnected, java] {
+            const auto onStarted = [arm64] {
+                {
+                    std::lock_guard<std::mutex> lock(gMutex);
+                    gSnapshot.state = State::running;
+                    if (gSurfaceWaiting.width > 0)
+                        arm64->post(arm64Surface(gSurfaceWaiting));
+                    gSurfaceWaiting = Surface{};
+                }
+                shellLog::write("session: running with ARM64 translation");
+                tell();
+            };
+            arm64Runtime::Result result;
+            try {
+                const auto graphics = java ? gfxCallbacks(true) : megler_gfx_host{};
+                result = arm64Runtime::run(apk, width, height, densityDpi, rotation, gamepadConnected, window->callbacks(), audio->callbacks(),
+                                           KeyboardHost::shared().callbacks(), graphics, *arm64, onStarted);
+            } catch (const std::exception& error) {
+                result.error = error.what();
+            }
+            if (java) GfxHost::shared().setWindow({});
+            if (platform::isXbox()) window->detachPanel();
+            audio->end();
+            {
+                std::lock_guard<std::mutex> lock(gMutex);
+                const bool failedToStart = !result.error.empty() && gSnapshot.state == State::starting;
+                gSnapshot.state = failedToStart ? State::failed : State::exited;
+                gSnapshot.exitStatus = result.error.empty() ? result.exitStatus : -1;
+                gSnapshot.reason = result.error;
+            }
+            if (!result.error.empty()) shellLog::write("session: ARM64 runtime: " + result.error);
+            shellLog::flush();
+            tell();
+        }).detach();
+        return true;
+    }
     // The app's data to be cleared as it starts (Android's Clear storage, megler_ask_clear_data): the user's answers to its
     // permissions go with it, as Android resets them; the core clears the files when it starts the app.
     if (megler_clear_data_asked(apk.report.package.c_str())) permissionHost::forgetAll(apk.report.package);
@@ -431,13 +474,21 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         std::string missing;
         const bool here = graphics::hasMesaFiles(platform::installDirectory(), &missing);
         const graphics::Start start = graphics::atStart(appPackage::glesFor(apk.report.package), here, missing, appPackage::isSingleApp());
-        gles = start.gles;
-        shellLog::write(std::string("session: graphics: ") + (gles == "mesa" ? "Mesa's freedreno, as the app's setting Graphics asks" : "ANGLE") +
+        const bool xboxMesa = start.gles == "mesa" && platform::isXbox();
+        gles = xboxMesa ? "mesa-d3d12" : start.gles;
+        shellLog::write(std::string("session: graphics: ") +
+                        (xboxMesa ? "Mesa D3D12 (experimental)" : gles == "mesa" ? "Mesa freedreno" : "ANGLE") +
                         (start.why.empty() ? std::string() : " -- " + start.why));
     }
-    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles] {
+    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles, gamepadConnected] {
         // The flags a diagnosis over USB asked for, in place before the run reads them (shell/PicturesDiag.h).
         picturesDiag::waitForFlags();
+        gGamepadRequested.store(false);
+        // (The Xbox's player follows the controller itself, PlayerScreen's pollGamepad, and switches to gamepad mode for an
+        // app that asks for one; elsewhere the controllers are Android's input devices as ever, and an app is told it has
+        // android.hardware.gamepad whatever is plugged in, mg_run_gamepad_feature.)
+        megler_set_gamepad_request_host(platform::isXbox() ? requestNativeGamepad : nullptr);
+        megler_gamepad(gamepadConnected ? MEGLER_PAD_CONNECTED : 0, 0, 0, 0, 0, 0, 0);
         megler_run_config config = {};
         config.apk_path = gApkPath.c_str();
         // Google's own Google Play services, or microG's where the app (or Megler) is set to it (ui/SettingsScreen.cpp).
@@ -610,19 +661,46 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
 }
 
 void stop() {
+    std::shared_ptr<arm64Runtime::Controls> arm64;
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        if (gSnapshot.state != State::running) return;
+        arm64 = gArm64;
+        if (gSnapshot.state != State::running && !(arm64 && gSnapshot.state == State::starting)) return;
         gSnapshot.stopRequested = true;
     }
     shellLog::write("session: stop requested");
-    megler_stop();
+    if (platform::isXbox()) {
+        if (auto current = window()) current->detachPanel();
+    }
+    if (arm64) arm64->post({MEGLER_ARM64_STOP, {}, 0, 0});
+    else megler_stop();
 }
 
 void touch(int phase, int pointer, float x, float y) {
-    // No lock: sixty moves a second per finger, and the core takes calls
-    // from any thread and ignores them when no app runs.
-    megler_touch(phase, pointer, x, y);
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_TOUCH, {phase, pointer}, x, y});
+    else megler_touch(phase, pointer, x, y);
+}
+
+void gamepad(unsigned buttons, const std::array<float, 6>& axes) {
+    if (auto arm64 = arm64Controls()) {
+        megler_arm64_event event{MEGLER_ARM64_GAMEPAD};
+        event.args[0] = static_cast<int32_t>(buttons);
+        for (size_t i = 0; i < axes.size(); ++i)
+            std::memcpy(&event.args[i + 1], &axes[i], sizeof(float));
+        arm64->post(event);
+    } else {
+        megler_gamepad(buttons, axes[0], axes[1], axes[2], axes[3], axes[4], axes[5]);
+    }
+}
+
+bool gamepadRequested() {
+    if (auto arm64 = arm64Controls()) return arm64->gamepadRequested.load();
+    return gGamepadRequested.load();
+}
+
+bool inputForeground() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return !gSuspended && gFocused && gVisible;
 }
 
 void mouse(int what, float x, float y, float amount) { megler_mouse(what, x, y, amount); }
@@ -648,6 +726,11 @@ int backKey() {
         shellLog::write("session: a Back as the window came back, the one that brought it back: not the app's");
         return MEGLER_BACK_TAKEN;
     }
+    if (auto arm64 = arm64Controls()) {
+        arm64->post({MEGLER_ARM64_KEY, {androidKeyBack, 1}, 0, 0});
+        arm64->post({MEGLER_ARM64_KEY, {androidKeyBack, 0}, 0, 0});
+        return MEGLER_BACK_TAKEN;
+    }
     const int answer = megler_back(400, 1500);
     if (answer == MEGLER_BACK_LEAVE) shellLog::write("session: the app went to the back with Back: the system has the Back, and takes the window away");
     else if (answer == MEGLER_BACK_ENDED) shellLog::write("session: the app ended its last activity with Back");
@@ -656,16 +739,31 @@ int backKey() {
 
 // (Like touch: the core takes these from any thread and ignores them when no Java app runs.)
 void textCommit(const std::string& utf8) {
-    if (!utf8.empty()) megler_text_commit(utf8.c_str());
+    if (utf8.empty()) return;
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_TEXT_COMMIT}, utf8);
+    else megler_text_commit(utf8.c_str());
 }
 
-void textKey(int key) { megler_text_key(key); }
+void textKey(int key) {
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_TEXT_KEY, {key}});
+    else megler_text_key(key);
+}
 
-void keyboardClosed() { megler_keyboard_closed(); }
+void keyboardClosed() {
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_KEYBOARD_CLOSED});
+    else megler_keyboard_closed();
+}
 
-void keyboardHeight(int pixels) { megler_keyboard_height(pixels < 0 ? 0 : pixels); }
+void keyboardHeight(int pixels) {
+    const int height = pixels < 0 ? 0 : pixels;
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_KEYBOARD_HEIGHT, {height}});
+    else megler_keyboard_height(height);
+}
 
-void setInsets(int left, int top, int right, int bottom) { megler_set_insets(left, top, right, bottom); }
+void setInsets(int left, int top, int right, int bottom) {
+    if (auto arm64 = arm64Controls()) arm64->post({MEGLER_ARM64_INSETS, {left, top, right, bottom}});
+    else megler_set_insets(left, top, right, bottom);
+}
 
 void setSurface(int width, int height, int densityDpi, int rotation) {
     {
@@ -677,6 +775,10 @@ void setSurface(int width, int height, int densityDpi, int rotation) {
             return;
         }
         if (gSnapshot.state != State::running) return;
+        if (gArm64) {
+            gArm64->post(arm64Surface(gSurface));
+            return;
+        }
     }
     // (Like touch: the core takes it from any thread, and it returns at once.)
     megler_set_surface(width, height, densityDpi, rotation);
@@ -686,8 +788,22 @@ void setSuspended(bool suspended) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
         gSuspended = suspended;
+        updateXboxPresentation();
     }
     tell();
+}
+
+void trimGraphicsForSuspend() {
+    if (!platform::isXbox()) return;
+    if (const auto current = window()) current->trimOwnDevice();
+    // This device can also be used by the window, which trims only devices it created itself.
+    if (auto* drawing = GfxHost::shared().device()) {
+        winrt::com_ptr<IDXGIDevice3> compositor;
+        if (SUCCEEDED(drawing->QueryInterface(IID_PPV_ARGS(compositor.put())))) {
+            compositor->Trim();
+            shellLog::write("gfx: trimmed the compositor's Direct3D device for suspension");
+        }
+    }
 }
 
 void setVisible(bool visible) {
@@ -695,6 +811,7 @@ void setVisible(bool visible) {
         std::lock_guard<std::mutex> lock(gMutex);
         if (visible && !gVisible) gShownAt.store(GetTickCount64());
         gVisible = visible;
+        updateXboxPresentation();
     }
     tell();
 }

@@ -518,7 +518,7 @@ cpu: the busiest threads of 212, by their time in 20.0 s: "Chrome_InProcRenderer
 cpu: wakes, 5200 a second on all threads; the threads that woke most: "Foo" 900/s (2.1% of a core), now in a futex (the app's pthread condition) from Megler.exe+0x... | ...
 cpu: the places in the host's code the stops found most, of 900 stops there (16 bytes each, by the module's exports): ntdll.dll!NtWaitForAlertByThreadId 40%, ...
 cpu: exceptions, 12.0 a second: access violations 3.0 (pages flipped between writable and executable 2.5), illegal instructions 0.0, breakpoints 9.0 (svc made traps 9.0, ...), ...
-cpu: the cores' clocks now (now/limit/highest): core 0 1036/1593/1593 MHz idle 1, ...
+cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): core 0 1593 MHz (Windows: 1036/1593/1593, idle 1), ...
 gc: alongside the app: ... 215 threads stopped (180 of them held where they wait, not woken) ...
 ```
 
@@ -526,3 +526,102 @@ What to look at next, from them: which threads keep an idle app at one core (Via
 threads besides DroidGuard), which system calls the kernel's 20 to 40% are (the places' line), whether exceptions are
 many (W^X flips of a JIT's pages, svc traps), whether the cores are held back (the clocks' line), and how many threads
 a collection still has to stop.
+
+The clocks' line measures each core (since 0.1.0.912): the sampling thread moved onto each in turn times a chain of
+one-cycle operations there, 100 ms of it on the first core of each cluster (5 ms on the rest) and then the fastest of 8 short runs, so a core is said at the clock a running
+thread gets. Windows' own figures stand beside it, and they are not the clock everywhere: on the Lumia 950 XL's arm64
+port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
+(Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
+
+## A game on ANGLE: Minecraft's GL thread (2026-12-16)
+
+Minecraft 1.14.60 on the Lumia 950 XL (ARM64, ANGLE over Qualcomm's desktop Direct3D 11 driver) made 12 frames a second
+in a world with its GL thread at 94% of a core: Minecraft's own code a third of it, ANGLE a quarter, the driver a fifth
+and more, the kernel 15 to 20% (0.1.0.909's `cpu:` lines). Where ANGLE's and the driver's time goes is the same work on
+any processor, so it was measured on a PC.
+
+**How, on desktop x64.** The desktop tests' Java runner runs the APK's x86_64 libraries with ANGLE itself
+(`MG_JAVA_ANGLE=build/angle/x64/dist mg_tests.exe --java app <apk> <data> android9/root-x86_64 <pictures> 1 2560x1440@480
+<script>`), taking the window's frames by their shared handles as a shell does (read back every two seconds for the
+pictures). The script taps through the account dialog, Play and the world (`tap:x,y`, `wait:ms`), then waits 30 s and
+measures 60 s. A Creative world is made once and copied back before each run: the time of day and what is loaded then
+match from run to run (a Survival world was night, and the player dead, a few runs later). Flags in `<data>/flags`:
+
+- `gl-unpaced`: no pacing of the swaps (`mg_java_gl.c`): the frames a second are what the GL thread makes.
+- `gl-census`: what the app asks a frame (`ndk/mg_egl.c`, the turns' thunks count every call by name; wrappers of the
+  draws, `glVertexAttribPointer`, `glBufferData`, `glBufferSubData`, `glMapBufferRange` say index types, indices in the
+  app's memory, modes, vertex formats, uploads), every ten seconds, three lines `gl census:`.
+- `trace-profile` with `trace-profile-stacks`: each sample of the busiest threads with its callers, unwound by Windows on
+  x64 and ARM64 from a copy of the stack (`mg_host_unwind`), into `LocalState\profile-stacks.txt`; `python
+  tools/profile-names.py --stacks FILE --map libGLESv2.dll=build/angle/<arch>/maps/libGLESv2_gn/libGLESv2.map --skip 0.5`
+  puts the time to ANGLE's entry points and functions with everything below them (Direct3D's and the driver's).
+
+**What Minecraft asks a frame** in that world: 2 990 `glDrawElements` (16-bit indices in buffers, triangles; 9.6 M
+indices), 11 800 `glVertexAttribPointer` (four a draw, naming the next mesh's buffers), 5 900 `glBindBuffer`, 3 000
+`glUniform4fv`, 760 `glTexParameteri`: 25 000 calls. No vertex format ANGLE converts (half x4, ushort x2 and ubyte x4
+normalized, offsets aligned), nothing uploaded while it plays, no client arrays to speak of (45 a frame).
+
+**Where the GL thread went** (x64, 0.1.0.909's core and ANGLE): ANGLE with all below it 54% -- `glDrawElements` 41%, of
+it the vertex buffers and input layout 14% (all sixteen slots set again, the attributes sorted, the input layout hashed and
+looked up), the program synced 5% (its cached input layout's signature computed again), the vertex array 9%, the index
+buffer 3% and the uniforms 3% --, `glVertexAttribPointer` 5%, `glBindBuffer` 3%; Minecraft's own code 29%; Megler's own
+10%: the turns' thunks around every call, four reads of a thread-local variable of the core's each, every one a call of
+`FlsGetValue` into kernel32 and ntdll.
+
+**What changed, frames a second in that world** (two runs each, the medians; the GL thread at 97 to 99% of a core
+throughout):
+
+| | frames a second | ms a frame |
+|---|---|---|
+| 0.1.0.909's core and ANGLE (0002-0009) | 99.5 | 10.05 |
+| the core's thread-local variables from the executable's own storage (3e5f8196), the thunks' one lookup (22e4d0bc) | 103.1 | 9.70 |
+| and `angle/0010` (vertex buffers alone keep the input layout and shaders) | 127.8 | 7.82 |
+| `angle/0011`'s flag `angle-uniforms-mapped` on (not the default) | 124.4 | 8.04 |
+| and `angle/0012` (the context's lock a slim reader/writer lock; 127.6 without it in the same hour) | 129.6 | 7.72 |
+
+After them (x64, the stacks' profile): ANGLE with all below it 50%, `glDrawElements` 35% -- the vertex buffers applied
+9% (each attribute's buffer asked for its Direct3D buffer, `Buffer11::getBuffer`, 5%), the attributes' storage classified
+again 4%, the uniforms 5%, the index buffer 4% with its index range 2% --, `glVertexAttribPointer` 7%, the context's lock
+5% before 0012 (a `std::mutex` taken and let go of around every call). What is left is spread thin: ANGLE's front end and back end for each of 25 000 calls.
+
+**On the phone** the driver is a bigger part than NVIDIA's here (a fifth of the GL thread against 7%), and 0010 also sets
+four vertex buffer slots a draw where it set sixteen. What a phone's log must show: `java: OpenGL frames` a second in a
+world, the `cpu:` lines' GL thread (its graphics and kernel shares), and with `gl-census` (it costs a query of two
+bindings a draw) what that world asks a frame. The flags to compare with: `angle-no-buffers-alone` (0010 off),
+`angle-uniforms-mapped` (0011 on). On the 950 XL Minecraft's display had its calls take turns from its loading on (0.1.0.908, 909: a second
+thread had a context of it current at once: `egl: two threads have contexts ... take turns`), a lock taken and let go of
+around each of the 25 000 calls; whose that thread is, and whether its context is let go of, is for the phone to say.
+
+**The uniforms on Qualcomm's driver (angle/0013).** On the 950 XL (0.1.0.913, ETW of DxgKrnl in a world) the GL thread
+spent some 10 ms a frame in the kernel on about 505 lock and unlock pairs, one a draw, each of a new allocation: the
+driver renamed ANGLE's default uniform buffer of the program at each `UpdateSubresource` (Minecraft sets a uniform for
+each chunk). With `angle-uniforms-mapped` (0011: dynamic buffers, `Map(WRITE_DISCARD)`) the locks fell to 13-64 a frame
+and the world went from ~11.7 frames a second to ~15 (20 in its last minute; the GL thread's kernel share 20-27% to 8-15%,
+1280x720, the A57s at 863 MHz), though the driver still took fresh memory for 2-62 writes a frame. angle/0013 writes the
+vertex and pixel shaders' default uniforms into one dynamic buffer of 4 MB used as a ring, `WRITE_NO_OVERWRITE` at the
+next 256 bytes and `WRITE_DISCARD` only when it is full, bound at their offsets with `*SSetConstantBuffers1` -- on a
+Qualcomm driver of feature level 10_0 or above that reports `ConstantBufferOffsetting` and
+`MapNoOverwriteOnDynamicConstantBuffer`; elsewhere a Qualcomm driver's buffers are mapped as 0011's flag made them.
+On this PC's NVIDIA driver the ring cost more than it saved: the uniforms were 9.7% of the GL thread with it and 3.8%
+with `UpdateSubresource` (the stacks' profile; half of the ring's in `Unmap`, the runtime's lock let go of), and so it is
+not used there unless the flag `angle-uniform-ring` asks for it. Minecraft's world on x64, frames a second, each run's
+median (the order of the runs turned each round; runs of the same build differ by up to 5% tonight):
+
+| | runs | mean |
+|---|---|---|
+| ANGLE 0002-0012 | 131.6, 147.2, 141.4, 143.2, 152.4, 147.2 | 143.8 |
+| 0013 as it is on this PC (`UpdateSubresource`) | 148.0, 147.6 | 147.8 |
+| 0013 with the ring asked for (`angle-uniform-ring`) | 135.0, 137.0, 146.4, 140.0, 142.0, 143.0 | 140.6 |
+| 0013 with `angle-no-uniform-ring` | 137.4, 140.8, 140.0, 147.8 | 141.5 |
+
+(The first four rounds had the ring on by default on any driver, so "with the ring asked for" there is the default,
+and `angle-no-uniform-ring` is `UpdateSubresource`.) The pictures are the same: the last frame of each run against the
+first base run's, 129 to 254 of 3.7 M pixels differ by more than 32, as two runs of the same ANGLE do (clouds move).
+
+What the phone must show (an ARM64 package with these commits and `build/angle/arm64/dist` of 0002-0013): the log's
+`egl: ANGLE's uniforms: a ring of 4096 KB, WRITE_NO_OVERWRITE; ConstantBufferOffsetting 1,
+MapNoOverwriteOnDynamicConstantBuffer 1, feature level 11_1, vendor 0x4d4f4351` (qcdx's level and Qualcomm's id, as they are) -- if it
+says `a buffer for each program, Map(WRITE_DISCARD) (no ring on this device)` the driver lacks a capability and the
+phone runs 0011's way; then `java: OpenGL frames` a second in a world and the `cpu:` lines' GL thread (its kernel share)
+against the same with the flag `angle-no-uniform-ring` (0011's way, the one to beat: ~15 frames a second, kernel
+8-15%), and ETW's DxgKrnl lock/unlock and allocation counts a frame where the chimera session can take them.

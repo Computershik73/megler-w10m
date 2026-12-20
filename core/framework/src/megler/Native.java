@@ -18,6 +18,11 @@ public final class Native {
     public static native long apkFileFd(int apk, String path);
     public static native long apkFileLength(int apk, String path);
     public static native String apkPath();
+    /** The app's shared libraries (org.apache.http.legacy...) for its class loader, ahead of its APK, or null where they are
+     *  already the app's (Megler's runtime: one namespace). */
+    public static native String appLibraryPaths();
+    /** Whether Android's own runtime (ART) runs the app's Java (the flag art), Megler's not. */
+    public static native boolean art();
     /** The app's split APKs (a Google Play install: libraries, resources, asset packs), in the order they were given. */
     public static native String[] splitPaths();
     /** The NDK looper of this thread: made with the Java one, and its callbacks run between messages. */
@@ -37,6 +42,8 @@ public final class Native {
     public static native void startGL(Object view, Object renderer, int esVersion);
     public static native void requestRender();
     public static native void setContentView(Object view);
+    public static native boolean gamepadConnected();
+    public static native boolean requestGamepad();
     public static native int[] pollInput();                  // packed touch events, or null
     public static native String[] pollText();                // typed text, deletes and actions from the keyboard
     public static native void showKeyboard(boolean show, int inputType, int imeOptions);

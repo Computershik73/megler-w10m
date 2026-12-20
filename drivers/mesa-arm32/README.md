@@ -203,13 +203,14 @@ files of their names in the app's `%TEMP%`, `fd_tc_off.on` and the like), Mesa's
 `IR3_SHADER_DEBUG`, `mesa_glthread`, ... (printing a shader as text
 makes a temporary file in `%TEMP%`, Mesa's way on Windows, and removes it).
 
-SHA-256 (with `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)"; libgallium_wgl.dll linked again with the core that asks for Megler's
-reserves of addresses, its other objects those of the build before):
+SHA-256 (with `megler-0032`, "Mesa 26.2.7 (git-584dd4ff3e)"; libgallium_wgl.dll built again, from nothing, with the core
+that keeps the bring-up journal and runs the self-test on a GPU it was never verified on, below; libEGL.dll and
+libGLESv2.dll those of the build before, their sources unchanged since):
 
 ```
 bd4988eb2e0003c4bbeefc8c936c3e3e0e6d3522bb2bc89083e5ac0a126c7a82  libEGL.dll
 8b5c99b9a143cbd2c266667150e0af93ce85b98963fddc7356fc0d49a80ac5b3  libGLESv2.dll
-e5745c0f657bb5cc78293adca424a6be37d2752edac4b253503b9a2625fc924c  libgallium_wgl.dll
+0e07f48f7840f4e860c536a5d28d82bd3a0d5c6b0ebbb10a4c303e31359fc7df  libgallium_wgl.dll
 ```
 
 Licences: `LICENSES/`, whose `README.md` says which code in the DLLs is under which; the package carries it beside them,
@@ -265,3 +266,55 @@ shared texture's KMD private data, `import privdata`, whose dword 4 gives the 89
 height` on 8996). The test app `core/tests/app/gmem` on Mesa says whether any frame at all draws on the Adreno 430. LV's
 own checks of a new GPU (`src/src/fdkmt/README.md`: kmtquery, kmtctx, kmtalloc, fdkmt_probe, fdtest, egltest) are
 console programs: on a phone with a shell (interop unlocked).
+
+## The Snapdragon 810 restarts the phone: the bring-up journal and the self-test
+
+Megler 0.1.0.908 (ARM64) on the owner's Lumia 950 XL -- Windows 10 Mobile 15254 arm64 ("chimera") with the WOA
+project's desktop driver for the 8994 (`qcdx11arm64um8994.dll`, kernel driver 1067) -- ran Minecraft 1.14.60 with
+Graphics = Mesa, and the whole phone restarted at its first frames. Not the app: the end of `megler.log` (42427 bytes
+after 02:40:15.667) and of `megler-boot.txt` came back as zeros, and so did the 13 entries Mesa's shader cache wrote at
+02:40:19.4-19.5 -- written, given their length, never put on the disk, which is what a system that stops at once leaves
+and a process that dies does not. So Mesa loaded, its display initialized and the app's first shaders compiled; the
+phone went down within seconds of the first draws' submits. Microsoft's own ARM32 driver on the same GPU hung at Royal
+Revolt 2's first submit and reset the device (above): the same first submits, on chimera's driver a stopped system.
+
+Not the allocations: Microsoft's `qcdxkm8994.sys` (the 950 XL's 10586 image, RM-1116) checks the allocation private data
+exactly as `kmd_qcom.c` writes it -- at least 0x130 bytes, `[0]` 0x130, `0x130 + ([0xE] - 1) * 0x4C` in all, the CRC of
+polynomial 0x04C11DB7 seeded 1 over every dword with `[1]`, `[8..0xD]` and `[0x2E..0x31]` taken as 0 (its
+`DxgkDdiCreateAllocation`, at 0x57BCC4 of that file); one Qualcomm driver carries the Adreno 3xx, 4xx and 5xx paths. What
+of Mesa's a4xx command stream the 8994 drivers refuse could not be told without the phone. So the core now finds out on
+the phone, in a way a restart cannot erase, and a GPU that fails is given ANGLE:
+
+- **The journal** (`fd_kmt.c`, "the bring-up journal"). For a GPU the core was never verified on (`gpu_table.c`,
+  `verified = false`: the 8994 and the 8992) each step is written to the file `FDKMT_STEPS_FILE` names, write-through
+  and flushed before the next step: the adapters, the Direct3D 11 driver's name and the SoC read from it, WDDM's version,
+  the segments, the GPU MMU's address bits, node 0, the device, context, paging queue and fence, the first 24
+  allocations with their GPU addresses (and a shared texture's import with the kernel driver's private data), the
+  self-test, and the first 10 submits -- each one said, and the first 6 dumped with their command buffers (IB1 and the
+  IB2s it calls, `IBDP` blocks and the buffers alive, as `dump_hang` writes them) into `fdkmt-submit-<n>.bin` beside it,
+  before the kernel has them -- then how far the GPU's fence came, a fence not reached with the device's state. It ends
+  with `ok:` (the first 10 submits ran), `failed:` (the self-test, a submit refused, a lost device) or `closed:`.
+  `FDKMT_STEPS=1` keeps it for any GPU, `=0` for none; the Snapdragon 820's verified row writes nothing.
+- **The self-test** (`kmt_selftest`): the open's last step on an unverified GPU (`FDKMT_SELFTEST=1` any, `=0` none) is
+  LV's `fdkmt_probe` -- 4 NOPs, then CP_MEM_WRITE of 0xC0FFEE01 into a buffer (type-3 packets and a 32-bit address on an
+  a3xx or a4xx, type 7 on an a5xx), each submitted as Mesa's are and waited for 3 s. A GPU that does not run them makes
+  the open fail, and with it EGL's display: Megler draws the app with ANGLE (`mesa: fdkmt: self-test ...` in its log).
+- **Below 4 GB on an a3xx or a4xx.** Their command streams carry 32-bit GPU addresses (Mesa writes them so, the GPU has
+  no more), so the core maps their buffers with `MapGpuVirtualAddress`'s `MaximumAddress` at 4 GB - 1, and refuses an
+  address above it; an a5xx's are mapped where the kernel likes, as before.
+- **Megler reads the journal at the app's next start** (`core/src/ndk/mg_egl.c`, `mesa_journal`): one that did not end
+  well -- no `ok:` or `closed:`, or a `failed:` -- goes line by line into the log (`egl: the start before's journal:
+  ...`), and the app draws with ANGLE (`egl: Mesa's freedreno was asked for, ANGLE instead: the start before on Mesa
+  ended while its graphics processor was being brought up ...`) at every start until the flag `mesa-retry`, or another
+  package of the app (an update), tries Mesa again; a journal that ended well is kept as `fdkmt-steps.prev.txt`. The log
+  copies take `fdkmt-steps.txt`,
+  `fdkmt-steps.prev.txt` and `fdkmt-submit-1.bin` to `-6.bin` (Save All Logs, `Pictures\Megler\diag`), and the probe's
+  (`mesa-probe.txt`, `fdkmt-steps-probe.txt`). `tools/fdkmt-dump.py` prints those dumps as PM4 packets, an a4xx's type 0
+  and type 3 with a4xx.xml's register names, and marks an IB2 called at an address no buffer holds.
+- **The probe's files on the disk at once.** `mesa-probe` (`core/src/host/mg_kmt_probe.c`) appends each line to
+  `mesa-probe.txt` and flushes it, and its step marker too; its Mesa step keeps the journal as `fdkmt-steps-probe.txt`.
+
+What the next run on the 950 XL tells: the journal's last line is the step the phone stopped at. If the self-test's
+`4 NOPs (type 2)` or `CP_MEM_WRITE (type 3)` is last, the core's way of submitting is what that driver does not take
+(the submit's or the context's private data, `kmd_qcom.c`); if they pass and a submit of Mesa's is last, its
+`fdkmt-submit-<n>.bin` holds the a4xx packets the GPU stopped on (`python tools/fdkmt-dump.py`).

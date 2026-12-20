@@ -588,6 +588,27 @@ typedef struct surface_tex {
 static surface_tex *g_surfaces;
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 
+/*
+ * Video frames over 10 s, said while they come: those given to surface textures (a decoder's, a player's) and those the
+ * app's drawing thread took to show (updateTexImage) -- the video's own frame rate on the screen, which the drawn frames
+ * of the window do not tell (a scrolling caption redraws it as often). The rest were replaced by newer ones before shown.
+ */
+static volatile i32 g_frames_given, g_frames_shown;
+static u64 g_frames_since_ns;
+
+static void frames_say(void)
+{
+    u64 now = mg_time_monotonic_ns();
+    i32 given, shown;
+    if (!g_frames_since_ns) g_frames_since_ns = now;
+    if (now - g_frames_since_ns < 10000000000ull) return;
+    given = mg_atomic_xchg(&g_frames_given, 0);
+    shown = mg_atomic_xchg(&g_frames_shown, 0);
+    mg_info("media: video 10 s: %d frames given to surface textures (%.1f a second), %d of them shown (%.1f a second)", given,
+            given * 1e9 / (double)(now - g_frames_since_ns), shown, shown * 1e9 / (double)(now - g_frames_since_ns));
+    g_frames_since_ns = now;
+}
+
 static surface_tex *surface_of_window(const void *window)
 {
     surface_tex *s;
@@ -627,6 +648,8 @@ static bool surface_push(surface_tex *s, const u8 *rgba, int w, int h, i64 time_
     s->pending_us = time_us;
     s->pending_seq++;
     mg_lock_release(&s->lock);
+    mg_atomic_add(&g_frames_given, 1);
+    frames_say();
     /* (One notice on its way is enough: the app takes whatever frame is newest when it looks.) */
     if (s->listener && mg_atomic_add(&s->notices, 1) <= 2) mg_jni_loop_call(s->handler, frame_notice, s);
     else mg_atomic_add(&s->notices, -1);
@@ -681,6 +704,7 @@ static void st_update(mg_jcall *c)
         bool ok = mg_egl_external_upload(s->external, &s->helper, &s->image, &s->helper_w, &s->helper_h, s->pending, s->w, s->h);
         s->shown_seq = s->pending_seq;
         s->shown_us = s->pending_us;
+        mg_atomic_add(&g_frames_shown, 1);
         if (mg_atomic_add(&said, 1) <= 3) mg_info("media: a frame of %dx%d %s texture %u (at %lld ms)", s->w, s->h, ok ? "is on" : "could NOT be put on", (unsigned)s->external,
                                                  (long long)(s->shown_us / 1000));
     }

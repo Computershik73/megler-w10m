@@ -76,12 +76,16 @@ final class AttestationChecks {
         }
     }
     static String run(Context context, long run) throws Exception {
+        // The keybox attestation is in the framework only of a build made with MEGLER_INTEGRITY_TOOLS=1; without it (as a
+        // release is built) the cases up to the marker run, and then that the marker and a keybox change nothing.
+        boolean tools = true;
+        try { Class.forName("megler.KeyboxAttestation"); } catch (ClassNotFoundException absent) { tools = false; }
         Class<?> nativeClass = Class.forName("megler.Native");
         File folder = new File((String) nativeClass.getMethod("dataDir").invoke(null), "attestation");
         check(!folder.exists(), "test requires its own attestation folder"); check(folder.mkdir(), "attestation folder");
         File marker = new File(folder, "enabled"), xml = new File(folder, "keybox.xml"), config = new File(folder, "config.properties");
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
-        if (run > 1) verified(store.getCertificateChain(ALIAS));
+        if (run > 1 && tools) verified(store.getCertificateChain(ALIAS));
         int cases = 0;
         try {
             // Disabled mode stays the device-without-attestation error, even when a keybox file is present.
@@ -100,6 +104,17 @@ final class AttestationChecks {
             try { generate("EC", spec("megler-test-keybox-kept", CHALLENGE)); } catch (ProviderException expected) { disabled = true; }
             check(disabled && Arrays.equals(kept, store.getCertificate("megler-test-keybox-kept").getEncoded()), "disabled failure preserves existing alias"); cases++;
             check(marker.createNewFile(), "enable marker");
+            if (!tools) {
+                // Refused as by a phone whose keymaster cannot attest, nothing kept under the alias, the earlier key kept.
+                disabled = false;
+                try { generate("EC", spec(ALIAS, CHALLENGE)); }
+                catch (ProviderException e) { disabled = e.getCause() != null && e.getCause().getClass().getName().equals("android.security.KeyStoreException"); }
+                check(disabled && !store.containsAlias(ALIAS), "refused with the marker and a keybox, no tools"); cases++;
+                disabled = false;
+                try { generate("EC", spec("megler-test-keybox-kept", CHALLENGE)); } catch (ProviderException expected) { disabled = true; }
+                check(disabled && Arrays.equals(kept, store.getCertificate("megler-test-keybox-kept").getEncoded()), "no tools: existing alias kept"); cases++;
+                return "not in this build (MEGLER_INTEGRITY_TOOLS): " + cases + " cases: refused without the marker and with it and a keybox, nothing kept, an existing alias kept";
+            }
             for (String algorithm : new String[] { "EC", "RSA" }) {
                 KeyPair key = generate(algorithm, spec(ALIAS, CHALLENGE));
                 java.security.cert.Certificate[] chain = store.getCertificateChain(ALIAS); verified(chain);

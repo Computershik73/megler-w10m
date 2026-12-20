@@ -407,11 +407,10 @@ static bool exit_contained(mg_fault *f, int status, const char *how)
 }
 #endif
 
+static bool fault_unrepaired(mg_fault *f, mg_addr pc);
+
 static MG_HOSTCB bool on_fault(mg_fault *f)
 {
-    const char *lib = NULL, *sym;
-    const void *sym_addr = NULL, *base = NULL;
-    char report[4000];
     mg_addr pc = f->regs ? MG_CODE_ADDR(f->regs[MG_REG_PC]) : 0;
     /*
      * A page of a library's code or read-only data not filled yet, or not given its access in this copy yet (ld/mg_ld_text.c):
@@ -610,6 +609,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+    /*
+     * One of ART's implicit checks -- a null object's first access in its compiled code, or a probe of the stack's end --
+     * which ART's own fault handler turns into an exception (bionic/mg_libc_misc.c, mg_signal_runtime_fault). After every
+     * repair of the layer's: a fault the layer repairs is never one of ART's, and ART never sees it.
+     */
+    if (f->kind == MG_FAULT_ACCESS && mg_signal_runtime_fault(f)) return true;
 #if MG_ARCH_ARM32
     /*
      * An undefined instruction in the app's code, under its SIGILL handler of the plain kind: a probe of what the processor
@@ -618,14 +623,30 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     if (f->kind == MG_FAULT_ILLEGAL && f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_signal_illegal(f))
         return true;
 #endif
-    /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
+    return fault_unrepaired(f, pc);
+}
+
+/*
+ * Not one of ours to repair. Said where it was, in the guest's terms, before the process goes -- or the thread contained.
+ * A function of its own, never inlined: its report's 4 KB were on the stack of every fault on_fault repaired, and on Windows
+ * a fault is handled on the faulting thread's own stack, below its sp (mg_host.h, MG_STACK_FAULT_ROOM) -- where ART's probe
+ * of a stack nearly used up leaves 12 KB at least before the page that ends it (bionic/mg_libc_misc.c,
+ * mg_signal_runtime_fault).
+ */
+static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
+{
+    const char *lib = NULL, *sym;
+    const void *sym_addr = NULL, *base = NULL;
+    char report[4000];
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */
     if (f->regs) {
         char regs[900];
         registers_line(f, regs, sizeof(regs));
         snprintf(report, sizeof(report), "fault: %s (code 0x%x)%s%s at pc %0*llx%s%s%s%s, address %0*llx%s",
-                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction" : f->kind == MG_FAULT_ACCESS ? "access violation" : fault_name(f->code), f->code,
+                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction"
+                 : f->kind == MG_FAULT_ACCESS ? (f->code == 0xC00000FDu ? "stack overflow (the page that ends the stack touched)" : "access violation")
+                 : fault_name(f->code), f->code,
                  f->write ? " writing" : "", f->exec ? " executing" : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)pc, lib ? " in " : "",
                  lib ? lib : "", sym ? " " : "", sym ? sym : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)f->address, regs);
         if (lib && base) {
@@ -648,6 +669,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 snprintf(report + n, sizeof(report) - n, "\n  MOZ_CRASH: %.300s", *reason);
             }
         }
+        if (mg_flag("ld-demand-audit")) mg_ld_text_audit();
         if (f->kind == MG_FAULT_ACCESS) {
             /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
             size_t n = strlen(report);
@@ -664,6 +686,20 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 memcpy(&asked, (const void *)global, 4);
                 snprintf(report + n, sizeof(report) - n, "\n  Chromium ran out of memory asking for %u bytes (%u MB)", (unsigned)asked,
                          (unsigned)(asked >> 20));
+            }
+        }
+        /*
+         * A thread whose stack was made smaller than it asked for (bionic/mg_pthread.c, stack_capped), out of stack or faulting
+         * at its stack's end: said so, for the flag that gives such threads what they ask.
+         */
+        {
+            mg_gthread *g = mg_guest_tp_get() ? (mg_gthread *)((void **)mg_guest_tp_get())[1] : NULL;
+            if (g && g->stack_asked_kb && g->stack_lo &&
+                (f->code == 0xC00000FDu || (f->kind == MG_FAULT_ACCESS && f->address >= (mg_addr)g->stack_lo && f->address < (mg_addr)g->stack_lo + 64 * 1024))) {
+                size_t n = strlen(report);
+                snprintf(report + n, sizeof(report) - n, "\n  the thread's stack was made %u KB of the %u KB it asked for (the cap on native threads' "
+                         "stacks, bionic/mg_pthread.c): the flag no-stack-cap gives such threads what they ask for",
+                         (unsigned)(((u8 *)g->stack_hi - (u8 *)g->stack_lo) >> 10), (unsigned)g->stack_asked_kb);
             }
         }
         /*
@@ -953,6 +989,8 @@ bool megler_probe_breakpoints(char *out, size_t size)
     return ok;
 }
 
+void megler_say_stacks(void) { mg_bionic_stacks_now(); }
+
 bool megler_thread_where(unsigned thread_id, char *out, size_t size)
 {
     enum { WORDS = 65536 / sizeof(mg_addr) };     /* 64 KB of its stack from sp up, as a fault's report looks */
@@ -1029,8 +1067,11 @@ bool mg_core_init(void)
 #if MG_GUEST_CODE
     {
         /* Asked for now, while few thread-local slots are taken: on Windows the slot has to be one of the first 64, which live in the TEB itself. */
-        u32 opc2 = 0, offset = 0;
-        if (!mg_guest_tp_where(&opc2, &offset)) mg_err("core: the guest thread pointer has no place on this host; libraries that read it will not work");
+        u32 opc2 = 0, offset = 0, chain[3];
+        mg_addr start = 0;
+        int count = 0;
+        if (!mg_guest_tp_chain(&start, chain, &count) && !mg_guest_tp_where(&opc2, &offset))
+            mg_err("core: the guest thread pointer has no place on this host; libraries that read it will not work");
     }
 #endif
     mg_info("megler core on %s%s", mg_host_name(), g_can_run ? "" : " (guest code cannot run here)");

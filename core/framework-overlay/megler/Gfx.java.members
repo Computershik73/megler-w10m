@@ -63,3 +63,5 @@
     public static native void frame(long cv, long bm, long rec, int l, int t, int r, int b);
     public static native void frameWait();
     public static native void frameWaitDrawn();
+    /** Whether the render thread is still drawing the frame handed over last (no wait). */
+    public static native boolean frameDrawing();

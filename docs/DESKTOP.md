@@ -460,7 +460,10 @@ registers, read or written, and where 31 is sp there -- ARMv8.0 to 8.4):
 - **blr x18**: x16 given the slot's value and x30 the site's own way back (adrp,
   add), then `br x16`: x16 is free at a call, AAPCS64's veneers may take it.
 - **br x18** of a jump table, as clang makes the dispatch (`ldrsw x18, [xB, xI,
-  lsl #2]; add x18, x18, xB; br x18`, the table found by xB's adrp and add, or
+  lsl #2]; add x18, x18, xB; br x18`, or with the table's address in x18 itself
+  and the entry loaded elsewhere, `ldrsw xT, [x18, xI, lsl #2]; add x18, xT,
+  x18`, as FreeType's switches in Minecraft's libminecraftpe.so have it; the
+  table found by xB's adrp and add, or
   the adr lld relaxes them into, its length by the `cmp wI, #n` before): the
   piece takes the lowest target from the slot's value and compares the rest by
   subtraction and cbz -- no flags -- to a branch to each. A value none of them
@@ -515,6 +518,25 @@ sequence that names x18. 4366 of its sites have another within 16 words of
 straight-line code: 2822 sites lead a run. 228 KB of island (155 KB without
 the runs). libil2cpp.so and libc++_shared.so write x18 once each, in the same
 libunwind's two functions: 2 sites each.
+
+**Checked against the file, site by site** (`tools/x18-verify.py`): `mg_tests
+--load` with `MG_TESTS_LOAD_VIRTUAL_X18=1 MG_TESTS_LOAD_NO_INIT=1
+MG_TESTS_LOAD_CODE_DUMP=<prefix>` under qemu-aarch64 writes the library as
+the loader left it (its image, a shared text's pages filled as they are read,
+its islands); the script checks that every word capstone reads as naming x18
+or w18 was changed, that every changed word is a branch into an island,
+`udf #0xa7` or the walk's own patch, and runs each piece under unicorn from
+its site against the file's code from the same random registers, flags,
+vectors and memory -- registers, flags, vectors, memory at and above sp and x18
+(the slot) must come out the same, the real x18 untouched; br, blr and ret x18
+with each target the piece names and one it does not. Minecraft 1.14.60's
+libminecraftpe.so names x18 in 19518 instructions, 13328 of them in 10
+stretches without unwind tables that its symbols say are code (its input --
+Multitouch, InputDeviceMapper, the input mappings -- OpenSSL, cohtml, leveldb,
+FreeType): all 19518 pieces and its 11118 runs come out as the file's code
+does, as do libfmod.so's 547 and libc++_shared.so's 45 (two minutes). Its
+FreeType's two switches with the table's address in x18 trapped at every turn
+until the form above was recognised.
 
 **Under qemu-aarch64** (`core/tests/guest/t_x18.c`; `core/tests/mg_tests.c`,
 test_virtual_x18): code that uses x18 in every form above, loaded with x18

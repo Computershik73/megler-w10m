@@ -29,7 +29,8 @@ final class WindowTest {
     private final SurfaceView eglView, lockView;
     private final TextureView textureView;
     private Surface textureSurface;
-    private int said, acted, fullWidth, fullHeight;
+    private int said, acted, fullWidth, fullHeight, textureUpdates;
+    private boolean texturePosted;
     private boolean ended;
     /** What the tap after the last step does (Main: StackTest's views added). */
     Runnable afterLast;
@@ -90,7 +91,22 @@ final class WindowTest {
             }
             public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
             public boolean onSurfaceTextureDestroyed(SurfaceTexture t) { return true; }
-            public void onSurfaceTextureUpdated(SurfaceTexture t) {}
+            /*
+             * Told of each new frame the view draws, as Android's TextureView tells it at each draw that took one. After the
+             * first frame was drawn, three more are posted before the view draws again -- the texture's three bitmaps taking
+             * turns, the one in front then is the one it drew -- and the listener is to hear of them at that draw (Facebook's
+             * feed video, whose views drew at half its producer's rate, heard of none for seconds: 0.1.0.934).
+             */
+            public void onSurfaceTextureUpdated(SurfaceTexture t) {
+                textureUpdates++;
+                Log.i(T, "texture-updated " + textureUpdates + (texturePosted ? " after-posts" : "") + (acted > 0 ? " tapped" : ""));
+                if (textureUpdates == 1 && textureSurface != null)
+                    main.post(() -> {
+                        String posts = Windows.texturePost(textureSurface, 3);
+                        texturePosted = true;
+                        Log.i(T, "texture-posts " + posts);
+                    });
+            }
         });
         row.addView(eglView, weighted());
         row.addView(lockView, weighted());

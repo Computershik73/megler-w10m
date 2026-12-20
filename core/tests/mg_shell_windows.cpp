@@ -50,6 +50,11 @@
 //   - the screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the time without input that shows it,
 //     and the path of Megler's mark -- within the screen, edge to edge at one speed, another colour at each bounce, over
 //     the whole screen in time. Its drawing needs a window: not here;
+//   - Megler kept running out of sight (shell/ExtendedExecution.h): which extended execution session is asked for, kept, let
+//     go of or changed for whom -- the unconstrained one for Megler's own work where it may be had, the ordinary one for an
+//     app's Keeps Running, a kind changed only while Megler is shown, none asked again after a refusal until it is --; the
+//     time a work took, out of sight and suspended, and the time Megler ran (what its waits count), and the line at its end.
+//     The session itself is Windows's to give: not here;
 //   - Update All by itself after Megler updated itself (shell/AfterUpdate.h): when it starts, once for each version and
 //     again after a start closed in the middle, what it waits for (the battery, an app running in Megler, the list, other
 //     installs) and what it says then;
@@ -60,6 +65,11 @@
 //   - an app's own package that ends to be started again where Windows restarts no package (shell/Relaunch.h): the file its
 //     process holds while it ends, unshared, and Megler's wait for its end -- not over while the file is held, over at once
 //     when it is let go of (as at the process's end), the file removed then -- and names that are no package's refused.
+//   - Windows' volume, which Android's media volume is (player/WindowsVolume.cpp): the phone's volumes read from the bytes
+//     of the state its audio policy service publishes (a Lumia 650's), and state that is not volumes refused; which volume
+//     is followed where -- a phone's Media + apps volume, never a phone's endpoint volume (the call's, which refuses every
+//     change), a PC's endpoint volume --; Android's 15 steps of a level; and this PC's own endpoint volume asked once
+//     through ActivateAudioInterfaceAsync, nothing set (a desktop process's answer, not an app container's);
 //   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
 //     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
 //     with their long runs of hex or base64 taken out.
@@ -75,9 +85,11 @@
 #include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/WindowsVolume.h"
 #include "shell/AfterUpdate.h"
 #include "shell/AppPackage.h"
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/HttpRange.h"
@@ -129,6 +141,7 @@ namespace platform {
 const std::wstring& localStateDirectory() { return gLocal; }
 const std::wstring& installDirectory() { return gInstall; }
 std::string packageVersion() { return "0.1.0.0"; }
+bool isMobile() { return false; }
 } // namespace platform
 
 namespace appPackage {
@@ -1167,6 +1180,19 @@ void testOwnUpdate() {
     check(ou::versionInName("Megler_0.1.0.700_RT_ARM.appx", "RT_ARM") == "0.1.0.700" && ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "Xbox_x64") == "0.1.0.700" &&
               ou::versionInName("Megler_12.3.45.6789_x64.appx", "x64") == "12.3.45.6789",
           "each Windows and processor takes its own");
+    check(ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "Xbox_x64").empty() && ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "x64").empty() &&
+              ou::versionInName("Megler_0.1.0.700_Xbox_x64.appx", "Xbox-Edge_x64").empty() &&
+              ou::versionInName("Megler_0.1.0.700_Xbox-Edge_x64.appx", "Xbox-Edge_x64") == "0.1.0.700",
+          "a build with Edge's identity takes its own Xbox-Edge_x64 alone, and no other Megler takes it");
+    // Which a Megler takes (docs/RELEASES.md): an Xbox the Xbox's, whichever x64 Megler it runs, and never a computer's.
+    check(ou::packageSuffix("Windows.Xbox", "x64", false, false) == "Xbox_x64" && ou::packageSuffix("Windows.Desktop", "x64", false, false) == "x64" &&
+              ou::packageSuffix("Windows.Xbox", "x64", false, true) == "Xbox-Edge_x64" && ou::packageSuffix("Windows.Xbox", "x86", false, false).empty(),
+          "an Xbox takes Xbox_x64 (Xbox-Edge_x64 with Edge's identity), a computer x64, an Xbox nothing for another processor");
+    check(ou::packageSuffix("Windows.Mobile", "arm", false, false) == "ARM" && ou::packageSuffix("Windows.Desktop", "arm", false, false) == "RT_ARM" &&
+              ou::packageSuffix("Windows.Desktop", "arm", true, false) == "ARM64" && ou::packageSuffix("Windows.Mobile", "arm64", false, false) == "ARM64" &&
+              ou::packageSuffix("Windows.Desktop", "x86", false, false) == "x86" && ou::packageSuffix("Windows.Team", "arm", false, false).empty() &&
+              ou::packageSuffix("Windows.Desktop", "", false, false).empty(),
+          "the phone ARM, RT's tablets RT_ARM, ARM on an ARM64 computer and the 950 XL ARM64, x86 x86; nothing for what is not known");
     check(ou::versionInName("Megler_0.1.0.700_ARM.appx.part", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM.appx.crdownload", "ARM").empty() &&
               ou::versionInName("Megler_0.1.0.700_ARM.zip", "ARM").empty() && ou::versionInName("Megler_0.1.0.700_ARM", "ARM").empty(),
           "a download that is not over, a .zip, a name without its ending: not packages");
@@ -2536,6 +2562,77 @@ void testAfterUpdate() {
 /// every line is a "tpm-winrt:" one, the system id's source is asked (the id never written), and no Windows Hello key is
 /// made -- the dialog is never shown, the step says it did not ask. And the names of a device's own certificates lose what
 /// could tell one device from another.
+/// Megler kept running out of sight (shell/ExtendedExecution.h): the session's choice, and the time a work took.
+void testExtendedExecution() {
+    namespace ee = extendedExecution;
+    printf("Megler kept running out of sight (shell/ExtendedExecution.h)\n");
+    ee::Facts f;
+    check(ee::plan(f).ask == ee::Kind::none && !ee::plan(f).letGo, "no one wants a session, none held: nothing");
+    f.work = true;
+    check(ee::plan(f).ask == ee::Kind::unconstrained && !ee::plan(f).letGo, "Update All begins, Megler shown: the unconstrained session asked for");
+    f.visible = false;
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "... and begun with Megler out of sight: asked for all the same (Windows says whether)");
+    f.visible = true;
+    f.unconstrainedUsable = false;
+    check(ee::plan(f).ask == ee::Kind::ordinary, "the unconstrained one not to be had (not granted, denied, the flag): the ordinary one");
+    f = ee::Facts();
+    f.checks = true;
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "an auto run's checks: the unconstrained one too");
+    f = ee::Facts();
+    f.app = true;
+    check(ee::plan(f).ask == ee::Kind::ordinary, "a Java app's Keeps Running alone: the ordinary one, as before");
+    f.held = ee::Kind::ordinary;
+    check(ee::plan(f).ask == ee::Kind::none && !ee::plan(f).letGo, "... held: nothing more");
+    f.work = true;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::unconstrained, "Update All begins while the app's ordinary one is held, Megler shown: changed for the unconstrained one");
+    f.visible = false;
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "... Megler out of sight: the ordinary one kept (between the two a hidden Megler would be suspended)");
+    f = ee::Facts();
+    f.app = true;
+    f.held = ee::Kind::unconstrained;
+    f.visible = false;
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "the work over, the app still wanting one, out of sight: the unconstrained one kept");
+    f.visible = true;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::ordinary, "... shown again: changed for the ordinary one");
+    f = ee::Facts();
+    f.held = ee::Kind::unconstrained;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "no one wants it any more: let go of");
+    f = ee::Facts();
+    f.work = true;
+    f.refused = true;
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "denied or taken back since Megler was last shown: not asked again until it is shown");
+    f.refused = false;
+    check(ee::plan(f).ask == ee::Kind::unconstrained, "... shown again: asked again");
+
+    // Minimized during Update All on 0.1.0.947: out of sight at 1 s, suspended at 2 s, resumed and shown at 12 min 45 s.
+    ee::Ledger l;
+    const ee::Span s = ee::Span::from(l, 1000);
+    check(!s.interrupted(l) && s.awakeMs(l, 1000) == 0, "a work begun: not interrupted, no time yet");
+    l.setHidden(true, 2000);
+    l.setSuspended(true, 3000);
+    check(s.interrupted(l), "suspended: interrupted");
+    check(s.awakeMs(l, 700000) == 2000, "while suspended, the time Megler ran stays where it was (Megler's threads let go before its Resuming is heard)");
+    l.setSuspended(false, 765000);
+    l.setHidden(false, 766000);
+    check(s.totalMs(767000) == 766000 && s.suspendedMs(l, 767000) == 762000 && s.awakeMs(l, 767000) == 4000 && s.hiddenMs(l, 767000) == 764000,
+          "resumed and shown: 766 s in all, 762 suspended, 4 s run, 764 out of sight");
+    check(s.suspensions(l) == 1 && s.revocations(l) == 0, "one suspension, no session taken back");
+    const std::string line = ee::spanLine("Update All, 12 jobs", s, l, 767000);
+    check(line == "background: Update All, 12 jobs is over after 12.8 min, 12.7 min of it with Megler out of sight (minimized or the screen off), "
+                  "12.7 min of that suspended (1 suspension)",
+          "the line at its end: " + line);
+    l.revocations++;
+    check(ee::spanLine("Update All, 12 jobs", s, l, 767000).find("; Windows took the extended execution session back once") != std::string::npos,
+          "a session taken back meanwhile is said");
+    const ee::Span later = ee::Span::from(l, 767000);
+    check(!later.interrupted(l) && ee::spanLine("the installs, 1 job", later, l, 770000) == "background: the installs, 1 job is over after 3.0 s: Megler was shown all along",
+          "a work while Megler was shown: \"shown all along\"");
+    l.setHidden(true, 771000);
+    const ee::Span hidden = ee::Span::from(l, 772000);
+    check(ee::spanLine("x", hidden, l, 782000) == "background: x is over after 10.0 s, 10.0 s of it with Megler out of sight (minimized or the screen off), never suspended",
+          "begun out of sight, never suspended: " + ee::spanLine("x", hidden, l, 782000));
+}
+
 void testTpmHello() {
     printf("the Probe's TPM step through the Windows Runtime, without its flag\n");
     std::vector<std::string> lines;
@@ -2590,6 +2687,67 @@ void testRelaunch(const std::wstring& root) {
     check(over && took >= 150 && took < 2000, format("relaunch: let go of, the wait is over (in %llu ms)", took));
     check(!files::exists(shared + L"\\relaunch\\com.viber.voip"), "relaunch: the file is removed once the wait is over");
     check(relaunch::hold(L"", "com.viber.voip") == nullptr && relaunch::hold(shared, "a\\b") == nullptr, "relaunch: no file is held for no shared folder or no package");
+}
+
+/*
+ * Windows' volume, which Android's media volume is (player/WindowsVolume.h). The phone's volumes come as its audio policy
+ * service publishes them, 32 bytes: three floats -- the ringer's and notifications', the call's, Media + apps' -- and a
+ * word; anything else is not taken for them. A phone follows its Media + apps volume, never its endpoint volume, which
+ * there is the call's and refuses every change; a PC its default output's endpoint volume. Then this PC's endpoint volume,
+ * asked once, nothing set.
+ */
+void testWindowsVolume() {
+    namespace wv = windowsVolume;
+    printf("Windows' volume, Android's media volume (player/WindowsVolume.h)\n");
+    uint8_t state[32] = {};
+    const float three[3] = {0.53f, 0.6f, 0.73f};
+    memcpy(state, three, sizeof(three));
+    state[16] = 1;
+    const wv::PhoneVolumes v = wv::decodePhone(state, sizeof(state));
+    check(v.valid && v.ringer == 0.53f && v.call == 0.6f && v.media == 0.73f && v.context == 1,
+          format("the phone's volumes read: ringer %.2f, call %.2f, Media + apps %.2f, word %u", double(v.ringer), double(v.call), double(v.media), unsigned(v.context)));
+    check(!wv::decodePhone(state, 31).valid && !wv::decodePhone(state, 64).valid && !wv::decodePhone(nullptr, 32).valid,
+          "state of another size, or none: not the phone's volumes");
+    const float odd[3] = {0.5f, std::nanf(""), 0.5f}, over[3] = {0.5f, 0.5f, 2.0f}, edge[3] = {1.0005f, -0.0005f, 0.25f};
+    memcpy(state, odd, sizeof(odd));
+    check(!wv::decodePhone(state, sizeof(state)).valid, "a volume that is no number: not the phone's volumes");
+    memcpy(state, over, sizeof(over));
+    check(!wv::decodePhone(state, sizeof(state)).valid, "a volume of 2: not the phone's volumes");
+    memcpy(state, edge, sizeof(edge));
+    const wv::PhoneVolumes n = wv::decodePhone(state, sizeof(state));
+    check(n.valid && n.ringer == 1 && n.call == 0 && n.media == 0.25f, "a hair over 1 or under 0 (the float's rounding): 1 and 0");
+
+    check(wv::choose(true, true, true) == wv::Source::phone && wv::choose(true, false, true) == wv::Source::phone,
+          "a phone whose volumes read: its Media + apps volume followed");
+    check(wv::choose(true, true, false) == wv::Source::none && wv::choose(true, false, false) == wv::Source::none,
+          "a phone whose volumes do not read: nothing followed, not its endpoint volume (the call's) even where it reads");
+    check(wv::choose(false, true, false) == wv::Source::endpoint && wv::choose(false, true, true) == wv::Source::endpoint,
+          "a PC: its default output's endpoint volume");
+    check(wv::choose(false, false, true) == wv::Source::none && wv::choose(false, false, false) == wv::Source::none,
+          "a PC whose endpoint volume is refused: nothing followed");
+
+    check(wv::step(0) == 0 && wv::step(-1) == 0 && wv::step(std::nanf("")) == 0 && wv::step(1) == 15 && wv::step(1.5f) == 15,
+          "Android's steps: silence and below 0; the highest and above");
+    check(wv::step(0.4f) == 6 && wv::step(0.6f) == 9 && wv::step(0.8f) == 12 && wv::step(0.5f) == 8 && wv::step(0.94f) == 14 && wv::step(0.03f) == 0 &&
+              wv::step(0.04f) == 1,
+          format("Android's steps between: 0.4 %d, 0.6 %d, 0.8 %d, 0.5 %d, 0.94 %d, 0.03 %d, 0.04 %d", wv::step(0.4f), wv::step(0.6f), wv::step(0.8f),
+                 wv::step(0.5f), wv::step(0.94f), wv::step(0.03f), wv::step(0.04f)));
+    wv::Reading a, b;
+    b.level = 0.5f;
+    b.muted = true;
+    check(a == b, "not followed is not followed, whatever else it says");
+    a.followed = b.followed = true;
+    check(a != b, "followed: the level and the mute count");
+    b.level = 0;
+    b.muted = false;
+    check(a == b, "... the same again is no news");
+
+    const ULONGLONG began = GetTickCount64();
+    const std::vector<std::string> lines = wv::probeEndpoint();
+    const ULONGLONG took = GetTickCount64() - began;
+    for (const std::string& line : lines) printf("    %s\n", line.c_str());
+    check(!lines.empty() && (lines[0].rfind("activation ", 0) == 0 || lines[0].rfind("no default output", 0) == 0) && took < 15000,
+          format("this PC's endpoint volume asked, nothing set, in %llu ms", took));
 }
 
 void testNetwork() {
@@ -2698,6 +2856,8 @@ int wmain(int argc, wchar_t** argv) {
     testGraphics();
     testScreenSaver();
     testAfterUpdate();
+    testExtendedExecution();
+    testWindowsVolume();
     testNetwork();
     testRelaunch(root);
     testTpmHello();

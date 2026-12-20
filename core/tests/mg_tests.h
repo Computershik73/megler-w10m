@@ -37,6 +37,8 @@ unsigned mg_tests_x18_clobber(unsigned us);
  * gone (a minute at most). 0 when all of it went as it should.
  */
 int mg_tests_sqlite_hold(const char *db, const char *flag);
+/* The server's end of a channel (run/mg_ipc.h) in a process of its own, until it is ended: mg_tests --ipc-serve <file>. */
+int mg_tests_ipc_serve(const char *path);
 
 /*
  * SQLite as guest code, as an app carries it (guest/t_sqlite.c), with the process that writes ended over and over

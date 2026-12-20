@@ -175,6 +175,8 @@ public final class Services {
         if (web != null) return bindIsolated(i, web, null, null, null, conn);
         // (Megler's text-to-speech engine, a system package's service made in this process: megler.Speech)
         if (Speech.bind(from, i, conn)) return true;
+        // (a service of another app's process, over a channel to it: megler.Ipc, the flag ipc-bind-<its package>)
+        if (Ipc.routes(i)) return Ipc.bind(from, i, conn);
         if (MicroG.bind(from, i, conn)) return true;
         // (the Play Store's licensing service, whose checks go to the Play Store the phone has: megler.PlayLicensing)
         Boolean licensing = PlayLicensing.bind(from, i, conn);
@@ -228,7 +230,7 @@ public final class Services {
             if (lastIsolated) Processes.end(b.process, "its last binding went (" + b.cn.getClassName() + ")");
             return;
         }
-        if (Speech.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || CustomTabs.unbind(conn) || HostedApps.unbind(conn)) return;
+        if (Speech.unbind(conn) || Ipc.unbind(conn) || MicroG.unbind(conn) || PlayLicensing.unbind(conn) || CustomTabs.unbind(conn) || HostedApps.unbind(conn)) return;
         final String name;
         final Intent with;
         final boolean last;

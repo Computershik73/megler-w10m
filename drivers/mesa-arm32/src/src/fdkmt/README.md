@@ -22,6 +22,12 @@ build.cmd         -> build\fdkmt\fd_kmt.lib + fdkmt_probe.exe
 (`8996`) and looks them up in `gpu_table.c`. SoC not in the table → `fd_kmt_open` fails and EGL reports
 `EGL_NOT_INITIALIZED`.
 
+Megler's (`../../README.md`, "The Snapdragon 810 restarts the phone"): `FDKMT_STEPS_FILE=<path>` (the bring-up journal
+of an unverified GPU, each step on the disk before the next, the first submits' command buffers in
+`fdkmt-submit-<n>.bin` beside it), `FDKMT_STEPS=1` / `=0` (the journal for any GPU / none), `FDKMT_SELFTEST=1` / `=0`
+(the open's own NOP and CP_MEM_WRITE submits, by default on an unverified GPU; failing them fails the open). An a3xx's or
+a4xx's buffers are mapped below 4 GB (their command streams' addresses are 32-bit).
+
 Environment variables: `FDKMT_SOC=8996` (force SoC), `FDKMT_DEBUG=1` (log to stderr),
 `FDKMT_PRIV_SIZE=N` (experiment with submit private data), `FDKMT_NODE=N`.
 

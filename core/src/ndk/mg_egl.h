@@ -61,6 +61,15 @@ bool mg_egl_is_gl_name(const char *name);
  * ("trace-gl"): those are for guest calls. NULL when there is no such function.
  */
 void *mg_egl_host(const char *name);
+#if !MG_MOBILE_GRAPHICS
+typedef struct mg_egl_native_fences {
+    void *(*create)(void *display, u32 type, const i32 *attribs);
+    i32 (*wait)(void *display, void *sync, i32 flags, u64 timeout);
+    u32 (*destroy)(void *display, void *sync);
+} mg_egl_native_fences;
+/* Internal handoff between rendering contexts must use driver fences. */
+bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences);
+#endif
 
 /*
  * Where EGL and GLES come from. By default ANGLE's two DLLs in the package;
@@ -88,6 +97,13 @@ bool mg_egl_is_mesa(void);
  * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
  */
 void mg_egl_mesa_cache_bound(const char *dir, u64 limit);
+/*
+ * What the D3DKMT core's bring-up journal of a GPU it was never verified on (fdkmt-steps.txt, `n` bytes of `text`) says of
+ * the start that wrote it: 0 it ended well ("ok: ..." or "closed: ..."), 1 it never ended -- the app or the whole phone
+ * stopped while the GPU was being brought up -- or 2 it failed ("failed: ..."), which mesa_load then refuses Mesa for. Its
+ * last line's words in `last`, its lines in *lines (either may be NULL).
+ */
+int mg_egl_mesa_journal_verdict(const char *text, size_t n, char *last, size_t size, unsigned *lines);
 /* megler_gles: "mesa" or "angle", which the process draws with; NULL before EGL is first used. */
 const char *mg_egl_gles(void);
 
@@ -98,11 +114,19 @@ const char *mg_egl_gles(void);
  */
 void *mg_egl_surface_mutex(void *display, void *surface);
 bool mg_egl_keyed_mutex(void *mutex, bool acquire);
+#if MG_MOBILE_GRAPHICS
 /*
  * The mutex of the pbuffer the calling thread draws into taken back after the shell's copy, the thread's context current
  * on it: acquired, and ANGLE made to bind the context's framebuffer to its device again (Direct3D unbound the texture when
  * the mutex was let go of). False: the mutex was not had.
  */
+#else
+/*
+ * The mutex of the pbuffer the calling thread draws into taken back after the shell's copy, the thread's context current
+ * on it: acquired, and ANGLE made to bind the context's framebuffer to its device again (Direct3D unbound the texture when
+ * the mutex was let go of). False: acquiring the mutex or restoring the binding failed.
+ */
+#endif
 bool mg_egl_keyed_mutex_back(void *mutex);
 
 /*
@@ -141,6 +165,32 @@ void mg_egl_mesa_said(const char *line);
 /* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
 int mg_egl_mesa_reserve_for(unsigned long long bytes);
 u32 mg_egl_lost(void);
+#if !MG_MOBILE_GRAPHICS
+/* EGL attribute for requesting reset notification from the selected Mesa D3D12 implementation, or 0. */
+i32 mg_egl_mesa_reset_strategy_attribute(void *display);
+
+/* Temporarily use the current draw surface for reading. Returns 0 or an EGL error. */
+typedef struct mg_egl_readback_surface {
+    void *ctx, *read;
+} mg_egl_readback_surface;
+i32 mg_egl_readback_surface_begin(void *display, void *draw, mg_egl_readback_surface *saved);
+i32 mg_egl_readback_surface_end(void *display, void *draw, const mg_egl_readback_surface *saved);
+
+/* With the read framebuffer selected, whether its implementation-defined format is byte BGRA. */
+bool mg_egl_readback_bgra(bool es2, const char *extensions, void (*get)(u32, i32 *));
+
+typedef struct mg_egl_readback_pack {
+    i32 alignment, row_length, skip_rows, skip_pixels, buffer;
+    i32 invert_mesa, reverse_angle;
+} mg_egl_readback_pack;
+/* Save the app's pixel pack state and select contiguous, bottom-first CPU output.
+ * Call finish after reading. A failed begin leaves the state as it was. */
+bool mg_egl_readback_pack_begin(mg_egl_readback_pack *saved, bool es3, const char *extensions,
+                                void (*get)(u32, i32 *), void (*store)(u32, i32), void (*bind)(u32, u32));
+void mg_egl_readback_pack_finish(const mg_egl_readback_pack *saved, void (*store)(u32, i32), void (*bind)(u32, u32));
+/* Check for a reset reported by the current Mesa D3D12 context, when it supports reset notification. */
+void mg_egl_poll_mesa_reset(void);
+#endif
 bool mg_egl_lost_take_current(void);
 void mg_egl_lost_refused(const char *what);
 extern u64 mg_egl_lost_grace_ns;

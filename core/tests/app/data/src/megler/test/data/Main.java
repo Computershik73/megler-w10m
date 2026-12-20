@@ -489,9 +489,13 @@ public class Main extends Activity {
         });
         keystoreCertificates(run);
         keystoreKeyInfo();
-        integrityProfile();
+        integrityProfile(run);
         integrityCallbacks();
-        step("keybox-attestation", () -> { detail = AttestationChecks.run(this, run); return true; });
+        step("keybox-attestation", () -> {
+            detail = AttestationChecks.run(this, run);
+            Log.i("DataTest", "keybox-attestation " + detail);
+            return true;
+        });
         keystoreForeignKey();
         keystoreHosted();
         keystoreTink(run);
@@ -3050,6 +3054,8 @@ public class Main extends Activity {
         insetFraction();
         workSource();
         parcelMarshall();
+        pathMeasure();
+        pathAdd();
         packageFlags();
         resourcesLoader();
         locationRequest();
@@ -3137,6 +3143,7 @@ public class Main extends Activity {
         spellCheckers();
         phoneSettingsStore();
         streamVolumes();
+        mediaVolumes();
         lockSettings();
         keystore();
         spinnerEntries();
@@ -5283,7 +5290,8 @@ public class Main extends Activity {
      * Path.op as views round their corners: a frame's rectangle less its rounded rectangle, painted with DST_OUT over the
      * content in a layer, takes away the corners alone (TikTok Lite's frames: op left the whole rectangle and the content
      * went with it, package 624); a rectangle's intersection with an oval within it is the oval; two overlapping squares'
-     * XOR leaves out where they overlap.
+     * XOR leaves out where they overlap. And two overlapping ovals, which no rectangle's case answers: their intersection is
+     * the lens alone, the first less the second its crescent alone (Lottie merges shapes so: VK's pause button).
      */
     private void pathOps() {
         step("path-op", () -> {
@@ -5322,12 +5330,28 @@ public class Main extends Activity {
             new android.graphics.Canvas(b3).drawPath(x, red);
             int overlap = b3.getPixel(50, 50), onlyX = b3.getPixel(10, 10), onlyY = b3.getPixel(90, 90);
 
-            detail = String.format("difference=%b centre=%08x corner=%08x edge=%08x intersect=%b in=%08x out=%08x xor=%b overlap=%08x x=%08x y=%08x",
-                    difference, centre, corner, edge, intersect, inOval, outOval, xor, overlap, onlyX, onlyY);
+            android.graphics.Path left = new android.graphics.Path(), right = new android.graphics.Path();
+            left.addOval(new android.graphics.RectF(0, 0, 60, 100), android.graphics.Path.Direction.CW);
+            right.addOval(new android.graphics.RectF(40, 0, 100, 100), android.graphics.Path.Direction.CCW);
+            android.graphics.Path lens = new android.graphics.Path(left), crescent = new android.graphics.Path(left);
+            boolean lensOp = lens.op(right, android.graphics.Path.Op.INTERSECT), crescentOp = crescent.op(right, android.graphics.Path.Op.DIFFERENCE);
+            android.graphics.Bitmap b4 = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888);
+            new android.graphics.Canvas(b4).drawPath(lens, red);
+            int lensIn = b4.getPixel(50, 50), lensLeft = b4.getPixel(20, 50), lensRight = b4.getPixel(80, 50);
+            android.graphics.Bitmap b5 = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888);
+            new android.graphics.Canvas(b5).drawPath(crescent, red);
+            int crescentIn = b5.getPixel(20, 50), crescentOut = b5.getPixel(50, 50), crescentRight = b5.getPixel(80, 50);
+            boolean ovals = lensOp && lensIn == 0xFFFF0000 && (lensLeft >>> 24) == 0 && (lensRight >>> 24) == 0
+                    && crescentOp && crescentIn == 0xFFFF0000 && (crescentOut >>> 24) == 0 && (crescentRight >>> 24) == 0;
+
+            detail = String.format("difference=%b centre=%08x corner=%08x edge=%08x intersect=%b in=%08x out=%08x xor=%b overlap=%08x x=%08x y=%08x"
+                    + " lens=%b %08x %08x %08x crescent=%b %08x %08x %08x",
+                    difference, centre, corner, edge, intersect, inOval, outOval, xor, overlap, onlyX, onlyY,
+                    lensOp, lensIn, lensLeft, lensRight, crescentOp, crescentIn, crescentOut, crescentRight);
             Log.i("DataTest", "path-op " + detail);
             return difference && centre == 0xFFFF0000 && (corner >>> 24) == 0 && edge == 0xFFFF0000
                     && intersect && inOval == 0xFFFF0000 && (outOval >>> 24) == 0
-                    && xor && (overlap >>> 24) == 0 && onlyX == 0xFFFF0000 && onlyY == 0xFFFF0000;
+                    && xor && (overlap >>> 24) == 0 && onlyX == 0xFFFF0000 && onlyY == 0xFFFF0000 && ovals;
         });
     }
 
@@ -5634,9 +5658,11 @@ public class Main extends Activity {
         });
     }
 
-    private void integrityProfile() {
+    private void integrityProfile(final long run) {
         step("integrity-profile", () -> {
-            Class<?> profile = Class.forName("megler.IntegrityProfile");
+            Class<?> profile;
+            try { profile = Class.forName("megler.IntegrityProfile"); }
+            catch (ClassNotFoundException absent) { return integrityProfileNotInBuild(run); }
             java.lang.reflect.Method install = profile.getMethod("install");
             Class<?> nativeClass = Class.forName("megler.Native");
             File dir = new File((String) nativeClass.getMethod("dataDir").invoke(null));
@@ -5702,6 +5728,38 @@ public class Main extends Activity {
                 nativeSet.invoke(null, "ro.product.model", oldNativeModel == null ? "" : oldNativeModel);
             }
         });
+    }
+
+    /**
+     * The device profile in a build without the integrity tools (no MEGLER_INTEGRITY_TOOLS=1, as a release is built): the
+     * framework has no IntegrityProfile, a DroidGuard caller's certificate chain is not withheld, and a profile in the app's
+     * data is not applied at its start -- the first run leaves one there, with spoofProvider, and the second, started on it,
+     * finds Build.MODEL and the properties as they were, and takes it away.
+     */
+    private boolean integrityProfileNotInBuild(long run) throws Exception {
+        final String model = "Megler profile test";
+        Class<?> nativeClass = Class.forName("megler.Native");
+        File prop = new File(new File((String) nativeClass.getMethod("dataDir").invoke(null)), "custom.pif.prop");
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        boolean chain = DroidGuardProfileProbe.chain(store, "megler-test-cert-ec") != null;
+        boolean build = !model.equals(android.os.Build.MODEL);
+        Object property = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "ro.megler.pif.test");
+        boolean properties = property == null || "".equals(property);
+        boolean file;
+        if (run == 1) {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(prop)) {
+                out.write(("MODEL=" + model + "\nro.megler.pif.test=applied\nspoofProvider=1\n").getBytes("UTF-8"));
+            }
+            file = prop.isFile();
+        } else {
+            file = prop.isFile();
+            prop.delete();
+        }
+        detail = "not in this build (MEGLER_INTEGRITY_TOOLS): run " + run + " chain=" + chain + " build=" + build
+                + " properties=" + properties + " profile-file=" + file;
+        Log.i("DataTest", "integrity-profile " + detail);
+        return chain && build && properties && file;
     }
 
     /**
@@ -7359,6 +7417,48 @@ public class Main extends Activity {
             detail = "marker " + m + ", periodic " + p + ", head at " + head + (on ? "" : ", told on another thread");
             return m == 1 && p >= 4 && p <= head / (rate / 10) + 1 && on;
         });
+        /*
+         * A blocking write waits for room only while the track plays, as Android's does (AudioTrack::obtainBuffer is
+         * non-blocking unless the track is active, and pause() interrupts a write that waits): a write that waits as another
+         * thread pauses the track returns with what it took; one into a paused, full track returns at once; one before
+         * play() takes what fits and returns. Here a writer waited for the play whatever the track's state: TikTok Lite's
+         * players paused for a swipe back kept a thread in AudioTrack.write for good, and the feed's next clip never
+         * played (0.1.0.919).
+         */
+        step("audio-track-paused", () -> {
+            int rate = 22050;
+            final android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate / 10 * 2, android.media.AudioTrack.MODE_STREAM);
+            final short[] pcm = new short[rate * 2];
+            final int[] written = { -1 };
+            t.play();
+            Thread writer = new Thread(() -> written[0] = t.write(pcm, 0, pcm.length), "audio-paused-writer");
+            writer.start();
+            Thread.sleep(300);
+            long p0 = System.nanoTime();
+            t.pause();
+            writer.join(2000);
+            long back = (System.nanoTime() - p0) / 1000000;
+            boolean returned = !writer.isAlive();
+            long w0 = System.nanoTime();
+            int more = t.write(pcm, 0, pcm.length);
+            long pausedMs = (System.nanoTime() - w0) / 1000000;
+            t.flush();
+            t.play();
+            t.stop();
+            t.release();
+            if (!returned) writer.interrupt();
+            android.media.AudioTrack u = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate / 10 * 2, android.media.AudioTrack.MODE_STREAM);
+            long q0 = System.nanoTime();
+            int primed = u.write(pcm, 0, pcm.length);
+            long primeMs = (System.nanoTime() - q0) / 1000000;
+            u.release();
+            detail = "the waiting writer " + (returned ? "returned " + back + " ms after the pause with " + written[0] : "still waits") + "; into the paused track "
+                + more + " in " + pausedMs + " ms; before play " + primed + " in " + primeMs + " ms";
+            return returned && back < 1000 && written[0] >= 0 && written[0] < pcm.length && more < pcm.length && pausedMs < 300 && primed > 0
+                && primed < pcm.length && primeMs < 300;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
@@ -7717,6 +7817,12 @@ public class Main extends Activity {
      * - "codec-aac": csd-0 the AudioSpecificConfig, a block of PCM for each packet, 44100 Hz in two channels;
      * - "codec-aac-adts": no csd, each packet with an ADTS header, as an app that says "is-adts" feeds them;
      * - "codec-mp3": a block for each frame;
+     * - "codec-aac-mono": aac-mono.mgau, one channel: a block of 1024 frames for each packet, in one channel, as Android's
+     *   decoders give a mono stream;
+     * - "codec-aac-mono-xaac": the same packets with an AudioSpecificConfig of AAC LTP (object type 4; an LC stream's
+     *   packets are LTP's, with no prediction), which libxaac decodes in the core (the shell's decoder takes LC and HE-AAC):
+     *   one channel too, a block for each packet (libxaac's first is short), the tone's level whole. Until 355198236
+     *   libxaac said 2 channels and gave half of each frame;
      * - "codec-xhe": xHE-AAC (xhe.mgau, libxaac's own encoder made it), decoded by libxaac in the core: a block of 2048
      *   frames for each packet, and sound, not silence;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
@@ -7759,6 +7865,142 @@ public class Main extends Activity {
             codec.release();
             detail = "before: " + before.pictures + " after: " + after + " idr at " + idr;
             return idr > 7 && after.inOrder(12, 12) && after.ended;
+        });
+        /*
+         * A flush with buffers the app still held from before it, as TikTok Lite's player has them when it flushes its decoder
+         * on one thread to play the next clip while its other threads still queue and release: an input buffer dequeued
+         * before the flush and queued after it, and an output dequeued before it and released after it, once the next
+         * pictures are in the decoder. Android refuses both (CodecException, the buffer is not the app's), and the pictures
+         * after the flush all come out, none let go in the stale output's stead and no sample from before decoded again.
+         * Here both were taken: the stale output's place held the first picture after the flush, which went unseen, and the
+         * stale input was decoded into the decoder of what came next (0.1.0.916: the next clip never showed a picture).
+         */
+        step("codec-avc-flush-stale", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded before = new Decoded(), after = new Decoded();
+            feed(codec, s, 0, 7, false, before, false);
+            // An output kept (the first that comes now) and an input buffer kept, both the app's when the flush comes.
+            int staleOut = -1;
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            for (int k = 7; staleOut < 0 && k < 11; k++) {
+                int i = codec.dequeueInputBuffer(10000);
+                byte[] data = s.samples.get(k);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(k), 0);
+                for (int o; staleOut < 0 && (o = codec.dequeueOutputBuffer(info, 10000)) != android.media.MediaCodec.INFO_TRY_AGAIN_LATER;)
+                    if (o >= 0) staleOut = o;
+            }
+            int staleIn = codec.dequeueInputBuffer(10000);
+            codec.flush();
+            int idr = -1;
+            for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr = k;
+            // The stale input, queued with the IDR's sample: refused, nothing decoded.
+            String inRefused = "no";
+            try {
+                byte[] data = s.samples.get(idr);
+                codec.getInputBuffer(staleIn).put(data);
+                codec.queueInputBuffer(staleIn, 0, data.length, s.times.get(idr), 0);
+            } catch (android.media.MediaCodec.CodecException e) {
+                inRefused = "yes";
+            }
+            // Four samples from the IDR into the decoder, nothing taken out: its first pictures wait in the outputs' places.
+            for (int k = idr; k < idr + 4; k++) {
+                int i = codec.dequeueInputBuffer(10000);
+                byte[] data = s.samples.get(k);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(k), 0);
+            }
+            String outRefused = "no";
+            try {
+                codec.releaseOutputBuffer(staleOut, false);
+            } catch (android.media.MediaCodec.CodecException e) {
+                outRefused = "yes";
+            }
+            take(codec, after, false, false);
+            feed(codec, s, idr + 4, s.samples.size(), true, after, false);
+            codec.release();
+            detail = "stale output " + staleOut + " refused=" + outRefused + ", stale input " + staleIn + " refused=" + inRefused + "; after: " + after + " idr at " + idr;
+            return staleOut >= 0 && staleIn >= 0 && outRefused.equals("yes") && inRefused.equals("yes") && after.inOrder(12, 12) && after.ended;
+        });
+        /*
+         * The asynchronous mode's flush as TikTok Lite's player makes it (com.ss.ttm.player.AJMediaCodec): on its own
+         * thread, then start() posted to the callbacks' thread; seven units before it, then from the IDR at 12. After the
+         * flush nothing comes until start(), then every input buffer again, and pictures 12 to 23 with the end.
+         */
+        step("codec-avc-async-flush", () -> {
+            final Stream s = Stream.read(getAssets(), "avc.mgau");
+            final android.os.HandlerThread thread = new android.os.HandlerThread("codec-flush-callbacks");
+            thread.start();
+            final android.os.Handler handler = new android.os.Handler(thread.getLooper());
+            final android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            final Decoded out = new Decoded();
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final int[] idr = { -1 };
+            for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr[0] = k;
+            final int[] next = { 0 }, inputsAfter = { 0 };
+            final boolean[] afterFlush = { false };
+            final String[] early = { "" };
+            final java.util.concurrent.atomic.AtomicBoolean flushAsked = new java.util.concurrent.atomic.AtomicBoolean();
+            codec.setCallback(new android.media.MediaCodec.Callback() {
+                @Override public void onInputBufferAvailable(android.media.MediaCodec c, int index) {
+                    if (afterFlush[0]) inputsAfter[0]++;
+                    if (!afterFlush[0] && next[0] >= 7) {
+                        if (flushAsked.compareAndSet(false, true)) new Thread(() -> {
+                            c.flush();
+                            afterFlush[0] = true;
+                            next[0] = idr[0];
+                            handler.post(c::start);
+                        }, "codec-flusher").start();
+                        return;
+                    }
+                    if (next[0] >= s.samples.size()) return;
+                    byte[] data = s.samples.get(next[0]);
+                    c.getInputBuffer(index).put(data);
+                    try {
+                        c.queueInputBuffer(index, 0, data.length, s.times.get(next[0]), next[0] == s.samples.size() - 1 ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                    } catch (android.media.MediaCodec.CodecException e) {
+                        early[0] += " input " + index + " refused";
+                        return;
+                    }
+                    next[0]++;
+                }
+
+                @Override public void onOutputBufferAvailable(android.media.MediaCodec c, int index, android.media.MediaCodec.BufferInfo info) {
+                    int picture = (int) ((info.presentationTimeUs * 30 + 500000) / 1000000);
+                    boolean mine = afterFlush[0];
+                    if (mine && info.size > 0) out.pictures.add(picture);
+                    // (One told before the flush and released as it comes is refused, as on Android: the flush took it back.)
+                    try {
+                        c.releaseOutputBuffer(index, false);
+                    } catch (android.media.MediaCodec.CodecException e) {
+                        if (mine) early[0] += " picture " + picture + " refused";
+                    }
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0) return;
+                    out.ended = true;
+                    done.countDown();
+                }
+
+                @Override public void onError(android.media.MediaCodec c, android.media.MediaCodec.CodecException e) {
+                    early[0] += " error " + e;
+                    done.countDown();
+                }
+
+                @Override public void onOutputFormatChanged(android.media.MediaCodec c, android.media.MediaFormat format) {
+                    out.formats++;
+                }
+            }, handler);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            boolean finished = done.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            handler.post(() -> {
+                codec.release();
+                thread.quitSafely();
+            });
+            detail = "finished=" + finished + " " + out + " inputs handed after the flush=" + inputsAfter[0] + early[0];
+            return finished && out.inOrder(12, 12) && out.ended && out.formats <= 1 && inputsAfter[0] >= 8 && early[0].isEmpty();
         });
         step("codec-avc-inband", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
@@ -7843,6 +8085,36 @@ public class Main extends Activity {
             codec.release();
             detail = out + " packets=" + s.samples.size();
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1024L * 2 * 2;
+        });
+        step("codec-aac-mono", () -> {
+            Stream s = Stream.read(getAssets(), "aac-mono.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded out = new Decoded();
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = out + " packets=" + s.samples.size();
+            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1024L * 2 && out.formats == 1
+                    && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100 && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 1;
+        });
+        step("codec-aac-mono-xaac", () -> {
+            Stream s = Stream.read(getAssets(), "aac-mono.mgau");
+            byte[] asc = s.csd.get(0).clone();
+            asc[0] = (byte) (4 << 3 | (asc[0] & 7));
+            s.csd.set(0, asc);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded out = new Decoded();
+            out.loudness = true;
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = out + " packets=" + s.samples.size() + " rms=" + out.rms();
+            /* (The tone is half of full scale in its one channel: some 11600 RMS, its start and end with it a little less.) */
+            return out.ended && out.blocks == s.samples.size() && out.pcm > (s.samples.size() - 1) * 1024L * 2 && out.pcm <= s.samples.size() * 1024L * 2
+                    && out.formats == 1 && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
+                    && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 1 && out.rms() > 9000 && out.rms() < 14000;
         });
         step("codec-avc-full", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
@@ -7945,6 +8217,77 @@ public class Main extends Activity {
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 2048L * 2 * 2 && before.formats == 1 && out.formats == 0
                     && before.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
                     && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
+        });
+        /*
+         * A TextureView whose listener keeps its texture when it is detached (onSurfaceTextureDestroyed answers false), as
+         * TikTok Lite's TextureViewHolder does for the feed's players: the texture is the app's then, not the view's, and
+         * the app gives it back with setSurfaceTexture as the view is detached; attached again, the view shows it and the
+         * listener is not told it is available again (Android's getTextureLayer tells only of a texture it made). A view
+         * whose listener keeps its texture and is not given it back makes a new one, and tells of that. Megler told of the
+         * kept one again at every attach, and TikTok's feed ran its waiting commands out of turn at each swipe (0.1.0.917:
+         * the next clip never played). Said by "textureview-kept-done", once the views have been attached again.
+         */
+        step("textureview-kept", () -> {
+            final android.view.ViewGroup parent = (android.view.ViewGroup) text.getParent();
+            final int[] available = new int[2], destroyed = new int[2];
+            final android.graphics.SurfaceTexture[] first = new android.graphics.SurfaceTexture[2], last = new android.graphics.SurfaceTexture[2];
+            final android.view.TextureView[] views = new android.view.TextureView[2];
+            for (int k = 0; k < 2; k++) {
+                final int n = k;
+                views[k] = new android.view.TextureView(this);
+                views[k].setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+                    @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture t, int w, int h) {
+                        available[n]++;
+                        if (first[n] == null) first[n] = t;
+                        last[n] = t;
+                    }
+                    @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture t, int w, int h) {}
+                    @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) { destroyed[n]++; return false; }
+                    @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) {}
+                });
+            }
+            // The first view's texture given back as it is detached, as TikTok's holder gives it (its OnAttachStateChangeListener).
+            views[0].addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(android.view.View v) {}
+                @Override public void onViewDetachedFromWindow(android.view.View v) {
+                    if (first[0] != null && views[0].getSurfaceTexture() != first[0]) views[0].setSurfaceTexture(first[0]);
+                }
+            });
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            final StringBuilder said = new StringBuilder();
+            for (android.view.TextureView v : views) parent.addView(v, new android.widget.LinearLayout.LayoutParams(40, 40));
+            // (Each stage once what it waits for has come -- the views attached and drawn, after the steps before have run --
+            // and a further 300 ms for any callback that should not come; a minute at most: the steps after this one hold the
+            // main thread, and under the second run's traces for longer.)
+            final long until = android.os.SystemClock.uptimeMillis() + 60000;
+            final Runnable[] stages = new Runnable[3];
+            stages[2] = () -> {
+                said.append(" again: available=").append(available[0]).append(',').append(available[1]).append(" shown=").append(views[0].isAvailable())
+                    .append(" its own=").append(views[0].getSurfaceTexture() == first[0]).append(" the other's new=")
+                    .append(last[1] != null && last[1] != first[1] && views[1].getSurfaceTexture() == last[1]);
+                boolean good = available[0] == 1 && available[1] == 2 && destroyed[0] == 1 && destroyed[1] == 1 && views[0].isAvailable()
+                    && views[0].getSurfaceTexture() == first[0] && !first[0].isReleased() && !first[1].isReleased() && last[1] != first[1]
+                    && views[1].getSurfaceTexture() == last[1];
+                Log.i("DataTest", "textureview-kept-done " + (good ? "ok" : "FAILED") + " " + said);
+                for (android.view.TextureView v : views) parent.removeView(v);
+                if (first[1] != null) first[1].release();
+            };
+            stages[1] = () -> {
+                if (!(available[1] >= 2 && views[0].isAvailable()) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[1], 100); return; }
+                h.postDelayed(stages[2], 300);
+            };
+            stages[0] = () -> {
+                if (!(available[0] >= 1 && available[1] >= 1) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[0], 100); return; }
+                said.append("attached: available=").append(available[0]).append(',').append(available[1]);
+                for (android.view.TextureView v : views) parent.removeView(v);
+                said.append(" detached: destroyed=").append(destroyed[0]).append(',').append(destroyed[1]).append(" given back=")
+                    .append(views[0].getSurfaceTexture() == first[0]).append(" the other's=").append(views[1].getSurfaceTexture())
+                    .append(" released=").append(first[0] != null && first[0].isReleased()).append(',').append(first[1] != null && first[1].isReleased());
+                for (android.view.TextureView v : views) parent.addView(v, new android.widget.LinearLayout.LayoutParams(40, 40));
+                h.postDelayed(stages[1], 100);
+            };
+            h.postDelayed(stages[0], 100);
+            return true;
         });
     }
 
@@ -9270,7 +9613,11 @@ public class Main extends Activity {
      * A Parcelable kept as its marshalled bytes, as Facebook keeps an activity's (OpaqueParcelable: writeToParcel into a parcel
      * of its own, marshall), and restored from them in another parcel (unmarshall, setDataPosition(0), its creator): what it
      * wrote as objects -- a list, a bundle -- comes back, the parcel's data the size it was written; bytes of a parcel without
-     * objects are its data alone. Messenger read null for the list its photo editor's layers were, and ended.
+     * objects are its data alone. Messenger read null for the list its photo editor's layers were, and ended. And the bytes
+     * read in another run (here: their trailer's run number changed, as a file the app wrote before it was started again
+     * reads) give the same values again, a Parcelable among them: VK keeps its account's UserId so, and read null for it.
+     * What cannot be written out (a Binder) is the same object in this run and null in another, the rest of the parcel whole;
+     * a Parcelable of a class the reader lacks is null there, not an error. And a Bundle of 100 KB marshalled, timed (logged).
      */
     private void parcelMarshall() {
         step("parcel-marshall", () -> {
@@ -9282,9 +9629,89 @@ public class Main extends Activity {
             w.writeList(layers);
             w.writeBundle(extra);
             w.writeString("end");
+            android.graphics.Rect box = new android.graphics.Rect(1, 2, 30, 40);
+            w.writeParcelable(box, 0);
             int written = w.dataSize();
             byte[] bytes = w.marshall();
             w.recycle();
+            byte[] later = bytes.clone();
+            int run = bytes.length - 20;
+            later[run] ^= 1;
+            android.os.Parcel l = android.os.Parcel.obtain();
+            l.unmarshall(later, 0, later.length);
+            l.setDataPosition(0);
+            int laterSize = l.dataSize(), laterSeven = l.readInt();
+            java.util.ArrayList<?> laterList = l.readArrayList(getClassLoader());
+            android.os.Bundle laterBundle = l.readBundle(getClassLoader());
+            String laterEnd = l.readString();
+            android.graphics.Rect laterBox = l.readParcelable(getClassLoader());
+            l.recycle();
+            boolean another = laterSize == written && laterSeven == 7 && layers.equals(laterList) && laterList != layers && laterBundle != null
+                    && "pen".equals(laterBundle.getString("tool")) && "end".equals(laterEnd) && box.equals(laterBox) && laterBox != box;
+
+            // A Binder: kept by this run, null in another; what follows it read as written.
+            android.os.Binder binder = new android.os.Binder();
+            android.os.Parcel wb = android.os.Parcel.obtain();
+            wb.writeStrongBinder(binder);
+            wb.writeString("after");
+            byte[] withBinder = wb.marshall();
+            wb.recycle();
+            android.os.Parcel rb = android.os.Parcel.obtain();
+            rb.unmarshall(withBinder, 0, withBinder.length);
+            rb.setDataPosition(0);
+            boolean binderHere = rb.readStrongBinder() == binder && "after".equals(rb.readString());
+            rb.recycle();
+            withBinder[withBinder.length - 20] ^= 1;
+            rb = android.os.Parcel.obtain();
+            rb.unmarshall(withBinder, 0, withBinder.length);
+            rb.setDataPosition(0);
+            boolean binderElsewhere = rb.readStrongBinder() == null && "after".equals(rb.readString());
+            rb.recycle();
+
+            // A class the reader lacks (the Rect's name changed in the written-out table): null, and what follows is read.
+            byte[] unknown = later.clone();
+            byte[] name = "android.graphics.Rect".getBytes("UTF-8");
+            int at = -1;
+            for (int i = 0; i + name.length <= unknown.length && at < 0; i++) {
+                int k = 0;
+                while (k < name.length && unknown[i + k] == name[k]) k++;
+                if (k == name.length) at = i;
+            }
+            if (at >= 0) unknown[at + name.length - 1] = 'X';
+            android.os.Parcel ru = android.os.Parcel.obtain();
+            ru.unmarshall(unknown, 0, unknown.length);
+            ru.setDataPosition(0);
+            ru.readInt();
+            java.util.ArrayList<?> unknownList = ru.readArrayList(getClassLoader());
+            ru.readBundle(getClassLoader());
+            String unknownEnd = ru.readString();
+            Object unknownBox = ru.readParcelable(getClassLoader());
+            ru.recycle();
+            boolean lacked = at >= 0 && unknownBox == null && layers.equals(unknownList) && "end".equals(unknownEnd);
+
+            // A Bundle of over 100 KB written out (1000 strings of 100 characters, and 50 Rects), marshalled: how long it takes.
+            android.os.Bundle big = new android.os.Bundle();
+            StringBuilder hundred = new StringBuilder();
+            while (hundred.length() < 100) hundred.append("0123456789");
+            for (int i = 0; i < 1000; i++) big.putString("key" + i, hundred.toString() + i);
+            for (int i = 0; i < 50; i++) big.putParcelable("rect" + i, new android.graphics.Rect(i, i, i + 10, i + 20));
+            long bigBytes = 0, t0 = System.nanoTime();
+            int rounds = 20;
+            for (int i = 0; i < rounds; i++) {
+                android.os.Parcel pb = android.os.Parcel.obtain();
+                pb.writeBundle(big);
+                bigBytes = pb.marshall().length;
+                pb.recycle();
+            }
+            double perMarshall = (System.nanoTime() - t0) / 1e6 / rounds;
+            // (Of which the objects written out, megler.Flat's part, alone.)
+            java.lang.reflect.Method flat = Class.forName("megler.Flat").getMethod("objects", Object[].class);
+            t0 = System.nanoTime();
+            for (int i = 0; i < rounds; i++) flat.invoke(null, (Object) new Object[] { big });
+            double perFlat = (System.nanoTime() - t0) / 1e6 / rounds;
+            Log.i("DataTest", "parcel-marshall: a Bundle of 1000 strings of 100 characters and 50 Rects, marshalled: " + bigBytes + " bytes, "
+                    + String.format(java.util.Locale.ROOT, "%.2f", perMarshall) + " ms each (" + rounds + " times), of which written out "
+                    + String.format(java.util.Locale.ROOT, "%.2f", perFlat) + " ms");
             android.os.Parcel r = android.os.Parcel.obtain();
             r.unmarshall(bytes, 0, bytes.length);
             r.setDataPosition(0);
@@ -9292,6 +9719,7 @@ public class Main extends Activity {
             java.util.ArrayList<?> back = r.readArrayList(getClassLoader());
             android.os.Bundle b = r.readBundle(getClassLoader());
             String end = r.readString();
+            android.graphics.Rect backBox = r.readParcelable(getClassLoader());
             r.recycle();
             android.os.Parcel plain = android.os.Parcel.obtain();
             plain.writeInt(1);
@@ -9299,8 +9727,179 @@ public class Main extends Activity {
             int plainSize = plain.dataSize(), plainBytes = plain.marshall().length;
             plain.recycle();
             detail = "size=" + size + " of " + written + " list=" + back + " bundle=" + (b == null ? null : b.getString("tool")) + " end=" + end
-                    + " plain=" + plainBytes + " of " + plainSize;
-            return size == written && seven == 7 && layers.equals(back) && b != null && "pen".equals(b.getString("tool")) && "end".equals(end) && plainBytes == plainSize;
+                    + " plain=" + plainBytes + " of " + plainSize + " box=" + backBox + " another run: size=" + laterSize + " list=" + laterList
+                    + " bundle=" + (laterBundle == null ? null : laterBundle.getString("tool")) + " end=" + laterEnd + " box=" + laterBox
+                    + " binder: here " + binderHere + " elsewhere " + binderElsewhere + " lacked class " + lacked + " (at " + at + ")"
+                    + " big " + bigBytes + " bytes " + perMarshall + " ms";
+            return size == written && seven == 7 && layers.equals(back) && b != null && "pen".equals(b.getString("tool")) && "end".equals(end) && plainBytes == plainSize
+                    && backBox == box && another && binderHere && binderElsewhere && lacked && bigBytes > 100000;
+        });
+    }
+
+    /**
+     * PathMeasure as Lottie uses it: a position and a tangent along a line, a quadratic and a cubic (a shape moved along its
+     * keyframed path), a segment of a contour (a trim path), the contours one by one, closed or not. VK's player buttons,
+     * Lottie animations, stood at (0, 0) outside their mattes: the measure gave (0, 0) for every distance.
+     */
+    private void pathMeasure() {
+        step("path-measure", () -> {
+            StringBuilder why = new StringBuilder();
+            android.graphics.Path line = new android.graphics.Path();
+            line.moveTo(10, 20);
+            line.lineTo(110, 20);
+            line.lineTo(110, 70);
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(line, false);
+            float[] pos = new float[2], tan = new float[2];
+            boolean lineOk = Math.abs(pm.getLength() - 150) < 0.01f && pm.getPosTan(125, pos, tan) && near(pos[0], 110) && near(pos[1], 45)
+                && near(tan[0], 0) && near(tan[1], 1) && !pm.isClosed();
+            pm.getPosTan(-5, pos, null);
+            lineOk &= near(pos[0], 10) && near(pos[1], 20);
+            pm.getPosTan(1000, pos, null);
+            lineOk &= near(pos[0], 110) && near(pos[1], 70);
+            why.append(" line=").append(lineOk).append(" length ").append(pm.getLength());
+
+            // A quarter circle as a cubic, radius 100: its length about 157.08, its middle at 45 degrees.
+            float k = 55.228475f;
+            android.graphics.Path arc = new android.graphics.Path();
+            arc.moveTo(100, 0);
+            arc.cubicTo(100, k, k, 100, 0, 100);
+            pm.setPath(arc, false);
+            pm.getPosTan(pm.getLength() / 2, pos, tan);
+            boolean cubicOk = Math.abs(pm.getLength() - 157.08f) < 0.5f && Math.abs(pos[0] - 70.71f) < 0.5f && Math.abs(pos[1] - 70.71f) < 0.5f
+                && Math.abs(tan[0] + 0.7071f) < 0.02f && Math.abs(tan[1] - 0.7071f) < 0.02f;
+            why.append(" cubic=").append(cubicOk).append(" length ").append(pm.getLength()).append(" middle ").append(pos[0]).append(',').append(pos[1]);
+
+            android.graphics.Path quad = new android.graphics.Path();
+            quad.moveTo(0, 0);
+            quad.quadTo(50, 100, 100, 0);
+            pm.setPath(quad, false);
+            pm.getPosTan(pm.getLength() / 2, pos, null);
+            boolean quadOk = Math.abs(pos[0] - 50) < 0.5f && Math.abs(pos[1] - 50) < 0.5f;
+            why.append(" quad=").append(quadOk);
+
+            // A segment: the line's first leg from 25 to 75, and the cubic's second half, as a curve.
+            pm.setPath(line, false);
+            android.graphics.Path seg = new android.graphics.Path();
+            boolean segOk = pm.getSegment(25, 75, seg, true) && !pm.getSegment(80, 80, new android.graphics.Path(), true);
+            android.graphics.RectF b = new android.graphics.RectF();
+            seg.computeBounds(b, true);
+            segOk &= near(b.left, 35) && near(b.right, 85) && near(b.top, 20) && near(b.bottom, 20);
+            pm.setPath(arc, false);
+            android.graphics.Path half = new android.graphics.Path();
+            pm.getSegment(pm.getLength() / 2, pm.getLength(), half, true);
+            android.graphics.PathMeasure hm = new android.graphics.PathMeasure(half, false);
+            segOk &= Math.abs(hm.getLength() - 78.54f) < 0.6f;
+            why.append(" segment=").append(segOk).append(" half ").append(hm.getLength());
+
+            // Two contours, the second closed: one at a time; forceClosed closes the first.
+            android.graphics.Path two = new android.graphics.Path();
+            two.moveTo(0, 0);
+            two.lineTo(30, 0);
+            two.moveTo(0, 10);
+            two.lineTo(40, 10);
+            two.lineTo(40, 40);
+            two.close();
+            pm.setPath(two, false);
+            float first = pm.getLength();
+            boolean firstClosed = pm.isClosed();
+            boolean more = pm.nextContour();
+            float second = pm.getLength();
+            boolean secondClosed = pm.isClosed();
+            boolean end = !pm.nextContour() && pm.getLength() == 0 && !pm.getPosTan(0, pos, tan);
+            pm.setPath(two, true);
+            boolean forced = Math.abs(pm.getLength() - 60) < 0.01f && pm.isClosed();
+            boolean contoursOk = near(first, 30) && !firstClosed && more && near(second, 120) && secondClosed && end && forced;
+            why.append(" contours=").append(contoursOk).append(' ').append(first).append('/').append(second);
+
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            pm.setPath(line, false);
+            boolean matrixOk = pm.getMatrix(125, m, android.graphics.PathMeasure.POSITION_MATRIX_FLAG | android.graphics.PathMeasure.TANGENT_MATRIX_FLAG);
+            float[] p = { 1, 0 };
+            m.mapPoints(p);
+            matrixOk &= near(p[0], 110) && near(p[1], 46);
+            why.append(" matrix=").append(matrixOk);
+            detail = why.toString();
+            return lineOk && cubicOk && quadOk && segOk && contoursOk && matrixOk;
+        });
+    }
+
+    private static boolean near(float a, float b) { return Math.abs(a - b) < 0.01f; }
+
+    /**
+     * Path.addPath with a matrix or an offset maps the added path alone, as Android's: Lottie puts a group's shapes into one
+     * path with the group's matrix, one addPath each, and the first shape was moved by it again with the second (VK's pause
+     * button: one bar where it belongs, the other below and to its right). And a path that was transformed itself, added
+     * as it is, moves nothing of the path it goes into; the last point is the added path's; a path of such added paths
+     * added again keeps them as they were.
+     */
+    private void pathAdd() {
+        step("path-add", () -> {
+            StringBuilder why = new StringBuilder();
+            android.graphics.RectF b = new android.graphics.RectF();
+            android.graphics.Matrix group = new android.graphics.Matrix();
+            group.setScale(2, 2);
+            group.postTranslate(10, 20);
+            android.graphics.Path left = new android.graphics.Path(), right = new android.graphics.Path(), both = new android.graphics.Path();
+            left.moveTo(0, 0); left.lineTo(5, 0); left.lineTo(5, 5); left.lineTo(0, 5); left.close();
+            right.moveTo(10, 0); right.lineTo(15, 0); right.lineTo(15, 5); right.lineTo(10, 5); right.close();
+            both.addPath(left, group);
+            both.addPath(right, group);
+            both.computeBounds(b, true);
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(both, false);
+            float[] pos = new float[2];
+            pm.getPosTan(0, pos, null);
+            boolean matrixOk = near(b.left, 10) && near(b.top, 20) && near(b.right, 40) && near(b.bottom, 30) && near(pos[0], 10) && near(pos[1], 20);
+            why.append(" matrix=").append(matrixOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path moved = new android.graphics.Path();
+            moved.addPath(left, 100, 0);
+            moved.addPath(right, 100, 0);
+            moved.computeBounds(b, true);
+            boolean offsetOk = near(b.left, 100) && near(b.top, 0) && near(b.right, 115) && near(b.bottom, 5);
+            why.append(" offset=").append(offsetOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path far = new android.graphics.Path();
+            far.addRect(0, 0, 10, 10, android.graphics.Path.Direction.CW);
+            android.graphics.Matrix away = new android.graphics.Matrix();
+            away.setTranslate(100, 0);
+            far.transform(away);
+            android.graphics.Path into = new android.graphics.Path();
+            into.addRect(0, 0, 1, 1, android.graphics.Path.Direction.CW);
+            into.addPath(far);
+            into.computeBounds(b, true);
+            boolean transformedOk = near(b.left, 0) && near(b.top, 0) && near(b.right, 110) && near(b.bottom, 10);
+            why.append(" transformed=").append(transformedOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path stroke = new android.graphics.Path(), after = new android.graphics.Path();
+            stroke.moveTo(0, 0);
+            stroke.lineTo(10, 0);
+            android.graphics.Matrix down = new android.graphics.Matrix();
+            down.setTranslate(0, 100);
+            after.addPath(stroke, down);
+            after.rLineTo(0, 5);
+            after.computeBounds(b, true);
+            boolean lastOk = near(b.left, 0) && near(b.top, 100) && near(b.right, 10) && near(b.bottom, 105);
+            why.append(" last=").append(lastOk).append(' ').append(b.toShortString());
+
+            android.graphics.Path outer = new android.graphics.Path();
+            android.graphics.Matrix aside = new android.graphics.Matrix();
+            aside.setTranslate(1000, 0);
+            outer.addPath(both, aside);
+            outer.addPath(both);
+            outer.computeBounds(b, true);
+            boolean nestedOk = near(b.left, 10) && near(b.top, 20) && near(b.right, 1040) && near(b.bottom, 30);
+            why.append(" nested=").append(nestedOk).append(' ').append(b.toShortString());
+
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(50, 40, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            android.graphics.Paint white = new android.graphics.Paint();
+            white.setColor(0xFFFFFFFF);
+            c.drawPath(both, white);
+            boolean drawnOk = bm.getPixel(15, 25) == 0xFFFFFFFF && bm.getPixel(35, 25) == 0xFFFFFFFF && bm.getPixel(25, 25) == 0
+                && bm.getPixel(45, 35) == 0;
+            why.append(" drawn=").append(drawnOk);
+            detail = why.toString();
+            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk;
         });
     }
 
@@ -15820,53 +16419,127 @@ public class Main extends Activity {
     }
 
     /*
-     * The streams' volumes, the phone's for every app (AudioManager over the shared store): the maximum until set, any app's
-     * setStreamVolume kept for every app (and read in Settings.System, as Android's audio service writes it there), the
-     * maximum taking the setting out again; volumes are not fixed.
+     * The streams' volumes. The media streams' (music, speech, accessibility) is Windows' volume (megler_set_media_volume),
+     * which the C side moves later (mediaVolumes); here, the shell having said none yet, it is the app's own: the highest at
+     * first, set by the app for itself and kept for no other app, muted and unmuted by the app (read as 0 while it is muted,
+     * Android's convention; its volume kept under the mute), one volume for the three streams. A media volume an older Megler
+     * kept for every app (volume_music 5, which the test's C side puts in the store before the run) is taken out as the
+     * process first reads the media volume, and used no more. The other streams' volumes are the phone's for every app (the shared
+     * store): the maximum until set, any app's setStreamVolume kept for every app (and read in Settings.System, as Android's
+     * audio service writes it there), the maximum taking the setting out again; a 0 an older Megler kept without its mark
+     * taken out as it is read, one the app sets now kept. Volumes are not fixed.
      */
     private void streamVolumes() {
         step("stream-volumes", () -> {
             android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             Class<?> defaults = Class.forName("megler.Defaults");
-            java.lang.reflect.Method get = defaults.getMethod("get", String.class);
-            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM), before = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
-            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, 4, 0);
-            int alarm = am.getStreamVolume(android.media.AudioManager.STREAM_ALARM);
+            java.lang.reflect.Method get = defaults.getMethod("get", String.class), set = defaults.getMethod("set", String.class, String.class);
+            int alarmStream = android.media.AudioManager.STREAM_ALARM;
+            int max = am.getStreamMaxVolume(alarmStream), before = am.getStreamVolume(alarmStream);
+            am.setStreamVolume(alarmStream, 4, 0);
+            int alarm = am.getStreamVolume(alarmStream);
             Object kept = get.invoke(null, "volume_alarm");
             int read = android.provider.Settings.System.getInt(getContentResolver(), "volume_alarm", -1);
-            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, max, 0);
+            am.setStreamVolume(alarmStream, max, 0);
             Object after = get.invoke(null, "volume_alarm");
+            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's alarm at its highest again.
+            // One the app sets now stays 0, read again and again, and goes with the next volume set.
+            set.invoke(null, "volume_alarm", "0");
+            int legacy = am.getStreamVolume(alarmStream);
+            Object legacyKept = get.invoke(null, "volume_alarm");
+            am.setStreamVolume(alarmStream, 0, 0);
+            int zero = am.getStreamVolume(alarmStream), zeroAgain = am.getStreamVolume(alarmStream);
+            Object zeroKept = get.invoke(null, "volume_alarm"), mark = get.invoke(null, "megler.zero.volume_alarm");
+            am.setStreamVolume(alarmStream, max, 0);
+            Object markAfter = get.invoke(null, "megler.zero.volume_alarm"), alarmAfter = get.invoke(null, "volume_alarm");
+            boolean alarmZero = legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
+                    && markAfter == null && alarmAfter == null;
+            // The media volume, the app's own.
+            int music = android.media.AudioManager.STREAM_MUSIC, tts = 9; /* STREAM_TTS, hidden in the SDK */
+            int mediaBefore = am.getStreamVolume(music);
+            Object olderKept = get.invoke(null, "volume_music");
+            am.setStreamVolume(music, 6, 0);
+            int six = am.getStreamVolume(music), speech = am.getStreamVolume(tts);
+            Object ownKept = get.invoke(null, "volume_music");
             // Muted and unmuted, its volume kept under the mute, as Android's audio service has it: ADJUST_MUTE set every app's
             // volume to 0, and ADJUST_UNMUTE gave nothing back.
-            int music = android.media.AudioManager.STREAM_MUSIC;
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_MUTE, 0);
-            boolean muted = am.isStreamMute(music);
-            int under = am.getStreamVolume(music);
-            Object keptUnder = get.invoke(null, "volume_music");
+            boolean muted = am.isStreamMute(music) && am.isStreamMute(tts);
+            // (getLastAudibleStreamVolume is hidden in the SDK: by reflection)
+            int under = am.getStreamVolume(music), audible = (Integer) android.media.AudioManager.class.getMethod("getLastAudibleStreamVolume", int.class).invoke(am, music);
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_UNMUTE, 0);
-            boolean unmuted = !am.isStreamMute(music);
+            boolean unmuted = !am.isStreamMute(music) && am.getStreamVolume(music) == 6;
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
             boolean toggled = am.isStreamMute(music);
             am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_TOGGLE_MUTE, 0);
             toggled &= !am.isStreamMute(music);
-            // A 0 an older Megler kept (no mark beside it) is taken out as it is read: every app's music at its highest again.
-            // One the app sets now stays 0, read again and again, and goes with the next volume set.
-            java.lang.reflect.Method set = defaults.getMethod("set", String.class, String.class);
-            set.invoke(null, "volume_music", "0");
-            int legacy = am.getStreamVolume(music);
-            Object legacyKept = get.invoke(null, "volume_music");
-            am.setStreamVolume(music, 0, 0);
-            int zero = am.getStreamVolume(music), zeroAgain = am.getStreamVolume(music);
-            Object zeroKept = get.invoke(null, "volume_music"), mark = get.invoke(null, "megler.zero.volume_music");
-            am.setStreamVolume(music, 15, 0);
-            Object markAfter = get.invoke(null, "megler.zero.volume_music"), musicAfter = get.invoke(null, "volume_music");
-            toggled &= legacy == 15 && legacyKept == null && zero == 0 && zeroAgain == 0 && "0".equals(zeroKept) && "1".equals(mark)
-                    && markAfter == null && musicAfter == null;
+            am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_RAISE, 0);
+            int raised = am.getStreamVolume(music);
+            am.setStreamVolume(music, max, 0);
+            int mediaAfter = am.getStreamVolume(music);
             detail = "max " + max + " before " + before + ", set " + alarm + " kept " + kept + " read " + read + ", after " + after + ", fixed " + am.isVolumeFixed()
-                    + ", muted " + muted + " volume " + under + " kept " + keptUnder + " unmuted " + unmuted + " toggled " + toggled + " legacy " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + musicAfter;
-            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed()
-                    && muted && under == 15 && keptUnder == null && unmuted && toggled;
+                    + ", an older 0 " + legacy + "/" + legacyKept + " zero " + zero + "/" + zeroAgain + "/" + zeroKept + "/" + mark + " after " + markAfter + "/" + alarmAfter
+                    + "; media " + mediaBefore + " older " + olderKept + ", own " + six + "/" + speech + " kept " + ownKept + ", muted " + muted + " " + under + "/" + audible
+                    + " unmuted " + unmuted + " toggled " + toggled + " raised " + raised + " after " + mediaAfter;
+            return max == 15 && before == 15 && alarm == 4 && "4".equals(kept) && read == 4 && after == null && !am.isVolumeFixed() && alarmZero
+                    && mediaBefore == 15 && olderKept == null && six == 6 && speech == 6 && ownKept == null && muted && under == 0 && audible == 6
+                    && unmuted && toggled && raised == 7 && mediaAfter == 15;
         });
+    }
+
+    /*
+     * Windows' volume, Android's media volume, which the test's C side moves as the shell would once this says it is ready
+     * (megler_set_media_volume; mg_java_tests.c, media_volume_changes): each VOLUME_CHANGED_ACTION and STREAM_MUTE_CHANGED_ACTION
+     * a line with what AudioManager says then, and a local media session's controller's onAudioInfoChanged a line of its
+     * own. The app answers as an app's own volume control would: Windows' first move, to 6, with a volume of its own, 9;
+     * Windows' mute with a step up; a move to 12 with a volume of 5.
+     */
+    private Object mVolumeSession;
+    private void mediaVolumes() {
+        final android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        final int music = android.media.AudioManager.STREAM_MUSIC;
+        // (Android's names of these broadcasts and their extras are hidden in the SDK: spelt out.)
+        android.content.IntentFilter filter = new android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+        filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                int stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1);
+                if ("android.media.STREAM_MUTE_CHANGED_ACTION".equals(intent.getAction())) {
+                    boolean muted = intent.getBooleanExtra("android.media.EXTRA_STREAM_VOLUME_MUTED", false);
+                    Log.i("DataTest", "volume-muted stream=" + stream + " muted=" + muted + " now=" + am.getStreamVolume(music) + where);
+                    if (stream == music && muted) {
+                        am.adjustStreamVolume(music, android.media.AudioManager.ADJUST_RAISE, 0);
+                        Log.i("DataTest", "volume-raised now=" + am.getStreamVolume(music) + " muted=" + am.isStreamMute(music));
+                    }
+                    return;
+                }
+                int value = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1);
+                int prev = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1);
+                Log.i("DataTest", "volume-changed stream=" + stream + " value=" + value + " prev=" + prev + " alias="
+                                  + intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE_ALIAS", -1) + " now=" + am.getStreamVolume(music) + where);
+                if (stream != music) return;
+                if (value == 6 && prev == 15) {
+                    am.setStreamVolume(music, 9, 0);
+                    Log.i("DataTest", "volume-set 9 now=" + am.getStreamVolume(music));
+                } else if (value == 12) {
+                    am.setStreamVolume(music, 5, 0);
+                    Log.i("DataTest", "volume-set 5 now=" + am.getStreamVolume(music));
+                }
+            }
+        }, filter);
+        // (Kept by the activity, as an app's player keeps its session: one nobody holds is collected, and its controllers with it.)
+        final android.media.session.MediaSession session = new android.media.session.MediaSession(this, "media-volume");
+        mVolumeSession = session;
+        session.getController().registerCallback(new android.media.session.MediaController.Callback() {
+            @Override
+            public void onAudioInfoChanged(android.media.session.MediaController.PlaybackInfo info) {
+                String where = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? "" : " OFF THE MAIN THREAD";
+                Log.i("DataTest", "volume-info " + info.getCurrentVolume() + "/" + info.getMaxVolume() + where);
+            }
+        }, new android.os.Handler(android.os.Looper.getMainLooper()));
+        Log.i("DataTest", "volume-ready now=" + am.getStreamVolume(music) + " fixed=" + am.isVolumeFixed());
     }
 
     /*

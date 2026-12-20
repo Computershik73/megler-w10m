@@ -650,6 +650,11 @@ to hang first: `given-nocube` (the cube's read taken out), `given-lod0` (read by
 `angle-enable-<feature>` (one of ANGLE's FeaturesD3D turned on for the app's display -- `zeroMaxLodWorkaround`,
 `emulateIsnanFloat`... -- where ANGLE does not turn it on for the device: this ANGLE has no driver workaround for Qualcomm's
 Direct3D 11 at all; at most eight); and
+`angle-no-uniform-ring` and `angle-uniform-ring` (angle/0013: on a Qualcomm driver of feature level 10_0 or above that
+binds constant buffers at offsets, ANGLE writes the programs' default uniforms into one ring of constants mapped with
+`WRITE_NO_OVERWRITE`; the first keeps a buffer for each program, mapped with `WRITE_DISCARD` on Qualcomm's drivers as the
+flag `angle-uniforms-mapped` makes it anywhere, the second asks for the ring on any driver that can; the log's
+`egl: ANGLE's uniforms:` line says the way taken and the device's two capabilities for it; `ndk/mg_egl.c`); and
 `no-program-binary` (every program binary an app gives back refused, as a driver refuses another's after an update:
 the link fails, and the app links the program from its sources, which `dump-shaders` then catches; a line counts them;
 `ndk/mg_egl.c`, `program_binary`. Without the flag, a binary an app is given by `glGetProgramBinary` is marked as its
@@ -741,7 +746,9 @@ threads run below normal otherwise, and a busy thread in a service's library, of
 (DroidGuard while Asphalt 9 loaded), at the lowest; a thread no longer busy goes back to any core; Windows only;
 `bionic/mg_bionic.c`, `mg_thread_prefer_fast_cores`) -- on by itself since LV's third batch wherever some cores are
 faster than others (`mg_host_has_fast_cores`: CPU sets of several classes, or cores of several highest clocks), so the
-flag only starts it where they are not, and `no-fast-cores` keeps it off; and `no-starved-watch` (the watch of starved
+flag only starts it where they are not, and `no-fast-cores` keeps it off; `fast-cores-hard` keeps those threads on
+the fastest cores alone with an affinity mask, where CPU sets are only Windows' wish (the Lumia 950 XL's arm64 port ran
+them on its Cortex-A53s); and `no-starved-watch` (the watch of starved
 threads left off: every 25 ms an app's thread at normal priority or below that has not run for 100 ms, though in none of
 the layer's waits, is lifted above normal until it has run -- Windows runs only the highest ready threads and lifts a starved
 one after about four seconds, where Linux gives each a share; `host/mg_host_win32.c`, `mg_thread_watch_starved`, Windows
@@ -796,7 +803,16 @@ begins, an earlier run's `hang.txt` goes aside as `hang.prev.txt`, so that
 `hang.txt` is this run's or none: a Lumia 650's Spotify still had one of
 0.1.0.674's under 0.1.0.687 -- the old count, and the write-back thread asleep
 between two passes, as Viber's -- which was taken for 687's after a tap that
-seemed to stop the app, and named with 687's map it gave nonsense. `trace-net` also says, when the app closes a connection,
+seemed to stop the app, and named with 687's map it gave nonsense. For an app
+that stands still while its own threads go on (no lock held long), the shell's
+flag `ui-stacks-<n>`, set while it does, says where every thread of it is, once,
+at once (`megler_say_stacks`, `bionic/mg_bionic.c`, `dvm/mg_dvm_object.c`): every
+Java thread's frames, the monitor it waits to enter and its holder, the object it
+waits on, then a native round as `trace-native-stacks` has it -- those two flags
+are read at the start and say their lines in the first minutes (TikTok Lite stood
+still at a swipe eight minutes in, 0.1.0.916, and nothing said where its threads
+were). The data app's test asks for it while its main thread waits for a monitor.
+`trace-net` also says, when the app closes a connection,
 what went over it: the bytes and calls each way, the first sixteen bytes each
 way, when the first came in, the other end's close, errors and timeouts. Of a
 connection made it says which call the app learnt it by (`getsockopt SO_ERROR`,
@@ -1042,6 +1058,21 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   checks each, the eighteen modes within a step of the table, nothing read back
   for the window. Not yet seen on the phone: 0.1.0.203's window path and
   0.1.0.205's GL composition.
+
+  **A lost device made again** (2026-12-20; docs/ARCHITECTURE.md, "A lost
+  device is made again"): after the HP Elite x3 lost its device under TikTok
+  Lite (0.1.0.933, `DXGI_ERROR_DEVICE_HUNG`), the app was drawn in memory and
+  every H.265 decoder after refused the dead device for half an hour. Now the
+  shell makes a new device at the next call of a canvas, the canvases, the
+  window's swap chain and the decoders move to it, and a device lost again and
+  again is given up on after four tries in a row with growing waits. On the PC
+  (`tools/build-tests.sh win`, the loss taken by a test's hook): the canvases,
+  the window composed with an OpenGL ES view's frame, a video's picture, the
+  window host's swap chain (memory's way while lost, back on the new device
+  after) and the decoders (moved at a sample, at a flush, a new one) all on the
+  new device, on the RTX 3090 and on WARP. Not yet seen on the phone: a real
+  device loss cannot be made on the PC, and ANGLE's own lost device is not made
+  again (its display stays lost until it is terminated).
 
   Four faults found on the way were the framework's own, each fixed in a copy
   of one file under `core/framework-overlay` (the framework's own files in

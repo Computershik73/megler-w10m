@@ -1,3 +1,4 @@
+#include "../artvm/mg_artvm.h"
 #include "mg_ld_internal.h"
 
 #include <stdio.h>
@@ -95,16 +96,22 @@ void mg_ld_set_linking_hook(void (*fn)(mg_lib *lib, void *user), void *user)
     g_linking_hook = fn;
 }
 
+/* (The loading thread lifted above the app's others while it loads, mg_thread_lift_begin: QNX's turns.) */
+static int g_load_lift = -1;
+
 static void load_lock(void)
 {
     u32 me = mg_thread_self_id();
+    int lift;
     if (g_load_owner == me) {
         g_load_depth++;
         return;
     }
+    lift = mg_thread_lift_begin();
     mg_lock_acquire(&g_load_lock);
     g_load_owner = me;
     g_load_depth = 1;
+    g_load_lift = lift;
 }
 
 static void note_code_range(const u8 *map, size_t size);
@@ -112,8 +119,11 @@ static void note_code_range(const u8 *map, size_t size);
 static void load_unlock(void)
 {
     if (--g_load_depth == 0) {
+        int lift = g_load_lift;
+        g_load_lift = -1;
         g_load_owner = 0;
         mg_lock_release(&g_load_lock);
+        mg_thread_lift_end(lift);
     }
 }
 
@@ -124,7 +134,7 @@ void mg_ld_interpose(const char *name, void *fn)
 {
     if (g_ninterposed < (int)MG_COUNT(g_interposed)) {
         g_interposed[g_ninterposed].name = mg_strdup(name);
-        g_interposed[g_ninterposed].fn = fn;
+        g_interposed[g_ninterposed].fn = mg_host_entry(fn);
         g_ninterposed++;
     }
 }
@@ -281,6 +291,21 @@ bool mg_ld_has_lib(const char *name)
         bool ok = mg_path_stat(p, &st, NULL) && !st.is_dir;
         free(p);
         if (ok) { found = true; break; }
+    }
+    load_unlock();
+    return found;
+}
+
+bool mg_ld_has_runtime_lib(const char *name)
+{
+    int i;
+    bool found = false;
+    load_lock();
+    for (i = 0; i < g_nruntime_dirs && !found; i++) {
+        char *p = mg_sprintf("%s/%s", g_runtime_dirs[i], name);
+        mg_stat st;
+        found = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
     }
     load_unlock();
     return found;
@@ -1114,6 +1139,16 @@ static size_t count_tp_reads(const lib_source *src, u64 off, size_t size)
     return n;
 }
 
+/*
+ * Island bytes per thread-pointer read counted: 12 for the coprocessor read, 24 for QNX's chain of loads (arm/mg_patch.c,
+ * mg_guest_tp_chain).
+ */
+#if defined(__QNXNTO__)
+#define MG_ISLAND_PER_TP_READ 24
+#else
+#define MG_ISLAND_PER_TP_READ 16
+#endif
+
 /* How much island a library may need, from its file alone: PLT entries and thread-pointer reads, plus a stub per import. */
 static size_t island_estimate(const lib_source *src, const ElfW(Phdr) *ph, int phnum)
 {
@@ -1121,7 +1156,7 @@ static size_t island_estimate(const lib_source *src, const ElfW(Phdr) *ph, int p
     int i;
     for (i = 0; i < phnum; i++) {
         if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X) && ph[i].p_offset <= size && ph[i].p_filesz <= size - ph[i].p_offset)
-            need += count_tp_reads(src, ph[i].p_offset, ph[i].p_filesz) * 16;
+            need += count_tp_reads(src, ph[i].p_offset, ph[i].p_filesz) * MG_ISLAND_PER_TP_READ;
         if (ph[i].p_type == PT_DYNAMIC && ph[i].p_offset <= size && ph[i].p_filesz <= size - ph[i].p_offset) {
             ElfW(Dyn) *d = (ElfW(Dyn) *)mg_alloc(ph[i].p_filesz + sizeof(ElfW(Dyn)));
             size_t n = (size_t)(ph[i].p_filesz / sizeof(ElfW(Dyn))), k;
@@ -1315,6 +1350,8 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
     return n;
 }
 
+static MG_THREAD_LOCAL u64 t_map_steps[6];
+
 static mg_lib *map_library(const char *name, const lib_source *src)
 {
     ElfW(Ehdr) ehdr;
@@ -1386,7 +1423,9 @@ static mg_lib *map_library(const char *name, const lib_source *src)
     lib->vmax = vmax;
     lib->phnum = (int)phnum;
     lib->phdr = ph;
+    t_map_steps[0] = mg_time_monotonic_ns();
     read_code_sections(lib, src, eh);
+    t_map_steps[1] = mg_time_monotonic_ns();
 
     /*
      * One reservation: [island] image [island]. A Thumb branch reaches 16 MB,
@@ -1479,6 +1518,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         lib->island_size[1] = isl;
     }
 
+    t_map_steps[2] = mg_time_monotonic_ns();
     for (i = 0; i < lib->phnum; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
         mg_addr lo, hi;
@@ -1521,6 +1561,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         committed += hi - lo;
     }
     if (text && !mg_ld_text_fill_own(lib, src)) goto bad;
+    t_map_steps[3] = mg_time_monotonic_ns();
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
     if (!parse_dynamic(lib)) goto bad;
@@ -1533,6 +1574,7 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) goto bad;
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
     }
+    t_map_steps[4] = mg_time_monotonic_ns();
     /* (A placed image is in the app's own mapping, a reservation of no access to it, which mg_mmap_usage does not count.) */
     lib->committed = committed;
     mg_lock_acquire(&g_lock);
@@ -1688,14 +1730,37 @@ static mg_lib *load_lib(const char *name, bool runtime, const char *host_path)
 }
 
 /* A library loaded, whatever its name: load_lib's, and the system's libc.so's (system_libc). */
+/*
+ * A load of half a second or more, said step by step (the loader's lock waited for, the file found, mapped, what it needs,
+ * relocated and patched, sealed): Google Play services' libraries took 1.4 to 5.4 s each to load in Play Store's process on
+ * the BlackBerry Leap, a 72 KB one among them, on the way to Play Store's first request.
+ */
+static void say_slow_steps(const char *name, const u64 *t, int n)
+{
+    static const char *const k[] = { "the loader's lock", "the file found", "mapped", "what it needs", "relocated and patched", "sealed" };
+    char line[400];
+    size_t at = 0;
+    int i;
+    if (t[n - 1] - t[0] < 500000000ull) return;
+    for (i = 1; i < n && at < sizeof(line); i++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
+    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u",
+            name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
+            (unsigned)((t_map_steps[2] - t_map_steps[1]) / 1000000u), (unsigned)((t_map_steps[3] - t_map_steps[2]) / 1000000u),
+            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
+}
+
 static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
     lib_source src;
     bool owned = false, found;
     int i;
+    u64 steps[7];
     name = base_name(name);
+    steps[0] = mg_time_monotonic_ns();
     load_lock();
+    steps[1] = mg_time_monotonic_ns();
     lib = find_lib(name, runtime);
     if (lib) {
         load_unlock();
@@ -1714,7 +1779,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         load_unlock();
         return NULL;
     }
+    steps[2] = mg_time_monotonic_ns();
     lib = map_library(name, &src);
+    steps[3] = mg_time_monotonic_ns();
     if (owned) free((void *)src.file);
     close_lib_source(&src);
     /* (An app's file by the path the app knows it by: dladdr, dl_iterate_phdr and maps name it so -- mg_ld_lib_path.) */
@@ -1743,6 +1810,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         lib->needed[i] = load_lib(lib->needed_names[i], runtime, NULL);
         if (!lib->needed[i]) mg_warn("ld: %s needs %s, which did not load", lib->name, lib->needed_names[i]);
     }
+    steps[4] = mg_time_monotonic_ns();
     build_scope(lib);
     for (i = 0; i < lib->phnum; i++) {
         if (lib->phdr[i].p_type == PT_TLS) {
@@ -1768,6 +1836,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         return NULL;
     }
     if (!relocate(lib, 2)) mg_err("ld: %s: an IFUNC relocation failed; the library may not work", lib->name);
+    steps[5] = mg_time_monotonic_ns();
     if (g_load_root == lib) g_load_root = NULL;
     lib->relocated = true;
     mg_tls_ready(lib);
@@ -1776,6 +1845,8 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         load_unlock();
         return NULL;
     }
+    steps[6] = mg_time_monotonic_ns();
+    say_slow_steps(lib->name, steps, 7);
     note_code_range(lib->map, lib->map_size);
     if (lib->placed && lib->island[0]) note_code_range(lib->island[0], lib->island_size[0]);
     /* (In the linker's list once linked and before its constructors run, as bionic adds it.) */
@@ -1964,7 +2035,8 @@ static mg_lib *system_libc(void)
              * those among its dynamic symbols in the file's mapping and aborts where one is missing. The JNI tables move to it
              * (jni/mg_jni.c, mg_jni_runtime_tables), the runtime opens the app's DEX files through it (dvm/mg_dvm_artdex.c).
              */
-            {
+            /* (Not with the flag art: Android's own libart.so is the runtime then, artvm/mg_artvm.c.) */
+            if (!mg_artvm_flagged()) {
                 char *art_guest = mg_fs_lib_path("libart.so", true);
                 g_art = beside_libc(path, "libart.so", art_guest, &g_art_file);
                 free(art_guest);
@@ -2557,6 +2629,27 @@ mg_addr mg_code_entry(mg_addr fn)
 {
 #if !MG_ARCH_ARM32 && MG_GUEST_CODE
     if (!mg_guest_tp_get()) mg_tls_thread_pointer();
+#endif
+#if defined(__APPLE__)
+    /*
+     * Android code takes it that sp is a multiple of 8 when it is called; iOS keeps it to 4, and wherever iOS calls into
+     * the core the stack is aligned first (mg_call_aligned, host/darwin/mg_ios_asm.S). A path that was missed is said here,
+     * once for each of the first few: the call works, but a 64-bit argument the guest then passes through `...` would not.
+     */
+    {
+        static volatile i32 said;
+        u32 sp;
+        __asm__ volatile("mov %0, sp" : "=r"(sp));
+        if ((sp & 7) && mg_atomic_add(&said, 1) <= 8)
+            mg_err("ld: a call into guest code on a stack aligned to 4 only (sp %08x), from %p", sp, __builtin_return_address(0));
+    }
+    /*
+     * The entries to host functions keep the guest's r9 in the calling thread's guest block (host/darwin/mg_ios_asm.S); a
+     * thread without one -- the layer's own, calling an app's callback (OpenSL ES's mixer, a timer) -- would pass its calls
+     * on unsaved, and the app would find r9 changed. Seen on an iPad 2: the demo's sound callback wrote through it and
+     * faulted. So a thread is given its block before it first runs guest code.
+     */
+    mg_tls_thread_pointer();
 #endif
     return fn;
 }

@@ -74,8 +74,9 @@ bool mg_audio_heard_within(u32 ms);
 /*
  * PCM written into a stream, which waits while the stream's buffers are full: AAudio's written streams
  * (ndk/mg_aaudio.c), for Java's AudioTrack and the music MediaPlayer decodes. `format` 1 for 16-bit, 2 for float.
- * mg_pcm_write takes up to `frames` frames and returns how many it took; with `wait`, it waits while the stream is full,
- * playing or not, as AudioTrack's blocking write does, until all are taken or the stream is flushed or closed.
+ * mg_pcm_write takes up to `frames` frames and returns how many it took; with `wait`, it waits while the stream plays
+ * and is full, as AudioTrack's blocking write does, until all are taken or the stream is paused, stopped, flushed or
+ * closed; a stream that does not play takes what fits and returns (Android's obtainBuffer: non-blocking unless active).
  */
 typedef struct aa_stream mg_pcm;
 mg_pcm *mg_pcm_open(int rate, int channels, int format, int buffer_ms);

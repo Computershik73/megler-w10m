@@ -50,6 +50,15 @@ account is needed, and the log is scrubbed of personal data before it goes ([doc
 | **Windows RT 10** (10.0.15035: Surface RT, Surface 2) | the phone's build with a desktop manifest; not yet seen on such a device by the project -- reports welcome ([docs/RT.md](docs/RT.md)) |
 | **Xbox** (Developer Mode) | the x64 build with the console's manifest, installs apps through the console's Device Portal; not yet run on a console by the project -- reports welcome ([docs/XBOX.md](docs/XBOX.md)) |
 
+And on **Android itself, 4.4 and later** (new, not yet run on a phone): the same core in an ordinary Android app,
+`app/MeglerDroid`, runs apps made for a later Android than the phone's -- Android 14's framework, its own Java runtime
+and C library standing in for the phone's old ones, each app with a profile of its own (the Android and the device it is
+told of, its resolution, its runtime's flags) ([docs/ANDROID.md](docs/ANDROID.md)).
+
+And on **iOS 6 and later** (jailbroken, 32-bit ARM: iPhone 3GS to 5c, iPad 2 to 4, iPod touch 4 and 5): the same core
+in `app/ios`, run on an iPad 2 with iOS 6.1 -- apps such as AIDA64, Cool Reader and MobiOffice, each APK an app of its
+own on the home screen beside a library ([docs/IOS.md](docs/IOS.md)).
+
 On each, Megler runs the Android code of that processor as it is: an app must carry native code for it (most apps do
 for `armeabi-v7a` and `arm64-v8a`, many for `x86_64` and `x86`), while an app that is Java and Kotlin alone runs
 everywhere. [docs/STATUS.md](docs/STATUS.md) says exactly what has been seen working and where;
@@ -135,7 +144,7 @@ What stands where Android would stand:
 |---|---|
 | The Linux kernel and bionic, Android's C library | bionic written over Win32 inside the app: files, threads and futexes (`WaitOnAddress`), memory (`VirtualAlloc`), sockets (Winsock), signals; an app's own system calls led out to it |
 | The dynamic linker | its own linker: loads the libraries straight out of the APK, relocates them, and rewrites the few instructions Windows does not allow an app (reading the thread pointer, ARM-mode PLT entries, on ARM64 the x18 register Windows keeps for itself) |
-| ART, Android's Java runtime | its own Dalvik runtime: an interpreter, a method JIT (Thumb-2 on the phones, A64, x86-64 and x86 on PCs), a concurrent garbage collector, JNI |
+| ART, Android's Java runtime | on the phones' 32-bit ARM package, Android 9's own ART, built from AOSP and loaded as guest code: its JIT, apps compiled ahead of time at their first start, a boot image ([docs/ART-PLAN.md](docs/ART-PLAN.md); Starkka15's work). Elsewhere, and with an app's flag `dvm`, its own Dalvik runtime: an interpreter, a method JIT (Thumb-2, A64, x86-64 and x86), a concurrent garbage collector, JNI |
 | libcore and the framework | Android 9's libcore with its native libraries built for each processor, and an Android framework that answers as API 34 (Android 14) |
 | HWUI and SurfaceFlinger | views record display lists; a RenderThread plays them through Direct2D on the graphics processor; OpenGL ES runs on ANGLE over Direct3D 11, or, where an app is set to it, on Mesa's freedreno; frames of a `TextureView`, a `SurfaceView`, video and the WebView stay on the graphics processor as shared Direct3D textures |
 | Separate processes and Binder | an app's other processes (`android:process`) as class scopes of its own APK, with their own statics and Application; Google Play services as a scope of its own |
@@ -215,6 +224,7 @@ core/             the layer, portable C11
   framework/      the Java framework; framework-overlay/ what Megler changes in it
   tests/          the tests, and guest/ and app/: Android libraries and apps for them
 app/Megler/       the C++/WinRT shell: library, player, Direct2D drawing, sound, codecs, updates, reports
+app/MeglerDroid/  the Android shell: Megler on Android 4.4 and later (docs/ANDROID.md)
 drivers/          Mesa's freedreno DLLs for 32-bit ARM and ARM64 (LV's work)
 tools/            build-appx.sh, build-desktop.sh, build-tests.sh, build-framework.sh, phone.py
 docs/             START.md, STATUS.md, ARCHITECTURE.md, JAVA.md, JIT.md, DESKTOP.md, RT.md, XBOX.md,
@@ -240,6 +250,7 @@ bash tools/build-appx.sh arm --java          # → app/Megler/AppPackages/Megler
 bash tools/build-appx.sh arm --rt --java     # → Megler_<ver>_RT_ARM.appx (Windows RT)
 bash tools/build-desktop.sh x64 app && bash tools/build-appx.sh x64 --java   # a PC; also arm64, x86
 bash tools/build-appx.sh x64 --xbox --java   # → Megler_<ver>_Xbox_x64.appx
+MEGLER_INTEGRITY_TOOLS=1 bash tools/build-appx.sh arm --java   # one's own, with the integrity tools (docs/DROIDGUARD-PROGRESS.md)
 ```
 
 [docs/DESKTOP.md](docs/DESKTOP.md) says what the desktop builds need besides (the core as an ELF of Android's ABI, the
@@ -315,6 +326,14 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   ([docs/LUMIA-950XL.md](docs/LUMIA-950XL.md)).
 - **zemonkamin**, WinArchive's developer: installing apps the Store's way, so Windows 10 Mobile's limit of 20
   developer packages doesn't stop them.
+- **a7ex-turcan**: TikTok Lite on a Lumia 830 -- video an app decodes itself handed over in one NEON pass, and its
+  crash reporter's thread no longer spins ([#116](https://github.com/Computershik73/megler-w10m/pull/116),
+  [#117](https://github.com/Computershik73/megler-w10m/pull/117)).
+- **airisu-dev**: Megler on ARM64 PCs with pointer authentication, where a C++ exception ended it
+  ([#120](https://github.com/Computershik73/megler-w10m/pull/120)).
+- **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
+  its own VM -- built from AOSP for 32-bit ARM, Megler's framework natives bridged to it, its JIT, apps and the
+  framework compiled ahead of time ([docs/ART-PLAN.md](docs/ART-PLAN.md)).
 - Everyone who reports what goes wrong on GitHub (wukenadela, DimaSWE, JOHN-decm, Jevil7452,
   Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x) and everyone who sends logs and compatibility reports from their devices.
 

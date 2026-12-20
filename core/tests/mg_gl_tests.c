@@ -315,6 +315,37 @@ static void test_gles_choice(void)
 }
 
 /*
+ * What the D3DKMT core's bring-up journal of the start before says (mg_egl.c, mesa_journal; drivers/mesa-arm32's fd_kmt.c):
+ * a Lumia 950 XL restarted itself at Minecraft's first frames on Mesa (0.1.0.908), and the start after must draw with ANGLE
+ * rather than restart the phone again. A journal that ends with "ok:" or "closed:" ended well; one cut off at a step --
+ * and one a restart left the rest of as zeros -- never ended; one with "failed:" failed. Its last line's words are said.
+ */
+static void test_mesa_journal(void)
+{
+    static const char ok[] = "  0.001 open: the D3DKMT core\r\n  0.050 submit 1 (fence 1): SubmitCommand 0\r\n"
+                             "  0.120 ok: the GPU ran the first 10 submits (fences 1 to 10); nothing more is journaled\r\n";
+    static const char closed[] = "  0.001 open: x\r\n  2.000 closed: the device closed; the GPU done through fence 3 of 3 submitted\r\n";
+    static const char cut[] = "  0.001 open: x\r\n  0.400 self-test: passed\r\n  0.410 submit 3 (fence 3): 120 dwords at 0x1000\r\n";
+    static const char failed[] = "  0.001 open: x\r\n  3.100 failed: the self-test: 4 NOPs (type 2) did not finish in 3000 ms\r\n";
+    char zeros[sizeof(cut) + 64];
+    char last[200];
+    unsigned lines = 0;
+    say("Mesa's bring-up journal of the start before: ended, cut off (zeros after a restart), failed");
+    CHECK(mg_egl_mesa_journal_verdict(ok, sizeof(ok) - 1, last, sizeof(last), &lines) == 0);
+    CHECK(lines == 3 && !strncmp(last, "ok: the GPU ran", 15));
+    CHECK(mg_egl_mesa_journal_verdict(closed, sizeof(closed) - 1, last, sizeof(last), NULL) == 0);
+    CHECK(mg_egl_mesa_journal_verdict(cut, sizeof(cut) - 1, last, sizeof(last), &lines) == 1);
+    CHECK(lines == 3 && !strcmp(last, "submit 3 (fence 3): 120 dwords at 0x1000"));
+    memset(zeros, 0, sizeof(zeros));
+    memcpy(zeros, cut, sizeof(cut) - 1);
+    CHECK(mg_egl_mesa_journal_verdict(zeros, sizeof(zeros), last, sizeof(last), &lines) == 1);
+    CHECK(lines == 3 && !strncmp(last, "submit 3", 8));
+    CHECK(mg_egl_mesa_journal_verdict(failed, sizeof(failed) - 1, last, sizeof(last), NULL) == 2);
+    CHECK(!strncmp(last, "failed: the self-test", 21));
+    CHECK(mg_egl_mesa_journal_verdict("", 0, last, sizeof(last), &lines) == 1 && lines == 0 && !last[0]);
+}
+
+/*
  * Which attempt makes the app's display (mg_egl.c, make_display) on a graphics processor below the 9_3 ANGLE needs -- a
  * Surface RT's or a Surface 2's 9_1, which the stand-in plays by making a display only on WARP: none where this machine's
  * own processor is 9_3 or more, as every phone's (nothing is tried in software there), and WARP's, the third, with the flag
@@ -1914,7 +1945,13 @@ static void test_etc1_textures(void)
         memset(read, 0xEE, sizeof(read));
         read_pixels(0, 0, 8, 8, 0x1908, 0x1401, read);
         for (i = 0, bad = 0; i < 8 * 8 * 4; i++)
+#if defined(__APPLE__)
+            /* (iOS: an opaque ETC level is given as RGB 565, to keep an iPad's memory -- ndk/mg_gltex.c, etc_as_pixels --
+               each colour to its 5 or 6 bits.) */
+            if (read[i] > expect[i] + 8 || expect[i] > read[i] + 8) bad++;
+#else
             if (read[i] != expect[i]) bad++;
+#endif
         say("  OpenGL ES %d: ETC1 %s, the format %s; 8x8 of ETC1 read back with %u bytes wrong", version, ext && strstr(ext, "ETC1") ? "named" : "NOT named",
             n >= 1 && n <= (i32)MG_COUNT(formats) && formats[n - 1] == 0x8D64 ? "listed" : "NOT listed", (unsigned)bad);
         CHECK_HEX(bad, 0);
@@ -2893,10 +2930,16 @@ static void *dv_egl_create(mg_nwindow *w, void *const *configs, int count) { (vo
 static void *dv_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(p, width, height); }
 
 /* As mg_java_ndk.c's swap of a window on a view: the frame to the view's layer, the surface made again where the window's size changed. */
+#if MG_MOBILE_GRAPHICS
 static bool dv_egl_swap(void *p)
 {
     mg_java_gl_window_swap(p, DV.width, DV.height);
     return true;
+#else
+static i32 dv_egl_swap(void *p)
+{
+    return mg_java_gl_window_swap(p, DV.width, DV.height, 0, NULL);
+#endif
 }
 
 static void dv_egl_destroy(void *p) { mg_java_gl_window_destroy(p); }
@@ -3054,7 +3097,11 @@ static int dava_host_run(void *window, int *out)
 }
 #endif
 
+#if MG_MOBILE_GRAPHICS
 static void dava_window(bool mesa)
+#else
+static void dava_window(bool mesa, bool timeout)
+#endif
 {
     static megler_gfx_host host;
     const megler_gfx_host *was = mg_java_gl_shell();
@@ -3069,6 +3116,9 @@ static void dava_window(bool mesa)
     host.present = dv_present;
     mg_gl_standin_reset(true, false);
     mg_gl_standin_set_mesa_sharing(mesa);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) mg_gl_standin_timeout_fence_at(2);
+#endif
     mg_java_gl_reset();
     mg_java_gl_set_shell(&host);
     mg_java_gl_start(64, 48, shown);
@@ -3109,6 +3159,15 @@ static void dava_window(bool mesa)
     CHECK_HEX((u32)out[2], 0);
     CHECK(out[3] && out[4]);
     CHECK(DV.out_of_order == 0);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) {
+        /* Wait one delivered frame 1. Wait two failed: frame 2 must never reach the shared-texture consumer. */
+        CHECK(DV.frames == 1 && last == 1);
+        CHECK(DV.nshares == 1);
+        CHECK(after.reads > before.reads);
+        goto end;
+    }
+#endif
     CHECK(DV.last_w == 32 && DV.last_h == 24);
     if (mesa) {
         /* A frame later (the last still in its pbuffer), the one swapped as the window was resized dropped with its pbuffers. */
@@ -3128,8 +3187,15 @@ end:
 static void test_dava_window(void)
 {
     say("OpenGL ES on a SurfaceView's window from native code: a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz)");
+#if MG_MOBILE_GRAPHICS
     dava_window(true);
     dava_window(false);
+#else
+    dava_window(true, false);
+    dava_window(false, false);
+    say("  a timed-out producer fence must switch the surface to readback");
+    dava_window(true, true);
+#endif
 }
 
 /*
@@ -3883,6 +3949,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_egl_set_provider(mg_gl_standin);
     test_angle_extensions();
     test_gles_choice();
+    test_mesa_journal();
     test_display_choice();
     mg_gl_standin_reset(true, false);
     mg_java_gl_reset();

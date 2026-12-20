@@ -35,12 +35,19 @@
 #        megler-framework-classes2.dex and on where the framework has outgrown
 #        one DEX file (65536 methods, fields or types)
 #
-# Nothing is rebuilt when the DEX file is newer than every source, unless
-# --force is given. Nothing is downloaded.
+# The integrity tools -- the Play Integrity device profile (megler/IntegrityProfile.java) and the external-keybox
+# attestation (megler/KeyboxAttestation.java), docs/DROIDGUARD-PROGRESS.md -- are compiled in only with
+# MEGLER_INTEGRITY_TOOLS=1, for one's own build; every other build, a release's among them, is without them, and
+# megler/IntegrityTools.java, which every build has, answers as a device without them. Which way the DEX files were
+# built is kept beside them (build/framework/integrity-tools).
+#
+# Nothing is rebuilt when the DEX file is newer than every source and was built with the integrity tools as asked now,
+# unless --force is given. Nothing is downloaded.
 #
 #   MEGLER_JDK          a JDK's folder (C:\Program Files\Java\jdk1.8.0_202)
 #   MEGLER_ANDROID_SDK  an Android SDK with build-tools 29.0.3 and
 #                          platforms/android-29 (the user's Documents folder)
+#   MEGLER_INTEGRITY_TOOLS  1: the integrity tools in the framework; unset (or 0): not
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FW="$ROOT/core/framework"
@@ -55,22 +62,36 @@ OUT="$ROOT/build/framework"
 DEX="$OUT/megler-framework.dex"
 FORCE=0
 [ "${1:-}" = --force ] && FORCE=1
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  1) INTEGRITY=1 ;;
+  0|"") INTEGRITY=0 ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
+LEAVE_OUT=()
+INTEGRITY_SAID="the integrity tools in it (MEGLER_INTEGRITY_TOOLS=1)"
+if [ "$INTEGRITY" = 0 ]; then
+  for f in megler/IntegrityProfile.java megler/KeyboxAttestation.java; do LEAVE_OUT+=(--leave-out "$f"); done
+  INTEGRITY_SAID="without the integrity tools (MEGLER_INTEGRITY_TOOLS=1 has them)"
+fi
 [ -x "$JDK/bin/javac" ] || [ -f "$JDK/bin/javac.exe" ] || { echo "no javac in $JDK (MEGLER_JDK)" >&2; exit 1; }
 [ -f "$D8" ] && [ -f "$LIB" ] || { echo "no build-tools/$BUILD_TOOLS/lib/d8.jar or platforms/$PLATFORM/android.jar in $SDK (MEGLER_ANDROID_SDK)" >&2; exit 1; }
 
-if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ -z "$(find "$FW/src" "$FW/gen-src" "$FW/stubs" "$OVERLAY" "$0" "$ROOT/tools/framework-sources.py" -newer "$DEX" -type f -print -quit)" ]; then
-  echo "build/framework/megler-framework.dex is newer than its sources ($(( $(stat -c%s "$DEX") / 1024 )) KB)"
+if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ "$(cat "$OUT/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] \
+   && [ -z "$(find "$FW/src" "$FW/gen-src" "$FW/stubs" "$OVERLAY" "$0" "$ROOT/tools/framework-sources.py" -newer "$DEX" -type f -print -quit)" ]; then
+  echo "build/framework/megler-framework.dex is newer than its sources ($(( $(stat -c%s "$DEX") / 1024 )) KB), $INTEGRITY_SAID"
   exit 0
 fi
 
 mkdir -p "$OUT"
+# (Until this build has made its DEX files, none here says which way it was built.)
+rm -f "$OUT/integrity-tools"
 rm -rf "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 # javac is a Windows program: it is given the lists as files, with drive letters and forward slashes.
 win() { sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|'; }
 m() { cygpath -m "$1"; }
 
-python "$ROOT/tools/framework-sources.py" "$(m "$FW")" "$(m "$OVERLAY")" "$(m "$OUT")"
+python "$ROOT/tools/framework-sources.py" "$(m "$FW")" "$(m "$OVERLAY")" "$(m "$OUT")" ${LEAVE_OUT[@]+"${LEAVE_OUT[@]}"}
 
 "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -d "$(m "$OUT/stubs")" "@$(m "$OUT/stubs.arg")" 2> "$OUT/javac-stubs.log" \
   || { grep -v '^Note:\|^warning:' "$OUT/javac-stubs.log" | head -40 >&2; echo "javac failed on the stubs" >&2; exit 1; }
@@ -102,4 +123,14 @@ if [ "$PARTS" = 2 ]; then
 elif [ "$PARTS" -gt 2 ]; then
   MORE=" and $((PARTS - 1)) more DEX files of it (megler-framework-classes2.dex to classes$PARTS.dex, $(( $(cat "$OUT"/megler-framework-classes*.dex | wc -c) / 1024 )) KB)"
 fi
-echo "built build/framework/megler-framework.dex ($(( $(stat -c%s "$DEX") / 1024 )) KB)$MORE"
+echo "built build/framework/megler-framework.dex ($(( $(stat -c%s "$DEX") / 1024 )) KB)$MORE, $INTEGRITY_SAID"
+# Nothing final that Android leaves open: ART refuses an app's class that overrides it (tools/framework-finals.py).
+DEXDUMP="$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}/dexdump.exe"; [ -x "$DEXDUMP" ] || DEXDUMP="${DEXDUMP%.exe}"
+SDKJAR="$SDK/platforms/android-35/android.jar"; [ -f "$SDKJAR" ] || SDKJAR="$SDK/platforms/android-29/android.jar"
+if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
+  "${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-finals.py" "$DEXDUMP" "$SDKJAR" "$OUT"/megler-framework*.dex > "$OUT/finals.txt" ||
+    { cat "$OUT/finals.txt"; echo "the framework makes final what Android leaves open (tools/framework-finals.py)"
+      # (Its DEX files go, so that the next build does not take them for up to date.)
+      rm -f "$OUT"/megler-framework*.dex; exit 1; }
+fi
+echo "$INTEGRITY" > "$OUT/integrity-tools"

@@ -1,4 +1,5 @@
 // Overlay of core/framework/src/android/widget/TextView.java (tools/build-framework.sh).
+// Long press, keyboard shortcuts and IME commands share the text context menu actions.
 // It differs in the cursor's and the selection handles' drawables (API 29): getTextCursorDrawable gives what the style
 // or setTextCursorDrawable set, else a stand-in made once, 2 dp wide in the text's colour; getTextSelectHandle, Left and
 // Right give what was set, else a stand-in 22 dp square in the text's colour; their setters keep what they are given
@@ -884,7 +885,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         mTextPaint.drawableState = getDrawableState();
         c.save();
         int voffset = verticalOffset();
-        c.clipRect(cl + sx, ct + sy, w - cr + sx, h - cb + sy);
+        /*
+         * The clip as Android's onDraw makes it: from the view's top while it is not scrolled, to its bottom while it is
+         * scrolled to the end, not the box inside the paddings. A field whose paddings are more than its height has its text
+         * drawn in them on Android: VK's sign-in field, 48 px high with 28 above and below (its row's own paddings leave it
+         * no more), showed no text and no hint.
+         */
+        int maxScrollY = mLayout.getHeight() - (h - getCompoundPaddingTop() - getCompoundPaddingBottom());
+        c.clipRect(cl + sx, sy == 0 ? 0 : ct + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : cb));
         c.translate(cl, ct + voffset);
         // the selection, then the text, then the cursor
         int ss = getSelectionStart(), se = getSelectionEnd();
@@ -946,6 +954,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         private final TextView mView;
         EditableInputConnection(TextView v) { super(v, true); mView = v; }
         @Override public Editable getEditable() { return mView.getEditableText(); }
+        @Override public boolean performContextMenuAction(int id) { return mView.onTextContextMenuItem(id); }
         @Override public boolean performEditorAction(int action) { mView.onEditorAction(action); return true; }
         @Override public boolean commitText(CharSequence t, int pos) { if (mView.getEditableText() == null) return false; return super.commitText(t, pos); }
     }
@@ -1017,16 +1026,58 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void onBeginBatchEdit() {}
     public void onEndBatchEdit() {}
     public boolean onPrivateIMECommand(String a, Bundle d) { return false; }
+    private android.content.ClipboardManager clipboard() {
+        return (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+    }
+    public boolean canCopy() {
+        return isEnabled() && hasSelection() && getSelectionEnd() >= 0
+                && !(mTransformation instanceof PasswordTransformationMethod) && !isPasswordInputType(mInputType);
+    }
+    public boolean canCut() { return isTextEditable() && canCopy(); }
+    public boolean canPaste() { return isTextEditable() && clipboard().hasText(); }
+    public boolean canPasteAsPlainText() { return canPaste(); }
+    public boolean canSelectAllText() {
+        return isEnabled() && mText instanceof Spannable && mText.length() > 0
+                && Math.abs(getSelectionEnd() - getSelectionStart()) != mText.length();
+    }
     public boolean onTextContextMenuItem(int id) {
-        android.content.ClipboardManager cb = (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd())), e = Math.max(0, Math.max(getSelectionStart(), getSelectionEnd()));
-        if (id == android.R.id.selectAll) { selectAll(); return true; }
-        if (id == android.R.id.copy || id == android.R.id.cut) { if (e > s) cb.setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e))); if (id == android.R.id.cut && mText instanceof Editable) ((Editable) mText).delete(s, e); return true; }
-        // (As Android's paste: the selection made a cursor at its end first, so that it ends up after the text pasted.)
-        if (id == android.R.id.paste && mText instanceof Editable) { CharSequence t = cb.getText(); if (t != null) { Selection.setSelection((Editable) mText, e); ((Editable) mText).replace(s, e, t); } return true; }
-        return false;
+        int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd()));
+        int e = Math.max(0, Math.max(getSelectionStart(), getSelectionEnd()));
+        if (id == android.R.id.selectAll && canSelectAllText()) {
+            selectAll();
+        } else if (id == android.R.id.copy && canCopy() || id == android.R.id.cut && canCut()) {
+            clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e).toString()));
+            if (id == android.R.id.cut) ((Editable) mText).delete(s, e);
+        } else if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && isTextEditable()) {
+            CharSequence t = clipboard().getText();
+            if (t == null || t.length() == 0) return false;
+            // Collapse at the end first so the cursor follows the replacement.
+            Selection.setSelection((Editable) mText, e);
+            ((Editable) mText).replace(s, e, t.toString());
+        } else return false;
+        invalidate();
+        return true;
+    }
+    @Override public boolean onKeyShortcut(int code, KeyEvent e) {
+        if (e.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            switch (code) {
+            case KeyEvent.KEYCODE_A: code = android.R.id.selectAll; break;
+            case KeyEvent.KEYCODE_C: code = android.R.id.copy; break;
+            case KeyEvent.KEYCODE_X: code = android.R.id.cut; break;
+            case KeyEvent.KEYCODE_V: code = android.R.id.paste; break;
+            default: return super.onKeyShortcut(code, e);
+            }
+            // Consume even an unavailable operation: an empty clipboard must never type "v".
+            if (e.getAction() == KeyEvent.ACTION_DOWN) onTextContextMenuItem(code);
+            return true;
+        }
+        return super.onKeyShortcut(code, e);
     }
     @Override public boolean onKeyDown(int code, KeyEvent e) {
+        if (e.isCtrlPressed() && onKeyShortcut(code, e)) return true;
+        if (code == KeyEvent.KEYCODE_COPY) return onTextContextMenuItem(android.R.id.copy);
+        if (code == KeyEvent.KEYCODE_CUT) return onTextContextMenuItem(android.R.id.cut);
+        if (code == KeyEvent.KEYCODE_PASTE) return onTextContextMenuItem(android.R.id.paste);
         boolean editorAction = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
         if (code == KeyEvent.KEYCODE_ENTER && onCheckIsTextEditor() && (!isMultiline() || editorAction)) {
             if (mEditorAction != null && mEditorAction.onEditorAction(this, EditorInfo.IME_NULL, e)) return true;
@@ -1059,9 +1110,18 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (mTransformation != null) mTransformation.onFocusChanged(this, mText, focused, dir, prev);
         invalidate();
     }
+    private boolean mTextLongPress;
+    private float mDownX, mDownY;
     @Override public boolean onTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) {
+            mTextLongPress = false;
+            mDownX = e.getX();
+            mDownY = e.getY();
+        }
         boolean superResult = super.onTouchEvent(e);
+        // ArrowKeyMovementMethod would otherwise collapse the selection on release.
+        if (mTextLongPress && a == MotionEvent.ACTION_UP) return true;
         if ((mMovement != null || onCheckIsTextEditor()) && isEnabled() && mText instanceof Spannable && mLayout != null) {
             boolean handled = false;
             if (mMovement != null) handled |= mMovement.onTouchEvent(this, (Spannable) mText, e);
@@ -1081,11 +1141,40 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         return r;
     }
     @Override public boolean performLongClick() {
-        if (mText instanceof Spannable && (onCheckIsTextEditor() || mTextIsSelectable) && mText.length() > 0) {
-            if (!super.performLongClick()) { selectAll(); performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); }
-            return true;
+        if (super.performLongClick()) return true;
+        if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
+        requestFocus();
+        if (!hasSelection() && mText.length() > 0) {
+            int offset = getOffsetForPosition(mDownX, mDownY);
+            if (offset < 0) selectAll();
+            else if (offset == mText.length() || Character.isWhitespace(mText.charAt(offset))) {
+                Selection.setSelection((Spannable) mText, offset);
+            } else {
+                java.text.BreakIterator words = java.text.BreakIterator.getWordInstance();
+                words.setText(mText.toString());
+                Selection.setSelection((Spannable) mText, words.preceding(offset + 1), words.following(offset));
+            }
         }
-        return super.performLongClick();
+        invalidate();
+        mTextLongPress = showTextMenu();
+        if (mTextLongPress) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        return mTextLongPress;
+    }
+    private boolean showTextMenu() {
+        PopupMenu popup = new PopupMenu(getContext(), this);
+        Menu menu = popup.getMenu();
+        if (canCut()) menu.add(0, android.R.id.cut, 0, android.R.string.cut);
+        if (canCopy()) menu.add(0, android.R.id.copy, 0, android.R.string.copy);
+        if (canPaste()) menu.add(0, android.R.id.paste, 0, android.R.string.paste);
+        if (canSelectAllText()) menu.add(0, android.R.id.selectAll, 0, android.R.string.selectAll);
+        if (menu.size() == 0) return false;
+        popup.setOnMenuItemClickListener(item -> {
+            boolean handled = onTextContextMenuItem(item.getItemId());
+            if (handled && item.getItemId() == android.R.id.selectAll) post(this::showTextMenu);
+            return handled;
+        });
+        popup.show();
+        return true;
     }
 
     // ---- state
@@ -1144,13 +1233,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public static void preloadFontCache() {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public boolean bringPointIntoView(int p0, boolean p1) { return false; }
-    public boolean canCopy() { return false; }
-    public boolean canCut() { return false; }
-    public boolean canPaste() { return false; }
-    public boolean canPasteAsPlainText() { return false; }
     public boolean canRedo() { return false; }
     public boolean canRequestAutofill() { return false; }
-    public boolean canSelectAllText() { return false; }
     public boolean canShare() { return false; }
     public boolean canUndo() { return false; }
     public void debug(int p0) {}

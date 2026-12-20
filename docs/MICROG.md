@@ -24,6 +24,12 @@ stopped and live cross-client provider state remain unfinished. A successful Goo
 verdict is not established. Opt-in compatibility profiles, synthetic error
 callbacks and external-keybox attestation are described in the progress report.
 
+The profiles (`megler.IntegrityProfile`, with Settings' Play Integrity section
+and `profiles/pif`) and the external-keybox attestation (`megler.KeyboxAttestation`)
+are only in a build made with `MEGLER_INTEGRITY_TOOLS=1`, one's own: default
+builds and Megler's releases are without them, and what is said of them below
+holds for such a build alone ([DROIDGUARD-PROGRESS.md](DROIDGUARD-PROGRESS.md)).
+
 ## Shared state
 
 The core mounts `/data/megler-services` on `<storage>/services/data`, beside the
@@ -36,6 +42,50 @@ registration, cloud messaging), the check-in's Android ID and microG's
 databases are therefore every client's. Preferences are read when a process
 first opens them: a change made while another app runs reaches it at its next
 start.
+
+## A process of their own (under way)
+
+Hosted in an app's process, Google Play services cost it a large part of its 2 GB of addresses: their APK's DEX files
+mapped where they lie (119 MB of GmsCore 26.45.31 in Facebook, TikTok Lite and Spotify on the HP Elite x3, 0.1.0.941),
+their boot work's threads and heap (under qemu, one bind of their advertising ID service brought 156 threads at first and 57
+that stay, and about 45 MB of Java heap, into a test app; `gms-no-boot` changes little), and about 50 services bound in
+every app, nearly all of them their own work, not the app's (the log says which: "asked of Google Play services by the
+app" or "by their own code", and a summary a minute and five minutes after the first ask).
+
+On Android they run in a process of their own and an app reaches them by Binder. Here two apps are two packages, each in
+an app container of its own, and what two of Megler's packages both reach is the publisher's shared folder. Loopback TCP
+between two containers gets no answer, and a named pipe of another container is refused; a file there both processes
+map, with its byte-range locks as the signals, works -- on the HP (`app/IpcProbe`, two packages, 2026-12-20) a call of 64
+bytes took 150 us with the other package's process out of sight (an app service message 762 us), 31,000 calls a second
+from four threads, and the other process's end was seen through its lock about 74 ms after it ended. Windows starts the
+other package's process out of sight, and keeps it while the connection lasts, through an app service (`megler.play`, as
+for the Play Store's licence checks), which gave it a memory limit of 70 MB there.
+
+What there is now:
+- the channel (`core/src/run/mg_ipc.c`, the host's `mg_xfile`): 12 slots, each a call's turns, messages of any length in
+  pieces, each side's end told to the other by the lock the system lets go of; the mg_tests group `ipc`;
+- Binder over it (`megler.Ipc`): a Parcel's bytes and its objects written out (`megler.Flat`), a Binder as a number of the
+  channel's, a proxy on the other side (`Ipc.RemoteBinder`) and the same object again on the way back, calls back on the
+  waiting thread, one-way calls in order, the caller's uid, death recipients and `onServiceDisconnected`; a client binds a
+  service of the other process through its root. Turned on per package by the flag `ipc-bind-<package>`; the test apps
+  `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART;
+- the shell takes the request `megler.Ipc:<file>` (`player/PlayService.cpp`) and keeps such a connection as long as the
+  asking app does.
+
+- with the flag `gms-process` (an app's own, off by default) Google Play services are reached so: their package's own
+  process, started out of sight for the app's channel (the shell's request `megler.Ipc:<file>`), runs them as the app it
+  is; the app's bindings (and the system's: Accounts, Geocoder), starts and stops, broadcasts to them and calls to their
+  exported providers (rows whole into a MatrixCursor, a call's Bundle, insert, update, delete, type; the provider's
+  `getCallingPackage` is the app) go there; a broadcast their process sends the app comes back over the channel; a
+  PendingIntent goes across as a binder its sends go through to where it was made (one of their activities' is started in
+  the app). Their manifest is still read in the app, to tell what is theirs; none of their code runs there. The test apps
+  `gmsstand` (a stand-in of their package) and `gmsuser` (`tools/gms-process-apps.sh`), and Google's own with `gmsclient`
+  (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
+  memory against the shell's limit.
+
+Not yet: file descriptors across (a provider's `openFile`, pipes), their activities in their own package (they run in the
+app as before), a client's process ended and started again while their process keeps its state for it. Without the flag
+they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 

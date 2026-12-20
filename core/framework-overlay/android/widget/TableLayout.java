@@ -116,7 +116,7 @@ public class TableLayout extends LinearLayout {
         if (mMaxWidths == null) return;
         int totalWidth = 0;
         for (int width : mMaxWidths) totalWidth += width;
-        int size = MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
+        int size = MeasureSpec.getSize(ws) - mPaddingLeft - mPaddingRight;
         if (totalWidth > size && (mShrinkAllColumns || mShrinkableColumns.size() > 0)) mutateColumnsWidth(mShrinkableColumns, mShrinkAllColumns, size, totalWidth);
         else if (totalWidth < size && (mStretchAllColumns || mStretchableColumns.size() > 0)) mutateColumnsWidth(mStretchableColumns, mStretchAllColumns, size, totalWidth);
     }

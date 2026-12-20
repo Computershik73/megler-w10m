@@ -38,6 +38,8 @@ megler_network describe(const Profile& internet, const Profile& local);
 std::string line(const megler_network& n);
 /// What Windows says now; false when it would not say.
 bool now(megler_network& out);
+/// The last profile Windows reported, accessible from player threads without a WinRT apartment.
+bool current(megler_network& out);
 /// Tells the core what Windows says now when it has changed since it was last told (and says it in the log).
 void tell();
 /// tell() now and at every change of Windows' from now on, for as long as the process lives; the first call does it, the

@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../dvm/mg_dvm_internal.h"
@@ -39,6 +40,7 @@
 #include "../ndk/mg_ndk.h"
 #include "../run/mg_run.h"
 #include "../run/mg_cpu.h"
+#include "../run/mg_ipc.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
@@ -87,6 +89,7 @@ static struct {
     bool apache_http;                  /* the app gets Android's legacy Apache HTTP client (org.apache.http.legacy): see apache_http_wanted */
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
+    int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
      * ("config.armeabi_v7a"), their paths as the app sees them (Native.splitPaths), and whether they have code.
@@ -154,6 +157,8 @@ static struct {
     /* The sound's output as the app was last told of it (at the start: as it was then), and the core's count of its changes then. */
     mg_audio_output audio_output;
     u32 audio_output_changes;
+    /* Windows' volume as the app was last told of it (Native.mediaVolume at its start, then media_volume_news). */
+    u32 media_volume_changes;
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
@@ -224,18 +229,73 @@ static mg_jobj *bytes_of(const u8 *data, size_t size)
 }
 
 /* A file of one of the APKs, whole; null when it is not there. */
+/*
+ * Files of the APKs read lately, kept inflated (at most KEPT_BYTES in all, each at most KEPT_ONE): a list inflates the
+ * same row's layout and drawables for every row it shows, and each was found, read and inflated again -- AIDA64's page
+ * of a dozen rows read 17,000 files. The Java side has a new array each time all the same.
+ */
+#define KEPT_FILES 256
+#define KEPT_BYTES (4u << 20)
+#define KEPT_ONE (256u << 10)
+static struct { const mg_zip_entry *e; u8 *data; size_t size; u32 used; } g_kept_files[KEPT_FILES];
+static size_t g_kept_bytes;
+static u32 g_kept_clock;
+static mg_lock g_kept_lock = MG_LOCK_INIT;
+
 static mg_jobj *apk_file(int apk, const char *path)
 {
     const mg_zip_entry *e;
     size_t size = 0;
     u8 *data;
     mg_jobj *a;
+    int i, free_at = -1, oldest = 0;
     if (apk < 0 || apk >= MAX_APKS || !J.apk_open[apk]) return NULL;
     e = mg_zip_find(&J.apk[apk], path);
     if (!e) return NULL;
+    mg_lock_acquire(&g_kept_lock);
+    for (i = 0; i < KEPT_FILES; i++) {
+        if (g_kept_files[i].e == e) {
+            g_kept_files[i].used = ++g_kept_clock;
+            a = bytes_of(g_kept_files[i].data, g_kept_files[i].size);
+            mg_lock_release(&g_kept_lock);
+            return a;
+        }
+    }
+    mg_lock_release(&g_kept_lock);
     data = mg_zip_read(&J.apk[apk], e, 256u << 20, &size);
     if (!data) return NULL;
     a = bytes_of(data, size);
+    if (size > KEPT_ONE) {
+        free(data);
+        return a;
+    }
+    mg_lock_acquire(&g_kept_lock);
+    /* (The least lately used go until there is room: a slot and the bytes.) */
+    for (;;) {
+        free_at = -1;
+        for (i = 0; i < KEPT_FILES; i++) {
+            if (!g_kept_files[i].e) {
+                if (free_at < 0) free_at = i;
+            } else if (g_kept_files[i].used < g_kept_files[oldest].used || !g_kept_files[oldest].e) {
+                oldest = i;
+            }
+        }
+        if (free_at >= 0 && g_kept_bytes + size <= KEPT_BYTES) break;
+        if (!g_kept_files[oldest].e) break;
+        g_kept_bytes -= g_kept_files[oldest].size;
+        free(g_kept_files[oldest].data);
+        g_kept_files[oldest].e = NULL;
+        g_kept_files[oldest].data = NULL;
+    }
+    if (free_at >= 0 && g_kept_bytes + size <= KEPT_BYTES) {
+        g_kept_files[free_at].e = e;
+        g_kept_files[free_at].data = data;
+        g_kept_files[free_at].size = size;
+        g_kept_files[free_at].used = ++g_kept_clock;
+        g_kept_bytes += size;
+        data = NULL;
+    }
+    mg_lock_release(&g_kept_lock);
     free(data);
     return a;
 }
@@ -433,7 +493,7 @@ static mg_jobj *apk_view(int apk, const char *path)
     if (!e || !e->usize || e->usize > 0x7FFFFFFFu || !mg_zip_stored_at(&J.apk[apk], e, &offset)) return NULL;
     f = mg_file_open(J.apk_path[apk], MG_O_READ, &err);
     if (!f) return NULL;
-    b = (const u8 *)mg_file_map(f, offset, (size_t)e->usize, &base, &mapped);
+    b = (const u8 *)mg_file_read_view(f, offset, (size_t)e->usize, &base, &mapped);
     mg_file_close(f);
     if (!b) {
         mg_warn("java: %s of %s could not be viewed where it is (error %d): it is read instead", path, J.apk_path[apk], err);
@@ -589,6 +649,16 @@ N(Native_apkFileLength) { c->ret.j = apk_length(c->args[0].i, text_of(c->args[1]
  */
 N(Native_apkPath) { c->ret.l = mg_dvm_new_string(J.guest_apk); }
 
+/* appLibraryPaths(): the app's shared libraries for its class loader ahead of its APK, under ART (artvm/mg_artvm.c); null under
+   Megler's runtime, which has them in its one namespace. */
+N(Native_appLibraryPaths)
+{
+    const char *libs = mg_artvm_routed() ? mg_artvm_app_libraries() : NULL;
+    c->ret.l = libs ? mg_dvm_new_string(libs) : NULL;
+}
+
+N(Native_art) { c->ret.z = mg_artvm_routed(); }
+
 /* setAppClassLoader(loader): the PathClassLoader the framework made for the app; the app's classes name it as theirs from now on. */
 N(Native_setAppClassLoader) { mg_dvm_set_app_loader(c->args[0].l); }
 
@@ -665,7 +735,7 @@ static void process_exited(int ld_scope, int status)
     args[1].i = status;
     if (!mg_dvm_call_static("megler/Processes", "exited", "(II)V", args, NULL)) {
         mg_warn("java: the end of the process of scope %d was not reported: %s", ld_scope,
-                mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Processes.exited did not run");
+                mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Processes.exited did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -729,7 +799,7 @@ N(Native_displayRotation)
 }
 N(Native_uptimeNanos) { c->ret.j = (i64)mg_time_monotonic_ns(); }
 /* flag(name): a switch for trying something on the phone (mg_flag): a file of that name in the data folder's flags. */
-N(Native_flag) { c->ret.z = mg_flag(text_of(c->args[0].l)); }
+N(Native_flag) { c->ret.z = mg_flag_kept(text_of(c->args[0].l)); }
 N(Native_systemProperty)
 {
     const char *name = c->args[0].l ? text_of(c->args[0].l) : NULL;
@@ -815,6 +885,8 @@ N(Native_askClearData) { c->ret.z = megler_ask_clear_data(J.package); }
 N(Native_askClearCache) { c->ret.z = megler_ask_clear_cache(J.package); }
 static void Native_frameMark(mg_jcall *c);
 static void Native_mainStarted(mg_jcall *c);
+static void Native_heapBound(mg_jcall *c);
+static void Native_heapLimitMb(mg_jcall *c);
 static void Native_startStep(mg_jcall *c);
 static void Native_mainWaitsForMe(mg_jcall *c);
 static void Native_mainStands(mg_jcall *c);
@@ -840,7 +912,7 @@ static void battery_news(void)
     power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? 1 : 2;
     J.battery = now;
     if (!mg_dvm_call_static("megler/Broadcasts", "batteryChanged", "(I)V", &power, NULL)) {
-        mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Broadcasts.batteryChanged did not run");
+        mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Broadcasts.batteryChanged did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -868,7 +940,7 @@ static void network_news(void)
     before.j = 0;
     before.l = a;
     if (!mg_dvm_call_static("megler/Connectivity", "changed", "([I)V", &before, NULL)) {
-        mg_note_once("java: the network changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.Connectivity.changed did not run");
+        mg_note_once("java: the network changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Connectivity.changed did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -891,7 +963,23 @@ static void audio_output_news(void)
     mg_audio_output_read(&J.audio_output);
     if (!mg_dvm_call_static("megler/AudioOutput", "changed", "(IILjava/lang/String;)V", args, NULL)) {
         mg_note_once("java: the sound's output changed and the app was not told: %s",
-                     mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AudioOutput.changed did not run");
+                     mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.AudioOutput.changed did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
+/*
+ * Windows' volume has changed since the app was last told (megler_set_media_volume, from a thread of the shell's; this is the
+ * app's main thread): the phone's volume keys, Windows' own slider, or another app that set it. android.media.AudioManager
+ * reads it again (Native.mediaVolume) and tells the app as Android's audio service does: VOLUME_CHANGED_ACTION for each media
+ * stream whose volume moved, its media sessions' controllers.
+ */
+static void media_volume_news(void)
+{
+    J.media_volume_changes = mg_media_volume_changes();
+    if (!mg_dvm_call_static("android/media/AudioManager", "meglerWindowsVolume", "()V", NULL, NULL)) {
+        mg_note_once("java: Windows' volume changed and the app was not told: %s",
+                     mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "AudioManager.meglerWindowsVolume did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -926,7 +1014,7 @@ static void requested_activity(void)
     arg.l = mg_dvm_new_string(name);
     if (!mg_dvm_call_static("megler/AppRunner", "startRequested", "(Ljava/lang/String;)V", &arg, NULL)) {
         mg_warn("java: the activity %s another app asked for was not started: %s", name,
-                mg_dvm_pending() ? mg_dvm_class_of(mg_dvm_pending())->name : "megler.AppRunner.startRequested did not run");
+                mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.AppRunner.startRequested did not run");
         mg_dvm_clear_pending();
     }
 }
@@ -967,6 +1055,7 @@ N(Native_pollInput)
     if (mg_battery_changes() != J.battery_changes) battery_news();
     if (mg_network_changes() != J.network_changes) network_news();
     if (mg_audio_output_changes() != J.audio_output_changes) audio_output_news();
+    if (mg_media_volume_changes() != J.media_volume_changes) media_volume_news();
     surface_news();
     requested_activity();
     /*
@@ -1022,9 +1111,26 @@ N(Native_gamepadAxes)
     c->ret.l = a;
 }
 
-/* The clipboard is the app's own until the shell has one to offer. */
-N(Native_setClipboard) { J.clipboard = c->args[0].l; }
-N(Native_getClipboard) { c->ret.l = J.clipboard; }
+static void MEGLER_CB clipboard_result(void *context, const uint16_t *text, int length)
+{
+    *(mg_jobj **)context = mg_dvm_new_string_utf16(text, length);
+}
+
+N(Native_setClipboard)
+{
+    const megler_keyboard_host *k = &J.config->keyboard;
+    i32 length;
+    const u16 *text = mg_dvm_string_utf16(c->args[0].l, &length);
+    J.clipboard = c->args[0].l;
+    if (k->write_clipboard) k->write_clipboard(k->user, text, length);
+}
+
+N(Native_getClipboard)
+{
+    const megler_keyboard_host *k = &J.config->keyboard;
+    c->ret.l = J.clipboard;
+    if (k->read_clipboard) k->read_clipboard(k->user, clipboard_result, &c->ret.l);
+}
 
 /* The battery as the core has it (mg_battery_read, run/mg_run.h), in the order megler.Native.battery's comment gives. */
 N(Native_battery)
@@ -1085,6 +1191,34 @@ N(Native_audioRoute)
                                         : route == MEGLER_AUDIO_ROUTE_SPEAKER ? "goes to the loudspeaker, for a call on speaker"
                                                                               : "goes where it always does");
     if (h->route) h->route(h->user, route);
+}
+
+/* mediaVolume(): Windows' volume as the core has it now (mg_media_volume_read): {followed 1 or 0, level 0 to 1, muted 1 or 0,
+   settable 1 or 0} (android.media.AudioManager). */
+N(Native_mediaVolume)
+{
+    mg_media_volume v;
+    mg_jobj *a = mg_dvm_new_array("[F", 4);
+    mg_media_volume_read(&v);
+    if (a) {
+        float *f = (float *)a->u.arr.data;
+        f[0] = v.followed ? 1.0f : 0.0f;
+        f[1] = v.level;
+        f[2] = v.muted ? 1.0f : 0.0f;
+        f[3] = v.settable ? 1.0f : 0.0f;
+    }
+    c->ret.l = a;
+}
+
+/* setMediaVolume(level, mute): an app set Android's media volume, which is Windows' (megler_audio_host.volume); whether Windows took it. */
+N(Native_setMediaVolume)
+{
+    const megler_audio_host *h = &J.config->audio;
+    float level = c->args[0].f;
+    int mute = c->args[1].i;
+    if (!(level >= 0)) level = 0;
+    if (level > 1) level = 1;
+    c->ret.z = h->volume ? h->volume(h->user, level, mute < 0 ? -1 : mute ? 1 : 0) : false;
 }
 
 /* micRead(short[] buffer, offset, count, blocking): samples heard, into the buffer; how many. */
@@ -1589,6 +1723,50 @@ N(Native_backgroundApp)
     c->ret.i = s->background_app ? s->background_app(s->user, package, request, what) : 0;
 }
 
+/*
+ * The channel to another app's process (run/mg_ipc.c) for megler.Ipc: Google Play services' own process and an app's, two
+ * packages of Megler's on Windows, through a file in the services' shared folder. A channel is a long (the core's pointer);
+ * a guest path is taken to the host's. The waits (ipcReceive, ipcSlotTake, ipcWatch) block their thread as long as they
+ * last; each thread that waits has a slot of its own.
+ */
+static mg_ipc *ipc_of(mg_jvalue v) { return (mg_ipc *)(intptr_t)v.j; }
+static void ipc_open(mg_jcall *c, bool server)
+{
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    int err = 0;
+    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, (u32)c->args[1].i, &err) : mg_ipc_create(host, (u32)c->args[1].i, &err)) : NULL;
+    if (!ipc && !server) mg_warn("java: no channel at %s (error %d)", host ? host : "(no place)", err);
+    free(host);
+    c->ret.j = (i64)(intptr_t)ipc;
+}
+N(Native_ipcCreate) { ipc_open(c, false); }
+N(Native_ipcAttach) { ipc_open(c, true); }
+N(Native_ipcReady) { c->ret.z = c->args[0].j && mg_ipc_ready(ipc_of(c->args[0]), (u32)c->args[1].i); }
+N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0])) : -1; }
+N(Native_ipcSlotGive) { if (c->args[0].j) mg_ipc_slot_give(ipc_of(c->args[0]), c->args[1].i); }
+N(Native_ipcSend)
+{
+    mg_jobj *a = c->args[2].l;
+    i32 n = c->args[3].i;
+    c->ret.z = false;
+    if (!c->args[0].j || !a || n < 0 || (u32)n > a->u.arr.len) return;
+    c->ret.z = mg_ipc_send(ipc_of(c->args[0]), c->args[1].i, a->u.arr.data, (size_t)n);
+}
+N(Native_ipcReceive)
+{
+    size_t n = 0;
+    u8 *m = c->args[0].j ? mg_ipc_receive(ipc_of(c->args[0]), c->args[1].i, &n) : NULL;
+    c->ret.l = m ? bytes_of(m, n) : NULL;
+    free(m);
+}
+N(Native_ipcWatch) { if (c->args[0].j) mg_ipc_watch(ipc_of(c->args[0])); }
+N(Native_ipcPeer)
+{
+    mg_ipc *ipc = ipc_of(c->args[0]);
+    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : (i32)mg_ipc_peer_uid(ipc);
+}
+N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
+
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
 {
@@ -2001,6 +2179,11 @@ N(Native_thrownInService)
     mg_jobj *e = c->args[0].l, *trace;
     const i64 *v;
     i32 n, i;
+    if (mg_artvm_routed()) {
+        /* Under ART: the outermost frame of an app's or a service's code in ART's backtrace (MeglerThrowableLoader). */
+        c->ret.i = e ? mg_dvm_art_scope_of_loader(mg_artvm_throwable_loader(e)) : 0;
+        return;
+    }
     c->ret.i = mg_dvm_self()->owner_scope;
     if (!e || !g_dvm.f_backtrace || !mg_dvm_is_instance(e, g_dvm.c_throwable)) return;
     trace = mg_dvm_slots(e)[g_dvm.f_backtrace->slot].l;
@@ -2106,7 +2289,15 @@ N(Native_toBack)
     if (late) mg_info("java: the app went to the back with no Back waiting: the next Back within five seconds is the system's");
 }
 
+N(Native_requestGamepad) {
+    mg_run_gamepad_request();
+    c->ret.z = mg_run_gamepad_feature();
+}
+N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_feature(); }
+
 static const mg_jhle k_native[] = {
+    { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
+    { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
@@ -2122,6 +2313,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "apkFileFd", NULL, Native_apkFileFd },
     { "megler/Native", "apkFileLength", NULL, Native_apkFileLength },
     { "megler/Native", "apkPath", NULL, Native_apkPath },
+    { "megler/Native", "appLibraryPaths", NULL, Native_appLibraryPaths },
+    { "megler/Native", "art", NULL, Native_art },
     { "megler/Native", "splitPaths", NULL, Native_splitPaths },
     { "megler/Native", "gmsSplitPaths", NULL, Native_gmsSplitPaths },
     { "megler/Native", "setAppClassLoader", NULL, Native_setAppClassLoader },
@@ -2149,6 +2342,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "speechSynthesize", NULL, Native_speechSynthesize },
     { "megler/Native", "speechStop", NULL, Native_speechStop },
     { "megler/Native", "audioRoute", NULL, Native_audioRoute },
+    { "megler/Native", "mediaVolume", NULL, Native_mediaVolume },
+    { "megler/Native", "setMediaVolume", NULL, Native_setMediaVolume },
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
@@ -2183,6 +2378,16 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
+    { "megler/Native", "ipcCreate", NULL, Native_ipcCreate },
+    { "megler/Native", "ipcAttach", NULL, Native_ipcAttach },
+    { "megler/Native", "ipcReady", NULL, Native_ipcReady },
+    { "megler/Native", "ipcSlotTake", NULL, Native_ipcSlotTake },
+    { "megler/Native", "ipcSlotGive", NULL, Native_ipcSlotGive },
+    { "megler/Native", "ipcSend", NULL, Native_ipcSend },
+    { "megler/Native", "ipcReceive", NULL, Native_ipcReceive },
+    { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
+    { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
+    { "megler/Native", "ipcClose", NULL, Native_ipcClose },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },
@@ -2219,6 +2424,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
     { "megler/Native", "frameMark", NULL, Native_frameMark },
     { "megler/Native", "mainStarted", NULL, Native_mainStarted },
+    { "megler/Native", "heapBound", NULL, Native_heapBound },
+    { "megler/Native", "heapLimitMb", NULL, Native_heapLimitMb },
     { "megler/Native", "startStep", NULL, Native_startStep },
     { "megler/Native", "mainWaitsForMe", NULL, Native_mainWaitsForMe },
     { "megler/Native", "mainStands", NULL, Native_mainStands },
@@ -2568,6 +2775,7 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     if (mg_dvm_heap_arena_at(base)) return "the Java heap's arenas";
     if (mg_dvm_meta_chunk_at(base)) return "the runtime's tables";
     if ((mapping = mg_big_whose(base)) != NULL) return mapping;
+    if (mg_stack_region_has(base)) return "the threads' stacks' region";
     if ((mapping = mg_mmap_whose(base)) != NULL) return mapping;
     if ((lib = mg_ld_lib_of(base)) != NULL) {
         for (i = 0; i < g_nimage_names && g_image_names[i].lib != lib; i++) {}
@@ -2681,6 +2889,13 @@ static void meter_census(void)
                 used = strlen(mem);
                 if (held) snprintf(mem + used, sizeof(mem) - used, " (%u MB of it kept in reserve, %u stretch%s)", (unsigned)held, (unsigned)reserves,
                                    reserves == 1 ? "" : "es");
+                /* (Under ART, the heap's growth limit and its tail, kept for the heap or the system's: artvm/mg_artvm.c, "the heap's
+                   tail". Its next check clamps it where the largest stretch is this short.) */
+                if (mg_artvm_routed()) {
+                    if (largest < 24) mg_artvm_heap_short("the largest free stretch under 24 MB");
+                    used = strlen(mem);
+                    mg_artvm_heap_said(mem + used, sizeof(mem) - used);
+                }
             }
         }
         /* And the machine's free memory, by which the collector sizes its budget (mg_dvm_gc.c, memory_pressed). */
@@ -2689,9 +2904,59 @@ static void meter_census(void)
             size_t used = strlen(mem);
             if (available) snprintf(mem + used, sizeof(mem) - used, "; the machine %u MB free", (unsigned)(available >> 20));
         }
+        /*
+         * And under ART, the bridge's handles of the objects Megler's natives were handed (artvm/mg_artvm.c): each live one
+         * holds a weak global reference, of which ART allows 51200 (Spotify ended so on 0.1.0.937).
+         */
+        if (mg_artvm_routed()) {
+            u32 handles = 0, strong = 0, weak = 0, released = 0;
+            size_t used = strlen(mem);
+            mg_artvm_handle_counts(&handles, &strong, &weak, &released);
+            snprintf(mem + used, sizeof(mem) - used, "; ART: %u handles (%u strong), %u weak global references, %u unused strings and arrays let go of",
+                     (unsigned)handles, (unsigned)strong, (unsigned)weak, (unsigned)released);
+        }
     }
     /* Its own line, which the frames line had no room left for. */
     if (mem[0]) mg_info("java: memory: %s", mem);
+    /* And the bitmaps' region (mg_base.c), where there is one: what of it is in use, and how many went past it. */
+    {
+        u64 used = 0, size = 0, largest = 0;
+        u32 blocks = 0, past = 0;
+        if (mg_big_region_stats(&used, &size, &blocks, &past, &largest))
+            mg_info("java: memory: the bitmaps' region %u MB in use of %u in %u blocks, its largest free run %u MB; %u went past it so far",
+                    (unsigned)(used >> 20), (unsigned)(size >> 20), (unsigned)blocks, (unsigned)(largest >> 20), (unsigned)past);
+    }
+    /*
+     * And the threads' stacks' region (mg_base.c), where there is one to have: its pieces at the top of the addresses, what of
+     * them the stacks take now and the most they have, and the stacks that went past it to Windows' own at the bottom.
+     */
+    {
+        mg_stack_region_info r;
+        if (mg_stack_region_stats(&r))
+            mg_info("java: memory: the threads' stacks' region %u MB in %u pieces (%u MB at most), its stacks %u MB in %u now, %u MB at the "
+                    "most so far, its largest free run %u KB; %u stacks given out from it so far, %u went past it, %u pieces released, "
+                    "%u times no piece to be had (keeping %u MB free)",
+                    (unsigned)(r.reserved >> 20), (unsigned)r.pieces, (unsigned)r.size_mb, (unsigned)(r.used >> 20), (unsigned)r.stacks,
+                    (unsigned)(r.most >> 20), (unsigned)(r.largest_free >> 10), (unsigned)r.given, (unsigned)r.past, (unsigned)r.released,
+                    (unsigned)r.declined, (unsigned)r.keep_mb);
+    }
+    /*
+     * And once a minute, the app's mappings by file and by the library that made them (bionic/mg_libc_mem.c, mg_mmap_census):
+     * what the census by kind calls "libart.so's mappings" -- 816 MB of Facebook's 2 GB under ART on 0.1.0.938.
+     */
+    if (process) {
+        static u64 census_at;
+        const u64 now = mg_time_monotonic_ns();
+        if (!census_at || now - census_at >= 60000000000ull) {
+            char maps[1400];
+            census_at = now;
+            mg_mmap_census(maps, sizeof(maps));
+            if (maps[0]) mg_info("java: memory: the app's mappings, the largest: %s", maps);
+            /* (And the threads' stacks by how deep each was used: what ART's 1 MB more for each is spent on, bionic/mg_bionic.c.) */
+            mg_stacks_census(maps, sizeof(maps));
+            if (maps[0]) mg_info("java: memory: %s", maps);
+        }
+    }
     /* And the libraries whose code is filled as touched or shared, the largest first: how much of each is filled, by how many copies. */
     if (process) {
         char libs[600];
@@ -3482,6 +3747,9 @@ static void memory_look(u64 now)
 static MG_HOSTCB void hot_main(void *arg)
 {
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
+    /* (With the flag stuck-all, a wait is said again every 2 s, 8 reports in all: what the other threads do meanwhile.) */
+    int stuck_all = -1;
+    u64 stuck_said_at = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
@@ -3555,9 +3823,12 @@ static MG_HOSTCB void hot_main(void *arg)
                         wait_said = false;
                     }
                     wait_last = at;
-                    if (!wait_said && stuck_said < 3 && at - wait_since >= STUCK_AFTER_NS) {
+                    if (stuck_all < 0) stuck_all = mg_flag("stuck-all") ? 1 : 0;
+                    if (wait_said && stuck_all && stuck_said < 8 && at - stuck_said_at >= 2000000000ull) wait_said = false;
+                    if (!wait_said && stuck_said < (stuck_all ? 8u : 3u) && at - wait_since >= STUCK_AFTER_NS) {
                         const void *idle = NULL;
                         wait_said = true;
+                        stuck_said_at = at;
                         if (mg_dvm_stuck_say((mg_dvm_thread *)t, (double)(at - wait_since) / 1e9, &idle)) stuck_said++;
                         else if (idle) idle_on = idle;
                     }
@@ -3589,6 +3860,12 @@ static MG_HOSTCB void hot_main(void *arg)
         }
         if (now - since >= 10000000000ull) {
             hot_say(samples, outside, collecting);
+            /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
+            {
+                static int force = -1, forced;
+                if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
+                if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
+            }
             hot_waits_say(samples);
             hot_native_say(g_hot_main, samples, now);
             slot = -1;
@@ -3659,6 +3936,18 @@ N(Native_mainStarted)
 {
     mg_cpu_mark(MG_CPU_MAIN);
     hot_watch(mg_dvm_self());
+}
+
+/* megler.Native.heapBound(largeHeap), from megler.AppRunner as the app is bound: the heap's growth limit under ART (artvm/mg_artvm.c). */
+N(Native_heapBound)
+{
+    if (mg_artvm_routed()) mg_artvm_heap_bound(c->args[0].z != 0);
+}
+
+/* megler.Native.heapLimitMb(): ActivityManager.getMemoryClass's, the heap's growth limit under ART, 0 where none is set. */
+N(Native_heapLimitMb)
+{
+    c->ret.i = (i32)mg_artvm_heap_limit_mb();
 }
 
 /*
@@ -3746,6 +4035,8 @@ N(Native_frameMark)
         if (now.wall - M.window.started >= METER_EVERY_NS) {
             meter_line("", &M.window, now.wall);
             meter_start(&M.window, now.wall);
+            /* (And under ART, whether the heap's tail is the heap's or the system's yet: artvm/mg_artvm.c, "the heap's tail".) */
+            if (mg_artvm_routed()) mg_artvm_heap_tick();
         }
     }
 }
@@ -3879,6 +4170,8 @@ static void mount_apk(void)
     if (J.config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package())) {
         mg_fs_mount("/system/priv-app/GmsCore/GmsCore.apk", J.config->gms_apk_path);
         if (J.config->gms_splits_dir) mount_gms_splits();
+        /* (Their code compiled ahead of time, where an app's compile out of sight made it: artvm/mg_artvm.c, compile_gms.) */
+        if (mg_artvm_flagged()) mg_artvm_gms_mount();
     }
     if (J.config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf"))
         mg_fs_mount("/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", J.config->gsf_apk_path);
@@ -4060,6 +4353,104 @@ static void shorten(char *what)
 
 /* A flag trace-calls-<prefix>: the calls of the classes under that prefix are said (mg_dvm_call_trace_add); trace-calls-within-<prefix>:
    the calls made inside theirs (mg_dvm_call_trace_within_add). */
+/*
+ * The profile of the app's, as the Android shell writes it into the data folder (docs/ANDROID.md, "Profiles"): the API level
+ * it is told -- the flag sdk-<N>, Build.VERSION.SDK_INT and ro.build.version.sdk -- and Build's fields among the properties
+ * of its props.txt, the Java side of what mg_bionic.c gives native code (profile_prop). The framework's own classes keep
+ * the level they were compiled for (34): what an app reads of Build is what changes.
+ */
+static const struct { const char *cls, *field, *prop; } k_profile_build[] = {
+    { "android/os/Build$VERSION", "RELEASE", "ro.build.version.release" },
+    { "android/os/Build$VERSION", "INCREMENTAL", "ro.build.version.incremental" },
+    { "android/os/Build$VERSION", "SECURITY_PATCH", "ro.build.version.security_patch" },
+    { "android/os/Build", "ID", "ro.build.id" },
+    { "android/os/Build", "DISPLAY", "ro.build.display.id" },
+    { "android/os/Build", "FINGERPRINT", "ro.build.fingerprint" },
+    { "android/os/Build", "MODEL", "ro.product.model" },
+    { "android/os/Build", "BRAND", "ro.product.brand" },
+    { "android/os/Build", "PRODUCT", "ro.product.name" },
+    { "android/os/Build", "DEVICE", "ro.product.device" },
+    { "android/os/Build", "BOARD", "ro.product.board" },
+    { "android/os/Build", "MANUFACTURER", "ro.product.manufacturer" },
+    { "android/os/Build", "HARDWARE", "ro.hardware" },
+};
+
+static void profile_sdk_flag(const char *rest, void *user)
+{
+    int n = atoi(rest);
+    if (n >= 16 && n <= 99) *(int *)user = n;
+}
+
+static void profile_build_prop(const char *name, const char *value, void *user)
+{
+    size_t i;
+    (void)user;
+    /* (Again for native code: the framework's own Build fields were just given to the properties above, over the profile's.) */
+    mg_sysprop_set(name, value);
+    for (i = 0; i < MG_COUNT(k_profile_build); i++) {
+        mg_jvalue v;
+        if (strcmp(name, k_profile_build[i].prop)) continue;
+        v.j = 0;
+        v.l = mg_dvm_new_string(value);
+        if (!v.l || !mg_dvm_set_static(k_profile_build[i].cls, k_profile_build[i].field, v)) mg_dvm_clear_pending();
+    }
+}
+
+/*
+ * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) when its Java is told
+ * `java_level`: under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28 (its minSdkVersion), as
+ * main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok Lite's profile tells its
+ * Java 31; else Java's.
+ */
+static int native_level(int java_level)
+{
+#if MG_ARCH_ARM32
+    if (mg_artvm_flagged() && java_level > 28 && J.min_sdk <= 28) return 28;
+#endif
+    return java_level;
+}
+
+static void apply_profile(void)
+{
+    int sdk = 0;
+    char from[120];
+    mg_flags_each("sdk-", profile_sdk_flag, &sdk);
+    if (sdk) snprintf(from, sizeof(from), "the flag sdk-%d", sdk);
+    /* (A compatibility profile's level where the user's flag says none: mg_java_compat.c.) */
+    if (!sdk && mg_java_compat_sdk()) {
+        sdk = mg_java_compat_sdk();
+        snprintf(from, sizeof(from), "%s's compatibility profile", mg_java_compat_name());
+    }
+    if (sdk) {
+        mg_jvalue v;
+        char level[16];
+        v.j = 0;
+        v.i = sdk;
+        if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
+            snprintf(level, sizeof(level), "%d", native_level(sdk));
+            mg_sysprop_set("ro.build.version.sdk", level);
+            if (native_level(sdk) != sdk)
+                mg_info("java: the app is told it runs on API %d (%s), its native code API %d, ART 9's", sdk, from, native_level(sdk));
+            else
+                mg_info("java: the app is told it runs on API %d (%s)", sdk, from);
+        } else {
+            mg_dvm_clear_pending();
+        }
+    }
+    /* A compatibility profile's device, then the user's props.txt over it. */
+    mg_java_compat_props_each(profile_build_prop, NULL);
+    mg_props_each(profile_build_prop, NULL);
+}
+
+/* The flag string-swap-<old>=<new>: a string constant of the app's code given to it as another (mg_dvm_string_swap_add). */
+static void string_swap_flag(const char *rest, void *user)
+{
+    char why[160];
+    (void)user;
+    snprintf(why, sizeof(why), "the flag string-swap-%.120s", rest);
+    mg_dvm_string_swap_add(rest, why);
+}
+
 static void call_trace_flag(const char *rest, void *user)
 {
     (void)user;
@@ -4088,7 +4479,8 @@ static void add_shared_libraries(void)
     }
     if (!J.apache_http) return;
     path = mg_sprintf("%s/framework/org.apache.http.legacy.dex", J.root);
-    if (mg_dvm_add_dex_file(path)) mg_info("java: the app's class path has Android's legacy Apache HTTP client (org.apache.http.legacy) before its own code");
+    if (mg_artvm_routed() ? mg_artvm_add_app_library(path) : mg_dvm_add_dex_file(path))
+        mg_info("java: the app's class path has Android's legacy Apache HTTP client (org.apache.http.legacy) before its own code");
     else mg_warn("java: the app asks for Android's legacy Apache HTTP client (org.apache.http.legacy), and it is not in the Android root (%s)", path);
     free(path);
 }
@@ -4165,6 +4557,54 @@ static void jit_cache_dirs(void)
     free(app);
 }
 
+/*
+ * The natives in C of the framework (and the drivers' hosts they report to). With the flag art they come before the first
+ * Java runs (main_thread): ART binds a native when it is first called, and a class whose static initialiser calls one not
+ * registered yet fails for good, where Megler's runtime looks again at the next call.
+ */
+static bool natives_registered;
+
+static void register_natives(void)
+{
+    natives_registered = true;
+    if (mg_artvm_routed()) mg_dvm_art_register_on_art();
+    mg_dvm_register(k_native);
+    mg_dvm_register(k_absent);
+    mg_dvm_register(mg_java_sqlite_natives());
+    mg_dvm_register(mg_java_webview_natives());
+    mg_dvm_register(mg_java_audio_natives());
+    mg_java_media_set_host(&J.config->codec);
+    mg_dvm_register(mg_java_media_natives());
+    mg_java_camera_set_host(&J.config->camera);
+    mg_dvm_register(mg_java_camera_natives());
+    mg_java_location_set_host(&J.config->location);
+    mg_dvm_register(mg_java_location_natives());
+    mg_dvm_register(mg_java_sensors_natives());
+    mg_dvm_register(mg_java_bluetooth_natives());
+    mg_dvm_register(mg_java_nfc_natives());
+    mg_java_wifi_set_host(&J.config->wifi);
+    mg_dvm_register(mg_java_wifi_natives());
+    mg_java_gfx_set_host(&J.config->gfx);
+    mg_java_gfx_set_present(present, NULL);
+    mg_java_gfx_set_present_canvas(present_canvas, NULL);
+    mg_java_gfx_set_present_probe(mg_java_gl_views_probe_due, mg_java_gl_views_probe);
+    mg_java_gfx_set_present_part(present_part);
+    /* What C keeps of the app's objects across calls: the collector keeps it too. */
+    mg_dvm_add_root(&J.clipboard);
+    mg_dvm_register(mg_java_gfx_natives());
+    mg_dvm_register(mg_java_ndk_natives());
+    /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
+       size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
+    {
+        mg_surface sf;
+        mg_run_surface(&sf);
+        mg_java_gl_start(sf.width, sf.height, show);
+    }
+    mg_java_gl_set_shell(&J.config->gfx);
+    mg_dvm_register(mg_java_gles_natives());
+    mg_dvm_register(mg_java_gl_natives());
+}
+
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
@@ -4183,12 +4623,19 @@ static MG_HOSTCB void main_thread(void *arg)
     mg_gthread_set_ui(mg_gthread_self());
     mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
+    /* (Before either runtime starts: under ART they go to its class linker as it is made, artvm/mg_artvm.c.) */
+    mg_flags_each("string-swap-", string_swap_flag, NULL);
+    /* The app's compatibility profile, if it has one and the phone needs it (mg_java_compat.c); not where the process only
+       compiles the app's code (its string swaps would not reach dex2oat in any case). */
+    mg_java_media_set_host(&J.config->codec);
+    if (!mg_compile_only()) mg_java_compat_decide(J.package);
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
     else if (add_framework_parts(), add_platform_framework(), mg_dvm_app_follows(), add_shared_libraries(), mg_dvm_add_apk(J.config->apk_path) < 1)
         snprintf(why, sizeof(why), "the APK has no classes.dex that can be read");
     if (!why[0]) mg_cpu_mark(MG_CPU_DEX);
+    if (!why[0] && mg_artvm_routed()) register_natives();
     if (!why[0]) {
         mg_jvalue sdk;
         static const struct { const char *cls, *field, *prop; } build_props[] = {
@@ -4218,6 +4665,26 @@ static MG_HOSTCB void main_thread(void *arg)
         if (mg_dvm_get_static("android/os/Build$VERSION", "SDK_INT", &sdk) && sdk.i > 0) {
             char level[16];
             snprintf(level, sizeof(level), "%d", (int)sdk.i);
+#if MG_ARCH_ARM32
+            /*
+             * Under ART, native code is told the Android whose runtime it is: ART 9's, API 28. Libraries that read ART's
+             * own structures pick their layout by this level (TikTok's libart_sym.so, ArtRuntime::GetClassLinkerIndex),
+             * and Android 14's layout read in ART 9's Runtime was an access violation. Java's SDK_INT stays the
+             * framework's, whose API it is.
+             *
+             * Never an Android older than the app runs on, though: no Android runs an app below its minSdkVersion, and
+             * native code built for that minimum may check it. Facebook's (minSdkVersion 30) does, in its libdexload.so
+             * as it loads at its start (fbandroid/native/build/build.cpp: "Device SDK version should have been at least
+             * 30 but was 28") and aborts. Such an app's native code is told the framework's level, Java's.
+             */
+            if (mg_artvm_flagged() && sdk.i > 28 && J.min_sdk <= 28) {
+                mg_info("java: native code is told API 28, ART 9's, though the framework's Java says %d", (int)sdk.i);
+                snprintf(level, sizeof(level), "28");
+            } else if (mg_artvm_flagged() && sdk.i > 28) {
+                mg_info("java: native code is told API %d, the framework's, not ART 9's 28: the app runs on Android API %d and later "
+                        "(its minSdkVersion)", (int)sdk.i, J.min_sdk);
+            }
+#endif
             mg_sysprop_set("ro.build.version.sdk", level);
         } else {
             mg_dvm_clear_pending();
@@ -4234,6 +4701,8 @@ static MG_HOSTCB void main_thread(void *arg)
             text = mg_dvm_string_utf8(value.l);
             if (text) mg_sysprop_set(build_props[prop_index].prop, text);
         }
+        /* The app's profile (the flag sdk-<N>, props.txt), over what the framework says of itself: docs/ANDROID.md. */
+        apply_profile();
         /*
          * A feature split's code joins the app's class path after the base's, as its class loader has it on Android -- but for
          * an app with android:isolatedSplits, whose base loader has none of its feature splits: each of those is loaded by a
@@ -4248,41 +4717,7 @@ static MG_HOSTCB void main_thread(void *arg)
         open_apk(1, res);
         for (i = 0; i < J.nsplits; i++) open_apk(FIRST_SPLIT_APK + i, J.config->split_apks[i]);
         if (!J.apk_open[1]) mg_info("java: no framework-res.apk in the Android root: the platform's own resources (themes, widgets' pictures) are not there");
-        mg_dvm_register(k_native);
-        mg_dvm_register(k_absent);
-        mg_dvm_register(mg_java_sqlite_natives());
-        mg_dvm_register(mg_java_webview_natives());
-        mg_dvm_register(mg_java_audio_natives());
-        mg_java_media_set_host(&J.config->codec);
-        mg_dvm_register(mg_java_media_natives());
-        mg_java_camera_set_host(&J.config->camera);
-        mg_dvm_register(mg_java_camera_natives());
-        mg_java_location_set_host(&J.config->location);
-        mg_dvm_register(mg_java_location_natives());
-        mg_dvm_register(mg_java_sensors_natives());
-        mg_dvm_register(mg_java_bluetooth_natives());
-        mg_dvm_register(mg_java_nfc_natives());
-        mg_java_wifi_set_host(&J.config->wifi);
-        mg_dvm_register(mg_java_wifi_natives());
-        mg_java_gfx_set_host(&J.config->gfx);
-        mg_java_gfx_set_present(present, NULL);
-        mg_java_gfx_set_present_canvas(present_canvas, NULL);
-        mg_java_gfx_set_present_probe(mg_java_gl_views_probe_due, mg_java_gl_views_probe);
-        mg_java_gfx_set_present_part(present_part);
-        /* What C keeps of the app's objects across calls: the collector keeps it too. */
-        mg_dvm_add_root(&J.clipboard);
-        mg_dvm_register(mg_java_gfx_natives());
-        mg_dvm_register(mg_java_ndk_natives());
-        /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
-           size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
-        {
-            mg_surface sf;
-            mg_run_surface(&sf);
-            mg_java_gl_start(sf.width, sf.height, show);
-        }
-        mg_java_gl_set_shell(&J.config->gfx);
-        mg_dvm_register(mg_java_gles_natives());
-        mg_dvm_register(mg_java_gl_natives());
+        if (!natives_registered) register_natives();
         memset(args, 0, sizeof(args));
         args[0].l = mg_dvm_new_string(J.activity);
         args[1].l = J.application[0] ? mg_dvm_new_string(J.application) : NULL;
@@ -4407,12 +4842,15 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.config = config;
     mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
+    /* ART or Megler's VM, by whether this root has ART and the flags (artvm/mg_artvm.c). */
+    mg_artvm_set_root(J.root);
     mg_strlcpy(J.activity, info->activity, sizeof(J.activity));
     mg_strlcpy(J.application, info->application, sizeof(J.application));
     mg_strlcpy(J.package, info->package, sizeof(J.package));
     J.apache_http = apache_http_wanted(info);
     J.test_base = test_base_wanted(info);
     J.platform_app = !strcmp(info->shared_user_id, "android.uid.system");
+    J.min_sdk = info->min_sdk;
     /* The splits, in megler_run's order, which is info->splits' (run/mg_run.c): as many as the framework reads. */
     J.nsplits = config->split_count < info->nsplits ? config->split_count : info->nsplits;
     if (J.nsplits > MAX_SPLITS) {
@@ -4422,7 +4860,13 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     for (i = 0; i < J.nsplits; i++) {
         mg_strlcpy(J.split_names[i], info->splits[i], sizeof(J.split_names[0]));
         J.split_isolated[i] = info->isolated_splits && info->split_feature[i];
+        /* (Under ART, those on the app's class loader after its base, for their code compiled ahead of time with it.) */
+        if (!J.split_isolated[i]) mg_artvm_note_split(config->split_apks[i], J.split_names[i]);
     }
+    /* (Under ART, Google Play services' APKs that run in this app's process, for their code compiled ahead of time once.) */
+    if (config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package()))
+        mg_artvm_note_gms(config->gms_apk_path, config->gms_splits_dir);
+    if (config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf")) mg_artvm_note_gsf(config->gsf_apk_path);
     /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);
@@ -4432,6 +4876,8 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* And the sound's output (audio_output_news). */
     J.audio_output_changes = mg_audio_output_changes();
     mg_audio_output_read(&J.audio_output);
+    /* And Windows' volume (media_volume_news): the app reads it as it is when it first asks (Native.mediaVolume). */
+    J.media_volume_changes = mg_media_volume_changes();
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);

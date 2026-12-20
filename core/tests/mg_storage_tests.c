@@ -469,7 +469,13 @@ static void test_foreign_paths(const char *scratch)
         CHECK(mg_path_set_times(L0 "/a.txt", MG_TIME_KEEP, 1500000000ll * 1000000000ll, &err));
         CHECK(mg_path_stat(L0 "/a.txt", &after, &err) && after.mtime_ns == 1500000000ll * 1000000000ll && after.size == before.size);
         CHECK(mg_path_set_times(L0 "/a.txt", 1400000000ll * 1000000000ll, 1600000000ll * 1000000000ll + 500000000ll, &err));
+#if defined(__QNXNTO__) || defined(__APPLE__)
+        /* (QNX's file systems and iOS 6's HFS+ keep a file's times in whole seconds -- QNX's struct stat has no more -- and the
+           part of a second is cut off, as utimensat does on a file system whose times are coarser.) */
+        CHECK(mg_path_stat(L0 "/a.txt", &after, &err) && after.mtime_ns == 1600000000ll * 1000000000ll);
+#else
         CHECK(mg_path_stat(L0 "/a.txt", &after, &err) && after.mtime_ns == 1600000000ll * 1000000000ll + 500000000ll);
+#endif
         CHECK(!mg_path_set_times(L0 "/nothing", MG_TIME_KEEP, 1500000000ll * 1000000000ll, &err) && err == MG_E_NOENT);
         CHECK(mg_path_set_times(L0, MG_TIME_KEEP, 1500000000ll * 1000000000ll, &err));
         CHECK(mg_file_write_all(own, "own", 3));
@@ -518,7 +524,12 @@ static void test_foreign_paths(const char *scratch)
            ids at all: a foreign folder's always). */
         root_id = sl.self_id;
         CHECK(sl.selves == 1 && root_id != 0);
+#if defined(__QNXNTO__) || defined(__APPLE__)
+        /* (a.txt's time, set to 1600000000.5 s above, is 1600000000 s here: whole seconds.) */
+        CHECK(mg_path_stat(L0 "/a.txt", &a_st, &err) && sl.oldest >= 1600000000ll * 1000000000ll && sl.newest >= a_st.mtime_ns && sl.oldest <= a_st.mtime_ns);
+#else
         CHECK(mg_path_stat(L0 "/a.txt", &a_st, &err) && sl.oldest > 1600000000ll * 1000000000ll && sl.newest >= a_st.mtime_ns && sl.oldest <= a_st.mtime_ns);
+#endif
         memset(&sl, 0, sizeof(sl));
         CHECK(mg_path_list_stat(L0 "/deep/er", stat_one, &sl, &err) && sl.count == 2 && stat_listed(&sl, "inner.bin") == 3 && stat_listed(&sl, "still") == -1);
         deep_id = sl.self_id;

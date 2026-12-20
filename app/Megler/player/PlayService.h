@@ -36,6 +36,14 @@ namespace megler::app::playService {
 
 /// The name of the app service every package of Megler's declares (Package.appxmanifest).
 constexpr const wchar_t* serviceName = L"megler.play";
+/// The request for which a package is started only to compile its app's code ahead of time (megler_compile_ahead_only), as
+/// Android's installd runs dex2oat when an app is installed: none of the app's own code runs, and the process ends.
+constexpr const char* aotRequest = "megler.Aot";
+/// The request for which a package is started to take up a channel another app's process made to it (megler.Ipc: Google Play
+/// services in a process of their own, which an app binds over it): this word and the channel file's name. Its connection is
+/// kept for as long as the asking app keeps it, not LONGEST_MS.
+constexpr const char* ipcRequest = "megler.Ipc:";
+inline bool isIpcRequest(const std::string& r) { return r.compare(0, 11, ipcRequest) == 0; }
 
 /// The waits, in one place (docs/PLAY-LICENSING.md, "The waits"). The package asked: from its activation to the request
 /// (the request is the connection's first message: this is for a connection that never says it), and the longest a
@@ -45,6 +53,8 @@ constexpr int LONGEST_MS = 10 * 60000;
 constexpr int TAKEN_WAIT_MS = 90000;
 /// The longest a start of a package in front waits for its process started with no window to end (waitForHeadlessEnd).
 constexpr int HEADLESS_END_WAIT_MS = 15000;
+/// The tries of an app's compile ahead of time cut off by Megler's suspension (compileAhead), in all.
+constexpr int AOT_TRIES = 3;
 
 /// megler_system_host.background_app: MEGLER_BACKGROUND_START, _STATE or _END for `package` and `request`.
 int backgroundApp(const std::string& package, const std::string& request, int what);
@@ -58,6 +68,14 @@ void waitForHeadlessEnd(const std::string& package);
 /// App's own start, given to this before any activation: what makes the core and reads the library without a window (the
 /// first steps of App::ensureContent), for a package started for a request alone.
 void setCoreStarter(std::function<void()> start);
+
+/// `package`'s app's code compiled ahead of time in its own package's process, started out of sight for that alone (aotRequest),
+/// waited for: Megler's install and Update All (ui/SeparateApps.cpp), as Android compiles an app when it installs it. Empty
+/// when it went (or there was nothing to compile: the app does not run on ART); else why not, and `cutOff` true where it was
+/// cut off -- Megler suspended, its extended execution session taken back, or out of sight meanwhile -- rather than failed:
+/// started again at once up to AOT_TRIES times while Megler is shown, else to be tried again once it is. A worker thread: it
+/// takes as long as dex2oat does (TikTok Lite's, 31 s on the HP Elite x3; Facebook's some 200 s).
+std::string compileAhead(const std::string& package, bool* cutOff = nullptr);
 
 /// App::OnBackgroundActivated: a connection to megler.play. False for any other task.
 bool backgroundActivated(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& task);

@@ -12,14 +12,52 @@
 #include <stdio.h>
 
 #include "mg_fd.h"
+#include "../../include/megler_arm64_runtime.h"
 
-long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout);
+long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout, volatile i32 *addr2, int val3);
 
 /* ---------------------------------------------------------------- process */
 
 static uintptr_t g_stack_chk_guard;
+static megler_arm64_process_fn g_virtual_process;
 
-static void g_stack_chk_fail(void) { mg_fatal("guest: stack corruption detected (__stack_chk_fail)"); }
+bool mg_bionic_has_arm64_process_host(void)
+{
+    return g_virtual_process != NULL;
+}
+
+MEGLER_API void megler_set_arm64_process_host(megler_arm64_process_fn call)
+{
+    g_virtual_process = call;
+#if MG_ARCH_ARM64
+    /* The translator gives the guest its own x18. Rewriting Windows' native
+     * TEB register would change the translated instructions and their branches. */
+    if (call) mg_patch_set_virtual_x18(0);
+#endif
+}
+
+static int process_call(int operation, u64 a, u64 b, u64 c)
+{
+    const i64 result = g_virtual_process ? g_virtual_process(operation, a, b, c) : -GE_NOSYS;
+    if (result >= 0) return (int)result;
+    mg_set_errno((int)-result);
+    return -1;
+}
+
+static int g_fork(void);
+static int g_wait4(int pid, int *status, int flags, void *usage);
+
+/* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
+static void g_stack_chk_fail(void)
+{
+    const void *lr = MG_RETURN_ADDRESS();
+    const char *lib = NULL, *sym;
+    const void *sym_addr = NULL, *base = NULL;
+    sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
+    mg_guest_fatal("guest: stack corruption detected (__stack_chk_fail) in %s%s%s+0x%x (%s+0x%x)", sym ? sym : "?", "", "",
+             sym_addr ? (unsigned)((const u8 *)lr - (const u8 *)sym_addr) : 0u, lib ? lib : "?",
+             base ? (unsigned)((const u8 *)lr - (const u8 *)base) : 0u);
+}
 
 typedef struct exit_fn {
     mg_addr fn;
@@ -113,7 +151,8 @@ static MG_NORETURN void process_thread_end(mg_gthread *t, int own)
         mg_signals_thread_gone(t);
         t->sig_thread = NULL;
         mg_atomic_add(&g_scope_threads_ended[own], 1);
-        mg_thread_exit();
+        /* (By way of its host thread's own stack where it runs on a stack of the threads' stacks' region: mg_pthread.c.) */
+        mg_gthread_exit(t);
     }
     for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }
@@ -161,6 +200,10 @@ volatile i32 mg_guest_exit_now;
 
 static void g_exit(int status)
 {
+    if (g_virtual_process && g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) > 0) {
+        run_exit_fns();
+        g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
+    }
     process_exit(status, "exit");
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, "exit");
     mg_info("guest: exit(%d)", status);
@@ -180,6 +223,7 @@ static void g_exit(int status)
 /* _exit, and exit_group by number (`how`): the process's end, its exit handlers not run. */
 static void exit_now(int status, const char *how)
 {
+    if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
     process_exit(status, how);
     /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, how);
@@ -195,28 +239,49 @@ static void g__exit(int status) { exit_now(status, "_exit"); }
 #pragma intrinsic(_ReturnAddress)
 #define ABORT_CALLER() ((mg_addr)_ReturnAddress())
 #else
-#define ABORT_CALLER() ((mg_addr)__builtin_return_address(0))
+#define ABORT_CALLER() ((mg_addr)MG_HOST_CALLER())
 #endif
 
-static void g_abort(void)
+/* What abort() from guest code does once it is said: g_abort's end, mg_guest_fatal's (mg_bionic.h). */
+static MG_NORETURN void guest_abort_end(void)
 {
-    /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
-    char where[900];
-    mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
-    mg_err("guest: abort()%s", where);
     /* (From the code of one of the app's other processes: SIGABRT ends that process alone, as on Android.) */
     process_exit(-6, "abort()");
     if (mg_guest_exit_hook) mg_guest_exit_hook(134);
     abort();
 }
 
-static void g_assert(const char *file, int line, const char *expr) { mg_fatal("guest: %s:%d: assertion \"%s\" failed", file, line, expr); }
+static void g_abort(void)
+{
+    if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, 6, 1, 0); /* SIGABRT */
+    /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
+    char where[900];
+    mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
+    mg_err("guest: abort()%s", where);
+    guest_abort_end();
+}
+
+/*
+ * Not the host's abort() alone (mg_fatal), which ended the process without the run's end said: the shell kept the app's
+ * window and Windows's error report held the process up to half a minute while its other threads ran on (Facebook on ART,
+ * 934: its libfbbuild assertion through __android_log_assert, then 32 s of "Waiting on DisableRuntimeVerification").
+ */
+void mg_guest_fatal(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    mg_logv(MG_LOG_ERROR, fmt, ap);
+    va_end(ap);
+    guest_abort_end();
+}
+
+static void g_assert(const char *file, int line, const char *expr) { mg_guest_fatal("guest: %s:%d: assertion \"%s\" failed", file, line, expr); }
 static void g_assert2(const char *file, int line, const char *fn, const char *expr)
 {
-    mg_fatal("guest: %s:%d: %s: assertion \"%s\" failed", file, line, fn, expr);
+    mg_guest_fatal("guest: %s:%d: %s: assertion \"%s\" failed", file, line, fn, expr);
 }
-static void g_cxa_pure_virtual(void) { mg_fatal("guest: pure virtual function called"); }
-static void g_cxa_bad_cast(void) { mg_fatal("guest: bad cast"); }
+static void g_cxa_pure_virtual(void) { mg_guest_fatal("guest: pure virtual function called"); }
+static void g_cxa_bad_cast(void) { mg_guest_fatal("guest: bad cast"); }
 
 /* C++ function-local statics: the guard's first byte says "initialised", its second "in progress". */
 static int g_cxa_guard_acquire(volatile i32 *guard)
@@ -246,9 +311,10 @@ static void g_cxa_guard_abort(volatile i32 *guard)
 static int g_getpid(void)
 {
     int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
-    return pid ? pid : 4242;
+    if (pid) return pid;
+    return g_virtual_process ? process_call(MEGLER_PROCESS_PID, 0, 0, 0) : 4242;
 }
-static int g_getppid(void) { return 1; }
+static int g_getppid(void) { return g_virtual_process ? process_call(MEGLER_PROCESS_PPID, 0, 0, 0) : 1; }
 static int g_getuid(void) { return 10100; }
 static int g_fail_nosys(void)
 {
@@ -781,6 +847,17 @@ static unsigned long g_getauxval(unsigned long type)
  * Advanced's libgojni.so (Go 1.27.2) asked as it started, and "syscall(172) is not supported" was all the log said of it
  * (package 669).
  */
+/*
+ * unshare: a new namespace for the process, which an app's process (no CAP_SYS_ADMIN) is refused, EPERM. ART's exec_utils
+ * links it (the child it forks for dex2oat); nothing here forks.
+ */
+static int g_unshare(int flags)
+{
+    (void)flags;
+    mg_set_errno(GE_PERM);
+    return -1;
+}
+
 static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c, unsigned long d)
 {
     (void)b; (void)c; (void)d;
@@ -870,7 +947,7 @@ static MG_THREAD_LOCAL mg_addr t_syscall_site;
 #pragma intrinsic(_ReturnAddress)
 #define SYSCALL_CALLER() _ReturnAddress()
 #else
-#define SYSCALL_CALLER() __builtin_return_address(0)
+#define SYSCALL_CALLER() MG_HOST_CALLER()
 #endif
 
 /*
@@ -1006,8 +1083,11 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 186: return ((sigaltstack_fn)mg_bionic_find("sigaltstack"))((const void *)(mg_addr)a, (void *)(mg_addr)b);  /* sigaltstack */
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
-    case 224: return mg_gthread_self()->tid;                               /* gettid */
-    case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d);   /* futex */
+    case 224: {                                                           /* gettid */
+        const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
+        return child > 0 ? (long)child : mg_gthread_self()->tid;
+    }
+    case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);   /* futex */
     case 263: return ((gettime_fn)mg_bionic_find("clock_gettime"))((int)a, (void *)(mg_addr)b);          /* clock_gettime */
     case 192: return (long)(mg_addr)mg_g_mmap2((void *)(mg_addr)a, (size_t)b, (int)c, (int)d, (int)e, (u32)f);   /* mmap2 */
     case 91: return ((munmap_fn)mg_bionic_find("munmap"))((void *)(mg_addr)a, (size_t)b);                         /* munmap */
@@ -1109,6 +1189,22 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 219: return ((mincore_fn)mg_bionic_find("mincore"))((void *)(mg_addr)a, (size_t)b, (void *)(mg_addr)c);     /* mincore */
     case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
     case 55: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                                /* fcntl */
+    case 1:                                                               /* exit */
+    case 2:                                                               /* fork */
+    case 114:                                                             /* wait4 */
+    case 120:                                                             /* clone, fork-style only */
+        /* (A process of the ARM64 translator's alone has these, megler_set_arm64_process_host; anywhere else they are not
+         * answered, as before, and said with their caller as any other: an anti-debugging fork shows where it is made.) */
+        if (!g_virtual_process || (nr == 120 && !(a == 17 && !b && !c && !d && !e))) {
+            syscall_unanswered(nr, a, b, c, d, t_syscall_site ? (const void *)t_syscall_site : SYSCALL_CALLER());
+            mg_set_errno(GE_NOSYS);
+            return -1;
+        }
+        if (nr == 2 || nr == 120) return g_fork();
+        if (nr == 114) return g_wait4((int)a, (int *)(mg_addr)b, (int)c, (void *)(mg_addr)d);
+        t_syscall_site = 0;
+        exit_now((int)a, "exit");
+        return 0;
     case 248:                                                                                                          /* exit_group */
         t_syscall_site = 0;            /* (out of the call for good: a guarded call ended so goes on from its setjmp) */
         exit_now((int)a, "exit_group");
@@ -2063,6 +2159,91 @@ bool mg_signal_illegal(mg_fault *f)
 }
 
 /*
+ * ART's own faults. ART's compiled code checks null and the stack's end the implicit way, as on Android: a field of a null
+ * object read where the object's first access is, a call on one through its class's word, and at a frame's entry a load
+ * 16 KB below sp (ART_STACK_OVERFLOW_GAP_arm, tools/android9-art.sh), which faults on the page ART made no-access at the
+ * bottom of the thread's stack (mg_libc_mem.c, mprotect) when the stack is nearly used up. Each is a fault ART's fault
+ * manager turns into NullPointerException or StackOverflowError: it moves the ucontext's pc to a throw of its own (and for
+ * a null, puts the place after the access at sp - 4 and the address in lr).
+ *
+ * An access fault the layer did not repair -- its own repairs come first (mg_core.c, on_fault: pages flipped, given back,
+ * filled), and one of them is never ART's -- is handed to ART's handler, through libsigchain's special handlers as on
+ * Android (tools/android9-art/sigchain.cc, MeglerHandleFault, which artvm/mg_artvm.c finds in libart.so), not through the
+ * app's sigaction, which never gets a fault. ART answers whether the fault was one of its own checks (a runnable thread, in
+ * compiled code, at a place its maps know); if so the thread goes on with the registers the ucontext holds, as the kernel's
+ * sigreturn has it, and else the fault is reported as before. Only an access by an instruction (not a fetch), on a thread
+ * that has run Android code, and not a fault inside ART's handler itself (in_runtime_fault: Android's sigchain lets no
+ * special handler see a fault of its own).
+ *
+ * The handler runs on the faulting thread, inside the layer's fault handler: on Windows on the thread's own stack, below
+ * the exception's frame, which ends 8 bytes below the faulting sp (KiUserExceptionDispatcher's red zone, where ART's word at
+ * sp - 4 goes). The siginfo and ucontext are bionic's for 32-bit ARM: si_addr at 12; uc_mcontext from 0x14 (trap_no,
+ * error_code, oldmask, r0..r12, sp, lr, pc, cpsr, fault_address). 32-bit ARM's alone: ART runs there only.
+ */
+static volatile mg_addr g_runtime_handler;
+static volatile i32 g_runtime_nulls, g_runtime_others;
+
+void mg_signal_set_runtime_handler(mg_addr fn) { g_runtime_handler = fn; }
+
+void mg_signal_runtime_counts(u32 *nulls, u32 *others)
+{
+    *nulls = (u32)g_runtime_nulls;
+    *others = (u32)g_runtime_others;
+}
+
+bool mg_signal_runtime_fault(mg_fault *f)
+{
+#if MG_ARCH_ARM32
+    mg_addr fn = g_runtime_handler;
+    mg_gthread *t;
+    u32 info[32], uc[192], pc, cpsr, i;
+    int claimed;
+    bool null;
+    if (!fn || f->kind != MG_FAULT_ACCESS || f->exec || !f->regs || !f->cpsr || !mg_guest_tp_get()) return false;
+    t = mg_gthread_self();
+    if (t->in_runtime_fault) return false;
+    pc = (u32)f->regs[15];
+    cpsr = *f->cpsr | ((pc & 1) ? 0x20u : 0);
+    pc &= ~1u;
+    null = f->address < 0x1000;
+    memset(info, 0, sizeof(info));
+    memset(uc, 0, sizeof(uc));
+    info[0] = 11;                       /* SIGSEGV */
+    info[2] = null ? 1 : 2;             /* SEGV_MAPERR; SEGV_ACCERR, a page made no-access */
+    info[3] = (u32)f->address;          /* si_addr */
+    uc[5] = 14;                         /* trap_no: a data abort */
+    uc[6] = f->write ? 1u << 11 : 0;    /* error_code: the fault status, bit 11 a write */
+    for (i = 0; i < 15; i++) uc[8 + i] = (u32)f->regs[i];
+    uc[23] = pc;
+    uc[24] = cpsr;
+    uc[25] = (u32)f->address;           /* fault_address */
+    mg_atomic_xchg(&t->in_runtime_fault, 1);
+    claimed = MG_GFN(int (*)(int, void *, void *), fn)(11, info, uc);
+    mg_atomic_xchg(&t->in_runtime_fault, 0);
+    if (!claimed) return false;
+    for (i = 0; i < 15; i++) f->regs[i] = uc[8 + i];
+    /* The flags as the handler left them; the thread's state from the T bit, as the kernel takes it. */
+    *f->cpsr = (*f->cpsr & ~0xF80F0000u) | (uc[24] & 0xF80F0000u);
+    mg_fault_resume_at(f, (uc[23] & ~1u) | ((uc[24] & 0x20u) ? 1u : 0));
+    if (mg_atomic_add(null ? &g_runtime_nulls : &g_runtime_others, 1) == 1) {
+        const char *lib = NULL;
+        const void *base = NULL;
+        char where[160];
+        mg_ld_symbol_at((const void *)(mg_addr)pc, &lib, NULL, &base);
+        if (lib && base) snprintf(where, sizeof(where), "%s+0x%x", lib, (unsigned)(pc - (u32)(mg_addr)base));
+        else snprintf(where, sizeof(where), "%08x (code made at run time or mapped by ART)", (unsigned)pc);
+        mg_info("art: the first %s ART's fault handler took as its own (an implicit check of its compiled code), at %s, address %08x: "
+                "the thread goes on to the exception ART throws", null ? "null reference" : "fault elsewhere (a stack overflow)", where,
+                (unsigned)f->address);
+    }
+    return true;
+#else
+    (void)f;
+    return false;
+#endif
+}
+
+/*
  * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
  * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
  * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);
@@ -2144,7 +2325,7 @@ static int raise_now(int sig)
     a = g_sigs[sig];
     if (a.handler == 1) return 0;                  /* SIG_IGN */
     if (a.handler == 0) {                          /* SIG_DFL */
-        if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_fatal("guest: raise(%d) with no handler", sig);
+        if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_guest_fatal("guest: raise(%d) with no handler", sig);
         return 0;
     }
     call_handler(&a, sig);
@@ -2526,6 +2707,9 @@ int mg_signal_send(mg_gthread *t, int sig)
         mg_trace("signal %d sent to thread %d, which blocks it: it waits", sig, (int)t->tid);
         sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
         mg_fd_signals_changed();
+        /* A thread in sigwait waits for it so: told, as one parked anywhere is (it looks again and parks again). */
+        mg_atomic_add(&t->sig_park, 1);
+        mg_futex_wake(&t->sig_park, true);
         if (sig_blocked_by(t, sig) || g_sigs[sig].handler <= 1) return 0;
         /* (Unblocked meanwhile, its handler to run: told as below.) */
         if (t == mg_gthread_self()) {
@@ -2783,12 +2967,33 @@ static int g_tgkill(int tgid, int tid, int sig)
     return 0;
 }
 static int g_tkill(int tid, int sig) { return g_tgkill(-1, tid, sig); }
-/* fork and vfork: no process here makes another (said in the trace: anti-debugging forks to watch its parent). */
 static int g_fork(void)
 {
+    if (g_virtual_process) {
+        const int scope = mg_ld_scope();
+        if ((scope && mg_bionic_process_pid(scope)) || mg_mmap_fork_unsupported()) {
+            mg_set_errno(GE_OPNOTSUPP);
+            return -1;
+        }
+        /* Snapshot an unlocked descriptor table in both processes on return. */
+        mg_fd_lock();
+        const int result = process_call(MEGLER_PROCESS_FORK, 0, 0, 0);
+        if (result == 0) mg_fd_fork_child();
+        mg_fd_unlock();
+        return result;
+    }
     mg_trace("fork() = -1 ENOSYS");
     return g_fail_nosys();
 }
+
+static int g_wait4(int pid, int *status, int flags, void *usage)
+{
+    if (usage) return g_fail_nosys();
+    return process_call(MEGLER_PROCESS_WAIT, (u32)pid, (mg_addr)status, (u32)flags);
+}
+
+static int g_waitpid(int pid, int *status, int flags) { return g_wait4(pid, status, flags, NULL); }
+static int g_wait(int *status) { return g_waitpid(-1, status, 0); }
 /*
  * posix_spawn and posix_spawnp start a program as fork and exec would, and fail as they do here, ENOSYS -- given as their
  * result, as they give every error, errno left alone, and no child's pid written. Chrome 158's crashpad starts its handler
@@ -2846,7 +3051,35 @@ static int g_pause(void)
     gulong blocked = mg_gthread_self()->sig_blocked;
     return g_sigsuspend(&blocked);
 }
-static int g_sigwait(const gulong *set, int *sig) { (void)set; (void)sig; mg_set_errno(GE_INVAL); return GE_INVAL; }
+/*
+ * sigwait: takes one of the signals in `set` (which the thread blocks) as it waits for the thread or the process, and
+ * waits until one is sent. Its error is its result, errno left alone. ART's signal catcher (signal_set.h) waits so for
+ * SIGQUIT and SIGUSR1 from its first moment; it answered EINVAL, and ART ended ("sigwait failed").
+ */
+static int g_sigwait(const gulong *set, int *sig)
+{
+    mg_gthread *t = mg_gthread_self();
+    u64 mask = set ? (u64)(u32)*set : 0;
+    i32 info[4];
+    if (!mask) return GE_INVAL;
+    for (;;) {
+        i32 park = t->sig_park;
+        if (mg_signal_take(mask, info)) {
+            if (sig) *sig = info[0];
+            return 0;
+        }
+        if (mg_signals_ready(t)) {
+            mg_signals_check();
+            continue;
+        }
+        mg_atomic_xchg(&t->waiting, 1);
+        if (!mg_signal_waiting(mask)) {
+            mg_thread_wait_say("sigwait");
+            mg_futex_wait(&t->sig_park, park, 0);
+        }
+        mg_atomic_xchg(&t->waiting, 0);
+    }
+}
 
 typedef struct g_stack_t {
     void *sp;
@@ -3724,9 +3957,9 @@ const mg_sym mg_tab_misc[] = {
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's
        libvlc.so imports it, issue #28). */
-    M("fork", g_fork), M("vfork", g_fork), M("daemon", g_fork), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
+    M("fork", g_fork), M("vfork", g_fail_nosys), M("daemon", g_fail_nosys), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
     M("execl", g_fail_nosys), M("execlp", g_fail_nosys), M("execle", g_fail_nosys), M("execvpe", g_fail_nosys), M("fexecve", g_fail_nosys),
-    M("wait", g_fail_nosys), M("waitpid", g_fail_nosys), M("system", g_system),
+    M("wait", g_wait), M("waitpid", g_waitpid), M("wait4", g_wait4), M("system", g_system),
     M("posix_spawn", g_posix_spawn), M("posix_spawnp", g_posix_spawn),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
     M("secure_getenv", g_getenv), MG_DATA("environ", &g_environ),
@@ -3736,7 +3969,7 @@ const mg_sym mg_tab_misc[] = {
     M("__system_property_read", g_property_read), M("__system_property_read_callback", g_property_read_callback),
     M("__system_property_set", g_property_set),
     M("__system_property_foreach", g_property_foreach), M("__system_property_find_nth", mg_sysprop_find_nth),
-    M("getauxval", g_getauxval), M("prctl", g_prctl), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
+    M("getauxval", g_getauxval), M("prctl", g_prctl), M("unshare", g_unshare), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
     M("openlog", g_openlog), M("closelog", g_closelog), M("setlogmask", g_setlogmask), M("syslog", g_syslog), M("vsyslog", g_vsyslog),
     M("process_vm_readv", g_process_vm_readv), M("process_vm_writev", g_process_vm_writev),
     M("getrlimit", g_getrlimit), M("getrlimit64", g_getrlimit64), M("setrlimit", g_setrlimit), M("setrlimit64", g_setrlimit64),

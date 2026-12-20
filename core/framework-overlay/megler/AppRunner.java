@@ -151,7 +151,8 @@ public final class AppRunner {
     public static ClassLoader classLoader() { return sLoader != null ? sLoader : AppRunner.class.getClassLoader(); }
     private static void installClassLoader() {
         try {
-            StringBuilder path = new StringBuilder(Native.apkPath());
+            String libraries = Native.appLibraryPaths();
+            StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
             String[] splits = Native.splitPaths();
             // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
             if (splits != null && !Splits.isolated()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);
@@ -191,7 +192,7 @@ public final class AppRunner {
         Native.mainStarted();
         android.webkit.MimeTypeMap.meglerInstallDefault();
         KeyStoreProvider.install();
-        IntegrityProfile.install();
+        IntegrityTools.installProfile();
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -210,8 +211,12 @@ public final class AppRunner {
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
         // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
         dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
+        // And its heap's growth limit, as handleBindApplication has it: clamped without largeHeap (Native.heapBound).
+        Native.heapBound(Manifest.largeHeap);
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        // (the locale's formats made beside the start, as the zygote has them made on Android: megler.Preload)
+        Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
         Screen.started();
@@ -223,6 +228,13 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
+        // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
+        // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.)
+        if (request != null && request.startsWith(BACKGROUND + Ipc.MARKER)) Ipc.requested(request.substring(BACKGROUND.length()));
+        // (and channels made for this process that no shell asks it to take up: the tests' two processes)
+        Ipc.scanIfAsked();
+        Ipc.warmGms();
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         installClassLoader();
@@ -276,6 +288,7 @@ public final class AppRunner {
         Native.startStep(2);
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
         Native.startStep(3);
+        synchronized (sCreatedLock) { sCreated = true; sCreatedLock.notifyAll(); }
         Syncs.started();
         Installs.sweep(app);
         // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
@@ -355,6 +368,22 @@ public final class AppRunner {
         Looper.loop();
     }
     public static Application application() { return sApp; }
+    /* The Application's onCreate returned: what another app's call into this process waits for (awaitCreated). */
+    private static final Object sCreatedLock = new Object();
+    private static boolean sCreated;
+    /** Whether the Application's onCreate has returned, waited for up to `ms` (megler.Ipc: a call of another app's process that
+        came before it, which on Android would wait for the process's start). */
+    public static boolean awaitCreated(long ms) {
+        long until = android.os.SystemClock.uptimeMillis() + ms;
+        synchronized (sCreatedLock) {
+            while (!sCreated) {
+                long left = until - android.os.SystemClock.uptimeMillis();
+                if (left <= 0) return false;
+                try { sCreatedLock.wait(left); } catch (InterruptedException e) { return sCreated; }
+            }
+            return true;
+        }
+    }
     /* run() is having the process's Application made (Instrumentation.newApplication). */
     private static boolean sMakingApplication;
     /** The process's Application from now on, for Megler: here, Application and the contexts. (ActivityThread has it once it is
@@ -735,6 +764,8 @@ public final class AppRunner {
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
+        // (a channel another app's process made to this one: megler.Ipc)
+        if (Ipc.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
         AppResults.requested(i.getComponent().getClassName());
@@ -770,7 +801,7 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');

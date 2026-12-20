@@ -110,13 +110,23 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
 #include "../mg_core.h"
 #include "../webp/mg_webp.h"
+#include "../apk/mg_icon.h"
 #include "mg_agsl.h"
 #include "mg_java_gfx.h"
+
+/* NEON where the compiler has it, as in mg_java_camera.c. */
+#if (MG_ARCH_ARM32 && defined(_MSC_VER)) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+#define MG_GFX_NEON 1
+#include <arm_neon.h>
+#else
+#define MG_GFX_NEON 0
+#endif
 
 #define N(name) static void name(mg_jcall *c)
 
@@ -140,6 +150,7 @@ typedef struct gbitmap {
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
+    u32 opaque_version;                /* the version whose every alpha is known to be 255 (G_bmRaw); 0: none */
 } gbitmap;
 
 typedef struct gstate {
@@ -367,6 +378,119 @@ static float blend_channel(int mode, float s, float d, float sa, float da)
     }
 }
 
+/* ---- Android's BlendModes past PorterDuff's (API 29), megler.h's table: the W3C's separable and non-separable modes */
+
+static float clamp01(float v) { return v > 0 ? (v < 1 ? v : 1) : 0; }
+
+/* B(Sc, Dc) of a separable mode, on unpremultiplied colours in 0..1. */
+static float blend_separable(int mode, float sc, float dc)
+{
+    switch (mode) {
+    case MEGLER_GFX_BLEND_COLOR_DODGE: return dc <= 0 ? 0 : sc >= 1 ? 1 : (dc / (1 - sc) < 1 ? dc / (1 - sc) : 1);
+    case MEGLER_GFX_BLEND_COLOR_BURN: return dc >= 1 ? 1 : sc <= 0 ? 0 : 1 - ((1 - dc) / sc < 1 ? (1 - dc) / sc : 1);
+    case MEGLER_GFX_BLEND_HARD_LIGHT: return sc <= 0.5f ? 2 * sc * dc : 1 - 2 * (1 - sc) * (1 - dc);
+    case MEGLER_GFX_BLEND_SOFT_LIGHT:
+        if (sc <= 0.5f) return dc - (1 - 2 * sc) * dc * (1 - dc);
+        return dc + (2 * sc - 1) * ((dc <= 0.25f ? ((16 * dc - 12) * dc + 4) * dc : sqrtf(dc)) - dc);
+    case MEGLER_GFX_BLEND_DIFFERENCE: return sc > dc ? sc - dc : dc - sc;
+    case MEGLER_GFX_BLEND_EXCLUSION: return sc + dc - 2 * sc * dc;
+    default: return sc;
+    }
+}
+
+static float lum3(const float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+static void clip_color(float *c)
+{
+    float l = lum3(c), n = c[0], x = c[0];
+    int i;
+    for (i = 1; i < 3; i++) {
+        if (c[i] < n) n = c[i];
+        if (c[i] > x) x = c[i];
+    }
+    for (i = 0; i < 3; i++) {
+        if (n < 0 && l - n > 0) c[i] = l + (c[i] - l) * l / (l - n);
+        if (x > 1 && x - l > 0) c[i] = l + (c[i] - l) * (1 - l) / (x - l);
+    }
+}
+
+static void set_lum(float *c, float l)
+{
+    float d = l - lum3(c);
+    c[0] += d;
+    c[1] += d;
+    c[2] += d;
+    clip_color(c);
+}
+
+static float sat3(const float *c)
+{
+    float n = c[0] < c[1] ? (c[0] < c[2] ? c[0] : c[2]) : (c[1] < c[2] ? c[1] : c[2]);
+    float x = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+    return x - n;
+}
+
+static void set_sat(float *c, float s)
+{
+    int mx = 0, mn = 0, md, i;
+    for (i = 1; i < 3; i++) {
+        if (c[i] > c[mx]) mx = i;
+        if (c[i] < c[mn]) mn = i;
+    }
+    if (mx == mn) {
+        c[0] = c[1] = c[2] = 0;
+        return;
+    }
+    md = 3 - mx - mn;
+    c[md] = (c[md] - c[mn]) * s / (c[mx] - c[mn]);
+    c[mx] = s;
+    c[mn] = 0;
+}
+
+/*
+ * S put on D by any of megler.h's numbers, the whole pixel: alpha then red, green and blue, premultiplied, in 0..1. The
+ * PorterDuff ones are blend_channel's; the BlendModes past them take the colours together (the last four need all three).
+ * The Android shell's own blending, where its Android has no such mode (before API 29), is this too.
+ */
+void mg_gfx_blend_pixel(int mode, const float *s, const float *d, float *o)
+{
+    float sa = s[0], da = d[0], sc[3], dc[3], b[3];
+    int i;
+    if (mode < MEGLER_GFX_BLEND_COLOR_DODGE || mode > MEGLER_GFX_BLEND_LUMINOSITY) {
+        for (i = 0; i < 4; i++) o[i] = blend_channel(mode, s[i], d[i], sa, da);
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        sc[i] = sa > 0 ? clamp01(s[i + 1] / sa) : 0;
+        dc[i] = da > 0 ? clamp01(d[i + 1] / da) : 0;
+    }
+    switch (mode) {
+    case MEGLER_GFX_BLEND_HUE:
+        b[0] = sc[0], b[1] = sc[1], b[2] = sc[2];
+        set_sat(b, sat3(dc));
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_SATURATION:
+        b[0] = dc[0], b[1] = dc[1], b[2] = dc[2];
+        set_sat(b, sat3(sc));
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_COLOR:
+        b[0] = sc[0], b[1] = sc[1], b[2] = sc[2];
+        set_lum(b, lum3(dc));
+        break;
+    case MEGLER_GFX_BLEND_LUMINOSITY:
+        b[0] = dc[0], b[1] = dc[1], b[2] = dc[2];
+        set_lum(b, lum3(sc));
+        break;
+    default:
+        for (i = 0; i < 3; i++) b[i] = blend_separable(mode, sc[i], dc[i]);
+        break;
+    }
+    o[0] = sa + da - sa * da;
+    for (i = 0; i < 3; i++) o[i + 1] = s[i + 1] * (1 - da) + d[i + 1] * (1 - sa) + sa * da * clamp01(b[i]);
+}
+
 /*
  * What a colour filter makes of a plain colour: the filter's colour as the
  * source on the paint's as the destination. Android filters a paint's colour
@@ -386,7 +510,7 @@ static u32 filtered(int mode, u32 filter, u32 color)
         s[i] *= s[0];
         d[i] *= d[0];
     }
-    for (i = 0; i < 4; i++) o[i] = blend_channel(mode, s[i], d[i], s[0], d[0]);
+    mg_gfx_blend_pixel(mode, s, d, o);
     if (!(o[0] > 0)) return 0;
     if (o[0] > 1) o[0] = 1;
     for (i = 0; i < 4; i++) {
@@ -415,7 +539,7 @@ static gbitmap *bm_make(i64 w, i64 h, bool say)
      * java.lang.OutOfMemoryError: Bitmap 1536x2048 (12 MB, a picture its native code decoded), its 32-bit process's free
      * addresses cut into stretches of 7 MB at most, both 48 MB reserves still kept.
      */
-    b->px = (u8 *)mg_big_alloc((size_t)h * (size_t)w * 4, "bitmaps' pixels");
+    b->px = (u8 *)mg_big_alloc_pixels((size_t)h * (size_t)w * 4, "bitmaps' pixels");
     if (!b->px) {
         free(b);
         /*
@@ -464,6 +588,14 @@ static gbitmap *bm_new_collecting(i64 w, i64 h)
     u64 bytes = 0;
     u32 count = 0;
     if (b || w <= 0 || h <= 0 || w > 0x7fffffff / 4 || w * h > ((i64)1 << 28)) return b;
+    /*
+     * Under ART, first the heap's tail, where the heap does not need it (artvm/mg_artvm.c, "the heap's tail"): 64 MB in one
+     * stretch, the system's from now on, and the picture tried there at once.
+     */
+    if (mg_artvm_routed() && mg_artvm_heap_give("a picture found no room") && (b = bm_make(w, h, false)) != NULL) {
+        mg_info("gfx: a bitmap of %dx%d was made once the heap gave back its tail", (int)w, (int)h);
+        return b;
+    }
     mg_java_gfx_stats(&bytes, &count);
     mg_info("gfx: a bitmap of %dx%d found no room (%u bitmaps hold %u MB): the heap is collected and finalized, and it is tried once more",
             (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
@@ -588,18 +720,44 @@ static void image_of(const gbitmap *b, megler_gfx_image *out)
     out->version = b->version;
 }
 
-/* Red and blue change places: between this file's order and Android's, either way. */
-static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels)
+/*
+ * Red and blue change places: between this file's order and Android's, either way; dst may be src. `opaque`: every alpha
+ * becomes 255 on the way. A video an app decodes itself goes through here whole, picture by picture (TikTok Lite's 576x722
+ * and 720x1280 on a Lumia 830), so eight pixels at a time where there is NEON.
+ */
+static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels, bool opaque)
 {
-    size_t i;
-    for (i = 0; i < pixels; i++) {
+    size_t i = 0;
+#if MG_GFX_NEON
+    /* (Not vld4 and vst4: MSVC puts the four registers of each on the stack and takes them back.) */
+    const uint32x4_t colours = vdupq_n_u32(0x00FF00FFu), alpha = vdupq_n_u32(opaque ? 0xFF000000u : 0u);
+    for (; i + 8 <= pixels; i += 8) {
+        const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(src + 4 * i)), b = vreinterpretq_u32_u8(vld1q_u8(src + 4 * i + 16));
+        const uint32x4_t c = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(a)));
+        const uint32x4_t d = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(b)));
+#if defined(_MSC_VER)
+        __prefetch(src + 4 * i + 256);
+#else
+        __builtin_prefetch(src + 4 * i + 256);
+#endif
+        vst1q_u8(dst + 4 * i, vreinterpretq_u8_u32(vorrq_u32(vbslq_u32(colours, c, a), alpha)));
+        vst1q_u8(dst + 4 * i + 16, vreinterpretq_u8_u32(vorrq_u32(vbslq_u32(colours, d, b), alpha)));
+    }
+#endif
+    for (; i < pixels; i++) {
         u8 b = src[4 * i], r = src[4 * i + 2];
         dst[4 * i] = r;
         dst[4 * i + 1] = src[4 * i + 1];
         dst[4 * i + 2] = b;
-        dst[4 * i + 3] = src[4 * i + 3];
+        dst[4 * i + 3] = opaque ? 255 : src[4 * i + 3];
     }
 }
+
+void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, true); }
+
+/* What the calling thread's next pixels from R, G, B, A (G_bmRaw) have for alpha: true, anything, and 255 is meant. */
+static MG_THREAD_LOCAL bool t_raw_opaque;
+void mg_java_gfx_raw_opaque(bool on) { t_raw_opaque = on; }
 
 /* ---- scaling a bitmap without the shell: createScaledBitmap, and every picture a resource scales to the screen's density */
 
@@ -722,10 +880,20 @@ typedef struct gpaint {
     float blur;                        /* a BlurMaskFilter's radius (P_BLUR), 0 for none: what the paint fills is drawn blurred (shape_call) */
     int blur_style;                    /* ... and its style, BLUR_NORMAL to BLUR_INNER (BlurMaskFilter.Blur's order) */
     bool alpha_mask;                   /* the bitmap drawn is an ALPHA_8 one (Paint's PF_ALPHA_MASK): its alpha in the paint's colour */
+    int filter_full;                   /* the colour filter's mode, any of megler.h's (-1: none), for filtering a plain colour here */
 } gpaint;
 
-/* A PorterDuff number the shell can be given: what the framework has no number for is SRC_OVER there already. */
-static int blend_number(i32 mode) { return mode >= 0 && mode <= MEGLER_GFX_BLEND_MULTIPLY ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER; }
+/*
+ * A blend number the shell can be given: PorterDuff's, and Android's BlendModes past them where the shell says it draws
+ * them (megler_gfx_host.blend_max); anything else is SRC_OVER, as it was to every shell before.
+ */
+static int blend_known(i32 mode) { return mode >= 0 && mode <= MEGLER_GFX_BLEND_LUMINOSITY ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER; }
+static int blend_number(i32 mode)
+{
+    int max = G.blend_max > MEGLER_GFX_BLEND_MULTIPLY ? (G.blend_max < MEGLER_GFX_BLEND_LUMINOSITY ? G.blend_max : MEGLER_GFX_BLEND_LUMINOSITY)
+                                                     : MEGLER_GFX_BLEND_MULTIPLY;
+    return mode >= 0 && mode <= max ? (int)mode : MEGLER_GFX_BLEND_SRC_OVER;
+}
 
 /*
  * The paint of a drawing call, unpacked and made safe to hand on. No array
@@ -742,6 +910,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     p->text_scale_x = 1;
     p->blend = MEGLER_GFX_BLEND_SRC_OVER;
     p->filter_mode = -1;
+    out->filter_full = -1;
     if (!a) return;
     p->color = (u32)a[P_COLOR];
     p->style = a[P_STYLE] == 1 || a[P_STYLE] == 2 ? (int)a[P_STYLE] : MEGLER_GFX_FILL;
@@ -766,6 +935,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     p->letter_spacing = number(mg_f((u32)a[P_LSPACE]), 0);
     p->blend = blend_number(a[P_XFER]);
     p->filter_mode = a[P_CFMODE] < 0 ? -1 : blend_number(a[P_CFMODE]);
+    out->filter_full = a[P_CFMODE] < 0 ? -1 : blend_known(a[P_CFMODE]);
     p->filter_color = (u32)a[P_CFCOLOR];
     p->shadow_radius = number(mg_f((u32)a[P_SHRAD]), 0);
     if (!(p->shadow_radius > 0)) p->shadow_radius = 0;
@@ -795,7 +965,7 @@ static bool paint_for(mg_jobj *array, bool plain, gpaint *out)
     if (out->p.blend == MEGLER_GFX_BLEND_DST) return false;
     if (plain && out->undrawable) return false;
     if (plain && out->p.filter_mode >= 0) {
-        out->p.color = filtered(out->p.filter_mode, out->p.filter_color, out->p.color);
+        out->p.color = filtered(out->filter_full >= 0 ? out->filter_full : out->p.filter_mode, out->p.filter_color, out->p.color);
         out->p.filter_mode = -1;
     }
     return true;
@@ -1074,8 +1244,11 @@ static void path_transform(gpath *p, const float *m)
 
 enum {
     OP_MOVE, OP_LINE, OP_QUAD, OP_CUBIC, OP_CLOSE, OP_ARC, OP_RECT, OP_OVAL, OP_RRECT, OP_TRANSFORM, OP_RMOVE, OP_RLINE, OP_RQUAD, OP_RCUBIC, OP_RRECT8,
-    OP_COUNT
+    OP_SUB, OP_COUNT
 };
+
+/* How deep paths added to paths are built as their own (OP_SUB); deeper, a sub-path's stream is taken as this one's. */
+#define SUB_DEPTH 32
 
 /*
  * The framework's stream of operations into figures. It follows the original
@@ -1084,10 +1257,24 @@ enum {
  * oval leaves it alone, and the direction flags of the oval and the round
  * rectangles are not used. A stream that ends in the middle of an operation,
  * or holds a number that is no operation, ends there.
+ *
+ * A transform (Path.transform, offset) maps everything built before it. A path
+ * added to this one with a matrix or an offset, or one that was transformed
+ * itself, is a sub-path (OP_SUB, its length, its own stream): built on its own,
+ * its transforms its own, and its figures put after this one's, the current
+ * point and figure from there on its. Path.addPath put the added path's stream
+ * and its transform after this one's, and the transform moved this one's
+ * figures too: Lottie puts a group's shapes into one path with the group's
+ * matrix, and VK's pause button had its first bar moved by the group's offset
+ * twice (one bar where it belongs, the other below it and to its right).
  */
-static void path_build(gpath *p, const float *f, i32 n)
+static void path_build_at(gpath *p, const float *f, i32 n, int depth);
+
+static void path_build(gpath *p, const float *f, i32 n) { path_build_at(p, f, n, 0); }
+
+static void path_build_at(gpath *p, const float *f, i32 n, int depth)
 {
-    static const int operands[OP_COUNT] = { 2, 2, 4, 6, 0, 7, 5, 5, 7, 6, 2, 2, 4, 6, 13 };
+    static const int operands[OP_COUNT] = { 2, 2, 4, 6, 0, 7, 5, 5, 7, 6, 2, 2, 4, 6, 13, 1 };
     float lx = 0, ly = 0, ox, oy, rad[8];
     i32 i = 0;
     int op, k;
@@ -1096,6 +1283,30 @@ static void path_build(gpath *p, const float *f, i32 n)
         if (!(f[i] >= 0 && f[i] < OP_COUNT)) break;
         op = (int)f[i++];
         if (i + operands[op] > n) break;
+        if (op == OP_SUB) {
+            const float len = f[i];
+            gpath q;
+            if (!(len >= 0 && len <= (float)(n - i - 1))) break;
+            if (depth >= SUB_DEPTH) {
+                /* (Too deep: its stream goes on as this one's.) */
+                i++;
+                continue;
+            }
+            path_build_at(&q, f + i + 1, (i32)len, depth + 1);
+            if (q.any) {
+                path_append(p, &q);
+                p->sx = q.sx;
+                p->sy = q.sy;
+                p->cx = lx = q.cx;
+                p->cy = ly = q.cy;
+                p->any = true;
+                p->open = q.open;
+                p->segments = q.segments;
+            }
+            path_free(&q);
+            i += 1 + (i32)len;
+            continue;
+        }
         ox = op >= OP_RMOVE && op <= OP_RCUBIC ? lx : 0;
         oy = op >= OP_RMOVE && op <= OP_RCUBIC ? ly : 0;
         switch (op) {
@@ -2021,10 +2232,14 @@ N(G_bmRaw)
     if (!b || !at) return;
     bm_settle(b);
     if (c->args[2].z) {
-        swap_red_blue(b->px, at, (size_t)b->w * (size_t)b->h);
+        /* (Taken once: what the app's code fills on this thread while the picture is handed on has an alpha of its own.) */
+        const bool opaque = t_raw_opaque;
+        t_raw_opaque = false;
+        swap_red_blue(b->px, at, (size_t)b->w * (size_t)b->h, opaque);
         bm_changed(b);
+        b->opaque_version = opaque ? b->version : 0;
     } else {
-        swap_red_blue(at, b->px, (size_t)b->w * (size_t)b->h);
+        swap_red_blue(at, b->px, (size_t)b->w * (size_t)b->h, false);
     }
 }
 
@@ -2035,10 +2250,16 @@ N(G_bmOpaque)
     gbitmap *b = bm_of(c->args[0].j);
     i32 x, y;
     if (!b) return;
+    /* (G_bmRaw made it so a moment ago, and nothing has been written or drawn since.) */
+    if (b->opaque_version && b->opaque_version == b->version && !b->canvases) return;
     bm_settle(b);
     for (y = 0; y < b->h; y++) {
         u32 *row = bm_row(b, y);
-        for (x = 0; x < b->w; x++) row[x] |= 0xFF000000u;
+        x = 0;
+#if MG_GFX_NEON
+        for (; x + 4 <= b->w; x += 4) vst1q_u32(row + x, vorrq_u32(vld1q_u32(row + x), vdupq_n_u32(0xFF000000u)));
+#endif
+        for (; x < b->w; x++) row[x] |= 0xFF000000u;
     }
     bm_changed(b);
 }
@@ -2068,7 +2289,7 @@ N(G_bmDecode)
     i32 sample = c->args[3].i, *wh = (i32 *)elements(c->args[4].l, 'I', 2);
     int w = 0, h = 0;
     gbitmap *b;
-    bool webp, decoded = false;
+    bool webp, png = false, decoded = false;
     if (!data || off < 0 || n <= 0 || off + n > len) return;
     if (sample < 1) sample = 1;
     data += (size_t)off;
@@ -2083,6 +2304,8 @@ N(G_bmDecode)
     }
     if (webp) {
         if (!mg_webp_size(data, (size_t)n, &w, &h)) return;
+    } else if ((!G.image_size || !G.image_decode) && mg_png_size(data, (size_t)n, &w, &h)) {
+        png = true;
     } else {
         bool sized = false;
         if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, (size_t)n, &w, &h));
@@ -2097,10 +2320,11 @@ N(G_bmDecode)
         }
         return;
     }
-    if (!webp && !HAS(image_decode)) return;
+    if (!webp && !png && !HAS(image_decode)) return;
     b = bm_new(w, h);
     if (!b) return;
     if (webp) decoded = mg_webp_decode(data, (size_t)n, b->px, b->w, b->h, b->stride);
+    else if (png) decoded = mg_png_decode_bgra(data, (size_t)n, b->px, b->w, b->h, b->stride);
     else GFX(decoded = G.image_decode(G.user, data, (size_t)n, b->px, b->w, b->h, b->stride));
     if (!decoded) {
         bm_free(b);
@@ -5626,6 +5850,20 @@ N(G_frameWaitDrawn)
     rt_wait_for(true);
 }
 
+/* Gfx.frameDrawing(): whether the render thread is still drawing the frame handed over last -- asked, not waited for. */
+N(G_frameDrawing)
+{
+    bool drawing;
+    if (R.started != 1) {
+        c->ret.z = 0;
+        return;
+    }
+    mg_lock_acquire(&g_rt_lock);
+    drawing = R.drawing;
+    mg_lock_release(&g_rt_lock);
+    c->ret.z = drawing;
+}
+
 /* (long bm): the bitmap shown as it is, on the calling thread, after any frame handed to the render thread; 0: nothing to show. */
 N(G_present)
 {
@@ -5716,6 +5954,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "frame", "(JJJIIII)V", G_frame },
     { "megler/Gfx", "frameWait", "()V", G_frameWait },
     { "megler/Gfx", "frameWaitDrawn", "()V", G_frameWaitDrawn },
+    { "megler/Gfx", "frameDrawing", "()Z", G_frameDrawing },
     { "megler/Gfx", "cvRecord", "(II)J", G_cvRecord },
     { "megler/Gfx", "cvEndRecord", "(J)J", G_cvEndRecord },
     { "megler/Gfx", "cvDrawNode", "(JJ)V", G_cvDrawNode },
@@ -5812,7 +6051,7 @@ bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out)
     mg_lock_acquire(&g_lock);
     first = b->rgba_locks++ == 0;
     mg_lock_release(&g_lock);
-    if (first) swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h);
+    if (first) swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h, false);
     info_of(b, out);
     return true;
 }
@@ -5860,6 +6099,6 @@ void mg_java_gfx_unlock_rgba(i64 bm)
     last = b->rgba_locks > 0 && --b->rgba_locks == 0;
     mg_lock_release(&g_lock);
     if (!last) return;
-    swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h);
+    swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h, false);
     bm_changed(b);
 }

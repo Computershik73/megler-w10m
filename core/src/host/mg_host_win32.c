@@ -284,6 +284,32 @@ void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_R
 
 void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
 
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end, best_lo = 0, best_hi = 0;
+    size = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE) {
+            /* (On Windows' 64 KB granularity: a free range after a DLL's image may start and end on a page.) */
+            mg_addr lo = ((mg_addr)info.BaseAddress + 0xFFFF) & ~(mg_addr)0xFFFF;
+            mg_addr hi = ((mg_addr)info.BaseAddress + (mg_addr)info.RegionSize) & ~(mg_addr)0xFFFF;
+            if (hi > lo && hi - lo > best_hi - best_lo) {
+                best_lo = lo;
+                best_hi = hi;
+            }
+        }
+        at = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+    }
+    if (best_hi - best_lo < size || best_hi - best_lo - size < keep) return NULL;
+    /* (Taken meanwhile by an allocation of anyone's: NULL, and the caller looks again later.) */
+    return valloc((void *)(best_hi - size), size, MEM_RESERVE, PAGE_READWRITE);
+}
+
 /*
  * Sections: pagefile-backed file mappings, viewed with MapViewOfFile(FromApp), whose offsets are on the 64 KB granularity.
  * A section is made with execute rights where the system grants them (the package's codeGeneration capability), so that a
@@ -300,6 +326,9 @@ static volatile i32 g_views_kb;
 static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)((size + 1023) >> 10)); }
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
+
+/* (Code runs from Windows' sections as they are: mg_section_create's.) */
+mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
 
 mg_section *mg_section_create(u64 size)
 {
@@ -609,6 +638,12 @@ void mg_section_unmap(void *base, size_t size)
     views_count(size, -1);
 }
 
+bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
+{
+    (void)s; (void)offset; (void)buf; (void)n;
+    return false;
+}
+
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
@@ -705,6 +740,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
+bool mg_mem_stack_end(void *p, size_t size) { return vprotect(p, size, PAGE_READWRITE | PAGE_GUARD) != 0; }
+
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)
 {
@@ -738,6 +775,38 @@ bool mg_mem_protect_committed(void *p, size_t size, int prot)
     DWORD native = prot_of(prot);
     return mem_runs(p, size, protect_run, &native);
 }
+/*
+ * The touched pages of a range: NtQueryVirtualMemory's MemoryWorkingSetExInformation (4), an entry a page, its Valid bit
+ * set where the page is in the working set -- touched, and kept, Windows 10 Mobile having no pagefile to put a private page
+ * in. Looked up once, as NtQueryInformationProcess is (an app's API set has no QueryWorkingSetEx).
+ */
+typedef LONG(NTAPI *query_vm_fn)(HANDLE process, PVOID base, ULONG what, PVOID out, SIZE_T size, PSIZE_T got);
+static query_vm_fn g_query_vm;
+static volatile LONG g_query_vm_tried;
+
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    struct { PVOID address; ULONG_PTR flags; } e[64];
+    const uintptr_t page = 4096;
+    uintptr_t a = ((uintptr_t)lo + page - 1) & ~(page - 1), end = (uintptr_t)hi & ~(page - 1);
+    if (!g_query_vm_tried) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_query_vm = ntdll ? (query_vm_fn)(void *)GetProcAddress(ntdll, "NtQueryVirtualMemory") : NULL;
+        g_query_vm_tried = 1;
+    }
+    if (!g_query_vm) return -1;
+    while (a < end) {
+        size_t n = (size_t)((end - a) / page), i;
+        if (n > MG_COUNT(e)) n = MG_COUNT(e);
+        for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
+        if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
+        for (i = 0; i < n; i++)
+            if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
+        a += n * page;
+    }
+    return 0;
+}
+
 i64 mg_mem_committed(const void *p, size_t size)
 {
     i64 n = 0;
@@ -935,6 +1004,13 @@ void mg_mem_fit_window(void *lo, void *hi)
     g_nfit = 0;
     g_fit_walked = g_fit_next = 0;
     ReleaseSRWLockExclusive(&g_fit_lock);
+}
+
+/* (A store into a page Windows watches costs nothing: the watch stays as it is, and the caller takes every page for written.) */
+void mg_mem_watch_open(void *p, size_t size)
+{
+    (void)p;
+    (void)size;
 }
 
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
@@ -1487,6 +1563,12 @@ void mg_thread_set_app(mg_thread *t)
     if (t) InterlockedExchange(&t->prio_app, 1);
 }
 
+/* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
+void mg_thread_priorities_off(void) { }
+/* (Windows lifts a starved thread itself, and the watch of starved threads does: mg_thread_watch_starved.) */
+int mg_thread_lift_begin(void) { return -1; }
+void mg_thread_lift_end(int was) { (void)was; }
+
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     HANDLE h;
@@ -1538,6 +1620,9 @@ static ULONG g_fast_sets[64];
 static ULONG g_fast_count;
 static thread_cpu_sets_fn g_set_thread_sets;
 static volatile LONG g_fast_asked;
+/* The fastest class's logical processors as an affinity mask, for the flag fast-cores-hard (mg_host_fast_cores_hard). */
+static DWORD_PTR g_fast_class_mask;
+static volatile LONG g_fast_hard;
 
 static void fast_cores_ask(void)
 {
@@ -1554,23 +1639,41 @@ static void fast_cores_ask(void)
     info(NULL, 0, &size, GetCurrentProcess(), 0);
     if (!size || !(buf = (BYTE *)malloc(size))) return;
     if (info(buf, size, &size, GetCurrentProcess(), 0)) {
-        /* SYSTEM_CPU_SET_INFORMATION: Size (DWORD), Type (DWORD), then CpuSet: Id, Group (WORD), LogicalProcessorIndex,
-           CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass (BYTEs) ... */
+        /*
+         * SYSTEM_CPU_SET_INFORMATION: Size (DWORD), Type (DWORD), then CpuSet: Id (DWORD, +8), Group (WORD, +12),
+         * LogicalProcessorIndex (+14), CoreIndex (+15), LastLevelCacheIndex (+16), NumaNodeIndex (+17), EfficiencyClass
+         * (+18), AllFlags (+19: Parked 1, Allocated 2, AllocatedToTargetProcess 4, RealTime 8) ... Every set counts, parked
+         * or not: which cores are parked or idled by the power driver changes from moment to moment (the Lumia 950 XL's
+         * arm64 port idles one or two of its Cortex-A57s at times), the class does not. (Until 0.1.0.912 the flags were
+         * read for the class: there the parked cores were taken for the fastest.)
+         */
+        char said[600];
+        size_t used = 0;
+        said[0] = 0;
         for (at = 0; at + 24 <= size;) {
             DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
             if (!len) break;
             if (type == 0) {
-                BYTE cls = buf[at + 8 + 4 + 2 + 5];
+                BYTE cls = buf[at + 18], flags = buf[at + 19];
                 if (cls > best) best = cls;
                 if (cls < worst) worst = cls;
+                if (used + 40 < sizeof(said))
+                    used += (size_t)snprintf(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
+                                             (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
+                                             flags & 2 ? " allocated" : "");
             }
             at += len;
         }
+        mg_info("host: the cores' CPU sets (logical processor, efficiency class, parked now): %s", said);
         if (best > worst) {
             for (at = 0; at + 24 <= size && n < 64;) {
                 DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
                 if (!len) break;
-                if (type == 0 && buf[at + 8 + 4 + 2 + 5] == best) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                if (type == 0 && buf[at + 18] == best) {
+                    g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    if (buf[at + 14] < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0)
+                        g_fast_class_mask |= (DWORD_PTR)1 << buf[at + 14];
+                }
                 at += len;
             }
             mg_info("host: the fastest cores are the %lu of efficiency class %u (of classes %u to %u)", (unsigned long)n, (unsigned)best,
@@ -1603,7 +1706,7 @@ static void fast_cores_ask(void)
                     DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
                     BYTE logical;
                     if (!len) break;
-                    logical = buf[at + 8 + 4 + 2];
+                    logical = buf[at + 14];
                     if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                     at += len;
                 }
@@ -1632,10 +1735,59 @@ static void fast_cores_ask(void)
 typedef DWORD_PTR(WINAPI *thread_affinity_fn)(HANDLE, DWORD_PTR);
 typedef LONG(NTAPI *power_information_fn)(int, void *, ULONG, void *, ULONG);
 
+/*
+ * A chain of 16 dependent integer operations (an exclusive or and an add, 8 times), each of one cycle on every core this
+ * runs on (Cortex-A53/A57/Kryo, x86-64): iterations a second times 16 are the core's clock while the chain runs. The
+ * loop's own count and branch go beside the chain, not in it. The constant comes through a volatile so that nothing
+ * folds the chain.
+ */
+static volatile ULONG64 g_clock_chain_key = 0x9e3779b97f4a7c15ull;
+
+static MG_NOINLINE ULONG64 clock_chain(ULONG64 x, ULONG64 key, ULONG iterations)
+{
+    ULONG i;
+    for (i = 0; i < iterations; i++) {
+        x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1;
+        x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1; x = (x ^ key) + 1;
+    }
+    return x;
+}
+
+/*
+ * The clock a thread running on the calling thread's core gets, in MHz: the fastest of 8 runs of the chain of 64 000
+ * operations each (32 us at 2 GHz), after `warm` seconds of it, so that a core woken from idle has been asked to go
+ * faster and a run Windows cut into for another thread does not count. 0 where the counter says nothing.
+ */
+static ULONG measured_mhz(double warm)
+{
+    static volatile ULONG64 sink;
+    LARGE_INTEGER freq, a, b;
+    ULONG64 key = g_clock_chain_key, x = (ULONG64)(uintptr_t)&freq;
+    double best = 0;
+    int run;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
+    QueryPerformanceCounter(&a);
+    do { /* the warm-up */
+        x = clock_chain(x, key, 2000);
+        QueryPerformanceCounter(&b);
+    } while ((double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart < warm);
+    for (run = 0; run < 8; run++) {
+        double seconds;
+        QueryPerformanceCounter(&a);
+        x = clock_chain(x, key, 4000);
+        QueryPerformanceCounter(&b);
+        seconds = (double)(b.QuadPart - a.QuadPart) / (double)freq.QuadPart;
+        if (seconds > 0 && 64000.0 / seconds > best) best = 64000.0 / seconds;
+    }
+    sink = x;
+    return (ULONG)(best / 1e6 + 0.5);
+}
+
 bool mg_host_core_clocks(char *out, size_t size)
 {
     struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[32];
     static power_information_fn power;
+    static thread_affinity_fn affinity;
     static volatile LONG looked;
     SYSTEM_INFO si;
     ULONG n, i;
@@ -1643,20 +1795,48 @@ bool mg_host_core_clocks(char *out, size_t size)
     if (!size) return false;
     out[0] = 0;
     if (!looked) {
-        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll"), kernel = GetModuleHandleW(L"kernel32.dll");
         power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+        affinity = kernel ? (thread_affinity_fn)(void *)GetProcAddress(kernel, "SetThreadAffinityMask") : NULL;
         InterlockedExchange(&looked, 1);
     }
     if (!power) return false;
     GetNativeSystemInfo(&si);
     n = si.dwNumberOfProcessors < MG_COUNT(cores) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(cores);
+    if (n > sizeof(DWORD_PTR) * 8) n = sizeof(DWORD_PTR) * 8;
     memset(cores, 0, sizeof(cores));
     /* POWER_INFORMATION_LEVEL ProcessorInformation (11): a PROCESSOR_POWER_INFORMATION for each processor. */
     if (!n || power(11, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) return false;
-    for (i = 0; i < n && at + 64 < size; i++)
-        at += (size_t)snprintf(out + at, size - at, "%score %lu %lu/%lu/%lu MHz idle %lu", i ? ", " : "", (unsigned long)cores[i].number,
-                               (unsigned long)cores[i].current_mhz, (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                               (unsigned long)cores[i].current_idle_state);
+    for (i = 0; i < n && at + 80 < size; i++) {
+        ULONG mhz = 0;
+        if (affinity && cores[i].number < sizeof(DWORD_PTR) * 8) {
+            DWORD_PTR was = affinity(GetCurrentThread(), (DWORD_PTR)1 << cores[i].number);
+            if (was) {
+                /*
+                 * A cluster's cores share one clock, which the phone raises some tens of milliseconds after one of them
+                 * gets busy (the Lumia 950 XL's Cortex-A57s: 959 MHz after 5 ms, 1246 after longer): the first core of each
+                 * highest clock (a cluster, as near as Windows says) is kept busy 100 ms first, the others 5 ms.
+                 */
+                ULONG k;
+                bool first = true;
+                for (k = 0; k < i; k++)
+                    if (cores[k].max_mhz == cores[i].max_mhz) first = false;
+                Sleep(0); /* onto that core */
+                mhz = measured_mhz(first ? 0.1 : 0.005);
+                affinity(GetCurrentThread(), was);
+            }
+        }
+        if (mhz)
+            at += (size_t)snprintf(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                                   (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
+                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                                   (unsigned long)cores[i].current_idle_state);
+        else
+            at += (size_t)snprintf(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                                   (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
+                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                                   (unsigned long)cores[i].current_idle_state);
+    }
     return true;
 }
 static thread_affinity_fn g_set_affinity;
@@ -1758,6 +1938,91 @@ int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, si
     }
     return found;
 }
+#elif defined(_M_X64) || defined(_M_ARM64)
+/*
+ * The same on x64 and ARM64 (trace-profile-stacks): RtlVirtualUnwind on the copy, sp and the frame pointer (rbp, x29) moved
+ * into it before each step and back after. A frame of code with no unwinding table (the core's ELF, an app's library) ends
+ * the walk, but for the one the thread was stopped in: a leaf, whose caller is at [rsp] on x64, in lr on ARM64.
+ */
+typedef PRUNTIME_FUNCTION(WINAPI *lookup_fn)(DWORD64, PDWORD64, void *);
+typedef PEXCEPTION_ROUTINE(WINAPI *unwind_fn)(DWORD, DWORD64, DWORD64, PRUNTIME_FUNCTION, PCONTEXT, PVOID *, PDWORD64, void *);
+
+int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
+{
+    static lookup_fn lookup;
+    static unwind_fn unwind;
+    static volatile LONG asked;
+    CONTEXT c;
+    const DWORD64 lo = at, hi = at + (DWORD64)len, copy = (DWORD64)(mg_addr)stack;
+    int found = 0, step, i;
+    if (!InterlockedExchange(&asked, 1)) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        lookup = ntdll ? (lookup_fn)(void *)GetProcAddress(ntdll, "RtlLookupFunctionEntry") : NULL;
+        unwind = ntdll ? (unwind_fn)(void *)GetProcAddress(ntdll, "RtlVirtualUnwind") : NULL;
+    }
+    if (!lookup || !unwind || !regs || !stack || regs->sp < lo || regs->sp >= hi) return 0;
+    memset(&c, 0, sizeof(c));
+#if defined(_M_X64)
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    c.Rax = regs->r[0], c.Rcx = regs->r[1], c.Rdx = regs->r[2], c.Rbx = regs->r[3], c.Rbp = regs->r[4], c.Rsi = regs->r[5];
+    c.Rdi = regs->r[6], c.R8 = regs->r[7], c.R9 = regs->r[8], c.R10 = regs->r[9], c.R11 = regs->r[10], c.R12 = regs->r[11];
+    c.R13 = regs->r[12], c.R14 = regs->r[13], c.R15 = regs->r[14];
+    c.Rsp = regs->sp;
+    c.Rip = regs->pc;
+    c.EFlags = regs->flags;
+#define UW_SP c.Rsp
+#define UW_FP c.Rbp
+#define UW_PC c.Rip
+#else
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    for (i = 0; i < 29; i++) c.X[i] = regs->r[i];
+    c.Fp = regs->r[29];
+    c.Lr = regs->r[30];
+    c.Sp = regs->sp;
+    c.Pc = regs->pc;
+    c.Cpsr = regs->flags;
+#define UW_SP c.Sp
+#define UW_FP c.Fp
+#define UW_PC c.Pc
+#endif
+    (void)i;
+    for (step = 0; step <= max && found < max; step++) {
+        DWORD64 base = 0, pc = UW_PC, frame = 0;
+        PVOID handler_data = NULL;
+        PRUNTIME_FUNCTION f;
+        /* (A caller's return address is just after its call: looked up a byte -- an instruction on ARM64 -- before.) */
+#if defined(_M_X64)
+        f = lookup(step ? pc - 1 : pc, &base, NULL);
+#else
+        f = lookup(step ? pc - 4 : pc, &base, NULL);
+#endif
+        if (!f) {
+            if (step) break;
+#if defined(_M_X64)
+            if (c.Rsp < lo || c.Rsp + 8 > hi) break;
+            c.Rip = *(const DWORD64 *)(copy + (c.Rsp - lo));
+            c.Rsp += 8;
+#else
+            c.Pc = c.Lr;
+#endif
+        } else {
+            DWORD64 sp = UW_SP, fp = UW_FP;
+            if (sp < lo || sp >= hi) break;
+            UW_SP = copy + (sp - lo);
+            if (fp >= lo && fp < hi) UW_FP = copy + (fp - lo);
+            unwind(0 /* UNW_FLAG_NHANDLER */, base, pc, f, &c, &handler_data, &frame, NULL);
+            if (UW_SP < copy || UW_SP > copy + len) break;
+            UW_SP = lo + (UW_SP - copy);
+            if (UW_FP >= copy && UW_FP < copy + len) UW_FP = lo + (UW_FP - copy);
+        }
+        if (!UW_PC || UW_PC == pc) break;
+        out[found++] = (mg_addr)UW_PC;
+    }
+#undef UW_SP
+#undef UW_FP
+#undef UW_PC
+    return found;
+}
 #else
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {
@@ -1780,6 +2045,24 @@ bool mg_host_has_fast_cores(void)
     return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
 }
 
+bool mg_host_fast_cores_hard(void)
+{
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    SYSTEM_INFO si;
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (!g_set_affinity) g_set_affinity = kernel ? (thread_affinity_fn)(void *)GetProcAddress(kernel, "SetThreadAffinityMask") : NULL;
+    if (!g_any_mask) {
+        GetNativeSystemInfo(&si);
+        g_any_mask = si.dwNumberOfProcessors >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << si.dwNumberOfProcessors) - 1);
+    }
+    if (!g_set_affinity || !(g_fast_class_mask || g_fast_mask)) return false;
+    InterlockedExchange(&g_fast_hard, 1);
+    return true;
+}
+
 bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 {
     HANDLE h;
@@ -1787,6 +2070,15 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
     if (!InterlockedExchange(&g_fast_asked, 1)) {
         fast_cores_ask();
         if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (g_fast_hard) {
+        DWORD_PTR mask = on ? (g_fast_class_mask ? g_fast_class_mask : g_fast_mask) : g_any_mask;
+        if (!t || t->id == GetCurrentThreadId()) return g_set_affinity(GetCurrentThread(), mask) != 0;
+        h = self_take(t);
+        if (!h) return false;
+        ok = g_set_affinity(h, mask) != 0;
+        self_give(t);
+        return ok != 0;
     }
     if ((!g_fast_count || !g_set_thread_sets) && g_fast_mask && g_set_affinity) {
         if (!t || t->id == GetCurrentThreadId()) return g_set_affinity(GetCurrentThread(), on ? g_fast_mask : g_any_mask) != 0;
@@ -3182,6 +3474,53 @@ void mg_thread_whole_stack(void)
     tib->StackLimit = lowest;
 }
 
+/*
+ * The TEB's DeallocationStack, the lowest address of the reservation of the thread's stack: what GetCurrentThreadStackLimits
+ * says, and what the system frees as the thread ends. The word before its TLS slots, at 0xE0C in the 32-bit TEB and 0x1478
+ * in the 64-bit one (where arm/mg_stubs.S and arm64/mg_patch_arm64.c read and write it too).
+ */
+#if defined(_M_ARM) || defined(_M_IX86)
+#define TEB_DEALLOCATION_STACK 0xE0Cu
+#else
+#define TEB_DEALLOCATION_STACK 0x1478u
+#endif
+
+static void **teb_deallocation_stack(void) { return (void **)((u8 *)NtCurrentTeb() + TEB_DEALLOCATION_STACK); }
+
+bool mg_thread_stack_can_tell(void)
+{
+    static volatile LONG checked;      /* 0 not yet, 1 the words are where they are written, 2 not */
+    if (!checked) {
+        NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+        ULONG_PTR low = 0, high = 0;
+        bool found;
+        GetCurrentThreadStackLimits(&low, &high);
+        found = low && high && *teb_deallocation_stack() == (void *)low && tib->StackBase == (void *)high;
+        if (!found)
+            mg_warn("host: the TEB does not say the thread's stack where it is looked for (DeallocationStack %p and StackBase %p, "
+                    "Windows says %p and %p): threads' stacks stay Windows' own",
+                    *teb_deallocation_stack(), tib->StackBase, (void *)low, (void *)high);
+        InterlockedExchange(&checked, found ? 1 : 2);
+    }
+    return checked == 1;
+}
+
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    void **dealloc = teb_deallocation_stack();
+    if (was) {
+        was->lo = *dealloc;
+        was->limit = tib->StackLimit;
+        was->hi = tib->StackBase;
+    }
+    *dealloc = lo;
+    tib->StackLimit = limit;
+    tib->StackBase = hi;
+}
+
+void mg_thread_stack_untell(const mg_stack_told *was) { mg_thread_stack_tell(was->lo, was->limit, was->hi, NULL); }
+
 u32 mg_tls_alloc(void)
 {
     DWORD k = TlsAlloc();
@@ -3694,6 +4033,14 @@ static __declspec(noinline) void overflow_report(void)
     for (;;) Sleep(INFINITE);
 }
 
+/* How much of the calling thread's stack lies below `sp`: 0 where sp is not on it. */
+static size_t stack_room(DWORD_PTR sp)
+{
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    return sp > lo && sp <= hi ? (size_t)(sp - lo) : 0;
+}
+
 static void overflow_landing(void)
 {
     /* The stack's bounds as Windows knows them, for whatever checks them (stack probes do) from here on. */
@@ -3852,6 +4199,20 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         break;
 #if defined(_M_ARM)
     case EXCEPTION_STACK_OVERFLOW:
+        /*
+         * The page that ends the stack (a guard, mg_mem_stack_end) touched with 16 KB or more of the stack still below sp:
+         * no thread out of stack, but a probe of ART's compiled code -- a load 16 KB below sp at a frame's entry -- of the
+         * page ART protects (bionic/mg_libc_mem.c, mprotect). Windows says the address; the fault goes to the core as an
+         * access, where ART's handler turns it into StackOverflowError (bionic/mg_libc_misc.c, mg_signal_runtime_fault),
+         * or it is reported. The guard is off the page now, as off any stack's once touched; ART guards it again after its
+         * error. With less below sp a thread out of stack, reported from a stack kept for that (below).
+         */
+        if (er->NumberParameters >= 2 && stack_room((DWORD_PTR)ep->ContextRecord->Sp) >= 16 * 1024) {
+            f.kind = MG_FAULT_ACCESS;
+            f.write = er->ExceptionInformation[0] == 1;
+            f.address = (mg_addr)er->ExceptionInformation[1];
+            break;
+        }
         if (InterlockedCompareExchange(&g_spare_stack_taken, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
         g_overflow_record = *er;
         g_overflow_context = *ep->ContextRecord;
@@ -4087,6 +4448,41 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+/*
+ * A private view of a file, read-only as it is mapped and copy-on-write where a page is asked writable later
+ * (mg_mem_protect, copy_view): the file's section made PAGE_WRITECOPY, its view read-only -- Windows charges a view
+ * mapped copy-on-write its whole size at once, a read-only one nothing -- and known among the copy views. MAP_PRIVATE's
+ * mapping of a file as Linux has it: the file's pages until written, a page written the process's own.
+ */
+void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    const u64 aligned = offset & ~(u64)0xFFFF;
+    const size_t delta = (size_t)(offset - aligned);
+    const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
+    HANDLE m;
+    PVOID v = NULL;
+    SIZE_T view_size = size + delta;
+    LARGE_INTEGER at;
+    if (!f || !size || !nt_map_view()) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_WRITECOPY, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_WRITECOPY, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    at.QuadPart = (LONGLONG)aligned;
+    /* (2: ViewUnmap; at the top of what is free on a 32-bit host, as the app's other views: view_high.) */
+    if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 2, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!v) return NULL;
+    view_hold_dup(v, f->h);
+    copy_view_note(v, true);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -4390,6 +4786,13 @@ static HANDLE by_handle(const char *path)
  * WhatsApp; dvm/mg_dvm_jit_cache.c). With a handle open the rename over it is refused, mg_path_rename puts the file aside
  * instead, and it stays whole until the handle closes, as POSIX keeps an unlinked file for whoever has it.
  */
+/* (Windows' views fault cheaply: what is read whole is viewed, as before.) */
+void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped) { return mg_file_map(f, offset, size, base, mapped); }
+void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
+{
+    return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
     wchar_t *w;
@@ -4636,6 +5039,106 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
     at.OffsetHigh = (DWORD)(offset >> 32);
     UnlockFileEx(f->h, 0, (DWORD)length, (DWORD)(length >> 32), &at);
 }
+
+/*
+ * A channel's file between two processes (mg_host.h): a handle of its own, overlapped, so that a wait for a lock is an
+ * event's (and can end by time) and never holds up the handle's other calls; and the file's temporary attribute, which
+ * keeps its pages in memory rather than written out.
+ */
+struct mg_xfile {
+    HANDLE h;
+    HANDLE ev;
+};
+
+mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
+{
+    CREATEFILE2_EXTENDED_PARAMETERS p;
+    LARGE_INTEGER now, want;
+    mg_xfile *f;
+    wchar_t *w = wide_path(path);
+    HANDLE h;
+    memset(&p, 0, sizeof(p));
+    p.dwSize = sizeof(p);
+    p.dwFileAttributes = FILE_ATTRIBUTE_TEMPORARY;
+    p.dwFileFlags = FILE_FLAG_OVERLAPPED;
+    h = CreateFile2(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_ALWAYS, &p);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err) *err = err_of(GetLastError());
+        return NULL;
+    }
+    want.QuadPart = (LONGLONG)size;
+    if (GetFileSizeEx(h, &now) && now.QuadPart < want.QuadPart && (!SetFilePointerEx(h, want, NULL, FILE_BEGIN) || !SetEndOfFile(h))) {
+        if (err) *err = err_of(GetLastError());
+        CloseHandle(h);
+        return NULL;
+    }
+    f = (mg_xfile *)mg_alloc(sizeof(*f));
+    f->h = h;
+    f->ev = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
+    if (!f->ev) {
+        if (err) *err = err_of(GetLastError());
+        CloseHandle(h);
+        free(f);
+        return NULL;
+    }
+    if (err) *err = MG_E_OK;
+    return f;
+}
+
+void mg_xfile_close(mg_xfile *f)
+{
+    if (!f) return;
+    CloseHandle(f->h);
+    CloseHandle(f->ev);
+    free(f);
+}
+
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
+{
+    OVERLAPPED o;
+    DWORD got;
+    memset(&o, 0, sizeof(o));
+    o.Offset = (DWORD)at;
+    o.OffsetHigh = (DWORD)(at >> 32);
+    o.hEvent = f->ev;
+    ResetEvent(f->ev);
+    if (LockFileEx(f->h, LOCKFILE_EXCLUSIVE_LOCK | (timeout_ms ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &o)) return true;
+    if (GetLastError() != ERROR_IO_PENDING) return false;
+    if (WaitForSingleObjectEx(f->ev, timeout_ms == MG_XFILE_FOREVER ? INFINITE : timeout_ms, FALSE) != WAIT_OBJECT_0) {
+        /* (Cancelled, or granted as it was cancelled: which, the result says.) */
+        CancelIoEx(f->h, &o);
+        return GetOverlappedResult(f->h, &o, &got, TRUE) != 0;
+    }
+    return GetOverlappedResult(f->h, &o, &got, FALSE) != 0;
+}
+
+void mg_xfile_give(mg_xfile *f, u64 at)
+{
+    OVERLAPPED o;
+    memset(&o, 0, sizeof(o));
+    o.Offset = (DWORD)at;
+    o.OffsetHigh = (DWORD)(at >> 32);
+    UnlockFileEx(f->h, 0, 1, 0, &o);
+}
+
+void *mg_xfile_map(mg_xfile *f, size_t size)
+{
+    HANDLE m = CreateFileMappingFromApp(f->h, NULL, PAGE_READWRITE, (ULONG64)size, NULL);
+    void *v;
+    if (!m) return NULL;
+    v = MapViewOfFileFromApp(m, FILE_MAP_READ | FILE_MAP_WRITE, 0, size);
+    CloseHandle(m);
+    return v;
+}
+
+void mg_xfile_unmap(void *at, size_t size)
+{
+    (void)size;
+    if (at) UnmapViewOfFile(at);
+}
+
+u32 mg_process_self_id(void) { return (u32)GetCurrentProcessId(); }
 
 bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
 {
@@ -6982,6 +7485,19 @@ bool mg_host_setenv(const char *name, const char *value)
     return ok != 0;
 }
 
+bool mg_host_getenv(const char *name, char *out, size_t size)
+{
+    wchar_t *n = wide_of(name), value[512];
+    DWORD got = GetEnvironmentVariableW(n, value, 512);
+    free(n);
+    if (!got || got >= 512 || !size) return false;
+    if (!WideCharToMultiByte(CP_UTF8, 0, value, -1, out, (int)size, NULL, NULL)) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
+
 /* -------------------------------------------- the host DLLs' standard error */
 
 /* The pipe the DLLs loaded meanwhile take as their standard error, its reading end, and what it was before. */
@@ -8070,6 +8586,42 @@ void mg_host_address_map(const char *why, bool always)
 /* (Spelled out: the library that holds DXGI's interface ids is not among those the app links.) */
 static const GUID g_iid_dxgi_device = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
 static const GUID g_iid_dxgi_adapter3 = { 0x645967a4, 0x1392, 0x4310, { 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd } };
+
+u64 mg_host_combined_bytes(u32 *count)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end;
+    void *base = NULL;
+    u64 bytes = 0, current = 0;
+    u32 n = 0;
+    bool combined = false;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    for (;;) {
+        bool more = at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        /* (An allocation ends where the next region is not of it: counted whole where any of it is write-combined, as the census has it.) */
+        if (base && (!more || info.Type != MEM_PRIVATE || info.State == MEM_FREE || info.AllocationBase != base)) {
+            if (combined) {
+                bytes += current;
+                n++;
+            }
+            base = NULL;
+            current = 0;
+            combined = false;
+        }
+        if (!more) break;
+        if (info.State != MEM_FREE && info.Type == MEM_PRIVATE) {
+            base = info.AllocationBase;
+            current += info.RegionSize;
+            if ((info.AllocationProtect | info.Protect) & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) combined = true;
+        }
+        at = (mg_addr)info.BaseAddress + info.RegionSize;
+    }
+    if (count) *count = n;
+    return bytes;
+}
 
 bool mg_host_gpu_memory(void *device, u32 *budget_mb, u32 *used_mb)
 {

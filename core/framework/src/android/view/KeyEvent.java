@@ -142,7 +142,7 @@ public class KeyEvent extends InputEvent {
     /** As Android's: exactly these modifiers held, a general one (META_SHIFT_ON) matching either side's, a side's only that side. */
     public final boolean hasModifiers(int m) { return metaStateHasModifiers(meta, m); }
     public final boolean hasNoModifiers() { return metaStateHasNoModifiers(meta); }
-    public final boolean isPrintingKey() { return getKeyCharacterMap().isPrintingKey(code); }
+    public boolean isPrintingKey() { return getKeyCharacterMap().isPrintingKey(code); }
     public final boolean isSystem() { return isSystemKey(code); }
     public boolean isWakeKey() { return isWakeKey(code); }
     public static boolean isConfirmKey(int c) { return c == KEYCODE_DPAD_CENTER || c == KEYCODE_ENTER || c == KEYCODE_SPACE || c == KEYCODE_NUMPAD_ENTER; }

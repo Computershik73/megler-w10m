@@ -458,11 +458,278 @@ find_bo(struct fd_kmt *k, uint32_t handle)
    return NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* Megler: the bring-up journal (FDKMT_STEPS_FILE)                    */
+/* ------------------------------------------------------------------ */
+
+/* A GPU this core was never verified on (gpu_table.c, verified = false: the
+ * Lumia 950 XL's Adreno 430, the 950's 418) can take the whole phone down at
+ * its first command buffers: Windows 10 Mobile 15254 arm64 on a 950 XL (WOA's
+ * desktop qcdx driver) restarted itself under Minecraft at Mesa's first frames
+ * (Megler 0.1.0.908), and what was written in the seconds before -- the last
+ * lines of megler.log, Mesa's shader cache -- came back as zeros: written,
+ * never put on the disk. On Microsoft's own 8994 driver (ARM32) the GPU hung
+ * at a game's first submit instead (0.1.0.826). So each step of bringing such
+ * a GPU up is written to the file FDKMT_STEPS_FILE names and put on the disk
+ * at once (write-through, then FlushFileBuffers), before the next step is
+ * tried: what the adapter said, the device, context, paging queue and fence,
+ * the first allocations with their GPU addresses, the core's self-test
+ * (kmt_selftest) and the first submits -- the command buffers of each (IB1 and
+ * the IB2s it calls) dumped beside it as fdkmt-submit-<n>.bin before
+ * SubmitCommand, then how far the GPU's fence came. Its last line says where
+ * the GPU, or the phone, stopped. Once the first JR_SUBMITS submits have all
+ * passed, "ok: ..." ends it; a failed self-test or a lost device "failed:
+ * ..."; the device closed before then "closed: ...". Megler reads it at the
+ * app's next start (core/src/ndk/mg_egl.c, mesa_load): a journal that ends
+ * with none of the three, or with "failed:", and Mesa is not tried again for
+ * that app (its flag mesa-retry tries it). Written for an unverified GPU, or
+ * any where FDKMT_STEPS=1; never where FDKMT_STEPS=0 or no file is named --
+ * the Snapdragon 820's verified row writes nothing, as before.
+ */
+#define JR_BOS     24   /* allocations said, the first ones */
+#define JR_SUBMITS 10   /* submits said, and waited for before "ok:" (the self-test's two among them) */
+#define JR_DUMPS   6    /* of them, dumped with their command buffers (the self-test's two among them) */
+
+static INIT_ONCE jr_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION jr_lock;
+static int jr_state;              /* 0 not known yet (lines kept), 1 on, 2 off or ended */
+static bool jr_begun;             /* the file begun (made anew) by this process */
+static WCHAR jr_wpath[MAX_PATH];
+static char jr_dir[MAX_PATH];
+static char jr_pending[8192];
+static size_t jr_pending_len;
+static ULONGLONG jr_t0;
+static volatile LONG jr_nr_bos;
+static uint32_t jr_first_seq;     /* the first submit's sequence number said, 0 none yet */
+static uint64_t jr_fence_said;    /* the fence value the journal last said the GPU reached */
+static volatile LONG jr_live;     /* submits said whose fences are still awaited */
+
+static BOOL CALLBACK
+jr_init(PINIT_ONCE o, void *p, void **c)
+{
+   (void)o; (void)p; (void)c;
+   InitializeCriticalSection(&jr_lock);
+   jr_t0 = GetTickCount64();
+   const char *f = getenv("FDKMT_STEPS_FILE");
+   const char *e = getenv("FDKMT_STEPS");
+   if (!f || !*f || (e && *e == '0') ||
+       !MultiByteToWideChar(CP_UTF8, 0, f, -1, jr_wpath, MAX_PATH)) {
+      jr_state = 2;
+      return TRUE;
+   }
+   strncpy_s(jr_dir, sizeof(jr_dir), f, _TRUNCATE);
+   char *slash = NULL;
+   for (char *q = jr_dir; *q; q++)
+      if (*q == '\\' || *q == '/')
+         slash = q;
+   if (slash)
+      *slash = 0;
+   else
+      strcpy_s(jr_dir, sizeof(jr_dir), ".");
+   jr_state = e && *e == '1' ? 1 : 0;
+   return TRUE;
+}
+
+/* `n` bytes appended to `path` and put on the disk before this returns; the
+ * file is opened and closed each time (the Device Portal copies no file a
+ * process holds open for writing).
+ */
+static void
+jr_put(const WCHAR *path, const void *data, size_t n, bool anew)
+{
+   HANDLE h = CreateFileW(path, anew ? GENERIC_WRITE : FILE_APPEND_DATA,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                          anew ? CREATE_ALWAYS : OPEN_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
+   if (h == INVALID_HANDLE_VALUE)
+      return;
+   DWORD put = 0;
+   WriteFile(h, data, (DWORD)n, &put, NULL);
+   FlushFileBuffers(h);
+   CloseHandle(h);
+}
+
+/* Called holding jr_lock. */
+static void
+jr_put_line(const char *line, size_t n)
+{
+   if (jr_state == 0) {
+      if (jr_pending_len + n <= sizeof(jr_pending)) {
+         memcpy(jr_pending + jr_pending_len, line, n);
+         jr_pending_len += n;
+      }
+      return;
+   }
+   if (jr_state != 1)
+      return;
+   jr_put(jr_wpath, line, n, !jr_begun);
+   jr_begun = true;
+}
+
+static void
+jr(const char *fmt, ...)
+{
+   InitOnceExecuteOnce(&jr_once, jr_init, NULL, NULL);
+   if (jr_state == 2)
+      return;
+   char line[640];
+   int n = snprintf(line, sizeof(line), "%7.3f ", (GetTickCount64() - jr_t0) / 1000.0);
+   va_list ap;
+   va_start(ap, fmt);
+   int m = vsnprintf(line + n, sizeof(line) - n - 2, fmt, ap);
+   va_end(ap);
+   if (m < 0)
+      m = 0;
+   n += m;
+   if (n > (int)sizeof(line) - 3)
+      n = (int)sizeof(line) - 3;
+   if (n > 0 && line[n - 1] == '\n')
+      n--;
+   line[n++] = '\r';
+   line[n++] = '\n';
+   EnterCriticalSection(&jr_lock);
+   jr_put_line(line, (size_t)n);
+   LeaveCriticalSection(&jr_lock);
+}
+
+/* The GPU's row is known: the journal is kept (an unverified GPU, or
+ * FDKMT_STEPS=1) or let go of, with what was said before.
+ */
+static void
+jr_decide(bool unverified)
+{
+   InitOnceExecuteOnce(&jr_once, jr_init, NULL, NULL);
+   EnterCriticalSection(&jr_lock);
+   if (jr_state == 0) {
+      jr_state = unverified ? 1 : 2;
+      if (jr_state == 1 && jr_pending_len) {
+         jr_put(jr_wpath, jr_pending, jr_pending_len, true);
+         jr_begun = true;
+      }
+      jr_pending_len = 0;
+   } else if (jr_state == 1 && !jr_begun && jr_pending_len) {
+      jr_put(jr_wpath, jr_pending, jr_pending_len, true);
+      jr_begun = true;
+      jr_pending_len = 0;
+   }
+   LeaveCriticalSection(&jr_lock);
+}
+
+static bool
+jr_on(void)
+{
+   InitOnceExecuteOnce(&jr_once, jr_init, NULL, NULL);
+   return jr_state != 2;
+}
+
+/* The journal's last line ("ok:", "failed:", "closed:"): nothing is said
+ * after it.
+ */
+static void
+jr_end(const char *fmt, ...)
+{
+   if (!jr_on())
+      return;
+   char line[512];
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+   jr("%s", line);
+   EnterCriticalSection(&jr_lock);
+   jr_state = 2;
+   LeaveCriticalSection(&jr_lock);
+   InterlockedExchange(&jr_live, 0);
+}
+
+/* How far the GPU's fence has come, said as it moves while the journal's
+ * submits are awaited; once the first JR_SUBMITS have all passed, "ok:".
+ */
+static void
+jr_fences(struct fd_kmt *k)
+{
+   if (!jr_live || !jr_on() || !k->fence_cpu)
+      return;
+   uint64_t done = *k->fence_cpu;
+   bool say = false, all = false;
+   EnterCriticalSection(&jr_lock);
+   if (jr_state == 1 && done > jr_fence_said) {
+      jr_fence_said = done;
+      say = true;
+      all = jr_first_seq && done >= (uint64_t)jr_first_seq + JR_SUBMITS - 1;
+   }
+   LeaveCriticalSection(&jr_lock);
+   if (!say)
+      return;
+   jr("the GPU is done through fence %llu", (unsigned long long)done);
+   if (all)
+      jr_end("ok: the GPU ran the first %u submits (fences %u to %u); nothing more is journaled", JR_SUBMITS,
+             jr_first_seq, jr_first_seq + JR_SUBMITS - 1);
+}
+
+/* The Adreno's generation, by Mesa's GPU id: 3, 4 (32-bit GPU addresses,
+ * type-0 and type-3 packets) or 5 and up (64-bit, type-4 and type-7).
+ */
+static unsigned
+gpu_gen(const struct fd_kmt *k)
+{
+   return k->gpu ? k->gpu->gpu_id / 100 : 5;
+}
+
+/* The IB2s an IB calls: CP_INDIRECT_BUFFER_PFE/_PFD (and a5xx's _CHAIN), as
+ * type-7 packets with a 64-bit address on an a5xx, as type-3 ones with a
+ * 32-bit address on an a3xx or a4xx -- the dumps had followed an a5xx's alone.
+ */
+typedef void (*ib_call_fn)(void *ctx, uint64_t iova, uint32_t dwords);
+
+static void
+ib_calls(unsigned gen, const uint32_t *p, uint32_t dw, ib_call_fn fn, void *ctx)
+{
+   for (uint32_t i = 0; i < dw;) {
+      uint32_t hd = p[i];
+      if (gen >= 5) {
+         if ((hd >> 28) == 7) {
+            uint32_t op = (hd >> 16) & 0x7f, cnt = hd & 0x3fff;
+            if ((op == 0x3f || op == 0x37 || op == 0x57) && cnt >= 3 && i + 3 < dw)
+               fn(ctx, p[i + 1] | ((uint64_t)p[i + 2] << 32), p[i + 3] & 0xfffff);
+            i += 1 + cnt;
+         } else if ((hd >> 28) == 4) {
+            i += 1 + (hd & 0x7f);
+         } else {
+            i++;
+         }
+         continue;
+      }
+      switch (hd >> 30) {
+      case 0: /* type 0: registers */
+         i += 2 + ((hd >> 16) & 0x3fff);
+         break;
+      case 3: { /* type 3: an opcode */
+         uint32_t op = (hd >> 8) & 0xff, cnt = ((hd >> 16) & 0x3fff) + 1;
+         if ((op == 0x3f || op == 0x37) && cnt >= 2 && i + 2 < dw)
+            fn(ctx, p[i + 1], p[i + 2] & 0xfffff);
+         i += 1 + cnt;
+         break;
+      }
+      case 1: /* type 1: two registers */
+         i += 3;
+         break;
+      default: /* type 2: a NOP */
+         i++;
+         break;
+      }
+   }
+}
+
 static HANDLE thread_event(struct fd_kmt *k);
 static void kmt_reap_zombies(struct fd_kmt *k);
 static void spare_start(struct fd_kmt *k);
 static void gpu_busy_start(struct fd_kmt *k);
 static void dump_submit(struct fd_kmt *k, uint32_t seq, const struct fd_kmt_cmd *cmds, uint32_t nr_cmds);
+static void jr_dump_submit(struct fd_kmt *k, uint32_t n, uint32_t seq,
+                           const struct fd_kmt_cmd *cmds, uint32_t nr_cmds);
+static bool kmt_selftest(struct fd_kmt *k);
+static int device_execution_state(struct fd_kmt *k);
 static void stall_start(void);
 
 static int
@@ -569,16 +836,92 @@ detect_gpu(struct fd_kmt *k)
       }
       k->soc[n] = 0;
       dbg("UMD %ls -> SoC '%s'\n", slash, k->soc);
+      jr("adapter: the user-mode driver for Direct3D 11 is %ls: SoC \"%s\"", slash, k->soc);
    }
    k->gpu = fdkmt_gpu_lookup(k->soc);
    if (!k->gpu) {
       err("SoC '%s' is not in gpu_table.c: no driver for it\n", k->soc);
+      jr_decide(true);
+      jr_end("failed: SoC \"%s\" is not in the core's GPU table", k->soc);
       return false;
    }
    if (!k->gpu->verified)
       dbg("canh bao: %s chua kiem chung (%s)\n", k->gpu->name,
           k->gpu->note ? k->gpu->note : "");
+   /* (The journal from here on for a GPU never verified: kept or let go of now.) */
+   jr_decide(!k->gpu->verified);
+   jr("adapter: %s (%s), Mesa's GPU id %u, GMEM %u KB at 0x%llx, %u MHz, the kernel driver's ABI %s%s",
+      k->gpu->name, k->gpu->devices, k->gpu->gpu_id, k->gpu->gmem_size / 1024,
+      (unsigned long long)k->gpu->gmem_base, k->gpu->max_freq_mhz, k->gpu->kmd->name,
+      k->gpu->verified ? "" : ", not verified on this GPU");
    return true;
+}
+
+/* Megler: what the kernel says of the adapter, for the journal alone (an
+ * unverified GPU): WDDM's version, the segments, the GPU MMU's address bits --
+ * an a3xx's or a4xx's command streams have 32-bit addresses -- and node 0.
+ */
+static void
+jr_adapter(struct fd_kmt *k)
+{
+   if (!jr_on())
+      return;
+   D3DKMT_QUERYADAPTERINFO q = { 0 };
+   D3DKMT_DRIVERVERSION wddm = (D3DKMT_DRIVERVERSION)0;
+   q.hAdapter = k->adapter;
+   q.Type = KMTQAITYPE_DRIVERVERSION;
+   q.pPrivateDriverData = &wddm;
+   q.PrivateDriverDataSize = sizeof(wddm);
+   NTSTATUS st = pD3DKMTQueryAdapterInfo(&q);
+   jr("adapter: WDDM %d.%d (0x%08lx)", (int)wddm / 1000, (int)wddm % 1000 / 100, (unsigned long)st);
+   D3DKMT_SEGMENTSIZEINFO seg = { 0 };
+   q.Type = KMTQAITYPE_GETSEGMENTSIZE;
+   q.pPrivateDriverData = &seg;
+   q.PrivateDriverDataSize = sizeof(seg);
+   st = pD3DKMTQueryAdapterInfo(&q);
+   jr("adapter: segments (0x%08lx): dedicated video %llu MB, dedicated system %llu MB, shared system %llu MB",
+      (unsigned long)st, (unsigned long long)(seg.DedicatedVideoMemorySize >> 20),
+      (unsigned long long)(seg.DedicatedSystemMemorySize >> 20),
+      (unsigned long long)(seg.SharedSystemMemorySize >> 20));
+   D3DKMT_WDDM_2_0_CAPS caps = { 0 };
+   q.Type = KMTQAITYPE_WDDM_2_0_CAPS;
+   q.pPrivateDriverData = &caps;
+   q.PrivateDriverDataSize = sizeof(caps);
+   st = pD3DKMTQueryAdapterInfo(&q);
+   jr("adapter: WDDM 2.0 caps 0x%08x (0x%08lx): GPU MMU %u, IO MMU %u", caps.Value, (unsigned long)st,
+      caps.GpuMmuSupported, caps.IoMmuSupported);
+   D3DKMT_QUERY_GPUMMU_CAPS mmu = { 0 };
+   q.Type = KMTQAITYPE_QUERY_GPUMMU_CAPS;
+   q.pPrivateDriverData = &mmu;
+   q.PrivateDriverDataSize = sizeof(mmu);
+   st = pD3DKMTQueryAdapterInfo(&q);
+   jr("adapter: GPU MMU (0x%08lx): %u address bits, flags 0x%x%s", (unsigned long)st,
+      mmu.Caps.VirtualAddressBitCount, mmu.Caps.Flags.Value,
+      gpu_gen(k) < 5 && mmu.Caps.VirtualAddressBitCount > 32
+         ? " -- more than an a3xx or a4xx can address: its buffers are mapped below 4 GB"
+         : "");
+   D3DKMT_NODEMETADATA md = { 0 };
+   md.NodeOrdinalAndAdapterIndex = 0;
+   q.Type = KMTQAITYPE_NODEMETADATA;
+   q.pPrivateDriverData = &md;
+   q.PrivateDriverDataSize = sizeof(md);
+   st = pD3DKMTQueryAdapterInfo(&q);
+   jr("adapter: node 0 (0x%08lx): engine type %d, \"%ls\"", (unsigned long)st,
+      st ? -1 : (int)md.NodeData.EngineType, st ? L"" : md.NodeData.FriendlyName);
+}
+
+/* Megler: the GPU addresses an a3xx or a4xx can reach: 32 bits (Mesa writes
+ * their command streams' addresses as 32-bit words, and the GPU has no more).
+ * A buffer the kernel mapped above 4 GB would be reached through its address's
+ * low half alone -- another buffer's, or none: a fault in every draw. So their
+ * buffers are mapped below 4 GB (MapGpuVirtualAddress's MaximumAddress); an a5xx
+ * or later is mapped where the kernel likes, as before.
+ */
+static void
+map_range(struct fd_kmt *k, D3DDDI_MAPGPUVIRTUALADDRESS *map)
+{
+   if (gpu_gen(k) < 5)
+      map->MaximumAddress = 0xFFFFFFFFull;
 }
 
 int
@@ -596,6 +939,8 @@ fd_kmt_open(struct fd_kmt **out_kmt)
       return -ENOMEM;
    InitializeCriticalSection(&k->lock);
    k->wait_tls = TlsAlloc();
+   jr("open: the D3DKMT core of Megler's Mesa, built %s %s, pid %lu", __DATE__, __TIME__,
+      (unsigned long)GetCurrentProcessId());
 
    /* Adapter phan cung dau tien (Adreno). */
    D3DKMT_ADAPTERINFO infos[8];
@@ -615,6 +960,10 @@ fd_kmt_open(struct fd_kmt **out_kmt)
       q.pPrivateDriverData = &at;
       q.PrivateDriverDataSize = sizeof(at);
       pD3DKMTQueryAdapterInfo(&q);
+      jr("adapter %lu: handle 0x%x, LUID %08lx:%08lx, render %u, display %u, software %u", (unsigned long)i,
+         infos[i].hAdapter, (unsigned long)infos[i].AdapterLuid.HighPart,
+         (unsigned long)infos[i].AdapterLuid.LowPart, at.RenderSupported, at.DisplaySupported,
+         at.SoftwareDevice);
       if (!k->adapter && !at.SoftwareDevice) {
          k->adapter = infos[i].hAdapter;
       } else {
@@ -630,10 +979,12 @@ fd_kmt_open(struct fd_kmt **out_kmt)
       err("no hardware adapter\n");
       goto fail;
    }
+   jr_adapter(k);
 
    D3DKMT_CREATEDEVICE cd = { 0 };
    cd.hAdapter = k->adapter;
    st = pD3DKMTCreateDevice(&cd);
+   jr("CreateDevice: 0x%08lx, device 0x%x", (unsigned long)st, cd.hDevice);
    if (st) {
       err("CreateDevice failed: 0x%08lx\n", (unsigned long)st);
       goto fail;
@@ -652,6 +1003,8 @@ fd_kmt_open(struct fd_kmt **out_kmt)
       cv.ClientHint = D3DKMT_CLIENTHINT_DX11;
       st = pD3DKMTCreateContextVirtual(&cv);
    }
+   jr("CreateContextVirtual (node %u, %s): 0x%08lx, context 0x%x", cv.NodeOrdinal,
+      cv.ClientHint == D3DKMT_CLIENTHINT_OPENGL ? "OpenGL" : "Direct3D 11", (unsigned long)st, cv.hContext);
    if (st) {
       err("CreateContextVirtual failed: 0x%08lx\n", (unsigned long)st);
       goto fail;
@@ -674,6 +1027,7 @@ fd_kmt_open(struct fd_kmt **out_kmt)
    pq.hDevice = k->device;
    pq.Priority = D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
    st = pD3DKMTCreatePagingQueue(&pq);
+   jr("CreatePagingQueue: 0x%08lx, queue 0x%x", (unsigned long)st, pq.hPagingQueue);
    if (st) {
       err("CreatePagingQueue failed: 0x%08lx\n", (unsigned long)st);
       goto fail;
@@ -688,6 +1042,8 @@ fd_kmt_open(struct fd_kmt **out_kmt)
    so.Info.Type = D3DDDI_MONITORED_FENCE;
    so.Info.MonitoredFence.InitialFenceValue = 0;
    st = pD3DKMTCreateSynchronizationObject2(&so);
+   jr("CreateSynchronizationObject2 (a monitored fence): 0x%08lx, its GPU address 0x%llx", (unsigned long)st,
+      (unsigned long long)so.Info.MonitoredFence.FenceValueGPUVirtualAddress);
    if (st) {
       err("CreateSynchronizationObject2(monitored fence) failed: 0x%08lx\n",
           (unsigned long)st);
@@ -716,6 +1072,13 @@ fd_kmt_open(struct fd_kmt **out_kmt)
       OutputDebugStringA(line);
       st_log_line(line);
    }
+   /* Megler: a GPU never verified runs the core's own command buffers before
+    * Mesa's, or Mesa is not used at all (kmt_selftest).
+    */
+   if (!kmt_selftest(k)) {
+      st = (NTSTATUS)0xC0000001;
+      goto fail;
+   }
    mem_stats_start(k);
    spare_start(k);
    gpu_busy_start(k);
@@ -733,6 +1096,9 @@ fd_kmt_close(struct fd_kmt *k)
 {
    if (!k)
       return;
+   if (jr_on() && k->fence_cpu)
+      jr_end("closed: the device closed; the GPU done through fence %llu of %u submitted",
+             (unsigned long long)*k->fence_cpu, k->seqno);
 
    if (k->gq_thread) {
       SetEvent(k->gq_stop);
@@ -948,6 +1314,9 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    LONG64 c1 = qpc_now();
    tl_alloc_ticks[AS_CREATE] += c1 - c0;
    if (st) {
+      if (jr_on())
+         jr("allocation of %llu bytes, flags 0x%x: CreateAllocation2 FAILED 0x%08lx", (unsigned long long)bytes,
+            kflags, (unsigned long)st);
       return st;
    }
 
@@ -969,6 +1338,8 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    c0 = qpc_now();
    tl_alloc_ticks[AS_RESIDENT] += c0 - c1;
    if (st) {
+      if (jr_on())
+         jr("allocation of %llu bytes: MakeResident FAILED 0x%08lx", (unsigned long long)bytes, (unsigned long)st);
       goto fail_alloc;
    }
 
@@ -977,6 +1348,7 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
    map.hAllocation = ai.hAllocation;
    map.SizeInPages = (D3DGPU_SIZE_T)(bytes / 4096);
    map.Protection.Write = 1;
+   map_range(k, &map);
    *stage = "MapGpuVirtualAddress";
    st = pD3DKMTMapGpuVirtualAddress(&map);
    if (st == STATUS_PENDING) {
@@ -989,6 +1361,16 @@ kmt_bo_create(struct fd_kmt *k, uint64_t bytes, uint32_t kflags,
       }
    }
    tl_alloc_ticks[AS_MAPVA] += qpc_now() - c0;
+   if (!st && gpu_gen(k) < 5 && (map.VirtualAddress >> 32)) {
+      /* (Asked below 4 GB and not given it: a buffer an a3xx or a4xx cannot reach.) */
+      err("MapGpuVirtualAddress gave 0x%llx, above the 4 GB an a%uxx reaches\n",
+          (unsigned long long)map.VirtualAddress, gpu_gen(k));
+      st = (NTSTATUS)0xC0000017;
+   }
+   if (jr_on() && (st || InterlockedIncrement(&jr_nr_bos) <= JR_BOS))
+      jr("allocation of %llu bytes, flags 0x%x, %u bytes of private data: %s 0x%08lx, handle 0x%x, GPU address 0x%llx",
+         (unsigned long long)bytes, kflags, priv_bytes, st ? "FAILED at MapGpuVirtualAddress" : "made,",
+         (unsigned long)st, ai.hAllocation, (unsigned long long)map.VirtualAddress);
    if (st) {
       goto fail_alloc;
    }
@@ -1800,9 +2182,23 @@ fd_kmt_bo_import(struct fd_kmt *k, void *share, int is_nt, uint32_t *out_handle,
    map.hAllocation = h;
    map.SizeInPages = (D3DGPU_SIZE_T)(bytes / 4096);
    map.Protection.Write = 1;
+   map_range(k, &map);
    st = pD3DKMTMapGpuVirtualAddress(&map);
    if (st == STATUS_PENDING)
       st = wait_paging(k, map.PagingFenceValue) ? (NTSTATUS)0xC0000102 : 0;
+   if (!st && gpu_gen(k) < 5 && (map.VirtualAddress >> 32)) {
+      err("import: MapGpuVirtualAddress gave 0x%llx, above the 4 GB an a%uxx reaches\n",
+          (unsigned long long)map.VirtualAddress, gpu_gen(k));
+      st = (NTSTATUS)0xC0000017;
+   }
+   if (jr_on()) {
+      const uint32_t *pw = oi[0].pPrivateDriverData;
+      unsigned nw = oi[0].PrivateDriverDataSize / 4;
+      jr("import of a shared texture: %llu bytes, %u bytes of the kernel driver's private data ([0] 0x%x [4] 0x%x [0xC] 0x%x "
+         "[0xF] 0x%x [0x11] 0x%x): 0x%08lx, GPU address 0x%llx", (unsigned long long)bytes, oi[0].PrivateDriverDataSize,
+         pw && nw > 0 ? pw[0] : 0, pw && nw > 4 ? pw[4] : 0, pw && nw > 0xC ? pw[0xC] : 0, pw && nw > 0xF ? pw[0xF] : 0,
+         pw && nw > 0x11 ? pw[0x11] : 0, (unsigned long)st, (unsigned long long)map.VirtualAddress);
+   }
    if (st) {
       err("import: MapGpuVirtualAddress of %llu bytes failed: 0x%08lx\n", (unsigned long long)bytes, (unsigned long)st);
       goto fail_res;
@@ -2279,6 +2675,9 @@ device_lost_report(struct fd_kmt *k, NTSTATUS why)
    QueryPerformanceCounter(&now);
    QueryPerformanceFrequency(&f);
    err("fence done %llu of %u submitted\n", (unsigned long long)*k->fence_cpu, k->seqno);
+   jr_end("failed: a submit was refused (0x%08lx): the device's execution state %d (3 hung, 6 or 7 a fault), the page "
+          "fault at 0x%llx; the GPU done through fence %llu of %u", (unsigned long)why, (int)device_execution_state(k),
+          (unsigned long long)ds.PageFaultState.FaultedVirtualAddress, (unsigned long long)*k->fence_cpu, k->seqno);
    for (unsigned h = 0; h < 16; h++) {
       unsigned i = (k->hist_pos + h) % 16;
       if (!k->hist[i].seq)
@@ -2336,7 +2735,31 @@ kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
       nr_cmds = 1;
    }
 
+   jr_fences(k);
    EnterCriticalSection(&k->lock);
+
+   /* Megler: the journal's first submits (an unverified GPU): each said, and
+    * the first ones dumped, before the kernel has them.
+    */
+   uint32_t next = k->seqno + 1;
+   bool said = false;
+   if (jr_on()) {
+      if (!jr_first_seq)
+         jr_first_seq = next;
+      said = next < jr_first_seq + JR_SUBMITS;
+   }
+   if (said) {
+      uint32_t n = next - jr_first_seq + 1;
+      bool dumped = n <= JR_DUMPS;
+      if (dumped)
+         jr_dump_submit(k, n, next, cmds, nr_cmds);
+      char where[48] = "";
+      if (dumped)
+         snprintf(where, sizeof(where), "; its command buffers in fdkmt-submit-%u.bin", n);
+      jr("submit %u (fence %u): %u dwords at 0x%llx in %u command(s) (%u piece(s) from Mesa), %u buffers; the GPU done "
+         "through fence %llu%s", n, next, cmds[0].size_dw, (unsigned long long)cmds[0].iova, nr_cmds, nr_all, nr_bos,
+         (unsigned long long)*k->fence_cpu, where);
+   }
 
    if (k->paging_pending && *k->paging_fence < k->paging_pending) {
       /* BO moi chua resident xong: context GPU cho paging fence. */
@@ -2386,6 +2809,10 @@ kmt_submit_i(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
    }
 
    uint32_t seq = ++k->seqno;
+   if (said) {
+      jr("submit %u (fence %u): SubmitCommand 0", seq - jr_first_seq + 1, seq);
+      InterlockedExchange(&jr_live, 1);
+   }
    dump_submit(k, seq, cmds, nr_cmds);
    if (k->gq_thread) {
       if (k->gq_head - k->gq_tail >= 256)
@@ -2488,6 +2915,105 @@ hang_write(FILE *f, uint32_t fence, uint64_t iova, const uint32_t *p, uint32_t d
    fwrite(p, 4, dw, f);
 }
 
+/* An IB2 written after the IB1 that calls it (ib_calls), where the core has a
+ * CPU view of it.
+ */
+struct ib2_out {
+   struct fd_kmt *k;
+   FILE *f;
+   uint32_t seq;
+};
+
+static void
+ib2_write(void *ctx, uint64_t iova, uint32_t dw)
+{
+   struct ib2_out *o = ctx;
+   const uint32_t *q = iova_to_ptr(o->k, iova, dw);
+   if (q)
+      hang_write(o->f, o->seq, iova, q, dw, 2);
+}
+
+/* Megler: the journal's dump of a submit (kmt_submit_i): its IB1s and the
+ * IB2s they call, then the BOs alive ('BOLS', as dump_hang), in
+ * fdkmt-submit-<n>.bin beside the journal -- put on the disk before the submit
+ * goes to the kernel, so that it is there whatever the GPU does with it.
+ * Called holding k->lock.
+ */
+struct membuf {
+   uint8_t *p;
+   size_t len, cap;
+};
+
+static void
+mb_add(struct membuf *b, const void *data, size_t n)
+{
+   if (b->len + n > b->cap) {
+      size_t cap = (b->cap ? b->cap * 2 : 65536) + n;
+      uint8_t *q = realloc(b->p, cap);
+      if (!q)
+         return;
+      b->p = q;
+      b->cap = cap;
+   }
+   memcpy(b->p + b->len, data, n);
+   b->len += n;
+}
+
+static void
+mb_ib(struct membuf *b, uint32_t seq, uint64_t iova, const uint32_t *p,
+      uint32_t dw, uint32_t level)
+{
+   uint32_t hdr[6] = { 0x50444249u, seq, (uint32_t)iova, (uint32_t)(iova >> 32), dw,
+                       level };
+   mb_add(b, hdr, sizeof(hdr));
+   mb_add(b, p, dw * 4u);
+}
+
+struct ib2_mem {
+   struct fd_kmt *k;
+   struct membuf *b;
+   uint32_t seq;
+};
+
+static void
+ib2_mem(void *ctx, uint64_t iova, uint32_t dw)
+{
+   struct ib2_mem *o = ctx;
+   const uint32_t *q = iova_to_ptr(o->k, iova, dw);
+   if (q)
+      mb_ib(o->b, o->seq, iova, q, dw, 2);
+}
+
+static void
+jr_dump_submit(struct fd_kmt *k, uint32_t n, uint32_t seq,
+               const struct fd_kmt_cmd *cmds, uint32_t nr_cmds)
+{
+   char path[MAX_PATH];
+   WCHAR wpath[MAX_PATH];
+   int m = snprintf(path, sizeof(path), "%s\\fdkmt-submit-%u.bin", jr_dir, n);
+   if (m <= 0 || m >= (int)sizeof(path) ||
+       !MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, MAX_PATH))
+      return;
+   struct membuf b = { 0 };
+   struct ib2_mem o = { k, &b, seq };
+   for (uint32_t c = 0; c < nr_cmds; c++) {
+      const uint32_t *p = iova_to_ptr(k, cmds[c].iova, cmds[c].size_dw);
+      if (!p)
+         continue;
+      mb_ib(&b, seq, cmds[c].iova, p, cmds[c].size_dw, 1);
+      ib_calls(gpu_gen(k), p, cmds[c].size_dw, ib2_mem, &o);
+   }
+   uint32_t bh[2] = { 0x534c4f42u, k->nr_bos };
+   mb_add(&b, bh, sizeof(bh));
+   for (unsigned i = 0; i < k->nr_bos; i++) {
+      uint64_t e2[2] = { k->bos[i].iova, k->bos[i].size };
+      mb_add(&b, e2, sizeof(e2));
+   }
+   if (b.p && b.len)
+      jr_put(wpath, b.p, b.len, true);
+   free(b.p);
+}
+
 /* FDKMT_DUMP_SUBMITS=N: ghi IB1 + IB2 cua N submit dau tien vao
  * %TEMP%\fdkmt_sub.bin (cung format voi dump treo). Goi khi giu k->lock.
  */
@@ -2517,23 +3043,8 @@ dump_submit(struct fd_kmt *k, uint32_t seq, const struct fd_kmt_cmd *cmds,
       if (!p)
          continue;
       hang_write(f, seq, cmds[c].iova, p, cmds[c].size_dw, 1);
-      for (uint32_t i = 0; i < cmds[c].size_dw;) {
-         uint32_t hd = p[i];
-         if ((hd >> 28) != 7) {
-            i++;
-            continue;
-         }
-         uint32_t op = (hd >> 16) & 0x7f, cnt = hd & 0x3fff;
-         if ((op == 0x3f || op == 0x37 || op == 0x57) && cnt >= 3 &&
-             i + 3 < cmds[c].size_dw) {
-            uint64_t ib = p[i + 1] | ((uint64_t)p[i + 2] << 32);
-            uint32_t sz = p[i + 3] & 0xfffff;
-            const uint32_t *q = iova_to_ptr(k, ib, sz);
-            if (q)
-               hang_write(f, seq, ib, q, sz, 2);
-         }
-         i += 1 + cnt;
-      }
+      struct ib2_out o = { k, f, seq };
+      ib_calls(gpu_gen(k), p, cmds[c].size_dw, ib2_write, &o);
    }
    fclose(f);
 }
@@ -2578,23 +3089,9 @@ dump_hang(struct fd_kmt *k, uint32_t waiting)
          if (!p)
             continue;
          hang_write(f, k->hist[h].seq, c->iova, p, c->size_dw, 1);
-         /* IB2: CP_INDIRECT_BUFFER(_PFE/_PFD/_CHAIN) = pkt7 op 0x3f/0x37/0x57 */
-         for (uint32_t i = 0; i < c->size_dw;) {
-            uint32_t hd = p[i];
-            if ((hd >> 28) != 7) {
-               i++;
-               continue;
-            }
-            uint32_t op = (hd >> 16) & 0x7f, cnt = hd & 0x3fff;
-            if ((op == 0x3f || op == 0x37 || op == 0x57) && cnt >= 3 && i + 3 < c->size_dw) {
-               uint64_t ib = p[i + 1] | ((uint64_t)p[i + 2] << 32);
-               uint32_t sz = p[i + 3] & 0xfffff;
-               const uint32_t *q = iova_to_ptr(k, ib, sz);
-               if (q)
-                  hang_write(f, k->hist[h].seq, ib, q, sz, 2);
-            }
-            i += 1 + cnt;
-         }
+         /* IB2: CP_INDIRECT_BUFFER(_PFE/_PFD/_CHAIN), type 7 or type 3 (ib_calls) */
+         struct ib2_out o = { k, f, k->hist[h].seq };
+         ib_calls(gpu_gen(k), p, c->size_dw, ib2_write, &o);
       }
       /* Danh sach BO dang song: khoi 'BOLS' { u32 magic, u32 n, n x {u64 iova,
        * u64 size} } - de doi chieu dia chi trong IB voi BO con ton tai.
@@ -2656,10 +3153,15 @@ kmt_fence_wait_i(struct fd_kmt *k, uint32_t fence, uint64_t timeout_ns)
       } else {
          r = WaitForSingleObject(ev, ms);
       }
-      if (r == WAIT_OBJECT_0 || *k->fence_cpu >= fence)
+      if (r == WAIT_OBJECT_0 || *k->fence_cpu >= fence) {
+         jr_fences(k);
          return 0;
+      }
       dbg("fence_wait %u timeout (hien tai %llu)\n", fence,
           (unsigned long long)*k->fence_cpu);
+      if (jr_live)
+         jr("fence %u: not reached in %lu ms; the GPU done through %llu, the device's execution state %d", fence,
+            (unsigned long)ms, (unsigned long long)*k->fence_cpu, device_execution_state(k));
       return -ETIMEDOUT;
    }
 
@@ -2788,7 +3290,144 @@ fd_kmt_submit(struct fd_kmt *k, const struct fd_kmt_cmd *cmds,
 bool
 fd_kmt_fence_signaled(struct fd_kmt *k, uint32_t fence)
 {
-   return *k->fence_cpu >= fence;
+   if (*k->fence_cpu < fence)
+      return false;
+   jr_fences(k);
+   return true;
+}
+
+/* Megler: the core's self-test of a GPU it was never verified on (or any,
+ * FDKMT_SELFTEST=1; none, FDKMT_SELFTEST=0), as fd_kmt_open's last step: LV's
+ * fdkmt_probe in the open itself -- a command buffer of NOPs, then one that has
+ * the command processor write 0xC0FFEE01 into a buffer (CP_MEM_WRITE: a type-7
+ * packet and a 64-bit address on an a5xx, a type-3 one and a 32-bit address on
+ * an a3xx or a4xx), each submitted as Mesa's are and its fence waited for 3 s
+ * at most. A GPU that does not run them is not given Mesa's: the open fails,
+ * EGL's display with it, and Megler draws the app with ANGLE (mesa_load), the
+ * reason in its log ("mesa: fdkmt: self-test ..."). Each step is in the
+ * journal before it is tried, so that a phone that restarts at one of them
+ * says which.
+ */
+static unsigned
+odd_parity(unsigned v)
+{
+   return (~0x6996u >> ((v ^ (v >> 16) ^ (v >> 8) ^ (v >> 4)) & 0xf)) & 1;
+}
+
+static uint32_t
+pkt7(unsigned opcode, unsigned cnt)
+{
+   return 0x70000000u | (cnt & 0x3fff) | (odd_parity(cnt) << 15) | ((opcode & 0x7f) << 16) |
+          (odd_parity(opcode) << 23);
+}
+
+static uint32_t
+pkt3(unsigned opcode, unsigned cnt)
+{
+   return 0xc0000000u | ((cnt - 1) << 16) | ((opcode & 0xff) << 8);
+}
+
+#define SELFTEST_MAGIC 0xC0FFEE01u
+
+static bool
+selftest_run(struct fd_kmt *k, const char *what, uint32_t cmd_h, uint64_t cmd_va, unsigned dwords,
+             uint32_t data_h)
+{
+   struct fd_kmt_cmd c = { 0 };
+   struct fd_kmt_bo_ref refs[2] = { { 0 } };
+   uint32_t fence = 0;
+   c.iova = cmd_va;
+   c.size_dw = dwords;
+   c.handle = cmd_h;
+   refs[0].handle = cmd_h;
+   refs[0].flags = FD_KMT_PREP_READ;
+   refs[1].handle = data_h;
+   refs[1].flags = FD_KMT_PREP_WRITE;
+   jr("self-test: %s, %u dwords at 0x%llx: submitting", what, dwords, (unsigned long long)cmd_va);
+   LONG64 t0 = qpc_now();
+   int r = kmt_submit_i(k, &c, 1, refs, 2, &fence);
+   if (r) {
+      err("self-test: %s: the kernel refused the submit (%d): Mesa is not used on this GPU\n", what, r);
+      jr_end("failed: the self-test: %s was refused (%d)", what, r);
+      return false;
+   }
+   r = kmt_fence_wait_i(k, fence, 3000000000ull);
+   LARGE_INTEGER f;
+   QueryPerformanceFrequency(&f);
+   double ms = (qpc_now() - t0) * 1000.0 / f.QuadPart;
+   if (r) {
+      err("self-test: %s: its fence %u not reached in %.0f ms (the device's execution state %d): the GPU did not run "
+          "it, and Mesa is not used on this GPU\n", what, fence, ms, device_execution_state(k));
+      jr_end("failed: the self-test: %s did not finish in %.0f ms (fence %u; the GPU done through %llu; the device's "
+             "execution state %d)", what, ms, fence, (unsigned long long)*k->fence_cpu, device_execution_state(k));
+      return false;
+   }
+   jr("self-test: %s: done in %.1f ms (fence %u)", what, ms, fence);
+   return true;
+}
+
+static bool
+kmt_selftest(struct fd_kmt *k)
+{
+   const char *e = getenv("FDKMT_SELFTEST");
+   bool on = e && *e ? *e != '0' : !k->gpu->verified;
+   if (!on)
+      return true;
+   unsigned gen = gpu_gen(k);
+   uint32_t cmd_h = 0, data_h = 0;
+   uint64_t cmd_va = 0, data_va = 0;
+   void *cmd_p = NULL, *data_p = NULL;
+   bool ok = false;
+   jr("self-test: the core's own command buffers first, as packets of an a%uxx", gen);
+   if (kmt_bo_alloc_i(k, 65536, 0, &cmd_h, &cmd_va) || kmt_bo_alloc_i(k, 4096, 0, &data_h, &data_va) ||
+       kmt_bo_map_i(k, cmd_h, &cmd_p) || kmt_bo_map_i(k, data_h, &data_p) || !cmd_p || !data_p) {
+      err("self-test: its buffers could not be made: Mesa is not used on this GPU\n");
+      jr_end("failed: the self-test's buffers could not be made");
+      goto out;
+   }
+   volatile uint32_t *c = cmd_p, *d = data_p;
+   unsigned n = 0;
+   /* NOPs alone: the safest submit there is. */
+   for (n = 0; n < 4; n++)
+      c[n] = gen >= 5 ? pkt7(0x10 /* CP_NOP */, 0) : 0x80000000u /* type 2 */;
+   MemoryBarrier();
+   if (!selftest_run(k, gen >= 5 ? "4 NOPs (type 7)" : "4 NOPs (type 2)", cmd_h, cmd_va, n, data_h))
+      goto out;
+   n = 0;
+   d[0] = 0;
+   if (gen >= 5) {
+      c[n++] = pkt7(0x3d /* CP_MEM_WRITE */, 3);
+      c[n++] = (uint32_t)data_va;
+      c[n++] = (uint32_t)(data_va >> 32);
+      c[n++] = SELFTEST_MAGIC;
+      while (n & 3)
+         c[n++] = pkt7(0x10, 0);
+   } else {
+      c[n++] = pkt3(0x3d /* CP_MEM_WRITE */, 2);
+      c[n++] = (uint32_t)data_va;
+      c[n++] = SELFTEST_MAGIC;
+      while (n & 3)
+         c[n++] = 0x80000000u;
+   }
+   MemoryBarrier();
+   if (!selftest_run(k, gen >= 5 ? "CP_MEM_WRITE (type 7)" : "CP_MEM_WRITE (type 3)", cmd_h, cmd_va, n, data_h))
+      goto out;
+   if (d[0] != SELFTEST_MAGIC) {
+      err("self-test: the GPU ran CP_MEM_WRITE, but its buffer at 0x%llx holds 0x%08x, not 0x%08x: Mesa is not used on "
+          "this GPU\n", (unsigned long long)data_va, d[0], SELFTEST_MAGIC);
+      jr_end("failed: the self-test: CP_MEM_WRITE left 0x%08x at 0x%llx, not 0x%08x", d[0],
+             (unsigned long long)data_va, SELFTEST_MAGIC);
+      goto out;
+   }
+   jr("self-test: passed: the GPU ran the core's command buffers and wrote 0x%08x where they said; Mesa's own next",
+      SELFTEST_MAGIC);
+   ok = true;
+out:
+   if (data_h)
+      kmt_bo_free_i(k, data_h);
+   if (cmd_h)
+      kmt_bo_free_i(k, cmd_h);
+   return ok;
 }
 
 /* FDKMT_WAIT_STACKS=1: gom fd_kmt_fence_wait theo chuoi goi (toi da

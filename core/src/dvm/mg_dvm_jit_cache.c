@@ -39,6 +39,7 @@
  * else the file had that runs since have not been without for eight writes, up to a size (8 MB of the framework's, 6 of
  * an app's). The flag no-jit-cache neither reads nor writes them.
  */
+#include "../artvm/mg_artvm.h"
 #include "mg_dvm_internal.h"
 #include "../mg_core.h"
 
@@ -175,6 +176,13 @@ static u64 image_identity(u64 h)
     h = fnv64(h, pe + 24 + 64, 4);                     /* CheckSum */
     return h;
 }
+#elif defined(__APPLE__)
+/* The Mach-O image the core is (Megler on iOS): its LC_UUID, which each build's link makes anew (mg_host_module_stamp). */
+static u64 image_identity(u64 h)
+{
+    u32 stamp = 0;
+    return mg_host_module_stamp((mg_addr)image_identity, &stamp) ? fnv64_u32(h, stamp) : 0;
+}
 #elif defined(__GNUC__)
 /*
  * The ELF the core is (the tests' program, the desktop's megler-core.so): its GNU build ID, which the linker makes of its
@@ -306,6 +314,7 @@ static bool cache_on(void)
 
 void mg_dvm_jit_cache_dirs(const char *framework, const char *app)
 {
+    MG_ART_ROUTE_VOID(((void)framework, (void)app));
     mg_lock_acquire(&g_cache_lock);
     free(g_dirs[0]);
     free(g_dirs[1]);
@@ -1081,6 +1090,7 @@ void mg_dvm_jit_cache_first_frame(u64 ns)
 
 void mg_dvm_jit_cache_dirs(const char *framework, const char *app)
 {
+    MG_ART_ROUTE_VOID(((void)framework, (void)app));
     (void)framework;
     (void)app;
 }

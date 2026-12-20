@@ -12,7 +12,7 @@
 package android.net.wifi;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
-public final class ScanResult implements android.os.Parcelable {
+public class ScanResult implements android.os.Parcelable {
     public static final int BAND_24_GHZ_END_FREQ_MHZ = 2484;
     public static final int BAND_24_GHZ_FIRST_CH_NUM = 1;
     public static final int BAND_24_GHZ_LAST_CH_NUM = 14;
