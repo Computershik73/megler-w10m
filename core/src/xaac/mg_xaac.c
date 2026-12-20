@@ -12,11 +12,13 @@
 #include "ixheaacd_aac_config.h"
 #include "impd_apicmd_standards.h"
 #include "impd_drc_config_params.h"
+#include "impd_drc_error_codes.h"
 
 IA_ERRORCODE ixheaacd_dec_api(pVOID p_ia_module_obj, WORD32 i_cmd, WORD32 i_idx, pVOID pv_value);
 IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_module_obj, WORD32 i_cmd, WORD32 i_idx, pVOID pv_value);
 
 #define DRC_BUF 16384 /* the DRC decoder's input and output: 4096 samples of two channels, as Android gives it */
+#define DRC_FIRST (512u << 10) /* the DRC decoder's memory for its stream, tried first where nothing says better (config_drc) */
 #define MAX_ALLOCS 24
 
 /* Blocks of memory had for libxaac, each with its size as allocated (to be had again by the decoder made at a flush). */
@@ -43,6 +45,8 @@ struct mg_xaac {
     size_t pcm_cap;
     bool initialized, config_flush;    /* C2SoftXaacDec's mIsCodecInitialized, mIsCodecConfigFlushRequired */
     bool drc_present;                  /* mMpegDDRCPresent */
+    UWORD32 drc_used;                  /* the bytes of the DRC decoder's memory for its stream that it used (config_drc_made) */
+    UWORD32 drc_fit;                   /* and what it is given of them, fitted to what it used (config_drc); 0 not known yet */
     i32 rate, channels, wordsize, object_type;
     i32 last_frames;                   /* the newest frame's length, for the silence of one that failed */
     i64 units, failed;
@@ -244,8 +248,38 @@ static void init_drc_settings(mg_xaac *x, const mg_xaac_drc *d)
     (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_EFFECT_TYPE, &v);
 }
 
-/* configMPEGDDrc: the DRC decoder set up for the stream the decoder found, fed the stream's DRC and loudness configuration. */
-static void config_drc_made(mg_xaac *x)
+/*
+ * The stream's loudness information and DRC configuration, as the decoder found them in its configuration extensions
+ * (USAC's: libxaac has them for no other stream). False where there is none for the DRC decoder to take.
+ */
+static bool drc_payloads(mg_xaac *x, WORD32 sizes[2][16], void *ptrs[2][16], WORD32 *num_config_ext, WORD32 *num_elements)
+{
+    WORD32 i;
+    bool any = false;
+    memset(sizes, 0, sizeof(WORD32[2][16]));
+    memset(ptrs, 0, sizeof(void *[2][16]));
+    *num_config_ext = *num_elements = 0;
+    if (fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_BUF_SIZES, &sizes[0][0])) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_PTR, ptrs)) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_ELE, num_elements)) ||
+        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_CONFIG_EXT, num_config_ext)))
+        return false;
+    for (i = 0; i < *num_config_ext && i < 16; i++)
+        if (sizes[0][i] > 0 && sizes[0][i] <= DRC_BUF && ptrs[0][i]) any = true;
+    for (i = 0; i < *num_elements && i < 16; i++)
+        if (sizes[1][i] > 0 && sizes[1][i] <= DRC_BUF && ptrs[1][i]) any = true;
+    return any;
+}
+
+/*
+ * configMPEGDDrc: the DRC decoder set up for the stream the decoder found, fed the stream's DRC and loudness configuration.
+ * Only where the stream has some (drc_payloads): the DRC decoder's memory was made for every stream before, AAC's too,
+ * and given back at once (config_drc) -- an allocation of 17.9 MB at each start, for nothing. `stream_mem`: the bytes of
+ * its memory for what it sets up for the stream (IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM; 0 libxaac's estimate of the
+ * most). False where that was too little for the stream (libxaac says so before it uses any past it): else drc_present
+ * says whether it is set up, and drc_used how much of stream_mem it used.
+ */
+static bool config_drc_made(mg_xaac *x, UWORD32 stream_mem)
 {
     WORD32 v = 0, i, num_elements = 0, num_config_ext = 0, fmt = 1, sizes[2][16];
     UWORD32 sbr_mode = 0, size = 0;
@@ -255,35 +289,30 @@ static void config_drc_made(mg_xaac *x)
     free_list(&x->drc_mem);
     x->drc_in = x->drc_out = NULL;
     x->drc_present = false;
+    if (!drc_payloads(x, sizes, ptrs, &num_config_ext, &num_elements)) return true;
+    /* (More channels than the DRC decoder is built for, MG_XAAC_DRC_CHANNELS, it refuses, non-fatally: no DRC then.) */
     if (fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_SAMP_FREQ, &x->rate)) ||
-        fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &x->channels)) ||
+        drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &x->channels) != IA_NO_ERROR ||
         fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_PCM_WDSZ, &x->wordsize)))
-        return;
+        return true;
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_EFFECT_TYPE, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_EFFECT_TYPE, &v);
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_TARGET_LOUDNESS, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_TARGET_LOUDNESS, &v);
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_LOUD_NORM, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_LOUD_NORM, &v);
     (void)dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_SBR_MODE, &sbr_mode);
-    if (fatal(drc(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->drc_mem, size, 4))) return;
-    if (fatal(drc(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p)) || fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return;
+    (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM, &stream_mem);
+    if (fatal(drc(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->drc_mem, size, 4))) return true;
+    if (fatal(drc(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p)) || fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return true;
     /* initMPEGDDDrc: its two blocks of memory, and the input and output buffers. */
     for (i = 0; i < 2; i++) {
         WORD32 msize = 0, align = 0, type = 0;
         if (fatal(drc(x, IA_API_CMD_GET_MEM_INFO_SIZE, i, &msize)) || fatal(drc(x, IA_API_CMD_GET_MEM_INFO_ALIGNMENT, i, &align)) ||
             fatal(drc(x, IA_API_CMD_GET_MEM_INFO_TYPE, i, &type)) || msize < 0 || align < 0 || !(p = xalloc(x, &x->drc_mem, (u32)msize, (u32)align)) ||
             fatal(drc(x, IA_API_CMD_SET_MEM_PTR, i, p)))
-            return;
+            return true;
     }
-    if (!(x->drc_in = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 2, x->drc_in))) return;
-    if (!(x->drc_out = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 3, x->drc_out))) return;
-    /* The stream's loudness information and DRC configuration, as the decoder found them in its configuration extensions. */
-    memset(sizes, 0, sizeof(sizes));
-    memset(ptrs, 0, sizeof(ptrs));
-    if (fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_BUF_SIZES, &sizes[0][0])) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_EXT_ELE_PTR, &ptrs)) ||
-        fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_SET_BUFF_PTR, NULL)) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_ELE, &num_elements)) ||
-        fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_ENHAACPLUS_DEC_CONFIG_NUM_CONFIG_EXT, &num_config_ext)))
-        return;
+    if (!(x->drc_in = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 2, x->drc_in))) return true;
+    if (!(x->drc_out = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 3, x->drc_out))) return true;
+    if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_SET_BUFF_PTR, NULL))) return true;
     for (i = 0; i < num_config_ext && i < 16; i++) {
         if (sizes[0][i] <= 0 || sizes[0][i] > DRC_BUF || !ptrs[0][i]) continue;
         memcpy(x->drc_in, ptrs[0][i], (size_t)sizes[0][i]);
@@ -300,25 +329,93 @@ static void config_drc_made(mg_xaac *x)
     }
     if (any) {
         WORD32 frame = sbr_mode == 0 ? 4096 : sbr_mode == 1 ? 2048 : sbr_mode == 3 ? 4096 : 1024, present = 1, out_channels = 0;
+        IA_ERRORCODE e;
         (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_FRAME_SIZE, &frame);
         (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_INT_PRESENT, &present);
-        if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_CPY_IN_BSF_BUFF, NULL)) || fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_PROCESS, NULL))) {
+        e = drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_CPY_IN_BSF_BUFF, NULL);
+        if (!fatal(e)) e = drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_PROCESS, NULL);
+        if (e == (IA_ERRORCODE)IA_DRC_DEC_API_FATAL_MEM_ALLOC) return false;
+        if (fatal(e)) {
             mg_warn("xaac: the stream's MPEG-D DRC configuration was not taken: its sound goes on without it");
-            return;
+            return true;
         }
         (void)drc(x, IA_API_CMD_GET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS, &out_channels);
+        (void)drc(x, IA_API_CMD_GET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_USED, &x->drc_used);
         x->drc_present = true;
     }
+    return true;
+}
+
+/* For the tests: the DRC decoder's memory for its stream as libxaac estimates the most, not fitted; and what is tried first. */
+static bool g_drc_unfitted;
+static UWORD32 g_drc_first;
+
+void mg_xaac_test_drc_fit(bool on, u32 first)
+{
+    g_drc_unfitted = !on;
+    g_drc_first = first;
 }
 
 /*
+ * What the newest DRC decoder of the process was fitted to: a new decoder's first try. An app's xHE-AAC streams come from
+ * one encoder with the same DRC configuration (Facebook made five decoders in its first minute on 0.1.0.942), and with it
+ * the first try fits at once, and no block bigger than the fitted one is had. (Read and written by decoders of different
+ * threads unguarded: any value is as good a first try as another, a short one is said so by libxaac and tried again.)
+ */
+static volatile UWORD32 g_drc_hint;
+
+/*
+ * The DRC decoder's memory fitted to its stream. libxaac reserves for the most a stream's DRC could need: 2 x 3.4 MB on
+ * ARM, most of it interpolation buffers for three DRC sets of 15 gain elements (50.8 KB each) and an EQ set (0.96 MB),
+ * of an 11.1 MB DRC decoder -- and a stereo xHE-AAC stream with one DRC set uses 66 KB of it. Tried first with what this
+ * decoder's stream used before (a flush makes it again with the same configuration), else what the newest DRC decoder of
+ * the process was fitted to (g_drc_hint), else DRC_FIRST; where that is too little, DRC_FIRST, then libxaac's estimate;
+ * and where the stream used less than it was given, made again with what it used, which the same configuration uses
+ * again to the byte (libxaac carves it in the same order, and checks each carving against the memory's end,
+ * IMPD_MG_MEM_FITS, so that a miscount fails rather than writes past it). On ARM the DRC decoder of xhe.mgau
+ * (core/tests/app/data/assets) went from 11,379 KB to 4,810 KB so, and its xHE-AAC decoder from 24,176 KB to 17,607 KB.
+ *
  * And the DRC decoder's memory given back where the stream has no DRC of its own to apply (or its configuration was not
- * taken): 17.9 MB, for nothing -- decode calls the DRC decoder only where drc_present says so, and a configuration that
- * finds DRC later (a new header) makes the memory again here.
+ * taken) -- decode calls the DRC decoder only where drc_present says so, and a configuration that finds DRC later (a new
+ * header) makes the memory again here.
  */
 static void config_drc(mg_xaac *x)
 {
-    config_drc_made(x);
+    UWORD32 tries[3], want = 0, api = 0;
+    void *before = NULL;
+    bool fits = false;
+    int n = 0, k;
+    /*
+     * Each try on the DRC decoder's API object as it was before the first: INIT_PROCESS adds to fields of its own (the
+     * delays of a parametric DRC and of an EQ), and a second try would start where the first left them. Without a copy of
+     * it, one try with libxaac's estimate, as before the fitting.
+     */
+    if (!g_drc_unfitted && !fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &api)) && (before = mg_try_alloc(api))) {
+        memcpy(before, x->drc, api);
+        if (x->drc_fit) tries[n++] = x->drc_fit;
+        else if (g_drc_first) tries[n++] = g_drc_first; /* (the tests': short, it goes to the estimate) */
+        else if (g_drc_hint) tries[n++] = g_drc_hint;
+        if (!g_drc_first && (!n || tries[0] < DRC_FIRST)) tries[n++] = DRC_FIRST;
+    }
+    tries[n++] = 0; /* libxaac's estimate */
+    for (k = 0; k < n && !fits; k++) {
+        if (k) memcpy(x->drc, before, api);
+        fits = config_drc_made(x, want = tries[k]);
+    }
+    if (!fits) {
+        mg_warn("xaac: the stream's MPEG-D DRC needs more memory than libxaac's estimate: its sound goes on without it");
+    } else if (x->drc_present && before) {
+        g_drc_hint = x->drc_fit = x->drc_used ? x->drc_used : 4; /* (0 would ask for libxaac's estimate) */
+        if (x->drc_fit != want) {
+            memcpy(x->drc, before, api);
+            if (!config_drc_made(x, x->drc_fit)) {
+                mg_warn("xaac: the stream's MPEG-D DRC did not fit in what it used (%u bytes): made with libxaac's estimate", (unsigned)x->drc_fit);
+                memcpy(x->drc, before, api);
+                (void)config_drc_made(x, 0);
+            }
+        }
+    }
+    free(before);
     if (!x->drc_present) {
         free_list(&x->drc_mem);
         x->drc_in = x->drc_out = NULL;
@@ -586,6 +683,8 @@ void mg_xaac_flush(mg_xaac *x)
 }
 
 u32 mg_xaac_memory_kb(const mg_xaac *x) { return x ? blocks_kb(&x->mem) + blocks_kb(&x->drc_mem) : 0; }
+
+u32 mg_xaac_drc_memory_kb(const mg_xaac *x) { return x ? blocks_kb(&x->drc_mem) : 0; }
 
 bool mg_xaac_test_widen(mg_xaac *x) { return x && x->asc && !x->dead && x->max_channels && widen(x, "the test asked"); }
 

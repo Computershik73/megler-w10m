@@ -148,6 +148,12 @@
 # (BiP, MangaDex and Magnit: copied there from where they were downloaded;
 # those missing are said and left out).
 #
+# The arm, arm64 and win builds run libxaac's decoder in the core on its own
+# (mg_tests --xaac, core/tests/mg_codec_tests.c): xHE-AAC with MPEG-D DRC and
+# AAC stereo, mono and 5.1 from core/tests/app/data/assets, the PCM the same to
+# the bit with the DRC decoder's memory fitted to the stream and as libxaac
+# estimates it, and that memory.
+#
 # The arm and arm64 builds run a Unity "game" through the Unity driver in a
 # process of its own (mg_tests --unity, unity-test.apk of
 # tools/build-guest.sh): the loader, the engine and a library that System.load
@@ -477,6 +483,9 @@ if [ "$MODE" = arm ]; then
     # Bundles of split APKs, unpacked as the shell unpacks them.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $WB/scratch-bundles && $Q --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles'; s=\$?; rm -rf $WB/scratch-bundles; exit \$s"
+    # libxaac's decoder on its own: the streams of the data app (xHE-AAC with DRC, AAC stereo, mono, 5.1).
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "$Q --xaac '$WROOT/core/tests/app/data/assets'"
     # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own).
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
@@ -813,6 +822,8 @@ elif [ "$MODE" = arm64 ]; then
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/arm64-v8a/unity-test.apk), through megler_run"
     step "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity; s=\$?; rm -rf $WB/scratch-unity; exit \$s"
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "qemu-aarch64 $WB/mg_tests --xaac '$WROOT/core/tests/app/data/assets'"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with arm64-v8a's natives"
       note "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"
@@ -1145,6 +1156,9 @@ PY
     fi
     job codec "" "the shell's decoders over Media Foundation"
     step "rm -rf $(q "$OUT/scratch-codec") && $(q "$T" --codec-windows "$(w "$ROOT/core/tests/app/data/assets")" "$(w "$OUT/scratch-codec")" ${SPEED[@]+"${SPEED[@]}"})"
+    # libxaac's decoder on its own, as on ARM.
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "$(q "$T" --xaac "$(w "$ROOT/core/tests/app/data/assets")")"
     # Bundles of split APKs, unpacked as the shell unpacks them: the test app's and the real ones in build/bundles.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $(q "$OUT/scratch-bundles") && $(q "$T" --bundles "$(w "$ROOT/build/guest/java")" "$(w "$OUT/scratch-bundles")" "$(w "$ROOT/build/bundles")"); s=\$?; rm -rf $(q "$OUT/scratch-bundles"); exit \$s"

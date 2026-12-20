@@ -111,6 +111,10 @@
  *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
  *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
+ *   mg_tests --xaac <streams dir>
+ *       libxaac's decoder in the core on the streams there (core/tests/app/data/assets), on its own (mg_codec_tests.h,
+ *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono and 5.1, the PCM the same to the bit with the
+ *       DRC decoder's memory fitted to the stream and as libxaac estimates it, and that memory
  *   mg_tests --bundles <test apps dir> <scratch dir> [real bundles dir]
  *       bundles of split APKs (.apks, .xapk, .apkm) unpacked as the shell unpacks them, and the APK report of what comes out
  *       (mg_bundle_tests.c): the test app `splits` in the folder of the test apps (build/guest/java), and the real bundles
@@ -2410,6 +2414,11 @@ int main(int argc, char **argv)
         printf("%s: %u bytes\n", argv[3], (unsigned)size);
         megler_free(bytes);
         return 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "--xaac")) {
+        int checks = 0, failed = mg_codec_xaac_run(argv[2], NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
     }
     if (argc >= 4 && !strcmp(argv[1], "--bundles")) {
         /* The scratch folder is the data folder too: a bundle's expansion files go into the app's storage under it. */
