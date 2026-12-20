@@ -246,6 +246,11 @@ std::atomic<bool> gHeadless{false}, gRelaunch{false}, gEnding{false};
 /// Each time the last connection goes, a number: the end waits LINGER_MS for none to come in its place.
 std::atomic<int> gGeneration{0};
 constexpr int LINGER_MS = 3000;
+/// A process that took a channel's request (megler.Ipc: Google Play services' own, serving apps' processes) is kept this long
+/// after its last connection went -- Windows suspends it meanwhile, and wakes it for the next app that asks -- so that the
+/// next app's start does not wait for their process's cold start (some ten seconds on the HP Elite x3).
+constexpr int IPC_LINGER_MS = 10 * 60000;
+std::atomic<bool> gServedIpc{false};
 Clock::time_point gHeadlessAt;
 std::function<void()> gCoreStarter;
 std::once_flag gCoreOnce;
@@ -298,14 +303,17 @@ void finishIn(const std::shared_ptr<Incoming>& in, const std::string& why) {
     }
     if (!last || !gHeadless.load()) return;
     const int generation = ++gGeneration;
-    std::thread([generation] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(LINGER_MS));
+    // (Kept longer where it serves channels -- but not when its user asked to have it shown: that start waits for this end.)
+    const int linger = gServedIpc.load() && !gRelaunch.load() ? IPC_LINGER_MS : LINGER_MS;
+    if (linger != LINGER_MS) shellLog::write(format("play service: no connection is left; this process serves channels and is kept %d min for the next", linger / 60000));
+    std::thread([generation, linger] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(linger));
         bool none;
         {
             std::lock_guard<std::mutex> lock(gInMutex);
             none = gIn.empty();
         }
-        if (none && gGeneration.load() == generation) endProcess(format("no connection is left, %.1f s after the last went", LINGER_MS / 1000.0));
+        if (none && gGeneration.load() == generation) endProcess(format("no connection is left, %.1f s after the last went", linger / 1000.0));
     }).detach();
 }
 
@@ -367,6 +375,7 @@ std::string startHeadless(const std::string& request) {
 /// A request: handed to the app that runs here, or the app started for it. Empty when it is taken; else why not.
 std::string takeRequest(const std::string& request) {
     if (!requestKnown(request)) return "no request of a kind known: " + request;
+    if (isIpcRequest(request)) gServedIpc = true;
     std::lock_guard<std::mutex> lock(gStartMutex);
     if (gEnding.load()) return "this process is ending";
     const session::State state = session::snapshot().state;
