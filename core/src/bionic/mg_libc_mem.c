@@ -1172,6 +1172,13 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
 #define G_MAP_ANONYMOUS 0x20
 #define G_MAP_FAILED ((void *)(mg_addr)-1)
 
+/* Whether a copy-on-write view of the runtime's was made (region.cow): the faults to look for one (fix_fault_kind). */
+static volatile i32 g_cow_views;
+/* The tests' copy-on-write views of any code's private file mappings, not the runtime's alone (mg_mmap_set_cow_any). */
+static volatile i32 g_cow_any;
+
+void mg_mmap_set_cow_any(int on) { g_cow_any = on ? 1 : 0; }
+
 typedef struct region {
     u8 *base;
     size_t size;
@@ -1210,6 +1217,12 @@ typedef struct region {
     volatile i32 *view_users;
     /* Anonymous memory, all of it (no file was mapped into it): what madvise may give back. */
     bool anon;
+    /*
+     * A private view of a file the runtime's code mapped (mmap, "the Java runtime's own"): copy-on-write, read-only on the
+     * host until a page is written, which `cow_write` allows (the access the app last gave it): the write's fault makes that
+     * page a copy of its own (fix_fault_kind).
+     */
+    bool cow, cow_write;
     /* Some page of it was mapped or made accessible (mmap's or mprotect's protection not PROT_NONE): see hint_followed. */
     bool opened;
     /* Which pages madvise gave back and nothing has touched since, a bit each (gone_mark); NULL until the first. */
@@ -2264,7 +2277,7 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next)
-        if (r->view && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
+        if (r->view && !r->cow && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
             (size_t)r->live_pages * MG_PAGE == size && !strcmp(r->path, path))
             break;
     if (r) {
@@ -2740,6 +2753,49 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             }
         }
     }
+    if (!addr && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) && !(prot & G_PROT_EXEC)) {
+        /*
+         * (Where no address is asked for: ART maps its boot image at the address it was made for, which a view cannot be
+         * put at -- "Failed to mmap at expected address", the image left out, under qemu.)
+         *
+         * Private, of a regular file, made by the Java runtime's own code (a runtime library, ld/mg_ld.h): a copy-on-write
+         * view of the file (mg_fd_file_map_cow), not a copy. ART maps an app's DEX files straight from its APK where they
+         * are stored (ZipEntry::MapDirectlyFromFile: PROT_READ | PROT_WRITE, MAP_PRIVATE, then read-only once opened),
+         * and the boot class path's and the framework's, each whole: a copy of each was the process's memory --
+         * Facebook's base.apk 186 MB and GmsCore.apk 119 MB of it under ART on 0.1.0.939 (Megler's own runtime views
+         * them). The same addresses, none of the memory but for a page written: the host keeps it read-only and a write
+         * the app's access allows makes that page a copy of its own (cow, fix_fault_kind).
+         */
+        const mg_addr site = mg_bionic_syscall_site();
+        const mg_lib *maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+        if ((maker && mg_ld_lib_is_runtime(maker)) || g_cow_any) {
+            void *base = NULL;
+            size_t mapped = 0;
+            const int was = *mg_errno_ptr();
+            p = (u8 *)mg_fd_file_map_cow(fd, offset, len, &base, &mapped);
+            if (!p) mg_set_errno(was);
+            if (p) {
+                r = (region *)mg_alloc(sizeof(*r));
+                r->base = p;
+                r->size = size;
+                r->view = base;
+                r->view_size = mapped;
+                r->cow = true;
+                r->cow_write = (prot & G_PROT_WRITE) != 0;
+                g_cow_views = 1;
+                region_maker(r, caller);
+                r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+                region_mark(r, 0, size, true);
+                region_name(r, fd, offset, prot, flags);
+                mg_lock_acquire(&g_region_lock);
+                region_link(r);
+                mg_lock_release(&g_region_lock);
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a copy-on-write view of the file", addr, (unsigned)len, prot, (unsigned)flags,
+                         fd, (void *)p);
+                return p;
+            }
+        }
+    }
     if (!(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) == G_PROT_READ) {
         /* Private and read-only, of a file of the host's own (a font of Windows's): a view of the file as well (see the top), the one there is where one has its bytes. */
         void *base = NULL;
@@ -2749,23 +2805,6 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             return p;
         }
         p = (u8 *)mg_fd_host_file_map(fd, offset, len, &base, &mapped);
-        /*
-         * Or one the Java runtime's own code maps (a runtime library, ld/mg_ld.h): ART maps an app's DEX files straight from
-         * its APK where they are stored, and the boot class path's and the framework's, each whole, private and read-only --
-         * a copy of each here, Facebook's 22 alone 164 MB of the 489 MB of copies its process held under ART on 0.1.0.938
-         * (Megler's own runtime views them). A view of the file where it is a regular file opened read-only: the same
-         * addresses, none of the memory. ART never makes such a mapping writable (DexFile::EnableWrite is its host tool
-         * hiddenapi's alone), and a view is never made so (mprotect refuses it).
-         */
-        if (!p) {
-            const mg_addr site = mg_bionic_syscall_site();
-            const mg_lib *maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-            if (maker && mg_ld_lib_is_runtime(maker)) {
-                const int was = *mg_errno_ptr();
-                p = (u8 *)mg_fd_file_map(fd, offset, len, &base, &mapped);
-                if (!p) mg_set_errno(was);
-            }
-        }
         if (p) {
             r = (region *)mg_alloc(sizeof(*r));
             r->base = p;
@@ -3687,6 +3726,22 @@ static int g_mprotect(void *addr, size_t len, int prot)
         mg_lock_acquire(&g_region_lock);
         r = region_of(p);
         view = r && r->view;
+        /*
+         * A copy-on-write view of the runtime's (region.cow): read-only on the host, whatever is asked, a page written made a
+         * copy at the write's fault (fix_fault_kind) where the access the app last gave allows it.
+         */
+        if (r && r->cow) {
+            const int host = (prot & 7) ? MG_PROT_R : MG_PROT_NONE;
+            const size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
+            r->cow_write = (prot & G_PROT_WRITE) != 0;
+            noaccess_mark(r, off, n, !(prot & 7));
+            mg_lock_release(&g_region_lock);
+            if (prot & G_PROT_EXEC) {
+                mg_set_errno(GE_ACCES);
+                return -1;
+            }
+            return mg_mem_protect(p, size, host) ? 0 : (mg_set_errno(GE_ACCES), -1);
+        }
         /* (Pages madvise gave back are the app's to say the access of again: committed below if given some, zero.) */
         if (r) {
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
@@ -3875,11 +3930,12 @@ bool mg_mmap_wx_page(mg_addr address)
  * thread repaired meanwhile; a page of the app's this layer left decommitted, healed; a page written and run by turns,
  * flipped (or made writable and executable at once again). The exception line of run/mg_cpu.c says them apart.
  */
-static volatile i32 g_fixed_back, g_fixed_race, g_fixed_heal, g_fixed_wx, g_fixed_lazy;
+static volatile i32 g_fixed_back, g_fixed_race, g_fixed_heal, g_fixed_wx, g_fixed_lazy, g_fixed_cow;
 
 void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy)
 {
-    if (lazy) *lazy = (u32)g_fixed_lazy;
+    /* (And the pages of copy-on-write views made copies as written: region.cow.) */
+    if (lazy) *lazy = (u32)g_fixed_lazy + (u32)g_fixed_cow;
     if (back) *back = (u32)g_fixed_back;
     if (race) *race = (u32)g_fixed_race;
     if (heal) *heal = (u32)g_fixed_heal;
@@ -3903,6 +3959,22 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
     region *r;
     bool wx, rwx, back = false;
     u8 *page = (u8 *)MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE);
+    if (!exec && g_cow_views) {
+        /*
+         * A page of a copy-on-write view the app may write (region.cow): made a copy of its own now, and the write goes on.
+         * Any fault there that is not a run is a write -- the view is readable wherever the app may read it, no-access where
+         * it may not (then cow_write is off) -- and a host that cannot tell a write from a read (Linux on ARM) says read.
+         */
+        bool cow;
+        mg_lock_acquire(&g_region_lock);
+        r = region_of((const void *)address);
+        cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
+        mg_lock_release(&g_region_lock);
+        if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            mg_atomic_add(&g_fixed_cow, 1);
+            return true;
+        }
+    }
     if (g_gone) {
         /* A page madvise gave back, touched: committed again, zero, with the others given back of its 64 KB. */
         mg_lock_acquire(&g_region_lock);

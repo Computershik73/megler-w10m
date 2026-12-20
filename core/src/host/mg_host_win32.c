@@ -4379,6 +4379,41 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
 }
 
 /*
+ * A private view of a file, read-only as it is mapped and copy-on-write where a page is asked writable later
+ * (mg_mem_protect, copy_view): the file's section made PAGE_WRITECOPY, its view read-only -- Windows charges a view
+ * mapped copy-on-write its whole size at once, a read-only one nothing -- and known among the copy views. MAP_PRIVATE's
+ * mapping of a file as Linux has it: the file's pages until written, a page written the process's own.
+ */
+void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    const u64 aligned = offset & ~(u64)0xFFFF;
+    const size_t delta = (size_t)(offset - aligned);
+    const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
+    HANDLE m;
+    PVOID v = NULL;
+    SIZE_T view_size = size + delta;
+    LARGE_INTEGER at;
+    if (!f || !size || !nt_map_view()) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_WRITECOPY, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_WRITECOPY, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    at.QuadPart = (LONGLONG)aligned;
+    /* (2: ViewUnmap; at the top of what is free on a 32-bit host, as the app's other views: view_high.) */
+    if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 2, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!v) return NULL;
+    view_hold_dup(v, f->h);
+    copy_view_note(v, true);
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+/*
  * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
  * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
  * once by the system call under MapViewOfFile, which takes a base. Another thread may take some of it in between: then again.)

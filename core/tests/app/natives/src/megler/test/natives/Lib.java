@@ -125,6 +125,8 @@ public class Lib {
 
     /* A layout n levels deep, each measured by native code that calls back here for the next (pingPong), with three Java calls between; deepest run at the bottom. */
     static native int pingPong(int n);
+    /* What a level of pingPong took of the thread's stack, the last time it went down: native frame, bridge and Java's three. */
+    static native int levelBytes();
     static Runnable deepest;
     static int down(int n) {
         if (n > 0) return measure(n);

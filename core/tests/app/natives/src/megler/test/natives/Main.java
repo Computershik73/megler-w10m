@@ -607,12 +607,20 @@ public class Main extends Activity {
                 try { got[0] = Lib.down(150); } catch (Throwable e) { failed[0] = e; }
             }, "deep-layout");
             t.start();
-            atBottom.await();
+            /* (Not waited for where the thread could not go so deep: what stopped it is said, and the step fails.) */
+            while (!atBottom.await(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (!t.isAlive()) {
+                    Lib.deepest = null;
+                    detail = "the thread ended at depth " + got[0] + ": " + failed[0];
+                    return false;
+                }
+            }
             System.gc();
             collected.countDown();
             t.join();
             Lib.deepest = null;
-            detail = "depth " + got[0] + (failed[0] != null ? " " + failed[0] : "");
+            detail = "depth " + got[0] + ", " + Lib.levelBytes() + " bytes of stack a level" + (failed[0] != null ? " " + failed[0] : "");
+            Log.i("NativesTest", "deep-callbacks: " + detail);
             return got[0] == 150 && failed[0] == null;
         });
         step("art-dexfile", () -> {
