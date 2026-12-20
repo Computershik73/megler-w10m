@@ -341,7 +341,11 @@ public final class MediaCodec {
                 o.frame = f; o.pts = mInfo[0];
                 int w = (int) mInfo[1], h = (int) mInfo[2];
                 o.size = Math.max(1, w * h * 3 / 2);
-                if (w != mOutW || h != mOutH || mFormatPendingFirst) { mOutW = w; mOutH = h; mOutputFormat = videoFormat(w, h); changed = true; }
+                if (w != mOutW || h != mOutH || mFormatPendingFirst) {
+                    // (Said: the size the app learns from the format, its crop the whole picture -- how a player sizes its view.)
+                    if (w != mOutW || h != mOutH) meglerSay("its output format now " + w + "x" + h + " (crop 0,0 to " + (w - 1) + "," + (h - 1) + "), from " + mOutW + "x" + mOutH);
+                    mOutW = w; mOutH = h; mOutputFormat = videoFormat(w, h); changed = true;
+                }
             } else {
                 byte[] p = megler.MediaCodecNative.nextPcm(mNative, mInfo);
                 if (p == null) return;
