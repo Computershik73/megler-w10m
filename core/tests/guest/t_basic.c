@@ -5634,7 +5634,8 @@ int t_proc_dir(void)
 /*
  * Threads' stacks as each thread finds its own (bionic/mg_pthread.c: on 32-bit ARM a stack of the threads' stacks' region,
  * region_main): `n` threads of `want` bytes of stack (0: the default), each reading its stack with pthread_getattr_np, as
- * ART and a collector read it, and finding its own locals in it and the size it asked for; `seen` (the host's, may be 0)
+ * ART and a collector read it, and finding its own locals in it and at least `expect` bytes (what it asked for, or the
+ * cap on a native thread's stack, mg_pthread.c); `seen` (the host's, may be 0)
  * told the bounds and a local's address on the thread, for its own look; and, `deep_kb` not 0, that many frames of a
  * kilobyte each written on the way down. The stacks' bases and sizes into los and sizes (may be 0). How many threads did
  * not find all of it so; a negative number where one could not be started. Each thread waits for all of them to have
@@ -5650,7 +5651,7 @@ void pthread_exit(void *) __attribute__((noreturn));
 typedef int (*t_stack_seen_fn)(void *lo, size_t size, void *sp);
 
 typedef struct t_stack_job {
-    size_t want;
+    size_t want, expect;
     int deep_kb, ok, depth, n;
     t_stack_seen_fn seen;
     void *lo;
@@ -5682,7 +5683,7 @@ static void *stack_job_run(void *p)
     }
     j->lo = lo;
     j->size = size;
-    j->ok = lo && (char *)&here > (char *)lo && (char *)&here < (char *)lo + size && size >= j->want && (!j->seen || j->seen(lo, size, (void *)&here));
+    j->ok = lo && (char *)&here > (char *)lo && (char *)&here < (char *)lo + size && size >= j->expect && (!j->seen || j->seen(lo, size, (void *)&here));
     if (j->deep_kb) j->depth = stack_down(j->deep_kb);
     __sync_fetch_and_add(&g_stack_looked, 1);
     {
@@ -5692,7 +5693,7 @@ static void *stack_job_run(void *p)
     return 0;
 }
 
-int t_stack_threads(int n, size_t want, int deep_kb, t_stack_seen_fn seen, void **los, size_t *sizes)
+int t_stack_threads(int n, size_t want, size_t expect, int deep_kb, t_stack_seen_fn seen, void **los, size_t *sizes)
 {
     pthread_t t[64];
     t_stack_job *j;
@@ -5705,6 +5706,7 @@ int t_stack_threads(int n, size_t want, int deep_kb, t_stack_seen_fn seen, void 
     for (i = 0; i < n; i++) {
         j[i].n = n;
         j[i].want = want;
+        j[i].expect = expect;
         j[i].deep_kb = deep_kb;
         j[i].seen = seen;
         pthread_attr_init(&a);
