@@ -632,9 +632,15 @@ u32 mg_big_count(u64 *bytes)
 /* A grain of a stack after its first; the first holds the stack's grains (1 to SR_MOST / SR_GRAIN), a free one 0. */
 #define SR_ON 0xFFu
 
-/* On the phone (and Windows RT), and in the 32-bit ARM tests under qemu, which run every guest thread so; elsewhere none. */
-#if MG_ARCH_ARM32 && (MG_HOST_WINDOWS || (defined(__linux__) && !defined(MG_HOST_ANDROID)))
-#define SR_DEFAULT_MB 256
+/*
+ * Off on the phone until a placement is found that leaves the large stretches larger: on 0.1.0.943 Facebook's largest free
+ * stretch with the region fell to 5 MB and it died at 3.4 minutes (malloc found no room), without it the largest stayed at
+ * 16 to 30 MB and it lived 4.75 (the flag stack-region turns it on, 256 MB). On in the 32-bit ARM tests under qemu, which
+ * so run every guest thread on it; elsewhere none.
+ */
+#define SR_FLAG_MB 256
+#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS && defined(__linux__) && !defined(MG_HOST_ANDROID)
+#define SR_DEFAULT_MB SR_FLAG_MB
 #else
 #define SR_DEFAULT_MB 0
 #endif
