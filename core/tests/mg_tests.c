@@ -9253,6 +9253,87 @@ static void test_xaac_short_of_memory(void)
     CHECK(refused >= 3 && made >= 1);
 }
 
+/* A codec host whose decoders are never had (a Windows without one): AAC is libxaac's then (mg_java_media.c, audio_open). */
+static MEGLER_CB bool no_codec_supports(void *user, int kind)
+{
+    (void)user;
+    (void)kind;
+    return true;
+}
+
+static MEGLER_CB void *no_codec_open(void *user, int kind, const megler_codec_format *format)
+{
+    (void)user;
+    (void)kind;
+    (void)format;
+    return NULL;
+}
+
+/*
+ * libxaac's decoder that could not be made again at a flush (memory short): dead, nothing of it kept, and every later call
+ * safe. Until 0.1.0.941 the flush kept `made` from the decoder before, the close told the half-made one its input was over,
+ * and libxaac wrote through null (Facebook on 940: "could not be made again at a flush", then a fault in mg_xaac_close
+ * under mg_mcodec_destroy). Each of the new decoder's allocations fails once in turn; the codec behind MediaCodec says it
+ * has failed (mg_mcodec_failed: the app's MediaCodec goes to its error state) and is destroyed without a fault.
+ */
+static void test_xaac_flush_short_of_memory(void)
+{
+    static const u8 asc[] = { 0x12, 0x10 }; /* AAC LC, 44100 Hz, two channels */
+    static const u8 unit[] = { 0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C }; /* any bytes: a dead decoder must not look at them */
+    const u8 *csd[3] = { asc, NULL, NULL };
+    const size_t csd_size[3] = { sizeof(asc), 0, 0 };
+    megler_codec_host host;
+    mg_mcodec *c;
+    i64 info[3];
+    size_t bytes = 0;
+    int k, dead = 0, again = 0;
+    say("libxaac's decoder made again at a flush, its memory refused at each of its allocations in turn");
+    for (k = 1; k <= 16; k++) {
+        mg_xaac *x = mg_xaac_open(asc, sizeof(asc), NULL);
+        i32 frames = -1;
+        CHECK(x != NULL);
+        if (!x) return;
+        CHECK(!mg_xaac_dead(x));
+        mg_xaac_test_fail_alloc(k);
+        mg_xaac_flush(x);
+        mg_xaac_test_fail_alloc(0);
+        if (mg_xaac_dead(x)) {
+            dead++;
+            CHECK(mg_xaac_decode(x, unit, sizeof(unit), &frames) == NULL && frames == 0);
+            mg_xaac_flush(x);
+            CHECK(mg_xaac_dead(x));
+            CHECK(mg_xaac_decode(x, unit, sizeof(unit), &frames) == NULL && frames == 0);
+        } else {
+            again++;
+        }
+        mg_xaac_close(x);
+    }
+    say("  %d flushes left the decoder dead, %d made it again", dead, again);
+    CHECK(dead >= 3 && again >= 1);
+
+    say("the codec behind MediaCodec whose AAC decoder could not be made again at a flush");
+    memset(&host, 0, sizeof(host));
+    host.supports = no_codec_supports;
+    host.open = no_codec_open;
+    mg_java_media_set_host(&host);
+    c = mg_mcodec_create("audio/mp4a-latm");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(mg_mcodec_configure(c, 0, 0, 44100, 2, csd, csd_size));
+        CHECK(!mg_mcodec_failed(c));
+        mg_xaac_test_fail_alloc(2);
+        mg_mcodec_flush(c);
+        mg_xaac_test_fail_alloc(0);
+        CHECK(mg_mcodec_failed(c));
+        mg_mcodec_decode(c, unit, sizeof(unit), 0, 0);
+        CHECK(mg_mcodec_next_pcm(c, info, &bytes) == NULL);
+        mg_mcodec_flush(c);
+        CHECK(mg_mcodec_failed(c));
+        mg_mcodec_destroy(c);
+    }
+    mg_java_media_set_host(NULL);
+}
+
 static void test_input(void)
 {
     enum { TAPS = 60000 };
@@ -14651,6 +14732,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
+    GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
