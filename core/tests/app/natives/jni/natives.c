@@ -1462,9 +1462,23 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_manyArgs(JNIEnv *env, jclass
  * of a native layout's size, holding a string of its own that only this frame refers to while Java runs below it
  * (where the collector runs: Lib.deepest). A million more when the string is not what it was after.
  */
+/* The stack pointer at the first level of pingPong and at its last: what a level of it takes (Lib.levelBytes). */
+static uintptr_t g_ping_first_sp, g_ping_last_sp;
+static int g_ping_first_n;
+
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_levelBytes(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return g_ping_first_n > 1 && g_ping_first_sp > g_ping_last_sp ? (jint)((g_ping_first_sp - g_ping_last_sp) / (uintptr_t)(g_ping_first_n - 1)) : -1;
+}
+
 JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_pingPong(JNIEnv *env, jclass cls, jint n)
 {
     volatile char frame[384];
+    const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    if (n > g_ping_first_n || !g_ping_first_n) g_ping_first_n = n, g_ping_first_sp = sp;
+    if (n == 1) g_ping_last_sp = sp;
     char want[32];
     const char *got;
     jmethodID down = (*env)->GetStaticMethodID(env, cls, "down", "(I)I");
