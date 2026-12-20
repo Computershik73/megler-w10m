@@ -1762,6 +1762,8 @@ static void count(volatile i32 *sum, u64 bytes)
 
 void mg_dvm_gc_native(i64 bytes)
 {
+    /* (ART's collector, when ART runs the app: mg_artvm_native_allocation.) */
+    MG_ART_ROUTE_VOID(mg_artvm_native_allocation(bytes));
     /* Only what grows counts toward the next collection; what is freed is freed. */
     if (bytes > 0) count(&g_native_since, (u64)bytes);
 }
@@ -3410,7 +3412,9 @@ static void reference_work(void)
 
 void mg_dvm_gc_run_finalization(void)
 {
-    u64 until = mg_time_monotonic_ns() + 10000000000ull;
+    u64 until;
+    MG_ART_ROUTE_VOID(mg_artvm_run_finalization());
+    until = mg_time_monotonic_ns() + 10000000000ull;
     mg_lock_acquire(&g_final_lock);
     while ((g_nto_finalize || g_finalizing) && mg_time_monotonic_ns() < until) mg_cond_wait_ns(&g_final_cond, &g_final_lock, 100000000ull);
     mg_lock_release(&g_final_lock);
@@ -3434,9 +3438,16 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out);
 bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
 {
     jmp_buf registers;
-    const mg_addr outer = t_own_from;
-    const u8 was = mg_dvm_doing_self(DVM_DOING_GC);
+    mg_addr outer;
+    u8 was;
     bool ok;
+    /* ART's collector, when ART runs the app (mg_artvm_gc): Megler's own does not run then. */
+    if (mg_artvm_routed()) {
+        if (out) memset(out, 0, sizeof(*out));
+        return mg_artvm_gc(reason);
+    }
+    outer = t_own_from;
+    was = mg_dvm_doing_self(DVM_DOING_GC);
     /* (Its callers' registers onto its frame: the collector's own stack is scanned from here up, t_own_from.) */
     if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
     ok = gc_here(reason, out);

@@ -139,6 +139,10 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer);
 void mg_artvm_gc_totals(u64 *collections, u64 *ns);
+/* ART's collector asked for what Megler's natives want (dvm/mg_dvm_gc.c routes here): a collection, finalization, native memory made. */
+bool mg_artvm_gc(const char *reason);
+void mg_artvm_run_finalization(void);
+void mg_artvm_native_allocation(i64 bytes);
 bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap);
 mg_jobj *mg_artvm_pending(void);
 void mg_artvm_clear_pending(void);
