@@ -2,9 +2,9 @@
 //
 // A SwapChainPanel the app's frames are shown in (player/WindowHost.h), with
 // a transparent layer over it that takes the touches. The frames arrive
-// upside down, so the panel carries a ScaleTransform of -1 in y; the touch
-// layer is not transformed, which makes a touch's position what the user
-// sees: y down from the top of the picture, as megler_touch wants it.
+// upside down. Xbox flips them in the GPU copy and centres the panel in
+// XAML. Elsewhere the panel carries a ScaleTransform of -1 in y.
+// The touch layer always measures y down from the top of the picture.
 //
 // The surface the app draws to is the panel's size in pixels, capped so the
 // longer side is at most the Render Size setting (1280 by default): a phone
@@ -57,6 +57,8 @@
 #include <winrt/Windows.Devices.Input.h>
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Gaming.Input.h>
+#include <winrt/Windows.System.Threading.h>
 #include <winrt/Windows.UI.Text.Core.h>
 
 #include <cmath>
@@ -162,6 +164,7 @@ public:
         if (const auto entry = Library::instance().find(id_)) {
             title_ = entry->title();
             java_ = entry->report.engine == "java";
+            gamepadMode_ = entry->report.declaresGamepad;
             // How the app asks to be held until it says so itself (its manifest's, as the report reduces it): a game lying down
             // whatever it says, as games always were here; an app as the phone is held. The app's own wish, once its activity
             // is up, comes through orientationWanted.
@@ -176,9 +179,11 @@ public:
 
     ~PlayerScreen() override {
         unwireWindowTouches();
+        stopGamepad();
         if (keyToken_) {
             try {
-                Window::Current().CoreWindow().KeyDown(keyToken_);
+                auto core = Window::Current().CoreWindow();
+                core.KeyDown(keyToken_);
             } catch (...) {
             }
         }
@@ -225,6 +230,8 @@ public:
         const session::State state = session::snapshot().state;
         backLeaves_ = false;
         if (state == session::State::running) {
+            // Windows can also report B as Back. In gamepad mode it belongs to Android as BUTTON_B.
+            if (padActive_) return true;
             // (Back in the settings goes back within them first: from the app's App Permissions to them.)
             if (settingsShown_) {
                 if (!settings_ || !settings_->back()) showSettings(false);
@@ -248,7 +255,7 @@ public:
         if (state == session::State::starting || (state == session::State::idle && !started_)) return true;
         // An app's own package has nothing but the app (shell/AppPackage.h): once it has ended, Back leaves.
         if (appPackage::isSingleApp()) {
-            Application::Current().Exit();
+            closeMegler();
             return true;
         }
         return false;
@@ -261,11 +268,19 @@ public:
         root.Background(brush(rgb(0x000000)));
 
         panel_ = SwapChainPanel();
-        // Row 0 of what the app renders is the bottom of its picture.
-        Media::ScaleTransform flip;
-        flip.ScaleY(-1);
-        panel_.RenderTransform(flip);
-        panel_.RenderTransformOrigin(Point{0.5f, 0.5f});
+        // Row 0 of the app's texture is the bottom. On Xbox the host flips it before presenting.
+        if (platform::isXbox()) {
+            panel_.HorizontalAlignment(HorizontalAlignment::Center);
+            panel_.VerticalAlignment(VerticalAlignment::Center);
+            panel_.SizeChanged([](auto&&, SizeChangedEventArgs const& e) {
+                if (auto window = session::window()) window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            });
+        } else {
+            Media::ScaleTransform flip;
+            flip.ScaleY(-1);
+            panel_.RenderTransform(flip);
+            panel_.RenderTransformOrigin(Point{0.5f, 0.5f});
+        }
         root.Children().Append(panel_);
 
         // Over the panel, untransformed: touches in what the user sees.
@@ -290,7 +305,7 @@ public:
         busyText_.TextAlignment(TextAlignment::Center);
         add(busy, busyText_);
         closeWhileBusy_ = button(text(i18n::t("player.closeMegler"), font::subheadline, weightSemibold(), p.label),
-                                 [] { Application::Current().Exit(); }, ButtonKind::pill, i18n::t("player.closeMegler"));
+                                 [] { closeMegler(); }, ButtonKind::pill, i18n::t("player.closeMegler"));
         closeWhileBusy_.Background(brush(p.card));
         closeWhileBusy_.Padding(ThicknessHelper::FromLengths(20, 9, 20, 9));
         closeWhileBusy_.HorizontalAlignment(HorizontalAlignment::Center);
@@ -305,7 +320,10 @@ public:
         root.Children().Append(buildEndPanel());
 
         root.SizeChanged([this](auto&&, SizeChangedEventArgs const& e) {
-            if (auto window = session::window()) window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            if (auto window = session::window()) {
+                if (platform::isXbox()) layoutXboxPanel(e.NewSize(), window->surfaceWidth(), window->surfaceHeight());
+                else window->setPanelSize(e.NewSize().Width, e.NewSize().Height);
+            }
             // The display turned (the window's shape with it): the surface follows at once, not after the next poll, as
             // nothing drags a phone's window. A PC's window being resized settles first (refresh).
             const bool turned = (e.NewSize().Width > e.NewSize().Height) != (windowW_ > windowH_);
@@ -318,9 +336,23 @@ public:
 
     void appeared() override {
         attachKeyboard();
+        if (platform::isXbox() && !padTimer_) {
+            padTimer_ = DispatcherTimer();
+            padTimer_.Interval(std::chrono::milliseconds(16));
+            const auto alive = weak_from_this();
+            padTimer_.Tick([alive](auto&&, auto&&) {
+                if (auto page = alive.lock()) static_cast<PlayerScreen*>(page.get())->pollGamepad();
+            });
+            padTimer_.Start();
+        }
         if (!keyToken_) {
             try {
-                keyToken_ = Window::Current().CoreWindow().KeyDown([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                auto core = Window::Current().CoreWindow();
+                keyToken_ = core.KeyDown([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
+                    if (padActive_ && isGamepadKey(e.VirtualKey())) {
+                        e.Handled(true);
+                        return;
+                    }
                     if (e.VirtualKey() == winrt::Windows::System::VirtualKey::Enter && keyboardWanted_ && editFocused_) {
                         // (Unless the same Enter came as a line feed in the text a moment ago: see editTextUpdating.)
                         keyboardNote("an Enter key");
@@ -347,7 +379,7 @@ public:
         if (!keyUpToken_) {
             try {
                 keyUpToken_ = Window::Current().CoreWindow().KeyUp([this](auto&&, winrt::Windows::UI::Core::KeyEventArgs const& e) {
-                    if (keyToApp(e, false)) e.Handled(true);
+                    if ((padActive_ && isGamepadKey(e.VirtualKey())) || keyToApp(e, false)) e.Handled(true);
                 });
             } catch (const hresult_error&) {
             }
@@ -355,10 +387,15 @@ public:
     }
 
     void disappeared() override {
+        stopGamepad();
         if (mediaControls_) mediaControls::stop(), mediaControls_ = false;
         if (inputDevices_) inputDevices::stop(), inputDevices_ = false;
         releaseAllTouches();
         detachKeyboard();
+        const auto state = session::snapshot().state;
+        if (platform::isXbox() && (state == session::State::exited || state == session::State::failed)) {
+            if (auto window = session::window()) window->detachPanel();
+        }
         // A start that failed left nothing running: the next Play may try again.
         session::forget();
     }
@@ -372,13 +409,19 @@ public:
             busyText_.Text(hs(i18n::t("player.starting", {{"app", title_}})));
         }
         const auto window = session::window();
+        if (window && platform::isXbox()) {
+            // Native renderers may acquire a surface of a different aspect ratio.
+            layoutXboxPanel({float(host_.ActualWidth()), float(host_.ActualHeight())}, window->surfaceWidth(), window->surfaceHeight());
+        }
         const uint32_t frames = window ? window->presented() : 0, pictures = window ? window->pictures() : 0;
         // The busy overlay first: nothing after it here (the system's media controls, the display's questions) may keep it up.
         showBusy(snap, pictures, "at the player's poll");
         sayNoPicture(snap, window.get());
         measureFrameRate(frames);
+        if (window && running_ && !snap.stopRequested && platform::isXbox()) window->retryPanelPresent();
 
         const bool ended = snap.state == session::State::exited || snap.state == session::State::failed;
+        if (ended && window && platform::isXbox()) window->detachPanel();
         // A Java app's sound goes on in the background only while the system media controls stand for it. (Windows' media
         // controls may refuse: the app plays on without them, and the rest of this poll is done all the same.)
         try {
@@ -394,14 +437,14 @@ public:
             if (ended) mediaControls_ = false;
         }
         // The keyboard, the mouse and the game controllers, as Android's input devices, while the app runs.
-        if (running_ && !inputDevices_) inputDevices::start(), inputDevices_ = true;
+        if (running_ && !inputDevices_ && !platform::isXbox()) inputDevices::start(), inputDevices_ = true;
         if (ended && inputDevices_) inputDevices::stop(), inputDevices_ = false;
         if (started_ && (snap.state == session::State::starting || running_)) followWindow(false);
         if (ended && settingsShown_) showSettings(false);
         if (ended && menuShown_) showMenu(false);
         if (settingsShown_ && settings_) settings_->refresh();
         if (ended && exitWhenEnded_) {
-            Application::Current().Exit();
+            closeMegler();
             return;
         }
         if (ended && !endShown_) showEnd(snap);
@@ -508,6 +551,16 @@ private:
         if (portraitOnly(want) && width > height) return {float(height * height / width), float(height)};
         if (landscapeOnly(want) && height > width) return {float(width), float(width * width / height)};
         return {float(width), float(height)};
+    }
+
+    /// Size the Xbox panel to the same rectangle that the touch layer uses.
+    /// XAML centres it in the window, leaving only the buffer-to-DIP scale in DXGI.
+    winrt::Windows::Foundation::Size layoutXboxPanel(winrt::Windows::Foundation::Size area, int contentWidth, int contentHeight) {
+        const auto rect = WindowHost::letterbox(area.Width, area.Height, float(contentWidth), float(contentHeight));
+        if (rect.width <= 0 || rect.height <= 0) return area;
+        if (panel_.Width() != rect.width) panel_.Width(rect.width);
+        if (panel_.Height() != rect.height) panel_.Height(rect.height);
+        return {rect.width, rect.height};
     }
 
     /// Android's rotation of the display now (Surface.ROTATION_*): quarter turns of the picture from the screen's natural way
@@ -708,13 +761,24 @@ private:
         surfaceH_ = surfaceHeight;
         surfaceDpi_ = density;
         rotation_ = rotation;
-        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation)) {
+        winrt::Windows::Foundation::Size displayPanel{float(panelWidth), float(panelHeight)};
+        if (platform::isXbox()) displayPanel = layoutXboxPanel(displayPanel, surfaceWidth, surfaceHeight);
+        bool initialPad = false;
+        if (platform::isXbox()) {
+            try {
+                initialPad = bool(readGamepad());
+            } catch (const hresult_error& e) {
+                shellLog::write("player: Xbox gamepad at startup: " + narrow(e.message()));
+            }
+        }
+        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation, initialPad)) {
             failBeforeStart(i18n::t("player.alreadyRan"));
             return;
         }
+        padButtons_ = initialPad ? MEGLER_PAD_CONNECTED : 0;
         playAt_ = std::chrono::steady_clock::now();
         if (auto window = session::window()) {
-            window->setPanelSize(float(panelWidth), float(panelHeight));
+            window->setPanelSize(displayPanel.Width, displayPanel.Height);
             // The busy overlay goes as soon as the app's first picture has come: the window says so from the thread the picture
             // came on, and this posts it to the UI thread ahead of everything else waiting there (the poll would see it within
             // 250 ms, but only when nothing else holds the UI thread up).
@@ -782,6 +846,18 @@ private:
         const auto window = session::window();
         if (!window) return;
         showBusy(session::snapshot(), window->pictures(), "at once, on the window's word");
+        if (platform::isXbox() && window->firstPicture().way == WindowHost::Way::gpu) {
+            using winrt::Windows::System::Threading::ThreadPoolTimer;
+            const std::weak_ptr<WindowHost> pending = window;
+            try {
+                // A static screen may never call Present again to collect another sample.
+                ThreadPoolTimer::CreateTimer([pending](auto&&) {
+                    if (auto active = pending.lock()) active->logXboxStartupStats();
+                }, std::chrono::milliseconds(300));
+            } catch (const hresult_error& e) {
+                shellLog::write("player: could not schedule Xbox startup frame statistics: " + narrow(e.message()));
+            }
+        }
     }
 
     /// No picture of the app's on the screen 10 s after Play, and again at 60 s, while it starts or runs: where the window
@@ -835,6 +911,16 @@ private:
         add(column, menuStatus_);
         auto resume = primaryButton(i18n::t("player.resume"), glyphs::play, [this] { showMenu(false); });
         add(column, resume);
+        if (platform::isXbox()) {
+            auto inputMode = primaryButton("Switch input mode", glyphs::settings, [this] {
+                gamepadMode_ = !gamepadMode_;
+                gamepadModeOverride_ = true;
+                showMenu(false);
+                pollGamepad();
+            }, p.fill);
+            inputMode.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
+            add(column, inputMode);
+        }
         // An app's own package: its own settings, and its folders (SettingsScreen.cpp).
         if (appPackage::isSingleApp()) {
             auto settings = primaryButton(i18n::t("tab.settings"), glyphs::settings, [this] { showSettings(true); }, p.fill);
@@ -844,7 +930,7 @@ private:
         auto quitButton = primaryButton(i18n::t("player.quit"), glyphs::close, [this] { quit(); }, p.fill);
         quitButton.Margin(ThicknessHelper::FromLengths(0, 10, 0, 0));
         add(column, quitButton);
-        auto hint = text(i18n::t("player.menuHint"), font::caption,
+        auto hint = text(platform::isXbox() ? std::string("Press View + Menu to open this menu.") : i18n::t("player.menuHint"), font::caption,
                          weightNormal(), p.tertiaryLabel);
         hint.TextAlignment(TextAlignment::Center);
         hint.Margin(ThicknessHelper::FromLengths(0, 14, 0, 0));
@@ -868,6 +954,7 @@ private:
             if (keyboardWanted_ || keyboardUp_) putKeyboardAway(true);
         }
         setVisible(menuOverlay_, show);
+        if (show) setGamepadActive(false);
         shellLog::write(show ? "player: menu opened" : "player: menu closed");
     }
 
@@ -922,6 +1009,13 @@ private:
         shellLog::write(show ? "player: settings opened" : "player: settings closed");
     }
 
+    static void closeMegler() {
+        if (platform::isXbox()) {
+            if (auto current = session::window()) current->detachPanel();
+        }
+        Application::Current().Exit();
+    }
+
     void quit() {
         showMenu(false);
         stopAsked_ = std::chrono::steady_clock::now();
@@ -954,7 +1048,7 @@ private:
         endNote_.TextAlignment(TextAlignment::Center);
         endNote_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 16));
         add(column, endNote_);
-        endPrimary_ = primaryButton(i18n::t("player.closeMegler"), glyphs::close, [] { Application::Current().Exit(); });
+        endPrimary_ = primaryButton(i18n::t("player.closeMegler"), glyphs::close, [] { closeMegler(); });
         add(column, endPrimary_);
         // The log says more than a dialog can; the library and the other
         // tabs stay usable, only Play is gone until Megler is opened again.
@@ -1692,10 +1786,122 @@ private:
         session::keyboardHeight(pixels);
     }
 
+    static bool isGamepadKey(winrt::Windows::System::VirtualKey key) {
+        using winrt::Windows::System::VirtualKey;
+        return key >= VirtualKey::GamepadA && key <= VirtualKey::GamepadRightThumbstickLeft;
+    }
+
+    winrt::Windows::Gaming::Input::Gamepad readGamepad() {
+        using winrt::Windows::Gaming::Input::Gamepad;
+        const auto pads = Gamepad::Gamepads();
+        for (const auto& pad : pads) {
+            if (pad == gamepad_) return gamepad_;
+        }
+        gamepad_ = pads.Size() ? pads.GetAt(0) : Gamepad{nullptr};
+        return gamepad_;
+    }
+
+    void setGamepadActive(bool active) {
+        if (padActive_ == active) return;
+        padActive_ = active;
+        if (active) releaseAllTouches();
+        if (platform::deviceFamily() == "Windows.Xbox") {
+            using winrt::Windows::UI::Xaml::Application;
+            using winrt::Windows::UI::Xaml::ApplicationRequiresPointerMode;
+            try {
+                Application::Current().RequiresPointerMode(active ? ApplicationRequiresPointerMode::WhenRequested
+                                                                   : ApplicationRequiresPointerMode::Auto);
+            } catch (const hresult_error& e) {
+                shellLog::write("player: Xbox mouse mode: " + narrow(e.message()));
+            }
+            auto core = Window::Current().CoreWindow();
+            try {
+                if (active) {
+                    savedCursor_ = core.PointerCursor();
+                    core.PointerCursor(nullptr);
+                    cursorHidden_ = true;
+                } else if (cursorHidden_) {
+                    core.PointerCursor(savedCursor_);
+                    cursorHidden_ = false;
+                    savedCursor_ = nullptr;
+                }
+            } catch (const hresult_error&) {
+                // Touch forwarding is also gated below if the Xbox cannot change the cursor.
+            }
+        }
+    }
+
+    void sendGamepad(unsigned buttons, const std::array<float, 6>& axes) {
+        if (padButtons_ == buttons && padAxes_ == axes) return;
+        padButtons_ = buttons;
+        padAxes_ = axes;
+        session::gamepad(buttons, axes);
+    }
+
+    static float stickAxis(double value) {
+        constexpr double deadZone = 0.12;
+        const double magnitude = std::abs(value);
+        if (magnitude <= deadZone) return 0;
+        const double scaled = (magnitude - deadZone) / (1 - deadZone);
+        return static_cast<float>(std::copysign(std::round(scaled * 1000) / 1000, value));
+    }
+
+    void pollGamepad() {
+        if (!platform::isXbox()) return;
+        try {
+            const auto pad = readGamepad();
+            if (!running_ || !session::inputForeground() || !pad) {
+                setGamepadActive(false);
+                if (running_) sendGamepad(pad ? MEGLER_PAD_CONNECTED : 0, {});
+                chordHeld_ = false;
+                return;
+            }
+            const auto reading = pad.GetCurrentReading();
+            // Windows.Gaming.Input uses the public Megler button layout for these 14 buttons.
+            unsigned buttons = static_cast<unsigned>(reading.Buttons) & (MEGLER_PAD_CONNECTED - 1);
+            constexpr unsigned chord = MEGLER_PAD_VIEW | MEGLER_PAD_MENU;
+            if ((buttons & chord) == chord && !chordHeld_) {
+                chordHeld_ = true;
+                if (!busyUp_ && !settingsShown_) showMenu(!menuShown_);
+            }
+            if (!(buttons & chord)) chordHeld_ = false;
+            if (chordHeld_) buttons &= ~chord;
+
+            if (!gamepadModeOverride_ && session::gamepadRequested()) gamepadMode_ = true;
+            const bool active = gamepadMode_ && !busyUp_ && !menuShown_ && !settingsShown_ && !keyboardWanted_ && !keyboardUp_;
+            setGamepadActive(active);
+            if (!active) {
+                sendGamepad(MEGLER_PAD_CONNECTED, {});
+                return;
+            }
+            sendGamepad(buttons | MEGLER_PAD_CONNECTED,
+                        {stickAxis(reading.LeftThumbstickX), stickAxis(-reading.LeftThumbstickY),
+                         stickAxis(reading.RightThumbstickX), stickAxis(-reading.RightThumbstickY),
+                         static_cast<float>(reading.LeftTrigger), static_cast<float>(reading.RightTrigger)});
+        } catch (const hresult_error& e) {
+            setGamepadActive(false);
+            if (running_) sendGamepad(0, {});
+            if (!padErrorSaid_) shellLog::write("player: Xbox gamepad: " + narrow(e.message()));
+            padErrorSaid_ = true;
+        }
+    }
+
+    void stopGamepad() {
+        if (!padTimer_) return;
+        padTimer_.Stop();
+        padTimer_ = nullptr;
+        setGamepadActive(false);
+        if (running_) sendGamepad(0, {});
+    }
+
     // MARK: Touches
 
     void wireTouches() {
         touchLayer_.PointerPressed([this](auto&&, PointerRoutedEventArgs const& e) {
+            if (padActive_) {
+                e.Handled(true);
+                return;
+            }
             auto point = e.GetCurrentPoint(touchLayer_);
             const Point position = point.Position();
             cornerTap(point.PointerId(), position);
@@ -2277,8 +2483,14 @@ private:
     Button endPrimary_{nullptr};
     Button endSecondary_{nullptr};
     Button endReport_{nullptr};
-    winrt::event_token keyToken_{};
-    winrt::event_token keyUpToken_{};
+    winrt::event_token keyToken_{}, keyUpToken_{};
+    DispatcherTimer padTimer_{nullptr};
+    winrt::Windows::Gaming::Input::Gamepad gamepad_{nullptr};
+    winrt::Windows::UI::Core::CoreCursor savedCursor_{nullptr};
+    std::array<float, 6> padAxes_{};
+    unsigned padButtons_ = 0;
+    bool gamepadModeOverride_ = false;
+    bool gamepadMode_ = false, padActive_ = false, chordHeld_ = false, cursorHidden_ = false, padErrorSaid_ = false;
     bool hovering_ = false;       // the mouse hovers over the app (MEGLER_MOUSE_HOVER said, no LEAVE since)
 
     bool started_ = false;

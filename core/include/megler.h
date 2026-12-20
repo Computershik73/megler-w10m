@@ -2530,7 +2530,8 @@ typedef struct megler_run_config {
      * libgallium_wgl.dll. Where Mesa cannot be had -- its DLLs not there or not loaded, a graphics processor that is not an
      * Adreno, its display not made or not initialized -- the app draws with ANGLE, and the log says why in one line ("egl:
      * Mesa's freedreno was asked for, ANGLE instead: ..."). Taken at megler_run, before anything of OpenGL ES is loaded: a
-     * process has one of them. megler_gles says which it came to.
+     * process has one of them. "mesa-d3d12" selects the packaged experimental Gallium D3D12 driver on Xbox.
+     * megler_gles reports "mesa" for either Mesa driver.
      */
     const char *gles;
     /* The app has ended: by its own exit (status), by a crash (reason names it), or by megler_stop. Called once, from any thread. */
@@ -2591,6 +2592,20 @@ MEGLER_API void megler_say_stacks(void);
 MEGLER_API void megler_touch(int phase, int pointer_id, float x, float y);
 /* An Android key code (AKEYCODE_BACK is 4), pressed or released. */
 MEGLER_API void megler_key(int android_keycode, bool down);
+
+/* One Xbox-compatible controller. Low bits are the buttons below; zero with no axes clears all held input.
+ * Before megler_run only the connection bit is kept. Send snapshots from a single host input thread. */
+enum megler_gamepad_button {
+    MEGLER_PAD_MENU = 1u << 0, MEGLER_PAD_VIEW = 1u << 1,
+    MEGLER_PAD_A = 1u << 2, MEGLER_PAD_B = 1u << 3, MEGLER_PAD_X = 1u << 4, MEGLER_PAD_Y = 1u << 5,
+    MEGLER_PAD_UP = 1u << 6, MEGLER_PAD_DOWN = 1u << 7, MEGLER_PAD_LEFT = 1u << 8, MEGLER_PAD_RIGHT = 1u << 9,
+    MEGLER_PAD_LB = 1u << 10, MEGLER_PAD_RB = 1u << 11, MEGLER_PAD_LS = 1u << 12, MEGLER_PAD_RS = 1u << 13,
+    MEGLER_PAD_CONNECTED = 1u << 14
+};
+/* Stick/hat axes follow Android's convention (down is positive). Triggers range from 0 to 1. */
+MEGLER_API void megler_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+typedef void (MEGLER_CB *megler_gamepad_request_fn)(void);
+MEGLER_API void megler_set_gamepad_request_host(megler_gamepad_request_fn notify);
 /* The same, from a keyboard, with Android's meta state of the moment (KeyEvent.META_*: Shift 0x41, Alt 0x12, Ctrl 0x3000...). */
 MEGLER_API void megler_key_meta(int android_keycode, bool down, int meta_state);
 /*

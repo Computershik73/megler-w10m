@@ -54,6 +54,16 @@ static unsigned char loader_load(JNIEnv *env, jobject cls, jobject dir)
     void *engine, *onload;
     (void)cls;
     if (!d || n + sizeof(name) > sizeof(path)) return 0;
+    /* dlopen can resolve by basename even if Unity received a directory for the wrong CPU. */
+#if defined(__x86_64__)
+    if (strcmp(d, "/data/app/org.megler.test.unity-1/lib/x86_64")) return 0;
+#elif defined(__aarch64__)
+    if (strcmp(d, "/data/app/org.megler.test.unity-1/lib/arm64")) return 0;
+#elif defined(__arm__)
+    if (strcmp(d, "/data/app/org.megler.test.unity-1/lib/arm")) return 0;
+#elif defined(__i386__)
+    if (strcmp(d, "/data/app/org.megler.test.unity-1/lib/x86")) return 0;
+#endif
     for (i = 0; i < n; i++) path[i] = d[i];
     for (i = 0; i < sizeof(name); i++) path[n + i] = name[i];
     engine = dlopen(path, 2 /* RTLD_NOW */);

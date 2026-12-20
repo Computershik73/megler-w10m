@@ -74,6 +74,7 @@
 #              tools/build-framework.sh builds in the folder `android`): what
 #              a phone needs to show a Java app's picture. The library offers
 #              to add them while it is empty, as it offers the demo.
+#   Xbox uses build/gapps/x86_64/GApps-x64-core.zip by default.
 #   --bitgapps ZIP  include the GMS, GSF and Play Store APKs from a locally
 #              supplied BiTGApps archive in bitgapps/; implies --java. The
 #              archive and its extracted APKs are not stored in the repository.
@@ -141,6 +142,8 @@
 #                          nothing is chosen. "mesa": Mesa where nothing is chosen
 #                          (gles-default.txt), and no package without it; "angle":
 #                          ANGLE alone, no Mesa (some 20 MB less, no Graphics setting)
+#   MEGLER_MESA_XBOX    optional folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only)
+#   MEGLER_ARM64_RUNTIME_DLL  overrides build/arm64-probe/Release/megler-arm64-runtime.dll (x64 Desktop and Xbox)
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -220,6 +223,14 @@ while [ $# -gt 0 ]; do
 done
 # (An Xbox is an x64 machine: its Megler is x64's, with all else that x64's takes.)
 if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; exit 2; fi
+ARM64_RUNTIME_DLL=""
+if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
+  [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
+  ARM64_RUNTIME_DLL="$(cygpath -u "$MEGLER_ARM64_RUNTIME_DLL")"
+  [ -f "$ARM64_RUNTIME_DLL" ] || { echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL" >&2; exit 2; }
+elif [ "$ARCH" = x64 ] && [ -f "$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll" ]; then
+  ARM64_RUNTIME_DLL="$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll"
+fi
 AUTO_MODES=""
 [ "$AUTO_PROBE" = 1 ] && AUTO_MODES="probe"
 [ "$AUTO_SELFTEST" = 1 ] && AUTO_MODES="${AUTO_MODES:+$AUTO_MODES,}selftest"
@@ -236,8 +247,16 @@ if [ "$AUTO_JAVA" = 1 ] && { [ "$AUTO_SELFTEST" = 1 ] || [ "$AUTO_PLAY" = 1 ]; }
 if [ "$AUTO_JAVA" = 1 ]; then JAVA=1; fi
 # (Windows RT's tablets are 32-bit ARM; the desktop packages of the other processors are Windows.Universal already.)
 if [ "$RT" = 1 ] && [ "$ARCH" != arm ]; then echo "--rt goes with arm: desktop Windows on 32-bit ARM" >&2; exit 2; fi
+# For the Xbox, use the local Google Play APKs unless an archive was passed explicitly.
+if [ "$XBOX" = 1 ] && [ -z "$BITGAPPS" ]; then
+  BITGAPPS="$ROOT/build/gapps/x86_64/GApps-x64-core.zip"
+fi
 if [ -n "$BITGAPPS" ]; then
   [ -f "$BITGAPPS" ] || { echo "--bitgapps archive not found: $BITGAPPS" >&2; exit 2; }
+  if [ ! -s "$ROOT/build/sqlite/sqlite3.c" ] || [ ! -s "$ROOT/build/sqlite/sqlite3.h" ]; then
+    echo "Google Play requires SQLite. Run tools/sqlite-fetch.sh before building." >&2
+    exit 2
+  fi
   JAVA=1
 fi
 for apk in "$GMS_APK" "$PLAY_STORE_APK" "$MICROG_APK"; do
@@ -300,10 +319,23 @@ export VSLANG=1033
 # msys2 would rewrite /switches as paths; every path below goes through cygpath.
 export MSYS2_ARG_CONV_EXCL="*"
 
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  ARM64_LAUNCH_ABI=$(awk '$1 == "#define" && $2 == "MEGLER_ARM64_LAUNCH_ABI" { print $3 }' "$ROOT/core/include/megler_arm64_runtime.h")
+  if ! "$VC/bin/Hostx64/x64/dumpbin.exe" /nologo /exports "$(w "$ARM64_RUNTIME_DLL")" |
+       awk -v entry="megler_arm64_execute_v$ARM64_LAUNCH_ABI" '{ sub(/\r$/, ""); if ($4 == entry) found = 1 } END { exit !found }'; then
+    echo "ARM64 runtime DLL does not export the launch ABI $ARM64_LAUNCH_ABI: $ARM64_RUNTIME_DLL" >&2
+    echo "Rebuild the megler-arm64-runtime target in Release and point MEGLER_ARM64_RUNTIME_DLL at the new DLL." >&2
+    exit 1
+  fi
+fi
+
 BUILD="$ROOT/build/appx-$ARCH"
 # (The Xbox's in a folder of its own: its shell is compiled with MEGLER_XBOX, and has the portal's client.)
 [ "$XBOX" = 1 ] && BUILD="$ROOT/build/appx-xbox-$ARCH"
+if [ -n "${MEGLER_BUILD_DIR:-}" ]; then BUILD="$(cygpath -u "$MEGLER_BUILD_DIR")" || exit 1; fi
 OBJ="$BUILD/obj"
+# RT and Mobile can share BUILD, but their graphics callbacks have different ABIs.
+[ "$RT" = 1 ] && OBJ="$BUILD/obj-rt"
 STAGE="$BUILD/stage"
 OUT="$APP/AppPackages"
 [ "$CLEAN" = 1 ] && rm -rf "$OBJ"
@@ -319,6 +351,7 @@ COMMON=(/nologo /c /O2 /MT /utf-8 /Zi /FS
         /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN
         /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DNDEBUG)
 [ "$ARCH" = arm ] && COMMON+=(/D_ARM_)
+[ "$RT" = 1 ] && COMMON+=(/DMEGLER_WINDOWS_RT=1)
 CXX=(/EHsc /GR /permissive- /Zc:__cplusplus)
 CXXSTD=/std:c++20
 [ "$VS2017" = 1 ] && CXXSTD="/std:c++17 /await /Zm400"
@@ -370,8 +403,13 @@ if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
-  bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
+  MEGLER_APPX_XBOX="$XBOX" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
   [ -f "$ROOT/build/desktop-$ARCH/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    echo "=== ARM64 core for translation ==="
+    bash "$ROOT/tools/build-desktop.sh" arm64 core | sed 's/^/    /'
+    [ -f "$ROOT/build/desktop-arm64/app/megler-core.so" ] || { echo "the ARM64 core's ELF was not built" >&2; exit 1; }
+  fi
 else
 echo "=== zlib ==="
 ZLIB="$ROOT/core/third_party/zlib"
@@ -383,7 +421,7 @@ CORE="$ROOT/core/src"
 TESTS="$ROOT/core/tests"
 # One newest-header time for the core and its tests: they include each other
 # (mg_diag.c the tests' header, the tests the core's).
-CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h')"
+CORE_HEADERS="$(newest_mtime "$ROOT/core" '*.h' '*.inc')"
 CORE_FLAGS=(/TC /std:c11 /W3 "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 [ "$VS2017" = 1 ] && CORE_FLAGS=(/TC /W3 "/FI$(w "$ROOT/tools/vs2017/mg_vs2017.h")" "/I$(w "$ZLIB")" "/I$(w "$ROOT/core/third_party/libxaac")")
 # SQLite is compiled into the core where its amalgamation is (build/sqlite/sqlite3.c: tools/sqlite-fetch.sh fetches it;
@@ -455,7 +493,7 @@ SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/
 [ "$XBOX" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX=1)
 mkdir -p "$OBJ/shell"
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
-MEGLER_H="$(stat -c %Y "$ROOT/core/include/megler.h")"
+MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
 [ "$MEGLER_H" -gt "$SHELL_HEADERS" ] && SHELL_HEADERS="$MEGLER_H"
 if [ ! -f "$OBJ/shell/pch.pch" ] || [ "$APP/pch.h" -nt "$OBJ/shell/pch.pch" ]; then
   rm -f "$OBJ/shell/pch.pch"
@@ -601,9 +639,13 @@ if [ "$XBOX" = 1 ]; then
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
+text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
+assert n == 1, "Xbox package identity"
+text, n = re.subn(r'(<Identity\b[^>]*?\sPublisher=")[^"]*"', r'\g<1>CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"', text)
+assert n == 1, "Xbox package publisher"
 families = re.findall(r'^[ \t]*<TargetDeviceFamily [^>]*/>\r?\n', text, re.M)
 assert families, "no TargetDeviceFamily"
-text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
+text = text.replace(families[0], '    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />\n', 1)
 for extra in families[1:]:
     text = text.replace(extra, "", 1)
 text = text.replace("<!-- Windows 10 Mobile 1703 (Creators Update) and later. -->",
@@ -622,7 +664,7 @@ import xml.etree.ElementTree
 xml.etree.ElementTree.fromstring(text.encode("utf-8"))
 open(path, "w", encoding="utf-8", newline="").write(text)
 PY
-  grep -q 'Name="Windows.Xbox"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Xbox" >&2; exit 1; }
+  grep -q 'Name="Windows.Universal"' "$STAGE/AppxManifest.xml" || { echo "the Xbox's manifest has no Windows.Universal" >&2; exit 1; }
 fi
 if [ "$RT" = 1 ]; then
   # Desktop Windows 10 on 32-bit ARM is build 15035 (docs/RT.md), whose deployment engine refuses a package none of whose
@@ -664,6 +706,11 @@ cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
   cp "$ROOT/build/desktop-$ARCH/app/megler-core.so" "$STAGE/"
   echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
+fi
+if [ -n "$ARM64_RUNTIME_DLL" ]; then
+  cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
+  cp "$ROOT/build/desktop-arm64/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
 fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).
 ANDROID_ROOT="$ROOT/build/android9/root"
@@ -743,6 +790,10 @@ if [ "$LIBCORE" = 1 ]; then
   # The Android root, where megler_run looks for it (core/src/drivers/mg_java.c) and the runtime's tests do (core/tests/mg_tests.c).
   bash "$ROOT/tools/dvm-android-root.sh" --abi "$ABI" > /dev/null
   cp -r "$ANDROID_ROOT" "$STAGE/android"
+  if [ -n "$ARM64_RUNTIME_DLL" ]; then
+    bash "$ROOT/tools/dvm-android-root.sh" --abi arm64-v8a > /dev/null
+    cp -r "$ROOT/build/android9/root-arm64-v8a" "$STAGE/android-arm64"
+  fi
   echo "    android: Android 9's libcore$([ -f "$STAGE/android/framework/megler-framework.dex" ] && echo " and the Java framework"), $(find "$STAGE/android" -type f | wc -l) files, $(du -sk "$STAGE/android" | cut -f1) KB"
 fi
 # What the auto run `codec` decodes (app/Megler/auto/AutoRun.cpp): the data app's streams, and streams to time the
@@ -1024,6 +1075,43 @@ stage_mesa() {
   cp "$ROOT/drivers/mesa-arm32/LICENSES/"* "$STAGE/mesa-licenses/"
   echo "    Mesa (freedreno, D3DKMT) from $mesa: libEGL_mesa.dll, libGLESv2_mesa.dll, libgallium_wgl.dll ($(stat -c %s "$STAGE/libgallium_wgl.dll") bytes), beside ANGLE; its licences in mesa-licenses\\ ($(ls "$STAGE/mesa-licenses" | tr '\n' ' '))"
 }
+# Keep the Gallium D3D12 EGL and GLES names distinct from ANGLE.
+stage_mesa_xbox() {
+  local mesa="$1" dll details need
+  local readobj="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}/llvm-readobj.exe"
+  local -a files=(libEGL.dll libGLESv2.dll libgallium_wgl.dll)
+  local -A names=([libEGL.dll]=libEGL_mesa.dll [libGLESv2.dll]=libGLESv2_mesa.dll)
+  local -a licenses=("$mesa"/LICENSES/*)
+  [ -f "${licenses[0]}" ] || { echo "Mesa Xbox: no licence files in $mesa/LICENSES" >&2; return 1; }
+  local -a runtime=(dxil.dll dxcompiler.dll z-1.dll msvcp140_app.dll vcruntime140_app.dll vcruntime140_1_app.dll)
+  for dll in "${runtime[@]}"; do
+    [ ! -f "$mesa/$dll" ] || files+=("$dll")
+  done
+  for dll in "${files[@]}"; do
+    [ -f "$mesa/$dll" ] || { echo "Mesa Xbox: missing $mesa/$dll" >&2; return 1; }
+    details=$("$readobj" --file-headers --coff-imports "$(w "$mesa/$dll")") || return 1
+    if ! grep -q 'Machine: IMAGE_FILE_MACHINE_AMD64' <<< "$details"; then
+      echo "Mesa Xbox: $mesa/$dll is not x64" >&2
+      return 1
+    fi
+    while IFS= read -r need; do
+      case "${need,,}" in
+        libgallium_wgl.dll|dxil.dll|dxcompiler.dll|z-1.dll|msvcp140_app.dll|vcruntime140_app.dll|vcruntime140_1_app.dll)
+          if [ ! -f "$mesa/${need,,}" ]; then
+            echo "Mesa Xbox: $dll requires $need in $mesa" >&2
+            return 1
+          fi ;;
+      esac
+    done < <(sed -n 's/^  Name: //p' <<< "$details" | tr -d '\r')
+  done
+  for dll in "${files[@]}"; do
+    cp "$mesa/$dll" "$STAGE/${names[$dll]:-$dll}" || return 1
+  done
+  mkdir -p "$STAGE/mesa-licenses" || return 1
+  cp "${licenses[@]}" "$STAGE/mesa-licenses/" || return 1
+  echo "    Mesa D3D12 (experimental) from $mesa"
+}
+
 # (Nothing of a stage of before: each build stages them anew, or not at all.)
 rm -f "$STAGE"/libEGL_mesa.dll "$STAGE"/libGLESv2_mesa.dll "$STAGE"/libgallium_wgl.dll "$STAGE"/gles-default.txt
 rm -rf "$STAGE/mesa-licenses"
@@ -1046,8 +1134,14 @@ if { [ "$ARCH" = arm ] && [ "$RT" = 0 ]; } || [ "$ARCH" = arm64 ]; then
     angle) echo "=== Mesa: left out (MEGLER_GLES=angle): ANGLE alone ===" ;;
     *) echo "MEGLER_GLES: \"$MEGLER_GLES\" is neither mesa nor angle" >&2; exit 2 ;;
   esac
+elif [ "$XBOX" = 1 ]; then
+  mesa_xbox="${MEGLER_MESA_XBOX:-$ROOT/build/mesa-xbox/dist}"
+  if [ -n "${MEGLER_MESA_XBOX:-}" ] || [ -d "$mesa_xbox" ]; then
+    echo "=== Mesa D3D12 (Xbox experimental) ==="
+    stage_mesa_xbox "$mesa_xbox" || exit 1
+  fi
 elif [ -n "${MEGLER_GLES:-}" ]; then
-  echo "    (MEGLER_GLES is for Windows 10 Mobile's package: this one has ANGLE alone)"
+  echo "    (MEGLER_GLES is for Windows 10 Mobile's package)"
 fi
 
 # On desktop Windows: Megler's own build of the same ANGLE for the processor (python tools/build-angle.py --arch <arch>), its
@@ -1130,7 +1224,7 @@ PRI_PLACEHOLDER="MeglerApp.00000000000000000000000000000000000000Xy"
 PRI_PROBE="MeglerApp.10000000000000000000000000000000000000Xy"
 make_pri() {  # <folder> <identity name> <out>
   rm -rf "$1" && mkdir -p "$1/Assets"
-  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "0,/Name=\"Megler\"/s//Name=\"$2\"/" > "$1/AppxManifest.xml"
+  tr -d '\r' < "$STAGE/AppxManifest.xml" | sed -e "/<Identity[[:space:]]*$/,/\/>/s/Name=\"[^\"]*\"/Name=\"$2\"/" > "$1/AppxManifest.xml"
   cp "$STAGE/Assets/"* "$1/Assets/"
   "$SDKBIN/makepri.exe" createconfig /cf "$(w "$1/priconfig.xml")" /dq en-US /pv 10.0.0 /o > /dev/null
   "$SDKBIN/makepri.exe" new /pr "$(w "$1")" /cf "$(w "$1/priconfig.xml")" /mn "$(w "$1/AppxManifest.xml")" /of "$(w "$3")" /o > /dev/null

@@ -111,8 +111,12 @@ int mg_window_windows_run(void (*line)(const char* text, void* user), int* check
             checkFirst(check, *window, WindowHost::Way::gpu, 64, 48, true, S_OK);
             check(told->times == 1 && told->thread == self, "the player was not told once, on the thread the picture came on");
             check(mg_shell_said("window: the app's first picture, 64x48, came ") == 1 &&
+#if MG_MOBILE_GRAPHICS
                       mg_shell_said("ms after Play: the views drawn on the graphics processor into the window's texture, copied to the swap chain; Present put it "
                                     "on the screen") == 1,
+#else
+                      mg_shell_said("ms after Play: the views drawn on the graphics processor into the window's texture, copied to the swap chain; Present accepted the frame") == 1,
+#endif
                   "the log does not say how the first picture came");
             // The next: straight into the swap chain's buffer, counted; the first kept as it was, the player not told again.
             h->draw_color(h->user, cv, 0xFF993366u, MEGLER_GFX_BLEND_SRC);

@@ -953,22 +953,6 @@ static void smaps_details(textbuf *t, u32 size, int prot)
            (unsigned)(size >> 10), (prot & PF_R) ? " rd" : "", (prot & PF_W) ? " wr" : "", (prot & PF_X) ? " ex" : "");
 }
 
-/* The folder of an APK's libraries for the ABI: lib/arm, lib/arm64, lib/x86, lib/x86_64; and the system's, lib or lib64. */
-#if MG_ARCH_ARM32
-#define G_LIB_ISA "arm"
-#elif MG_ARCH_ARM64
-#define G_LIB_ISA "arm64"
-#elif MG_ARCH_X86_64
-#define G_LIB_ISA "x86_64"
-#else
-#define G_LIB_ISA "x86"
-#endif
-#if MG_ARCH_ARM64 || MG_ARCH_X86_64
-#define G_SYSTEM_LIB "/system/lib64/"
-#else
-#define G_SYSTEM_LIB "/system/lib/"
-#endif
-
 /*
  * A loaded library's path, as Android has it: the app's own libraries are its APK's (/data/app/<package>-1/lib/<isa>/), and
  * Android's own, which the runtime loads from its root (libjavacore.so, libicuuc.so, libcrypto.so and the rest:
@@ -976,7 +960,7 @@ static void smaps_details(textbuf *t, u32 size, int prot)
  */
 char *mg_fs_lib_path(const char *name, bool system)
 {
-    return system ? mg_sprintf(G_SYSTEM_LIB "%s", name) : mg_sprintf("/data/app/%s-1/lib/" G_LIB_ISA "/%s", g_package, name);
+    return system ? mg_sprintf(MG_SYSTEM_LIB_DIR "/%s", name) : mg_sprintf("/data/app/%s-1/lib/" MG_GUEST_ISA "/%s", g_package, name);
 }
 
 /*
@@ -1922,6 +1906,7 @@ static gobj *g_fds[MAX_FDS];
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
+static u8 g_fork_fd_unavailable[MAX_FDS];
 /*
  * The process each descriptor is its own: the linker scope of one of the app's other processes whose code made it, or was
  * handed it (mg_fd_set_process: a ParcelFileDescriptor detached there), 0 for the app's own process. When such a process
@@ -1934,6 +1919,22 @@ static void fd_made(int fd);
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
+
+void mg_fd_fork_child(void)
+{
+    for (int fd = 0; fd < MAX_FDS; ++fd) {
+        const gobj *o = g_fds[fd];
+        if (!o || o->type == OBJ_FILE || o->type == OBJ_LOG || o->type == OBJ_NULL || o->type == OBJ_RANDOM) continue;
+        /* Keep the descriptor number reserved. The child may close it or overwrite it. */
+        g_fds[fd] = NULL;
+        g_fork_fd_unavailable[fd] = 1;
+    }
+}
+
+static int fd_lookup_error(int fd)
+{
+    return fd >= 0 && fd < MAX_FDS && g_fork_fd_unavailable[fd] ? GE_OPNOTSUPP : GE_BADF;
+}
 
 /*
  * A file's execute bit, which Windows has nowhere to keep. Android makes an app's files without one (FileOutputStream's
@@ -2076,7 +2077,14 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
  * is seen within it, as the many other changes, which each woke every waiter, made it seen before. (Their callers work out
  * their own limits: a wait that ends so is one more look.)
  */
-#define IO_ANNOUNCED_LOOK_NS 200000000ull
+static u64 io_announced_look_ns(void)
+{
+#if MG_ARCH_ARM64
+    /* The translated scheduler cannot enter guest code from Winsock's host callbacks. */
+    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated")) return 8000000ull;
+#endif
+    return 200000000ull;
+}
 typedef struct io_waiter {
     struct io_waiter *prev, *next;     /* among g_waiters while it waits */
     mg_cond *cond;
@@ -2156,7 +2164,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
 {
     int fd;
     for (fd = at_least < 0 ? 0 : at_least; fd < MAX_FDS; fd++) {
-        if (!g_fds[fd]) {
+        if (!g_fds[fd] && !g_fork_fd_unavailable[fd]) {
             int scope = mg_ld_scope();
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
@@ -2658,6 +2666,7 @@ static void fd_made(int fd)
 static int g_close(int fd)
 {
     gobj *o;
+    bool unavailable;
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -2666,7 +2675,10 @@ static int g_close(int fd)
     mg_lock_acquire(&g_io_lock);
     o = g_fds[fd];
     g_fds[fd] = NULL;
+    unavailable = g_fork_fd_unavailable[fd] != 0;
+    g_fork_fd_unavailable[fd] = 0;
     mg_lock_release(&g_io_lock);
+    if (unavailable) return 0;
     if (!o) {
         if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
             int scope = mg_ld_scope();
@@ -2855,7 +2867,8 @@ int mg_fd_wait_locked(u64 timeout_ns)
     w.nwatch = 0;
     w.all = false;
     w.announced = true;
-    if (!timeout_ns || timeout_ns > IO_ANNOUNCED_LOOK_NS) timeout_ns = IO_ANNOUNCED_LOOK_NS;
+    const u64 look = io_announced_look_ns();
+    if (!timeout_ns || timeout_ns > look) timeout_ns = look;
     return io_wait_as(&w, timeout_ns);
 }
 
@@ -3127,7 +3140,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
 #define WITH_FD(fd, o, fail)        \
     gobj *o = fd_get(fd);           \
     if (!o) {                       \
-        mg_set_errno(GE_BADF);      \
+        mg_set_errno(fd_lookup_error(fd)); \
         return fail;                \
     }
 
@@ -6450,6 +6463,7 @@ static int g_dup3(int fd, int nfd, int flags)
     mg_lock_acquire(&g_io_lock);
     old = g_fds[nfd];
     g_fds[nfd] = o;
+    g_fork_fd_unavailable[nfd] = 0;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
     {
         int scope = mg_ld_scope();
@@ -6783,7 +6797,10 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
             if (!left || until < left) left = until;
         }
         if (looks_itself && (!left || left > 5000000ull)) left = 5000000ull;
-        if (me.announced && (!left || left > IO_ANNOUNCED_LOOK_NS)) left = IO_ANNOUNCED_LOOK_NS;
+        if (me.announced) {
+            const u64 look = io_announced_look_ns();
+            if (!left || left > look) left = look;
+        }
         w = io_wait_as(&me, left);
         if (interruptible && w >= MG_FD_HANDLER_RAN) {
             result = -1;

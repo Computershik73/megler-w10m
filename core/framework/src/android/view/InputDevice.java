@@ -155,7 +155,10 @@ public final class InputDevice {
     public int getId() { return id; }
     public String getName() { return name; }
     public String getDescriptor() { return descriptor; }
-    public int getSources() { return sources; }
+    public int getSources() {
+        if ((sources & SOURCE_GAMEPAD) == SOURCE_GAMEPAD) megler.Native.requestGamepad();
+        return sources;
+    }
     public int getKeyboardType() { return keyboardType; }
     public boolean isVirtual() { return id < 0; }
     /** The shell's devices are a keyboard, a mouse or a controller plugged in or paired: external, as Android has a USB or Bluetooth one. */

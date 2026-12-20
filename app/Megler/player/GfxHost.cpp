@@ -321,6 +321,9 @@ struct State {
     uint64_t lostAtTicks = 0;            // when the device last was found lost (lossMutex)
     uint32_t recoveryUnitMs = 1000;      // the unit the waits between tries are in (GfxHost::setRecoveryDelays)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
+#if !MG_MOBILE_GRAPHICS
+    std::atomic<bool> xboxSharedFrames{false};      // require a confirmed handoff for shared textures on Xbox
+#endif
     bool copyFrames = false;             // every OpenGL ES frame copied, none drawn from its texture as it is (setCopyFrames)
     // The videos under the views, for the line about them every 5 s (sayStats), each counted as it happens and said as the
     // last line had it (videoSaid, statsMutex): what a flicker of a video comes from shows there, without a line a picture.
@@ -4564,6 +4567,7 @@ bool viewsClearIn(const Box& in) {
     c.dev->d3d->GetImmediateContext(context.put());
     GfxHost& host = GfxHost::shared();
     if (p.busy) {
+#if MG_MOBILE_GRAPHICS
         HRESULT hr = S_OK;
         if (p.done) {
             host.lockDevice();
@@ -4576,6 +4580,25 @@ bool viewsClearIn(const Box& in) {
         bool clear = false;
         D2D1_MAPPED_RECT mapped = {};
         if (SUCCEEDED(p.bitmap->Map(D2D1_MAP_OPTIONS_READ, &mapped))) {
+#else
+        host.lockDevice();
+        const HRESULT hr = context->GetData(p.done.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        host.unlockDevice();
+        if (hr == S_FALSE && ticksToMs(ticksNow() - p.started) < 1000.0) return false;
+        p.busy = false;
+        if (hr != S_OK) {
+            // Mapping a pending copy can block composition. Release both objects before trying again.
+            p.bitmap.reset();
+            p.done.reset();
+            p.started = ticksNow();
+            if (FAILED(hr)) gpuFailed("checking whether the views cover an OpenGL ES layer", hr, c.dev);
+            return false;
+        }
+        bool clear = false;
+        D2D1_MAPPED_RECT mapped = {};
+        const HRESULT mappedResult = p.bitmap->Map(D2D1_MAP_OPTIONS_READ, &mapped);
+        if (SUCCEEDED(mappedResult)) {
+#endif
             clear = true;
             const int w = p.rect.width(), rows = p.rect.height();
             for (int y = 0; y < rows && clear; y++) {
@@ -4585,6 +4608,10 @@ bool viewsClearIn(const Box& in) {
                 if (any & 0xFF000000u) clear = false;
             }
             p.bitmap->Unmap();
+#if !MG_MOBILE_GRAPHICS
+        } else {
+            gpuFailed("reading whether the views cover an OpenGL ES layer", mappedResult, c.dev);
+#endif
         }
         c.clearVersion = p.version;
         c.clearRect = p.rect;
@@ -4597,6 +4624,7 @@ bool viewsClearIn(const Box& in) {
         p.bitmap = gpuBitmap(c.dev, in.width(), in.height(), readableOptions);
         if (!p.bitmap) return false;
     }
+#if MG_MOBILE_GRAPHICS
     const D2D1_POINT_2U origin = D2D1::Point2U(0, 0);
     const D2D1_RECT_U source = D2D1::RectU(UINT32(in.l), UINT32(in.t), UINT32(in.r), UINT32(in.b));
     if (FAILED(p.bitmap->CopyFromBitmap(&origin, c.views.get(), &source))) {
@@ -4613,6 +4641,28 @@ bool viewsClearIn(const Box& in) {
         context->Flush();
         host.unlockDevice();
     }
+#else
+    if (!p.done) {
+        D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
+        const HRESULT hr = c.dev->d3d->CreateQuery(&query, p.done.put());
+        if (FAILED(hr) || !p.done) {
+            p.done.reset();
+            p.started = ticksNow();
+            if (FAILED(hr)) gpuFailed("creating the query for a copy of the views", hr, c.dev);
+            return false;
+        }
+    }
+    const D2D1_POINT_2U origin = D2D1::Point2U(0, 0);
+    const D2D1_RECT_U source = D2D1::RectU(UINT32(in.l), UINT32(in.t), UINT32(in.r), UINT32(in.b));
+    if (FAILED(p.bitmap->CopyFromBitmap(&origin, c.views.get(), &source))) {
+        p.bitmap.reset();
+        return false;
+    }
+    host.lockDevice();
+    context->End(p.done.get());
+    context->Flush();
+    host.unlockDevice();
+#endif
     p.busy = true;
     p.version = c.viewsVersion;
     p.rect = in;
@@ -4716,10 +4766,18 @@ bool showComposed(Box part, bool fresh) {
             (unsigned long long)c.straightShown.load());
     }
     ++c.composedShown;
+#if MG_MOBILE_GRAPHICS
     ID3D11Texture2D* texture = window.target(window.user, c.width, c.height);
     if (!texture) return false;
     bool newTexture = false;
     Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture, &newTexture);
+#else
+    Ref<ID3D11Texture2D> texture;
+    texture.attach(window.target(window.user, c.width, c.height));
+    if (!texture) return false;
+    bool newTexture = false;
+    Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture.get(), &newTexture);
+#endif
     if (!onto) return false;
     // (Pictures that went straight into the swap chain's buffers are not in the target: it is composed whole.)
     if (s.windowDirect.exchange(false)) newTexture = true;
@@ -4731,7 +4789,11 @@ bool showComposed(Box part, bool fresh) {
     part.include(c.pending);
     c.pending = Box();
     if (!composeWindow(onto.get(), part)) return false;
+#if MG_MOBILE_GRAPHICS
     window.show(window.user);
+#else
+    window.show(window.user, texture.get());
+#endif
     return true;
 }
 
@@ -4822,8 +4884,14 @@ bool directFrame(const GpuDevice* d, Composition::Layer& l, void* handle) {
 /// where nothing else orders it, a ring's at the layer's next frame (turnCopied); with the flag gl-copy-frames at once.
 /// `copied`: the caller's query for the copies waited for at once. With the lock of whoever keeps `l`. False: it cannot be
 /// (said in the log).
+#if MG_MOBILE_GRAPHICS
 bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int width, int height, Ref<ID3D11Query>& copied) {
     State& s = G();
+#else
+bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int width, int height, Ref<ID3D11Query>& copied, bool nativeRing) {
+    State& s = G();
+    const bool xbox = s.xboxSharedFrames;
+#endif
     // Mesa's ring: its textures drawn from as they are (directFrame). A handle counts as the ring's once it has come before
     // and another came between: a texture drawn into again at once (one surface's only texture, a new surface's first frame)
     // never does, and is copied as ever. ANGLE's textures, and a translucent layer's (translucentFrame), are copied.
@@ -4833,7 +4901,11 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         l.seen.push_back(handle);
     }
     l.last = handle;
+#if MG_MOBILE_GRAPHICS
     if (turned && glFramesTopFirst() && !glCopyFrames() && !l.noDirect && !(l.flags & MEGLER_GL_TRANSLUCENT) && l.width == width &&
+#else
+    if (!xbox && turned && glFramesTopFirst() && !glCopyFrames() && !l.noDirect && !(l.flags & MEGLER_GL_TRANSLUCENT) && l.width == width &&
+#endif
         l.height == height && directFrame(d, l, handle)) {
         // (A copy of the ring's before this one, not waited for yet: waited for now, before the core draws into its texture.)
         if (l.turnPending) {
@@ -4844,7 +4916,11 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
             ID3D11Query* const before = l.turnCopied[l.turnNext ^ 1].get();
             while (before) {
                 host.lockDevice();
+#if MG_MOBILE_GRAPHICS
                 const HRESULT hr = context->GetData(before, nullptr, 0, 0);
+#else
+                const HRESULT hr = context->GetData(before, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+#endif
                 host.unlockDevice();
                 if (hr != S_FALSE || ticksToMs(ticksNow() - from) > 500.0) break;
                 SwitchToThread();
@@ -4862,7 +4938,11 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         Ref<ID3D11Texture2D> other;
         for (auto& o : l.opened)
             if (o.first == handle) other = o.second;
+#if MG_MOBILE_GRAPHICS
         inTurn = bool(other);
+#else
+        inTurn = bool(other) && !xbox;
+#endif
         if (!other) {
             D3D11_TEXTURE2D_DESC have = {}, desc = {};
             l.copy->GetDesc(&have);
@@ -4896,8 +4976,19 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         D3D11_TEXTURE2D_DESC desc = {};
         l.shared->GetDesc(&desc);
         noteOtherSize("an OpenGL ES surface", desc, width, height);
+#if MG_MOBILE_GRAPHICS
         if (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
             l.shared->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(l.mutex.put()));
+#else
+        if (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
+            hr = l.shared->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(l.mutex.put()));
+            if (FAILED(hr)) {
+                gpuFailed("querying an OpenGL ES texture's keyed mutex", hr, d);
+                Composition::reset(l);
+                return false;
+            }
+        }
+#endif
         // (A texture made typeless, to be seen in more than one format, is copied into one of the format it is drawn in.)
         if (desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         if (desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS) desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -4925,6 +5016,7 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         l.height = height;
         l.opened.emplace_back(handle, l.shared);
     }
+#if MG_MOBILE_GRAPHICS
     if (!copied) {
         D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
         if (FAILED(d->d3d->CreateQuery(&query, copied.put()))) copied.reset();
@@ -4933,6 +5025,22 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
     // of the ring in turn, the layer's own of the two in turn, waited for at its next frame. (Without one to be had, waited
     // for at once as any other.)
     ID3D11Query* ending = copied.get();
+#else
+    // Java can resume drawing into the same texture on return. Without a mutex, a
+    // timed-out copy would still be reading it. The native ring can retire that texture.
+    if (xbox && !l.mutex && !nativeRing) {
+        note("gl-xbox-share", "an Xbox OpenGL ES layer uses readback because its texture has no keyed mutex");
+        return false;
+    }
+    if (!copied && !l.mutex) {
+        D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
+        if (FAILED(d->d3d->CreateQuery(&query, copied.put()))) copied.reset();
+    }
+    // The query that ends this copy: the caller's (the composition's, the native window's), waited for below; for a texture
+    // of the ring in turn, the layer's own of the two in turn, waited for at its next frame. (Without one to be had, waited
+    // for at once as any other.)
+    ID3D11Query* ending = l.mutex ? nullptr : copied.get();
+#endif
     if (inTurn) {
         Ref<ID3D11Query>& q = l.turnCopied[l.turnNext];
         if (!q) {
@@ -4942,6 +5050,7 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         if (q) ending = q.get();
         else inTurn = false;
     }
+#if MG_MOBILE_GRAPHICS
     Ref<ID3D11DeviceContext> context;
     d->d3d->GetImmediateContext(context.put());
     const uint64_t from = ticksNow();
@@ -4980,6 +5089,59 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
             SwitchToThread();
         }
         return done;
+#else
+    if (xbox && !l.mutex && !ending) {
+        note("gl-xbox-query", "an Xbox OpenGL ES frame uses readback because no copy query could be created");
+        return false;
+    }
+    Ref<ID3D11DeviceContext> context;
+    d->d3d->GetImmediateContext(context.put());
+    const uint64_t from = ticksNow();
+    GfxHost& host = GfxHost::shared();
+    // Direct2D only draws from l.copy. Wait for ownership of l.shared before locking the drawing device.
+    if (l.mutex) {
+        const HRESULT got = l.mutex->AcquireSync(0, 500);
+        if (got != S_OK) {
+            note("gl-mutex", "an OpenGL ES surface's keyed mutex was not to be had (0x%08lX): its frame is not taken", static_cast<unsigned long>(got));
+            // An abandoned mutex invalidates the resource. A timeout leaves the previous copy valid.
+            if (got == WAIT_ABANDONED) Composition::reset(l);
+            if (FAILED(got)) gpuFailed("acquiring an OpenGL ES texture's keyed mutex", got, d);
+            return false;
+        }
+    }
+    host.lockDevice();
+    context->CopyResource(l.copy.get(), l.shared.get());
+    if (ending) context->End(ending);
+    context->Flush();
+    const HRESULT released = l.mutex ? l.mutex->ReleaseSync(0) : S_OK;
+    host.unlockDevice();
+    if (released != S_OK) {
+        // The queued copy may already have overwritten the bitmap another present would draw.
+        Composition::reset(l);
+        gpuFailed("releasing an OpenGL ES texture's keyed mutex", released, d);
+        return false;
+    }
+    // Poll without keeping the device locked between attempts.
+    const auto wait = [&](ID3D11Query* query, bool* immediate = nullptr) {
+        if (immediate) *immediate = true;
+        while (query) {
+            host.lockDevice();
+            const HRESULT hr = context->GetData(query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            host.unlockDevice();
+            if (hr == S_OK) return true;
+            if (hr != S_FALSE) {
+                gpuFailed("checking an OpenGL ES frame copy", hr, d);
+                return false;
+            }
+            if (immediate) *immediate = false;
+            if (ticksToMs(ticksNow() - from) > 500.0) {
+                note("gl-wait", "a copy of an OpenGL ES frame was not done after half a second: not waited for any longer (said once)");
+                break;
+            }
+            SwitchToThread();
+        }
+        return false;
+#endif
     };
     // Without a mutex, the copy waited for: ANGLE's device may draw into its texture as soon as this returns. Not for a
     // texture of the core's ring that came again (inTurn), drawn into again only one frame from now; but the copy out of
@@ -4988,12 +5150,27 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
     // context -- the graphics processor not done with the picture before at most of the HP Elite x3's showings -- could
     // read a texture Mesa was already drawing the next frame into. Done by then as a rule, when the wait costs nothing; how
     // often it was not, the gfx line says (glTurnLate).
+#if MG_MOBILE_GRAPHICS
     if (!l.mutex && (!inTurn || glCopyFrames())) wait(ending);
     if (l.turnPending) {
         // (After a copy waited for at once, the one before it on the same context is done too.)
         if (inTurn) {
             ++s.glTurnWaited;
             if (!wait(l.turnCopied[l.turnNext ^ 1].get())) ++s.glTurnLate;
+#else
+    if (!l.mutex && (!inTurn || glCopyFrames()) && !wait(ending) && xbox) {
+        // The queued copy can still overwrite the layer's published bitmap. Drop it and its event query.
+        Composition::reset(l);
+        copied.reset();
+        return false;
+    }
+    if (l.turnPending) {
+        // (After a copy waited for at once, the one before it on the same context is done too.)
+        if (inTurn) {
+            ++s.glTurnWaited;
+            bool immediate;
+            if (!wait(l.turnCopied[l.turnNext ^ 1].get(), &immediate) || !immediate) ++s.glTurnLate;
+#endif
         }
         l.turnPending = false;
     }
@@ -5051,7 +5228,11 @@ bool glFrame(void*, int layer, void* handle, int width, int height) {
         }
         c.layered = true;
         Composition::Layer& l = c.layers[layer];
+#if MG_MOBILE_GRAPHICS
         if (!takeFrame(c.dev, l, handle, width, height, c.copied)) return;
+#else
+        if (!takeFrame(c.dev, l, handle, width, height, c.copied, false)) return;
+#endif
         taken = true;
         if (c.haveViews && !l.rect.empty()) {
             Box part = l.rect;
@@ -5066,8 +5247,13 @@ bool glFrame(void*, int layer, void* handle, int width, int height) {
 /// (takeFrame: Mesa's texture is R8G8B8A8, the swap chain's buffers B8G8R8A8, so it is drawn, not copied, into them), and
 /// drawn, scaled to the whole window and turned over as the window host has its pictures, into the swap chain's back buffer
 /// -- or, before there is one of this size (the first frame, which makes the swap chain), into the window host's target --
+#if MG_MOBILE_GRAPHICS
 /// and shown. Nothing read back, nothing waited for but the copy where no ring orders it. False: the core reads its frames
 /// back and hands them to present_pixels, as without this.
+#else
+/// and shown. On Xbox the copy must complete before the frame is accepted. False: the core reads its frames back and
+/// hands them to present_pixels.
+#endif
 bool windowFrame(void*, void* handle, int width, int height) {
     State& s = G();
     if (!handle || width <= 0 || height <= 0 || !started() || !s.gpu) return false;
@@ -5089,6 +5275,7 @@ bool windowFrame(void*, void* handle, int width, int height) {
         if (!window.target || !window.show) return;
         s.presentThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
         const uint64_t from = ticksNow();
+#if MG_MOBILE_GRAPHICS
         if (!takeFrame(d, n.layer, handle, width, height, n.copied)) return;
         int age = 0;
         ID3D11Texture2D* back = window.back && window.showBack ? window.back(window.user, width, height, &age) : nullptr;
@@ -5101,6 +5288,21 @@ bool windowFrame(void*, void* handle, int width, int height) {
             ID3D11Texture2D* texture = window.target(window.user, width, height);
             if (!texture) return;
             onto = windowBitmapFor(d, texture, &fresh);
+#else
+        if (!takeFrame(d, n.layer, handle, width, height, n.copied, true)) return;
+        int age = 0;
+        ID3D11Texture2D* back = window.back && window.showBack ? window.back(window.user, width, height, &age) : nullptr;
+        if (!back) releaseBack();
+        bool fresh = false;
+        Ref<ID3D11Texture2D> texture;
+        Ref<ID2D1Bitmap1> onto;
+        if (back) {
+            onto = backBitmapFor(d, back, &fresh);
+        } else {
+            texture.attach(window.target(window.user, width, height));
+            if (!texture) return;
+            onto = windowBitmapFor(d, texture.get(), &fresh);
+#endif
         }
         if (!onto || !gpuCurrent(d)) return;
         if (!n.dc) {
@@ -5130,7 +5332,11 @@ bool windowFrame(void*, void* handle, int width, int height) {
             s.windowDirect = true;
             window.showBack(window.user);
         } else {
+#if MG_MOBILE_GRAPHICS
             window.show(window.user);
+#else
+            window.show(window.user, texture.get());
+#endif
         }
         ++s.shown;
         s.showTicks += ticksNow() - from;
@@ -5175,8 +5381,24 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
             D3D11_TEXTURE2D_DESC desc = {};
             t.shared->GetDesc(&desc);
             noteOtherSize("a TextureView", desc, width, height);
+#if MG_MOBILE_GRAPHICS
             if (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
                 t.shared->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(t.mutex.put()));
+#else
+            if (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
+                hr = t.shared->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(t.mutex.put()));
+                if (FAILED(hr)) {
+                    gpuFailed("querying a TextureView's keyed mutex", hr, d);
+                    k.byId.erase(id);
+                    return;
+                }
+            }
+            if (s.xboxSharedFrames && !t.mutex) {
+                note("texture-xbox-share", "an Xbox TextureView uses readback because its texture has no keyed mutex");
+                k.byId.erase(id);
+                return;
+            }
+#endif
             if (desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             if (desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS) desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             desc.MipLevels = 1;
@@ -5210,6 +5432,7 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
         d->d3d->GetImmediateContext(context.put());
         GfxHost& host = GfxHost::shared();
         const uint64_t from = ticksNow();
+#if MG_MOBILE_GRAPHICS
         host.lockDevice();
         if (t.mutex) {
             const HRESULT got = t.mutex->AcquireSync(0, 500);
@@ -5229,6 +5452,35 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
         while (!t.mutex && k.copied) {
             host.lockDevice();
             const HRESULT hr = context->GetData(k.copied.get(), nullptr, 0, 0);
+#else
+        // Direct2D only draws from t.copy. Wait for ownership of t.shared before locking the drawing device.
+        if (t.mutex) {
+            const HRESULT got = t.mutex->AcquireSync(0, 500);
+            if (got != S_OK) {
+                note("texture-mutex", "a TextureView's OpenGL ES texture's keyed mutex was not to be had (0x%08lX): its frame is not taken",
+                     static_cast<unsigned long>(got));
+                if (got == WAIT_ABANDONED) k.byId.erase(id);
+                if (FAILED(got)) gpuFailed("acquiring a TextureView's keyed mutex", got, d);
+                return;
+            }
+        }
+        host.lockDevice();
+        context->CopyResource(t.copy.get(), t.shared.get());
+        if (!t.mutex && k.copied) context->End(k.copied.get());
+        context->Flush();
+        const HRESULT released = t.mutex ? t.mutex->ReleaseSync(0) : S_OK;
+        host.unlockDevice();
+        if (released != S_OK) {
+            // A later draw must not use the bitmap that this failed handoff just wrote to.
+            k.byId.erase(id);
+            gpuFailed("releasing a TextureView's keyed mutex", released, d);
+            return;
+        }
+        // Without a mutex, the copy waited for, half a second at the most: ANGLE may draw into its texture as soon as this returns.
+        while (!t.mutex && k.copied) {
+            host.lockDevice();
+            const HRESULT hr = context->GetData(k.copied.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+#endif
             host.unlockDevice();
             if (hr != S_FALSE || ticksToMs(ticksNow() - from) > 500.0) break;
             SwitchToThread();
@@ -5470,6 +5722,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
         if (!back) releaseBack();
         const bool direct = back != nullptr;
         bool fresh = false;
+#if MG_MOBILE_GRAPHICS
         Ref<ID2D1Bitmap1> onto;
         if (direct) {
             onto = backBitmapFor(d, back, &fresh);
@@ -5477,6 +5730,16 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             ID3D11Texture2D* texture = window.target(window.user, cv->memoryW, cv->memoryH);
             if (!texture) return;
             onto = windowBitmapFor(d, texture, &fresh);
+#else
+        Ref<ID3D11Texture2D> texture;
+        Ref<ID2D1Bitmap1> onto;
+        if (direct) {
+            onto = backBitmapFor(d, back, &fresh);
+        } else {
+            texture.attach(window.target(window.user, cv->memoryW, cv->memoryH));
+            if (!texture) return;
+            onto = windowBitmapFor(d, texture.get(), &fresh);
+#endif
             // (Pictures that went straight into the swap chain's buffers are not in the target: it gets the whole picture.)
             if (s.windowDirect.exchange(false)) fresh = true;
         }
@@ -5547,7 +5810,11 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             s.windowDirect = true;
             window.showBack(window.user);
         } else {
+#if MG_MOBILE_GRAPHICS
             window.show(window.user);
+#else
+            window.show(window.user, texture.get());
+#endif
         }
         base.window = true;
         ++s.shown;
@@ -8987,6 +9254,12 @@ void GfxHost::deviceFailed(const char* what, long hr, ID3D11Device* on) {
     if (FAILED(reason) || lossResult(HRESULT(hr))) deviceLost(d, what, HRESULT(hr), reason);
 }
 
+#if !MG_MOBILE_GRAPHICS
+void GfxHost::reportDeviceLoss(HRESULT reason) {
+    gpuFailed("presenting the window", reason);
+}
+
+#endif
 void GfxHost::setWindow(const Window& window) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
@@ -9058,6 +9331,14 @@ void GfxHost::setCopyFrames(bool copy) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.startMutex);
     s.copyFrames = copy;
+#if !MG_MOBILE_GRAPHICS
+}
+
+void GfxHost::setXboxSharedFrames(bool xbox) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.startMutex);
+    s.xboxSharedFrames = xbox;
+#endif
 }
 
 int GfxHost::showVideoFrame(int id, ID3D11Texture2D* picture, int width, int height) {

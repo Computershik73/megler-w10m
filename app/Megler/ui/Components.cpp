@@ -3,6 +3,7 @@
 #include "ui/Components.h"
 
 #include "shell/AppPackage.h"
+#include "shell/Arm64Runtime.h"
 #include "shell/Platform.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
@@ -99,6 +100,12 @@ FrameworkElement apkIcon(const ApkEntry& entry, double size) {
 TextBlock apkStatus(const ApkEntry& entry, double size) {
     const auto& p = palette();
     if (!entry.analysed) return text(t("library.reading"), size, weightNormal(), p.secondaryLabel);
+    if (arm64Runtime::needsTranslation(entry)) {
+        if (arm64Runtime::canRun(entry))
+            return text("Ready with ARM64 translation", size, weightMedium(), p.green);
+        const auto problem = arm64Runtime::packagingProblem(entry);
+        return text(problem.empty() ? "The ARM64 APK could not be read." : problem, size, weightMedium(), p.orange);
+    }
     const bool ready = entry.report.ready();
     return text(entry.report.status(), size, weightMedium(), ready ? p.green : p.orange);
 }

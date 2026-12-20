@@ -748,6 +748,8 @@ elif [ "$MODE" = linux64 ]; then
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
     step "rm -rf $WB/scratch && $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch $DVM ${EXTRA[*]:-}"
+    job unity "" "Unity native library paths"
+    step "rm -rf $WB/scratch-unity && $WB/mg_tests --unity '$WROOT/build/guest/x86_64/unity-test.apk' $WB/scratch-unity"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with x86_64's natives"
       note "$AGAIN, with x86_64's natives (build/android9/root-x86_64)"

@@ -321,7 +321,12 @@ void removeUninstalled(const std::vector<appPackage::InstalledApp>& installed) {
     const std::wstring logs = root();
     if (logs.empty() || appPackage::isSingleApp()) return;
     int removed = 0, left = 0;
-    for (const auto& name : files::listFolders(logs, L"MeglerApp.*")) {
+    auto folders = files::listFolders(logs, L"MeglerApp.*");
+#if defined(MEGLER_XBOX)
+    for (const auto& name : files::listFolders(logs, L"Microsoft.MicrosoftEdge.*"))
+        if (name.size() == 50) folders.push_back(name);
+#endif
+    for (const auto& name : folders) {
         const std::string identityName = narrow(name);
         if (std::any_of(installed.begin(), installed.end(), [&](const appPackage::InstalledApp& a) { return a.identity == identityName; }))
             continue;

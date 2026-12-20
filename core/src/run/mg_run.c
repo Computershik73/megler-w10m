@@ -35,6 +35,12 @@ static volatile i32 g_active, g_ended, g_frames;
 /* What mg_run_set_paused was last told (mg_run_paused). */
 static volatile i32 g_paused;
 static const mg_driver *g_driver;
+static unsigned g_gamepad_buttons;
+static volatile i32 g_gamepad_connected;
+static volatile i32 g_gamepad_requested;
+static megler_gamepad_request_fn g_gamepad_request_host;
+static float g_gamepad_axes[8];
+const int mg_gamepad_axis_ids[8] = { 0, 1, 11, 14, 17, 18, 15, 16 }; /* X/Y, Z/RZ, triggers, hat */
 static bool g_started_once;
 
 void mg_run_set_error(const char *fmt, ...)
@@ -1097,6 +1103,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_core_set_crash_hook(on_crash);
     /* The surface the drivers read from now on: the config's until megler_set_surface says otherwise. */
     mg_run_surface_start(config->width, config->height, config->density_dpi, config->rotation);
+    g_gamepad_buttons = g_gamepad_connected ? MEGLER_PAD_CONNECTED : 0;
+    memset(g_gamepad_axes, 0, sizeof(g_gamepad_axes));
     mg_atomic_xchg(&g_active, 1);
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
@@ -1188,6 +1196,46 @@ void mg_run_touch(int phase, int pointer_id, float x, float y)
 void mg_run_key(int android_keycode, bool down)
 {
     if (g_active && g_driver && g_driver->key) g_driver->key(android_keycode, down);
+}
+
+/* The host sends snapshots on its input thread. Report edges and changed axes in order. */
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+{
+    static const int keycodes[] = { 108, 109, 96, 97, 99, 100, 19, 20, 21, 22, 102, 103, 106, 107 };
+    const float axes[] = { lx, ly, rx, ry, lt, rt,
+        (float)(!!(buttons & MEGLER_PAD_RIGHT) - !!(buttons & MEGLER_PAD_LEFT)),
+        (float)(!!(buttons & MEGLER_PAD_DOWN) - !!(buttons & MEGLER_PAD_UP)) };
+    const int id = MEGLER_DEVICE_ID_GAMEPADS;
+    const unsigned changed = buttons ^ g_gamepad_buttons;
+    const bool connected = (buttons & MEGLER_PAD_CONNECTED) != 0;
+    if (connected && !g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, true, "Xbox Controller", 0, 0);
+    for (unsigned i = 0; i < MG_COUNT(keycodes); ++i) {
+        const unsigned bit = 1u << i;
+        if (changed & bit) mg_run_device_key(id, keycodes[i], (buttons & bit) != 0, 0);
+    }
+    if (memcmp(axes, g_gamepad_axes, sizeof(axes))) {
+        mg_run_gamepad_axes(id, axes);
+        memcpy(g_gamepad_axes, axes, sizeof(axes));
+    }
+    if (!connected && g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, false, "", 0, 0);
+    mg_atomic_xchg(&g_gamepad_connected, connected);
+    g_gamepad_buttons = buttons;
+}
+
+bool mg_run_gamepad_connected(void) { return g_gamepad_connected != 0; }
+
+void megler_set_gamepad_request_host(megler_gamepad_request_fn notify)
+{
+    g_gamepad_request_host = notify;
+    mg_atomic_xchg(&g_gamepad_requested, 0);
+}
+
+void mg_run_gamepad_request(void)
+{
+    if (g_gamepad_request_host && !mg_atomic_xchg(&g_gamepad_requested, 1))
+        g_gamepad_request_host();
 }
 
 /* A keyboard's key with its meta state: to a driver that takes one; any other has the key alone. */

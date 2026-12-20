@@ -12,12 +12,40 @@
 #include <stdio.h>
 
 #include "mg_fd.h"
+#include "../../include/megler_arm64_runtime.h"
 
 long mg_g_futex(volatile i32 *addr, int op, int val, const void *timeout, volatile i32 *addr2, int val3);
 
 /* ---------------------------------------------------------------- process */
 
 static uintptr_t g_stack_chk_guard;
+static megler_arm64_process_fn g_virtual_process;
+
+bool mg_bionic_has_arm64_process_host(void)
+{
+    return g_virtual_process != NULL;
+}
+
+MEGLER_API void megler_set_arm64_process_host(megler_arm64_process_fn call)
+{
+    g_virtual_process = call;
+#if MG_ARCH_ARM64
+    /* The translator gives the guest its own x18. Rewriting Windows' native
+     * TEB register would change the translated instructions and their branches. */
+    if (call) mg_patch_set_virtual_x18(0);
+#endif
+}
+
+static int process_call(int operation, u64 a, u64 b, u64 c)
+{
+    const i64 result = g_virtual_process ? g_virtual_process(operation, a, b, c) : -GE_NOSYS;
+    if (result >= 0) return (int)result;
+    mg_set_errno((int)-result);
+    return -1;
+}
+
+static int g_fork(void);
+static int g_wait4(int pid, int *status, int flags, void *usage);
 
 /* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
 static void g_stack_chk_fail(void)
@@ -172,6 +200,10 @@ volatile i32 mg_guest_exit_now;
 
 static void g_exit(int status)
 {
+    if (g_virtual_process && g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) > 0) {
+        run_exit_fns();
+        g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
+    }
     process_exit(status, "exit");
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, "exit");
     mg_info("guest: exit(%d)", status);
@@ -191,6 +223,7 @@ static void g_exit(int status)
 /* _exit, and exit_group by number (`how`): the process's end, its exit handlers not run. */
 static void exit_now(int status, const char *how)
 {
+    if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
     process_exit(status, how);
     /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, how);
@@ -220,6 +253,7 @@ static MG_NORETURN void guest_abort_end(void)
 
 static void g_abort(void)
 {
+    if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, 6, 1, 0); /* SIGABRT */
     /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
     char where[900];
     mg_core_stack_said(ABORT_CALLER(), where, sizeof(where));
@@ -277,9 +311,10 @@ static void g_cxa_guard_abort(volatile i32 *guard)
 static int g_getpid(void)
 {
     int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
-    return pid ? pid : 4242;
+    if (pid) return pid;
+    return g_virtual_process ? process_call(MEGLER_PROCESS_PID, 0, 0, 0) : 4242;
 }
-static int g_getppid(void) { return 1; }
+static int g_getppid(void) { return g_virtual_process ? process_call(MEGLER_PROCESS_PPID, 0, 0, 0) : 1; }
 static int g_getuid(void) { return 10100; }
 static int g_fail_nosys(void)
 {
@@ -1048,7 +1083,10 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 186: return ((sigaltstack_fn)mg_bionic_find("sigaltstack"))((const void *)(mg_addr)a, (void *)(mg_addr)b);  /* sigaltstack */
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
-    case 224: return mg_gthread_self()->tid;                               /* gettid */
+    case 224: {                                                           /* gettid */
+        const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
+        return child > 0 ? (long)child : mg_gthread_self()->tid;
+    }
     case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);   /* futex */
     case 263: return ((gettime_fn)mg_bionic_find("clock_gettime"))((int)a, (void *)(mg_addr)b);          /* clock_gettime */
     case 192: return (long)(mg_addr)mg_g_mmap2((void *)(mg_addr)a, (size_t)b, (int)c, (int)d, (int)e, (u32)f);   /* mmap2 */
@@ -1151,6 +1189,15 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 219: return ((mincore_fn)mg_bionic_find("mincore"))((void *)(mg_addr)a, (size_t)b, (void *)(mg_addr)c);     /* mincore */
     case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
     case 55: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                                /* fcntl */
+    case 2: return g_fork();                                              /* fork */
+    case 114: return g_wait4((int)a, (int *)(mg_addr)b, (int)c, (void *)(mg_addr)d); /* wait4 */
+    case 120:                                                             /* clone, fork-style only */
+        if (a == 17 && !b && !c && !d && !e) return g_fork();
+        mg_set_errno(GE_NOSYS);
+        return -1;
+    case 1:                                                               /* exit */
+        if (!g_virtual_process) return g_fail_nosys();
+        /* fall through */
     case 248:                                                                                                          /* exit_group */
         t_syscall_site = 0;            /* (out of the call for good: a guarded call ended so goes on from its setjmp) */
         exit_now((int)a, "exit_group");
@@ -2913,12 +2960,33 @@ static int g_tgkill(int tgid, int tid, int sig)
     return 0;
 }
 static int g_tkill(int tid, int sig) { return g_tgkill(-1, tid, sig); }
-/* fork and vfork: no process here makes another (said in the trace: anti-debugging forks to watch its parent). */
 static int g_fork(void)
 {
+    if (g_virtual_process) {
+        const int scope = mg_ld_scope();
+        if ((scope && mg_bionic_process_pid(scope)) || mg_mmap_fork_unsupported()) {
+            mg_set_errno(GE_OPNOTSUPP);
+            return -1;
+        }
+        /* Snapshot an unlocked descriptor table in both processes on return. */
+        mg_fd_lock();
+        const int result = process_call(MEGLER_PROCESS_FORK, 0, 0, 0);
+        if (result == 0) mg_fd_fork_child();
+        mg_fd_unlock();
+        return result;
+    }
     mg_trace("fork() = -1 ENOSYS");
     return g_fail_nosys();
 }
+
+static int g_wait4(int pid, int *status, int flags, void *usage)
+{
+    if (usage) return g_fail_nosys();
+    return process_call(MEGLER_PROCESS_WAIT, (u32)pid, (mg_addr)status, (u32)flags);
+}
+
+static int g_waitpid(int pid, int *status, int flags) { return g_wait4(pid, status, flags, NULL); }
+static int g_wait(int *status) { return g_waitpid(-1, status, 0); }
 /*
  * posix_spawn and posix_spawnp start a program as fork and exec would, and fail as they do here, ENOSYS -- given as their
  * result, as they give every error, errno left alone, and no child's pid written. Chrome 158's crashpad starts its handler
@@ -3882,9 +3950,9 @@ const mg_sym mg_tab_misc[] = {
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's
        libvlc.so imports it, issue #28). */
-    M("fork", g_fork), M("vfork", g_fork), M("daemon", g_fork), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
+    M("fork", g_fork), M("vfork", g_fail_nosys), M("daemon", g_fail_nosys), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
     M("execl", g_fail_nosys), M("execlp", g_fail_nosys), M("execle", g_fail_nosys), M("execvpe", g_fail_nosys), M("fexecve", g_fail_nosys),
-    M("wait", g_fail_nosys), M("waitpid", g_fail_nosys), M("system", g_system),
+    M("wait", g_wait), M("waitpid", g_waitpid), M("wait4", g_wait4), M("system", g_system),
     M("posix_spawn", g_posix_spawn), M("posix_spawnp", g_posix_spawn),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
     M("secure_getenv", g_getenv), MG_DATA("environ", &g_environ),

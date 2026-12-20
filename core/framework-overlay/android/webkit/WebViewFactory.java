@@ -320,6 +320,7 @@ public final class WebViewFactory {
      * Chromium: its library and its heaps, 200 MB of a 32-bit process's 2 GB of addresses, which Yandex Maps ran out of as
      * the WebView was loading (package 490). The string is Chromium's own for a WebView, made of the same Build fields and
      * the WebView package's version; once the WebView is loaded it is asked, as on Android.
+     * A root without WebView uses the platform's HTTP user agent for standalone requests.
      */
     static String meglerDefaultUserAgent(android.content.Context context) {
         WebViewFactoryProvider loaded;
@@ -328,7 +329,8 @@ public final class WebViewFactory {
         }
         if (loaded != null) return loaded.getStatics().getDefaultUserAgent(context);
         PackageInfo pi = getCurrentWebViewPackage();
-        if (pi == null || pi.versionName == null || pi.versionName.isEmpty()) return getProvider().getStatics().getDefaultUserAgent(context);
+        if (pi == null) return System.getProperty("http.agent", "Android " + android.os.Build.VERSION.RELEASE);
+        if (pi.versionName == null || pi.versionName.isEmpty()) return getProvider().getStatics().getDefaultUserAgent(context);
         // (" Mobile" only on a phone's screen: Chromium leaves it out on a tablet's -- its DeviceFormFactor, the WebView's
         // min_screen_width_bucket of 2 and more, a smallest width of 600 dp -- as a PC's window mostly is; the string said
         // Mobile there while the WebView's own did not.)

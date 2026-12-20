@@ -19,6 +19,7 @@ bool mg_core_init(void);
 /* ", called from <where>; on the stack: <where>, ..." of the current thread from the caller's frame up, for abort() (mg_core.c). */
 void mg_core_stack_said(mg_addr caller, char *out, size_t size);
 bool mg_core_can_run(void);
+bool mg_arm64_translation_available(void);
 
 /* How often a thread was interrupted on a rewritten PLT entry and rescued (arm/mg_patch.c), and how often a write-and-execute page changed sides. */
 u32 mg_core_plt_rescues(void);

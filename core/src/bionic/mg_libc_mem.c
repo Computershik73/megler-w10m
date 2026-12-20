@@ -1404,6 +1404,16 @@ static void region_mark(region *r, size_t offset, size_t size, bool on)
 
 static region *g_regions;
 static mg_lock g_region_lock = MG_LOCK_NAMED("the app's mappings' lock");
+
+bool mg_mmap_fork_unsupported(void)
+{
+    bool unsupported = false;
+    mg_lock_acquire(&g_region_lock);
+    for (const region *r = g_regions; r && !unsupported; r = r->next)
+        unsupported = r->write_back || (r->path_shared && (r->anon || !r->path)) || (r->view && !r->path);
+    mg_lock_release(&g_region_lock);
+    return unsupported;
+}
 /*
  * Who holds g_region_lock, since when and where it was taken: the hang observer says it when the lock stands still
  * (mg_bionic.c). Aurora Store's sign-in page stood still on a Lumia 650 (650) with the lock held by a thread the log did
@@ -2947,6 +2957,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->size = reserve;
         r->pieced = pieced;
         r->anon = (flags & G_MAP_ANONYMOUS) != 0 || private_shm;
+        r->path_shared = (flags & G_MAP_SHARED) != 0;
         region_maker(r, caller);
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
         region_mark(r, 0, size, true);

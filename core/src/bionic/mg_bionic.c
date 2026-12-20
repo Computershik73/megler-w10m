@@ -2113,6 +2113,10 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_arm64_translation_available()) {
+        mg_sysprop_set("ro.product.cpu.abilist", "x86_64,arm64-v8a");
+        mg_sysprop_set("ro.product.cpu.abilist64", "x86_64,arm64-v8a");
+    }
     if (mg_flag("device-midrange")) {
         /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
         static const char *const m[][2] = {

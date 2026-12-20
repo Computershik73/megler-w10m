@@ -246,6 +246,9 @@ MG_HOSTAPI u64 mg_mem_page_faults(void);
  */
 MG_HOSTAPI bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes);
 
+/* Copy a bottom-up, packed RGBA8 or BGRA8 frame to disjoint top-down BGRA8 storage with opaque alpha. */
+MG_HOSTAPI void mg_host_frame_bgra(u8 *out, const u8 *source, int width, int height, bool source_bgra);
+
 /* --------------------------------------------------------------- threads */
 
 typedef struct mg_thread mg_thread;
