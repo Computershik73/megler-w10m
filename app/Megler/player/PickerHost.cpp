@@ -1,22 +1,18 @@
 #include "pch.h"
 
 #include "player/PickerHost.h"
-#include "player/Session.h"
-#include "player/SystemHost.h"
 
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
-#include "shell/Text.h"
-
-#include <winrt/Windows.Foundation.Metadata.h>
 
 #include <winrt/Windows.Media.Capture.h>
 
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <memory>
 #include <thread>
 
 namespace megler::app::pickerHost {
@@ -34,11 +30,12 @@ using winrt::Windows::UI::Core::CoreDispatcherPriority;
 
 namespace {
 
-std::mutex gMutex; // the four below
+std::mutex gMutex; // the five below
 CoreDispatcher gDispatcher{nullptr};
 std::wstring gFlagSource;
 std::function<std::vector<LinkedFolder>()> gLinks;
 std::function<std::string(StorageFolder const&)> gAdd;
+std::function<void(std::function<void()>)> gFolderAdded;
 // A picker or the camera is up: Windows refuses a second one ("a picker is already showing", E_ILLEGAL_METHOD_CALL).
 std::atomic<bool> gBusy{false};
 
@@ -278,52 +275,6 @@ PickerLocationId folderStart(const std::string& initial) {
     return PickerLocationId::DocumentsLibrary;
 }
 
-/*
- * The user's "Restart now" (explainAddedFolder): Windows ends this process as it restarts the package (RequestRestartAsync),
- * and what the app wrote into its shared mappings of files would end with it (megler_settle_files: they hold it, not the
- * files, until the app's end) -- so the app is stopped first and its databases and files settled, as PlayService's
- * endProcess does before it asks the same; and where Windows waits for this process to end (RestartPending), it ends.
- */
-void restartForAddedFolder(const std::string& package) {
-    session::stop();
-    for (int i = 0; i < 60; i++) {
-        const auto state = session::snapshot().state;
-        if (state != session::State::running && state != session::State::starting) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    if (!megler_settle_databases(2000)) shellLog::write("picker: a database was still locked as Megler restarted");
-    megler_settle_files();
-    const auto why = systemHost::startAgain(package);
-    if (!why.empty()) {
-        shellLog::write("picker: restart failed: " + why);
-        return;
-    }
-    shellLog::write("picker: Megler restarts for the folder added; this process ends");
-    shellLog::flush();
-    try {
-        winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
-    } catch (...) {
-    }
-}
-
-// Only links given to the running app can answer a tree request. Explain the
-// deferred link before returning cancellation, so the app's own error cannot
-// hide the reason. askUser waits for the UI thread. True: the user asked for a
-// restart, which the caller makes once the request is answered.
-bool explainAddedFolder(const std::string& package) {
-    bool canRestart = false;
-    try {
-        canRestart = !package.empty() && Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
-            L"Windows.ApplicationModel.Core.CoreApplication", L"RequestRestartAsync");
-    } catch (const hresult_error&) {
-    }
-    const auto title = i18n::t("picker.folder.added");
-    const auto message = i18n::t("picker.folder.reopen");
-    std::vector<std::string> buttons{i18n::t("common.ok")};
-    if (canRestart) buttons.push_back(i18n::t("picker.folder.restart"));
-    return systemHost::askUser(title, message, buttons) == 1 && canRestart && systemHost::runningPackage() == package;
-}
-
 /// Windows' folder picker, on the UI thread; the folder found among the links (or added as one), off it.
 fire_and_forget showFolderPicker(Request r) {
     StorageFolder picked{nullptr};
@@ -363,10 +314,19 @@ fire_and_forget showFolderPicker(Request r) {
     if (path.empty()) {
         shellLog::write(format("picker: request %u: the folder picked is in none of the phone's folders linked into Android's storage: %s",
                                r.id, added.empty() ? "it could not be added as one" : "added as one, which apps have from their next start"));
-        const auto package = systemHost::runningPackage();
-        const bool restart = !added.empty() && explainAddedFolder(package);
-        answer(r.id, MEGLER_PICK_FAILED, {});
-        if (restart) restartForAddedFolder(package);
+        // (Added: the user is told so before the app's own error can hide why, and may restart -- setFolderAdded.)
+        std::function<void(std::function<void()>)> told;
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            told = gFolderAdded;
+        }
+        const unsigned id = r.id;
+        auto answered = std::make_shared<std::atomic<bool>>(false);
+        const auto failed = [id, answered] {
+            if (!answered->exchange(true)) answer(id, MEGLER_PICK_FAILED, {});
+        };
+        if (!added.empty() && told) told(failed);
+        failed();
         co_return;
     }
     shellLog::write(format("picker: request %u: a folder of the phone's storage picked by the user", r.id));
@@ -431,6 +391,11 @@ void setStorage(std::function<std::vector<LinkedFolder>()> links, std::function<
     std::lock_guard<std::mutex> lock(gMutex);
     gLinks = std::move(links);
     gAdd = std::move(add);
+}
+
+void setFolderAdded(std::function<void(std::function<void()> answer)> added) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gFolderAdded = std::move(added);
 }
 
 std::string pathInStorage(const std::wstring& path, const std::vector<LinkedFolder>& links) {
