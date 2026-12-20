@@ -348,24 +348,32 @@ static bool config_drc_made(mg_xaac *x, UWORD32 stream_mem)
 
 /* For the tests: the DRC decoder's memory for its stream as libxaac estimates the most, not fitted; and what is tried first. */
 static bool g_drc_unfitted;
-static UWORD32 g_drc_first = DRC_FIRST;
+static UWORD32 g_drc_first;
 
 void mg_xaac_test_drc_fit(bool on, u32 first)
 {
     g_drc_unfitted = !on;
-    g_drc_first = first ? first : DRC_FIRST;
+    g_drc_first = first;
 }
+
+/*
+ * What the newest DRC decoder of the process was fitted to: a new decoder's first try. An app's xHE-AAC streams come from
+ * one encoder with the same DRC configuration (Facebook made five decoders in its first minute on 0.1.0.942), and with it
+ * the first try fits at once, and no block bigger than the fitted one is had. (Read and written by decoders of different
+ * threads unguarded: any value is as good a first try as another, a short one is said so by libxaac and tried again.)
+ */
+static volatile UWORD32 g_drc_hint;
 
 /*
  * The DRC decoder's memory fitted to its stream. libxaac reserves for the most a stream's DRC could need: 2 x 3.4 MB on
  * ARM, most of it interpolation buffers for three DRC sets of 15 gain elements (50.8 KB each) and an EQ set (0.96 MB),
  * of an 11.1 MB DRC decoder -- and a stereo xHE-AAC stream with one DRC set uses 66 KB of it. Tried first with what this
- * decoder's stream used before (a flush makes it again with the same configuration) or DRC_FIRST; where that is too
- * little, with libxaac's estimate; and where the stream used less than it was given, made again with what it used,
- * which the same configuration uses again to the byte (libxaac carves it in the same order, and checks each carving
- * against the memory's end, IMPD_MG_MEM_FITS, so that a miscount fails rather than writes past it). On ARM the DRC
- * decoder of xhe.mgau (core/tests/app/data/assets) went from 11,379 KB to 4,810 KB so, and its xHE-AAC decoder from
- * 24,176 KB to 17,607 KB.
+ * decoder's stream used before (a flush makes it again with the same configuration), else what the newest DRC decoder of
+ * the process was fitted to (g_drc_hint), else DRC_FIRST; where that is too little, DRC_FIRST, then libxaac's estimate;
+ * and where the stream used less than it was given, made again with what it used, which the same configuration uses
+ * again to the byte (libxaac carves it in the same order, and checks each carving against the memory's end,
+ * IMPD_MG_MEM_FITS, so that a miscount fails rather than writes past it). On ARM the DRC decoder of xhe.mgau
+ * (core/tests/app/data/assets) went from 11,379 KB to 4,810 KB so, and its xHE-AAC decoder from 24,176 KB to 17,607 KB.
  *
  * And the DRC decoder's memory given back where the stream has no DRC of its own to apply (or its configuration was not
  * taken) -- decode calls the DRC decoder only where drc_present says so, and a configuration that finds DRC later (a new
@@ -373,25 +381,31 @@ void mg_xaac_test_drc_fit(bool on, u32 first)
  */
 static void config_drc(mg_xaac *x)
 {
-    UWORD32 want = g_drc_unfitted ? 0 : x->drc_fit ? x->drc_fit : g_drc_first, api = 0;
+    UWORD32 tries[3], want = 0, api = 0;
     void *before = NULL;
-    bool fits;
+    bool fits = false;
+    int n = 0, k;
     /*
      * Each try on the DRC decoder's API object as it was before the first: INIT_PROCESS adds to fields of its own (the
      * delays of a parametric DRC and of an EQ), and a second try would start where the first left them. Without a copy of
      * it, one try with libxaac's estimate, as before the fitting.
      */
-    if (want && !fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &api)) && (before = mg_try_alloc(api))) memcpy(before, x->drc, api);
-    else want = 0;
-    fits = config_drc_made(x, want);
-    if (!fits && want) {
-        memcpy(x->drc, before, api);
-        fits = config_drc_made(x, want = 0);
+    if (!g_drc_unfitted && !fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &api)) && (before = mg_try_alloc(api))) {
+        memcpy(before, x->drc, api);
+        if (x->drc_fit) tries[n++] = x->drc_fit;
+        else if (g_drc_first) tries[n++] = g_drc_first; /* (the tests': short, it goes to the estimate) */
+        else if (g_drc_hint) tries[n++] = g_drc_hint;
+        if (!g_drc_first && (!n || tries[0] < DRC_FIRST)) tries[n++] = DRC_FIRST;
+    }
+    tries[n++] = 0; /* libxaac's estimate */
+    for (k = 0; k < n && !fits; k++) {
+        if (k) memcpy(x->drc, before, api);
+        fits = config_drc_made(x, want = tries[k]);
     }
     if (!fits) {
         mg_warn("xaac: the stream's MPEG-D DRC needs more memory than libxaac's estimate: its sound goes on without it");
     } else if (x->drc_present && before) {
-        x->drc_fit = x->drc_used ? x->drc_used : 4; /* (0 would ask for libxaac's estimate) */
+        g_drc_hint = x->drc_fit = x->drc_used ? x->drc_used : 4; /* (0 would ask for libxaac's estimate) */
         if (x->drc_fit != want) {
             memcpy(x->drc, before, api);
             if (!config_drc_made(x, x->drc_fit)) {

@@ -80,7 +80,8 @@ bool mg_xaac_test_widen(mg_xaac *x);
 /*
  * For the tests: `on` false has the decoders opened or flushed from now on give the DRC decoder libxaac's estimate of the
  * memory a stream could need, as before it was fitted to the stream (mg_xaac.c, config_drc); true, as by default, fit it,
- * trying `first` bytes for the stream first where nothing says better (0: as by default, 512 KB).
+ * trying `first` bytes for the stream first where its own decoder has not been fitted yet, and libxaac's estimate where
+ * that is short (0: as by default, what the newest DRC decoder was fitted to, then 512 KB, then the estimate).
  */
 void mg_xaac_test_drc_fit(bool on, u32 first);
 

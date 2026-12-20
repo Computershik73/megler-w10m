@@ -593,7 +593,7 @@ typedef struct xaac_run {
     i64 frames, frames_after_flush;
     i32 rate, channels;
     u32 kb, drc_kb, drc_kb_after_flush;
-    int blocks_decoding, blocks_flushing;
+    int blocks_opening, blocks_decoding, blocks_flushing;
 } xaac_run;
 
 static void xaac_keep(xaac_run *r, const i16 *pcm, size_t n)
@@ -618,7 +618,9 @@ static bool xaac_decode(const stream *s, bool fit, u32 first, xaac_run *r)
     memset(r, 0, sizeof(*r));
     if (s->ncsd < 1) return false;
     mg_xaac_test_drc_fit(fit, first);
+    blocks = mg_xaac_test_new_blocks();
     x = mg_xaac_open(s->csd[0].data, s->csd[0].size, NULL);
+    r->blocks_opening = mg_xaac_test_new_blocks() - blocks;
     if (!x) {
         mg_xaac_test_drc_fit(true, 0);
         return false;
@@ -663,7 +665,9 @@ static bool xaac_same(const xaac_run *a, const xaac_run *b)
 /*
  * One stream through libxaac's decoder three times: its DRC decoder's memory fitted to the stream (mg_xaac.c,
  * config_drc), libxaac's own estimate of the most a stream needs (as before the fitting), and fitted after a first try
- * of 4 bytes, which is short (libxaac says so before it writes past it, and the estimate is taken, then fitted). The PCM
+ * of 4 bytes, which is short (libxaac says so before it writes past it, and the estimate is taken, then fitted).
+ * (The fitted decoder of the first stream with DRC tries 512 KB first, and is made again at what it used; one after it
+ * tries what that one was fitted to, and fits at once.) The PCM
  * the same to the bit each time, before a flush and after it. With DRC: the fitted memory 4 MB under the estimate, and
  * a flush makes the DRC decoder again in the blocks it had. Without: no DRC decoder's memory, and none allocated at the
  * start (it was 17.9 MB allocated and given back, until bea2b321b).
@@ -671,7 +675,7 @@ static bool xaac_same(const xaac_run *a, const xaac_run *b)
 static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels /* 0: not checked */)
 {
     stream s;
-    xaac_run fitted, estimate, short_first;
+    xaac_run fitted, estimate, short_first, hinted;
     if (!stream_read(&s, dir, file)) {
         say("%s: %s/%s could not be read", name, dir, file);
         CHECK(false);
@@ -683,6 +687,7 @@ static void test_xaac_stream(const char *dir, const char *file, const char *name
     CHECK(xaac_decode(&s, true, 0, &fitted));
     CHECK(xaac_decode(&s, false, 0, &estimate));
     CHECK(xaac_decode(&s, true, 4, &short_first));
+    CHECK(xaac_decode(&s, true, 0, &hinted));
     say("  %lld frames, %lld after a flush, %d Hz, %d channels; the decoder %u KB, its DRC decoder %u KB (%u KB as libxaac "
         "estimates), %d blocks allocated decoding, %d at the flush",
         (long long)fitted.frames, (long long)fitted.frames_after_flush, (int)fitted.rate, (int)fitted.channels, (unsigned)fitted.kb,
@@ -690,17 +695,22 @@ static void test_xaac_stream(const char *dir, const char *file, const char *name
     CHECK(fitted.frames > 0 && fitted.frames_after_flush > 0 && fitted.rate == 44100 && (!channels || fitted.channels == channels));
     CHECK(xaac_same(&fitted, &estimate));
     CHECK(xaac_same(&fitted, &short_first));
+    CHECK(xaac_same(&fitted, &hinted));
     CHECK(fitted.drc_kb == short_first.drc_kb && fitted.drc_kb == fitted.drc_kb_after_flush);
     CHECK(fitted.blocks_decoding == 0 && fitted.blocks_flushing == 0);
     if (drc) {
         /* (On ARM: the DRC decoder 4810 KB, 11379 as libxaac estimates; 17903 before 38ab9ea2c.) */
         CHECK(fitted.drc_kb > 0 && fitted.drc_kb + 4096 < estimate.drc_kb && fitted.drc_kb < 6144);
+        /* A decoder after a fitted one tries what that was fitted to: it fits at once, its DRC decoder made once. */
+        say("  blocks allocated at the open: %d fitted (the process's first), %d after it", fitted.blocks_opening, hinted.blocks_opening);
+        CHECK(hinted.drc_kb == fitted.drc_kb && hinted.blocks_opening < fitted.blocks_opening);
     } else {
         CHECK(fitted.drc_kb == 0 && estimate.drc_kb == 0);
     }
     free(fitted.pcm);
     free(estimate.pcm);
     free(short_first.pcm);
+    free(hinted.pcm);
     stream_free(&s);
 }
 
