@@ -1117,11 +1117,15 @@ bool mg_run_start(const megler_run_config *config)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
-    /* And their region for bitmaps' pixels of 1 MB or more (mg_base.c, "the bitmaps' region"): bitmap-region-<MB>, 0 for none. */
+    /*
+     * And their region for bitmaps' pixels of 1 MB or more (mg_base.c, "the bitmaps' region"): bitmap-region-<MB>, 0 for
+     * none; bitmap-region-from-<MB>, the live pixels in such blocks from which it is reserved (0: at the first block).
+     */
     {
-        int mb = 64;
+        int mb = 64, from = 16;
         mg_flags_each("bitmap-region-", region_size_flag, &mb);
-        mg_big_set_region((u32)mb);
+        mg_flags_each("bitmap-region-from-", region_size_flag, &from);
+        mg_big_set_region((u32)mb, (u32)from);
     }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;

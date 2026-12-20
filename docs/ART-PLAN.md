@@ -483,6 +483,44 @@ stay explicit, as ART 9 has them on ARM.
   off (`-d nochain`) the same code is 9% faster than before (fields 32%), so the JIT's code lies differently in pages, not
   more of it runs. The phone says what it is on a processor.
 
+**Memory and addresses on the HP Elite x3, 2026-12-20 (0.1.0.936 to 941).** Facebook under ART ran out of its 2 GB of
+addresses; how long it lasted on the same six-minute feed script: 937 2.5 min (bitmaps never collected), 938 3.5 (address
+space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 the whole run. Done:
+
+- **Collections for Megler** (`mg_artvm_gc`): Megler's own asks for a collection (a bitmap that found no room, memory
+  short) go to ART's `Runtime.gc` and `VMRuntime.runFinalization`, and the bitmaps' pixels count toward ART's next
+  collection (`registerNativeAllocation`, in 1 MB steps).
+- **Handles let go of** (`sweep` in `mg_artvm.c`): strings and arrays unused for 4 sweeps are freed, sweeps from 16384 weak
+  global references on; Spotify no longer fills ART's table of 51200.
+- **Censuses** once a minute: the app's mappings by file and library (`mg_mmap_census`) and the threads' stacks by the
+  most each used (`mg_stacks_census`); the address map (`mg_host_address_map`) where a big allocation found no room.
+- **Java threads' stacks**: ART's extra 1 MB on what a thread asks for is 768 KB (`MeglerSetNativeStackExtra`; flags
+  `art-stack-kb-<N>`, `art-stack-1m`); a thread that asked for a size, GL threads and render threads keep 1 MB. The
+  natives app's 150 levels of native and Java calls take 451 KB.
+- **Copy-on-write views** for the runtime's private mappings of files (the DEX files in APKs): no commit charge until
+  written; Facebook's commit 300 MB less.
+- **Apps with 32 MB of DEX or more and a baseline profile** (Play Store, Spotify, Facebook) compiled by it (speed-profile).
+- **libxaac**: a decoder that cannot be made again at a flush is dead and MediaCodec goes to its error state; a flush makes
+  it again in its own memory; room for 2 channels where the stream has no more (12.8 MB a decoder, was 20.6); the DRC
+  decoder's 17.9 MB only where the stream has DRC.
+- **The bitmaps' region** (mg_base.c): 64 MB for pixels of 1 MB or more, reserved once 16 MB of them are live
+  (`bitmap-region-<MB>`, `bitmap-region-from-<MB>`). 941, region on: six minutes, no OOM; region off: OutOfMemoryError
+  on a 1152x2048 bitmap after 6.9 minutes.
+
+Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
+(the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'
+stacks 206 MB for some 290 threads (Facebook's pool threads ask 640 KB) -- about 250 MB more than Megler's runtime, the
+rest cut up at the bottom between stacks and the host heap's blocks. ART's own small mappings are packed and are not what
+cuts the addresses up. Open, for the owner to choose:
+
+- **Threads' stacks in a region of their own**: guest threads made with a small host stack and run on a stack of Megler's
+  (top-down, reused by size), the TEB's StackBase, StackLimit and DeallocationStack set as the arm64 system-call stacks
+  already do. Keeps ~160 MB of stacks out of the bottom; medium risk (unwinding, overflow handling), proof on the phone only.
+- **Google Play services in a process of their own**: Megler hosts their services in each client's process
+  (megler/MicroG.java), so Facebook maps GmsCore's whole DEX (119 MB) for some 20 services it binds. A design change.
+- **libxaac's DRC decoder**: 17.9 MB for each xHE-AAC decoder with DRC, sized by libxaac's compile-time
+  MAX_CHANNEL_COUNT; left as it is.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause

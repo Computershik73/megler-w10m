@@ -6736,7 +6736,7 @@ static void test_bitmap_region(void)
     bool zero = true;
     size_t i;
     say("the bitmaps' region: pixels of 1 MB or more, best fit in a region of their own");
-    if (!mg_big_region_for_tests(8)) {
+    if (!mg_big_region_for_tests(8, 0)) {
         CHECK(!"the bitmaps' region has no blocks left in it before the test");
         return;
     }
@@ -6781,7 +6781,29 @@ static void test_bitmap_region(void)
     CHECK_INT((u32)used, 0);
     CHECK_INT(blocks, 0);
     CHECK_INT((u32)(largest >> 20), 8);
-    CHECK(mg_big_region_for_tests(0));
+
+    /*
+     * Reserved only once the live pixels in such blocks come to its threshold (here 4 MB): a block of 3 MB goes where big
+     * blocks go and no region is made; the next, of 2 MB, makes 5 MB live and the region, and is its first block, at its
+     * top. Given back, the first counts out of the live pixels: a block of 3 MB then fits the 3 MB below it.
+     */
+    CHECK(mg_big_region_for_tests(0, 0));
+    CHECK(mg_big_region_for_tests(8, 4));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && !mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    b = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(b != NULL && mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(used >> 20), 2);
+    CHECK_INT(blocks, 1);
+    base = b ? b - 6 * mb : NULL;
+    CHECK(base && (a < base || a >= base + 8 * mb));
+    mg_big_free(a);
+    c = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(base && c == base + 3 * mb);
+    say("  from 4 MB live: a block of 3 MB outside, then the region at the next of 2 MB, its first block at its top");
+    mg_big_free(b);
+    mg_big_free(c);
+    CHECK(mg_big_region_for_tests(0, 0));
 }
 
 /*
