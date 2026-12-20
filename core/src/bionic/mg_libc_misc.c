@@ -2104,6 +2104,91 @@ bool mg_signal_illegal(mg_fault *f)
 }
 
 /*
+ * ART's own faults. ART's compiled code checks null and the stack's end the implicit way, as on Android: a field of a null
+ * object read where the object's first access is, a call on one through its class's word, and at a frame's entry a load
+ * 16 KB below sp (ART_STACK_OVERFLOW_GAP_arm, tools/android9-art.sh), which faults on the page ART made no-access at the
+ * bottom of the thread's stack (mg_libc_mem.c, mprotect) when the stack is nearly used up. Each is a fault ART's fault
+ * manager turns into NullPointerException or StackOverflowError: it moves the ucontext's pc to a throw of its own (and for
+ * a null, puts the place after the access at sp - 4 and the address in lr).
+ *
+ * An access fault the layer did not repair -- its own repairs come first (mg_core.c, on_fault: pages flipped, given back,
+ * filled), and one of them is never ART's -- is handed to ART's handler, through libsigchain's special handlers as on
+ * Android (tools/android9-art/sigchain.cc, MeglerHandleFault, which artvm/mg_artvm.c finds in libart.so), not through the
+ * app's sigaction, which never gets a fault. ART answers whether the fault was one of its own checks (a runnable thread, in
+ * compiled code, at a place its maps know); if so the thread goes on with the registers the ucontext holds, as the kernel's
+ * sigreturn has it, and else the fault is reported as before. Only an access by an instruction (not a fetch), on a thread
+ * that has run Android code, and not a fault inside ART's handler itself (in_runtime_fault: Android's sigchain lets no
+ * special handler see a fault of its own).
+ *
+ * The handler runs on the faulting thread, inside the layer's fault handler: on Windows on the thread's own stack, below
+ * the exception's frame, which ends 8 bytes below the faulting sp (KiUserExceptionDispatcher's red zone, where ART's word at
+ * sp - 4 goes). The siginfo and ucontext are bionic's for 32-bit ARM: si_addr at 12; uc_mcontext from 0x14 (trap_no,
+ * error_code, oldmask, r0..r12, sp, lr, pc, cpsr, fault_address). 32-bit ARM's alone: ART runs there only.
+ */
+static volatile mg_addr g_runtime_handler;
+static volatile i32 g_runtime_nulls, g_runtime_others;
+
+void mg_signal_set_runtime_handler(mg_addr fn) { g_runtime_handler = fn; }
+
+void mg_signal_runtime_counts(u32 *nulls, u32 *others)
+{
+    *nulls = (u32)g_runtime_nulls;
+    *others = (u32)g_runtime_others;
+}
+
+bool mg_signal_runtime_fault(mg_fault *f)
+{
+#if MG_ARCH_ARM32
+    mg_addr fn = g_runtime_handler;
+    mg_gthread *t;
+    u32 info[32], uc[192], pc, cpsr, i;
+    int claimed;
+    bool null;
+    if (!fn || f->kind != MG_FAULT_ACCESS || f->exec || !f->regs || !f->cpsr || !mg_guest_tp_get()) return false;
+    t = mg_gthread_self();
+    if (t->in_runtime_fault) return false;
+    pc = (u32)f->regs[15];
+    cpsr = *f->cpsr | ((pc & 1) ? 0x20u : 0);
+    pc &= ~1u;
+    null = f->address < 0x1000;
+    memset(info, 0, sizeof(info));
+    memset(uc, 0, sizeof(uc));
+    info[0] = 11;                       /* SIGSEGV */
+    info[2] = null ? 1 : 2;             /* SEGV_MAPERR; SEGV_ACCERR, a page made no-access */
+    info[3] = (u32)f->address;          /* si_addr */
+    uc[5] = 14;                         /* trap_no: a data abort */
+    uc[6] = f->write ? 1u << 11 : 0;    /* error_code: the fault status, bit 11 a write */
+    for (i = 0; i < 15; i++) uc[8 + i] = (u32)f->regs[i];
+    uc[23] = pc;
+    uc[24] = cpsr;
+    uc[25] = (u32)f->address;           /* fault_address */
+    mg_atomic_xchg(&t->in_runtime_fault, 1);
+    claimed = MG_GFN(int (*)(int, void *, void *), fn)(11, info, uc);
+    mg_atomic_xchg(&t->in_runtime_fault, 0);
+    if (!claimed) return false;
+    for (i = 0; i < 15; i++) f->regs[i] = uc[8 + i];
+    /* The flags as the handler left them; the thread's state from the T bit, as the kernel takes it. */
+    *f->cpsr = (*f->cpsr & ~0xF80F0000u) | (uc[24] & 0xF80F0000u);
+    mg_fault_resume_at(f, (uc[23] & ~1u) | ((uc[24] & 0x20u) ? 1u : 0));
+    if (mg_atomic_add(null ? &g_runtime_nulls : &g_runtime_others, 1) == 1) {
+        const char *lib = NULL;
+        const void *base = NULL;
+        char where[160];
+        mg_ld_symbol_at((const void *)(mg_addr)pc, &lib, NULL, &base);
+        if (lib && base) snprintf(where, sizeof(where), "%s+0x%x", lib, (unsigned)(pc - (u32)(mg_addr)base));
+        else snprintf(where, sizeof(where), "%08x (code made at run time or mapped by ART)", (unsigned)pc);
+        mg_info("art: the first %s ART's fault handler took as its own (an implicit check of its compiled code), at %s, address %08x: "
+                "the thread goes on to the exception ART throws", null ? "null reference" : "fault elsewhere (a stack overflow)", where,
+                (unsigned)f->address);
+    }
+    return true;
+#else
+    (void)f;
+    return false;
+#endif
+}
+
+/*
  * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
  * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
  * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);

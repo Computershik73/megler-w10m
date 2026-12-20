@@ -2531,6 +2531,10 @@ static bool create_vm(void)
     mg_ld_add_runtime_dir(lib_dir);
     free(lib_dir);
     art = mg_ld_load_runtime("libart.so");
+    /* ART's fault handler, for the faults of its implicit null and stack-overflow checks that the layer does not repair
+       (bionic/mg_libc_misc.c, mg_signal_runtime_fault; tools/android9-art/sigchain.cc). Its handlers are there once the
+       runtime's fault manager is made (Runtime::Init); before that it takes no fault. */
+    if (art) mg_signal_set_runtime_handler((mg_addr)mg_ld_sym(art, "MeglerHandleFault"));
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
     if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");
     if (art) A.throwable_loader = (mg_addr)mg_ld_sym(art, "MeglerThrowableLoader");

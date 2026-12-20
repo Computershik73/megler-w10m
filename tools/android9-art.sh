@@ -13,7 +13,9 @@
 #   libart.so      art/runtime (libart_defaults), with these linked in whole as Soong links them or as archives:
 #                    libartbase   art/libartbase
 #                    sigchain     tools/android9-art/sigchain.cc: libsigchain's three functions for a library (Android's
-#                                 interposes sigaction in the main executable); ART's handlers kept and installed
+#                                 interposes sigaction in the main executable); ART's handlers kept, and run by
+#                                 MeglerHandleFault for a fault Megler's layer hands on (linked as its object, not as an
+#                                 archive, which --exclude-libs would hide that export of)
 #                    libziparchive, libutils (FileMap), libcutils (what ART calls of it), liblz4, libbase
 #                    art-stubs    tools/android9-art/stubs.cc: libnativeloader and libnativebridge (dlopen alone, no
 #                                 bridge), libmetricslogger and libtombstoned_client (nothing); backtrace.cc with
@@ -243,7 +245,7 @@ link_so libdexfile.so dexfile "$OBJ/ziparchive/libziparchive.a" "$OBJ/utils/libu
 # (libdex2oat.so below) calls libartbase through libart.so, as Android 9's own libart.so exports it.
 link_so libart.so art "@$OBJ/artbase/objects.rsp" \
     "$OBJ/ziparchive/libziparchive.a" "$OBJ/utils/libutils.a" "$OBJ/cutils/libcutils.a" "$OBJ/lz4/liblz4.a" \
-    "$OBJ/sigchain/libsigchain.a" "$OBJ/art-stubs/libart-stubs.a" build/android9/obj/base/libbase.a \
+    "@$OBJ/sigchain/objects.rsp" "$OBJ/art-stubs/libart-stubs.a" build/android9/obj/base/libbase.a \
     -ldexfile -lnativehelper
 # libopenjdkjvm.so: the JVM_* functions libcore's libopenjdk.so imports, ART's own (art/openjdkjvm), on libart.so.
 link_so libopenjdkjvm.so openjdkjvm build/android9/obj/base/libbase.a -lart -lnativehelper

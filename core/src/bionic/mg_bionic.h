@@ -231,6 +231,8 @@ typedef struct mg_gthread {
     /* The last undefined instruction whose SIGILL went to the app's plain handler (mg_signal_illegal): where, and the stack
        pointer the handler was given -- the handler come back to it with that stack has not moved the thread on. */
     mg_addr sigill_pc, sigill_sp;
+    /* In ART's fault handler, a fault of its own handed to it (mg_signal_runtime_fault): a fault meanwhile is not handed again. */
+    volatile i32 in_runtime_fault;
     mg_cond *volatile sig_wait_cond;   /* or the condition */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
@@ -330,6 +332,15 @@ bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
    says to go on there. */
 bool mg_signal_illegal(mg_fault *f);
+/*
+ * ART's fault handler (tools/android9-art/sigchain.cc, MeglerHandleFault; artvm/mg_artvm.c sets it, 0 for none): an access
+ * fault the layer did not repair is handed to it as SIGSEGV with a siginfo and ucontext as Linux's, and true when it took
+ * the fault as its own (an implicit null or stack-overflow check of ART's compiled code) and f says where to go on.
+ * mg_signal_runtime_counts: how many it took, at a null reference (an address in the first page) and elsewhere.
+ */
+void mg_signal_set_runtime_handler(mg_addr fn);
+bool mg_signal_runtime_fault(mg_fault *f);
+void mg_signal_runtime_counts(u32 *nulls, u32 *others);
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);

@@ -609,6 +609,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+    /*
+     * One of ART's implicit checks -- a null object's first access in its compiled code, or a probe of the stack's end --
+     * which ART's own fault handler turns into an exception (bionic/mg_libc_misc.c, mg_signal_runtime_fault). After every
+     * repair of the layer's: a fault the layer repairs is never one of ART's, and ART never sees it.
+     */
+    if (f->kind == MG_FAULT_ACCESS && mg_signal_runtime_fault(f)) return true;
 #if MG_ARCH_ARM32
     /*
      * An undefined instruction in the app's code, under its SIGILL handler of the plain kind: a probe of what the processor
@@ -623,7 +629,9 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
 /*
  * Not one of ours to repair. Said where it was, in the guest's terms, before the process goes -- or the thread contained.
  * A function of its own, never inlined: its report's 4 KB were on the stack of every fault on_fault repaired, and on Windows
- * a fault is handled on the faulting thread's own stack, below its sp (mg_host.h, MG_STACK_FAULT_ROOM).
+ * a fault is handled on the faulting thread's own stack, below its sp (mg_host.h, MG_STACK_FAULT_ROOM) -- where ART's probe
+ * of a stack nearly used up leaves 12 KB at least before the page that ends it (bionic/mg_libc_misc.c,
+ * mg_signal_runtime_fault).
  */
 static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
 {
