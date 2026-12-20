@@ -571,6 +571,8 @@ u32 mg_mmap_code_change_lookups(void);
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);
+/* The app's mappings by file (a copy or a view) and anonymous ones by the library that made them, the largest first, into `out` (mg_libc_mem.c). */
+void mg_mmap_census(char *out, size_t cap);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
@@ -703,6 +705,8 @@ u64 mg_mem_unmap_made_by(mg_lib *const *libs, int n);
 void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 /* Every live guest thread, under the threads' lock: fn must not take it, start or end a thread. */
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
+/* The threads' stacks by how deep each has been used, the deepest first, into `out` (mg_bionic.c). */
+void mg_stacks_census(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

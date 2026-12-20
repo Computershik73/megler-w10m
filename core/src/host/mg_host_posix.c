@@ -871,6 +871,22 @@ i64 mg_mem_committed(const void *p, size_t size)
     return -1;
 }
 
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t a = ((uintptr_t)lo + page - 1) & ~(page - 1), end = (uintptr_t)hi & ~(page - 1);
+    unsigned char v[64];
+    while (a < end) {
+        size_t n = (size_t)((end - a) / page), i;
+        if (n > sizeof(v)) n = sizeof(v);
+        if (mincore((void *)a, n * page, (void *)v) != 0) return -1;
+        for (i = 0; i < n; i++)
+            if (v[i] & 1) return (i64)((uintptr_t)hi - (a + i * page));
+        a += n * page;
+    }
+    return 0;
+}
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
     /* Decommitted as on Windows (no access until committed again, zero then), which is what the layer above is tried by. */

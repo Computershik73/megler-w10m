@@ -350,6 +350,13 @@ i64 mg_mem_committed(const void *p, size_t size)
     return -1;
 }
 
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    (void)lo;
+    (void)hi;
+    return -1;
+}
+
 /*
  * Given back as Linux's MADV_DONTNEED gives anonymous memory back, not decommitted as on Windows: fresh pages of the
  * system's in their place, readable and writable, zero when first touched. iOS 6 runs every signal's handler on the

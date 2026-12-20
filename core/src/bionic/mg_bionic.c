@@ -178,6 +178,76 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
     mg_fatal("bionic: out of thread ids");
 }
 
+/*
+ * The threads' stacks by how deep each has been used (mg_mem_touched_from: the pages touched of a stack committed whole and
+ * touched only as it grows), the deepest first, said in `out`. ART gives each of its threads a stack of its own size and 1
+ * MB more for native code (Thread::FixStackSize): Facebook's 243 threads held 213 MB of addresses under ART on 0.1.0.938,
+ * 110 MB under Megler's own runtime; what they use says how much of that they need.
+ */
+typedef struct { char name[32]; i32 tid; void *lo, *hi; } stack_seen;
+typedef struct { stack_seen *v; int n, cap; } stacks_seen;
+
+static void stack_note(mg_gthread *t, void *user)
+{
+    stacks_seen *s = (stacks_seen *)user;
+    if (!t->stack_lo || !t->stack_hi || s->n == s->cap) return;
+    memcpy(s->v[s->n].name, t->name, sizeof(s->v[s->n].name));
+    s->v[s->n].name[sizeof(s->v[s->n].name) - 1] = 0;
+    s->v[s->n].tid = t->tid;
+    s->v[s->n].lo = t->stack_lo;
+    s->v[s->n].hi = t->stack_hi;
+    s->n++;
+}
+
+void mg_stacks_census(char *out, size_t cap)
+{
+    enum { MOST = 1024, SAY = 6 };
+    stacks_seen s;
+    u32 *used;
+    u64 reserved = 0;
+    u32 buckets[6] = { 0 }, deepest_kb = 0;
+    int i, j, said, unknown = 0;
+    size_t at = 0;
+    static const u32 limits_kb[] = { 32, 64, 128, 256, 512 };
+    out[0] = 0;
+    s.cap = MOST;
+    s.n = 0;
+    s.v = (stack_seen *)malloc(sizeof(*s.v) * MOST);
+    used = (u32 *)malloc(sizeof(*used) * MOST);
+    if (!s.v || !used) { free(s.v); free(used); return; }
+    mg_gthreads_each(stack_note, &s);
+    for (i = 0; i < s.n; i++) {
+        const i64 u = mg_mem_touched_from(s.v[i].lo, s.v[i].hi);
+        reserved += (u64)((u8 *)s.v[i].hi - (u8 *)s.v[i].lo);
+        if (u < 0) { unknown++; used[i] = 0; continue; }
+        used[i] = (u32)((u64)u >> 10);
+        if (used[i] > deepest_kb) deepest_kb = used[i];
+        for (j = 0; j < 5 && used[i] > limits_kb[j]; j++) {}
+        buckets[j]++;
+    }
+    at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%d threads' stacks, %u MB of addresses; by the most each has used: 32 KB or less %u, "
+                           "64 %u, 128 %u, 256 %u, 512 %u, more %u%s; the deepest", s.n, (unsigned)(reserved >> 20), buckets[0], buckets[1], buckets[2],
+                           buckets[3], buckets[4], buckets[5], unknown ? " (some the host could not say)" : "");
+    for (said = 0; said < SAY && said < s.n && at < cap; said++) {
+        int best = said;
+        stack_seen t;
+        u32 tu;
+        for (j = said + 1; j < s.n; j++) if (used[j] > used[best]) best = j;
+        t = s.v[said]; s.v[said] = s.v[best]; s.v[best] = t;
+        tu = used[said]; used[said] = used[best]; used[best] = tu;
+        at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%s %s (%d) %u KB of %u", said ? "," : "", s.v[said].name[0] ? s.v[said].name : "?",
+                               (int)s.v[said].tid, (unsigned)used[said], (unsigned)(((u8 *)s.v[said].hi - (u8 *)s.v[said].lo) >> 10));
+    }
+    /* (And the main thread's and the render thread's, wherever they stand.) */
+    for (i = 0; i < s.n && at < cap; i++)
+        if (i >= SAY && (s.v[i].tid == 1 || !strcmp(s.v[i].name, "RenderThread")))
+            at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
+                                   (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
+    (void)deepest_kb;
+    free(s.v);
+    free(used);
+}
+
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
 {
     int i;

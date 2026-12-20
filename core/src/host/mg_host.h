@@ -78,6 +78,12 @@ MG_HOSTAPI bool mg_mem_stack_end(void *p, size_t size);
 /* How many bytes of [p, p + size) are the process's own memory committed (not views of files or sections): Windows says; -1 where the host does not (POSIX, which commits as pages are touched). */
 MG_HOSTAPI i64 mg_mem_committed(const void *p, size_t size);
 /*
+ * Of [lo, hi), how many bytes from the lowest page the process has touched (in its working set: Windows's
+ * MemoryWorkingSetExInformation, mincore elsewhere) up to hi: a stack's high-water mark, its pages committed whole and
+ * touched only as it grows down (mg_thread_whole_stack). 0 where none is, -1 where the host cannot say.
+ */
+MG_HOSTAPI i64 mg_mem_touched_from(const void *lo, const void *hi);
+/*
  * What an allocator done with memory gives back (madvise's MADV_DONTNEED): the committed pages of [p, p + size) that are
  * readable and writable are decommitted, each run told to `fn` first; pages of any other access are left. The bytes given
  * back. Windows says each page's access; POSIX does not, and takes all of it for readable and writable, as an allocator's
