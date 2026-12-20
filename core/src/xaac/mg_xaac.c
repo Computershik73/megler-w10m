@@ -18,14 +18,20 @@ IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_module_obj, WORD32 i_cmd, WORD32 i_idx, p
 #define DRC_BUF 16384 /* the DRC decoder's input and output: 4096 samples of two channels, as Android gives it */
 #define MAX_ALLOCS 24
 
+/* Blocks of memory had for libxaac, each with its size as allocated (to be had again by the decoder made at a flush). */
+typedef struct xblocks {
+    void *p[2 * MAX_ALLOCS];
+    u32 size[2 * MAX_ALLOCS];
+    int n;
+} xblocks;
+
 struct mg_xaac {
     void *dec, *drc;                   /* the two modules' API objects */
     bool made;                         /* init_decoder went through: the decoder has all its memory and takes calls */
     bool dead;                         /* it could not be made again at a flush: nothing of libxaac's is left, every call fails (mg_xaac_dead) */
-    void *allocs[MAX_ALLOCS];          /* the decoder's memory, each block as allocated */
-    int nallocs;
-    void *drc_allocs[MAX_ALLOCS];      /* the DRC decoder's, made again with each configuration */
-    int ndrc;
+    xblocks mem;                       /* the decoder's memory */
+    xblocks drc_mem;                   /* the DRC decoder's, made again with each configuration */
+    xblocks spare;                     /* at a flush, the memory of the decoder before, for the new one to take (xalloc) */
     u8 *in;                            /* the decoder's input buffer and output buffer (its memory) */
     u32 in_size;
     u8 *out;
@@ -68,29 +74,75 @@ u32 mg_xaac_object_type(const u8 *d, size_t n)
     return aot;
 }
 
-/* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. */
+/* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. And the blocks allocated so far. */
 static int g_fail_alloc;
+static int g_new_blocks; /* (not atomic: the tests read it with one decoder at work) */
 
 void mg_xaac_test_fail_alloc(int n) { g_fail_alloc = n; }
 
-/* Memory for libxaac, aligned as it asks; freed with the decoder (or with the DRC decoder's configuration). */
-static void *xalloc(void **list, int *count, u32 size, u32 align)
+int mg_xaac_test_new_blocks(void) { return g_new_blocks; }
+
+/*
+ * Memory for libxaac, aligned as it asks; freed with the decoder (or with the DRC decoder's configuration). At a flush the
+ * smallest block of the decoder before that holds it, zeroed as a new one is: the new decoder asks for the same blocks in
+ * the same order, and none is had anew. Each flush used to give back an xHE-AAC decoder's memory and ask for it again --
+ * some 16 MB in one block, at every loop of a video of Facebook's -- and a 32-bit process short of addresses had no room
+ * for it the second time (0.1.0.940).
+ */
+static void *xalloc(mg_xaac *x, xblocks *list, u32 size, u32 align)
 {
     u8 *p;
+    size_t raw;
     uintptr_t a;
-    if (*count >= MAX_ALLOCS) return NULL;
+    int i, best = -1;
+    if (list->n >= MAX_ALLOCS) return NULL;
     if (g_fail_alloc > 0 && --g_fail_alloc == 0) return NULL;
     if (align < 8) align = 8;
-    p = (u8 *)mg_try_alloc((size_t)size + align);
-    if (!p) return NULL;
-    list[(*count)++] = p;
+    raw = (size_t)size + align;
+    for (i = 0; i < x->spare.n; i++)
+        if (x->spare.p[i] && x->spare.size[i] >= raw && (best < 0 || x->spare.size[i] < x->spare.size[best])) best = i;
+    if (best >= 0) {
+        p = (u8 *)x->spare.p[best];
+        raw = x->spare.size[best];
+        x->spare.p[best] = NULL;
+        memset(p, 0, raw);
+    } else {
+        p = (u8 *)mg_try_alloc(raw);
+        if (!p) return NULL;
+        g_new_blocks++;
+    }
+    list->p[list->n] = p;
+    list->size[list->n++] = (u32)raw;
     a = ((uintptr_t)p + align - 1) & ~(uintptr_t)(align - 1);
     return (void *)a;
 }
 
-static void free_list(void **list, int *count)
+static void free_list(xblocks *b)
 {
-    while (*count > 0) free(list[--*count]);
+    while (b->n > 0) {
+        b->n--;
+        free(b->p[b->n]);
+        b->p[b->n] = NULL;
+    }
+}
+
+/* The blocks of `from` kept for the decoder made next (spare), `from` left empty. */
+static void keep_blocks(mg_xaac *x, xblocks *from)
+{
+    while (from->n > 0 && x->spare.n < 2 * MAX_ALLOCS) {
+        from->n--;
+        x->spare.p[x->spare.n] = from->p[from->n];
+        x->spare.size[x->spare.n++] = from->size[from->n];
+    }
+    free_list(from);
+}
+
+static u32 blocks_kb(const xblocks *b)
+{
+    u64 n = 0;
+    int i;
+    for (i = 0; i < b->n; i++) n += b->size[i];
+    return (u32)((n + 1023) >> 10);
 }
 
 static bool fatal(IA_ERRORCODE e) { return (e & IA_FATAL_ERROR) != 0; }
@@ -104,15 +156,15 @@ static bool init_decoder(mg_xaac *x)
     UWORD32 size = 0, flag = 1;
     WORD32 n = 0, i;
     void *p;
-    if (fatal(ixheaacd_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &size)) || !(x->dec = xalloc(x->allocs, &x->nallocs, size, 4))) return false;
+    if (fatal(ixheaacd_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &size)) || !(x->dec = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_PRE_CONFIG_PARAMS, NULL))) return false;
-    if (fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &size)) || !(x->drc = xalloc(x->allocs, &x->nallocs, size, 4))) return false;
+    if (fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &size)) || !(x->drc = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_PRE_CONFIG_PARAMS, NULL))) return false;
     /* The stream as an MP4 has it: an AudioSpecificConfig first, then raw access units. */
     if (fatal(dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MP4FLAG, &flag))) return false;
     /* Two channels at most: more are mixed down by the decoder. */
     (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
-    if (fatal(dec(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x->allocs, &x->nallocs, size, 4))) return false;
+    if (fatal(dec(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(dec(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p))) return false;
     if (fatal(dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return false;
     if (fatal(dec(x, IA_API_CMD_GET_N_MEMTABS, 0, &n))) return false;
@@ -121,7 +173,7 @@ static bool init_decoder(mg_xaac *x)
         if (fatal(dec(x, IA_API_CMD_GET_MEM_INFO_SIZE, i, &msize)) || fatal(dec(x, IA_API_CMD_GET_MEM_INFO_ALIGNMENT, i, &align)) ||
             fatal(dec(x, IA_API_CMD_GET_MEM_INFO_TYPE, i, &type)))
             return false;
-        if (msize < 0 || align < 0 || !(p = xalloc(x->allocs, &x->nallocs, (u32)msize, (u32)align))) return false;
+        if (msize < 0 || align < 0 || !(p = xalloc(x, &x->mem, (u32)msize, (u32)align))) return false;
         if (fatal(dec(x, IA_API_CMD_SET_MEM_PTR, i, p))) return false;
         if (type == IA_MEMTYPE_INPUT) {
             x->in = (u8 *)p;
@@ -161,7 +213,7 @@ static void config_drc(mg_xaac *x)
     void *ptrs[2][16];
     void *p;
     bool any = false;
-    free_list(x->drc_allocs, &x->ndrc);
+    free_list(&x->drc_mem);
     x->drc_in = x->drc_out = NULL;
     x->drc_present = false;
     if (fatal(drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_PARAM_SAMP_FREQ, &x->rate)) ||
@@ -172,18 +224,18 @@ static void config_drc(mg_xaac *x)
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_TARGET_LOUDNESS, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_TARGET_LOUDNESS, &v);
     if (!fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DRC_LOUD_NORM, &v))) (void)drc(x, IA_API_CMD_SET_CONFIG_PARAM, IA_DRC_DEC_CONFIG_DRC_LOUD_NORM, &v);
     (void)dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_SBR_MODE, &sbr_mode);
-    if (fatal(drc(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x->drc_allocs, &x->ndrc, size, 4))) return;
+    if (fatal(drc(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->drc_mem, size, 4))) return;
     if (fatal(drc(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p)) || fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return;
     /* initMPEGDDDrc: its two blocks of memory, and the input and output buffers. */
     for (i = 0; i < 2; i++) {
         WORD32 msize = 0, align = 0, type = 0;
         if (fatal(drc(x, IA_API_CMD_GET_MEM_INFO_SIZE, i, &msize)) || fatal(drc(x, IA_API_CMD_GET_MEM_INFO_ALIGNMENT, i, &align)) ||
-            fatal(drc(x, IA_API_CMD_GET_MEM_INFO_TYPE, i, &type)) || msize < 0 || align < 0 || !(p = xalloc(x->drc_allocs, &x->ndrc, (u32)msize, (u32)align)) ||
+            fatal(drc(x, IA_API_CMD_GET_MEM_INFO_TYPE, i, &type)) || msize < 0 || align < 0 || !(p = xalloc(x, &x->drc_mem, (u32)msize, (u32)align)) ||
             fatal(drc(x, IA_API_CMD_SET_MEM_PTR, i, p)))
             return;
     }
-    if (!(x->drc_in = (u8 *)xalloc(x->drc_allocs, &x->ndrc, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 2, x->drc_in))) return;
-    if (!(x->drc_out = (u8 *)xalloc(x->drc_allocs, &x->ndrc, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 3, x->drc_out))) return;
+    if (!(x->drc_in = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 2, x->drc_in))) return;
+    if (!(x->drc_out = (u8 *)xalloc(x, &x->drc_mem, DRC_BUF, 4)) || fatal(drc(x, IA_API_CMD_SET_MEM_PTR, 3, x->drc_out))) return;
     /* The stream's loudness information and DRC configuration, as the decoder found them in its configuration extensions. */
     memset(sizes, 0, sizeof(sizes));
     memset(ptrs, 0, sizeof(ptrs));
@@ -288,8 +340,9 @@ mg_xaac *mg_xaac_open(const u8 *asc, size_t n, const mg_xaac_drc *drc_settings)
         memcpy(x->asc, asc, n);
         x->asc_size = n;
     }
-    mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s", aot, aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels,
-            x->drc_present ? ", with the stream's MPEG-D DRC" : "");
+    mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s; its memory %u KB, the DRC decoder's %u KB", aot,
+            aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels, x->drc_present ? ", with the stream's MPEG-D DRC" : "", blocks_kb(&x->mem),
+            blocks_kb(&x->drc_mem));
     return x;
 }
 
@@ -401,16 +454,16 @@ bool mg_xaac_dead(const mg_xaac *x) { return x && x->dead; }
 i32 mg_xaac_channels(const mg_xaac *x) { return !x ? 0 : x->channels > 2 ? 2 : x->channels; }
 
 /*
- * The decoder's memory of the stream dropped, its configuration kept: libxaac's decoder made again and started with the
- * same AudioSpecificConfig and settings. Not Android's configflushDecode (IA_CMD_TYPE_FLUSH_MEM twice): after that every
- * access unit failed (0x80000000), and a video that looped or was sought in went on in silence -- Facebook's, whose
- * player flushes at each loop (0.1.0.874: 234 of 558 units).
+ * The decoder's memory of the stream dropped, its configuration kept: libxaac's decoder made again, in the memory of the
+ * one before (xalloc), and started with the same AudioSpecificConfig and settings. Not Android's configflushDecode
+ * (IA_CMD_TYPE_FLUSH_MEM twice): after that every access unit failed (0x80000000), and a video that looped or was sought
+ * in went on in silence -- Facebook's, whose player flushes at each loop (0.1.0.874: 234 of 558 units).
  */
 void mg_xaac_flush(mg_xaac *x)
 {
     if (!x || !x->asc || x->dead) return;
-    free_list(x->drc_allocs, &x->ndrc);
-    free_list(x->allocs, &x->nallocs);
+    keep_blocks(x, &x->drc_mem);
+    keep_blocks(x, &x->mem);
     x->dec = x->drc = NULL;
     x->in = x->out = x->drc_in = x->drc_out = NULL;
     x->in_size = x->out_size = 0;
@@ -423,8 +476,9 @@ void mg_xaac_flush(mg_xaac *x)
          * fault in mg_xaac_close). Decode gives nothing from now on and the codec says so to the app (mg_xaac_dead,
          * drivers/mg_java_media.c), as Android's MediaCodec goes to its error state.
          */
-        free_list(x->drc_allocs, &x->ndrc);
-        free_list(x->allocs, &x->nallocs);
+        free_list(&x->drc_mem);
+        free_list(&x->mem);
+        free_list(&x->spare);
         x->dec = x->drc = NULL;
         x->in = x->out = NULL;
         x->in_size = x->out_size = 0;
@@ -435,6 +489,7 @@ void mg_xaac_flush(mg_xaac *x)
     }
     init_drc_settings(x, &x->settings);
     if (!config(x, x->asc, x->asc_size)) mg_warn("xaac: libxaac's decoder did not take the AudioSpecificConfig again at a flush");
+    free_list(&x->spare);
 }
 
 void mg_xaac_close(mg_xaac *x)
@@ -447,8 +502,9 @@ void mg_xaac_close(mg_xaac *x)
      */
     if (x->dec && x->made && !x->dead) (void)dec(x, IA_API_CMD_INPUT_OVER, 0, NULL);
     if (x->units) mg_info("xaac: a decoder closed after %lld access units, %lld not decoded", (long long)x->units, (long long)x->failed);
-    free_list(x->drc_allocs, &x->ndrc);
-    free_list(x->allocs, &x->nallocs);
+    free_list(&x->drc_mem);
+    free_list(&x->mem);
+    free_list(&x->spare);
     free(x->pcm);
     free(x->asc);
     free(x);

@@ -70,6 +70,8 @@ void mg_xaac_close(mg_xaac *x);
 
 /* Tests: the n-th of libxaac's allocations from now (1 the next) fails, as one does when the process is out of addresses. */
 void mg_xaac_test_fail_alloc(int n);
+/* For the tests: how many blocks of memory the decoders have allocated so far (a flush makes its decoder again in its own). */
+int mg_xaac_test_new_blocks(void);
 
 #ifdef __cplusplus
 }

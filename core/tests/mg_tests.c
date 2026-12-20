@@ -9310,6 +9310,19 @@ static void test_xaac_flush_short_of_memory(void)
     }
     say("  %d flushes left the decoder dead, %d made it again", dead, again);
     CHECK(dead >= 3 && again >= 1);
+    {
+        /* And with its memory not refused, a flush makes the decoder again in the memory it had: no block allocated anew. */
+        mg_xaac *x = mg_xaac_open(asc, sizeof(asc), NULL);
+        int before = mg_xaac_test_new_blocks();
+        CHECK(x != NULL);
+        if (x) {
+            mg_xaac_flush(x);
+            mg_xaac_flush(x);
+            CHECK(!mg_xaac_dead(x));
+            CHECK_INT(mg_xaac_test_new_blocks() - before, 0);
+            mg_xaac_close(x);
+        }
+    }
 
     say("the codec behind MediaCodec whose AAC decoder could not be made again at a flush");
     memset(&host, 0, sizeof(host));
