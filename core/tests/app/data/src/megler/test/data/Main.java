@@ -489,9 +489,13 @@ public class Main extends Activity {
         });
         keystoreCertificates(run);
         keystoreKeyInfo();
-        integrityProfile();
+        integrityProfile(run);
         integrityCallbacks();
-        step("keybox-attestation", () -> { detail = AttestationChecks.run(this, run); return true; });
+        step("keybox-attestation", () -> {
+            detail = AttestationChecks.run(this, run);
+            Log.i("DataTest", "keybox-attestation " + detail);
+            return true;
+        });
         keystoreForeignKey();
         keystoreHosted();
         keystoreTink(run);
@@ -5654,9 +5658,11 @@ public class Main extends Activity {
         });
     }
 
-    private void integrityProfile() {
+    private void integrityProfile(final long run) {
         step("integrity-profile", () -> {
-            Class<?> profile = Class.forName("megler.IntegrityProfile");
+            Class<?> profile;
+            try { profile = Class.forName("megler.IntegrityProfile"); }
+            catch (ClassNotFoundException absent) { return integrityProfileNotInBuild(run); }
             java.lang.reflect.Method install = profile.getMethod("install");
             Class<?> nativeClass = Class.forName("megler.Native");
             File dir = new File((String) nativeClass.getMethod("dataDir").invoke(null));
@@ -5722,6 +5728,38 @@ public class Main extends Activity {
                 nativeSet.invoke(null, "ro.product.model", oldNativeModel == null ? "" : oldNativeModel);
             }
         });
+    }
+
+    /**
+     * The device profile in a build without the integrity tools (no MEGLER_INTEGRITY_TOOLS=1, as a release is built): the
+     * framework has no IntegrityProfile, a DroidGuard caller's certificate chain is not withheld, and a profile in the app's
+     * data is not applied at its start -- the first run leaves one there, with spoofProvider, and the second, started on it,
+     * finds Build.MODEL and the properties as they were, and takes it away.
+     */
+    private boolean integrityProfileNotInBuild(long run) throws Exception {
+        final String model = "Megler profile test";
+        Class<?> nativeClass = Class.forName("megler.Native");
+        File prop = new File(new File((String) nativeClass.getMethod("dataDir").invoke(null)), "custom.pif.prop");
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        boolean chain = DroidGuardProfileProbe.chain(store, "megler-test-cert-ec") != null;
+        boolean build = !model.equals(android.os.Build.MODEL);
+        Object property = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "ro.megler.pif.test");
+        boolean properties = property == null || "".equals(property);
+        boolean file;
+        if (run == 1) {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(prop)) {
+                out.write(("MODEL=" + model + "\nro.megler.pif.test=applied\nspoofProvider=1\n").getBytes("UTF-8"));
+            }
+            file = prop.isFile();
+        } else {
+            file = prop.isFile();
+            prop.delete();
+        }
+        detail = "not in this build (MEGLER_INTEGRITY_TOOLS): run " + run + " chain=" + chain + " build=" + build
+                + " properties=" + properties + " profile-file=" + file;
+        Log.i("DataTest", "integrity-profile " + detail);
+        return chain && build && properties && file;
     }
 
     /**
