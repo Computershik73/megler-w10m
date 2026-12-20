@@ -911,6 +911,69 @@ static EGLBoolean e_QuerySurfacePointerANGLE(void *d, void *surface, EGLint name
 
 /* --------------------------------------------------------------- contexts */
 
+/*
+ * A context's first draw, made as it is made: a triangle with an element buffer into a framebuffer of 4x4. The SGX driver
+ * takes memory of its own for a context at its first draw, and where the process's addresses are nearly gone then it reads
+ * through a null pointer instead (IMGSGX543GLDriver+0x7970): Chromium's WebView's contexts drew first long after they
+ * were made, when the page had taken the addresses (Google's sign-in, iPad 2). Made current on this thread for it, and
+ * what was current put back.
+ */
+static void warm(EAGLContext *ctx)
+{
+    static const char *vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *fs = "precision mediump float; void main() { gl_FragColor = vec4(0.0); }";
+    static const GLfloat v[] = { -1, -1, 1, -1, 0, 1 };
+    static const GLushort ix[] = { 0, 1, 2 };
+    EAGLContext *was = [EAGLContext currentContext];
+    GLuint rb = 0, fbo = 0, vbo = 0, ibo = 0, prog, s1, s2;
+    if (![EAGLContext setCurrentContext:ctx]) return;
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, 4, 4);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    s1 = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(s1, 1, &vs, NULL);
+    glCompileShader(s1);
+    s2 = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(s2, 1, &fs, NULL);
+    glCompileShader(s2);
+    prog = glCreateProgram();
+    glAttachShader(prog, s1);
+    glAttachShader(prog, s2);
+    glBindAttribLocation(prog, 0, "p");
+    glLinkProgram(prog);
+    glUseProgram(prog);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+    glGenBuffers(1, &ibo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(ix), ix, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 4, 4);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+    glFinish();
+    glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteBuffers(1, &ibo);
+    glUseProgram(0);
+    glDeleteProgram(prog);
+    glDeleteShader(s1);
+    glDeleteShader(s2);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rb);
+    glViewport(0, 0, 0, 0);
+    [EAGLContext setCurrentContext:was];
+}
+
 static void *e_CreateContext(void *d, void *config, void *share, const EGLint *attribs)
 {
     mgcontext *c;
@@ -931,6 +994,7 @@ static void *e_CreateContext(void *d, void *config, void *share, const EGLint *a
         set_error(EGL_BAD_ALLOC);
         return NULL;
     }
+    warm(eagl);
     c = (mgcontext *)calloc(1, sizeof(*c));
     c->eagl = (void *)CFBridgingRetain(eagl);
     c->version = version;
@@ -1400,7 +1464,12 @@ BOOL MGEGLCopyShared(const void *handle, unsigned *texture, int *width, int *hei
     pthread_mutex_lock(&g_lock);
     with_root(^{
         static GLuint fbo;
+        static int said;
         GLint fb_was = 0, tex_was = 0;
+        GLenum e = GL_NO_ERROR, st = 0;
+        int n;
+        /* (Errors the root context was left with by others first taken away: the copy's own are what decides.) */
+        for (n = 0; n < 16 && glGetError() != GL_NO_ERROR; n++) {}
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb_was);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_was);
         if (!*texture || *width != src->width || *height != src->height) {
@@ -1418,11 +1487,15 @@ BOOL MGEGLCopyShared(const void *handle, unsigned *texture, int *width, int *hei
         if (!fbo) glGenFramebuffers(1, &fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src->texture, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        if ((st = glCheckFramebufferStatus(GL_FRAMEBUFFER)) == GL_FRAMEBUFFER_COMPLETE) {
             glBindTexture(GL_TEXTURE_2D, *texture);
             glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, src->width, src->height);
-            ok = glGetError() == GL_NO_ERROR;
+            e = glGetError();
+            ok = e == GL_NO_ERROR;
         }
+        if (!ok && said++ < 5)
+            MGLog(@"egl-eagl: a shared picture of %dx%d (texture %u) not copied into texture %u: framebuffer status 0x%x, error 0x%x", src->width,
+                  src->height, src->texture, *texture, st, e);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb_was);
         glBindTexture(GL_TEXTURE_2D, (GLuint)tex_was);
@@ -1471,6 +1544,7 @@ static BOOL comp_ready(CAEAGLLayer *layer)
         if (!g_initialized) return NO;
         C.ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
         if (!C.ctx) return NO;
+        warm(C.ctx);
     }
     [EAGLContext setCurrentContext:C.ctx];
     if (!C.program) {
@@ -1517,6 +1591,13 @@ static CGImageRef compose(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int
 void MGEGLComposeQuads(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h)
 {
     compose(layer, quads, n, window_w, window_h, NO);
+}
+
+void MGEGLWarmCompositor(CAEAGLLayer *layer)
+{
+    EAGLContext *was = [EAGLContext currentContext];
+    if (layer && !C.ctx) comp_ready(layer);
+    [EAGLContext setCurrentContext:was];
 }
 
 CGImageRef MGEGLComposeQuadsImage(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h)

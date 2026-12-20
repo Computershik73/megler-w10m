@@ -54,6 +54,9 @@ typedef struct MGEGLQuad {
  */
 void MGEGLComposeQuads(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h);
 
+/* The compositor made and its first draw done now, while the process has addresses to spare (MGEGL.m, warm). Main thread. */
+void MGEGLWarmCompositor(CAEAGLLayer *layer);
+
 /* The same, and what was drawn read back first, upright, as an image of the layer's pixels (the caller releases it); NULL
    where it could not be. For the shots. On the main thread. */
 CGImageRef MGEGLComposeQuadsImage(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h);

@@ -521,6 +521,7 @@ static wv_functor *wv_find(i32 id)
 }
 
 static bool wv_start(void);
+static bool wv_egl(void);
 
 static i32 wv_query_render_mode(void) { return 0; }   /* AW_DRAW_FN_RENDER_MODE_OPENGL_ES */
 
@@ -545,6 +546,12 @@ static i32 wv_create_functor_v3(void *data, i32 version, const aw_callbacks *cb)
     mg_lock_release(&g_wv_lock);
     if (!f) mg_warn("webview: more than %d draw functors at once: Chromium's next WebView gets none", WV_FUNCTORS);
     else mg_info("webview: draw functor %d made (callbacks of version %d)", (int)id, (int)version);
+    /*
+     * The render thread's context made now, with the first functor, not at its first draw: a driver may take memory of its own
+     * for a context then (iOS's SGX at a context's first draw, which MGEGL makes as it makes the context), and by the first
+     * draw the page has taken the process's addresses -- the iPad 2's 1 GB ran out so in Google's sign-in.
+     */
+    if (f) wv_egl();
     return id;
 }
 

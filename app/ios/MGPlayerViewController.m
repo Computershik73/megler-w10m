@@ -882,6 +882,8 @@ static megler_display_host display_host(void)
         run.window.present_pixels = w_present_pixels;
         g_picture = _pic.layer;
         _pic.hidden = NO;
+        /* (The compositor of pictures kept on the graphics processor made now, its first draw done while there are addresses.) */
+        if (g_under) dispatch_async(dispatch_get_main_queue(), ^{ MGEGLWarmCompositor(g_under); });
         /* What a Java app asks of the phone beyond its window (MGKeyboard.m, MGSystem.m). */
         run.keyboard = [_keys host];
         run.bars = MGBarsHost();
