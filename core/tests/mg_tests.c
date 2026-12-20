@@ -60,6 +60,7 @@
 #endif
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
+#include "../src/run/mg_ipc.h"
 #include "../src/appx/mg_appx.h"
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
@@ -14724,6 +14725,297 @@ static void test_arsc(const char *libdir)
 }
 
 /*
+ * The channel between two processes (run/mg_ipc.c): both of its ends in this process first -- the server's ends of the
+ * slots served by threads of its own -- then the server in another process, which is ended as it serves: a call's turns,
+ * messages of every size (the long ones in pieces), a call back on the slot a call waits on, the server's own calls to the
+ * client, many threads at once, and each side's end seen by the other.
+ */
+typedef struct {
+    mg_ipc *c;
+    int slot;
+    volatile i32 served;
+} ipc_server_t;
+
+/* A slot served: each message answered with its bytes reversed; "N..." first calls back ("CB") on the same slot and takes
+   the client's answer; "end" ends the loop. */
+static void MG_HOSTCB ipc_serve(void *arg)
+{
+    ipc_server_t *v = (ipc_server_t *)arg;
+    for (;;) {
+        size_t n = 0, i;
+        u8 *m = mg_ipc_receive(v->c, v->slot, &n), *r;
+        if (!m) return;
+        if (n == 3 && !memcmp(m, "end", 3)) {
+            mg_ipc_send(v->c, v->slot, "ended", 5);
+            free(m);
+            return;
+        }
+        if (n >= 1 && m[0] == 'N') {
+            size_t an = 0;
+            u8 *answer;
+            mg_ipc_send(v->c, v->slot, "CB", 2);
+            answer = mg_ipc_receive(v->c, v->slot, &an);
+            if (!answer || an != 5 || memcmp(answer, "CB-OK", 5)) {
+                free(answer);
+                free(m);
+                return;
+            }
+            free(answer);
+        }
+        r = (u8 *)malloc(n ? n : 1);
+        for (i = 0; i < n; i++) r[i] = m[n - 1 - i];
+        mg_ipc_send(v->c, v->slot, r, n);
+        free(r);
+        free(m);
+        mg_atomic_add(&v->served, 1);
+    }
+}
+
+/* A call on a slot of the caller's: `n` bytes out, the reversed bytes back. */
+static bool ipc_call(mg_ipc *c, int slot, const u8 *data, size_t n)
+{
+    size_t got = 0, i;
+    u8 *r;
+    bool ok;
+    if (!mg_ipc_send(c, slot, data, n) || !(r = mg_ipc_receive(c, slot, &got))) return false;
+    ok = got == n;
+    for (i = 0; ok && i < n; i++) ok = r[i] == data[n - 1 - i];
+    free(r);
+    return ok;
+}
+
+typedef struct {
+    mg_ipc *c;
+    int calls, failed;
+} ipc_caller_t;
+
+static void MG_HOSTCB ipc_calls(void *arg)
+{
+    ipc_caller_t *k = (ipc_caller_t *)arg;
+    u8 b[100];
+    int i, slot;
+    for (i = 0; i < k->calls; i++) {
+        /* (never 'N' first: the server takes that for a call back) */
+        memset(b, i & 255, sizeof(b));
+        b[0] = 'c';
+        b[1] = (u8)i;
+        slot = mg_ipc_slot_take(k->c);
+        if (slot < 0 || !ipc_call(k->c, slot, b, sizeof(b))) k->failed++;
+        if (slot >= 0) mg_ipc_slot_give(k->c, slot);
+    }
+}
+
+static void MG_HOSTCB ipc_watching(void *arg) { mg_ipc_watch((mg_ipc *)arg); }
+
+#if !defined(_WIN32) && !defined(MG_CORE_ELF)
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#ifdef _WIN32
+/* (Declared by hand: this file has no windows.h.) */
+__declspec(dllimport) int __stdcall TerminateProcess(void *process, unsigned exit_code);
+#endif
+
+/* The server's end in a process of its own (mg_tests --ipc-serve <file>): every client slot served until it is ended. */
+int mg_tests_ipc_serve(const char *path)
+{
+    ipc_server_t v[MG_IPC_UP];
+    mg_thread *t[MG_IPC_UP];
+    int err = 0, s;
+    mg_ipc *c = mg_ipc_attach(path, 10050, &err);
+    if (!c) return 2;
+    for (s = 0; s < MG_IPC_UP; s++) {
+        v[s].c = c;
+        v[s].slot = s;
+        v[s].served = 0;
+        t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
+    }
+    for (s = 0; s < MG_IPC_UP; s++) mg_thread_join(t[s]);
+    mg_ipc_close(c);
+    return 0;
+}
+
+static void test_ipc(const char *scratch)
+{
+    char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
+    int err = 0, s, i;
+    mg_ipc *client = mg_ipc_create(path, 10100, &err), *server;
+    say("a channel between two processes: a shared file and its locks");
+    if (!client && err == MG_E_INVAL) {
+        say("  (this host has no locks of a handle of its own: no channel)");
+        CHECK(true);
+        free(path);
+        free(path2);
+        return;
+    }
+    CHECK(client != NULL);
+    if (!client) return;
+    /* Not ready until a server attaches; a second client of the same file is refused while this one lives. */
+    CHECK(!mg_ipc_ready(client, 50));
+    {
+        int e2 = 0;
+        mg_ipc *again = mg_ipc_create(path, 10101, &e2);
+        CHECK(again == NULL);
+        if (again) mg_ipc_close(again);
+    }
+    server = mg_ipc_attach(path, 10050, &err);
+    CHECK(server != NULL && mg_ipc_ready(client, 1000));
+    if (!server) {
+        mg_ipc_close(client);
+        return;
+    }
+    CHECK(mg_ipc_peer_uid(server) == 10100 && mg_ipc_peer_uid(client) == 10050 && mg_ipc_peer_pid(client) == mg_process_self_id());
+    CHECK(mg_ipc_is_server(server) && !mg_ipc_is_server(client));
+    {
+        ipc_server_t v[MG_IPC_UP];
+        mg_thread *t[MG_IPC_UP], *down, *watch;
+        ipc_server_t back;
+        u8 *big = (u8 *)malloc(300000);
+        u64 t0;
+        for (s = 0; s < MG_IPC_UP; s++) {
+            v[s].c = server;
+            v[s].slot = s;
+            v[s].served = 0;
+            t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
+        }
+        s = mg_ipc_slot_take(client);
+        CHECK(s >= 0 && s < MG_IPC_UP);
+        CHECK(ipc_call(client, s, (const u8 *)"hello", 5));
+        /* Nothing at all, and a message of many pieces each way (300 KB). */
+        CHECK(ipc_call(client, s, (const u8 *)"", 0));
+        for (i = 0; i < 300000; i++) big[i] = (u8)(i * 7 + (i >> 9));
+        CHECK(ipc_call(client, s, big, 300000));
+        /* A call back on the slot the call waits on: answered there, then the call's own answer. */
+        {
+            size_t n = 0;
+            u8 *m;
+            CHECK(mg_ipc_send(client, s, "Nested", 6));
+            m = mg_ipc_receive(client, s, &n);
+            CHECK(m && n == 2 && !memcmp(m, "CB", 2));
+            free(m);
+            CHECK(mg_ipc_send(client, s, "CB-OK", 5));
+            m = mg_ipc_receive(client, s, &n);
+            CHECK(m && n == 6 && !memcmp(m, "detseN", 6));
+            free(m);
+        }
+        /* Round trips of 64 bytes, timed. */
+        memset(big, 1, 64);
+        t0 = mg_time_monotonic_ns();
+        for (i = 0; i < 2000; i++)
+            if (!ipc_call(client, s, big, 64)) break;
+        CHECK(i == 2000);
+        say("  2000 calls of 64 bytes each way: %.1f us each", (double)(mg_time_monotonic_ns() - t0) / 2000.0 / 1000.0);
+        mg_ipc_slot_give(client, s);
+        /* Ten threads at once, more of them than the slots, 300 calls each. */
+        {
+            ipc_caller_t k[10];
+            mg_thread *kt[10];
+            int failed = 0;
+            for (i = 0; i < 10; i++) {
+                k[i].c = client;
+                k[i].calls = 300;
+                k[i].failed = 0;
+                kt[i] = mg_thread_start(ipc_calls, &k[i], 0, "ipc-call");
+            }
+            for (i = 0; i < 10; i++) {
+                mg_thread_join(kt[i]);
+                failed += k[i].failed;
+            }
+            CHECK_INT(failed, 0);
+            say("  ten threads, 300 calls each, on the 8 slots: done");
+        }
+        /* The server's own call: on one of its slots, which a thread of the client's serves. */
+        back.c = client;
+        back.slot = mg_ipc_slot_take(server);
+        back.served = 0;
+        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS);
+        down = mg_thread_start(ipc_serve, &back, 0, "ipc-serve-down");
+        CHECK(ipc_call(server, back.slot, (const u8 *)"callback", 8));
+        say("  the server's own call: answered");
+        /* The server's end: the client's watch returns, its thread on the server's slot wakes with nothing, a call fails. */
+        watch = mg_thread_start(ipc_watching, client, 0, "ipc-watch");
+        mg_sleep_ns(50000000ull);
+        mg_ipc_close(server);
+        mg_thread_join(watch);
+        CHECK(mg_ipc_dead(client));
+        say("  the server's end: seen by the client's watch");
+        mg_thread_join(down);
+        CHECK(mg_ipc_slot_take(client) == -1);
+        CHECK(!ipc_call(client, 0, (const u8 *)"late", 4));
+        /* The client's end in turn, as its watch makes it: the server's threads, waiting on the client's bytes, end. */
+        mg_ipc_close(client);
+        for (s = 0; s < MG_IPC_UP; s++) mg_thread_join(t[s]);
+        free(big);
+    }
+    /* The server in another process, ended as it serves: the client learns it from the locks the system let go of. */
+    {
+        mg_ipc *c2 = mg_ipc_create(path2, 10100, &err);
+        bool started = false;
+        u64 t0;
+        mg_thread *watch = NULL;
+#ifdef _WIN32
+        char *exe = NULL, *qexe = NULL, *qpath = NULL;
+        intptr_t child = -1;
+        if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+        if (exe) {
+            qexe = mg_sprintf("\"%s\"", exe);
+            qpath = mg_sprintf("\"%s\"", path2);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            child = _spawnl(_P_NOWAIT, exe, qexe, "--ipc-serve", qpath, NULL);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            started = child != -1;
+        }
+#elif !defined(MG_CORE_ELF)
+        pid_t child;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) _exit(mg_tests_ipc_serve(path2));
+        started = child > 0;
+#endif
+        CHECK(c2 != NULL);
+        if (c2 && started) {
+            CHECK(mg_ipc_ready(c2, 20000));
+            CHECK(mg_ipc_peer_pid(c2) != mg_process_self_id());
+            s = mg_ipc_slot_take(c2);
+            CHECK(ipc_call(c2, s, (const u8 *)"across", 6));
+            t0 = mg_time_monotonic_ns();
+            for (i = 0; i < 1000; i++)
+                if (!ipc_call(c2, s, (const u8 *)"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 64)) break;
+            CHECK(i == 1000);
+            say("  another process: 1000 calls of 64 bytes each way, %.1f us each", (double)(mg_time_monotonic_ns() - t0) / 1000.0 / 1000.0);
+            watch = mg_thread_start(ipc_watching, c2, 0, "ipc-watch");
+            mg_sleep_ns(50000000ull);
+            t0 = mg_time_monotonic_ns();
+#ifdef _WIN32
+            TerminateProcess((void *)child, 9);
+#elif !defined(MG_CORE_ELF)
+            kill(child, SIGKILL);
+#endif
+            mg_thread_join(watch);
+            say("  the other process ended: seen in %.1f ms", (double)(mg_time_monotonic_ns() - t0) / 1e6);
+            CHECK(mg_ipc_dead(c2) && !ipc_call(c2, s, (const u8 *)"late", 4));
+            mg_ipc_slot_give(c2, s);
+        } else if (!started) {
+            say("  (no other process could be started here)");
+        }
+#ifdef _WIN32
+        if (child != -1) {
+            int status;
+            _cwait(&status, child, 0);
+        }
+        free(qexe);
+        free(qpath);
+#elif !defined(MG_CORE_ELF)
+        if (started) waitpid(child, NULL, 0);
+#endif
+        if (c2) mg_ipc_close(c2);
+    }
+    free(path);
+    free(path2);
+}
+
+/*
  * The groups of mg_tests_run, each named as its function is without test_ (or as its file's run is: storage, net, adbd,
  * sensor, bluetooth, wifi, gfx):
  *   MG_TESTS_ONLY=name,name...  only those groups (tools/build-tests.sh --groups): what a change touched, quickly. A group
@@ -14797,6 +15089,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
     GROUP("media", test_media(scratch));
     GROUP("codecs", test_codecs());
