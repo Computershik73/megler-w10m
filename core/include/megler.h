@@ -1665,10 +1665,15 @@ enum {
 enum { MEGLER_ENTER_DONE = 0, MEGLER_ENTER_NEWLINE, MEGLER_ENTER_GO, MEGLER_ENTER_SEARCH, MEGLER_ENTER_SEND, MEGLER_ENTER_NEXT, MEGLER_ENTER_PREVIOUS };
 enum { MEGLER_TEXT_BACKSPACE = 1, MEGLER_TEXT_ENTER, MEGLER_TEXT_DELETE, MEGLER_TEXT_LEFT, MEGLER_TEXT_RIGHT, MEGLER_TEXT_UP, MEGLER_TEXT_DOWN, MEGLER_TEXT_HOME, MEGLER_TEXT_END };
 
+/* Called on the requesting thread, before read_clipboard returns. Zero length means
+ * no text. On host failure omit the call so the core can use its local clip. */
+typedef void (MEGLER_CB *megler_clipboard_result)(void *context, const uint16_t *text, int length);
 typedef struct megler_keyboard_host {
     void *user;
     void (MEGLER_CB *show)(void *user, int kind, int flags, int enter);
     void (MEGLER_CB *hide)(void *user);
+    void (MEGLER_CB *write_clipboard)(void *user, const uint16_t *text, int length);
+    void (MEGLER_CB *read_clipboard)(void *user, megler_clipboard_result result, void *context);
 } megler_keyboard_host;
 
 /*
