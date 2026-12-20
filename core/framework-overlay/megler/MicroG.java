@@ -277,13 +277,13 @@ public final class MicroG {
         if (!mayBeGmsAuthority(authority)) return null;
         MicroG g = get();
         if (g == null) return null;
+        // (only theirs is an ask of theirs: once they were read, every authority the app has not asks here)
+        boolean theirs = false;
+        for (ProviderInfo info : g.providers)
+            if (info.exported && info.authority != null && Arrays.asList(info.authority.split(";")).contains(authority)) theirs = true;
+        if (!theirs) return null;
         asked("provider", authority, !calledByHosted());
-        if (remote()) {
-            for (ProviderInfo info : g.providers)
-                if (info.exported && info.authority != null && Arrays.asList(info.authority.split(";")).contains(authority))
-                    return Ipc.provider(GooglePackages.GMS, authority);
-            return null;
-        }
+        if (remote()) return Ipc.provider(GooglePackages.GMS, authority);
         g.attachOnMain();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
