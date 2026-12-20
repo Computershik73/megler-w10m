@@ -290,6 +290,8 @@ typedef struct big_block {
     u8 *at;
     size_t size;
     const char *whose;
+    bool pixels;                         /* a bitmap's pixels of 1 MB or more (mg_big_alloc_pixels): counted live */
+    bool heap;                           /* the heap's (a 64-bit host's, in the tests): freed with free */
 } big_block;
 
 static mg_lock g_big_lock = MG_LOCK_INIT;
@@ -313,7 +315,7 @@ static u32 big_index(const void *p)
 }
 
 /* With the lock held: the block known by its base. False: no room in the list. */
-static bool big_note(u8 *p, size_t size, const char *whose)
+static bool big_note(u8 *p, size_t size, const char *whose, bool pixels, bool heap)
 {
     u32 i;
     if (g_nbig == g_big_cap) {
@@ -328,6 +330,8 @@ static bool big_note(u8 *p, size_t size, const char *whose)
     g_big[i].at = p;
     g_big[i].size = size;
     g_big[i].whose = whose;
+    g_big[i].pixels = pixels;
+    g_big[i].heap = heap;
     g_nbig++;
     g_big_bytes += size;
     return true;
@@ -338,21 +342,32 @@ static bool big_note(u8 *p, size_t size, const char *whose)
  * 1517x2048 (12 MB) with 133 MB of addresses free, the largest stretch 9.5 MB -- its ~100 MB of free addresses at the bottom
  * cut up between 290 threads' stacks and the host heap's blocks, the top packed with ART's mappings and the DEX files'
  * views, and both reserves of addresses spent on other allocations before. So pixels of 1 MB or more have a region of their
- * own: 64 MB (the flag bitmap-region-<MB>; 0 for none), reserved at the top of the free addresses when the first such block
- * is asked for, in a 32-bit process, and given out in grains of 64 KB, best fit (the smallest free run that holds a block,
- * of those the highest, the block at its top), committed as given and decommitted as given back. Facebook keeps 42 to 51
+ * own: 64 MB (the flag bitmap-region-<MB>; 0 for none), reserved at the top of the free addresses once the app's live
+ * pixels in such blocks come to 16 MB (bitmap-region-from-<MB>; 0: at the first block, as 0.1.0.941 did), in a 32-bit
+ * process -- Facebook's within seconds of its start, while the addresses are still whole, but not Spotify's, whose 2 MB on
+ * 941 took the whole region and 79 MB of its free addresses with it -- and given out in grains of 64 KB, best fit (the
+ * smallest free run that holds a block, of those the highest, the block at its top), committed as given and decommitted as
+ * given back. Facebook keeps 42 to 51
  * MB of such pixels live in some 13 blocks: the region holds them with room for the next. A block that does not fit, or
  * any where there is no region, goes where other big blocks go (mg_big_alloc); how many did is counted (mg_big_region_stats).
  */
 #define REGION_GRAIN ((size_t)64 << 10)
 #define REGION_LEAST ((size_t)1 << 20)
 
-static volatile i32 g_region_mb = 64;
+static volatile i32 g_region_mb = 64, g_region_from_mb = 16;
 static bool g_region_any_host, g_region_tried;
 static u8 *g_region, *g_region_map;      /* the region; per grain 1 where a block has it */
 static u32 g_region_grains, g_region_used, g_region_blocks, g_region_past;
+static u64 g_pixels_live;                /* the pixels in blocks of 1 MB or more now, in the region or not */
 
-void mg_big_set_region(u32 mb) { g_region_mb = (i32)(mb > 512 ? 512 : mb); }
+void mg_big_set_region(u32 mb, u32 from_mb)
+{
+    g_region_mb = (i32)(mb > 512 ? 512 : mb);
+    g_region_from_mb = (i32)(from_mb > 512 ? 512 : from_mb);
+}
+
+/* Whether this process has a region to want: a 32-bit one (or the tests'), big blocks at the top, a size. */
+static bool region_wanted(void) { return g_region_mb > 0 && g_big_high && (sizeof(void *) == 4 || g_region_any_host); }
 
 /* With the lock held: whether `p` is in the region. */
 static bool region_has(const void *p)
@@ -360,13 +375,13 @@ static bool region_has(const void *p)
     return g_region && (const u8 *)p >= g_region && (const u8 *)p < g_region + (size_t)g_region_grains * REGION_GRAIN;
 }
 
-/* With the lock held: the region, reserved now where it was not yet (once). */
-static bool region_ready(void)
+/* With the lock held: the region, reserved now where it was not yet (once) and `live` (the app's live big pixels, the next block's with them) is enough. */
+static bool region_ready(u64 live)
 {
     size_t size;
     u8 *p, *map;
     if (g_region) return true;
-    if (g_region_tried || g_region_mb <= 0 || !g_big_high || (sizeof(void *) != 4 && !g_region_any_host)) return false;
+    if (g_region_tried || !region_wanted() || live < ((u64)g_region_from_mb << 20)) return false;
     g_region_tried = true;
     size = (size_t)g_region_mb << 20;
     map = (u8 *)calloc(size / REGION_GRAIN, 1);
@@ -380,8 +395,9 @@ static bool region_ready(void)
     g_region_map = map;
     g_region_grains = (u32)(size / REGION_GRAIN);
     g_region_used = g_region_blocks = g_region_past = 0;
-    mg_info("big blocks: the bitmaps' region, %u MB at %p, for pixels of 1 MB or more (the flag bitmap-region-<MB>, 0 for none)", (unsigned)g_region_mb,
-            (void *)p);
+    mg_info("big blocks: the bitmaps' region, %u MB at %p, reserved now: the app's live bitmaps' pixels in blocks of 1 MB or more come "
+            "to %u MB with the next, from %u MB on (the flags bitmap-region-<MB>, 0 for none, and bitmap-region-from-<MB>)", (unsigned)g_region_mb,
+            (void *)p, (unsigned)(live >> 20), (unsigned)g_region_from_mb);
     return true;
 }
 
@@ -423,26 +439,39 @@ void *mg_big_alloc_pixels(size_t n, const char *whose)
 {
     const size_t size = (n + REGION_GRAIN - 1) & ~(REGION_GRAIN - 1);
     u8 *p = NULL;
-    if (n >= REGION_LEAST && size >= n) {
+    u32 i;
+    if (n < REGION_LEAST || size < n || !region_wanted()) return mg_big_alloc(n, whose);
+    mg_lock_acquire(&g_big_lock);
+    if (region_ready(g_pixels_live + size) && (p = region_take((u32)(size / REGION_GRAIN))) == NULL) g_region_past++;
+    mg_lock_release(&g_big_lock);
+    if (p && mg_mem_commit(p, size, MG_PROT_RW)) {
+        bool noted;
         mg_lock_acquire(&g_big_lock);
-        if (region_ready() && (p = region_take((u32)(size / REGION_GRAIN))) == NULL) g_region_past++;
+        noted = big_note(p, size, whose, true, false);
+        if (noted) g_pixels_live += size;
         mg_lock_release(&g_big_lock);
-        if (p && mg_mem_commit(p, size, MG_PROT_RW)) {
-            bool noted;
-            mg_lock_acquire(&g_big_lock);
-            noted = big_note(p, size, whose);
-            mg_lock_release(&g_big_lock);
-            if (noted) return p;
-        }
-        if (p) {
-            (void)mg_mem_decommit(p, size);
-            mg_lock_acquire(&g_big_lock);
-            region_give(p, size);
-            g_region_past++;
-            mg_lock_release(&g_big_lock);
-        }
+        if (noted) return p;
     }
-    return mg_big_alloc(n, whose);
+    if (p) {
+        (void)mg_mem_decommit(p, size);
+        mg_lock_acquire(&g_big_lock);
+        region_give(p, size);
+        g_region_past++;
+        mg_lock_release(&g_big_lock);
+    }
+    /* Where big blocks go, counted live all the same: the heap's (a 64-bit host's, in the tests) known by its base too. */
+    p = (u8 *)mg_big_alloc(n, whose);
+    if (!p) return NULL;
+    mg_lock_acquire(&g_big_lock);
+    i = big_index(p);
+    if (i < g_nbig && g_big[i].at == p) {
+        g_big[i].pixels = true;
+        g_pixels_live += g_big[i].size;
+    } else if (big_note(p, n, whose, true, true)) {
+        g_pixels_live += n;
+    }
+    mg_lock_release(&g_big_lock);
+    return p;
 }
 
 bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free)
@@ -472,7 +501,7 @@ bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *larg
     return have;
 }
 
-bool mg_big_region_for_tests(u32 mb)
+bool mg_big_region_for_tests(u32 mb, u32 from_mb)
 {
     bool done = false;
     mg_lock_acquire(&g_big_lock);
@@ -484,6 +513,7 @@ bool mg_big_region_for_tests(u32 mb)
         g_region_tried = false;
         g_region_any_host = mb != 0;
         g_region_mb = mb ? (i32)mb : 64;
+        g_region_from_mb = mb ? (i32)from_mb : 16;
         done = true;
     }
     mg_lock_release(&g_big_lock);
@@ -509,7 +539,7 @@ void *mg_big_alloc(size_t n, const char *whose)
     }
     if (!p) return NULL;
     mg_lock_acquire(&g_big_lock);
-    noted = big_note(p, size, whose);
+    noted = big_note(p, size, whose, false, false);
     mg_lock_release(&g_big_lock);
     if (!noted) {
         mg_mem_release(p, size);
@@ -521,13 +551,15 @@ void *mg_big_alloc(size_t n, const char *whose)
 void mg_big_free(void *p)
 {
     size_t size = 0;
-    bool in_region;
+    bool in_region, heap = false;
     u32 i;
     if (!p) return;
     mg_lock_acquire(&g_big_lock);
     i = big_index(p);
     if (i < g_nbig && g_big[i].at == (u8 *)p) {
         size = g_big[i].size;
+        heap = g_big[i].heap;
+        if (g_big[i].pixels) g_pixels_live -= size;
         g_big_bytes -= size;
         memmove(&g_big[i], &g_big[i + 1], sizeof(*g_big) * (g_nbig - i - 1));
         g_nbig--;
@@ -540,7 +572,7 @@ void mg_big_free(void *p)
         mg_lock_acquire(&g_big_lock);
         region_give((u8 *)p, size);
         mg_lock_release(&g_big_lock);
-    } else if (size) {
+    } else if (size && !heap) {
         mg_mem_release(p, size);
     } else {
         free(p);
