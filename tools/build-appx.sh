@@ -903,13 +903,16 @@ if ls "$STAGE"/android*/framework/megler-framework*.dex > /dev/null 2>&1; then
     exit 1
   fi
 fi
-# (ART's odex of the framework, tools/android9-art-image.sh's: its vdex holds the DEX files it was made from, which a build
-# without the tools must not carry either.)
-if [ "$INTEGRITY" = 0 ] && ls "$STAGE"/android*/framework/oat/*/*.vdex > /dev/null 2>&1 \
-   && grep -a -q -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$STAGE"/android*/framework/oat/*/*.vdex; then
-  echo "the package's framework odex (android/framework/oat, from build/android9/image/oat) was made from a framework with the integrity tools, which this build is without: tools/android9-art-image.sh after tools/build-framework.sh" >&2
-  exit 1
-fi
+# (ART's odex of the framework, tools/android9-art-image.sh's, from build/android9/image/oat: its vdex holds the DEX files it
+# was made from. One made from a framework with the tools is not this package's framework, which ART would run without it
+# all the same (the vdex's checksums differ), and a build without the tools carries none of their code: it is left out.)
+for oat in "$STAGE"/android*/framework/oat; do
+  [ "$INTEGRITY" = 0 ] && [ -d "$oat" ] || continue
+  if grep -a -q -r -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$oat"; then
+    rm -rf "$oat"
+    echo "    WARNING: the framework's odex (build/android9/image/oat) was made from a framework with the integrity tools, not this package's: left out (${oat#$STAGE/}); tools/android9-art-image.sh after tools/build-framework.sh makes this one's" >&2
+  fi
+done
 if [ "$INTEGRITY" = 1 ]; then
   echo "    integrity tools: IN the package (MEGLER_INTEGRITY_TOOLS=1, one's own build, never a release's): Settings' Play Integrity$([ "$INTEGRITY_FW" = 1 ] && echo ", the framework's IntegrityProfile and KeyboxAttestation"), profiles/pif: $(ls "$STAGE/profiles/pif" 2> /dev/null | tr '\n' ' ')"
 else
