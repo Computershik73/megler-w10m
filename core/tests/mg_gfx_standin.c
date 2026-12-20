@@ -69,6 +69,19 @@
 #include "../src/host/mg_host.h"
 #include "mg_gfx_standin.h"
 
+#if defined(__QNXNTO__) && defined(__GNUC__) && !defined(__clang__)
+/*
+ * BlackBerry 10's GCC 4.8 makes mg_rd32's and mg_wr32's memcpy a store to the stack and a load back, at every pixel read
+ * or written here (a 576x1024 video picture scaled to 720x1280: 10 ms a frame on the Leap, 4 so). Pixels are words: a type
+ * that may alias anything is one ldr or str. The stand-in's own, not the core's.
+ */
+typedef u32 __attribute__((aligned(1), may_alias)) standin_word;
+static inline u32 standin_rd32(const void *p) { return *(const standin_word *)p; }
+static inline void standin_wr32(void *p, u32 v) { *(standin_word *)p = v; }
+#define mg_rd32 standin_rd32
+#define mg_wr32 standin_wr32
+#endif
+
 #define MAX_CUTS 8
 #define CURVE_PIECES 24
 
@@ -1023,8 +1036,12 @@ static void over_span(u8 *row, i32 x0, i32 n, const u32 *src)
     u8 *d = row + 4 * (size_t)x0;
 #if STANDIN_NEON
     for (; i + 4 <= n; i += 4) {
-        uint32x4_t s = vld1q_u32(src + i);
-        uint8x16_t k = vreinterpretq_u8_u32(vmulq_n_u32(vsubq_u32(vdupq_n_u32(255), vshrq_n_u32(s, 24)), 0x01010101u));
+        uint32x4_t s;
+        uint8x16_t k;
+        /* (Four transparent pixels -- a gradient's clear end -- leave the row as it is, not read or written.) */
+        if (!(src[i] | src[i + 1] | src[i + 2] | src[i + 3])) continue;
+        s = vld1q_u32(src + i);
+        k = vreinterpretq_u8_u32(vmulq_n_u32(vsubq_u32(vdupq_n_u32(255), vshrq_n_u32(s, 24)), 0x01010101u));
         uint8x16_t dd = vld1q_u8(d + 4 * (size_t)i);
         uint16x8_t lo = vmull_u8(vget_low_u8(dd), vget_low_u8(k)), hi = vmull_u8(vget_high_u8(dd), vget_high_u8(k));
         lo = vaddq_u16(lo, vrshrq_n_u16(lo, 8));
@@ -1136,8 +1153,13 @@ static double stroke_half(scanvas *v, const megler_gfx_paint *p)
 
 static void draw_points(scanvas *v, spoints *p, int rule, const megler_gfx_paint *paint, void *shader)
 {
-    pend_out(v);
     spoints outline;
+    /* (A shape of a transparent colour laid on by SRC_OVER with no filter changes nothing: TikTok's feed draws a few a frame.) */
+    if (!shader && !(paint->color >> 24) && paint->filter_mode < 0 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER) {
+        points_free(p);
+        return;
+    }
+    pend_out(v);
     if (paint->style != MEGLER_GFX_STROKE) mask_fill(v, p, rule);
     if (paint->style != MEGLER_GFX_FILL) {
         memset(&outline, 0, sizeof(outline));
