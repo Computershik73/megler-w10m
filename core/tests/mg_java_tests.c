@@ -6529,13 +6529,15 @@ static int run_gc(void)
 /*
  * `jit`: ART's JIT as an app meets it (core/tests/app/jit; docs/ART-PLAN.md, milestone 6; run under ART by
  * tools/android9-art-app.sh jit). Methods made hot until the JIT compiles them, their answers the interpreter's; null, an
- * index out of bounds and a stack too deep thrown from compiled code; a class loaded after a method was compiled seen by it;
- * four threads at once; the compiled rounds faster than the first.
+ * index out of bounds and a stack too deep thrown from compiled code -- null from a call, a field read and written and an
+ * array's length, each with ART's message for its instruction, and a stack too deep twice and on a thread of its own size
+ * (ART's implicit checks: the fault of the compiled code's own access, its handler's); a class loaded after a method was
+ * compiled seen by it; four threads at once; the compiled rounds faster than the first; a micro-benchmark said (bench).
  */
 static int run_jit(void)
 {
-    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "bounds", "stack",
-                                         "throw", "deopt", "threads", "speed" };
+    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
+                                         "stack", "stack-thread", "throw", "deopt", "threads", "speed", "bench" };
     int at = -1, i, tries;
     char text[120];
     expect_line("I/JitTest: onCreate", &at, 120);
