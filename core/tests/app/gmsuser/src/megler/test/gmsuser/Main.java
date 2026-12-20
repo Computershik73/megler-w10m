@@ -21,7 +21,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Reaches the stand-in of Google Play services (gmsstand) in its own process, one step at a time ("GmsUser: <step>: ok"):
+ * Reaches the stand-in of Google Play services (gmsstand) in its own process, one step at a time ("GmsUser: <step>: ok"),
+ * after a query of their provider on the main thread as the app starts ("GmsUser: main-thread query: ... in N ms"):
  *   bind       their API bound ("megler.test.gmsstand.API" in their package), and called: the caller it sees is this app,
  *              and it runs in their package's process
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
@@ -52,6 +53,12 @@ public class Main extends Activity {
                 else if ("megler.test.gmsstand.PONG".equals(i.getAction())) { pongN = i.getIntExtra("n", -1); pong.countDown(); }
             }
         }, filter("megler.test.gmsuser.PENDING", "megler.test.gmsstand.STARTED", "megler.test.gmsstand.PONG"));
+        // Their provider asked on the main thread as the app starts, as apps do: answered where their process is there by
+        // then (asked for at the app's start); not waited for longer than Android lets a main thread stand where it is not.
+        long q0 = SystemClock.uptimeMillis();
+        Cursor early = getContentResolver().query(Uri.parse("content://com.google.android.gms.standin.rows/early"), null, null, null, null);
+        Log.i(TAG, "main-thread query: " + (early == null ? "null" : early.getCount() + " rows") + " in " + (SystemClock.uptimeMillis() - q0) + " ms");
+        if (early != null) early.close();
         final long began = SystemClock.uptimeMillis();
         boolean asked = bindService(new Intent("megler.test.gmsstand.API").setPackage(GMS), new ServiceConnection() {
             boolean once;
