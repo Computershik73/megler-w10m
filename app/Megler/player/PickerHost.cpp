@@ -1,11 +1,15 @@
 #include "pch.h"
 
 #include "player/PickerHost.h"
+#include "player/SystemHost.h"
 
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
+#include "shell/Text.h"
+
+#include <winrt/Windows.Foundation.Metadata.h>
 
 #include <winrt/Windows.Media.Capture.h>
 
@@ -273,6 +277,27 @@ PickerLocationId folderStart(const std::string& initial) {
     return PickerLocationId::DocumentsLibrary;
 }
 
+// Only links given to the running app can answer a tree request. Explain the
+// deferred link before returning cancellation, so the app's own error cannot
+// hide the reason. askUser and startAgain both wait for the UI thread.
+void explainAddedFolder() {
+    const auto package = systemHost::runningPackage();
+    bool canRestart = false;
+    try {
+        canRestart = !package.empty() && Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+            L"Windows.ApplicationModel.Core.CoreApplication", L"RequestRestartAsync");
+    } catch (const hresult_error&) {
+    }
+    const auto title = i18n::t("picker.folder.added");
+    const auto message = i18n::t("picker.folder.reopen");
+    std::vector<std::string> buttons{i18n::t("common.ok")};
+    if (canRestart) buttons.push_back(i18n::t("picker.folder.restart"));
+    if (systemHost::askUser(title, message, buttons) == 1 && canRestart && systemHost::runningPackage() == package) {
+        const auto why = systemHost::startAgain(package);
+        if (!why.empty()) shellLog::write("picker: restart failed: " + why);
+    }
+}
+
 /// Windows' folder picker, on the UI thread; the folder found among the links (or added as one), off it.
 fire_and_forget showFolderPicker(Request r) {
     StorageFolder picked{nullptr};
@@ -312,6 +337,7 @@ fire_and_forget showFolderPicker(Request r) {
     if (path.empty()) {
         shellLog::write(format("picker: request %u: the folder picked is in none of the phone's folders linked into Android's storage: %s",
                                r.id, added.empty() ? "it could not be added as one" : "added as one, which apps have from their next start"));
+        if (!added.empty()) explainAddedFolder();
         answer(r.id, MEGLER_PICK_FAILED, {});
         co_return;
     }
