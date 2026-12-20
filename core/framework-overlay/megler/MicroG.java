@@ -278,6 +278,12 @@ public final class MicroG {
         MicroG g = get();
         if (g == null) return null;
         asked("provider", authority, !calledByHosted());
+        if (remote()) {
+            for (ProviderInfo info : g.providers)
+                if (info.exported && info.authority != null && Arrays.asList(info.authority.split(";")).contains(authority))
+                    return Ipc.provider(GooglePackages.GMS, authority);
+            return null;
+        }
         g.attachOnMain();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
@@ -440,7 +446,11 @@ public final class MicroG {
          * name of their manifest. microG's are left as they were. This process is the app's own scope's (megler.Processes.own):
          * the package's, or the Google app's ":googleapp" when it was started at its launcher's activity there.
          */
-        if (!microg()) {
+        if (remote()) {
+            // (Their own process runs them, gms-process: here their manifest alone is read, to tell what is theirs.)
+            android.util.Log.i("MicroG", "Google Play services run in a process of their own (the flag gms-process): " + Native.packageName()
+                + " reaches them over a channel (megler.Ipc)");
+        } else if (!microg()) {
             a.processName = Processes.own();
             android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + a.processName + ", as its main one");
         }
@@ -615,6 +625,7 @@ public final class MicroG {
         final MicroG g = get();
         final Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return null;
+        if (remote()) return Ipc.bindNow(GooglePackages.GMS, theirs(intent), timeoutMs);
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
             Running r = g.create(e);
@@ -901,6 +912,7 @@ public final class MicroG {
         MicroG g = get();
         if (g == null) return false;
         asked("broadcasts", String.valueOf(intent.getAction()), byApp(from));
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, intent); return true; }
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
         return true;
     }
@@ -911,6 +923,7 @@ public final class MicroG {
     public static boolean sendAsSystem(Intent intent) {
         MicroG g = get();
         if (g == null || intent == null) return false;
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, new Intent(intent).setPackage(GooglePackages.GMS)); return true; }
         g.deliver(new Intent(intent).setPackage(GooglePackages.GMS), true);
         return true;
     }
@@ -930,6 +943,7 @@ public final class MicroG {
         MicroG g = get();
         if (g == null) return;
         asked("broadcasts", intent.getAction(), byApp(from));
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, new Intent(intent).setPackage(GooglePackages.GMS)); return; }
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
     }
     private void deliver(Intent intent, boolean internal) {
@@ -1053,6 +1067,22 @@ public final class MicroG {
         return what + " -> " + service.substring(service.lastIndexOf('.') + 1);
     }
 
+    /*
+     * Google Play services in a process of their own (the flag gms-process, docs/MICROG.md "A process of their own"): their
+     * package's own process, started out of sight, runs them as the app it is, and an app's bindings, starts, broadcasts and
+     * provider calls go there over a channel (megler.Ipc); none of their code runs in the app (but for their activities,
+     * which do as before, and their code that the app's own asks for, a remote context's class loader). Their manifest is
+     * still read here, to tell what is theirs -- not their code.
+     */
+    static boolean remote() {
+        return Native.flag("gms-process") && !GooglePackages.GMS.equals(Native.packageName()) && installed();
+    }
+    private static Intent theirs(Intent i) {
+        Intent copy = new Intent(i);
+        if (copy.getComponent() == null && copy.getPackage() == null) copy.setPackage(GooglePackages.GMS);
+        return copy;
+    }
+
     public static boolean bind(Context from, Intent intent, ServiceConnection conn) {
         if (!mayBeGms(intent)) return false;
         // (The app's own binding of Google Play services' location API settles Google Location Accuracy: megler.LocationAccuracy.)
@@ -1070,6 +1100,7 @@ public final class MicroG {
         // (Google's on-device search index is not started in an app's process: icingRefused.)
         if (icingRefused(intent, e.info.name)) return false;
         asked("binds", askedName(intent, e.info.name), byApp(from));
+        if (remote()) return Ipc.bind(from, theirs(intent), conn);
         Intent copy = new Intent(intent);
         Binding pending = new Binding(null, copy);
         // which service an action is bound to, once each: what a client's "Unexpected service id" (a broker that does not
@@ -1181,6 +1212,10 @@ public final class MicroG {
         if (e == null || icingRefused(intent, e.info.name)) return null;
         countStart(intent, e.info.name);
         asked("starts", askedName(intent, e.info.name), byApp(from));
+        if (remote()) {
+            Ipc.start(GooglePackages.GMS, theirs(intent));
+            return new ComponentName(GooglePackages.GMS, e.info.name);
+        }
         Intent copy = new Intent(intent);
         Services.postStart(g.startIds, e.info.name, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
@@ -1197,6 +1232,7 @@ public final class MicroG {
     public static boolean stop(Intent intent) {
         MicroG g = loaded(); Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return false;
+        if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
         onMain(() -> {
             Running r;
