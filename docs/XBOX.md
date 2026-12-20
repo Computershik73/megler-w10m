@@ -10,9 +10,12 @@ engine, which a phone's and a PC's Megler install with, is not known to be an
 app's to use there, and is not tried). A retail console in Retail Mode installs
 no package that is not the Store's, and Megler is not there.
 
-Nothing of this has run on a console yet (there is none here): what is proven
-is the package's build and manifest, and the portal's client against a portal
-of the tests' own (below, "Proven").
+There is no console here: what is proven here is the package's build and
+manifest, and the portal's client against a portal of the tests' own (below,
+"Proven"). Pedro1234-code ran the Xbox package of PR #124 (its presentation,
+gamepad, Mesa D3D12 and the ARM64 translator) on an Xbox Series S, with
+Microsoft Edge's identity ("Mouse support", below); the release's package with
+Megler's own identity has not run on a console.
 
 ## The package
 
