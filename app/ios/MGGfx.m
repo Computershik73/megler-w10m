@@ -960,7 +960,7 @@ static bool g_image_encode(void *user, const void *pixels, int width, int height
 #define MAX_PICTURES 16
 static struct {
     int id;                            /* 0: a free place */
-    unsigned tex[2];                   /* two textures of the sharegroup in turn: one shown, one written */
+    unsigned tex[2];                   /* the picture's texture of the sharegroup (only [0]: copies and compositions take turns) */
     int w[2], h[2];
     int front;                         /* the one shown */
     BOOL placed;
@@ -1020,7 +1020,8 @@ static bool g_texture_frame(void *user, int id, void *share_handle, int width, i
         pthread_mutex_unlock(&g_gpu_lock);
         return true;
     }
-    back = 1 - g_pics[i].front;
+    /* (One texture an id: a copy and a composition never overlap, both under g_gpu_lock, so the picture shown is the one written.) */
+    back = 0;
     tex = g_pics[i].tex[back];
     w = g_pics[i].w[back];
     h = g_pics[i].h[back];
