@@ -57,11 +57,15 @@ Snapshot gSnapshot;
 std::shared_ptr<WindowHost> gWindow;
 std::shared_ptr<AudioHost> gAudio;
 std::shared_ptr<arm64Runtime::Controls> gArm64;
+// Whether gArm64 is set, read without gMutex: touches, keys and the gamepad of an app that is not translated (every app
+// but on an x64 Megler with the ARM64 translator) go to the core with no lock taken, as before PR #124.
+std::atomic<bool> gArm64Set{false};
 std::atomic<bool> gGamepadRequested{false};
 
 void MEGLER_CB requestNativeGamepad() { gGamepadRequested.store(true); }
 
 std::shared_ptr<arm64Runtime::Controls> arm64Controls() {
+    if (!gArm64Set.load(std::memory_order_acquire)) return nullptr;
     std::lock_guard<std::mutex> lock(gMutex);
     return gArm64;
 }
@@ -322,6 +326,7 @@ void forget() {
     gWindow = nullptr;
     gAudio = nullptr;
     gArm64 = nullptr;
+    gArm64Set.store(false, std::memory_order_release);
 }
 
 std::string unavailable() {
@@ -354,6 +359,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         std::lock_guard<std::mutex> lock(gMutex);
         if (gSnapshot.state != State::idle) return false;
         gArm64 = arm64;
+        gArm64Set.store(arm64 != nullptr, std::memory_order_release);
         gSnapshot = Snapshot();
         gSnapshot.state = State::starting;
         gSnapshot.apkId = apk.id;
