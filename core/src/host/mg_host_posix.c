@@ -166,6 +166,12 @@ void *mg_mem_reserve(size_t size)
 
 /* (Linux places a mapping downward from the top of what is free already.) */
 void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
+/* (No stretch looked at here: placed as mg_mem_reserve places it.) */
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    (void)keep;
+    return mg_mem_reserve(size);
+}
 
 /* Sections: an anonymous shared-memory object of that size (a memfd on Linux), viewed with mmap(MAP_SHARED). */
 struct mg_section {
@@ -2205,6 +2211,28 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     if (was_hi) *was_hi = NULL;
 }
 
+/* A stack of the core's the thread runs on (mg_host.h): what mg_thread_stack_bounds says while it is told, NULL for none. */
+static __thread void *t_told_lo, *t_told_hi;
+
+bool mg_thread_stack_can_tell(void) { return true; }
+
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    (void)limit;
+    if (was) {
+        was->lo = was->limit = t_told_lo;
+        was->hi = t_told_hi;
+    }
+    t_told_lo = lo;
+    t_told_hi = hi;
+}
+
+void mg_thread_stack_untell(const mg_stack_told *was)
+{
+    t_told_lo = was->lo;
+    t_told_hi = was->hi;
+}
+
 #if defined(__QNXNTO__)
 /*
  * QNX has no pthread_getattr_np, and procfs's DCMD_PROC_TIDSTATUS answers ENOTTY on the Leap. But a thread's own struct
@@ -2217,6 +2245,11 @@ void mg_thread_stack_bounds(void **lo, void **hi)
     struct _thread_local_storage *t = __tls();
     uintptr_t top = (uintptr_t)(t + 1);
     *lo = *hi = NULL;
+    if (t_told_hi) {
+        *lo = t_told_lo;
+        *hi = t_told_hi;
+        return;
+    }
     if (!t || !t->__stackaddr || (uintptr_t)t->__stackaddr >= top) return;
     *lo = t->__stackaddr;
     *hi = (void *)((top + MG_PAGE - 1) & ~(uintptr_t)(MG_PAGE - 1));
@@ -2228,6 +2261,11 @@ void mg_thread_stack_bounds(void **lo, void **hi)
     void *base = NULL;
     size_t size = 0;
     *lo = *hi = NULL;
+    if (t_told_hi) {
+        *lo = t_told_lo;
+        *hi = t_told_hi;
+        return;
+    }
     if (pthread_getattr_np(pthread_self(), &a) != 0) return;
     if (pthread_attr_getstack(&a, &base, &size) == 0) {
         *lo = base;

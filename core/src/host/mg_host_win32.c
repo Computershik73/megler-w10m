@@ -284,6 +284,32 @@ void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_R
 
 void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
 
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end, best_lo = 0, best_hi = 0;
+    size = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        if (info.State == MEM_FREE) {
+            /* (On Windows' 64 KB granularity: a free range after a DLL's image may start and end on a page.) */
+            mg_addr lo = ((mg_addr)info.BaseAddress + 0xFFFF) & ~(mg_addr)0xFFFF;
+            mg_addr hi = ((mg_addr)info.BaseAddress + (mg_addr)info.RegionSize) & ~(mg_addr)0xFFFF;
+            if (hi > lo && hi - lo > best_hi - best_lo) {
+                best_lo = lo;
+                best_hi = hi;
+            }
+        }
+        at = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+    }
+    if (best_hi - best_lo < size || best_hi - best_lo - size < keep) return NULL;
+    /* (Taken meanwhile by an allocation of anyone's: NULL, and the caller looks again later.) */
+    return valloc((void *)(best_hi - size), size, MEM_RESERVE, PAGE_READWRITE);
+}
+
 /*
  * Sections: pagefile-backed file mappings, viewed with MapViewOfFile(FromApp), whose offsets are on the 64 KB granularity.
  * A section is made with execute rights where the system grants them (the package's codeGeneration capability), so that a
@@ -3444,6 +3470,53 @@ void mg_thread_whole_stack(void)
     }
     tib->StackLimit = lowest;
 }
+
+/*
+ * The TEB's DeallocationStack, the lowest address of the reservation of the thread's stack: what GetCurrentThreadStackLimits
+ * says, and what the system frees as the thread ends. The word before its TLS slots, at 0xE0C in the 32-bit TEB and 0x1478
+ * in the 64-bit one (where arm/mg_stubs.S and arm64/mg_patch_arm64.c read and write it too).
+ */
+#if defined(_M_ARM) || defined(_M_IX86)
+#define TEB_DEALLOCATION_STACK 0xE0Cu
+#else
+#define TEB_DEALLOCATION_STACK 0x1478u
+#endif
+
+static void **teb_deallocation_stack(void) { return (void **)((u8 *)NtCurrentTeb() + TEB_DEALLOCATION_STACK); }
+
+bool mg_thread_stack_can_tell(void)
+{
+    static volatile LONG checked;      /* 0 not yet, 1 the words are where they are written, 2 not */
+    if (!checked) {
+        NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+        ULONG_PTR low = 0, high = 0;
+        bool found;
+        GetCurrentThreadStackLimits(&low, &high);
+        found = low && high && *teb_deallocation_stack() == (void *)low && tib->StackBase == (void *)high;
+        if (!found)
+            mg_warn("host: the TEB does not say the thread's stack where it is looked for (DeallocationStack %p and StackBase %p, "
+                    "Windows says %p and %p): threads' stacks stay Windows' own",
+                    *teb_deallocation_stack(), tib->StackBase, (void *)low, (void *)high);
+        InterlockedExchange(&checked, found ? 1 : 2);
+    }
+    return checked == 1;
+}
+
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    void **dealloc = teb_deallocation_stack();
+    if (was) {
+        was->lo = *dealloc;
+        was->limit = tib->StackLimit;
+        was->hi = tib->StackBase;
+    }
+    *dealloc = lo;
+    tib->StackLimit = limit;
+    tib->StackBase = hi;
+}
+
+void mg_thread_stack_untell(const mg_stack_told *was) { mg_thread_stack_tell(was->lo, was->limit, was->hi, NULL); }
 
 u32 mg_tls_alloc(void)
 {

@@ -1127,6 +1127,20 @@ bool mg_run_start(const megler_run_config *config)
         mg_flags_each("bitmap-region-from-", region_size_flag, &from);
         mg_big_set_region((u32)mb, (u32)from);
     }
+    /*
+     * And the threads' stacks' region (mg_base.c, "the threads' stacks' region"; bionic/mg_pthread.c, region_main): a guest
+     * thread's stack from pieces of 16 MB at the top of the free addresses, not Windows' own at the bottom among the heap's
+     * blocks. stack-region-<MB>, the most it holds (0 to 512; 256 on the phone); no-stack-region or 0, none;
+     * stack-region-keep-<MB>, what of the largest free stretch a piece of it must leave free (0 to 512; 48).
+     */
+    {
+        int mb = (int)mg_stack_region_size(), keep = (int)mg_stack_region_keep();
+        mg_flags_each("stack-region-", region_size_flag, &mb);
+        mg_flags_each("stack-region-keep-", region_size_flag, &keep);
+        if (mg_flag("no-stack-region")) mb = 0;
+        mg_stack_region_set((u32)mb);
+        mg_stack_region_set_keep((u32)keep);
+    }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
