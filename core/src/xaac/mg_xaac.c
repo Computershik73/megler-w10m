@@ -373,18 +373,35 @@ void mg_xaac_test_drc_fit(bool on, u32 first)
  */
 static void config_drc(mg_xaac *x)
 {
-    UWORD32 want = g_drc_unfitted ? 0 : x->drc_fit ? x->drc_fit : g_drc_first;
-    bool fits = config_drc_made(x, want);
-    if (!fits && want) fits = config_drc_made(x, want = 0);
+    UWORD32 want = g_drc_unfitted ? 0 : x->drc_fit ? x->drc_fit : g_drc_first, api = 0;
+    void *before = NULL;
+    bool fits;
+    /*
+     * Each try on the DRC decoder's API object as it was before the first: INIT_PROCESS adds to fields of its own (the
+     * delays of a parametric DRC and of an EQ), and a second try would start where the first left them. Without a copy of
+     * it, one try with libxaac's estimate, as before the fitting.
+     */
+    if (want && !fatal(ia_drc_dec_api(NULL, IA_API_CMD_GET_API_SIZE, 0, &api)) && (before = mg_try_alloc(api))) memcpy(before, x->drc, api);
+    else want = 0;
+    fits = config_drc_made(x, want);
+    if (!fits && want) {
+        memcpy(x->drc, before, api);
+        fits = config_drc_made(x, want = 0);
+    }
     if (!fits) {
         mg_warn("xaac: the stream's MPEG-D DRC needs more memory than libxaac's estimate: its sound goes on without it");
-    } else if (x->drc_present && !g_drc_unfitted) {
+    } else if (x->drc_present && before) {
         x->drc_fit = x->drc_used ? x->drc_used : 4; /* (0 would ask for libxaac's estimate) */
-        if (x->drc_fit != want && !config_drc_made(x, x->drc_fit)) {
-            mg_warn("xaac: the stream's MPEG-D DRC did not fit in what it used (%u bytes): made with libxaac's estimate", (unsigned)x->drc_fit);
-            (void)config_drc_made(x, 0);
+        if (x->drc_fit != want) {
+            memcpy(x->drc, before, api);
+            if (!config_drc_made(x, x->drc_fit)) {
+                mg_warn("xaac: the stream's MPEG-D DRC did not fit in what it used (%u bytes): made with libxaac's estimate", (unsigned)x->drc_fit);
+                memcpy(x->drc, before, api);
+                (void)config_drc_made(x, 0);
+            }
         }
     }
+    free(before);
     if (!x->drc_present) {
         free_list(&x->drc_mem);
         x->drc_in = x->drc_out = NULL;
