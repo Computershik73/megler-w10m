@@ -1189,15 +1189,22 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 219: return ((mincore_fn)mg_bionic_find("mincore"))((void *)(mg_addr)a, (size_t)b, (void *)(mg_addr)c);     /* mincore */
     case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
     case 55: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                                /* fcntl */
-    case 2: return g_fork();                                              /* fork */
-    case 114: return g_wait4((int)a, (int *)(mg_addr)b, (int)c, (void *)(mg_addr)d); /* wait4 */
-    case 120:                                                             /* clone, fork-style only */
-        if (a == 17 && !b && !c && !d && !e) return g_fork();
-        mg_set_errno(GE_NOSYS);
-        return -1;
     case 1:                                                               /* exit */
-        if (!g_virtual_process) return g_fail_nosys();
-        /* fall through */
+    case 2:                                                               /* fork */
+    case 114:                                                             /* wait4 */
+    case 120:                                                             /* clone, fork-style only */
+        /* (A process of the ARM64 translator's alone has these, megler_set_arm64_process_host; anywhere else they are not
+         * answered, as before, and said with their caller as any other: an anti-debugging fork shows where it is made.) */
+        if (!g_virtual_process || (nr == 120 && !(a == 17 && !b && !c && !d && !e))) {
+            syscall_unanswered(nr, a, b, c, d, t_syscall_site ? (const void *)t_syscall_site : SYSCALL_CALLER());
+            mg_set_errno(GE_NOSYS);
+            return -1;
+        }
+        if (nr == 2 || nr == 120) return g_fork();
+        if (nr == 114) return g_wait4((int)a, (int *)(mg_addr)b, (int)c, (void *)(mg_addr)d);
+        t_syscall_site = 0;
+        exit_now((int)a, "exit");
+        return 0;
     case 248:                                                                                                          /* exit_group */
         t_syscall_site = 0;            /* (out of the call for good: a guarded call ended so goes on from its setjmp) */
         exit_now((int)a, "exit_group");
