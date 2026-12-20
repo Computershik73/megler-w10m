@@ -1023,16 +1023,16 @@ void mg_artvm_native_allocation(i64 bytes)
  * without largeHeap is clamped as it is bound, as on Android (mg_artvm_heap_bound). For one with largeHeap -- Facebook,
  * Spotify -- the tail is a reserve of the heap's own: cleared, the whole capacity the heap's, once the heap's footprint
  * comes within 48 MB of the limit (Facebook's reached 155 MB on 0.1.0.939, 139 of it live; Spotify's 173 on 0.1.0.934,
- * before the handles' leak was mended); clamped, its 64 MB the system's, once the addresses run short first: a reserve of addresses given
- * back, a mapping or a picture that found no room, or the largest free stretch under 24 MB. Whichever comes first stands
- * for the rest of the run. Checked on the main thread as frames are drawn (mg_artvm_heap_tick, every 5 s), and by a picture
- * that found no room (mg_artvm_heap_give, on its own thread) -- never by a thread ART does not know, nor one inside ART's own
- * code: a mapping that finds no room only asks for the next check (mg_artvm_heap_short).
+ * before the handles' leak was mended); clamped, its 64 MB the system's, once the addresses run short first: a reserve
+ * of addresses given back, a mapping, a block of malloc or a picture that found no room, or the largest free stretch
+ * under 24 MB (drivers/mg_java.c's memory line). Whichever comes first stands for the rest of the run. Checked on the
+ * main thread as frames are drawn (mg_artvm_heap_tick, every 5 s) and by a picture that found no room (mg_artvm_heap_give,
+ * on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a mapping that finds no room
+ * only asks for the next check (mg_artvm_heap_short).
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
 #define HEAP_CLEAR_MARGIN ((u64)48 << 20)
-#define HEAP_SHORT_LARGEST_MB 24u
 
 enum { HEAP_OPEN, HEAP_CLEARED, HEAP_CLAMPED };
 
