@@ -27,6 +27,7 @@
 
 #include "shell/AppPackage.h"
 #include "shell/Checks.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/LogMirror.h"
@@ -72,96 +73,46 @@ bool gBackgroundAudio = false;
 std::atomic<bool> gHeadless{false};
 
 /*
- * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app holds an extended execution session
+ * Settings' In the Background, Keeps Running (shell/Settings.h, background): a Java app wants an extended execution session
  * (ExtendedExecutionReason::Unspecified) while it is on the screen, asked for at its start and each time it is shown again,
  * so that minimized it runs on for as long as Windows lets it -- some ten minutes on a phone (a Lumia 650's was taken back
  * at ten, "system policy", 0.1.0.655) -- where it was suspended 0.3 s after it was minimized: Telegram on an HP Elite x3
  * (0.1.0.696, 731 and 732, its output XAudio2's or Windows.Media's player's alike). A messenger gets a message sent, a
  * download goes on, for those minutes. Rests holds none; an app that ends lets go of it. What Windows answers, and when it
- * takes the session back, is said in the log. gKeepMutex guards gKeep and gKeepAsking.
+ * takes the session back, is said in the log. The session is the process's one, which Megler's own work (Update All) may
+ * want at the same time: shell/ExtendedExecution.h holds it for both, and lets it go when neither wants it.
  */
-std::mutex gKeepMutex;
-winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession gKeep{nullptr};
-bool gKeepAsking = false;
 /*
- * The app's media session plays (setMediaPlays): no extended execution session is held meanwhile. Windows' background
+ * The app's media session plays (setMediaPlays): no extended execution session is wanted meanwhile. Windows' background
  * media playback keeps such an app running, minimized or with the screen locked, as it did before Keeps Running held one
  * (Spotify on a Lumia 650, 0.1.0.657: 18 minutes with the screen off). Held, the session was taken back as the screen
  * locked ("system policy") and Windows suspended the app a second later while its Windows.Media player played, the
  * player's own media controls saying so: Spotify on an HP Elite x3, 0.1.0.894-897, silent on the lock screen; with Rests
- * (no session) it played on. Asked for again once the session stops playing while the app is shown.
+ * (no session) it played on. Asked for again once the session stops playing while the app is shown. (Megler's own work
+ * still holds the session meanwhile, where it wants it: Update All in Megler's own package while its app plays.)
  */
 std::atomic<bool> gMediaPlays{false};
 
-void keepRunningEnd(const char* why) {
-    winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession held{nullptr};
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        held = gKeep;
-        gKeep = nullptr;
-    }
-    if (!held) return;
-    try {
-        held.Close();
-    } catch (const winrt::hresult_error&) {
-    }
-    shellLog::write(std::string("background: the extended execution session is let go of: ") + why);
-}
+void keepRunningEnd(const char* why) { extendedExecution::unwant(extendedExecution::Holder::app, why); }
 
-winrt::fire_and_forget keepRunning() {
-    using namespace winrt::Windows::ApplicationModel::ExtendedExecution;
+void keepRunning() {
     if (settings::get(settings::background, "") == "rest") {
         keepRunningEnd("Settings, In the Background: Rests");
-        co_return;
+        return;
     }
     if (gMediaPlays) {
         keepRunningEnd("the app's media plays: Windows' background media playback keeps it running");
-        co_return;
+        return;
     }
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        if (gKeep || gKeepAsking) co_return;
-        gKeepAsking = true;
-    }
-    ExtendedExecutionSession asked{nullptr};
-    ExtendedExecutionResult result = ExtendedExecutionResult::Denied;
-    std::string failed;
-    try {
-        asked = ExtendedExecutionSession();
-        asked.Reason(ExtendedExecutionReason::Unspecified);
-        asked.Description(L"Runs on in the background (Settings, In the Background: Keeps Running)");
-        asked.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
-            const bool resumed = e.Reason() == ExtendedExecutionRevokedReason::Resumed;
-            // (A media app whose session plays is Windows' background media playback's to keep running from here on: what
-            // plays its sound and which controls are its own are said, for whether Windows does.)
-            std::shared_ptr<AudioHost> heard = audio();
-            const bool plays = heard && heard->sessionPlays();
-            keepRunningEnd(resumed ? "Windows took it back as the app was resumed; asked for again when it is shown"
-                           : plays ? ("Windows took it back (system policy, the screen locked?): the app's media plays, which Windows' background media "
-                                      "playback is to keep running: " + heard->describe() + "; the media controls: " + mediaControls::describe()).c_str()
-                                   : "Windows took it back (system policy): minimized, the app is suspended from now on, until it is shown again");
-        });
-        result = co_await asked.RequestExtensionAsync();
-    } catch (const winrt::hresult_error& e) {
-        failed = narrow(std::wstring(e.message()));
-    }
-    {
-        std::lock_guard<std::mutex> lock(gKeepMutex);
-        gKeepAsking = false;
-        if (failed.empty() && result == ExtendedExecutionResult::Allowed) gKeep = asked;
-    }
-    if (!failed.empty()) {
-        shellLog::write("background: no extended execution session: " + failed);
-    } else if (result == ExtendedExecutionResult::Allowed) {
-        shellLog::write("background: an extended execution session is held: minimized, the app runs on for as long as Windows lets it "
-                        "(Settings, In the Background: Keeps Running)");
-    } else {
-        shellLog::write("background: Windows denied an extended execution session: minimized, the app is suspended");
-        try {
-            if (asked) asked.Close();
-        } catch (const winrt::hresult_error&) {
-        }
-    }
+    extendedExecution::want(extendedExecution::Holder::app, "the app (Settings, In the Background: Keeps Running)", [](bool resumed) {
+        // (A media app whose session plays is Windows' background media playback's to keep running from here on: what plays
+        // its sound and which controls are its own are said, for whether Windows does.)
+        std::shared_ptr<AudioHost> heard = audio();
+        const bool plays = heard && heard->sessionPlays();
+        if (!resumed && plays)
+            shellLog::write("background: the app's media plays, which Windows' background media playback is to keep running: " + heard->describe() +
+                            "; the media controls: " + mediaControls::describe());
+    });
 }
 
 // The surface the app was started with or last told of (megler_set_surface), and one asked for while it was still

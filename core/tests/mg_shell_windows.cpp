@@ -50,6 +50,11 @@
 //   - the screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the time without input that shows it,
 //     and the path of Megler's mark -- within the screen, edge to edge at one speed, another colour at each bounce, over
 //     the whole screen in time. Its drawing needs a window: not here;
+//   - Megler kept running out of sight (shell/ExtendedExecution.h): which extended execution session is asked for, kept, let
+//     go of or changed for whom -- the unconstrained one for Megler's own work where it may be had, the ordinary one for an
+//     app's Keeps Running, a kind changed only while Megler is shown, none asked again after a refusal until it is --; the
+//     time a work took, out of sight and suspended, and the time Megler ran (what its waits count), and the line at its end.
+//     The session itself is Windows's to give: not here;
 //   - Update All by itself after Megler updated itself (shell/AfterUpdate.h): when it starts, once for each version and
 //     again after a start closed in the middle, what it waits for (the battery, an app running in Megler, the list, other
 //     installs) and what it says then;
@@ -78,6 +83,7 @@
 #include "shell/AfterUpdate.h"
 #include "shell/AppPackage.h"
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
 #include "shell/HttpRange.h"
@@ -2536,6 +2542,77 @@ void testAfterUpdate() {
 /// every line is a "tpm-winrt:" one, the system id's source is asked (the id never written), and no Windows Hello key is
 /// made -- the dialog is never shown, the step says it did not ask. And the names of a device's own certificates lose what
 /// could tell one device from another.
+/// Megler kept running out of sight (shell/ExtendedExecution.h): the session's choice, and the time a work took.
+void testExtendedExecution() {
+    using namespace extendedExecution;
+    printf("Megler kept running out of sight (shell/ExtendedExecution.h)\n");
+    Facts f;
+    check(plan(f).ask == Kind::none && !plan(f).letGo, "no one wants a session, none held: nothing");
+    f.work = true;
+    check(plan(f).ask == Kind::unconstrained && !plan(f).letGo, "Update All begins, Megler shown: the unconstrained session asked for");
+    f.visible = false;
+    check(plan(f).ask == Kind::unconstrained, "... and begun with Megler out of sight: asked for all the same (Windows says whether)");
+    f.visible = true;
+    f.unconstrainedUsable = false;
+    check(plan(f).ask == Kind::ordinary, "the unconstrained one not to be had (not granted, denied, the flag): the ordinary one");
+    f = Facts();
+    f.checks = true;
+    check(plan(f).ask == Kind::unconstrained, "an auto run's checks: the unconstrained one too");
+    f = Facts();
+    f.app = true;
+    check(plan(f).ask == Kind::ordinary, "a Java app's Keeps Running alone: the ordinary one, as before");
+    f.held = Kind::ordinary;
+    check(plan(f).ask == Kind::none && !plan(f).letGo, "... held: nothing more");
+    f.work = true;
+    check(plan(f).letGo && plan(f).ask == Kind::unconstrained, "Update All begins while the app's ordinary one is held, Megler shown: changed for the unconstrained one");
+    f.visible = false;
+    check(!plan(f).letGo && plan(f).ask == Kind::none, "... Megler out of sight: the ordinary one kept (between the two a hidden Megler would be suspended)");
+    f = Facts();
+    f.app = true;
+    f.held = Kind::unconstrained;
+    f.visible = false;
+    check(!plan(f).letGo && plan(f).ask == Kind::none, "the work over, the app still wanting one, out of sight: the unconstrained one kept");
+    f.visible = true;
+    check(plan(f).letGo && plan(f).ask == Kind::ordinary, "... shown again: changed for the ordinary one");
+    f = Facts();
+    f.held = Kind::unconstrained;
+    check(plan(f).letGo && plan(f).ask == Kind::none, "no one wants it any more: let go of");
+    f = Facts();
+    f.work = true;
+    f.refused = true;
+    check(!plan(f).letGo && plan(f).ask == Kind::none, "denied or taken back since Megler was last shown: not asked again until it is shown");
+    f.refused = false;
+    check(plan(f).ask == Kind::unconstrained, "... shown again: asked again");
+
+    // Minimized during Update All on 0.1.0.947: out of sight at 1 s, suspended at 2 s, resumed and shown at 12 min 45 s.
+    Ledger l;
+    const Span s = Span::from(l, 1000);
+    check(!s.interrupted(l) && s.awakeMs(l, 1000) == 0, "a work begun: not interrupted, no time yet");
+    l.setHidden(true, 2000);
+    l.setSuspended(true, 3000);
+    check(s.interrupted(l), "suspended: interrupted");
+    check(s.awakeMs(l, 700000) == 2000, "while suspended, the time Megler ran stays where it was (Megler's threads let go before its Resuming is heard)");
+    l.setSuspended(false, 765000);
+    l.setHidden(false, 766000);
+    check(s.totalMs(767000) == 766000 && s.suspendedMs(l, 767000) == 762000 && s.awakeMs(l, 767000) == 4000 && s.hiddenMs(l, 767000) == 764000,
+          "resumed and shown: 766 s in all, 762 suspended, 4 s run, 764 out of sight");
+    check(s.suspensions(l) == 1 && s.revocations(l) == 0, "one suspension, no session taken back");
+    const std::string line = spanLine("Update All, 12 jobs", s, l, 767000);
+    check(line == "background: Update All, 12 jobs is over after 12.8 min, 12.7 min of it with Megler out of sight (minimized or the screen off), "
+                  "12.7 min of that suspended (1 suspension)",
+          "the line at its end: " + line);
+    l.revocations++;
+    check(spanLine("Update All, 12 jobs", s, l, 767000).find("; Windows took the extended execution session back once") != std::string::npos,
+          "a session taken back meanwhile is said");
+    const Span later = Span::from(l, 767000);
+    check(!later.interrupted(l) && spanLine("the installs, 1 job", later, l, 770000) == "background: the installs, 1 job is over after 3.0 s: Megler was shown all along",
+          "a work while Megler was shown: \"shown all along\"");
+    l.setHidden(true, 771000);
+    const Span hidden = Span::from(l, 772000);
+    check(spanLine("x", hidden, l, 782000) == "background: x is over after 10.0 s, 10.0 s of it with Megler out of sight (minimized or the screen off), never suspended",
+          "begun out of sight, never suspended: " + spanLine("x", hidden, l, 782000));
+}
+
 void testTpmHello() {
     printf("the Probe's TPM step through the Windows Runtime, without its flag\n");
     std::vector<std::string> lines;
@@ -2698,6 +2775,7 @@ int wmain(int argc, wchar_t** argv) {
     testGraphics();
     testScreenSaver();
     testAfterUpdate();
+    testExtendedExecution();
     testNetwork();
     testRelaunch(root);
     testTpmHello();

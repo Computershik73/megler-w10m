@@ -25,6 +25,7 @@
 #include "player/Session.h"
 #include "shell/AppPackage.h"
 #include "shell/CardProbe.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
@@ -97,7 +98,6 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     std::once_flag coreMade_;
     std::string startFailure_;
     winrt::Windows::System::Display::DisplayRequest autoRunDisplayRequest_{nullptr};
-    winrt::Windows::ApplicationModel::ExtendedExecution::ExtendedExecutionSession extendedExecution_{nullptr};
 
     App() {
         // The log first, before anything that could throw.
@@ -152,6 +152,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
         Suspending([this](auto&&, SuspendingEventArgs const& e) {
             shellLog::write("app: suspending");
+            // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
+            extendedExecution::setSuspended(true);
             soundSaid("as the app is suspended");
             session::setSuspended(true);
             if (shell_) shell_->suspending();
@@ -185,6 +187,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             shellLog::write("app: resuming");
             // (First of all: the app's threads that waited to read a database since it was suspended go on.)
             megler_resume_databases();
+            extendedExecution::setSuspended(false);
             appPackage::probeDeployment("resumed");
             if (shell_) shell_->resuming();
             session::setSuspended(false);
@@ -449,6 +452,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // What a running app hears of the window (player/Session.h).
         window.VisibilityChanged([](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
             shellLog::write(e.Visible() ? "app: visible" : "app: no longer visible");
+            // (Shown again: an extended execution session Windows took back is asked for again, for whoever still wants one.)
+            extendedExecution::setVisible(e.Visible());
             session::setVisible(e.Visible());
         });
         window.Activated([](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
@@ -481,22 +486,11 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         requestExtendedExecution();
     }
 
-    winrt::fire_and_forget requestExtendedExecution() {
-        using namespace winrt::Windows::ApplicationModel::ExtendedExecution;
-        try {
-            extendedExecution_ = ExtendedExecutionSession();
-            extendedExecution_.Reason(ExtendedExecutionReason::Unspecified);
-            extendedExecution_.Description(L"Megler device checks");
-            extendedExecution_.Revoked([](auto&&, ExtendedExecutionRevokedEventArgs const& e) {
-                shellLog::write(std::string("auto run: background execution revoked (") +
-                                (e.Reason() == ExtendedExecutionRevokedReason::Resumed ? "resumed" : "system policy") + ")");
-            });
-            ExtendedExecutionResult result = co_await extendedExecution_.RequestExtensionAsync();
-            shellLog::write(std::string("auto run: background execution ") +
-                            (result == ExtendedExecutionResult::Allowed ? "allowed" : "denied"));
-        } catch (const hresult_error& e) {
-            shellLog::write("auto run: background execution unavailable: " + narrow(e.message()));
-        }
+    void requestExtendedExecution() {
+        // (The process's one session, which Megler's own work and a Java app's Keeps Running may want too: shell/ExtendedExecution.h.)
+        extendedExecution::want(extendedExecution::Holder::checks, "the auto run's checks", [](bool resumed) {
+            shellLog::write(std::string("auto run: background execution revoked (") + (resumed ? "resumed" : "system policy") + ")");
+        });
     }
 
     // IXamlMetadataProvider: no custom XAML types.
