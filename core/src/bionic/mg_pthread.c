@@ -182,14 +182,43 @@ static int g_mutexattr_getpshared(const glong *a, int *shared) { *shared = (*a &
 #define C_MONOTONIC 2
 #define C_ONE 4
 
+static volatile i32 g_cond_unchanged;
+int mg_pthread_cond_rewaits(void) { return g_cond_unchanged; }
+
+/*
+ * A wait on a condition ends when it is signalled or broadcast (each changes its word, C_ONE) or its time runs out, as
+ * bionic's does: its futex wait returns for a wake of the word alone, and a signal's handler with SA_RESTART -- the usual
+ * kind -- restarts it. Here the wait also came back with the word as it was: when another thread waiting on the same
+ * word was sent a signal (sig_kick wakes every waiter of the address it waits on), after a handler ran on this thread,
+ * and where the host's WaitOnAddress returns for nothing. Code that waits once with no predicate around it then goes on
+ * as if told: TikTok Lite's media loader (libavmdlv2.so: MDLVcnDownloaderV2's destructor, through its thread pool's
+ * +0x97d10) waits once for its download task's run to end, then releases the task's HTTP context; a task still running
+ * then reads the context NULL -- the fault of 0.1.0.942 at libavmdlv2.so+0x2a114, address 0x20b8, is that read. Such a
+ * return now waits again, for the time left.
+ */
 static int cond_wait_as(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed, const char *what)
 {
     i32 seen = *c;
     bool ok = true;
+    u64 deadline = timed && timeout_ns ? mg_time_monotonic_ns() + timeout_ns : 0;
     g_mutex_unlock(m);
-    if (!timed) mg_gwait_as(c, seen, 0, what);
-    else if (timeout_ns) ok = mg_gwait_as(c, seen, timeout_ns, what);
-    else ok = false;
+    if (timed && !timeout_ns) {
+        ok = false;
+    } else {
+        for (;;) {
+            if (!timed) {
+                mg_gwait_as(c, seen, 0, what);
+            } else {
+                u64 now = mg_time_monotonic_ns();
+                if (now >= deadline || !mg_gwait_as(c, seen, deadline - now, what)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (*c != seen) break;
+            mg_atomic_add(&g_cond_unchanged, 1);
+        }
+    }
     g_mutex_lock(m);
     return ok ? 0 : G_ETIMEDOUT;
 }

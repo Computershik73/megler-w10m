@@ -732,6 +732,68 @@ int t_tkill(void)
     return r;
 }
 
+/*
+ * A wait on a condition ends when the condition is signalled or broadcast, as bionic's does, not before: two threads wait
+ * on one condition once each, with no predicate around the wait (as TikTok Lite's libavmdlv2.so waits for its download
+ * task's run to end before it releases what the task uses), and the second is sent a signal whose handler runs on it.
+ * Neither wait ends for that -- Megler woke every waiter of the condition's word for the signal, and the signalled one's
+ * wait ended after its handler (0.1.0.942) -- and both end at the broadcast. 0, or: 1 nothing was set up, 2 the two did
+ * not reach their waits, 3 the handler did not run on the signalled thread, 10 + the waits that ended before the broadcast
+ * (bit 0 the other one's, bit 1 the signalled one's), 4 a wait that did not end at the broadcast (the threads are left).
+ */
+static pthread_mutex_t g_cw_lock;
+static pthread_cond_t g_cw_cond;
+static volatile int g_cw_waiting, g_cw_ended[2], g_cw_tid[2], g_cw_handled, g_cw_handled_on;
+static void on_cw(int sig, void *info, void *context)
+{
+    (void)sig; (void)info; (void)context;
+    g_cw_handled_on = gettid();
+    g_cw_handled++;
+}
+static void *cw_waiter(void *arg)
+{
+    int i = (int)(long)arg;
+    g_cw_tid[i] = gettid();
+    pthread_mutex_lock(&g_cw_lock);
+    g_cw_waiting++;
+    pthread_cond_wait(&g_cw_cond, &g_cw_lock);
+    g_cw_ended[i] = 1;
+    pthread_mutex_unlock(&g_cw_lock);
+    return arg;
+}
+int t_cond_waits_kept(void)
+{
+    t_sigaction on = T_SIGACTION(on_cw, 0, 4 | 0x10000000), was;
+    pthread_t t[2];
+    long until;
+    int r = 0, early;
+    g_cw_waiting = g_cw_handled = g_cw_handled_on = 0;
+    g_cw_ended[0] = g_cw_ended[1] = g_cw_tid[0] = g_cw_tid[1] = 0;
+    if (sigaction(SIG_GO, &on, &was)) return 1;
+    if (pthread_create(&t[0], 0, cw_waiter, (void *)0) || pthread_create(&t[1], 0, cw_waiter, (void *)1)) return 1;
+    for (until = now_ms() + 3000; g_cw_waiting < 2 && now_ms() < until;) usleep(1000);
+    if (g_cw_waiting < 2) return 2;
+    /* (Each let the lock go only in its wait: taken here, both are in it, or a moment from it.) */
+    pthread_mutex_lock(&g_cw_lock);
+    pthread_mutex_unlock(&g_cw_lock);
+    usleep(20000);
+    if (pthread_kill(t[1], SIG_GO)) return 1;
+    for (until = now_ms() + 2000; !g_cw_handled && now_ms() < until;) usleep(1000);
+    if (g_cw_handled != 1 || g_cw_handled_on != g_cw_tid[1]) r = 3;
+    usleep(100000);
+    early = (g_cw_ended[0] ? 1 : 0) | (g_cw_ended[1] ? 2 : 0);
+    if (!r && early) r = 10 + early;
+    pthread_mutex_lock(&g_cw_lock);
+    pthread_cond_broadcast(&g_cw_cond);
+    pthread_mutex_unlock(&g_cw_lock);
+    for (until = now_ms() + 3000; !(g_cw_ended[0] && g_cw_ended[1]) && now_ms() < until;) usleep(1000);
+    if (!(g_cw_ended[0] && g_cw_ended[1])) return r ? r : 4;
+    pthread_join(t[0], 0);
+    pthread_join(t[1], 0);
+    sigaction(SIG_GO, &was, 0);
+    return r;
+}
+
 int t_files(const char *dir)
 {
     char path[256], line[64];
