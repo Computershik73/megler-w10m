@@ -527,6 +527,24 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
   runs out of stack: the phone's sweep of apps says whether any does.
 
+- **The heap's tail** (2026-12-20, branch fbmap-1220). ART reserves its heap's capacity (-Xmx256m) whole; Facebook's
+  heap never took more than 138-155 MB of it, while on 950 its largest free stretch fell to 7 MB. The heap now starts with
+  Android's growth limit (-XX:HeapGrowthLimit=192m, `art-heap-limit-<MB>`, 0 for none) on a main space of 1 MB pieces
+  (bionic/mg_libc_mem.c `heap_pieces_wanted`), so that what ART unmaps of it goes back to the system. An app without
+  largeHeap is clamped as it is bound (VMRuntime.clampGrowthLimit), as Android clamps it; one with largeHeap (Facebook,
+  Spotify; `art-heap-large` makes any app so) keeps the tail as a reserve: cleared once its footprint comes within 48 MB
+  of the limit, clamped -- 64 MB in one stretch -- once the addresses run short first (a reserve of addresses given back,
+  a mapping, malloc block or picture that found no room, the largest stretch under 24 MB; 950's Facebook reached 22 MB at
+  3 minutes). Checked on the main thread every 5 s of frames and by a picture that found no room. getMemoryClass says the
+  limit. Under qemu: hello clamped at its bind and 64 MB given back; gc as largeHeap clamped by its pressure step's
+  picture, which was then made; hello as largeHeap with a 60 MB limit cleared at its first check. Risk: a burst of more
+  than 48 MB of Java objects within 5 s once the heap is past 144 MB is an OutOfMemoryError where 256 MB would have held
+  it (an ART patch can make the limit soft: Heap::IsOutOfMemoryOnAllocation clearing it under a Megler hook).
+- **The graphics processor's keeps cut while addresses run short** (shell, GfxHost.cpp `gpuTrimForAddresses`):
+  Qualcomm's driver maps the GPU's memory in 32 MB write-combined blocks that never go back (Facebook 950: 7, 238 MB).
+  With the largest stretch under 32 MB, Direct2D's texture cache goes to 8 MB, the kept bitmaps to 16, no spare canvas
+  bitmaps; back at 64 MB (`no-gpu-trim`). The swap chain of two buffers is the flag `swap-chain-2` (14.5 MB at 1440x2560).
+
 Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
 (the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'
 stacks 206 MB for some 290 threads (Facebook's pool threads ask 640 KB) -- about 250 MB more than Megler's runtime, the
