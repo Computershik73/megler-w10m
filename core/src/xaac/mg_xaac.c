@@ -21,6 +21,7 @@ IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_module_obj, WORD32 i_cmd, WORD32 i_idx, p
 struct mg_xaac {
     void *dec, *drc;                   /* the two modules' API objects */
     bool made;                         /* init_decoder went through: the decoder has all its memory and takes calls */
+    bool dead;                         /* it could not be made again at a flush: nothing of libxaac's is left, every call fails (mg_xaac_dead) */
     void *allocs[MAX_ALLOCS];          /* the decoder's memory, each block as allocated */
     int nallocs;
     void *drc_allocs[MAX_ALLOCS];      /* the DRC decoder's, made again with each configuration */
@@ -337,7 +338,7 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames)
     u32 offset = 0, last = 0, last_bytes = 0;
     IA_ERRORCODE e;
     *frames = 0;
-    if (!x || !unit || !n) return NULL;
+    if (!x || !unit || !n || x->dead) return NULL;
     x->units++;
     if (n > x->in_size) {
         if (!x->failed++) mg_warn("xaac: an access unit of %u bytes is more than the decoder's input (%u bytes)", (unsigned)n, (unsigned)x->in_size);
@@ -395,6 +396,8 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames)
 
 i32 mg_xaac_rate(const mg_xaac *x) { return x ? x->rate : 0; }
 
+bool mg_xaac_dead(const mg_xaac *x) { return x && x->dead; }
+
 i32 mg_xaac_channels(const mg_xaac *x) { return !x ? 0 : x->channels > 2 ? 2 : x->channels; }
 
 /*
@@ -405,15 +408,29 @@ i32 mg_xaac_channels(const mg_xaac *x) { return !x ? 0 : x->channels > 2 ? 2 : x
  */
 void mg_xaac_flush(mg_xaac *x)
 {
-    if (!x || !x->asc) return;
+    if (!x || !x->asc || x->dead) return;
     free_list(x->drc_allocs, &x->ndrc);
     free_list(x->allocs, &x->nallocs);
     x->dec = x->drc = NULL;
     x->in = x->out = x->drc_in = x->drc_out = NULL;
     x->in_size = x->out_size = 0;
-    x->initialized = x->config_flush = x->drc_present = false;
+    x->initialized = x->config_flush = x->drc_present = x->made = false;
     if (!init_decoder(x)) {
-        mg_warn("xaac: libxaac's decoder could not be made again at a flush");
+        /*
+         * Dead, and nothing of libxaac's kept: init_decoder can stop with an API object made and its tables not (the
+         * memory short), and made was still the last decoder's -- the close then told that half-made object the end of its
+         * input and libxaac wrote through null (Facebook on 0.1.0.940, "could not be made again at a flush" first, then a
+         * fault in mg_xaac_close). Decode gives nothing from now on and the codec says so to the app (mg_xaac_dead,
+         * drivers/mg_java_media.c), as Android's MediaCodec goes to its error state.
+         */
+        free_list(x->drc_allocs, &x->ndrc);
+        free_list(x->allocs, &x->nallocs);
+        x->dec = x->drc = NULL;
+        x->in = x->out = NULL;
+        x->in_size = x->out_size = 0;
+        x->made = false;
+        x->dead = true;
+        mg_warn("xaac: libxaac's decoder could not be made again at a flush: the codec has failed (its app is told)");
         return;
     }
     init_drc_settings(x, &x->settings);
@@ -428,7 +445,7 @@ void mg_xaac_close(mg_xaac *x)
      * process short of addresses) has an API object without its tables, and libxaac wrote through null there -- Instagram
      * ended at its next video so, the decoder said "could not be made" first (0.1.0.880 and 885).
      */
-    if (x->dec && x->made) (void)dec(x, IA_API_CMD_INPUT_OVER, 0, NULL);
+    if (x->dec && x->made && !x->dead) (void)dec(x, IA_API_CMD_INPUT_OVER, 0, NULL);
     if (x->units) mg_info("xaac: a decoder closed after %lld access units, %lld not decoded", (long long)x->units, (long long)x->failed);
     free_list(x->drc_allocs, &x->ndrc);
     free_list(x->allocs, &x->nallocs);

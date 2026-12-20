@@ -133,6 +133,8 @@ int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
 void mg_mcodec_free_frame(mg_mframe *f);
 void mg_mcodec_flush(mg_mcodec *c);
+/* Whether the codec has failed for good (its AAC decoder could not be made again at a flush): MediaCodec's error state. */
+bool mg_mcodec_failed(mg_mcodec *c);
 void mg_mcodec_destroy(mg_mcodec *c);
 /* width << 16 | height: as configured, then the latest picture's. */
 i32 mg_mcodec_size(mg_mcodec *c);

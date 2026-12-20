@@ -874,6 +874,16 @@ int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id)
 
 void mg_mcodec_free_frame(mg_mframe *f) { frame_free(f); }
 
+bool mg_mcodec_failed(mg_mcodec *c)
+{
+    bool failed;
+    if (!c) return false;
+    mg_lock_acquire(&c->lock);
+    failed = mg_xaac_dead(c->xaac);
+    mg_lock_release(&c->lock);
+    return failed;
+}
+
 void mg_mcodec_flush(mg_mcodec *c)
 {
     if (!c) return;
@@ -1052,7 +1062,8 @@ N(Media_decode)
     const u8 *d = array_bytes(c->args[1].l, &n);
     if (c->args[2].i >= 0 && (size_t)c->args[2].i < n) n = (size_t)c->args[2].i;
     mg_mcodec_decode(CODEC, d, d ? n : 0, c->args[3].j, c->args[4].i);
-    c->ret.i = 0;
+    /* -1: the codec has failed for good (an AAC decoder of libxaac's that could not be made again at a flush): MediaCodec's error state. */
+    c->ret.i = mg_mcodec_failed(CODEC) ? -1 : 0;
 }
 
 static i64 *long_array(mg_jobj *a) { return a && a->u.arr.len >= 3 ? (i64 *)a->u.arr.data : NULL; }

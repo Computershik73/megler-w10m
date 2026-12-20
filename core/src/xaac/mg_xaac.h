@@ -60,6 +60,8 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames);
 
 /* The rate and channels of the PCM it gives (0 until it knows them). */
 i32 mg_xaac_rate(const mg_xaac *x);
+/* Whether the decoder could not be made again at a flush (mg_xaac_flush): nothing of it is left, decode gives nothing. */
+bool mg_xaac_dead(const mg_xaac *x);
 i32 mg_xaac_channels(const mg_xaac *x);
 
 /* A seek: nothing of the stream before is used again. */
