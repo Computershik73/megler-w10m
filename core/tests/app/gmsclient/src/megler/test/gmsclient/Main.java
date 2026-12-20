@@ -17,7 +17,7 @@ import android.widget.TextView;
  * services cost in this process can be read off the memory census.
  */
 public class Main extends Activity {
-    private static final String TAG = "GmsClient";
+    private static final String TAG = "GmsClientTest";
     private static final String DESCRIPTOR = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 
     @Override public void onCreate(Bundle state) {
