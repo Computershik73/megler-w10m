@@ -523,8 +523,10 @@ cuts the addresses up. Open, for the owner to choose:
   for three sets of 15 gain elements, an EQ set) and xhe.mgau uses 66 KB of it. Now 4.8 MB on ARM: the DRC decoder built
   for 2 channels (DRC comes with USAC alone, which libxaac decodes with 2 channels at most), its stream memory fitted to
   what the stream uses (libxaac's carving checked against the memory's end and told the size; Megler's changes marked
-  and listed in core/third_party/libxaac/README.md), and none made for a stream without DRC. An xHE-AAC decoder with
-  DRC: 30.7 MB before, 17.6 MB now; the same PCM to the bit (`mg_tests --xaac`).
+  and listed in core/third_party/libxaac/README.md), and none made for a stream without DRC. A new decoder tries first
+  what the newest one was fitted to, so an app's decoders of one encoder's streams each have one block of 4.7 MB -- on
+  942 three DRC blocks of 17.6 MB found no room and took the host's address reserve. An xHE-AAC decoder with DRC:
+  30.7 MB before, 17.6 MB now; the same PCM to the bit (`mg_tests --xaac`).
 
 ## How to tell it worked
 
