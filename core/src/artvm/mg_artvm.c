@@ -1621,6 +1621,12 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
 
 /* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
 #define VERY_LARGE_DEX 64000000u
+/*
+ * A large app's DEX, 32 MB and more of it: compiled whole, its code is some three times its DEX -- Play Store 53.7's 61 MB
+ * of DEX made 187 MB of code in 141 s on the HP (0.1.0.934), all of it mapped by every start -- so it is compiled by its
+ * own profile where it has one (app_profile).
+ */
+#define LARGE_DEX 32000000u
 
 /* Whether `text` is among the `n` bytes at `p`. */
 static bool has_text(const char *p, size_t n, const char *text)
@@ -1638,15 +1644,16 @@ static void dex_size_one(const mg_zip_entry *e, void *user)
 }
 
 /*
- * A very large app (its DEX 64 MB and more: dex2oat only verifies it, dex2oat_one) is compiled by its own profile instead
- * where it has one: the baseline profile its build put in its APK (assets/dexopt/baseline.prof, what androidx's
- * ProfileInstaller hands Android's runtime), when that is in Android 9's format ("pro", version 010) -- as Android 9
- * compiles an app by a profile it was given (speed-profile): its hot methods compiled, the rest quickened, every class
- * verified. Spotify 9.1.94: 92 MB of DEX in 17 files, 7848 hot methods in its profile; verified only, its first frame
- * came 10.7 s after its start on 934, 6.9 s on Megler's own runtime (926). The profile's bytes (malloc'd), NULL where the
- * app is not very large or has no such profile; `dex_bytes` the DEX's size either way.
+ * A large app (its DEX 32 MB and more, LARGE_DEX; at 64 MB and more dex2oat would only verify it, dex2oat_one) is compiled
+ * by its own profile where it has one: the baseline profile its build put in its APK (assets/dexopt/baseline.prof, what
+ * androidx's ProfileInstaller hands Android's runtime), when that is in Android 9's format ("pro", version 010) -- as
+ * Android 9 compiles an app by a profile it was given (speed-profile): its hot methods compiled, the rest quickened, every
+ * class verified. Spotify 9.1.94: 92 MB of DEX in 17 files, 7848 hot methods in its profile; verified only, its first
+ * frame came 10.7 s after its start on 934, 6.9 s on Megler's own runtime (926). Play Store 53.7: 61 MB of DEX, 50870 hot
+ * methods; compiled whole, 187 MB of code. The profile's bytes (malloc'd), NULL where the app is not large or has no such
+ * profile; `dex_bytes` the DEX's size either way.
  */
-static u8 *very_large_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *dex_id)
+static u8 *app_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *dex_id)
 {
     mg_zip z;
     char err[200];
@@ -1660,7 +1667,7 @@ static u8 *very_large_profile(const char *host_apk, size_t *size, u64 *dex_bytes
     *dex_id = 0xcbf29ce484222325ull;
     mg_zip_each(&z, "classes", dex_crc_one, dex_id);
     mg_zip_each(&z, "classes", dex_size_one, dex_bytes);
-    if (*dex_bytes >= VERY_LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
+    if (*dex_bytes >= LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
         data = mg_zip_read(&z, e, 4u << 20, size);
         if (data && (*size < 17 || memcmp(data, "pro\0" "010\0", 8) != 0)) {
             free(data);
@@ -1686,7 +1693,7 @@ static bool apk_has_dex(const char *host_apk)
 /*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
- * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, very_large_profile) where one
+ * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
  * is given. Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
@@ -1866,8 +1873,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         size_t id_size = 0;
         u8 *id = mg_file_read_all(id_path, &id_size);
         u64 dex = 0;
-        /* (A very large app by its own profile: the filter speed-profile and the profile's hash say so.) */
-        if (id) profile = very_large_profile(host_apk, &profile_size, &dex_bytes, &dex);
+        /* (A large app by its own profile: the filter speed-profile and the profile's hash say so.) */
+        if (id) profile = app_profile(host_apk, &profile_size, &dex_bytes, &dex);
         free(id_path);
         if (id && dex) {
             /* (And the splits compiled with it, by their names and DEX files.) */
@@ -1885,9 +1892,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
             if (profile) {
                 /*
                  * By the profile, said so in the stamp -- unless a compile by it ended unfinished or failed before: then
-                 * only verified, as before. That compile takes more of the process's memory (Spotify under qemu: 414 MB
-                 * at most against 302, 73 s against 44), and a process out of sight Windows ended twice in it would
-                 * otherwise leave the app with no compiled code at all.
+                 * as before, a very large app verified only, a large one compiled whole. For a very large app that compile
+                 * takes more of the process's memory (Spotify under qemu: 414 MB at most against 302, 73 s against 44),
+                 * and a process out of sight Windows ended twice in it would otherwise leave the app with no compiled code.
                  */
                 char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx filter %s profile %016llx",
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
@@ -1900,8 +1907,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                             (has_text(was, was_size, ": ended unfinished") || has_text(was, was_size, ": dex2oat failed"));
                 free(was);
                 if (fell) {
-                    mg_warn("art: the app's compile by its own profile did not end before: its DEX (%llu MB) only verified",
-                            (unsigned long long)(dex_bytes >> 20));
+                    mg_warn("art: the app's compile by its own profile did not end before: its DEX (%llu MB) %s", (unsigned long long)(dex_bytes >> 20),
+                            dex_bytes >= VERY_LARGE_DEX ? "only verified" : "compiled whole");
                     free(profile);
                     profile = NULL;
                     free(with);
@@ -2056,19 +2063,20 @@ stamped:
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
-        /* The app's own profile beside the code it is for, where dex2oat reads it (very_large_profile). */
+        /* The app's own profile beside the code it is for, where dex2oat reads it (app_profile). */
         if (profile) {
             profile_guest = mg_sprintf("%.*s.prof", (int)(strlen(oat) - 4), oat);
             profile_host = mg_sprintf("%.*s.prof", (int)(strlen(host_oat) - 4), host_oat);
             if (!mg_file_write_all(profile_host, profile, profile_size)) {
-                mg_warn("art: the app's profile could not be written beside its code: its DEX (%llu MB) only verified",
-                        (unsigned long long)(dex_bytes >> 20));
+                mg_warn("art: the app's profile could not be written beside its code: its DEX (%llu MB) %s", (unsigned long long)(dex_bytes >> 20),
+                        dex_bytes >= VERY_LARGE_DEX ? "only verified" : "compiled whole");
                 free(profile_guest);
                 profile_guest = NULL;
                 filter = speed;
             } else {
-                mg_info("art: the app's DEX is very large (%llu MB): compiled by its own profile (assets/dexopt/baseline.prof, %u bytes), "
-                        "its hot methods, the rest verified and quickened", (unsigned long long)(dex_bytes >> 20), (unsigned)profile_size);
+                mg_info("art: the app's DEX is %s (%llu MB): compiled by its own profile (assets/dexopt/baseline.prof, %u bytes), "
+                        "its hot methods, the rest verified and quickened", dex_bytes >= VERY_LARGE_DEX ? "very large" : "large",
+                        (unsigned long long)(dex_bytes >> 20), (unsigned)profile_size);
             }
         } else if (dex_bytes >= VERY_LARGE_DEX) {
             mg_info("art: the app's DEX is very large (%llu MB) and the app has no profile of Android 9's kind: only verified",
