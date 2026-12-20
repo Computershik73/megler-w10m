@@ -5637,7 +5637,8 @@ int t_proc_dir(void)
  * ART and a collector read it, and finding its own locals in it and the size it asked for; `seen` (the host's, may be 0)
  * told the bounds and a local's address on the thread, for its own look; and, `deep_kb` not 0, that many frames of a
  * kilobyte each written on the way down. The stacks' bases and sizes into los and sizes (may be 0). How many threads did
- * not find all of it so; a negative number where one could not be started.
+ * not find all of it so; a negative number where one could not be started. Each thread waits for all of them to have
+ * looked before it ends, so that all their stacks are there at once.
  */
 int pthread_getattr_np(pthread_t, pthread_attr_t *);
 int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
@@ -5650,11 +5651,14 @@ typedef int (*t_stack_seen_fn)(void *lo, size_t size, void *sp);
 
 typedef struct t_stack_job {
     size_t want;
-    int deep_kb, ok, depth;
+    int deep_kb, ok, depth, n;
     t_stack_seen_fn seen;
     void *lo;
     size_t size;
 } t_stack_job;
+
+/* How many of t_stack_threads's threads have looked: each waits for all of them (two seconds at most), all alive at once. */
+static volatile int g_stack_looked;
 
 __attribute__((noinline)) static int stack_down(int kb)
 {
@@ -5680,6 +5684,11 @@ static void *stack_job_run(void *p)
     j->size = size;
     j->ok = lo && (char *)&here > (char *)lo && (char *)&here < (char *)lo + size && size >= j->want && (!j->seen || j->seen(lo, size, (void *)&here));
     if (j->deep_kb) j->depth = stack_down(j->deep_kb);
+    __sync_fetch_and_add(&g_stack_looked, 1);
+    {
+        long until;
+        for (until = now_ms() + 2000; g_stack_looked < j->n && now_ms() < until;) usleep(1000);
+    }
     return 0;
 }
 
@@ -5692,7 +5701,9 @@ int t_stack_threads(int n, size_t want, int deep_kb, t_stack_seen_fn seen, void 
     if (n > 64) n = 64;
     j = (t_stack_job *)calloc((size_t)n, sizeof(*j));
     if (!j) return -100;
+    g_stack_looked = 0;
     for (i = 0; i < n; i++) {
+        j[i].n = n;
         j[i].want = want;
         j[i].deep_kb = deep_kb;
         j[i].seen = seen;

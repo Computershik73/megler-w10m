@@ -190,18 +190,20 @@ static MG_HOSTCB void churn_main(void *p)
 {
     churn *c = (churn *)p;
     void *lo[4] = { NULL, NULL, NULL, NULL }, *hi[4] = { NULL, NULL, NULL, NULL };
+    u32 mark[4] = { 0, 0, 0, 0 };
     int i, k;
     for (i = 0; i < c->rounds; i++) {
         k = i & 3;
         if (lo[k]) {
-            if (((u8 *)hi[k])[-1] != (u8)c->seed || ((u8 *)lo[k])[2 * MG_PAGE] != (u8)(c->seed + 1)) c->overlaps++;
+            if (((u32 *)hi[k])[-1] != mark[k] || ((u32 *)((u8 *)lo[k] + 2 * MG_PAGE))[0] != ~mark[k]) c->overlaps++;
             mg_stack_region_give(lo[k]);
             lo[k] = NULL;
         }
         c->seed = c->seed * 1103515245u + 12345u;
         if (mg_stack_region_take((size_t)(1 + ((c->seed >> 16) % 16)) * 64 * KB, &lo[k], &hi[k])) {
-            ((u8 *)hi[k])[-1] = (u8)c->seed;
-            ((u8 *)lo[k])[2 * MG_PAGE] = (u8)(c->seed + 1);
+            mark[k] = c->seed;
+            ((u32 *)hi[k])[-1] = mark[k];
+            ((u32 *)((u8 *)lo[k] + 2 * MG_PAGE))[0] = ~mark[k];
             c->taken++;
         } else {
             lo[k] = NULL;
