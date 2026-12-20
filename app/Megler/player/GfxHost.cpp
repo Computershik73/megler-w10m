@@ -6312,6 +6312,23 @@ Ref<ID2D1Bitmap1> keptBitmap(const GpuDevice* d, const megler_gfx_image& image) 
     return out;
 }
 
+/*
+ * The core's bitmap `id` no longer among the kept where what is kept of it is not `version`: a version a canvas's slot has
+ * taken over from (bitmapForDrawing), which no drawing asks of the kept again -- one asking for a newer one uploads that. A video's frames come in
+ * bitmaps that change as it plays (a SurfaceTexture's three, SurfaceTexture.meglerPostRgba): each was kept as first
+ * drawn, then drawn from a slot, and its first frame stayed among the kept, 3.5 MB at 720x1280, until 48 MB of them
+ * pushed it out. Facebook keeps a video's SurfaceTexture when its view goes, and the graphics driver's 32 MB blocks of
+ * write-combined memory grew 3 -> 5 -> 6 -> 7 as its feed's videos came (0.1.0.950, HP Elite x3), never given back.
+ */
+void forgetKept(uint32_t id, uint32_t version) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.keptMutex);
+    auto found = s.kept.find(id);
+    if (found == s.kept.end() || found->second.version == version) return;
+    s.keptBytes -= found->second.bytes;
+    s.kept.erase(found);
+}
+
 // Repeated versions of one large source should not allocate a GPU texture
 // every frame. Keep this texture private to the drawing canvas: global kept
 // images may still be referenced by other contexts or long-lived shaders.
@@ -6338,6 +6355,7 @@ Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
     slot->used = ++cv.changingClock;
     if (slot->bitmap && slot->version == image.version) return slot->bitmap;
     if (!slot->bitmap && slot->version == image.version) return keptBitmap(d, image);
+    forgetKept(image.id, image.version);
     const uint64_t started = ticksNow();
     HRESULT hr;
     if (slot->bitmap) {
