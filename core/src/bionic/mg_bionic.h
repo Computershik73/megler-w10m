@@ -264,11 +264,23 @@ typedef struct mg_gthread {
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
     volatile i32 process_code[64];
+    /*
+     * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
+     * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the
+     * thread's way back there (pthread_exit, mg_gthread_exit).
+     */
+    void *region_lo, *region_hi;
+    void *volatile region;
     struct mg_gthread *next;
 } mg_gthread;
 
 /* The calling thread's guest state, made on first use (a host thread that walks into guest code is adopted). */
 mg_gthread *mg_gthread_self(void);
+/*
+ * The calling thread, `t`, ended where it stands, as mg_thread_exit ends it: by way of its host thread's own stack where it
+ * runs on a stack of the threads' stacks' region (mg_pthread.c, region_main), which is given back there. Never returns.
+ */
+MG_NORETURN void mg_gthread_exit(mg_gthread *t);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);

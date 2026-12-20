@@ -14,6 +14,7 @@
  */
 #include "mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
+#include "../arm/mg_stubs.h"
 
 #include "../ld/mg_ld_internal.h"
 
@@ -568,6 +569,11 @@ static void thread_finish(mg_gthread *t)
     mg_signals_thread_gone(t);
     t->sig_thread = NULL;
     mg_tls_thread_exit();
+    /* (A stack of the region is given back as the thread leaves it, the next thread's: its bounds no one's from here on.) */
+    if (t->region) {
+        t->stack_lo = t->stack_hi = NULL;
+        t->region = NULL;
+    }
     mg_atomic_xchg(&t->exited, 1);
     mg_futex_wake(&t->exited, true);
     if (mg_atomic_xchg(&t->detached, 2) == 1) {
@@ -601,6 +607,86 @@ static MG_HOSTCB void thread_main(void *p)
     thread_finish(t);
 }
 
+#if MG_HOST_ARM32
+/*
+ * A guest thread on a stack of the threads' stacks' region (mg_base.c), on 32-bit ARM. Its host thread is made with a small
+ * stack of its own (REGION_HOST_STACK), which only starts and ends it: region_main tells the host the region's stack as the
+ * thread's (mg_thread_stack_tell: on Windows the TEB's StackBase, StackLimit and DeallocationStack, as a fiber's switch tells
+ * them) and runs the thread there from its start, through the stub that moves a call to another stack and back (on_stack,
+ * arm/mg_stubs.S) -- so that every look at the thread's stack goes by the region's: pthread_getattr_np's for ART and the
+ * collectors, mg_thread_whole_stack's (nothing left to do), the page ART protects at its bottom (mprotect, ART's implicit
+ * stack checks), and Windows' own (the guard page's STATUS_STACK_OVERFLOW, the exception dispatcher). The thread goes back
+ * to its own stack as it ends, its start returned or pthread_exit called wherever it is (region_leave: the stub longjmp to
+ * region_main's setjmp, the host told its own stack first) -- it never ends on the region's, which the system would free
+ * as the stack DeallocationStack says -- and there the region's stack is given back, nothing running on it any more.
+ * Where the stubs or the host cannot (another processor, Darwin), or the region has no room, a thread's stack is the
+ * host's own as before.
+ */
+#define REGION_HOST_STACK ((size_t)(MG_HOST_WINDOWS ? 64 : 128) << 10)
+
+typedef void (*region_on_stack_fn)(void *arg, void (*fn)(void *), void *top);
+/* (Called through a pointer, which no compiler is told returns twice: region_main reads what it needs after it through a volatile.) */
+typedef int (*region_setjmp_fn)(mg_addr *jb);
+typedef void (*region_longjmp_fn)(mg_addr *jb, int value);
+
+/* A thread's run on a stack of the region, in region_main's frame on its host thread's own stack. */
+typedef struct region_run {
+    u8 *lo, *hi;
+    mg_stack_told was;                 /* the host's own stack, as told before */
+    mg_addr jb[32];                    /* the stub setjmp's, for the way back from pthread_exit */
+} region_run;
+
+static bool region_can(void)
+{
+    return mg_stub(MG_STUB_ON_STACK) && mg_stub(MG_STUB_SETJMP) && mg_stub(MG_STUB_LONGJMP) && mg_thread_stack_can_tell();
+}
+
+/* Back on its own stack, by its start's return or from pthread_exit: the host told so, and the region's stack given back. */
+static MG_NOINLINE void region_back(region_run *r)
+{
+    mg_thread_stack_untell(&r->was);
+    mg_stack_region_give(r->lo);
+}
+
+/*
+ * Pages of the host's own stack below here committed (on Windows a frame of more than a page is probed a page at a time,
+ * which grows the stack), so that the calls made on it while the region's stack is told -- the TEB saying another, a fault
+ * at its guard page would not be taken for its growth -- find them there.
+ */
+static MG_NOINLINE void region_host_room(void)
+{
+    volatile u8 room[8192];
+    room[0] = 0;
+    room[sizeof(room) - 1] = 0;
+}
+
+static MG_HOSTCB void region_main(void *p)
+{
+    mg_gthread *t = (mg_gthread *)p;
+    region_run r;
+    region_run *volatile run = &r;
+    const region_setjmp_fn mark = MG_GFN(region_setjmp_fn, mg_stub(MG_STUB_SETJMP));
+    const region_on_stack_fn on = MG_GFN(region_on_stack_fn, mg_stub(MG_STUB_ON_STACK));
+    r.lo = (u8 *)t->region_lo;
+    r.hi = (u8 *)t->region_hi;
+    region_host_room();
+    /* (The region's pages are all committed, its lowest two apart.) */
+    mg_thread_stack_tell(r.lo, r.lo + 2 * MG_PAGE, r.hi, &r.was);
+    t->region = &r;
+    if (mark(r.jb) == 0) on(t, thread_main, r.hi);
+    /* (t may be freed by now: a detached thread's record goes as it ends.) */
+    region_back(run);
+}
+
+/* From wherever the thread is on the region's stack back to region_main on its own, for good: the host told its own stack first. */
+static MG_NORETURN void region_leave(region_run *r)
+{
+    mg_thread_stack_untell(&r->was);
+    MG_GFN(region_longjmp_fn, mg_stub(MG_STUB_LONGJMP))(r->jb, 1);
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+}
+#endif
+
 static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *arg)
 {
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
@@ -627,6 +713,17 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */
     *out = t;
+#if MG_HOST_ARM32
+    /* (On a stack of the threads' stacks' region where it has room, region_main; its own of the host's where not.) */
+    if (region_can() && mg_stack_region_take(stack, &t->region_lo, &t->region_hi)) {
+        t->host = mg_thread_start(region_main, t, REGION_HOST_STACK, "guest");
+        if (!t->host) {
+            mg_stack_region_give(t->region_lo);
+            t->region_lo = t->region_hi = NULL;
+        }
+    }
+    if (!t->host)
+#endif
     /* (And on Windows ARM64 room below what the app asked for, for an exception's frame and the fault handler: mg_host.h.) */
     t->host = mg_thread_start(thread_main, t, stack + MG_STACK_FAULT_ROOM, "guest");
     /* (An app's thread for the watch of starved threads from its start: mg_thread_set_app.) */
@@ -644,8 +741,30 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
 static void g_exit(void *retval)
 {
     mg_gthread *t = mg_gthread_self();
+#if MG_HOST_ARM32
+    region_run *r = (region_run *)t->region;
+#endif
     t->retval = retval;
+    /* (A detached thread's record is freed here.) */
     thread_finish(t);
+#if MG_HOST_ARM32
+    if (r) region_leave(r);
+#endif
+    mg_thread_exit();
+}
+
+void mg_gthread_exit(mg_gthread *t)
+{
+#if MG_HOST_ARM32
+    region_run *r = t ? (region_run *)t->region : NULL;
+    if (r) {
+        t->stack_lo = t->stack_hi = NULL;
+        t->region = NULL;
+        region_leave(r);
+    }
+#else
+    (void)t;
+#endif
     mg_thread_exit();
 }
 
