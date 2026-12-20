@@ -88,6 +88,7 @@ static struct {
     bool apache_http;                  /* the app gets Android's legacy Apache HTTP client (org.apache.http.legacy): see apache_http_wanted */
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
+    int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
      * ("config.armeabi_v7a"), their paths as the app sees them (Native.splitPaths), and whether they have code.
@@ -4424,10 +4425,18 @@ static MG_HOSTCB void main_thread(void *arg)
              * own structures pick their layout by this level (TikTok's libart_sym.so, ArtRuntime::GetClassLinkerIndex),
              * and Android 14's layout read in ART 9's Runtime was an access violation. Java's SDK_INT stays the
              * framework's, whose API it is.
+             *
+             * Never an Android older than the app runs on, though: no Android runs an app below its minSdkVersion, and
+             * native code built for that minimum may check it. Facebook's (minSdkVersion 30) does, in its libdexload.so
+             * as it loads at its start (fbandroid/native/build/build.cpp: "Device SDK version should have been at least
+             * 30 but was 28") and aborts. Such an app's native code is told the framework's level, Java's.
              */
-            if (mg_artvm_flagged() && sdk.i > 28) {
+            if (mg_artvm_flagged() && sdk.i > 28 && J.min_sdk <= 28) {
                 mg_info("java: native code is told API 28, ART 9's, though the framework's Java says %d", (int)sdk.i);
                 snprintf(level, sizeof(level), "28");
+            } else if (mg_artvm_flagged() && sdk.i > 28) {
+                mg_info("java: native code is told API %d, the framework's, not ART 9's 28: the app runs on Android API %d and later "
+                        "(its minSdkVersion)", (int)sdk.i, J.min_sdk);
             }
 #endif
             mg_sysprop_set("ro.build.version.sdk", level);
@@ -4595,6 +4604,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.apache_http = apache_http_wanted(info);
     J.test_base = test_base_wanted(info);
     J.platform_app = !strcmp(info->shared_user_id, "android.uid.system");
+    J.min_sdk = info->min_sdk;
     /* The splits, in megler_run's order, which is info->splits' (run/mg_run.c): as many as the framework reads. */
     J.nsplits = config->split_count < info->nsplits ? config->split_count : info->nsplits;
     if (J.nsplits > MAX_SPLITS) {

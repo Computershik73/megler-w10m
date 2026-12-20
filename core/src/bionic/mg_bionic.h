@@ -618,6 +618,13 @@ void mg_locale_parts(char *language, size_t language_size, char *region, size_t 
 /* exit() from guest code: the driver decides what it means (the default ends the process). */
 extern void (*mg_guest_exit_hook)(int status);
 /*
+ * A fatal error the app's own code ran into that Android's libc ends with abort() -- __android_log_assert, __assert and
+ * __assert2, a pure virtual or bad cast, a torn stack frame, a fortified call's bad argument, raise(SIGABRT) with no handler:
+ * said in the log as an error, then ended as abort() from guest code ends (mg_libc_misc.c): the app's process alone where it
+ * is one of its other processes, else the run, told to the driver (mg_guest_exit_hook, status 134) before the host's abort().
+ */
+MG_NORETURN void mg_guest_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
+/*
  * The tests' runs of an app that ends itself (core/tests/mg_java_tests.c): exit() from guest code tells the hook and then
  * stops the calling thread there for good, where it would end the process, so that the test goes on to read what the end
  * left -- megler_restart_asked, the files. Never set in a shell.
