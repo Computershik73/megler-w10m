@@ -6933,7 +6933,8 @@ static void test_appx_manifest(void)
         "    <uap:Capability Name=\"removableStorage\" />\r\n    <uap:Capability Name=\"voipCall\" />\r\n    <uap:Capability Name=\"chat\" />\r\n"
         "    <uap2:Capability Name=\"phoneCallHistoryPublic\" />\r\n    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n"
         "    <rescap:Capability Name=\"codeGeneration\" />\r\n    <rescap:Capability Name=\"packageManagement\" />\r\n"
-        "    <rescap:Capability Name=\"packageQuery\" />\r\n    <!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
+        "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedExecutionUnconstrained\" />\r\n"
+        "    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
         "    <DeviceCapability Name=\"location\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n"
         "    <DeviceCapability Name=\"bluetooth\" />\r\n    <DeviceCapability Name=\"wiFiControl\" />\r\n"
         "    <DeviceCapability Name=\"proximity\" />\r\n"
@@ -7056,26 +7057,26 @@ static void test_appx_manifest(void)
                     "    <Capability Name=\"privateNetworkClientServer\" />\r\n    <uap:Capability Name=\"picturesLibrary\" />\r\n"
                     "    <uap:Capability Name=\"musicLibrary\" />\r\n    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n"
                     "    <rescap:Capability Name=\"codeGeneration\" />\r\n    <rescap:Capability Name=\"packageQuery\" />\r\n"
-                    "    <DeviceCapability Name=\"webcam\" />\r\n"
+                    "    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
                     "    <DeviceCapability Name=\"bluetooth.rfcomm\">\r\n      <Device Id=\"any\"><Function Type=\"name:serialPort\" /></Device>\r\n"
                     "    </DeviceCapability>\r\n  </Capabilities>\r\n  <Extensions><Extension Category=\"windows.publisherCacheFolders\" />") != NULL);
     /* Nothing it did not ask for, and none of Megler's that no app's package has. */
     CHECK(!strstr(m, "videosLibrary") && !strstr(m, "documentsLibrary") && !strstr(m, "removableStorage") && !strstr(m, "\"chat\"") && !strstr(m, "voipCall") &&
           !strstr(m, "phoneCallHistoryPublic") && !strstr(m, "packageManagement") && !strstr(m, "\"location\"") && !strstr(m, "\"microphone\"") &&
-          !strstr(m, "Name=\"bluetooth\"") && !strstr(m, "wiFiControl") && !strstr(m, "proximity") &&
+          !strstr(m, "Name=\"bluetooth\"") && !strstr(m, "wiFiControl") && !strstr(m, "proximity") && !strstr(m, "extendedExecutionUnconstrained") &&
           !strstr(m, "The network:") && !strstr(m, "The libraries.") && !strstr(m, "The devices."));
     CHECK(strstr(m, "Name=\"MeglerApp.com.example.camera.") != NULL && strstr(m, "<DisplayName>Camera</DisplayName>") != NULL);
     free(m);
     /* An app of Bluetooth LE (MeshCore's): the bluetooth device capability, in Megler's place for it. */
     m = mg_appx_app_manifest(megler, "com.meshcore.mcoadvanced", "MCO A", NULL, NULL, (int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), err,
                              sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"bluetooth\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"bluetooth\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL && !strstr(m, "DeviceCapability Name=\"webcam\""));
     free(m);
     /* An app that asks Google Play services for the location (Transit's): the location, and wiFiControl in Megler's place for it. */
     m = mg_appx_app_manifest(megler, "com.thetransitapp.droid", "Transit", NULL, NULL, (int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), err,
                              sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"location\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"location\" />\r\n"
                          "    <DeviceCapability Name=\"wiFiControl\" />\r\n    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "Name=\"bluetooth\""));
     free(m);
@@ -7084,11 +7085,11 @@ static void test_appx_manifest(void)
                              sizeof(err));
     CHECK(m && strstr(m, "    <uap:Capability Name=\"picturesLibrary\" />\r\n    <uap:Capability Name=\"voipCall\" />\r\n"
                          "    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n") != NULL &&
-          strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n") != NULL);
+          strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n") != NULL);
     free(m);
     /* A payment app (Mir Pay's): proximity in Megler's place for it, none of the radios'. */
     m = mg_appx_app_manifest(megler, "ru.nspk.mirpay", "Mir Pay", NULL, NULL, (int)mg_appx_capabilities(nfc, (int)MG_COUNT(nfc), false), err, sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"proximity\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"proximity\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "wiFiControl") && !strstr(m, "Name=\"bluetooth\""));
     free(m);

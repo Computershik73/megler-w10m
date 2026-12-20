@@ -285,6 +285,9 @@ static const struct {
     { "documentsLibrary", 0 },
     { "removableStorage", 0 },
     { "packageManagement", 0 },
+    /* Megler's own unconstrained extended execution session, for its own work (app/Megler/shell/ExtendedExecution.h); an app's
+       package keeps extendedBackgroundTaskTime, which its compile ahead of time runs by, as one this table does not know. */
+    { "extendedExecutionUnconstrained", 0 },
 };
 
 /*
