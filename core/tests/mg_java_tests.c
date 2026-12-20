@@ -5734,9 +5734,10 @@ static int run_data(void)
                                             start() from the callbacks' thread as TikTok Lite's player makes it, parameter sets in a
                                             codec-config buffer, the asynchronous mode, AAC with an AudioSpecificConfig and with ADTS
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
-                                            the AAC decoder; xHE-AAC decoded by libxaac. */
-                                         "codec-avc", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts", "codec-avc-full",
-                                         "codec-mp3", "codec-aac-profiles", "codec-xhe",
+                                            the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
+                                            by libxaac. */
+                                         "codec-avc", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
                                          "textureview-kept",
