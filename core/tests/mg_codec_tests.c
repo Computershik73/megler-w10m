@@ -518,8 +518,9 @@ static void test_sound_flushed(const char *dir, const char *file, const char *na
         say("  %d blocks, %lld frames (%d packets of %d), %lld Hz in %lld channels; a tone of %.1f Hz at %.0f RMS", blocks, (long long)frames, s.nsamples, per_packet,
             (long long)rate, (long long)channels, hz, rms);
         CHECK(frames >= (i64)(s.nsamples - 3) * per_packet && frames <= (i64)s.nsamples * per_packet);
-        CHECK(rate == 44100 && channels == 2 && timed);
-        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS.) */
+        /* (In the stream's channels: a mono stream in one, as Android's decoders give it.) */
+        CHECK(rate == 44100 && channels == (s.channels > 2 ? 2 : s.channels) && timed);
+        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS; 11585 mono.) */
         CHECK(hz > 437 && hz < 443);
         CHECK(rms > rms_low && rms < rms_high);
     }
@@ -1100,6 +1101,7 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
     test_pictures(streams, "hevc10.mgau", "H.265 Main 10");
     test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024, 6500, 10000);
     test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024, 6500, 10000);
+    test_sound(streams, "aac-mono.mgau", "AAC, mono", false, 1024, 9500, 14000);
     test_sound(streams, "mp3.mgau", "MP3, configured without its rate or channels", false, 1152, 6500, 10000);
     /*
      * xHE-AAC, which Windows' decoder does not decode: libxaac's in the core (xaac/mg_xaac.h), whatever the host. Frames of
