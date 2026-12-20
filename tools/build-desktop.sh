@@ -25,6 +25,8 @@
 #   MEGLER_LLVM   LLVM's bin: clang, clang-cl, ld.lld, lld-link, llvm-nm (C:\Program Files\LLVM\bin)
 #   MEGLER_VC     the MSVC toolset whose libraries Megler.exe links (the newest under VS 2022)
 #   MEGLER_JOBS   compilers at once (12)
+#   MEGLER_INTEGRITY_TOOLS  1: the core with the integrity tools' half (megler_set_integrity_profile), as tools/build-appx.sh
+#                 builds the shell that calls it with the flag; unset (or 0): without
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -84,6 +86,12 @@ ELF_FLAGS=(--target=$TRIPLE "--sysroot=$SYSROOT" -std=gnu11 -O2 -g -fPIC -fvisib
 # (ARM64: x18 is Windows' own, the thread's TEB, and the core's code must never touch it; Android's code does not either.)
 [ "$ARCH" = arm64 ] && ELF_FLAGS+=(-ffixed-x18)
 [ "$XBOX_BUILD" = 1 ] && ELF_FLAGS+=(-DMG_APPX_XBOX=1)
+# (The integrity tools, docs/DROIDGUARD-PROGRESS.md: only when asked for. A change of the flags compiles the ELF again.)
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) ELF_FLAGS+=(-DMEGLER_INTEGRITY_TOOLS=1) ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
 # (x86: Windows' callers leave the stack at 4 bytes; what Windows calls realigns it (MG_HOSTCB, MEGLER_API).)
 mapfile -t SRCS < <(find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' ! -path 'core/src/host/*' ! -path 'core/src/appx/*' | sort)
 mapfile -t ZSRCS < <(find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)

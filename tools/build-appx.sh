@@ -173,6 +173,11 @@
 #   MEGLER_GECKO        gecko-w10m's checkout, for its packaging scripts
 #                          (../gecko-w10m)
 #   MEGLER_LLVM         LLVM bin, for lld-link (C:/Program Files/LLVM/bin)
+#   MEGLER_INTEGRITY_TOOLS  1: the integrity tools in the package, for one's own build -- never a release's
+#                          (docs/DROIDGUARD-PROGRESS.md): the Play Integrity device profile (the framework's
+#                          IntegrityProfile, the core's megler_set_integrity_profile, Settings' Play Integrity section,
+#                          the templates of profiles/pif) and the external-keybox attestation (KeyboxAttestation).
+#                          Unset (or 0): none of them, which the build says in a line of its own
 #   MEGLER_XBOX_EDGE_IDENTITY  1 with --xbox: Microsoft Edge's identity and Microsoft's publisher (docs/XBOX.md); never a
 #                       release's package. MEGLER_PFX must then name a certificate of that publisher (made where it is not)
 #   MEGLER_PFX          the certificate to sign with, and
@@ -261,6 +266,14 @@ if [ "$EDGE" = 1 ]; then
   case "$(cygpath -u "$MEGLER_PFX")" in */app/Megler/Megler.pfx) echo "MEGLER_XBOX_EDGE_IDENTITY=1: MEGLER_PFX is Megler's own certificate, whose publisher is not this package's" >&2; exit 2 ;; esac
   echo "    MEGLER_XBOX_EDGE_IDENTITY=1: Microsoft Edge's identity and Microsoft's publisher -- a package for one's own Xbox, never a release's"
 fi
+# The integrity tools: only when asked for, never by default (tools/build-framework.sh and tools/build-desktop.sh read the
+# same variable; the core and the shell are compiled with MEGLER_INTEGRITY_TOOLS=1 for them).
+INTEGRITY=0
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) INTEGRITY=1 ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
 ARM64_RUNTIME_DLL=""
 if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
   [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
@@ -483,12 +496,14 @@ if [ -f "$ROOT/build/webp/src/dec/webp_dec.c" ] && [ -f "$ROOT/build/webp/src/we
 else
   echo "    WITHOUT the WebP decoder: no build/webp/src (tools/webp-fetch.sh)"
 fi
+# The integrity tools' half in the core (megler_set_integrity_profile, core/src/run/mg_run.c) and the tests that know of them.
+[ "$INTEGRITY" = 1 ] && CORE_FLAGS+=(/DMEGLER_INTEGRITY_TOOLS=1)
 # The Dalvik runtime's generated sources and its tests' DEX files, before anything is compiled.
 SQLITE_FEATURE=0
 WEBP_FEATURE=0
 [[ " ${CORE_FLAGS[*]} " == *" /DMG_HAVE_SQLITE=1 "* ]] && SQLITE_FEATURE=1
 [[ " ${CORE_FLAGS[*]} " == *" /DMG_HAVE_WEBP=1 "* ]] && WEBP_FEATURE=1
-python "$(w "$ROOT/tools/invalidate-core-features.py")" "$(w "$ROOT")" "$(w "$OBJ")" "$SQLITE_FEATURE" "$WEBP_FEATURE"
+python "$(w "$ROOT/tools/invalidate-core-features.py")" "$(w "$ROOT")" "$(w "$OBJ")" "$SQLITE_FEATURE" "$WEBP_FEATURE" "$INTEGRITY"
 bash "$ROOT/tools/build-dvm-fixtures.sh"
 mapfile -t CORE_DIRS < <(find "$CORE" -type f -name '*.c' -printf '%h\n' | sort -u)
 for dir in "${CORE_DIRS[@]}"; do
@@ -533,7 +548,11 @@ SHELL_FLAGS=("${CXX[@]}" $CXXSTD /W3 /bigobj "/I$(w "$APP")" "/I$(w "$ROOT/core/
 [ "$DESKTOP" = 1 ] && SHELL_FLAGS+=(/DMG_ELF_HOST=1)
 [ "$XBOX" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX=1)
 [ "$EDGE" = 1 ] && SHELL_FLAGS+=(/DMEGLER_XBOX_EDGE_IDENTITY=1)
+# (Settings' Play Integrity section, ui/SettingsScreen.cpp: the integrity tools'. The precompiled header is made with the
+# flags it is used with, so a change of the flag makes it, and with it the whole shell, again.)
+[ "$INTEGRITY" = 1 ] && SHELL_FLAGS+=(/DMEGLER_INTEGRITY_TOOLS=1)
 mkdir -p "$OBJ/shell"
+[ "$(cat "$OBJ/shell/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] || { rm -f "$OBJ/shell/pch.pch"; echo "$INTEGRITY" > "$OBJ/shell/integrity-tools"; }
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
 MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
 [ "$MEGLER_H" -gt "$SHELL_HEADERS" ] && SHELL_HEADERS="$MEGLER_H"
@@ -804,11 +823,11 @@ echo "    fonts: $(ls "$STAGE/fonts" | tr '\n' ' ')"
 
 # PlayIntegrityFork device-profile templates (profiles/pif): carried in the package so one can be copied into a client's data
 # folder as pif.json, which megler.IntegrityProfile reads there (profiles/pif/README.md). Device identity only -- enough for
-# BASIC, no keybox. Harmless if the folder is absent.
-if [ -d "$ROOT/profiles/pif" ]; then
+# BASIC, no keybox. Harmless if the folder is absent. Only with the integrity tools (MEGLER_INTEGRITY_TOOLS=1), whose line
+# below names them.
+if [ "$INTEGRITY" = 1 ] && [ -d "$ROOT/profiles/pif" ]; then
   mkdir -p "$STAGE/profiles/pif"
   cp "$ROOT/profiles/pif/"* "$STAGE/profiles/pif/"
-  echo "    profiles: $(ls "$STAGE/profiles/pif" | tr '\n' ' ')"
 fi
 
 # The self-test's guest libraries: megler_selftest loads them from
@@ -871,6 +890,30 @@ if [ "$LIBCORE" = 1 ]; then
     cp -r "$ROOT/build/android9/root-arm64-v8a" "$STAGE/android-arm64"
   fi
   echo "    android: Android 9's libcore$([ -f "$STAGE/android/framework/megler-framework.dex" ] && echo " and the Java framework"), $(find "$STAGE/android" -type f | wc -l) files, $(du -sk "$STAGE/android" | cut -f1) KB"
+fi
+# The integrity tools, in one line, and the package's framework checked against the flag: a framework built the other way
+# (build/framework, tools/build-framework.sh, or an Android root that took another checkout's) is refused, not packed.
+INTEGRITY_FW=""
+if ls "$STAGE"/android*/framework/megler-framework*.dex > /dev/null 2>&1; then
+  INTEGRITY_FW=0
+  if grep -a -q -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$STAGE"/android*/framework/megler-framework*.dex; then INTEGRITY_FW=1; fi
+  if [ "$INTEGRITY_FW" != "$INTEGRITY" ]; then
+    if [ "$INTEGRITY" = 1 ]; then echo "MEGLER_INTEGRITY_TOOLS=1, but the package's framework is without the integrity tools: MEGLER_INTEGRITY_TOOLS=1 tools/build-framework.sh, or build with --java" >&2
+    else echo "the package's framework has the integrity tools (built with MEGLER_INTEGRITY_TOOLS=1), which this build is without: tools/build-framework.sh, or build with --java" >&2; fi
+    exit 1
+  fi
+fi
+# (ART's odex of the framework, tools/android9-art-image.sh's: its vdex holds the DEX files it was made from, which a build
+# without the tools must not carry either.)
+if [ "$INTEGRITY" = 0 ] && ls "$STAGE"/android*/framework/oat/*/*.vdex > /dev/null 2>&1 \
+   && grep -a -q -F -e 'Lmegler/IntegrityProfile;' -e 'Lmegler/KeyboxAttestation;' "$STAGE"/android*/framework/oat/*/*.vdex; then
+  echo "the package's framework odex (android/framework/oat, from build/android9/image/oat) was made from a framework with the integrity tools, which this build is without: tools/android9-art-image.sh after tools/build-framework.sh" >&2
+  exit 1
+fi
+if [ "$INTEGRITY" = 1 ]; then
+  echo "    integrity tools: IN the package (MEGLER_INTEGRITY_TOOLS=1, one's own build, never a release's): Settings' Play Integrity$([ "$INTEGRITY_FW" = 1 ] && echo ", the framework's IntegrityProfile and KeyboxAttestation"), profiles/pif: $(ls "$STAGE/profiles/pif" 2> /dev/null | tr '\n' ' ')"
+else
+  echo "    integrity tools: not in the package (no Play Integrity device profile, no keybox attestation, no profiles/pif; MEGLER_INTEGRITY_TOOLS=1 has them)"
 fi
 # What the auto run `codec` decodes (app/Megler/auto/AutoRun.cpp): the data app's streams, and streams to time the
 # decoders by, made here with ffmpeg (they are not in the repository: 4 MB) -- without Python or ffmpeg, only the first.
