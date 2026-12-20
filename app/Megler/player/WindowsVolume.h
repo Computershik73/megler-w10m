@@ -20,11 +20,16 @@
 //     answers for in a call, in 11 steps: the call's, not media's. The phone's volumes themselves are a Windows Notification
 //     Facility state the policy service publishes (WNF state 41821B2C A3BFE075, 32 bytes: the ringer's and notifications'
 //     volume, the call's, Media + apps', each 0 to 1 -- the first and last as positions over 45 dB, as the phone's own
-//     slider has them), which PhoneAudioSes.dll reads in every app's process and subscribes to (so an app container may):
-//     that state's Media + apps volume is followed, read with RtlQueryWnfStateData and heard with
-//     RtlSubscribeWnfStateChangeNotification. Setting it goes to the policy service over RPC (AudioSrvPolicyMgrRpc), whose
-//     calls check capabilities an app is not given (most of them ID_CAP_AUDIO_INTERNAL): Windows lets no app set the phone's
-//     volume, so on the phone an app that lowers its media volume is quieter itself until Windows' volume next moves
+//     slider has them), which PhoneAudioSes.dll reads in every app's process and subscribes to: a well-known state (its
+//     owner tag "AUD"), whose security descriptor in the phone's SYSTEM hive (Control\Notifications) gives read to the
+//     capability every phone app has, ID_CAP_EVERYONE. That state's Media + apps volume is followed, read with
+//     RtlQueryWnfStateData and heard with RtlSubscribeWnfStateChangeNotification. Setting it goes to the policy service over
+//     RPC (PhoneAudio.dll's PhoneAudioSetContextualVolume, AudioSrvPolicyMgrRpc procedure 14), whose stub asks for
+//     ID_CAP_AUDIO_INTERNAL, which the SecurityManager gives no app, developer- or interop-unlocked (WindowsVolume.cpp,
+//     PhoneAudio). It is asked all the same, at the start, by setting Media + apps to the level it has: the token's
+//     capability and the setter's answer are said in the log, and where the phone takes it (a test package with
+//     --capability id_CAP_AUDIO_INTERNAL on a phone whose SecurityManager was changed to grant it), an app's volume is the
+//     phone's. Where it does not, an app that lowers its media volume is quieter itself until Windows' volume next moves
 //     (AudioManager), and the phone's keys always have the last word.
 //
 //   - Neither to be had: the media volume is each app's own (AudioManager), at its highest as the app starts.

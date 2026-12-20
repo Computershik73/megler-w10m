@@ -158,6 +158,85 @@ PhoneRead readPhone() {
     return r;
 }
 
+/*
+ * The phone's own volume calls (PhoneAudio.dll, which its volume screen uses), found by name: an app's headers and
+ * libraries have none. Their signatures as the Lumia 650's 10586 image has them (disassembled):
+ *   PhoneAudioGetVolumeByType(type, info*, volume*): type 0 the ringer's and notifications', 1 Media + apps', 2 the call's;
+ *     the volume the state's (0 to 1), and `info` 16 bytes of where it plays, both read from the WNF state (no RPC);
+ *   PhoneAudioGetContextualVolume(info*, type*, volume*): the volume the phone's keys move now -- the call's in a call,
+ *     Media + apps' while media plays, else the ringer's;
+ *   PhoneAudioSetContextualVolume(info by value, type, float volume): an RPC to the audio policy service
+ *     (AudioSrvPolicyMgrRpc, interface EB731546-8468-4C00-9273-DCD0D78CA4CF, procedure 14: a 16-byte struct, an enum16,
+ *     a float, an HRESULT back), whose stub asks SecRuntime.dll's RpcClientCapabilityCheck for ID_CAP_AUDIO_INTERNAL
+ *     before anything else. That capability is no app's: none of the SecurityManager's capability classes has it, the
+ *     developer unlock's (capabilityClass_DevUnlock: General and Restricted) and the interop unlock's
+ *     (capabilityClass_DevUnlock_Internal: those and Windows) among them; only the phone's own parts are given it
+ *     (SecurityManager\Applications: COMMSAPPLICATIONS, DWM, RINGTONESANDSOUNDS, SAPISVR). Asked all the same (a phone
+ *     whose SecurityManager was changed further may give it): its answer is said in the log.
+ */
+struct PhoneAudioInfo {
+    uint32_t word[4];
+};
+struct PhoneAudio {
+    using ByType = HRESULT(WINAPI*)(int type, PhoneAudioInfo* info, float* volume);
+    using Contextual = HRESULT(WINAPI*)(PhoneAudioInfo* info, int* type, float* volume);
+    using Set = HRESULT(WINAPI*)(PhoneAudioInfo info, int type, float volume);
+    ByType byType = nullptr;
+    Contextual contextual = nullptr;
+    Set set = nullptr;
+    std::string missing; // why there are none
+};
+enum { phoneRinger = 0, phoneMedia = 1, phoneCall = 2 };
+
+const PhoneAudio& phoneAudio() {
+    static const PhoneAudio* api = [] {
+        auto* a = new PhoneAudio();
+        using LoadEx = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
+        HMODULE kernel = GetModuleHandleW(L"kernelbase.dll");
+        if (!kernel) kernel = GetModuleHandleW(L"kernel32.dll");
+        const auto loadEx = kernel ? reinterpret_cast<LoadEx>(reinterpret_cast<void*>(GetProcAddress(kernel, "LoadLibraryExW"))) : nullptr;
+        const HMODULE dll = loadEx ? loadEx(L"PhoneAudio.dll", nullptr, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */) : nullptr;
+        if (!dll) {
+            a->missing = format("no PhoneAudio.dll for the app (error %lu)", (unsigned long)GetLastError());
+            return a;
+        }
+        a->byType = reinterpret_cast<PhoneAudio::ByType>(reinterpret_cast<void*>(GetProcAddress(dll, "PhoneAudioGetVolumeByType")));
+        a->contextual = reinterpret_cast<PhoneAudio::Contextual>(reinterpret_cast<void*>(GetProcAddress(dll, "PhoneAudioGetContextualVolume")));
+        a->set = reinterpret_cast<PhoneAudio::Set>(reinterpret_cast<void*>(GetProcAddress(dll, "PhoneAudioSetContextualVolume")));
+        if (!a->byType || !a->set) a->missing = "PhoneAudio.dll has not PhoneAudioGetVolumeByType and PhoneAudioSetContextualVolume";
+        return a;
+    }();
+    return *api;
+}
+
+/// Whether this process's token has the capability `name`: 1, 0, or -1 not known (DeriveCapabilitySidsFromName and
+/// CheckTokenCapability, kernelbase.dll's, found by name).
+int tokenHas(const wchar_t* name) {
+    using Derive = BOOL(WINAPI*)(LPCWSTR, PSID**, DWORD*, PSID**, DWORD*);
+    using Check = BOOL(WINAPI*)(HANDLE, PSID, PBOOL);
+    HMODULE kernel = GetModuleHandleW(L"kernelbase.dll");
+    if (!kernel) return -1;
+    const auto derive = reinterpret_cast<Derive>(reinterpret_cast<void*>(GetProcAddress(kernel, "DeriveCapabilitySidsFromName")));
+    const auto check = reinterpret_cast<Check>(reinterpret_cast<void*>(GetProcAddress(kernel, "CheckTokenCapability")));
+    if (!derive || !check) return -1;
+    PSID* groups = nullptr;
+    PSID* capabilities = nullptr;
+    DWORD groupCount = 0, capabilityCount = 0;
+    if (!derive(name, &groups, &groupCount, &capabilities, &capabilityCount)) return -1;
+    int has = -1;
+    for (DWORD i = 0; i < capabilityCount; i++) {
+        BOOL yes = FALSE;
+        if (!check(nullptr, capabilities[i], &yes)) continue;
+        if (yes) has = 1;
+        else if (has < 0) has = 0;
+    }
+    for (DWORD i = 0; i < groupCount; i++) LocalFree(groups[i]);
+    for (DWORD i = 0; i < capabilityCount; i++) LocalFree(capabilities[i]);
+    if (groups) LocalFree(groups);
+    if (capabilities) LocalFree(capabilities);
+    return has;
+}
+
 std::string hex(const uint8_t* p, size_t n) {
     std::string s;
     for (size_t i = 0; i < n; ++i) s += format(i && i % 4 == 0 ? " %02x" : "%02x", p[i]);
@@ -176,7 +255,9 @@ struct Follower {
     winrt::com_ptr<EndpointNotify> notify;
     bool registered = false;
     std::wstring endpointId;
-    std::atomic<bool> settable{false};
+    std::atomic<bool> settable{false}; // a PC's endpoint volume, or the phone's volume (PhoneAudioSetContextualVolume), may be set
+    /// The phone's setter takes Media + apps' volume as the state gives it (a position, 0 to 1) -- else as an amplitude.
+    bool phoneTakesAmplitude = false;
     std::atomic<unsigned> generation{0}; // which endpoint's notifications count: a late one of the last output's does not
     std::atomic<unsigned> heard{0}, phoneHeard{0}, sets{0};
     void* subscription = nullptr;       // the phone's volumes' (never let go of: the process's own to its end)
@@ -234,8 +315,98 @@ LONG NTAPI phoneChanged(WnfName, ULONG, const void*, void*, const void* buffer, 
     Reading r;
     r.followed = true;
     r.level = v.media;
+    r.settable = f.settable.load();
     tellCore(r);
     return 0;
+}
+
+/// The phone's Media + apps volume a position over 45 dB (the state's, the phone's slider's) and the amplitude of it.
+float amplitudeOf(float position) { return position <= 0 ? 0.0f : float(std::pow(10.0, 45.0 * (double(position) - 1.0) / 20.0)); }
+
+/// The phone's state read again, waited for up to `ms` to differ from `was` (a setter's change is published at once).
+PhoneVolumes phoneNow(const PhoneVolumes& was, unsigned ms) {
+    PhoneVolumes v;
+    for (unsigned waited = 0;; waited += 20) {
+        const PhoneRead r = readPhone();
+        v = r.status == 0 ? decodePhone(r.bytes, r.size) : PhoneVolumes();
+        if (!v.valid || waited >= ms || std::fabs(v.media - was.media) > 0.001f || std::fabs(v.ringer - was.ringer) > 0.001f || std::fabs(v.call - was.call) > 0.001f)
+            return v;
+        Sleep(20);
+    }
+}
+
+/*
+ * Under f.m, on a phone whose volumes read (`was`): whether the phone lets this app set Media + apps' volume. Asked by
+ * setting it to the level it has -- nothing is heard to change -- and the state read back: the setter's answer, and what
+ * moved. The type is passed (Media + apps); were the phone to set the volume its keys move now instead, or to take the
+ * volume as an amplitude, what moved is set back and said, and the setter is not used, or used with amplitudes.
+ */
+bool probePhoneSetter(Follower& f, const PhoneVolumes& was) {
+    const PhoneAudio& pa = phoneAudio();
+    const int has = tokenHas(L"ID_CAP_AUDIO_INTERNAL");
+    shellLog::write(std::string("volume: ID_CAP_AUDIO_INTERNAL, which the phone's audio policy service asks of a caller that sets a volume "
+                                "(AudioSrvPolicyMgrRpc procedure 14), in this process's token: ") +
+                    (has > 0 ? "yes" : has == 0 ? "no" : "not known"));
+    if (!pa.missing.empty()) {
+        shellLog::write("volume: the phone's volume calls: " + pa.missing);
+        return false;
+    }
+    PhoneAudioInfo info = {};
+    float media = -1;
+    const HRESULT got = pa.byType(phoneMedia, &info, &media);
+    int contextType = -1;
+    float contextVolume = -1;
+    PhoneAudioInfo contextInfo = {};
+    const HRESULT ctx = pa.contextual ? pa.contextual(&contextInfo, &contextType, &contextVolume) : E_NOTIMPL;
+    shellLog::write(format("volume: PhoneAudioGetVolumeByType(Media + apps): 0x%08X, %.3f (where it plays %08X %08X %08X %08X); "
+                           "PhoneAudioGetContextualVolume: 0x%08X, type %d (0 ringer, 1 Media + apps, 2 call), %.3f",
+                           unsigned(got), double(media), info.word[0], info.word[1], info.word[2], info.word[3], unsigned(ctx), contextType,
+                           double(contextVolume)));
+    if (FAILED(got) || !(media >= 0 && media <= 1)) return false;
+    const HRESULT set = pa.set(info, phoneMedia, media);
+    const PhoneVolumes now = SUCCEEDED(set) ? phoneNow(was, 500) : was;
+    shellLog::write(format("volume: PhoneAudioSetContextualVolume(Media + apps, %.3f, the level it has): 0x%08X%s", double(media), unsigned(set),
+                           set == E_ACCESSDENIED ? " (refused: the capability is not this app's)" : ""));
+    if (FAILED(set)) return false;
+    if (!now.valid) return false;
+    const bool ringerMoved = std::fabs(now.ringer - was.ringer) > 0.02f, callMoved = std::fabs(now.call - was.call) > 0.02f;
+    const bool mediaSame = std::fabs(now.media - was.media) <= 0.02f;
+    if (ringerMoved || callMoved) {
+        // The phone set the volume its keys move now, not the one asked for: set back, and not used.
+        if (ringerMoved) pa.set(info, phoneRinger, was.ringer);
+        if (callMoved) pa.set(info, phoneCall, was.call);
+        if (!mediaSame) pa.set(info, phoneMedia, was.media);
+        shellLog::write(format("volume: the phone set another volume than Media + apps' (ringer %.3f -> %.3f, call %.3f -> %.3f): set back; "
+                               "not set again",
+                               double(was.ringer), double(now.ringer), double(was.call), double(now.call)));
+        return false;
+    }
+    if (mediaSame) {
+        shellLog::write("volume: the phone lets this app set Media + apps' volume (PhoneAudioSetContextualVolume): an app's volume is the phone's");
+        return true;
+    }
+    // Media + apps' moved: the setter took the position for an amplitude. Set back as an amplitude, and used so if that holds.
+    const float expected = media <= 0 ? 0.0f : float((20.0 * std::log10(double(media)) + 45.0) / 45.0);
+    pa.set(info, phoneMedia, amplitudeOf(media));
+    const PhoneVolumes back = phoneNow(now, 500);
+    const bool amplitude = std::fabs(now.media - expected) <= 0.03f && back.valid && std::fabs(back.media - was.media) <= 0.02f;
+    shellLog::write(format("volume: the phone took %.3f as %.3f (an amplitude would be %.3f); set back as an amplitude: %.3f%s", double(media),
+                           double(now.media), double(expected), double(back.media),
+                           amplitude ? ": the setter takes amplitudes, and is used so" : ": not understood, not set again"));
+    f.phoneTakesAmplitude = amplitude;
+    return amplitude;
+}
+
+/// Under f.m: Media + apps' volume to `level` (a position, 0 to 1). Whether the phone took it.
+bool setPhone(Follower& f, float level) {
+    const PhoneAudio& pa = phoneAudio();
+    PhoneAudioInfo info = {};
+    float media = -1;
+    if (!pa.byType || !pa.set || FAILED(pa.byType(phoneMedia, &info, &media))) return false;
+    const HRESULT hr = pa.set(info, phoneMedia, f.phoneTakesAmplitude ? amplitudeOf(level) : level);
+    if (++f.sets <= changesSaid || FAILED(hr))
+        shellLog::write(format("volume: an app set the phone's Media + apps volume to %.3f (from %.3f): 0x%08X", double(level), double(media), unsigned(hr)));
+    return SUCCEEDED(hr);
 }
 
 /// Under f.m: the endpoint's volume let go of (its notifications first).
@@ -358,6 +529,8 @@ void start(std::function<void(const Reading&)> tell) {
                                unsigned(v.context));
             shellLog::write(line);
             if (phoneReads) {
+                // (Whether this app may set it, first: what the core is told says so.)
+                f.settable.store(probePhoneSetter(f, v));
                 // (Its notifications are Windows' word of each move; the current state comes with the first, too.)
                 f.source = Source::phone;
                 const LONG st = w.subscribe(&f.subscription, phoneState, 0, &phoneChanged, nullptr, nullptr, 0, 0);
@@ -366,6 +539,7 @@ void start(std::function<void(const Reading&)> tell) {
                 Reading now;
                 now.followed = true;
                 now.level = v.media;
+                now.settable = f.settable.load();
                 tellCore(now);
             }
         }
@@ -409,6 +583,7 @@ void poll() {
         Reading now;
         now.followed = true;
         now.level = v.media;
+        now.settable = f.settable.load();
         tellCore(now);
     }
 }
@@ -416,8 +591,10 @@ void poll() {
 bool set(float level, int mute) {
     Follower& f = follower();
     std::lock_guard<std::mutex> lock(f.m);
-    if (f.source != Source::endpoint || !f.endpoint || !f.settable.load()) return false;
     level = level < 0 ? 0 : level > 1 ? 1 : level;
+    // (A phone has no mute of its own here: Media + apps at a level, and the app's own mute in its mixer.)
+    if (f.source == Source::phone) return f.settable.load() && setPhone(f, level);
+    if (f.source != Source::endpoint || !f.endpoint || !f.settable.load()) return false;
     HRESULT hr = f.endpoint->SetMasterVolumeLevelScalar(level, &ownContext);
     HRESULT muteHr = S_OK;
     if (SUCCEEDED(hr) && mute >= 0) muteHr = f.endpoint->SetMute(mute ? TRUE : FALSE, &ownContext);
