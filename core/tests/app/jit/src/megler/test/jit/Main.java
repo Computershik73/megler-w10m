@@ -185,6 +185,32 @@ public class Main extends Activity {
         return n < 2 ? n : fib(n - 1) + fib(n - 2);
     }
 
+    // ART's run-test 018-stack-overflow's recursions (art/test/018-stack-overflow/src/Main.java, Apache 2.0).
+    static void soe3(double pad1, double pad2, double pad3) {
+        soe3(pad1, pad2, pad3);
+    }
+
+    static void soe10(double pad1, double pad2, double pad3, double pad4, double pad5, double pad6, double pad7, double pad8,
+                      double pad9, double pad10) {
+        soe10(pad1, pad2, pad3, pad4, pad5, pad6, pad7, pad8, pad9, pad10);
+    }
+
+    static void foo(double pad1, double pad2, double pad3) {
+        bar(pad1, pad2, pad3);
+    }
+
+    static void bar(double pad1, double pad2, double pad3) {
+        baz(pad1, pad2, pad3);
+    }
+
+    static void baz(double pad1, double pad2, double pad3) {
+        qux(pad1, pad2, pad3);
+    }
+
+    static void qux(double pad1, double pad2, double pad3) {
+        foo(pad1, pad2, pad3);
+    }
+
     static int throwing(int i) {
         try {
             if ((i & 7) == 3) throw new IllegalStateException("x" + i);
@@ -382,6 +408,39 @@ public class Main extends Activity {
             th.join();
             detail = "ok".equals(said[0]) ? null : said[0];
             return "ok".equals(said[0]);
+        });
+        step("art-122-npe", () -> {
+            // ART's own run-test 122-npe (src/Main.java, as AOSP has it, in no package): a NullPointerException from each
+            // kind of instruction -- fields of every type, volatile ones too, arrays, calls of each kind, monitors -- its
+            // stack trace's line checked against the source. Compiled ahead of time, each is the fault of its access.
+            try {
+                Class.forName("Main").getMethod("main", String[].class).invoke(null, (Object) new String[0]);
+                return true;
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                detail = String.valueOf(e.getCause());
+                return false;
+            }
+        });
+        step("art-018-soe", () -> {
+            // ART's own run-test 018-stack-overflow: recursion with three and ten doubles, and four methods by turns.
+            int caught = 0;
+            try {
+                soe3(0.0, 1.0, 2.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            try {
+                soe10(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            try {
+                foo(0.0, 0.0, 0.0);
+            } catch (StackOverflowError e) {
+                caught++;
+            }
+            detail = caught == 3 ? null : caught + " of 3 caught";
+            return caught == 3;
         });
         step("throw", () -> {
             int first = 0;
