@@ -396,13 +396,20 @@ static i32 identity(void *env, jref r)
 #define SWEEP_AT 4096           /* strong handles past which a sweep is made (ART allows 51200 global references) */
 #define WEAK_BUDGET 16384       /* handles past which a sweep is made at the latest (ART allows 51200 weak global references) */
 
-/* The handle used: strong again if it had been let go of (its object still there). */
-static void touch(void *env, art_obj *a)
+/*
+ * The handle used, the lock held: pinned, and strong again if it had been let go of (its object still there). The pin and
+ * the look at `strong` are one step under the lock, as the sweep's and unpin_all's look at `pins` and their letting go
+ * are. Pinned first and looked at outside the lock, a handle another thread's native let go of as it ended -- its pin
+ * counted down to none just before this one's, its global reference deleted after this thread had read `strong` as still
+ * set -- went on with the deleted reference, and ART ended the app over the next JNI call with it: "JNI ERROR (app bug):
+ * accessed deleted Global" (Facebook on 0.1.0.949, after five minutes, megler.Native.threadNiceGet of a Thread that
+ * Process.getThreadPriority is asked about from Facebook's pool threads). (Outside a native -- a thread of Megler's own --
+ * nothing is pinned, as before.)
+ */
+static void touch_locked(void *env, art_obj *a)
 {
     a->used = A.sweeps;
     pin(a);
-    if (a->strong || !a->weak) return;
-    mg_lock_acquire(&A.lock);
     if (!a->strong && a->weak) {
         jref r = new_global(env, a->weak);       /* NULL where the object is gone */
         if (r) {
@@ -410,7 +417,24 @@ static void touch(void *env, art_obj *a)
             A.nstrong++;
         }
     }
+}
+
+static void touch(void *env, art_obj *a)
+{
+    mg_lock_acquire(&A.lock);
+    touch_locked(env, a);
     mg_lock_release(&A.lock);
+}
+
+/* A handle let go of (weak), the lock held: what readers outside it take is the weak reference before the strong one goes. */
+static void let_go_locked(void *env, art_obj *a)
+{
+    jref strong = a->strong;
+    if (!a->weak && (a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, strong)) != NULL) A.nweak++;
+    a->strong = NULL;
+    a->ref = a->weak;
+    MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, strong);
+    A.nstrong--;
 }
 
 static void pin(art_obj *a)
@@ -439,11 +463,7 @@ static void unpin_all(void *env)
     for (i = 0; i < t_npins; i++) {
         art_obj *a = t_pins[i];
         if (mg_atomic_add(&a->pins, -1) > 0 || !a->strong || a->dirty || in_root(a)) continue;
-        if (!a->weak && (a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong)) != NULL) A.nweak++;
-        MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
-        a->strong = NULL;
-        a->ref = a->weak;
-        A.nstrong--;
+        let_go_locked(env, a);
     }
     mg_lock_release(&A.lock);
     t_npins = 0;
@@ -490,11 +510,7 @@ static void sweep(void *env)
         art_obj **link = &A.buckets[b], *a;
         while ((a = *link) != NULL) {
             if (a->strong && !a->pins && A.sweeps - a->used >= 2 && !a->dirty && !in_root(a)) {
-                if (!a->weak && (a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong)) != NULL) A.nweak++;
-                MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
-                a->strong = NULL;
-                a->ref = a->weak;
-                A.nstrong--;
+                let_go_locked(env, a);
                 demoted++;
             } else if (!a->strong && !a->pins && a->weak &&
                        (same(env, a->weak, NULL) ||
@@ -558,9 +574,10 @@ mg_jobj *mg_artvm_handle(void *ref)
     mg_lock_acquire(&A.lock);
     for (a = A.buckets[(u32)h % BUCKETS]; a; a = a->next)
         if (a->hash == h && same(env, a->ref, ref)) break;
+    /* (Found and pinned in one step: a sweep between the two could free it, or let it go.) */
+    if (a) touch_locked(env, a);
     mg_lock_release(&A.lock);
     if (a) {
-        touch(env, a);
         if (a->etype) array_read(env, a);
         return &a->o;
     }
