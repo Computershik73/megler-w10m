@@ -61,8 +61,10 @@ const RenderChoice renderChoices[] = {
     {0, "settings.render.native.detail"},
 };
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
 // The Play Integrity device profiles carried in the package (profiles/pif). The name is the template's file name without
-// .json; the core copies the chosen one into the app's data at its start (megler_set_integrity_profile).
+// .json; the core copies the chosen one into the app's data at its start (megler_set_integrity_profile). Only in a build
+// made with MEGLER_INTEGRITY_TOOLS=1 (tools/build-appx.sh), as the profiles and the framework's IntegrityProfile.
 struct PifProfile {
     const char* name;
     const char* title;
@@ -74,6 +76,7 @@ const PifProfile pifProfiles[] = {
     {"redmi-6a-arm32", "Redmi 6A", "Xiaomi Redmi 6A, Android 9 (32-bit): BASIC only"},
     {"galaxy-j2-core-arm32", "Galaxy J2 Core", "Samsung Galaxy J2 Core, Android 8.1 (32-bit): BASIC only"},
 };
+#endif
 
 int capOf(const std::string& value) {
     char* end = nullptr;
@@ -402,6 +405,7 @@ private:
         return listSection(t("settings.links"), rows, t("settings.links.footer"));
     }
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
     /// The device identity an app presents to Google Play's integrity checks (megler.IntegrityProfile): off, or one of the
     /// profiles carried in the package (profiles/pif). Identity only (fingerprint and properties) -- for BASIC, and DEVICE
     /// while the fingerprint is certified; not the key attestation (keybox).
@@ -431,6 +435,7 @@ private:
                            "while the fingerprint stays certified. Identity only, not key attestation; may upset apps that read the "
                            "device model, so it is off by default." + applies());
     }
+#endif
 
     /// Megler's own updates from GitHub (ui/Ota.h): asked for at start or only when asked, and Check Now with where it stands.
     UIElement updatesSection() {
@@ -1069,7 +1074,9 @@ private:
         // (Where Megler's package carries Mesa's freedreno: Windows 10 Mobile's.)
         if (appPackage::mesaChoosable()) add(column, graphicsSection());
         add(column, servicesSection());
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
         add(column, integritySection());
+#endif
         add(column, backgroundSection());
         if (!forApp() && !appPackage::isSingleApp()) {
             add(column, browserSection());

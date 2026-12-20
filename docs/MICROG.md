@@ -24,6 +24,12 @@ stopped and live cross-client provider state remain unfinished. A successful Goo
 verdict is not established. Opt-in compatibility profiles, synthetic error
 callbacks and external-keybox attestation are described in the progress report.
 
+The profiles (`megler.IntegrityProfile`, with Settings' Play Integrity section
+and `profiles/pif`) and the external-keybox attestation (`megler.KeyboxAttestation`)
+are only in a build made with `MEGLER_INTEGRITY_TOOLS=1`, one's own: default
+builds and Megler's releases are without them, and what is said of them below
+holds for such a build alone ([DROIDGUARD-PROGRESS.md](DROIDGUARD-PROGRESS.md)).
+
 ## Shared state
 
 The core mounts `/data/megler-services` on `<storage>/services/data`, beside the

@@ -250,6 +250,7 @@ bash tools/build-appx.sh arm --java          # → app/Megler/AppPackages/Megler
 bash tools/build-appx.sh arm --rt --java     # → Megler_<ver>_RT_ARM.appx (Windows RT)
 bash tools/build-desktop.sh x64 app && bash tools/build-appx.sh x64 --java   # a PC; also arm64, x86
 bash tools/build-appx.sh x64 --xbox --java   # → Megler_<ver>_Xbox_x64.appx
+MEGLER_INTEGRITY_TOOLS=1 bash tools/build-appx.sh arm --java   # one's own, with the integrity tools (docs/DROIDGUARD-PROGRESS.md)
 ```
 
 [docs/DESKTOP.md](docs/DESKTOP.md) says what the desktop builds need besides (the core as an ELF of Android's ABI, the

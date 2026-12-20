@@ -6177,6 +6177,20 @@ static int run_data(void)
         int said = find_line("I/Megler: keystore: an EC key pair with an attestation challenge (", 0);
         CHECK(said >= 0 && strstr(line_at(said), " asked for by megler.test.data.Main.lambda$keystoreCertificates$"));
     }
+    /* The integrity tools -- the device profile (integrity-profile) and the keybox attestation (keybox-attestation) -- run in
+       full where this build has them (MEGLER_INTEGRITY_TOOLS=1, its framework too), and otherwise were found not there: the
+       framework without them, as a release's, a profile in the app's data not applied, a challenged pair still refused. */
+    {
+        int profile = find_line("I/DataTest: integrity-profile ", 0), keybox = find_line("I/DataTest: keybox-attestation ", 0);
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
+        CHECK(profile >= 0 && strstr(line_at(profile), "integrity-profile absent=true fields=true properties=true ordinary=true blocked=true invalid=true json=true props-disabled=true unblocked=true"));
+        CHECK(keybox >= 0 && strstr(line_at(keybox), " cases: EC/RSA, challenge, caller"));
+#else
+        CHECK(profile >= 0 && strstr(line_at(profile), "integrity-profile not in this build (MEGLER_INTEGRITY_TOOLS): run "));
+        CHECK(keybox >= 0 && strstr(line_at(keybox), "keybox-attestation not in this build (MEGLER_INTEGRITY_TOOLS): "));
+#endif
+        say("  the integrity tools: %s", profile >= 0 && strstr(line_at(profile), "not in this build") ? "not in this build" : "in this build");
+    }
     /* Android's screens of the phone's lock (the step lock-screens: SET_NEW_PASSWORD, the security settings) opened Windows'
        sign-in options, where the phone's PIN and Windows Hello are set up. */
     CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 2);

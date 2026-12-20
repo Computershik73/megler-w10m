@@ -832,12 +832,15 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
 /*
  * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
  * The choice is a file named after the package (or ".default" for the global one) in the shared storage's folder "integrity",
  * whose text is the name of a profile carried in the package under profiles/pif, or "off". At the app's start the chosen
  * template is copied into its data as ".pif-selected.json", which IntegrityProfile reads (a pif.json the user put there wins).
- * It is identity only -- Build fields and properties, for BASIC -- not the key attestation.
+ * It is identity only -- Build fields and properties, for BASIC -- not the key attestation. Only in a build made with
+ * MEGLER_INTEGRITY_TOOLS=1, whose framework has IntegrityProfile (tools/build-framework.sh); every other build, a release's
+ * among them, has neither this nor the Settings' choice.
  */
 static char *read_small(const char *path)
 {
@@ -915,6 +918,7 @@ void megler_set_integrity_profile(const char *package, const char *name)
     free(dir);
     free(path);
 }
+#endif
 
 void mg_run_files(const char *data_dir, const char *storage_dir, const char *package, const megler_storage_host *storage)
 {
@@ -927,7 +931,9 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
     internal = internal_dir(data_dir, storage_dir, package);
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
     integrity_apply(storage_dir, package, internal);
+#endif
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
     mg_fs_mount(SERVICES_GUEST, services);
