@@ -69,6 +69,13 @@
 #include "../src/host/mg_host.h"
 #include "mg_gfx_standin.h"
 
+/* (A hint to the cache to read ahead: GCC's and clang's; MSVC has none of that name, and goes without.) */
+#if defined(__GNUC__) || defined(__clang__)
+#define standin_prefetch(p) __builtin_prefetch(p)
+#else
+#define standin_prefetch(p) ((void)(p))
+#endif
+
 #if defined(__QNXNTO__) && defined(__GNUC__) && !defined(__clang__)
 /*
  * BlackBerry 10's GCC 4.8 makes mg_rd32's and mg_wr32's memcpy a store to the stack and a load back, at every pixel read
@@ -832,7 +839,7 @@ static void copy_bytes(u8 *d, const u8 *s, size_t n)
 {
 #if STANDIN_NEON
     for (; n >= 64; n -= 64, s += 64, d += 64) {
-        __builtin_prefetch(s + 512);
+        standin_prefetch(s + 512);
         vst1q_u8(d, vld1q_u8(s));
         vst1q_u8(d + 16, vld1q_u8(s + 16));
         vst1q_u8(d + 32, vld1q_u8(s + 32));
@@ -909,7 +916,7 @@ static void over_row(u8 *row, i32 x0, i32 x1, u32 c)
         const uint8x16_t src = vreinterpretq_u8_u32(vdupq_n_u32(c));
         for (; x + 4 <= x1; x += 4) {
             uint8x16_t d;
-            __builtin_prefetch(row + 4 * (size_t)x + 256);
+            standin_prefetch(row + 4 * (size_t)x + 256);
             d = vld1q_u8(row + 4 * (size_t)x);
             uint16x8_t lo = vmull_u8(vget_low_u8(d), k), hi = vmull_u8(vget_high_u8(d), k);
             lo = vaddq_u16(lo, vrshrq_n_u16(lo, 8));
@@ -1375,11 +1382,11 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                         continue;
                     }
                     row_whole = true;
-                    __builtin_prefetch(from + 4 * (size_t)cols[0] + (size_t)image->stride);
+                    standin_prefetch(from + 4 * (size_t)cols[0] + (size_t)image->stride);
                     for (x = box[0]; x + 4 <= box[2]; x += 4) {
                         const i32 *cx4 = cols + (x - box[0]);
                         const u32 c0 = mg_rd32(from + 4 * (size_t)cx4[0]), c1 = mg_rd32(from + 4 * (size_t)cx4[1]);
-                        __builtin_prefetch(from + 4 * (size_t)cx4[0] + 256);
+                        standin_prefetch(from + 4 * (size_t)cx4[0] + 256);
                         const u32 c2 = mg_rd32(from + 4 * (size_t)cx4[2]), c3 = mg_rd32(from + 4 * (size_t)cx4[3]);
                         if ((c0 & c1 & c2 & c3) >> 24 == 255) {
                             mg_wr32(row + 4 * (size_t)x, c0);
