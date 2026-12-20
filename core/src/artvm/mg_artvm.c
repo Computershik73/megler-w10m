@@ -532,6 +532,20 @@ void mg_artvm_add_root(mg_jobj **slot)
     mg_lock_release(&A.lock);
 }
 
+/*
+ * What a Java thread's stack gets beyond what it asks for: 768 KB, not ART's 1 MB (create_vm). The deepest of Facebook's,
+ * TikTok Lite's and Spotify's Java threads went 100 KB on 0.1.0.939; the natives test's deep-callbacks -- native code and
+ * Java calling each other 150 levels deep, as Meta's FlexLayout measures a layout -- takes 3008 bytes a level under ART
+ * (ART's own frames: the interpreter's, JNI's), 451 KB, and ended in StackOverflowError at 384 KB ("stack size 412KB").
+ * 768 KB is that and two thirds again. The flag art-stack-kb-<N> (64 to 1024), or art-stack-1m.
+ */
+#define STACK_EXTRA_KB 768u
+static void stack_kb_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 64 && n <= 1024) *(u32 *)user = (u32)n;
+}
+
 mg_jobj *mg_artvm_handle(void *ref)
 {
     void *env = mg_artvm_env();
@@ -2713,17 +2727,19 @@ static bool create_vm(void)
     if (art) mg_signal_set_runtime_handler((mg_addr)mg_ld_sym(art, "MeglerHandleFault"));
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
     /*
-     * A Java thread's stack: 384 KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py, stackextradef):
-     * the deepest Java thread of Facebook, TikTok Lite and Spotify went 100 KB on 0.1.0.939, and the 1 MB each held 213 MB
-     * of Facebook's 2 GB of addresses. The flag art-stack-1m: 1 MB, as ART has it.
+     * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
+     * stackextradef): the 1 MB each held 213 MB of Facebook's 2 GB of addresses on 0.1.0.938. The flag art-stack-1m: 1 MB,
+     * as ART has it; art-stack-kb-<N>: N KB.
      */
     if (art) {
         mg_addr set = (mg_addr)mg_ld_sym(art, "MeglerSetNativeStackExtra");
-        const bool full = mg_flag("art-stack-1m");
+        u32 kb = STACK_EXTRA_KB;
+        if (mg_flag("art-stack-1m")) kb = 1024;
+        mg_flags_each("art-stack-kb-", stack_kb_flag, &kb);
         if (set) {
-            MG_GFN(void (*)(u32), set)(full ? (1u << 20) : (384u << 10));
-            mg_info("art: a Java thread's stack is what it asks for and %u KB more%s", full ? 1024u : 384u,
-                    full ? " (the flag art-stack-1m)" : "; one the app sized itself, a GL or render thread, 1024 KB more");
+            MG_GFN(void (*)(u32), set)(kb << 10);
+            mg_info("art: a Java thread's stack is what it asks for and %u KB more%s", (unsigned)kb,
+                    kb >= 1024 ? "" : "; one the app sized itself, a GL or render thread, 1024 KB more");
         }
     }
     if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");

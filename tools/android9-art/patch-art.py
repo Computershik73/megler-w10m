@@ -944,9 +944,10 @@ patch('runtime/gc/accounting/atomic_stack.h', [
 # threads", Thread::FixStackSize), and Megler commits a stack whole: Facebook's 243 threads held 213 MB of its 2 GB under
 # ART on 0.1.0.938 (110 MB under Megler's own runtime) and it ran out of addresses. The deepest any Java thread went on
 # 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
-# of some 600 threads none past 128 KB. The extra is Megler's to say (MeglerSetNativeStackExtra, artvm/mg_artvm.c: 384 KB,
-# the flag art-stack-1m 1 MB); a thread the app asked a size for, and GLSurfaceView's and a render thread (their GL
-# drivers' native code), keep the 1 MB.
+# of some 600 threads none past 128 KB; the natives test's deep-callbacks (native and Java calling each other 150 levels
+# deep, as Meta's FlexLayout does) takes 3008 bytes a level, 451 KB. The extra is Megler's to say (MeglerSetNativeStackExtra,
+# artvm/mg_artvm.c: 768 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for, and
+# GLSurfaceView's and a render thread (their GL drivers' native code), keep the 1 MB.
 patch('runtime/thread.cc', [
     ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
 
