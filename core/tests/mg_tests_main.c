@@ -113,8 +113,9 @@
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
  *   mg_tests --xaac <streams dir>
  *       libxaac's decoder in the core on the streams there (core/tests/app/data/assets), on its own (mg_codec_tests.h,
- *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono and 5.1, the PCM the same to the bit with the
- *       DRC decoder's memory fitted to the stream and as libxaac estimates it, and that memory
+ *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono (its channels said three ways) and 5.1, each in
+ *       its channels and with its tone, the PCM the same to the bit with the DRC decoder's memory fitted to the stream
+ *       and as libxaac estimates it, and that memory
  *   mg_tests --bundles <test apps dir> <scratch dir> [real bundles dir]
  *       bundles of split APKs (.apks, .xapk, .apkm) unpacked as the shell unpacks them, and the APK report of what comes out
  *       (mg_bundle_tests.c): the test app `splits` in the folder of the test apps (build/guest/java), and the real bundles

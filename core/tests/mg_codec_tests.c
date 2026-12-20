@@ -416,6 +416,31 @@ static size_t put_adts(u8 *out, const u8 *frame, size_t n)
 }
 
 /*
+ * The tone of the first channel's middle half (a decoder's start and end are its own business): its pitch from the first
+ * and the last of its rising crossings of zero, each placed between its two samples, and its level from its squares.
+ */
+static void tone_of(const i16 *pcm, i64 frames, i64 channels, i64 rate, double *hz, double *rms)
+{
+    i64 from = frames / 4, to = frames * 3 / 4, f, crossings = 0;
+    double sum = 0, first = -1, last = -1;
+    *hz = *rms = 0;
+    if (channels <= 0) return;
+    for (f = from; f < to && f > 0; f++) {
+        double a = pcm[(size_t)(f - 1) * (size_t)channels], b = pcm[(size_t)f * (size_t)channels];
+        if (a < 0 && b >= 0) {
+            last = (double)(f - 1) + a / (a - b);
+            if (first < 0) first = last;
+            crossings++;
+        }
+        sum += b * b;
+    }
+    if (crossings > 1 && rate > 0) {
+        *hz = (double)(crossings - 1) * (double)rate / (last - first);
+        *rms = sqrt(sum / (double)(to - from));
+    }
+}
+
+/*
  * `rms_low`..`rms_high`: how loud the tone's middle half is to come out. `flush_at`: that many packets first, then a flush
  * and the whole stream from its start (0: none), as a player that seeks back or loops does.
  */
@@ -486,30 +511,16 @@ static void test_sound_flushed(const char *dir, const char *file, const char *na
         }
     }
     {
-        /*
-         * The left channel's middle half (a decoder's start and end are its own business): the tone from the first and the
-         * last of its rising crossings of zero, each placed between its two samples, and the level from its squares.
-         */
-        i64 frames = channels > 0 ? (i64)(have / (size_t)channels) : 0, from = frames / 4, to = frames * 3 / 4, f, crossings = 0;
-        double sum = 0, rms = 0, hz = 0, first = -1, last = -1;
-        for (f = from; f < to && f > 0; f++) {
-            double a = pcm[(size_t)(f - 1) * (size_t)channels], b = pcm[(size_t)f * (size_t)channels];
-            if (a < 0 && b >= 0) {
-                last = (double)(f - 1) + a / (a - b);
-                if (first < 0) first = last;
-                crossings++;
-            }
-            sum += b * b;
-        }
-        if (crossings > 1 && rate > 0) {
-            hz = (double)(crossings - 1) * (double)rate / (last - first);
-            rms = sqrt(sum / (double)(to - from));
-        }
+        /* The left channel's tone. */
+        i64 frames = channels > 0 ? (i64)(have / (size_t)channels) : 0;
+        double rms = 0, hz = 0;
+        tone_of(pcm, frames, channels, rate, &hz, &rms);
         say("  %d blocks, %lld frames (%d packets of %d), %lld Hz in %lld channels; a tone of %.1f Hz at %.0f RMS", blocks, (long long)frames, s.nsamples, per_packet,
             (long long)rate, (long long)channels, hz, rms);
         CHECK(frames >= (i64)(s.nsamples - 3) * per_packet && frames <= (i64)s.nsamples * per_packet);
-        CHECK(rate == 44100 && channels == 2 && timed);
-        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS.) */
+        /* (In the stream's channels: a mono stream in one, as Android's decoders give it.) */
+        CHECK(rate == 44100 && channels == (s.channels > 2 ? 2 : s.channels) && timed);
+        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS; 11585 mono.) */
         CHECK(hz > 437 && hz < 443);
         CHECK(rms > rms_low && rms < rms_high);
     }
@@ -672,10 +683,12 @@ static bool xaac_same(const xaac_run *a, const xaac_run *b)
  * a flush makes the DRC decoder again in the blocks it had. Without: no DRC decoder's memory, and none allocated at the
  * start (it was 17.9 MB allocated and given back, until bea2b321b).
  */
-static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels /* 0: not checked */)
+static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels, int per_unit, double rms_low,
+                             double rms_high /* 0, 0: not a single tone */, bool narrowed /* made again once started (mg_xaac.c, narrow) */)
 {
     stream s;
     xaac_run fitted, estimate, short_first, hinted;
+    double hz = 0, rms = 0;
     if (!stream_read(&s, dir, file)) {
         say("%s: %s/%s could not be read", name, dir, file);
         CHECK(false);
@@ -692,12 +705,26 @@ static void test_xaac_stream(const char *dir, const char *file, const char *name
         "estimates), %d blocks allocated decoding, %d at the flush",
         (long long)fitted.frames, (long long)fitted.frames_after_flush, (int)fitted.rate, (int)fitted.channels, (unsigned)fitted.kb,
         (unsigned)fitted.drc_kb, (unsigned)estimate.drc_kb, fitted.blocks_decoding, fitted.blocks_flushing);
-    CHECK(fitted.frames > 0 && fitted.frames_after_flush > 0 && fitted.rate == 44100 && (!channels || fitted.channels == channels));
+    /*
+     * A frame for each unit (libxaac's first is short; a stream whose PCE is in its frames starts at its second, and made
+     * again for it, at its third), in the stream's channels: mono one, more than two mixed down to two.
+     */
+    CHECK(fitted.rate == 44100 && fitted.channels == channels);
+    CHECK(fitted.frames >= (i64)(s.nsamples - 3) * per_unit && fitted.frames <= (i64)s.nsamples * per_unit);
+    CHECK(fitted.frames_after_flush >= (i64)(s.nsamples - s.nsamples / 2 - 3) * per_unit &&
+          fitted.frames_after_flush <= (i64)(s.nsamples - s.nsamples / 2) * per_unit);
+    if (rms_high > 0) {
+        /* (The tone of 440 Hz each stream has: in the first channel, before the flush.) */
+        tone_of(fitted.pcm, fitted.frames, fitted.channels, fitted.rate, &hz, &rms);
+        say("  a tone of %.1f Hz at %.0f RMS", hz, rms);
+        CHECK(hz > 437 && hz < 443 && rms > rms_low && rms < rms_high);
+    }
     CHECK(xaac_same(&fitted, &estimate));
     CHECK(xaac_same(&fitted, &short_first));
     CHECK(xaac_same(&fitted, &hinted));
     CHECK(fitted.drc_kb == short_first.drc_kb && fitted.drc_kb == fitted.drc_kb_after_flush);
-    CHECK(fitted.blocks_decoding == 0 && fitted.blocks_flushing == 0);
+    /* (Made again once started, a decoder may need blocks its spare ones were too small for.) */
+    CHECK((narrowed || fitted.blocks_decoding == 0) && fitted.blocks_flushing == 0);
     if (drc) {
         /* (On ARM: the DRC decoder 4810 KB, 11379 as libxaac estimates; 17903 before 38ab9ea2c.) */
         CHECK(fitted.drc_kb > 0 && fitted.drc_kb + 4096 < estimate.drc_kb && fitted.drc_kb < 6144);
@@ -720,12 +747,18 @@ int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *c
     g_sink = sink;
     g_sink_user = user;
     say("libxaac's decoder in the core (xaac/mg_xaac.h) on the streams in %s", streams);
-    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2);
-    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2);
-    /* (Its channels not checked: libxaac says 2 for this mono stream, as asked to mix down to stereo, and counts the bytes of
-       one -- each frame comes out half as long, its right channel silent. So before the DRC decoder's work too.) */
-    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 0);
-    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2);
+    /*
+     * The tones: 8192 RMS in each channel of the stereo ones, 11585 in the mono one (the same tone, not made stereo at 3 dB
+     * less); xHE-AAC's as its MPEG-D DRC makes it, about 1960 (mg_codec_tests_run). Until 355198236 the mono stream came out
+     * as stereo of half its frames (libxaac asked to mix down to stereo): 11666 frames for 23332, a sample a channel.
+     */
+    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2, 2048, 1500, 2600, false);
+    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2, 1024, 6500, 10000, false);
+    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 1, 1024, 9500, 14000, false);
+    /* (And mono whose channels a PCE says: in its AudioSpecificConfig, as an MP4's, and in its frames, as ADTS's.) */
+    test_xaac_stream(streams, "aac-mono-pce.mgau", "AAC LC, mono, its PCE in its AudioSpecificConfig", false, 1, 1024, 9500, 14000, false);
+    test_xaac_stream(streams, "aac-mono-pce-adts.mgau", "AAC LC, mono, its PCE in its frames", false, 1, 1024, 9500, 14000, true);
+    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2, 1024, 0, 0, false);
     *checks += g_checks;
     return g_failed;
 }
@@ -1068,6 +1101,7 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
     test_pictures(streams, "hevc10.mgau", "H.265 Main 10");
     test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024, 6500, 10000);
     test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024, 6500, 10000);
+    test_sound(streams, "aac-mono.mgau", "AAC, mono", false, 1024, 9500, 14000);
     test_sound(streams, "mp3.mgau", "MP3, configured without its rate or channels", false, 1152, 6500, 10000);
     /*
      * xHE-AAC, which Windows' decoder does not decode: libxaac's in the core (xaac/mg_xaac.h), whatever the host. Frames of

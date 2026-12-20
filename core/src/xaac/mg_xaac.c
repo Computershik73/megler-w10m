@@ -33,6 +33,7 @@ struct mg_xaac {
     bool made;                         /* init_decoder went through: the decoder has all its memory and takes calls */
     bool dead;                         /* it could not be made again at a flush: nothing of libxaac's is left, every call fails (mg_xaac_dead) */
     WORD32 max_channels;               /* the channels it has room for: 2 (stream_room), or 0 for libxaac's default of 6 */
+    bool room_settled;                 /* made again once for the channels its stream turned out to have (widen, narrow) */
     xblocks mem;                       /* the decoder's memory */
     xblocks drc_mem;                   /* the DRC decoder's, made again with each configuration */
     xblocks spare;                     /* at a flush, the memory of the decoder before, for the new one to take (xalloc) */
@@ -93,24 +94,62 @@ static u32 asc_bits(const u8 *d, size_t n, u32 *at, u32 k)
 }
 
 /*
+ * The channels of a program_config_element (ISO/IEC 14496-3, 4.4.1.1) from bit *at on: its front, side and back elements,
+ * a CPE two and an SCE one, and its LFEs. 0 where it runs past the end.
+ */
+static u32 pce_channels(const u8 *d, size_t n, u32 *at)
+{
+    u32 elements, lfe, i, ch;
+    (void)asc_bits(d, n, at, 4 + 2 + 4); /* element_instance_tag, object_type, sampling_frequency_index */
+    elements = asc_bits(d, n, at, 4);
+    elements += asc_bits(d, n, at, 4);
+    elements += asc_bits(d, n, at, 4);
+    lfe = asc_bits(d, n, at, 2);
+    (void)asc_bits(d, n, at, 3 + 4); /* num_assoc_data_elements, num_valid_cc_elements */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 4); /* mono_mixdown_present, its element */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 4); /* stereo_mixdown_present, its element */
+    if (asc_bits(d, n, at, 1)) (void)asc_bits(d, n, at, 3); /* matrix_mixdown_idx_present, its index, pseudo_surround */
+    for (ch = lfe, i = 0; i < elements; i++) ch += asc_bits(d, n, at, 5) >> 4 ? 2 : 1; /* is_cpe, tag_select */
+    return *at <= (u32)n * 8 ? ch : 0;
+}
+
+/* The object types whose AudioSpecificConfig goes on with a GASpecificConfig (AAC's own, and AAC under SBR and PS). */
+static bool ga_specific(u32 aot)
+{
+    return (aot >= 1 && aot <= 4) || aot == 6 || aot == 7 || aot == 17 || (aot >= 19 && aot <= 23);
+}
+
+/*
  * The channels the decoder is to have room for. libxaac's default is 6, and an AAC decoder's memory is sized for 7: 20 MB,
  * most of it buffers for each channel -- and an xHE-AAC stream's DRC decoder 17.9 MB more, so that Facebook's process held
  * some 38 MB for each of its up to three decoders (0.1.0.940). Room for 2 where the stream has no more: USAC (xHE-AAC),
  * whose decoder in libxaac takes 2 channels at most (MAX_NUM_CHANNELS_USAC_LVL2), and AAC whose AudioSpecificConfig says 1
- * or 2 channels (its channelConfiguration; 0, a PCE's, says nothing). libxaac checks a stream's channels against the room
- * before it uses memory for them (IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX, and each frame's
+ * or 2 channels: its channelConfiguration, or for 0 the program_config_element that follows in its GASpecificConfig, as
+ * an MP4's has it (one not there, in the stream itself, says nothing here). libxaac checks a stream's channels against
+ * the room before it uses memory for them (IA_XHEAAC_DEC_INIT_FATAL_STREAM_CHAN_GT_MAX, and each frame's
  * IA_XHEAAC_DEC_CONFIG_NONFATAL_INVALID_MAX_CHANNEL): a stream that has more after all is made again with the default's
  * room (widen), never decoded past its memory.
  */
 static WORD32 stream_room(u32 aot, const u8 *asc, size_t n)
 {
-    u32 at = 0, sfi, cfg;
+    u32 at = 0, sfi, cfg, core = aot, ch;
     if (aot == 42) return 2;
     if (asc_bits(asc, n, &at, 5) == 31) (void)asc_bits(asc, n, &at, 6);
     sfi = asc_bits(asc, n, &at, 4);
     if (sfi == 15) (void)asc_bits(asc, n, &at, 24);
     cfg = asc_bits(asc, n, &at, 4);
-    return at <= (u32)n * 8 && (cfg == 1 || cfg == 2) ? 2 : 0;
+    if (cfg != 0) return at <= (u32)n * 8 && (cfg == 1 || cfg == 2) ? 2 : 0;
+    if (aot == 5 || aot == 29) {
+        /* (Explicit SBR or PS: the extension's sampling frequency, then the object type of the AAC under it.) */
+        if (asc_bits(asc, n, &at, 4) == 15) (void)asc_bits(asc, n, &at, 24);
+        if ((core = asc_bits(asc, n, &at, 5)) == 31) core = 32 + asc_bits(asc, n, &at, 6);
+    }
+    if (!ga_specific(core)) return 0;
+    (void)asc_bits(asc, n, &at, 1); /* frameLengthFlag */
+    if (asc_bits(asc, n, &at, 1)) (void)asc_bits(asc, n, &at, 14); /* dependsOnCoreCoder, coreCoderDelay */
+    (void)asc_bits(asc, n, &at, 1); /* extensionFlag */
+    ch = pce_channels(asc, n, &at);
+    return ch == 1 || ch == 2 ? 2 : 0;
 }
 
 /* The tests' allocation that is to fail, counted from 1 (mg_xaac_test_fail_alloc); 0 for none. And the blocks allocated so far. */
@@ -190,6 +229,7 @@ static IA_ERRORCODE dec(mg_xaac *x, WORD32 cmd, WORD32 idx, void *v) { return ix
 static IA_ERRORCODE drc(mg_xaac *x, WORD32 cmd, WORD32 idx, void *v) { return ia_drc_dec_api(x->drc, cmd, idx, v); }
 static void unmake(mg_xaac *x);
 static bool widen(mg_xaac *x, const char *why);
+static bool narrow(mg_xaac *x, const u8 *unit, size_t n);
 
 /* initXAACDecoder: the API object, the configuration before memory, the memory tables and the memory. */
 static bool init_decoder(mg_xaac *x)
@@ -203,10 +243,16 @@ static bool init_decoder(mg_xaac *x)
     if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_PRE_CONFIG_PARAMS, NULL))) return false;
     /* The stream as an MP4 has it: an AudioSpecificConfig first, then raw access units. */
     if (fatal(dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MP4FLAG, &flag))) return false;
-    /* Two channels at most: more are mixed down by the decoder. */
-    (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
-    /* And its memory for the channels the stream has, where it says (stream_room): before the memory tables are made. */
+    /*
+     * Its memory for the channels the stream has, where it says (stream_room): before the memory tables are made. And two
+     * channels at most: more are mixed down by the decoder -- asked for only where it has room for more (a stream of 1 or 2
+     * channels has the room of 2). Asked of a mono stream, libxaac says 2 channels and writes the mono samples apart by
+     * two, and counts the bytes of one: each frame came out half as long, a sample a channel, its right one silent. A
+     * mono stream gives one channel, as Android's decoders give it (C2SoftXaacDec asks for no mixing down; C2SoftAacDec
+     * says the stream's channels).
+     */
     if (x->max_channels) (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MAX_CHANNEL, &x->max_channels);
+    else (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
     if (fatal(dec(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(dec(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p))) return false;
     if (fatal(dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return false;
@@ -491,6 +537,7 @@ mg_xaac *mg_xaac_open(const u8 *asc, size_t n, const mg_xaac_drc *drc_settings)
         /* (Room for 2 where the stream had more: made again with the default's, in what it had of memory.) */
         mg_warn("xaac: the AudioSpecificConfig was not taken with room for 2 channels: the decoder made again with room for 6");
         x->max_channels = 0;
+        x->room_settled = true;
         unmake(x);
     }
     x->asc = (u8 *)mg_try_alloc(n);
@@ -499,6 +546,10 @@ mg_xaac *mg_xaac_open(const u8 *asc, size_t n, const mg_xaac_drc *drc_settings)
         x->asc_size = n;
     }
     free_list(&x->spare);
+    if (narrow(x, NULL, 0) && x->dead) {
+        mg_xaac_close(x);
+        return NULL;
+    }
     mg_info("xaac: libxaac's decoder for audio object type %u%s, %d Hz, %d channels%s; its memory %u KB (room for %d channels), the DRC decoder's %u KB",
             aot, aot == 42 ? " (xHE-AAC)" : "", x->rate, x->channels, x->drc_present ? ", with the stream's MPEG-D DRC" : "", blocks_kb(&x->mem),
             x->max_channels ? (int)x->max_channels : 6, blocks_kb(&x->drc_mem));
@@ -565,6 +616,7 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames)
             if (!x->failed++) mg_warn("xaac: the decoder has not started after %lld access units", (long long)x->units);
             return NULL;
         }
+        if (narrow(x, unit, n) && (x->dead || !x->initialized)) return NULL;
     }
     x->config_flush = true;
     memcpy(x->in, unit, n);
@@ -673,7 +725,30 @@ static bool widen(mg_xaac *x, const char *why)
 {
     mg_warn("xaac: %s with room for 2 channels: the decoder made again with room for 6", why);
     x->max_channels = 0;
+    x->room_settled = true;
     return make_again(x);
+}
+
+/*
+ * With room for 6 channels (and so asked to mix down to stereo, init_decoder) where the stream, started, turns out mono --
+ * libxaac's CHANNEL_MODE 0, one SCE --, as one whose channelConfiguration is 0 and whose PCE is in its frames, not in its
+ * AudioSpecificConfig (stream_room), as an app's ADTS stream gives it: made again with room for 2, so not asked to mix
+ * down (asked, libxaac gives a mono stream as stereo of half its frames), and started again with `unit` (none where the
+ * AudioSpecificConfig started it). Its first frame is lost so, once. A stereo one is left as it is: mixing down does
+ * nothing to it. Once a decoder, never after a widen; in the memory it had (make_again). True where it was made again:
+ * then dead, or not started where `unit` did not start it.
+ */
+static bool narrow(mg_xaac *x, const u8 *unit, size_t n)
+{
+    WORD32 mode = -1;
+    if (x->max_channels || x->room_settled || !x->initialized || !x->asc || x->object_type == 42) return false;
+    if (fatal(dec(x, IA_API_CMD_GET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_CHANNEL_MODE, &mode)) || mode != 0) return false;
+    mg_info("xaac: the stream is mono: the decoder made again with room for 2 channels, not mixing down");
+    x->max_channels = 2;
+    x->room_settled = true;
+    if (!make_again(x)) return true;
+    if (!x->initialized && unit) (void)config(x, unit, n);
+    return true;
 }
 
 void mg_xaac_flush(mg_xaac *x)

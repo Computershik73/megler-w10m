@@ -7778,6 +7778,12 @@ public class Main extends Activity {
      * - "codec-aac": csd-0 the AudioSpecificConfig, a block of PCM for each packet, 44100 Hz in two channels;
      * - "codec-aac-adts": no csd, each packet with an ADTS header, as an app that says "is-adts" feeds them;
      * - "codec-mp3": a block for each frame;
+     * - "codec-aac-mono": aac-mono.mgau, one channel: a block of 1024 frames for each packet, in one channel, as Android's
+     *   decoders give a mono stream;
+     * - "codec-aac-mono-xaac": the same packets with an AudioSpecificConfig of AAC LTP (object type 4; an LC stream's
+     *   packets are LTP's, with no prediction), which libxaac decodes in the core (the shell's decoder takes LC and HE-AAC):
+     *   one channel too, a block for each packet (libxaac's first is short), the tone's level whole. Until 355198236
+     *   libxaac said 2 channels and gave half of each frame;
      * - "codec-xhe": xHE-AAC (xhe.mgau, libxaac's own encoder made it), decoded by libxaac in the core: a block of 2048
      *   frames for each packet, and sound, not silence;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
@@ -8040,6 +8046,36 @@ public class Main extends Activity {
             codec.release();
             detail = out + " packets=" + s.samples.size();
             return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1024L * 2 * 2;
+        });
+        step("codec-aac-mono", () -> {
+            Stream s = Stream.read(getAssets(), "aac-mono.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded out = new Decoded();
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = out + " packets=" + s.samples.size();
+            return out.ended && out.blocks == s.samples.size() && out.pcm == s.samples.size() * 1024L * 2 && out.formats == 1
+                    && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100 && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 1;
+        });
+        step("codec-aac-mono-xaac", () -> {
+            Stream s = Stream.read(getAssets(), "aac-mono.mgau");
+            byte[] asc = s.csd.get(0).clone();
+            asc[0] = (byte) (4 << 3 | (asc[0] & 7));
+            s.csd.set(0, asc);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            Decoded out = new Decoded();
+            out.loudness = true;
+            feed(codec, s, 0, s.samples.size(), true, out, false);
+            codec.release();
+            detail = out + " packets=" + s.samples.size() + " rms=" + out.rms();
+            /* (The tone is half of full scale in its one channel: some 11600 RMS, its start and end with it a little less.) */
+            return out.ended && out.blocks == s.samples.size() && out.pcm > (s.samples.size() - 1) * 1024L * 2 && out.pcm <= s.samples.size() * 1024L * 2
+                    && out.formats == 1 && out.format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) == 44100
+                    && out.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 1 && out.rms() > 9000 && out.rms() < 14000;
         });
         step("codec-avc-full", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
