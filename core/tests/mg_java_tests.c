@@ -122,6 +122,7 @@
 #include "../src/mg_base.h"
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
+#include "../src/ndk/mg_audio.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/run/mg_run.h"
 #include "../src/zip/mg_zip.h"
@@ -1051,6 +1052,39 @@ static MEGLER_CB void bars_wanted(void *user, int bars)
     mg_lock_release(&g_bars_lock);
 }
 
+/* What the app asked of Windows' volume (megler_audio_host.volume, on its threads), in order: "0.600 -1;0.667 0;". Windows takes each. */
+static char g_volume_asked[256];
+static mg_lock g_volume_lock = MG_LOCK_INIT;
+
+static MEGLER_CB bool volume_asked(void *user, float level, int mute)
+{
+    size_t n;
+    (void)user;
+    mg_lock_acquire(&g_volume_lock);
+    n = strlen(g_volume_asked);
+    if (n + 16 < sizeof(g_volume_asked)) snprintf(g_volume_asked + n, sizeof(g_volume_asked) - n, "%.3f %d;", (double)level, mute);
+    mg_lock_release(&g_volume_lock);
+    return true;
+}
+
+/* Whether the app has asked that of Windows' volume by now, waited for up to `seconds`. */
+static bool wait_volume_asked(const char *asked, int seconds)
+{
+    int tries;
+    for (tries = 0; tries <= seconds * 50; tries++) {
+        bool same;
+        mg_lock_acquire(&g_volume_lock);
+        same = !strcmp(g_volume_asked, asked);
+        mg_lock_release(&g_volume_lock);
+        if (same) return true;
+        mg_sleep_ns(20000000ull);
+    }
+    mg_lock_acquire(&g_volume_lock);
+    say("  Windows' volume was asked \"%s\", not \"%s\"", g_volume_asked, asked);
+    mg_lock_release(&g_volume_lock);
+    return false;
+}
+
 /* How the app asked for the screen to be held (megler_display_host.orientation, on one of its threads), in order: ",-1,7,0". */
 static char g_orientations_heard[128];
 static mg_lock g_orientations_lock = MG_LOCK_INIT;
@@ -1940,6 +1974,9 @@ static const char *phone_apps_fixture(void)
                another process's.) */
             path = mg_sprintf("%s/defaults.ini", dir);
             if (!g_any_app) remove(path);
+            /* The data app finds the media volume an older Megler kept for every app, 5 of 15, which kept every app quiet: taken
+               out as it first reads the media volume, which is Windows' now (media_volume_changes, stream-volumes). */
+            if (g_data_app) mg_file_write_all(path, "volume_music=5\n", 15);
             free(path);
         }
         /* Which APK that is, as the shell writes it beside the description (PhoneAppsList.cpp): the file is where the data
@@ -2087,6 +2124,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.keyboard.show = keyboard_show;
     cfg.keyboard.hide = keyboard_hide;
     cfg.bars.wanted = bars_wanted;
+    cfg.audio.volume = volume_asked;
     g_bars_heard[0] = 0;
     cfg.display.orientation = display_orientation;
     g_orientations_heard[0] = 0;
@@ -5235,6 +5273,74 @@ static void audio_output_changes(void)
 }
 
 /*
+ * Windows' volume, which is Android's media volume, moved under the app as the shell moves it (megler_set_media_volume;
+ * android.media.AudioManager). The app has, from volume-ready on, a receiver of VOLUME_CHANGED_ACTION and
+ * STREAM_MUTE_CHANGED_ACTION and a local media session's controller, and its media volume is its own, 15 (the stream-volumes
+ * step's). Then:
+ *   - Windows' volume at 0.4, which an app may set: the app hears 6 for each of the three media streams (music, speech,
+ *     accessibility), told the stream whose volume they are (alias 3), its controller hears 6/15; it sets 9 itself, which
+ *     goes to Windows (0.600, the mute as it is) and is heard as 9;
+ *   - Windows' word of that (0.6): no news;
+ *   - Windows muted: the app hears its media streams muted and reads 0; it steps the volume up, which goes to Windows (10 of
+ *     15, unmuted) and is heard as 10, unmuted;
+ *   - Windows' volume at 0.8, which an app may not set (a phone's): 12 heard; the app sets 5, which stays the app's own --
+ *     Windows is not asked -- and its mixer plays the media streams that much quieter than Windows has them (5 under 12 on
+ *     its 48 dB curve), not quieter twice;
+ *   - Windows' volume at 0.94: Windows' move ends the app's own lowering, 14 heard and the mixer's gain 1 again;
+ *   - not followed any more: the app's own, its highest, 15.
+ * Each broadcast and callback on the main thread. And the media volume an older Megler kept for every app, which the run
+ * began with in the store (phone_apps_fixture), was taken out as the app first read it, and said.
+ */
+static void media_volume_changes(void)
+{
+    int at = -1;
+    float gain;
+    CHECK(wait_line("I/DataTest: volume-ready now=15 fixed=false", 0, 30) >= 0);
+    at = find_line("I/DataTest: volume-ready ", 0);
+
+    megler_set_media_volume(0.4f, false, true);
+    expect_line("I/DataTest: volume-changed stream=3 value=6 prev=15 alias=3 now=6", &at, 30);
+    CHECK(wait_line("I/DataTest: volume-changed stream=9 value=6 prev=15 alias=3", 0, 30) >= 0 &&
+          wait_line("I/DataTest: volume-changed stream=10 value=6 prev=15 alias=3", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: volume-info 6/15", 0, 30) >= 0);
+    expect_line("I/DataTest: volume-set 9 now=9", &at, 30);
+    CHECK(wait_volume_asked("0.600 -1;", 30));
+    expect_line("I/DataTest: volume-changed stream=3 value=9 prev=6 alias=3 now=9", &at, 30);
+    CHECK(wait_line("I/DataTest: volume-info 9/15", 0, 30) >= 0);
+
+    megler_set_media_volume(0.6f, false, true);
+    megler_set_media_volume(0.6f, true, true);
+    expect_line("I/DataTest: volume-muted stream=3 muted=true now=0", &at, 30);
+    expect_line("I/DataTest: volume-raised now=10 muted=false", &at, 30);
+    CHECK(wait_volume_asked("0.600 -1;0.667 0;", 30));
+    CHECK(wait_line("I/DataTest: volume-muted stream=3 muted=false now=10", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: volume-changed stream=3 value=10 prev=9 alias=3 now=10", 0, 30) >= 0);
+
+    megler_set_media_volume(0.8f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=12 prev=10 alias=3", &at, 30);
+    expect_line("I/DataTest: volume-set 5 now=5", &at, 30);
+    expect_line("I/DataTest: volume-changed stream=3 value=5 prev=12 alias=3 now=5", &at, 30);
+    gain = mg_audio_stream_gain_of(3);
+    say("  the music stream's gain in the app's mixer, 5 under Windows' 12: %.4f", (double)gain);
+    CHECK(gain > 0.07f && gain < 0.08f && mg_audio_stream_gain_of(9) == gain);
+
+    megler_set_media_volume(0.94f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=14 prev=5 alias=3 now=14", &at, 30);
+    CHECK(mg_audio_stream_gain_of(3) == 1.0f);
+
+    megler_set_media_volume(-1.0f, false, false);
+    expect_line("I/DataTest: volume-changed stream=3 value=15 prev=14 alias=3 now=15", &at, 30);
+
+    /* A moment for anything told twice to come, then each count. */
+    mg_sleep_ns(1000000000ull);
+    CHECK(count_lines("I/DataTest: volume-changed stream=3 ") == 7 && count_lines("I/DataTest: volume-muted stream=3 ") == 2 &&
+          count_lines("I/DataTest: volume-set ") == 2 && count_lines("I/DataTest: volume-raised ") == 1);
+    CHECK(wait_volume_asked("0.600 -1;0.667 0;", 0));
+    CHECK(count_lines("OFF THE MAIN THREAD") == 0);
+    CHECK(find_line("stream 3 (volume_music) was kept at 5 of 15 for every app by an older Megler", 0) >= 0);
+}
+
+/*
  * The phone's bars, as the shell has them. Said to cover 60 pixels at the top and 90 at the bottom (megler_set_insets), they
  * keep the app's content off them: its decor moves it down by 60 and shortens it by 150. Then the app hides and shows them
  * -- the status bar by its window's WindowInsetsController, both by its decor's system UI flags -- and the shell is asked
@@ -6375,6 +6481,7 @@ static int run_data(void)
     phone_events();
     network_changes();
     audio_output_changes();
+    media_volume_changes();
     bars_and_insets();
     media_session_keys();
     system_requests();

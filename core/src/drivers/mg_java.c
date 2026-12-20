@@ -157,6 +157,8 @@ static struct {
     /* The sound's output as the app was last told of it (at the start: as it was then), and the core's count of its changes then. */
     mg_audio_output audio_output;
     u32 audio_output_changes;
+    /* Windows' volume as the app was last told of it (Native.mediaVolume at its start, then media_volume_news). */
+    u32 media_volume_changes;
     /* The surface's change (mg_surface.seq) the app was last told of, by an EV_SURFACE event; and the orientation it last asked the shell for (-2: none yet). */
     u32 surface_seq;
     volatile i32 orientation;
@@ -967,6 +969,22 @@ static void audio_output_news(void)
 }
 
 /*
+ * Windows' volume has changed since the app was last told (megler_set_media_volume, from a thread of the shell's; this is the
+ * app's main thread): the phone's volume keys, Windows' own slider, or another app that set it. android.media.AudioManager
+ * reads it again (Native.mediaVolume) and tells the app as Android's audio service does: VOLUME_CHANGED_ACTION for each media
+ * stream whose volume moved, its media sessions' controllers.
+ */
+static void media_volume_news(void)
+{
+    J.media_volume_changes = mg_media_volume_changes();
+    if (!mg_dvm_call_static("android/media/AudioManager", "meglerWindowsVolume", "()V", NULL, NULL)) {
+        mg_note_once("java: Windows' volume changed and the app was not told: %s",
+                     mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "AudioManager.meglerWindowsVolume did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
+/*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
  * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
  */
@@ -1037,6 +1055,7 @@ N(Native_pollInput)
     if (mg_battery_changes() != J.battery_changes) battery_news();
     if (mg_network_changes() != J.network_changes) network_news();
     if (mg_audio_output_changes() != J.audio_output_changes) audio_output_news();
+    if (mg_media_volume_changes() != J.media_volume_changes) media_volume_news();
     surface_news();
     requested_activity();
     /*
@@ -1155,6 +1174,34 @@ N(Native_audioRoute)
                                         : route == MEGLER_AUDIO_ROUTE_SPEAKER ? "goes to the loudspeaker, for a call on speaker"
                                                                               : "goes where it always does");
     if (h->route) h->route(h->user, route);
+}
+
+/* mediaVolume(): Windows' volume as the core has it now (mg_media_volume_read): {followed 1 or 0, level 0 to 1, muted 1 or 0,
+   settable 1 or 0} (android.media.AudioManager). */
+N(Native_mediaVolume)
+{
+    mg_media_volume v;
+    mg_jobj *a = mg_dvm_new_array("[F", 4);
+    mg_media_volume_read(&v);
+    if (a) {
+        float *f = (float *)a->u.arr.data;
+        f[0] = v.followed ? 1.0f : 0.0f;
+        f[1] = v.level;
+        f[2] = v.muted ? 1.0f : 0.0f;
+        f[3] = v.settable ? 1.0f : 0.0f;
+    }
+    c->ret.l = a;
+}
+
+/* setMediaVolume(level, mute): an app set Android's media volume, which is Windows' (megler_audio_host.volume); whether Windows took it. */
+N(Native_setMediaVolume)
+{
+    const megler_audio_host *h = &J.config->audio;
+    float level = c->args[0].f;
+    int mute = c->args[1].i;
+    if (!(level >= 0)) level = 0;
+    if (level > 1) level = 1;
+    c->ret.z = h->volume ? h->volume(h->user, level, mute < 0 ? -1 : mute ? 1 : 0) : false;
 }
 
 /* micRead(short[] buffer, offset, count, blocking): samples heard, into the buffer; how many. */
@@ -2270,6 +2317,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "speechSynthesize", NULL, Native_speechSynthesize },
     { "megler/Native", "speechStop", NULL, Native_speechStop },
     { "megler/Native", "audioRoute", NULL, Native_audioRoute },
+    { "megler/Native", "mediaVolume", NULL, Native_mediaVolume },
+    { "megler/Native", "setMediaVolume", NULL, Native_setMediaVolume },
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
@@ -4802,6 +4851,8 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     /* And the sound's output (audio_output_news). */
     J.audio_output_changes = mg_audio_output_changes();
     mg_audio_output_read(&J.audio_output);
+    /* And Windows' volume (media_volume_news): the app reads it as it is when it first asks (Native.mediaVolume). */
+    J.media_volume_changes = mg_media_volume_changes();
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);

@@ -52,6 +52,12 @@
     /** Where the app's sound is to go, as its AudioManager has it: 0 as ever, 1 the earpiece, 2 the loudspeaker, for a
      *  call (megler_audio_host.route, core/src/drivers/mg_java.c). */
     public static native void audioRoute(int route);
+    /** Windows' volume, which is Android's media volume, as the shell said it (megler_set_media_volume, mg_media_volume_read):
+     *  {followed 1 or 0, where it stands 0 to 1, muted 1 or 0, settable 1 or 0} (android.media.AudioManager). */
+    public static native float[] mediaVolume();
+    /** An app set the media volume: Windows' volume to `level` (0 to 1), `mute` 1 muted, 0 unmuted, -1 as it is
+     *  (megler_audio_host.volume); whether Windows took it. */
+    public static native boolean setMediaVolume(float level, int mute);
     /** The battery's kind as Android names it, "Li-ion". */
     public static native String batteryTechnology();
     /**
