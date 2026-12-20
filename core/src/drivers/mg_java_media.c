@@ -687,6 +687,23 @@ void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
     *out = l;
 }
 
+int mg_mcodec_gpu_decodes(int kind)
+{
+    static volatile i32 said[3];
+    megler_codec_limits l;
+    int answer;
+    if (kind != MEGLER_CODEC_H264 && kind != MEGLER_CODEC_H265) return -1;
+    memset(&l, 0, sizeof(l));
+    /* (The shell's answer, asked once for each kind and kept there: on a phone, whether its graphics processor has DXVA's
+       decoder profile for it, app/Megler/player/CodecHost.cpp, probeDecoder.) */
+    answer = !g_host.limits || !g_host.limits(g_host.user, kind, &l) ? -1 : l.hardware ? 1 : 0;
+    if (!mg_atomic_xchg(&said[kind], 1))
+        mg_info("media: the phone decodes %s on its graphics processor: %s", kind_name(kind),
+                answer > 0 ? "yes" : answer == 0 ? "no (the shell's decoder of it is software alone: no DXVA decoder of it, or the shell's flag codec-no-gpu)"
+                                                 : "the shell cannot say");
+    return answer;
+}
+
 mg_mcodec *mg_mcodec_create(const char *mime)
 {
     int kind = kind_of(mime);
@@ -1067,6 +1084,22 @@ static i64 bitmap_of(mg_jobj *bitmap)
     return v.j;
 }
 
+/* A decoder's frames put on the screen (renderFrame, showFrame) over 10 s, said while they come: a Java app's video frame rate. */
+static volatile i32 g_shown_frames;
+static u64 g_shown_since_ns;
+
+static void shown_count(void)
+{
+    u64 now = mg_time_monotonic_ns();
+    mg_atomic_add(&g_shown_frames, 1);
+    if (!g_shown_since_ns) g_shown_since_ns = now;
+    if (now - g_shown_since_ns >= 10000000000ull) {
+        i32 n = mg_atomic_xchg(&g_shown_frames, 0);
+        mg_info("media codec: 10 s: %d frames put on the screen, %.1f a second", n, n * 1e9 / (double)(now - g_shown_since_ns));
+        g_shown_since_ns = now;
+    }
+}
+
 /* renderFrame(long frame, Bitmap dst): the frame's picture into a Bitmap of its size */
 N(Media_renderFrame)
 {
@@ -1077,12 +1110,17 @@ N(Media_renderFrame)
     if (!mg_mcodec_render(mg_mcodec_frame_picture((mg_mframe *)(mg_addr)c->args[0].j), b.pixels, b.width, b.height, b.stride)) return;
     mg_java_gfx_bitmap_changed(bm);
     c->ret.j = 1;
+    shown_count();
 }
 
 /* showFrame(long frame, int texture): a picture on the graphics processor made the newest frame of a TextureView's texture
    (SurfaceTexture.meglerGpuId), drawn from there: 1, for the view to draw; 2, shown already under the views, the view not to
    be drawn again; 0 where it is not on it or cannot be shown so (renderFrame then). */
-N(Media_showFrame) { c->ret.i = mg_mcodec_frame_show((mg_mframe *)(mg_addr)c->args[0].j, c->args[1].i); }
+N(Media_showFrame)
+{
+    c->ret.i = mg_mcodec_frame_show((mg_mframe *)(mg_addr)c->args[0].j, c->args[1].i);
+    if (c->ret.i) shown_count();
+}
 
 N(Media_freeFrame) { mg_mcodec_free_frame((mg_mframe *)(mg_addr)c->args[0].j); }
 N(Media_flush) { mg_mcodec_flush(CODEC); }

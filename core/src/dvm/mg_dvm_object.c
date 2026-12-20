@@ -822,6 +822,78 @@ void mg_dvm_interned_release(void)
     mg_dvm_unlock();
 }
 
+/*
+ * String constants given to the app's code as others (mg_dvm_string_swap_add: the flag string-swap-<old>=<new>, a
+ * compatibility profile's). TikTok Lite sends "x-tt-lite-enable-h265: 1" with every request, a constant of its own code, and
+ * its server then sends H.265 to the phones it lists for hardware decoding; a phone whose graphics processor decodes none
+ * gets H.264 without that header. Exactly the old text, in the app's own DEX files only: the boot class path and the
+ * framework keep theirs.
+ */
+static struct {
+    char from[96], to[96], why[128];
+    volatile i32 said;
+} g_swaps[4];
+static volatile i32 g_nswaps;
+
+static bool swap_text_ok(const char *s, size_t n)
+{
+    size_t i;
+    if (!n || n >= sizeof(g_swaps[0].from)) return false;
+    for (i = 0; i < n; i++)
+        if ((u8)s[i] < 0x20 || (u8)s[i] > 0x7E) return false;
+    return true;
+}
+
+bool mg_dvm_string_swap_add(const char *from_to, const char *why)
+{
+    const char *eq = from_to ? strchr(from_to, '=') : NULL;
+    size_t n, i;
+    int k = g_nswaps;
+    if (!eq || !swap_text_ok(from_to, (size_t)(eq - from_to)) || !swap_text_ok(eq + 1, strlen(eq + 1))) {
+        mg_warn("strings: \"%s\" (%s) is not <old>=<new> of printable ASCII, each under 96 characters: no string is given as another", from_to ? from_to : "",
+                why ? why : "");
+        return false;
+    }
+    n = (size_t)(eq - from_to);
+    for (i = 0; i < (size_t)k; i++)
+        if (strlen(g_swaps[i].from) == n && !memcmp(g_swaps[i].from, from_to, n)) return !strcmp(g_swaps[i].to, eq + 1);
+    if (k == (int)MG_COUNT(g_swaps)) {
+        mg_warn("strings: %s: no more than %d strings are given as others", why ? why : from_to, (int)MG_COUNT(g_swaps));
+        return false;
+    }
+    memcpy(g_swaps[k].from, from_to, n);
+    g_swaps[k].from[n] = 0;
+    mg_strlcpy(g_swaps[k].to, eq + 1, sizeof(g_swaps[k].to));
+    mg_strlcpy(g_swaps[k].why, why ? why : "", sizeof(g_swaps[k].why));
+    mg_atomic_xchg(&g_nswaps, k + 1);
+    mg_info("strings: the app's string constant \"%s\" is to be given to its code as \"%s\" (%s)", g_swaps[k].from, g_swaps[k].to, g_swaps[k].why);
+    return true;
+}
+
+bool mg_dvm_string_swap_at(int i, const char **from, const char **to, const char **why)
+{
+    if (i < 0 || i >= g_nswaps) return false;
+    if (from) *from = g_swaps[i].from;
+    if (to) *to = g_swaps[i].to;
+    if (why) *why = g_swaps[i].why;
+    return true;
+}
+
+/* The text the app's code is given for a constant of `d` that is `p` (modified UTF-8, `len16` units), its length in *len16. */
+static const u8 *swapped_string(const mg_dvm_dex *d, const u8 *p, u32 *len16)
+{
+    int i;
+    if (!d->app) return p;
+    for (i = 0; i < g_nswaps; i++)
+        if (*len16 == (u32)strlen(g_swaps[i].from) && !strcmp((const char *)p, g_swaps[i].from)) {
+            if (!mg_atomic_xchg(&g_swaps[i].said, 1))
+                mg_info("strings: a string %s names was given as \"%s\": \"%s\" of %s (said once)", g_swaps[i].why, g_swaps[i].to, g_swaps[i].from, d->name);
+            *len16 = (u32)strlen(g_swaps[i].to);
+            return (const u8 *)g_swaps[i].to;
+        }
+    return p;
+}
+
 mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
 {
     mg_jobj *s;
@@ -835,6 +907,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = mg_dvm_cached_string(d, idx);
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
+    if (g_nswaps) p = swapped_string(d, p, &len16);
     /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
     s = alloc_string_in(NULL, (i32)len16, true);
     if (!s) return NULL;

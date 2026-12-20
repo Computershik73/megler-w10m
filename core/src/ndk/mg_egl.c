@@ -4203,11 +4203,53 @@ static void angle_uniforms_way_said(void)
     mg_info("egl: ANGLE's uniforms: %s", way);
 }
 
+/*
+ * Swaps of window surfaces over 10 s, said for each window while they come: a video player drawing its frames with GL into
+ * a TextureView's or SurfaceView's window shows its frame rate on the screen here (TikTok Lite's own player). At most 6
+ * windows a time.
+ */
+static mg_lock g_swaps_lock = MG_LOCK_INIT;
+static struct { const void *window; int w, h; i32 n; } g_swaps[6];
+static u64 g_swaps_since_ns;
+
+static void swaps_count(const surface *w)
+{
+    u64 now = mg_time_monotonic_ns();
+    int i, free_at = -1;
+    mg_lock_acquire(&g_swaps_lock);
+    for (i = 0; i < 6; i++) {
+        if (g_swaps[i].window == w->window) break;
+        if (!g_swaps[i].window && free_at < 0) free_at = i;
+    }
+    if (i == 6 && free_at >= 0) i = free_at, g_swaps[i].window = w->window, g_swaps[i].n = 0;
+    if (i < 6) g_swaps[i].n++, g_swaps[i].w = w->width, g_swaps[i].h = w->height;
+    if (!g_swaps_since_ns) g_swaps_since_ns = now;
+    if (now - g_swaps_since_ns >= 10000000000ull) {
+        char line[400];
+        size_t k = 0;
+        double secs = (double)(now - g_swaps_since_ns) / 1e9;
+        for (i = 0; i < 6; i++) {
+            if (!g_swaps[i].window) continue;
+            if (g_swaps[i].n && k < sizeof(line) - 60)
+                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_swaps[i].w, g_swaps[i].h, g_swaps[i].n / secs);
+            if (!g_swaps[i].n) g_swaps[i].window = NULL;
+            g_swaps[i].n = 0;
+        }
+        line[k] = 0;
+        g_swaps_since_ns = now;
+        mg_lock_release(&g_swaps_lock);
+        if (k) mg_info("egl: window swaps 10 s: %s", line);
+        return;
+    }
+    mg_lock_release(&g_swaps_lock);
+}
+
 static EGLBoolean window_swap(EGLDisplay d, surface *w)
 {
     EGLSurface before, after;
     bool shown;
     angle_uniforms_way_said();
+    swaps_count(w);
     if (mg_egl_angle_lost()) {
         g_error = EGL_CONTEXT_LOST;
         return 0;

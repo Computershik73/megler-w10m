@@ -164,6 +164,27 @@ public class Main extends Activity {
         return s;
     }
 
+    // String constants that Megler's flags string-swap-megler-swap-before=megler-swap-after and
+    // string-swap-megler-swap-late=megler-swap-later may give as others (mg_java_tests.c, run_jit, says which it expects).
+    static String swapConst() {
+        return "megler-swap-before";
+    }
+
+    // (Not the constant's length: d8 folds "...".length() into a number as it builds the DEX file, and a string given as
+    // another of another length would not have it. The characters are read from the object the code is given.)
+    static int swapLoop(int n) {
+        int s = 0;
+        for (int i = 0; i < n; i++) s += "megler-swap-before".charAt(i % 17) * (i & 7);
+        return s;
+    }
+
+    // Hot before its constant is first taken: the JIT compiles it with the string not resolved yet.
+    static String swapLate(int n, boolean give) {
+        int s = 0;
+        for (int i = 0; i < n; i++) s += mix(s + i);
+        return give ? "megler-swap-late" : (s == 42 ? "x" : null);
+    }
+
     // ---------------------------------------------------------------- the steps
 
     @Override
@@ -325,6 +346,30 @@ public class Main extends Activity {
             // Compiled by the JIT along the way (the first round interpreted, later ones much faster), or ahead of time
             // (Megler's dex2oat at the app's first start: the first round as fast as the rest already).
             return best * 2 < first || first < best * 3;
+        });
+        step("swap", () -> {
+            // The same answer from the first call (interpreted, or compiled ahead of time) as from the JIT's code later; the
+            // same text built at run time never given as another; Build as the app's profile says (logged for run_jit).
+            Log.i(T, "build: " + android.os.Build.MODEL + " " + android.os.Build.VERSION.SDK_INT + " " + android.os.Build.MANUFACTURER);
+            String first = swapConst();
+            int loop = swapLoop(20000);
+            int expected = 0;
+            for (int i = 0; i < 20000; i++) expected += first.charAt(i % 17) * (i & 7);
+            for (int r = 0; r < 30; r++) {
+                int again = swapLoop(20000);
+                if (swapConst() != first || again != expected) {
+                    detail = "round " + r + " differs: " + swapConst() + " " + first + " " + again + " " + expected;
+                    return false;
+                }
+                swapLate(20000, false);
+                pause();
+            }
+            String late = swapLate(10, true);
+            String built = new StringBuilder("megler-swap-").append("before").toString();
+            Log.i(T, "swap: " + first + " " + late + " " + loop + " " + expected);
+            // (Compared by parts: a whole constant of this code may be one given as another.)
+            if (built.length() != 18 || !built.startsWith("megler-swap") || !built.endsWith("-before")) { detail = "built " + built; return false; }
+            return loop == expected && first == first.intern() && late == late.intern();
         });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
         runOnUiThread(this::finish);

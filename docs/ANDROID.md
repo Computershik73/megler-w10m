@@ -236,6 +236,16 @@ setting, "own setting for this app", and a setting without it follows the global
 The flags the shell writes are listed in `flags/.profile`, so that a later profile takes them away and leaves the ones
 put there by hand.
 
+Under these, on every platform, the core has compatibility profiles of its own (`drivers/mg_java_compat.c`): what a known
+app is told where the phone needs it, said once in the log ("compat: ..."), the user's profile over it, the flag
+`no-compat-profile` keeping every one off. TikTok Lite (`com.zhiliaoapp.musically.go`) on a phone whose graphics
+processor decodes no H.265 (`mg_mcodec_gpu_decodes`: the shell's codec limits, on Windows a DXVA decoder profile; a Lumia
+650, not an HP Elite x3) is told of a Redmi Note 7S on API 31, and its request header `x-tt-lite-enable-h265` is given
+as `x-tt-lite-enable-h26x` -- the flag `string-swap-<old>=<new>`'s way, a string constant of the app's own DEX files
+given to its code as another, in Megler's runtime and in ART's class linker (`tools/android9-art/patch-art.py`,
+"swaphelpers", "stringbss"), the APK untouched: its server then sends H.264, which Megler's MediaCodec decodes on the
+graphics processor.
+
 ## Building
 
 ```bash

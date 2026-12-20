@@ -97,6 +97,23 @@ bool mg_mcodec_supported(const char *mime);
 /* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
    1088 at 30 where the shell cannot say. */
 void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
+/*
+ * Whether the phone decodes MEGLER_CODEC_H264 or _H265 on its graphics processor, by the shell's limits (their `hardware`:
+ * on Windows, a DXVA decoder profile of that kind): 1 yes, 0 no, -1 where the shell cannot say (no limits from it). Said
+ * once in the log ("media: the phone decodes H.265 on its graphics processor: no"). After mg_java_media_set_host.
+ */
+int mg_mcodec_gpu_decodes(int kind);
+/*
+ * Compatibility profiles (mg_java_compat.c): what Megler tells a known app of its own accord on a phone where it needs it
+ * (TikTok Lite where no H.265 is decoded on the graphics processor). Decided for the app's package before its runtime
+ * starts, after mg_java_media_set_host and the flags string-swap- (its string swaps follow theirs); said in the log; off
+ * with the flag no-compat-profile. Then the name of the one applied (NULL: none), its API level (0: none) and its system
+ * properties, the user's props.txt to go over them.
+ */
+void mg_java_compat_decide(const char *package);
+const char *mg_java_compat_name(void);
+int mg_java_compat_sdk(void);
+void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
 /* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,

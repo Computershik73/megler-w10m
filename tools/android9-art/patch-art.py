@@ -228,6 +228,123 @@ patch('runtime/class_linker.cc', [
 ''', 'before'),
 ])
 
+# A string constant of the app's DEX files given to its code as another: Megler's flag string-swap-<old>=<new>, or a
+# compatibility profile's (core/src/dvm/mg_dvm_object.c, mg_dvm_string_swap_add; core/src/drivers/mg_java_compat.c), as
+# Megler's runtime does in mg_dvm_const_string. Megler tells them before the runtime is made (MeglerStringSwapAdd,
+# core/src/artvm/mg_artvm.c) and is told the first time each is given (MeglerStringSwapped), for its log.
+#   - "swaphelpers", "swapresolve", "swaplookup": where the class linker makes a DEX file's string an object
+#     (ResolveString, LookupString), the one way every kind of code takes a string constant: the interpreter's
+#     const-string, compiled code's .bss entry and its
+#     runtime call (ResolveStringFromCode), the JIT's lookup as it compiles (HSharpening: the object it finds is the one it
+#     puts in its code). Exactly the old text, of printable ASCII; only in DEX files that are not the system's (/system/:
+#     the boot class path, the framework, the platform's libraries, Google Play services); never inside dex2oat.
+#   - "stringbss": dex2oat compiling an app's DEX file (not /system/'s) takes even the boot image's strings through the
+#     oat's .bss, resolved at run time by the class linker, not straight from the boot image's intern table (Android 9's
+#     kBootImageInternTable). So the code compiled ahead of time holds none of the app's strings, the swap reaches it, and
+#     the oat is the same with the flag or without (and is not compiled again when it changes). Each boot image string the
+#     app's code uses costs a slot of its .bss and one lookup at its first use. (An oat compiled before this patch keeps
+#     its boot image strings: only a constant that is also one of the boot image's own would not be given there.)
+STRING_SWAP = r'''// MEGLER: swaphelpers (tools/android9-art/patch-art.py)
+namespace {
+struct MeglerStringSwap {
+  char from[96];
+  char to[96];
+  uint32_t from_length;
+  uint32_t to_length;
+  std::atomic<int> said;
+};
+MeglerStringSwap g_megler_string_swaps[4];
+std::atomic<int> g_megler_string_swap_count(0);
+
+bool MeglerSwapTextOk(const char* s, size_t n) {
+  if (n == 0 || n >= sizeof(g_megler_string_swaps[0].from)) {
+    return false;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (static_cast<unsigned char>(s[i]) < 0x20 || static_cast<unsigned char>(s[i]) > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+extern "C" {
+// Called the first time each swap is given, with its index (MeglerStringSwapAdd's answer) and the DEX file's location.
+__attribute__((visibility("default"))) void (*MeglerStringSwapped)(int index, const char* location) = nullptr;
+
+// Before the runtime is made: `from` (exactly) given as `to`, both printable ASCII under 96 characters. Its index, or -1.
+__attribute__((visibility("default"))) int MeglerStringSwapAdd(const char* from, const char* to) {
+  int n = g_megler_string_swap_count.load(std::memory_order_relaxed);
+  size_t from_length = strlen(from);
+  size_t to_length = strlen(to);
+  if (n >= 4 || !MeglerSwapTextOk(from, from_length) || !MeglerSwapTextOk(to, to_length)) {
+    return -1;
+  }
+  memcpy(g_megler_string_swaps[n].from, from, from_length + 1);
+  memcpy(g_megler_string_swaps[n].to, to, to_length + 1);
+  g_megler_string_swaps[n].from_length = static_cast<uint32_t>(from_length);
+  g_megler_string_swaps[n].to_length = static_cast<uint32_t>(to_length);
+  g_megler_string_swaps[n].said.store(0, std::memory_order_relaxed);
+  g_megler_string_swap_count.store(n + 1, std::memory_order_release);
+  return n;
+}
+}
+
+// The text the code of `dex_file` is given for its string `*utf8` (modified UTF-8, `*utf16_length` units).
+static void MeglerSwapString(const DexFile& dex_file, const char** utf8, uint32_t* utf16_length) {
+  const int n = g_megler_string_swap_count.load(std::memory_order_acquire);
+  if (LIKELY(n == 0)) {
+    return;
+  }
+  for (int i = 0; i < n; ++i) {
+    MeglerStringSwap& s = g_megler_string_swaps[i];
+    // (Of ASCII alone, its units are its bytes: the same length and the same bytes are the same string.)
+    if (*utf16_length != s.from_length || strcmp(*utf8, s.from) != 0) {
+      continue;
+    }
+    if (Runtime::Current()->IsAotCompiler() || dex_file.GetLocation().compare(0, 8, "/system/") == 0) {
+      return;
+    }
+    if (s.said.exchange(1) == 0) {
+      if (MeglerStringSwapped != nullptr) {
+        MeglerStringSwapped(i, dex_file.GetLocation().c_str());
+      } else {
+        LOG(INFO) << "Megler: the string constant \"" << s.from << "\" of " << dex_file.GetLocation() << " given as \""
+                  << s.to << "\"";
+      }
+    }
+    *utf8 = s.to;
+    *utf16_length = s.to_length;
+    return;
+  }
+}
+
+'''
+
+patch('runtime/class_linker.cc', [
+    ('swapincludes', '#include <algorithm>\n', '#include <atomic>  // MEGLER: swapincludes\n#include <cstring>\n', 'before'),
+    ('swaphelpers', '''ObjPtr<mirror::String> ClassLinker::ResolveString(dex::StringIndex string_idx,
+                                                  Handle<mirror::DexCache> dex_cache) {''', STRING_SWAP, 'before'),
+    ('swapresolve', '''  ObjPtr<mirror::String> string = intern_table_->InternStrong(utf16_length, utf8_data);
+''', '''  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swapresolve
+''', 'before'),
+    ('swaplookup', '''  ObjPtr<mirror::String> string =
+      intern_table_->LookupStrong(Thread::Current(), utf16_length, utf8_data);
+''', '''  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swaplookup
+''', 'before'),
+])
+
+patch('compiler/optimizing/sharpening.cc', [
+    ('stringbss', '''      // AOT app compilation. Try to lookup the string without allocating if not found.
+      string = class_linker->LookupString(string_index, dex_cache.Get());
+      if (string != nullptr && runtime->GetHeap()->ObjectIsInBootImageSpace(string)) {''', '''      // AOT app compilation. Try to lookup the string without allocating if not found.
+      string = class_linker->LookupString(string_index, dex_cache.Get());
+      // MEGLER: stringbss -- an app's DEX file takes even the boot image's strings through its .bss (patch-art.py).
+      if (string != nullptr && runtime->GetHeap()->ObjectIsInBootImageSpace(string) &&
+          dex_file.GetLocation().compare(0, 8, "/system/") == 0) {''', 'replace'),
+])
+
 patch('runtime/native/java_lang_Class.cc', [
     ('apploader', 'static jclass Class_classForName(JNIEnv* env, jclass, jstring javaName, jboolean initialize,', APP_LOADER, 'before'),
     ('forname', FIND, FORNAME, 'replace'),
