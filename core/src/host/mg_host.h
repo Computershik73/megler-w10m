@@ -585,6 +585,25 @@ MG_HOSTAPI void mg_thread_stack_bounds(void **lo, void **hi);
  */
 MG_HOSTAPI void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi);
 /*
+ * A stack of the core's own that the calling thread runs on from now on (the threads' stacks' region, mg_base.c), told to
+ * the host as the thread's stack: [lo, hi), `limit` its lowest address in use (the pages below it end it). On Windows the
+ * TEB's three words of it, StackBase, StackLimit and DeallocationStack, as a fiber's switch tells them: Windows' own code
+ * goes by them -- the kernel's growth of a stack at its guard page and its STATUS_STACK_OVERFLOW there, the exception
+ * dispatcher's and the unwinder's checks of frames, GetCurrentThreadStackLimits (mg_thread_stack_bounds) -- and the
+ * system frees the stack DeallocationStack says as the thread ends, so the thread is told its own back
+ * (mg_thread_stack_untell, from `was`) before it ends. Elsewhere what mg_thread_stack_bounds says. mg_thread_stack_can_tell:
+ * whether the host can, on Windows the TEB's words found where they are written (checked once against what Windows says of
+ * the calling thread's stack, as arm/mg_stubs.c checks them); false on Darwin. Told while the thread is on a stack whose
+ * pages are committed (its own, or the new one), never on one that grows: a fault in a page of a stack not told would not
+ * be taken for its growth.
+ */
+typedef struct mg_stack_told {
+    void *lo, *limit, *hi;
+} mg_stack_told;
+MG_HOSTAPI bool mg_thread_stack_can_tell(void);
+MG_HOSTAPI void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was);
+MG_HOSTAPI void mg_thread_stack_untell(const mg_stack_told *was);
+/*
  * Makes all of the calling thread's stack usable at once, for a thread about
  * to run Android code. Windows hands a stack out a page at a time, to code
  * that feels its way down (every frame bigger than a page probes each page

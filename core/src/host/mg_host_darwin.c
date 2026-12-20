@@ -1231,6 +1231,17 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     if (was_hi) *was_hi = NULL;
 }
 
+/* No stack of the core's is told here (mg_host.h): a thread runs on its own. */
+bool mg_thread_stack_can_tell(void) { return false; }
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    (void)lo;
+    (void)limit;
+    (void)hi;
+    if (was) was->lo = was->limit = was->hi = NULL;
+}
+void mg_thread_stack_untell(const mg_stack_told *was) { (void)was; }
+
 void mg_thread_stack_bounds(void **lo, void **hi)
 {
     /* pthread_get_stackaddr_np says the top: stacks grow down. */
