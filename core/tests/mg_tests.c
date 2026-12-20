@@ -9412,6 +9412,31 @@ static void test_xaac_flush_short_of_memory(void)
     mg_java_media_set_host(NULL);
 }
 
+/*
+ * libxaac's decoder with the room its stream needs (xaac/mg_xaac.c, stream_room): AAC whose configuration says two channels
+ * has room for two, 5.1 libxaac's default room for six. The stereo one widened, as for a stream with more channels after
+ * all, holds at least what the 5.1 one does, and goes on: flushed and closed. Widened once, there is nothing to widen.
+ */
+static void test_xaac_room(void)
+{
+    static const u8 stereo[] = { 0x12, 0x10 }, surround[] = { 0x12, 0x30 }; /* AAC LC, 44100 Hz, channelConfiguration 2 and 6 */
+    mg_xaac *a = mg_xaac_open(stereo, sizeof(stereo), NULL), *b = mg_xaac_open(surround, sizeof(surround), NULL);
+    const u32 narrow = mg_xaac_memory_kb(a), wide = mg_xaac_memory_kb(b);
+    say("libxaac's decoder with room for its stream's channels: AAC stereo %u KB, 5.1 %u KB", (unsigned)narrow, (unsigned)wide);
+    CHECK(a != NULL && b != NULL);
+    /* (On 0.1.0.941's ARM: 12797 KB against 20571.) */
+    CHECK(narrow > 0 && narrow + 4096 < wide);
+    CHECK(mg_xaac_test_widen(a));
+    CHECK(a && !mg_xaac_dead(a));
+    say("  the stereo one widened: %u KB", (unsigned)mg_xaac_memory_kb(a));
+    CHECK(mg_xaac_memory_kb(a) >= wide);
+    CHECK(!mg_xaac_test_widen(a));
+    mg_xaac_flush(a);
+    CHECK(a && !mg_xaac_dead(a));
+    mg_xaac_close(a);
+    mg_xaac_close(b);
+}
+
 static void test_input(void)
 {
     enum { TAPS = 60000 };
@@ -14812,6 +14837,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
+    GROUP("xaac_room", test_xaac_room());
     if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
