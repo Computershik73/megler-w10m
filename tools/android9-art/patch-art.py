@@ -37,6 +37,25 @@ def patch(rel, edits):
         p.write_text(s, encoding='utf-8')
         print(f'patch-art: patched {rel}')
 
+
+def unpatch(rel, edits):
+    """Edits made here once and taken back since: where a tree still has one (its marker is there), the text it put in is
+    made the text it replaced again. A tree fetched since never had them; one patched before has them taken out."""
+    p = art / rel
+    s = p.read_text(encoding='utf-8')
+    changed = False
+    for tag, anchor, text, where in edits:
+        if MARK + tag not in s:
+            continue
+        made = text + anchor if where == 'before' else text if where == 'replace' else anchor + text
+        if s.count(made) != 1:
+            sys.exit(f'patch-art: {rel}: the retired edit {tag} is there, not as it was made: take it out by hand')
+        s = s.replace(made, anchor)
+        changed = True
+    if changed:
+        p.write_text(s, encoding='utf-8')
+        print(f'patch-art: retired edits taken out of {rel}')
+
 HELPERS = '''
 // MEGLER: fallbacks (tools/android9-art/patch-art.py)
 // What an app built for a later Android names that Android 9's boot classes lack, found as Megler's runtime finds it.
@@ -666,6 +685,57 @@ patch('runtime/jit/jit.cc', [
 # (explicitchecks, explicitsetter, jitexplicit, nosodcheck, explicitso): an explicit check's code is a load of the
 # thread's stack end, a compare and a branch at each frame's entry, and a compare and branch to a slow path of its own
 # for each null check.
+# Those five, retired: taken out of a tree patched with them before (unpatch).
+unpatch('dex2oat/dex2oat.cc', [
+    ('explicitchecks', '''      case InstructionSet::kArm:
+      case InstructionSet::kThumb2:
+      case InstructionSet::kArm64:
+      case InstructionSet::kX86:''', '''      case InstructionSet::kArm:
+      case InstructionSet::kThumb2:
+        // MEGLER: explicitchecks
+        compiler_options_->implicit_null_checks_ = false;
+        compiler_options_->implicit_so_checks_ = false;
+        break;
+      case InstructionSet::kArm64:
+      case InstructionSet::kX86:''', 'replace'),
+])
+unpatch('compiler/driver/compiler_options.h', [
+    ('explicitsetter', '''  void SetNonPic() {''', '''  void MeglerExplicitChecks() {  // MEGLER: explicitsetter
+    implicit_null_checks_ = false;
+    implicit_so_checks_ = false;
+    implicit_suspend_checks_ = false;
+  }
+
+  void SetNonPic() {''', 'replace'),
+])
+unpatch('compiler/jit/jit_compiler.cc', [
+    ('jitexplicit', '''  compiler_options_->SetNonPic();
+''', '''  compiler_options_->SetNonPic();
+  compiler_options_->MeglerExplicitChecks();  // MEGLER: jitexplicit
+''', 'replace'),
+])
+unpatch('compiler/optimizing/code_generator_arm_vixl.cc', [
+    ('nosodcheck', '''  DCHECK(GetCompilerOptions().GetImplicitStackOverflowChecks());
+  __ Bind(&frame_entry_label_);''', '''  __ Bind(&frame_entry_label_);  // MEGLER: nosodcheck''', 'replace'),
+    ('explicitso', '''  if (!skip_overflow_check) {
+    // Using r4 instead of IP saves 2 bytes.''', '''  if (!skip_overflow_check && !GetCompilerOptions().GetImplicitStackOverflowChecks()) {  // MEGLER: explicitso
+    UseScratchRegisterScope temps(GetVIXLAssembler());
+    vixl32::Register temp = temps.Acquire();
+    vixl32::Label enough;
+    __ Ldr(temp, MemOperand(tr, Thread::StackEndOffset<kArmPointerSize>().Int32Value()));
+    __ Add(temp, temp, Operand::From(GetStackOverflowReservedBytes(InstructionSet::kArm)));
+    __ Cmp(sp, temp);
+    __ B(hs, &enough, /* far_target */ false);
+    {
+      ExactAssemblyScope aas(GetVIXLAssembler(),
+                             vixl32::kMaxInstructionSizeInBytes,
+                             CodeBufferCheckScope::kMaximumSize);
+      __ ldr(pc, MemOperand(tr, QUICK_ENTRY_POINT(pThrowStackOverflow)));
+    }
+    __ Bind(&enough);
+  } else if (!skip_overflow_check) {
+    // Using r4 instead of IP saves 2 bytes.''', 'replace'),
+])
 
 # dex2oat run by Megler inside the app's own process, at its first launch, before the app's runtime starts
 # (core/src/artvm/mg_artvm.c, compile_app): its runtime is brought down in order, as ART's own tests do, not left for
