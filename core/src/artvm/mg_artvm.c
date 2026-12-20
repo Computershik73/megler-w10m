@@ -138,7 +138,8 @@ static struct {
     int nnatives;
     jref c_system, c_class, c_object;
     u32 sweeps;                              /* how many sweeps so far: a handle's `used` */
-    int nstrong, nhandles;                   /* handles holding a strong reference; all */
+    int nstrong, nhandles, nweak;            /* handles holding a strong reference; all; those holding a weak one */
+    u32 released_live;                       /* handles of live strings and arrays let go of, unused (sweep) */
     int sweep_handles;                       /* all handles past which the next sweep is made */
     bool sweeping;
     mg_jobj ***roots;                        /* slots C keeps objects in (mg_artvm_add_root) */
@@ -393,6 +394,7 @@ static i32 identity(void *env, jref r)
 }
 
 #define SWEEP_AT 4096           /* strong handles past which a sweep is made (ART allows 51200 global references) */
+#define WEAK_BUDGET 16384       /* handles past which a sweep is made at the latest (ART allows 51200 weak global references) */
 
 /* The handle used: strong again if it had been let go of (its object still there). */
 static void touch(void *env, art_obj *a)
@@ -437,7 +439,7 @@ static void unpin_all(void *env)
     for (i = 0; i < t_npins; i++) {
         art_obj *a = t_pins[i];
         if (mg_atomic_add(&a->pins, -1) > 0 || !a->strong || a->dirty || in_root(a)) continue;
-        if (!a->weak) a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong);
+        if (!a->weak && (a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong)) != NULL) A.nweak++;
         MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
         a->strong = NULL;
         a->ref = a->weak;
@@ -466,10 +468,20 @@ static bool in_root(const art_obj *a)
  * Lets go of the strong references of the handles not used for two sweeps (each keeps a weak one) and frees those whose
  * object ART has collected. On the thread that made a handle past SWEEP_AT; handles any thread is using now were used
  * this sweep or the last, and are kept.
+ *
+ * And frees the handles of strings and arrays not used for RELEASE_SWEEPS sweeps though their objects live: a handle
+ * holds a weak global reference while its object lives, ART allows 51200 of them, and the strings a text's natives
+ * measured once, the arrays a drawing call was handed once, stay alive in the app's views for as long as it shows them.
+ * Spotify on 0.1.0.937 ended in "weak global reference table overflow (max=51200)" after five minutes of playback, 14965
+ * of them strings and 7209 arrays. A string's or an array's handle holds copies of what it read, and is made again (read
+ * again) when the object comes to a native again; a plain object's handle is kept, as C code may hold it unreferenced
+ * (jni/mg_jni.c, mg_jni_unref), and so is anything a root holds or a running native uses.
  */
+#define RELEASE_SWEEPS 4
+
 static void sweep(void *env)
 {
-    int b, demoted = 0, freed = 0;
+    int b, demoted = 0, freed = 0, released = 0;
     mg_lock_acquire(&A.lock);
     if (A.sweeping) { mg_lock_release(&A.lock); return; }
     A.sweeping = true;
@@ -478,18 +490,23 @@ static void sweep(void *env)
         art_obj **link = &A.buckets[b], *a;
         while ((a = *link) != NULL) {
             if (a->strong && !a->pins && A.sweeps - a->used >= 2 && !a->dirty && !in_root(a)) {
-                if (!a->weak) a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong);
+                if (!a->weak && (a->weak = MG_GFN(f_r_er, FN(env, J_NewWeakGlobalRef))(env, a->strong)) != NULL) A.nweak++;
                 MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, a->strong);
                 a->strong = NULL;
                 a->ref = a->weak;
                 A.nstrong--;
                 demoted++;
-            } else if (!a->strong && !a->pins && a->weak && same(env, a->weak, NULL)) {
+            } else if (!a->strong && !a->pins && a->weak &&
+                       (same(env, a->weak, NULL) ||
+                        (A.sweeps - a->used >= RELEASE_SWEEPS && !a->dirty &&
+                         (a->o.kind == MG_J_STRING || a->o.kind == MG_J_PRIM_ARRAY || a->o.kind == MG_J_OBJ_ARRAY) && !in_root(a)))) {
+                if (A.sweeps - a->used >= RELEASE_SWEEPS && !same(env, a->weak, NULL)) released++;
+                else freed++;
                 MG_GFN(f_v_er, FN(env, J_DeleteWeakGlobalRef))(env, a->weak);
+                A.nweak--;
                 *link = a->next;
                 A.nhandles--;
                 free_handle(a);
-                freed++;
                 continue;
             }
             link = &a->next;
@@ -497,7 +514,14 @@ static void sweep(void *env)
     }
     A.sweeping = false;
     mg_lock_release(&A.lock);
-    mg_dbg("art: handles swept: %d let go of, %d freed; %d strong of %d", demoted, freed, A.nstrong, A.nhandles);
+    A.released_live += (u32)released;
+    {
+        /* (The first sweeps said, and the first that let unused ones go, then one in fifty: the handles' count is what ART's weak global table holds.) */
+        static u32 said, said_released;
+        if (said++ < 4 || said % 50 == 0 || (released && said_released++ < 4))
+            mg_info("art: handles swept (%u): %d let go of, %d freed (objects collected), %d unused strings and arrays freed; %d of %d strong, "
+                    "%d weak global references", (unsigned)A.sweeps, demoted, freed, released, A.nstrong, A.nhandles, A.nweak);
+    }
 }
 
 void mg_artvm_add_root(mg_jobj **slot)
@@ -566,8 +590,13 @@ mg_jobj *mg_artvm_handle(void *ref)
     if (a->etype) array_read(env, a);
     if ((A.nstrong > SWEEP_AT || A.nhandles > A.sweep_handles) && !A.sweeping) {
         sweep(env);
-        /* (Next when the handles have doubled, weak ones too: each holds a weak global reference, of which ART allows 51200.) */
+        /*
+         * Next when the handles have doubled, weak ones too: each holds a weak global reference, of which ART allows 51200 --
+         * but never past WEAK_BUDGET (then a thousand more at a time): doubled from 25000, the next sweep came at 50000 and
+         * the table filled before it (Spotify, 0.1.0.937), most of it the weak references of objects ART had collected.
+         */
         A.sweep_handles = A.nhandles * 2 > SWEEP_AT ? A.nhandles * 2 : SWEEP_AT;
+        if (A.sweep_handles > WEAK_BUDGET) A.sweep_handles = A.nhandles + 1024 > WEAK_BUDGET ? A.nhandles + 1024 : WEAK_BUDGET;
     }
     return &a->o;
 }
@@ -896,6 +925,16 @@ static bool collector_ready(void *env)
     }
     mg_lock_release(&A.lock);
     return A.m_gc && A.m_register_native && A.m_run_finalization;
+}
+
+void mg_artvm_handle_counts(u32 *handles, u32 *strong, u32 *weak, u32 *released)
+{
+    mg_lock_acquire(&A.lock);
+    if (handles) *handles = (u32)A.nhandles;
+    if (strong) *strong = (u32)A.nstrong;
+    if (weak) *weak = (u32)A.nweak;
+    if (released) *released = A.released_live;
+    mg_lock_release(&A.lock);
 }
 
 bool mg_artvm_gc(const char *reason)
@@ -2908,6 +2947,13 @@ void mg_artvm_gc_totals(u64 *collections, u64 *ns)
     if (ns) *ns = 0;
 }
 bool mg_artvm_gc(const char *reason) { (void)reason; return false; }
+void mg_artvm_handle_counts(u32 *handles, u32 *strong, u32 *weak, u32 *released)
+{
+    if (handles) *handles = 0;
+    if (strong) *strong = 0;
+    if (weak) *weak = 0;
+    if (released) *released = 0;
+}
 void mg_artvm_run_finalization(void) { }
 void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
 bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap) { (void)cls; (void)fmt; (void)ap; return false; }

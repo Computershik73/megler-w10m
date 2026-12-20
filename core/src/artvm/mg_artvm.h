@@ -143,6 +143,8 @@ void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 bool mg_artvm_gc(const char *reason);
 void mg_artvm_run_finalization(void);
 void mg_artvm_native_allocation(i64 bytes);
+/* The bridge's handles: all, those holding a strong reference, the weak global references they hold, and those of live strings and arrays let go of unused so far. */
+void mg_artvm_handle_counts(u32 *handles, u32 *strong, u32 *weak, u32 *released);
 bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap);
 mg_jobj *mg_artvm_pending(void);
 void mg_artvm_clear_pending(void);
