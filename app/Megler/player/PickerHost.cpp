@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <memory>
 #include <thread>
 
 namespace megler::app::pickerHost {
@@ -29,11 +30,12 @@ using winrt::Windows::UI::Core::CoreDispatcherPriority;
 
 namespace {
 
-std::mutex gMutex; // the four below
+std::mutex gMutex; // the five below
 CoreDispatcher gDispatcher{nullptr};
 std::wstring gFlagSource;
 std::function<std::vector<LinkedFolder>()> gLinks;
 std::function<std::string(StorageFolder const&)> gAdd;
+std::function<void(std::function<void()>)> gFolderAdded;
 // A picker or the camera is up: Windows refuses a second one ("a picker is already showing", E_ILLEGAL_METHOD_CALL).
 std::atomic<bool> gBusy{false};
 
@@ -312,7 +314,19 @@ fire_and_forget showFolderPicker(Request r) {
     if (path.empty()) {
         shellLog::write(format("picker: request %u: the folder picked is in none of the phone's folders linked into Android's storage: %s",
                                r.id, added.empty() ? "it could not be added as one" : "added as one, which apps have from their next start"));
-        answer(r.id, MEGLER_PICK_FAILED, {});
+        // (Added: the user is told so before the app's own error can hide why, and may restart -- setFolderAdded.)
+        std::function<void(std::function<void()>)> told;
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            told = gFolderAdded;
+        }
+        const unsigned id = r.id;
+        auto answered = std::make_shared<std::atomic<bool>>(false);
+        const auto failed = [id, answered] {
+            if (!answered->exchange(true)) answer(id, MEGLER_PICK_FAILED, {});
+        };
+        if (!added.empty() && told) told(failed);
+        failed();
         co_return;
     }
     shellLog::write(format("picker: request %u: a folder of the phone's storage picked by the user", r.id));
@@ -377,6 +391,11 @@ void setStorage(std::function<std::vector<LinkedFolder>()> links, std::function<
     std::lock_guard<std::mutex> lock(gMutex);
     gLinks = std::move(links);
     gAdd = std::move(add);
+}
+
+void setFolderAdded(std::function<void(std::function<void()> answer)> added) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gFolderAdded = std::move(added);
 }
 
 std::string pathInStorage(const std::wstring& path, const std::vector<LinkedFolder>& links) {

@@ -6,6 +6,7 @@
 #include "library/PhoneAppsList.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/Session.h"
 #include "player/StorageHost.h"
 
 #include "shell/AppPackage.h"
@@ -218,6 +219,56 @@ bool launchAppThunk(void*, const char* package, const char* activity) {
     return true;
 }
 
+/*
+ * The user's "Restart now" (folderAdded): Windows ends this process as it restarts the package (RequestRestartAsync), and
+ * what the app wrote into its shared mappings of files would end with it (megler_settle_files: they hold it, not the files,
+ * until the app's end) -- so the app is stopped first and its databases and files settled, as PlayService's endProcess does
+ * before it asks the same; and where Windows waits for this process to end (RestartPending), it ends.
+ */
+void restartForAddedFolder(const std::string& package) {
+    session::stop();
+    for (int i = 0; i < 60; i++) {
+        const auto state = session::snapshot().state;
+        if (state != session::State::running && state != session::State::starting) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!megler_settle_databases(2000)) shellLog::write("picker: a database was still locked as Megler restarted");
+    megler_settle_files();
+    const auto why = startAgain(package);
+    if (!why.empty()) {
+        shellLog::write("picker: restart failed: " + why);
+        return;
+    }
+    shellLog::write("picker: Megler restarts for the folder added; this process ends");
+    shellLog::flush();
+    try {
+        winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
+    } catch (...) {
+    }
+}
+
+/*
+ * A folder picked for the running app was added for its next start (pickerHost::setFolderAdded; issue #118). Only links given
+ * to the running app can answer a tree request: the user is told before the request is answered as failed, so that the
+ * app's own error cannot hide the reason, and where Windows can restart the package (RequestRestartAsync, a PC's) may ask for
+ * that, made once the request is answered. Off the UI thread: askUser waits for it.
+ */
+void folderAdded(const std::function<void()>& answer) {
+    const auto package = runningPackage();
+    bool canRestart = false;
+    try {
+        canRestart = !package.empty() && winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+            L"Windows.ApplicationModel.Core.CoreApplication", L"RequestRestartAsync");
+    } catch (const hresult_error&) {
+    }
+    std::vector<std::string> buttons{i18n::t("common.ok")};
+    if (canRestart) buttons.push_back(i18n::t("picker.folder.restart"));
+    const bool restart = askUser(i18n::t("picker.folder.added"), i18n::t("picker.folder.reopen"), buttons) == 1 && canRestart &&
+                         runningPackage() == package;
+    answer();
+    if (restart) restartForAddedFolder(package);
+}
+
 } // namespace
 
 void attach(Hooks hooks) {
@@ -251,6 +302,7 @@ void attach(Hooks hooks) {
             if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
             return why.empty() ? name : std::string();
         });
+    pickerHost::setFolderAdded([](std::function<void()> answer) { folderAdded(answer); });
 }
 
 megler_system_host callbacks() {

@@ -86,8 +86,8 @@ public final class ExternalStorage extends DocumentsProvider {
     private static String idOf(File f) {
         String base = top().getPath(), path = f.getPath();
         if (path.equals(base)) return idOf("");
-        if (!path.startsWith(base + "/")) throw new IllegalArgumentException("not in the shared storage");
-        return idOf(path.substring(base.length() + 1));
+        if (!path.startsWith(base + File.separator)) throw new IllegalArgumentException("not in the shared storage");
+        return idOf(path.substring(base.length() + 1).replace(File.separatorChar, '/'));
     }
 
     @Override public Cursor queryRoots(String[] projection) {
@@ -193,7 +193,10 @@ public final class ExternalStorage extends DocumentsProvider {
         if (!Document.MIME_TYPE_DIR.equals(mimeType)) {
             int dot = name.lastIndexOf('.');
             String has = dot > 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : null;
-            String wanted = mimeType == null ? null : MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
+            // A generic binary stream conveys no filename extension. In particular,
+            // PPSSPP creates .nomedia, .ini and game assets with this same MIME type.
+            String wanted = mimeType == null || "application/octet-stream".equals(mimeType)
+                    ? null : MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
             String hasType = has == null ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(has);
             if (has != null && (wanted == null || mimeType.equals(hasType))) {
                 base = name.substring(0, dot);
