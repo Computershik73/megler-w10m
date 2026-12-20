@@ -286,6 +286,15 @@ MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 /* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
 MG_HOSTAPI void mg_thread_priorities_off(void);
 /*
+ * The caller lifted above the process's threads at normal for a while, and put back: what mg_thread_lift_begin answers is
+ * mg_thread_lift_end's (-1: nothing was changed). Where the host's priorities are strict and its threads of one priority
+ * take turns (QNX), a thread among 150 of the app's at the process's priority waits for their turns after each call that
+ * blocks: the loader's mappings of a library, a few hundred calls, took 1 to 3 s a library in Play Store's process on the
+ * BlackBerry Leap. Nothing elsewhere.
+ */
+MG_HOSTAPI int mg_thread_lift_begin(void);
+MG_HOSTAPI void mg_thread_lift_end(int was);
+/*
  * The watch of starved threads (Windows; nothing elsewhere): every 25 ms, an app's thread (mg_thread_runs_app_code) at
  * normal priority or below that has not run for `after_ns` though it is in none of the layer's waits -- ready, and every
  * core taken by threads above it, which Windows' strict priorities let run first for as long as they are ready -- is lifted

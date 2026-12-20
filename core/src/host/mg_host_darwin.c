@@ -750,6 +750,8 @@ void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
 /* (No priorities are set here: nothing to turn off.) */
 void mg_thread_priorities_off(void) { }
+int mg_thread_lift_begin(void) { return -1; }
+void mg_thread_lift_end(int was) { (void)was; }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
 {
     (void)t;

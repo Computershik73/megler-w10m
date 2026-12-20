@@ -300,7 +300,7 @@ static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, co
 }
 #endif
 
-static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
+static bool load_native_lifted(const char *name_or_path, bool runtime, char *why, size_t why_size)
 {
 #if MG_GUEST_CODE
     u64 began = mg_time_monotonic_ns(), inited;
@@ -396,6 +396,19 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     mg_note_once("dvm: %s cannot be loaded on this host, which does not run ARM code", name_or_path);
     return false;
 #endif
+}
+
+/*
+ * System.loadLibrary's thread lifted above the app's others (mg_thread_lift_begin) while the library loads, its
+ * constructors run and its JNI_OnLoad: on QNX each call of theirs that blocked waited for 150-200 threads' turns.
+ * libcronet's JNI_OnLoad took 2.6-3.2 s in Play Store's process on the BlackBerry Leap, on the way to its first request.
+ */
+static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
+{
+    int lift = mg_thread_lift_begin();
+    bool ok = load_native_lifted(name_or_path, runtime, why, why_size);
+    mg_thread_lift_end(lift);
+    return ok;
 }
 
 bool mg_dvm_load_app_library(const char *name_or_path, char *why, size_t why_size)

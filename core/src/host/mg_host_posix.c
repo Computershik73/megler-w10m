@@ -1462,6 +1462,25 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 }
 
 void mg_thread_priorities_off(void) { g_prio_off = true; }
+
+int mg_thread_lift_begin(void)
+{
+    struct sched_param p;
+    int policy, was;
+    if (g_prio_off || pthread_getschedparam(pthread_self(), &policy, &p) != 0 || p.sched_priority > g_prio_base) return -1;
+    was = p.sched_priority;
+    p.sched_priority = g_prio_base + 1;
+    return pthread_setschedparam(pthread_self(), policy, &p) == 0 ? was : -1;
+}
+
+void mg_thread_lift_end(int was)
+{
+    struct sched_param p;
+    int policy;
+    if (was < 0 || pthread_getschedparam(pthread_self(), &policy, &p) != 0) return;
+    p.sched_priority = was;
+    pthread_setschedparam(pthread_self(), policy, &p);
+}
 #else
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
@@ -1470,6 +1489,8 @@ bool mg_thread_set_priority(mg_thread *t, int level)
     return false;
 }
 void mg_thread_priorities_off(void) { }
+int mg_thread_lift_begin(void) { return -1; }
+void mg_thread_lift_end(int was) { (void)was; }
 #endif
 void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }

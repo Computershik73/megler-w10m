@@ -1565,6 +1565,9 @@ void mg_thread_set_app(mg_thread *t)
 
 /* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
 void mg_thread_priorities_off(void) { }
+/* (Windows lifts a starved thread itself, and the watch of starved threads does: mg_thread_watch_starved.) */
+int mg_thread_lift_begin(void) { return -1; }
+void mg_thread_lift_end(int was) { (void)was; }
 
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
