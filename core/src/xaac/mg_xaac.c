@@ -203,10 +203,16 @@ static bool init_decoder(mg_xaac *x)
     if (fatal(drc(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_PRE_CONFIG_PARAMS, NULL))) return false;
     /* The stream as an MP4 has it: an AudioSpecificConfig first, then raw access units. */
     if (fatal(dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MP4FLAG, &flag))) return false;
-    /* Two channels at most: more are mixed down by the decoder. */
-    (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
-    /* And its memory for the channels the stream has, where it says (stream_room): before the memory tables are made. */
+    /*
+     * Its memory for the channels the stream has, where it says (stream_room): before the memory tables are made. And two
+     * channels at most: more are mixed down by the decoder -- asked for only where it has room for more (a stream of 1 or 2
+     * channels has the room of 2). Asked of a mono stream, libxaac says 2 channels and writes the mono samples apart by
+     * two, and counts the bytes of one: each frame came out half as long, a sample a channel, its right one silent. A
+     * mono stream gives one channel, as Android's decoders give it (C2SoftXaacDec asks for no mixing down; C2SoftAacDec
+     * says the stream's channels).
+     */
     if (x->max_channels) (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_MAX_CHANNEL, &x->max_channels);
+    else (void)dec(x, IA_API_CMD_SET_CONFIG_PARAM, IA_XHEAAC_DEC_CONFIG_PARAM_DOWNMIX_STEREO, &flag);
     if (fatal(dec(x, IA_API_CMD_GET_MEMTABS_SIZE, 0, &size)) || !(p = xalloc(x, &x->mem, size, 4))) return false;
     if (fatal(dec(x, IA_API_CMD_SET_MEMTABS_PTR, 0, p))) return false;
     if (fatal(dec(x, IA_API_CMD_INIT, IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS, NULL))) return false;
