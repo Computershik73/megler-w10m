@@ -940,6 +940,49 @@ patch('runtime/gc/accounting/atomic_stack.h', [
   }''', 'replace'),
 ])
 
+# A Java thread's stack: ART adds 1 MB to what is asked for ("Dalvik used the bionic pthread default stack size for native
+# threads", Thread::FixStackSize), and Megler commits a stack whole: Facebook's 243 threads held 213 MB of its 2 GB under
+# ART on 0.1.0.938 (110 MB under Megler's own runtime) and it ran out of addresses. The deepest any Java thread went on
+# 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
+# of some 600 threads none past 128 KB. The extra is Megler's to say (MeglerSetNativeStackExtra, artvm/mg_artvm.c: 384 KB,
+# the flag art-stack-1m 1 MB); a thread the app asked a size for, and GLSurfaceView's and a render thread (their GL
+# drivers' native code), keep the 1 MB.
+patch('runtime/thread.cc', [
+    ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
+
+extern "C" __attribute__((visibility("default"))) void MeglerSetNativeStackExtra(size_t bytes) {
+  g_megler_native_stack_extra = bytes;
+}
+
+static size_t FixStackSize(size_t stack_size) {''', 'replace'),
+    ('stackextrause', '''  // Dalvik used the bionic pthread default stack size for native threads,
+  // so include that here to support apps that expect large native stacks.
+  stack_size += 1 * MB;''', '''  // Dalvik used the bionic pthread default stack size for native threads,
+  // so include that here to support apps that expect large native stacks.
+  stack_size += g_megler_native_stack_extra;  // MEGLER: stackextrause''', 'replace'),
+    ('stackextrakeep', '''  child_thread->tlsPtr_.jpeer = env->NewGlobalRef(java_peer);
+  stack_size = FixStackSize(stack_size);''', '''  child_thread->tlsPtr_.jpeer = env->NewGlobalRef(java_peer);
+  const size_t megler_asked = stack_size;  // MEGLER: stackextrakeep
+  stack_size = FixStackSize(stack_size);
+  if (g_megler_native_stack_extra < 1 * MB) {
+    // The whole 1 MB for a size the app asked for, and for the GL and render threads, whose drivers' code is deep.
+    bool full = megler_asked != 0;
+    if (!full) {
+      ScopedObjectAccess soa(env);
+      ArtField* f = jni::DecodeArtField(WellKnownClasses::java_lang_Thread_name);
+      ObjPtr<mirror::Object> name = f->GetObject(soa.Decode<mirror::Object>(java_peer));
+      if (name != nullptr && name->IsString()) {
+        std::string n = name->AsString()->ToModifiedUtf8();
+        full = n.compare(0, 8, "GLThread") == 0 || n.find("RenderThread") != std::string::npos ||
+            n.compare(0, 2, "GL") == 0;
+      }
+    }
+    if (full) {
+      stack_size += 1 * MB - g_megler_native_stack_extra;
+    }
+  }''', 'replace'),
+])
+
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
 # Android 9 makes the whole cache (16 MB of -Xjitmaxsize:32m) writable for each method it commits and executable again
 # after, by mprotect: under Megler each such pair committed the cache's every page, set its access twice, walked it for

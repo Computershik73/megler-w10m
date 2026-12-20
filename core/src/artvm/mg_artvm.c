@@ -2712,6 +2712,20 @@ static bool create_vm(void)
        runtime's fault manager is made (Runtime::Init); before that it takes no fault. */
     if (art) mg_signal_set_runtime_handler((mg_addr)mg_ld_sym(art, "MeglerHandleFault"));
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
+    /*
+     * A Java thread's stack: 384 KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py, stackextradef):
+     * the deepest Java thread of Facebook, TikTok Lite and Spotify went 100 KB on 0.1.0.939, and the 1 MB each held 213 MB
+     * of Facebook's 2 GB of addresses. The flag art-stack-1m: 1 MB, as ART has it.
+     */
+    if (art) {
+        mg_addr set = (mg_addr)mg_ld_sym(art, "MeglerSetNativeStackExtra");
+        const bool full = mg_flag("art-stack-1m");
+        if (set) {
+            MG_GFN(void (*)(u32), set)(full ? (1u << 20) : (384u << 10));
+            mg_info("art: a Java thread's stack is what it asks for and %u KB more%s", full ? 1024u : 384u,
+                    full ? " (the flag art-stack-1m)" : "; one the app sized itself, a GL or render thread, 1024 KB more");
+        }
+    }
     if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");
     if (art) A.throwable_loader = (mg_addr)mg_ld_sym(art, "MeglerThrowableLoader");
     if (art) {
