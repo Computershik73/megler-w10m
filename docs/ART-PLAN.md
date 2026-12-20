@@ -506,6 +506,25 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
 - **The bitmaps' region** (mg_base.c): 64 MB for pixels of 1 MB or more, reserved once 16 MB of them are live
   (`bitmap-region-<MB>`, `bitmap-region-from-<MB>`). 941, region on: six minutes, no OOM; region off: OutOfMemoryError
   on a 1152x2048 bitmap after 6.9 minutes.
+- **Threads' stacks: a cap, not a region** (2026-12-20, branch stackregion-1220). First tried: a region of their own
+  (mg_base.c "the threads' stacks' region"; bionic/mg_pthread.c `region_main`): a guest thread run from its start on a
+  stack of 16 MB pieces, its host thread a stack of 64 KB of its own, the host told the stack (`mg_thread_stack_tell`:
+  the TEB's StackBase, StackLimit, DeallocationStack) and the thread back on its own before it ends. It works on the
+  phone (943: the jit app's StackOverflowError at a fault inside a piece, natives' deep-callbacks), but Facebook's
+  addresses came out worse: with it its largest free stretch fell from 389 MB to 5 and it died at 3.4 minutes (malloc
+  found no room), without it the largest stayed 16-30 MB and it lived 4.75 -- pieces taken at the top of the largest
+  stretch carve the stretches large allocations want, where Windows' first fit puts a stack into a small hole. Off on
+  the phone (`stack-region` turns it on; the qemu ARM tests run every guest thread on it). The address maps of both
+  runs replayed offline (Husk/build/w10m64-tools/stackregion/replay.py, 3000 thread ends and starts on each map): any
+  placement of the stacks as asked left at most one stretch of 8 MB at the end, a stack of the core's own placed best
+  fit gained less than its thread's 64 KB cost; smaller stacks left two of 8 MB or more and 110-150 MB free, not 60. So
+  a native thread's stack is at most 384 KB where it asked for up to 1 MB (bionic/mg_pthread.c `stack_capped`; 32-bit;
+  `stack-cap-kb-<N>`, `no-stack-cap`): the most any of Facebook's, TikTok Lite's and Spotify's threads used was 104 KB,
+  and 384 KB holds Unity's 300 KB frame on its graphics thread. ART's own threads are ART's to size (`art-stack-kb-<N>`),
+  more than 1 MB asked is kept, and so are the threads of the engines that make them of bionic's 1 MB and may go deep
+  (Chromium/WebView, Unity, Mono, Flutter, Go). The log says each library's first capped thread, the stacks' census how
+  many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
+  runs out of stack: the phone's sweep of apps says whether any does.
 
 Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
 (the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'
@@ -513,13 +532,17 @@ stacks 206 MB for some 290 threads (Facebook's pool threads ask 640 KB) -- about
 rest cut up at the bottom between stacks and the host heap's blocks. ART's own small mappings are packed and are not what
 cuts the addresses up. Open, for the owner to choose:
 
-- **Threads' stacks in a region of their own**: guest threads made with a small host stack and run on a stack of Megler's
-  (top-down, reused by size), the TEB's StackBase, StackLimit and DeallocationStack set as the arm64 system-call stacks
-  already do. Keeps ~160 MB of stacks out of the bottom; medium risk (unwinding, overflow handling), proof on the phone only.
 - **Google Play services in a process of their own**: Megler hosts their services in each client's process
   (megler/MicroG.java), so Facebook maps GmsCore's whole DEX (119 MB) for some 20 services it binds. A design change.
-- **libxaac's DRC decoder**: 17.9 MB for each xHE-AAC decoder with DRC, sized by libxaac's compile-time
-  MAX_CHANNEL_COUNT; left as it is.
+- **libxaac's DRC decoder** (done on branch xaacdrc-1220, not yet on a phone): 17.9 MB for each xHE-AAC decoder with DRC
+  was mostly not channels -- libxaac reserves 12.6 MB for what the stream's DRC sets might need (interpolation buffers
+  for three sets of 15 gain elements, an EQ set) and xhe.mgau uses 66 KB of it. Now 4.8 MB on ARM: the DRC decoder built
+  for 2 channels (DRC comes with USAC alone, which libxaac decodes with 2 channels at most), its stream memory fitted to
+  what the stream uses (libxaac's carving checked against the memory's end and told the size; Megler's changes marked
+  and listed in core/third_party/libxaac/README.md), and none made for a stream without DRC. A new decoder tries first
+  what the newest one was fitted to, so an app's decoders of one encoder's streams each have one block of 4.7 MB -- on
+  942 three DRC blocks of 17.6 MB found no room and took the host's address reserve. An xHE-AAC decoder with DRC:
+  30.7 MB before, 17.6 MB now; the same PCM to the bit (`mg_tests --xaac`).
 
 ## How to tell it worked
 

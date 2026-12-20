@@ -55,6 +55,7 @@ public class Canvas {
     'android/os/Looper.java': 'package android.os; public class Looper { public static Looper myLooper(){return null;} public static Looper getMainLooper(){return null;} }',
     'android/os/Handler.java': 'package android.os; public class Handler { public Handler(Looper l){} public void post(Runnable r){r.run();} }',
     'android/view/View.java': 'package android.view; public class View { public void postInvalidate(){} }',
+    'android/util/Log.java': 'package android.util; public class Log { public static int i(String t,String m){return 0;} }',
     'android/view/TextureView.java': 'package android.view; public class TextureView extends View { public boolean isOpaque(){return true;} public void meglerFrameShown(){} }',
     'megler/Gfx.java': 'package megler; public class Gfx { public static void textureGone(int id){} }',
     'SurfaceCheck.java': '''import android.graphics.*;

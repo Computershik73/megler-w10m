@@ -243,6 +243,11 @@ void mg_stacks_census(char *out, size_t cap)
         if (i >= SAY && (s.v[i].tid == 1 || !strcmp(s.v[i].name, "RenderThread")))
             at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
                                    (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
+    /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
+    if (at + 3 < cap) {
+        char capped[300];
+        if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += (size_t)snprintf(out + at, cap - at, "; %s", capped);
+    }
     (void)deepest_kb;
     free(s.v);
     free(used);

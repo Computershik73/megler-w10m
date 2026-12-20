@@ -123,7 +123,8 @@ static MG_NORETURN void process_thread_end(mg_gthread *t, int own)
         mg_signals_thread_gone(t);
         t->sig_thread = NULL;
         mg_atomic_add(&g_scope_threads_ended[own], 1);
-        mg_thread_exit();
+        /* (By way of its host thread's own stack where it runs on a stack of the threads' stacks' region: mg_pthread.c.) */
+        mg_gthread_exit(t);
     }
     for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }

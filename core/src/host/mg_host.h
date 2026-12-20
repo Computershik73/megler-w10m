@@ -61,6 +61,15 @@ MG_HOSTAPI void *mg_mem_reserve_at(void *p, size_t size);
  * allocations that come and go at the bottom (bionic/mg_libc_mem.c, mg_mem_reserve_lasting).
  */
 MG_HOSTAPI void *mg_mem_reserve_high(size_t size);
+/*
+ * The same at the top of the largest free stretch, and only where that stretch has `keep` bytes more than `size`, which stay
+ * free below it: for what is reserved a piece at a time as the process goes on (the threads' stacks' region, mg_base.c),
+ * which must not take one of the last stretches large enough for an allocation that wants one (Hermes's young generation:
+ * 8 MB in one piece). MEM_TOP_DOWN would take the highest stretch that holds it, however few of that size are left. NULL
+ * where the largest has not that much (Windows, which walks the space: some milliseconds on a phone); POSIX and Darwin
+ * place it as mg_mem_reserve does and look at no stretch.
+ */
+MG_HOSTAPI void *mg_mem_reserve_largest(size_t size, size_t keep);
 /* Back reserved pages with zeroed memory: MG_PROT_R or MG_PROT_RW. */
 MG_HOSTAPI bool mg_mem_commit(void *p, size_t size, int prot);
 MG_HOSTAPI bool mg_mem_protect(void *p, size_t size, int prot);
@@ -584,6 +593,25 @@ MG_HOSTAPI void mg_thread_stack_bounds(void **lo, void **hi);
  * thread that goes on in a stack of another's memory (mg_dvm_invoke's on_more_stack) and back. Nothing on POSIX.
  */
 MG_HOSTAPI void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi);
+/*
+ * A stack of the core's own that the calling thread runs on from now on (the threads' stacks' region, mg_base.c), told to
+ * the host as the thread's stack: [lo, hi), `limit` its lowest address in use (the pages below it end it). On Windows the
+ * TEB's three words of it, StackBase, StackLimit and DeallocationStack, as a fiber's switch tells them: Windows' own code
+ * goes by them -- the kernel's growth of a stack at its guard page and its STATUS_STACK_OVERFLOW there, the exception
+ * dispatcher's and the unwinder's checks of frames, GetCurrentThreadStackLimits (mg_thread_stack_bounds) -- and the
+ * system frees the stack DeallocationStack says as the thread ends, so the thread is told its own back
+ * (mg_thread_stack_untell, from `was`) before it ends. Elsewhere what mg_thread_stack_bounds says. mg_thread_stack_can_tell:
+ * whether the host can, on Windows the TEB's words found where they are written (checked once against what Windows says of
+ * the calling thread's stack, as arm/mg_stubs.c checks them); false on Darwin. Told while the thread is on a stack whose
+ * pages are committed (its own, or the new one), never on one that grows: a fault in a page of a stack not told would not
+ * be taken for its growth.
+ */
+typedef struct mg_stack_told {
+    void *lo, *limit, *hi;
+} mg_stack_told;
+MG_HOSTAPI bool mg_thread_stack_can_tell(void);
+MG_HOSTAPI void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was);
+MG_HOSTAPI void mg_thread_stack_untell(const mg_stack_told *was);
 /*
  * Makes all of the calling thread's stack usable at once, for a thread about
  * to run Android code. Windows hands a stack out a page at a time, to code

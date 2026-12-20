@@ -603,6 +603,291 @@ u32 mg_big_count(u64 *bytes)
     return n;
 }
 
+/*
+ * The threads' stacks' region. A guest thread's stack was Windows' own, made by CreateThread from the bottom of the free
+ * addresses up, among the heap's segments of 1 MB and what comes and goes there: Facebook under ART (HP Elite x3, 0.1.0.940)
+ * had 240 to 290 threads, their stacks 160 to 206 MB of its 2 GB, cut in with the host heap's blocks at the bottom, and at
+ * its OutOfMemoryError 133 MB were free in 215 stretches, the largest 9.5 MB; on 0.1.0.942 its largest fell from 306 MB to
+ * 5 in 70 seconds as its threads went from 134 to 243, and Hermes, which wants 8 MB in one piece for its young generation,
+ * ended the app. So a guest thread runs on a stack of this region (bionic/mg_pthread.c, region_main): pieces of 16 MB, each
+ * reserved when the stacks need one -- an app of 60 threads takes four, Facebook some eleven -- up to 256 MB in all,
+ * Facebook's most with room to spare (the flag stack-region-<MB>, 0 to 512; 0 or no-stack-region: none), in a 32-bit
+ * process. A piece goes at the top of the largest free stretch, and only while that stretch keeps 48 MB free besides
+ * (mg_mem_reserve_largest; the flag stack-region-keep-<MB>): early, the space still whole, a piece is had from the
+ * largest stretch's top, beside what lasts up there; late, it never takes one of the last stretches an allocation of
+ * some megabytes wants (MEM_TOP_DOWN would take the highest that holds it, however few of that size are left), and a
+ * thread whose stack finds no room has Windows' own at the bottom, as before. A stack is given out in grains of 64 KB,
+ * Windows' own stacks' grain, best fit (the smallest free run that holds it, of those the highest, the stack at its top: a
+ * stack given back is had by the next of its size), committed as a thread's stack is for Android code
+ * (mg_thread_whole_stack: its lowest page reserved, the next the page that ends it, the rest read-write) as it is given out
+ * and decommitted as it is given back. A piece no stack is left in is released while another stands empty. A stack of
+ * more than 8 MB, and one that finds no room (the region at its most, or no piece to be had; looked for again a second
+ * later), is Windows' own as before: how many were is counted.
+ */
+#define SR_GRAIN ((size_t)64 << 10)
+#define SR_PIECE ((size_t)16 << 20)
+#define SR_GRAINS ((u32)(SR_PIECE / SR_GRAIN))
+#define SR_MOST ((size_t)8 << 20)
+#define SR_PIECES 32
+/* A grain of a stack after its first; the first holds the stack's grains (1 to SR_MOST / SR_GRAIN), a free one 0. */
+#define SR_ON 0xFFu
+
+/*
+ * Off on the phone until a placement is found that leaves the large stretches larger: on 0.1.0.943 Facebook's largest free
+ * stretch with the region fell to 5 MB and it died at 3.4 minutes (malloc found no room), without it the largest stayed at
+ * 16 to 30 MB and it lived 4.75 (the flag stack-region turns it on, 256 MB). On in the 32-bit ARM tests under qemu, which
+ * so run every guest thread on it; elsewhere none.
+ */
+#define SR_FLAG_MB 256
+#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS && defined(__linux__) && !defined(MG_HOST_ANDROID)
+#define SR_DEFAULT_MB SR_FLAG_MB
+#else
+#define SR_DEFAULT_MB 0
+#endif
+
+typedef struct sr_piece {
+    u8 *at;
+    u32 used;                            /* its grains in stacks */
+    u8 map[SR_GRAINS];
+} sr_piece;
+
+static mg_lock g_sr_lock = MG_LOCK_INIT;
+static sr_piece *g_sr[SR_PIECES];
+static u32 g_sr_n;
+static volatile i32 g_sr_mb = SR_DEFAULT_MB;
+static volatile u32 g_sr_keep_mb = 48;
+static bool g_sr_any_host, g_sr_said;
+static u64 g_sr_used, g_sr_most, g_sr_missed_at;
+static u32 g_sr_stacks, g_sr_past, g_sr_given, g_sr_released, g_sr_declined;
+
+void mg_stack_region_set(u32 mb) { g_sr_mb = (i32)(mb > 512 ? 512 : mb); }
+u32 mg_stack_region_size(void) { return (u32)g_sr_mb; }
+void mg_stack_region_set_keep(u32 mb) { g_sr_keep_mb = mb; }
+u32 mg_stack_region_keep(void) { return g_sr_keep_mb; }
+
+/* Whether this process has a region to want: a 32-bit one (or the tests'), a size. */
+static bool sr_wanted(void) { return g_sr_mb > 0 && (sizeof(void *) == 4 || g_sr_any_host); }
+
+/* With the lock held: the piece `p` is in, or NULL. */
+static sr_piece *sr_piece_of(const void *p)
+{
+    u32 k;
+    for (k = 0; k < g_sr_n; k++)
+        if ((const u8 *)p >= g_sr[k]->at && (const u8 *)p < g_sr[k]->at + SR_PIECE) return g_sr[k];
+    return NULL;
+}
+
+/* With the lock held: `n` grains, best fit over the pieces, at the top of the run they are in; NULL where no run holds them. */
+static u8 *sr_take(u32 n)
+{
+    sr_piece *best = NULL;
+    u32 best_at = 0, best_len = 0, k;
+    for (k = 0; k < g_sr_n; k++) {
+        sr_piece *s = g_sr[k];
+        u32 i = 0;
+        if (SR_GRAINS - s->used < n) continue;
+        while (i < SR_GRAINS) {
+            u32 start;
+            if (s->map[i]) {
+                i++;
+                continue;
+            }
+            start = i;
+            while (i < SR_GRAINS && !s->map[i]) i++;
+            if (i - start < n) continue;
+            /* (The smaller run; of two the same, the higher.) */
+            if (!best || i - start < best_len || (i - start == best_len && s->at + (size_t)i * SR_GRAIN > best->at + (size_t)(best_at + best_len) * SR_GRAIN)) {
+                best = s;
+                best_at = start;
+                best_len = i - start;
+            }
+        }
+    }
+    if (!best) return NULL;
+    best_at += best_len - n;
+    best->map[best_at] = (u8)n;
+    if (n > 1) memset(best->map + best_at + 1, SR_ON, n - 1);
+    best->used += n;
+    return best->at + (size_t)best_at * SR_GRAIN;
+}
+
+/*
+ * With the lock held: one piece more, where the region may grow, at the top of the largest free stretch where that keeps its
+ * stretch free below (not looked for again within a second of none).
+ */
+static bool sr_grow(void)
+{
+    const u64 now = mg_time_monotonic_ns();
+    sr_piece *s;
+    u8 *at;
+    if (g_sr_n == SR_PIECES || (u64)(g_sr_n + 1) * (SR_PIECE >> 20) > (u64)(u32)g_sr_mb) return false;
+    if (g_sr_missed_at && now - g_sr_missed_at < 1000000000ull) return false;
+    s = (sr_piece *)calloc(1, sizeof(*s));
+    at = s ? (u8 *)mg_mem_reserve_largest(SR_PIECE, (size_t)g_sr_keep_mb << 20) : NULL;
+    if (!at) {
+        free(s);
+        g_sr_missed_at = now;
+        if (!g_sr_declined++)
+            mg_info("threads: no piece more for the threads' stacks' region (%u of %u MB made): no free stretch keeps %u MB free besides "
+                    "one; threads' stacks are Windows' own until one does (the flag stack-region-keep-<MB>)", (unsigned)(g_sr_n * (SR_PIECE >> 20)),
+                    (unsigned)g_sr_mb, (unsigned)g_sr_keep_mb);
+        return false;
+    }
+    g_sr_missed_at = 0;
+    s->at = at;
+    g_sr[g_sr_n++] = s;
+    if (!g_sr_said) {
+        g_sr_said = true;
+        mg_info("threads: the threads' stacks' region, its first piece of %u MB at %p; it grows a piece at a time to %u MB (the flags "
+                "stack-region-<MB>, and no-stack-region for none)", (unsigned)(SR_PIECE >> 20), (void *)at, (unsigned)g_sr_mb);
+    }
+    return true;
+}
+
+/* With the lock held: a stack's grains free again, and its piece released where no stack is left in it and another stands empty. */
+static void sr_free(sr_piece *s, u32 at, u32 n)
+{
+    u32 k, empty = 0;
+    memset(s->map + at, 0, n);
+    s->used -= n;
+    g_sr_used -= (u64)n * SR_GRAIN;
+    g_sr_stacks--;
+    if (s->used) return;
+    for (k = 0; k < g_sr_n; k++) empty += !g_sr[k]->used;
+    if (empty < 2) return;
+    for (k = 0; k < g_sr_n && g_sr[k] != s; k++) {}
+    g_sr[k] = g_sr[--g_sr_n];
+    g_sr[g_sr_n] = NULL;
+    mg_mem_release(s->at, SR_PIECE);
+    free(s);
+    g_sr_released++;
+}
+
+bool mg_stack_region_take(size_t size, void **lo, void **hi)
+{
+    const size_t whole = (size + SR_GRAIN - 1) & ~(SR_GRAIN - 1);
+    const u32 n = (u32)(whole / SR_GRAIN);
+    sr_piece *s;
+    u8 *p = NULL;
+    if (!sr_wanted()) return false;
+    mg_lock_acquire(&g_sr_lock);
+    if (size && whole >= size && whole <= SR_MOST) {
+        p = sr_take(n);
+        if (!p && sr_grow()) p = sr_take(n);
+    }
+    if (p) {
+        g_sr_used += whole;
+        g_sr_stacks++;
+        g_sr_given++;
+        if (g_sr_used > g_sr_most) g_sr_most = g_sr_used;
+    } else {
+        g_sr_past++;
+    }
+    mg_lock_release(&g_sr_lock);
+    if (!p) return false;
+    /* As mg_thread_whole_stack leaves a stack of Windows': the lowest page reserved, the one above it the page that ends it, the rest read-write. */
+    if (mg_mem_commit(p + MG_PAGE, whole - MG_PAGE, MG_PROT_RW) && mg_mem_stack_end(p + MG_PAGE, MG_PAGE)) {
+        *lo = p;
+        *hi = p + whole;
+        return true;
+    }
+    (void)mg_mem_decommit(p, whole);
+    mg_lock_acquire(&g_sr_lock);
+    s = sr_piece_of(p);
+    if (s) sr_free(s, (u32)((size_t)(p - s->at) / SR_GRAIN), n);
+    g_sr_given--;
+    g_sr_past++;
+    mg_lock_release(&g_sr_lock);
+    return false;
+}
+
+void mg_stack_region_give(void *lo)
+{
+    sr_piece *s;
+    u32 at = 0, n = 0;
+    mg_lock_acquire(&g_sr_lock);
+    s = sr_piece_of(lo);
+    if (s && !(((size_t)((u8 *)lo - s->at)) & (SR_GRAIN - 1))) {
+        at = (u32)((size_t)((u8 *)lo - s->at) / SR_GRAIN);
+        n = s->map[at];
+    }
+    mg_lock_release(&g_sr_lock);
+    if (!n || n == SR_ON) return;
+    /* (Its memory given back before its grains are free: then no other thread's stack can be in them yet.) */
+    (void)mg_mem_decommit(lo, (size_t)n * SR_GRAIN);
+    mg_lock_acquire(&g_sr_lock);
+    sr_free(s, at, n);
+    mg_lock_release(&g_sr_lock);
+}
+
+bool mg_stack_region_has(const void *p)
+{
+    bool has;
+    if (!g_sr_n) return false;
+    mg_lock_acquire(&g_sr_lock);
+    has = sr_piece_of(p) != NULL;
+    mg_lock_release(&g_sr_lock);
+    return has;
+}
+
+bool mg_stack_region_stats(mg_stack_region_info *out)
+{
+    u32 k, best = 0;
+    memset(out, 0, sizeof(*out));
+    if (!sr_wanted() && !g_sr_n) return false;
+    mg_lock_acquire(&g_sr_lock);
+    for (k = 0; k < g_sr_n; k++) {
+        const sr_piece *s = g_sr[k];
+        u32 i = 0;
+        while (i < SR_GRAINS) {
+            u32 start;
+            if (s->map[i]) {
+                i++;
+                continue;
+            }
+            start = i;
+            while (i < SR_GRAINS && !s->map[i]) i++;
+            if (i - start > best) best = i - start;
+        }
+    }
+    out->reserved = (u64)g_sr_n * SR_PIECE;
+    out->used = g_sr_used;
+    out->most = g_sr_most;
+    out->largest_free = (u64)best * SR_GRAIN;
+    out->pieces = g_sr_n;
+    out->stacks = g_sr_stacks;
+    out->given = g_sr_given;
+    out->past = g_sr_past;
+    out->released = g_sr_released;
+    out->declined = g_sr_declined;
+    out->size_mb = (u32)g_sr_mb;
+    out->keep_mb = g_sr_keep_mb;
+    mg_lock_release(&g_sr_lock);
+    return true;
+}
+
+bool mg_stack_region_for_tests(u32 mb, bool any_host)
+{
+    bool done = false;
+    mg_lock_acquire(&g_sr_lock);
+    if (!g_sr_stacks) {
+        while (g_sr_n) {
+            sr_piece *s = g_sr[--g_sr_n];
+            g_sr[g_sr_n] = NULL;
+            mg_mem_release(s->at, SR_PIECE);
+            free(s);
+        }
+        g_sr_any_host = any_host;
+        g_sr_mb = mb ? (i32)mb : SR_DEFAULT_MB;
+        g_sr_used = g_sr_most = 0;
+        g_sr_past = g_sr_given = g_sr_released = g_sr_declined = 0;
+        g_sr_missed_at = 0;
+        done = true;
+    }
+    mg_lock_release(&g_sr_lock);
+    return done;
+}
+
 char *mg_strdup(const char *s)
 {
     size_t n = strlen(s) + 1;

@@ -90,6 +90,12 @@ void *mg_mem_reserve(size_t size)
  * fits, as any other.)
  */
 void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
+/* (No stretch looked at here: placed as mg_mem_reserve places it.) */
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    (void)keep;
+    return mg_mem_reserve(size);
+}
 
 /* Sections: a Mach memory entry, each view a vm_map of it. */
 struct mg_section {
@@ -1230,6 +1236,17 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     if (was_lo) *was_lo = NULL;
     if (was_hi) *was_hi = NULL;
 }
+
+/* No stack of the core's is told here (mg_host.h): a thread runs on its own. */
+bool mg_thread_stack_can_tell(void) { return false; }
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    (void)lo;
+    (void)limit;
+    (void)hi;
+    if (was) was->lo = was->limit = was->hi = NULL;
+}
+void mg_thread_stack_untell(const mg_stack_told *was) { (void)was; }
 
 void mg_thread_stack_bounds(void **lo, void **hi)
 {

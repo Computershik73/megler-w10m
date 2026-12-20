@@ -2697,6 +2697,7 @@ static MG_HOSTCB const char *address_whose(const void *base, size_t size)
     if (mg_dvm_heap_arena_at(base)) return "the Java heap's arenas";
     if (mg_dvm_meta_chunk_at(base)) return "the runtime's tables";
     if ((mapping = mg_big_whose(base)) != NULL) return mapping;
+    if (mg_stack_region_has(base)) return "the threads' stacks' region";
     if ((mapping = mg_mmap_whose(base)) != NULL) return mapping;
     if ((lib = mg_ld_lib_of(base)) != NULL) {
         for (i = 0; i < g_nimage_names && g_image_names[i].lib != lib; i++) {}
@@ -2839,6 +2840,20 @@ static void meter_census(void)
         if (mg_big_region_stats(&used, &size, &blocks, &past, &largest))
             mg_info("java: memory: the bitmaps' region %u MB in use of %u in %u blocks, its largest free run %u MB; %u went past it so far",
                     (unsigned)(used >> 20), (unsigned)(size >> 20), (unsigned)blocks, (unsigned)(largest >> 20), (unsigned)past);
+    }
+    /*
+     * And the threads' stacks' region (mg_base.c), where there is one to have: its pieces at the top of the addresses, what of
+     * them the stacks take now and the most they have, and the stacks that went past it to Windows' own at the bottom.
+     */
+    {
+        mg_stack_region_info r;
+        if (mg_stack_region_stats(&r))
+            mg_info("java: memory: the threads' stacks' region %u MB in %u pieces (%u MB at most), its stacks %u MB in %u now, %u MB at the "
+                    "most so far, its largest free run %u KB; %u stacks given out from it so far, %u went past it, %u pieces released, "
+                    "%u times no piece to be had (keeping %u MB free)",
+                    (unsigned)(r.reserved >> 20), (unsigned)r.pieces, (unsigned)r.size_mb, (unsigned)(r.used >> 20), (unsigned)r.stacks,
+                    (unsigned)(r.most >> 20), (unsigned)(r.largest_free >> 10), (unsigned)r.given, (unsigned)r.past, (unsigned)r.released,
+                    (unsigned)r.declined, (unsigned)r.keep_mb);
     }
     /*
      * And once a minute, the app's mappings by file and by the library that made them (bionic/mg_libc_mem.c, mg_mmap_census):

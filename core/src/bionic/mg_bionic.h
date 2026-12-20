@@ -264,11 +264,33 @@ typedef struct mg_gthread {
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
     volatile i32 process_code[64];
+    /*
+     * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
+     * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the
+     * thread's way back there (pthread_exit, mg_gthread_exit).
+     */
+    void *region_lo, *region_hi;
+    void *volatile region;
+    /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
+    u32 stack_asked_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
 /* The calling thread's guest state, made on first use (a host thread that walks into guest code is adopted). */
 mg_gthread *mg_gthread_self(void);
+/*
+ * The calling thread, `t`, ended where it stands, as mg_thread_exit ends it: by way of its host thread's own stack where it
+ * runs on a stack of the threads' stacks' region (mg_pthread.c, region_main), which is given back there. Never returns.
+ */
+MG_NORETURN void mg_gthread_exit(mg_gthread *t);
+/*
+ * The cap on a thread of native code's stack (mg_pthread.c, stack_capped): KB, 0 for none (the flags stack-cap-kb-<N> and
+ * no-stack-cap; 384 in a 32-bit process). mg_pthread_stack_cap_said: how many stacks were made smaller and whose, for the
+ * stacks' census; 0 bytes where there is no cap.
+ */
+void mg_pthread_set_stack_cap(u32 kb);
+u32 mg_pthread_stack_cap(void);
+size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
 void mg_gthread_release_tid(i32 tid);
@@ -367,6 +389,9 @@ bool mg_gwait(volatile i32 *addr, i32 expect, u64 timeout_ns);
  * mg_gwait's own are "a futex word".
  */
 bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *what);
+/* How often a wait on an app's pthread condition came back with the condition neither signalled nor broadcast, and waited
+   again (mg_pthread.c, cond_wait_as): what a wait with no predicate around it would have taken for being told. */
+int mg_pthread_cond_rewaits(void);
 /*
  * sched_yield, by its function or its number: the host's yield, each call counted -- on the thread of the runtime's that
  * makes it (mg_dvm_thread.yields) and for the process (mg_g_yields) -- for the main thread's census (drivers/mg_java.c): a

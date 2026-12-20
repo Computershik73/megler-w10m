@@ -69,6 +69,8 @@ const std::wstring& localStateDirectory() {
     static const std::wstring none;
     return none;
 }
+/// The Megler a decoder's mark of a call that did not return is of (CodecHost.cpp, hungBuild).
+std::string packageVersion() { return "0.0.0.0"; }
 } // namespace platform
 
 } // namespace megler::app
