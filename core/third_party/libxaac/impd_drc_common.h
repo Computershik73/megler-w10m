@@ -89,6 +89,15 @@ extern "C" {
 
 #define MAX_SUBBAND_DELAY (MAX_SIGNAL_DELAY / AUDIO_CODEC_SUBBAND_COUNT_QMF64)
 
+/*
+ * Megler: whether `n` bytes more fit in the persistent memory INIT_PROCESS carves for the stream (impd_drc_init's
+ * mem_ptr: [0] where the carving is, [1] the end of the memory). Each carving is checked, and one that does not fit
+ * fails with IA_DRC_DEC_API_FATAL_MEM_ALLOC instead of writing past the memory: PERSIST_MEM_SIZE is libxaac's estimate,
+ * not a bound (three DRC sets of 16 gain elements each, an EQ set and their band buffers go past its share).
+ */
+#define IMPD_MG_MEM_FITS(mem_ptr, n) \
+  ((SIZE_T)(n) <= (SIZE_T)(mem_ptr)[1] - (SIZE_T)(mem_ptr)[0])
+
 #define DRC_BAND_COUNT_MAX BAND_COUNT_MAX
 #define SPLIT_CHARACTERISTIC_COUNT_MAX 8
 #define GAIN_SET_COUNT_MAX SEQUENCE_COUNT_MAX

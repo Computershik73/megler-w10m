@@ -6,7 +6,7 @@ ships it in `external/libxaac`. Licensed under the Apache License 2.0: [LICENSE]
 
 - From: https://android.googlesource.com/platform/external/libxaac, tag `android-14.0.0_r75` (commit
   e2fa8514f5a14014f21f935f9227b28bcde34447; libxaac v0.1.10 by its METADATA).
-- Taken: the decoder alone, its files unchanged, the folders made one: `common/*.c, *.h`, `decoder/*.c, *.h`,
+- Taken: the decoder alone, its files unchanged but for Megler's changes below, the folders made one: `common/*.c, *.h`, `decoder/*.c, *.h`,
   `decoder/drc_src/*.c, *.h`, `decoder/generic/ixheaacd_qmf_dec_generic.c` and
   `decoder/x86/ixheaacd_function_selector_x86.c` (the plain C function table Android builds for x86 and x86_64; the
   generic folder's is out of date with the decoder), with LICENSE and NOTICE. Not taken: the encoder, the ARM and ARM64
@@ -16,4 +16,17 @@ ships it in `external/libxaac`. Licensed under the Apache License 2.0: [LICENSE]
 
 To take a newer tag: replace the files the same way, keep the list of C files in step with `core/src/xaac` (each
 `mg_xaac_lib_<name>.c` holds two lines: `#include "mg_xaac_config.h"` and
-`#include "../../third_party/libxaac/<name>.c"`), and change the tag above.
+`#include "../../third_party/libxaac/<name>.c"`), change the tag above, and make
+Megler's changes again.
+
+## Megler's changes
+
+Each is marked `Megler:` where it is (`git grep -n Megler: core/third_party/libxaac`), and only the DRC decoder (impd_*)
+has any:
+
+- The persistent memory the DRC decoder carves at INIT_PROCESS for the stream (interpolation buffers, an EQ set, band
+  and delay buffers: `impd_init_drc_decode_post_config`, `impd_init_parametric_drc_lim`) is carved only where it fits
+  (`IMPD_MG_MEM_FITS` in impd_drc_common.h; impd_drc_init passes the memory's end with its cursor). One that does not
+  fit fails INIT_PROCESS with IA_DRC_DEC_API_FATAL_MEM_ALLOC; libxaac wrote past the memory instead, whose
+  PERSIST_MEM_SIZE is an estimate (three DRC sets of 16 gain elements each, an EQ set and their band buffers go past
+  its share).

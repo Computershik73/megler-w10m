@@ -383,9 +383,14 @@ IA_ERRORCODE impd_drc_init(ia_drc_api_struct *p_obj_drc) {
   IA_ERRORCODE err_code = IA_NO_ERROR;
   WORD32 i, j;
 
-  pVOID persistent_ptr = p_obj_drc->p_state->persistent_ptr;
+  /* Megler: the stream's part of the persistent memory, where it is now and where it ends (IMPD_MG_MEM_FITS). */
+  pVOID persistent_ptr[2];
 
   WORD32 decDownmixIdList[NUM_GAIN_DEC_INSTANCES] = {0, 4};
+
+  persistent_ptr[0] = p_obj_drc->p_state->persistent_ptr;
+  persistent_ptr[1] = (pUWORD8)p_obj_drc->pp_mem[IA_MEMTYPE_PERSIST] +
+                      p_obj_drc->p_mem_info[IA_MEMTYPE_PERSIST].ui_size;
 
   p_obj_drc->p_state->delay_in_output = 0;
   p_obj_drc->str_payload.pstr_selection_proc->first_frame = 1;
@@ -518,7 +523,7 @@ IA_ERRORCODE impd_drc_init(ia_drc_api_struct *p_obj_drc) {
         ,
         p_obj_drc->str_payload.pstr_gain_dec[i],
         p_obj_drc->str_payload.pstr_drc_config,
-        p_obj_drc->str_payload.pstr_loudness_info, &persistent_ptr);
+        p_obj_drc->str_payload.pstr_loudness_info, persistent_ptr);
     if (err_code) return err_code;
 
     impd_get_parametric_drc_delay(
