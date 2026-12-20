@@ -500,6 +500,14 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
 - **Copy-on-write views** for the runtime's private mappings of files (the DEX files in APKs): no commit charge until
   written; Facebook's commit 300 MB less.
 - **Apps with 32 MB of DEX or more and a baseline profile** (Play Store, Spotify, Facebook) compiled by it (speed-profile).
+- **CompactDex, by flag only** (2026-12-20, branch dexaddr-1220): `art-compact-dex` has dex2oat copy the app's DEX into
+  its vdex as CompactDex (`--compact-dex-level=fast --copy-dex-files=always`), so ART maps the vdex and not the APK's DEX
+  files; `art-no-compact-dex` refuses it. The stamp says " cdex", so a change either way compiles the app again. Android 9's
+  CompactDex dedupes only code items within a file and debug information: Facebook 583's 22 DEX files (156.2 MB) are 141.8
+  MB in the vdex, 9% less, and with a profile the vdex takes the quickening information as well (9.4 MB, none while the
+  DEX stays in the APK), some 3% less in all, at the price of a second copy on the disk; no app takes it by default. (A
+  DEX that dex2oat copies anyway -- packed in the APK -- and a compile by a profile is CompactDex already: OatWriter
+  raises "none".)
 - **libxaac**: a decoder that cannot be made again at a flush is dead and MediaCodec goes to its error state; a flush makes
   it again in its own memory; room for 2 channels where the stream has no more (12.8 MB a decoder, was 20.6); the DRC
   decoder's 17.9 MB only where the stream has DRC.
