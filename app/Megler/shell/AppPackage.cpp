@@ -941,9 +941,10 @@ struct __declspec(novtable) IInstallOperation : ::IInspectable {
 bool waitInstallation(void* raw, bool removing, const std::function<void(const std::string&)>& progress, std::string& said) {
     const winrt::Windows::Foundation::IInspectable operation{raw, winrt::take_ownership_from_abi};
     const auto info = operation.as<winrt::Windows::Foundation::IAsyncInfo>();
-    const auto began = std::chrono::steady_clock::now();
+    // (Twenty minutes of Megler's running: Windows installs on while Megler is suspended, and its answer is there at the resume.)
+    const extendedExecution::Stopwatch began;
     while (info.Status() == winrt::Windows::Foundation::AsyncStatus::Started) {
-        if (std::chrono::steady_clock::now() - began > std::chrono::minutes(20)) {
+        if (began.awakeMs() > 20 * 60000) {
             said = "it did not finish in 20 minutes";
             return false;
         }
