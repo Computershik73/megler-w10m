@@ -1226,6 +1226,11 @@ void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, fl
 
 bool mg_run_gamepad_connected(void) { return g_gamepad_connected != 0; }
 
+/* Whether the app is told it has android.hardware.gamepad (PackageManager.hasSystemFeature): where the shell follows a
+ * controller itself and asks to be told of an app that wants one (megler_set_gamepad_request_host: the Xbox's), whether
+ * one is connected; anywhere else always, as before PR #124. */
+bool mg_run_gamepad_feature(void) { return !g_gamepad_request_host || g_gamepad_connected; }
+
 void megler_set_gamepad_request_host(megler_gamepad_request_fn notify)
 {
     g_gamepad_request_host = notify;

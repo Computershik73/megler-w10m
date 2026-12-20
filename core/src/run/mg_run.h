@@ -26,6 +26,7 @@ void mg_run_touch(int phase, int pointer_id, float x, float y);
 void mg_run_key(int android_keycode, bool down);
 void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
 bool mg_run_gamepad_connected(void);
+bool mg_run_gamepad_feature(void);
 void mg_run_gamepad_request(void);
 /* Android's axis IDs for the eight values passed to the drivers. */
 extern const int mg_gamepad_axis_ids[8];

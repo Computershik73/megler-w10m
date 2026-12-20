@@ -478,7 +478,10 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // The flags a diagnosis over USB asked for, in place before the run reads them (shell/PicturesDiag.h).
         picturesDiag::waitForFlags();
         gGamepadRequested.store(false);
-        megler_set_gamepad_request_host(requestNativeGamepad);
+        // (The Xbox's player follows the controller itself, PlayerScreen's pollGamepad, and switches to gamepad mode for an
+        // app that asks for one; elsewhere the controllers are Android's input devices as ever, and an app is told it has
+        // android.hardware.gamepad whatever is plugged in, mg_run_gamepad_feature.)
+        megler_set_gamepad_request_host(platform::isXbox() ? requestNativeGamepad : nullptr);
         megler_gamepad(gamepadConnected ? MEGLER_PAD_CONNECTED : 0, 0, 0, 0, 0, 0, 0);
         megler_run_config config = {};
         config.apk_path = gApkPath.c_str();

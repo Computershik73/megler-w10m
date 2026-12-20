@@ -2225,9 +2225,9 @@ N(Native_toBack)
 
 N(Native_requestGamepad) {
     mg_run_gamepad_request();
-    c->ret.z = mg_run_gamepad_connected();
+    c->ret.z = mg_run_gamepad_feature();
 }
-N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_connected(); }
+N(Native_gamepadConnected) { c->ret.z = mg_run_gamepad_feature(); }
 
 static const mg_jhle k_native[] = {
     { "megler/Native", "requestGamepad", "()Z", Native_requestGamepad },
