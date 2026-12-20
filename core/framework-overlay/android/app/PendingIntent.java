@@ -9,6 +9,8 @@
 // which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). And in what a
 // send's fill-in gives the intent, which was its extras alone: Intent.fillIn's, as Android's. And in getActivities with
 // options, and the forms as a user, which answered null: as the forms without them. The rest is the original's, unchanged.
+// And another app's process's (megler.Ipc, meglerRemote): sent through a binder to where it was made, but for an activity of
+// Google Play services', which runs in the app's process here.
 package android.app;
 
 import android.content.Context;
@@ -23,6 +25,24 @@ public final class PendingIntent implements android.os.Parcelable {
     private final Context mContext; private final Intent mIntent; private final int mKind;   /* 0 activity, 1 broadcast, 2 service */
     private final int mRequest, mFlags; private final String mCreator;
     private volatile boolean mCanceled;
+    /* Another process's PendingIntent (megler.Ipc): the binder its sends go through, and the package that made it. */
+    private android.os.IBinder mRemote;
+    private String mRemoteCreator;
+    /**
+     * A PendingIntent of another app's process (megler.Ipc: Google Play services in a process of their own), sent through
+     * `sender` where it was made -- but for an activity of Google Play services', which is started here, where their
+     * activities run in the app's process.
+     */
+    public static PendingIntent meglerRemote(String creator, int kind, int request, int flags, Intent intent, android.os.IBinder sender) {
+        PendingIntent p = new PendingIntent(megler.ContextImpl.app(), intent != null ? intent : new Intent(), kind, request, flags, creator);
+        p.mRemote = sender;
+        p.mRemoteCreator = creator;
+        return p;
+    }
+    public android.os.IBinder meglerRemoteSender() { return mRemote; }
+    public int meglerKind() { return mKind; }
+    public int meglerRequest() { return mRequest; }
+    public int meglerFlags() { return mFlags; }
     private PendingIntent(Context c, Intent i, int kind, int req, int flags, String creator) {
         mContext = c; mIntent = new Intent(i); mKind = kind; mRequest = req; mFlags = flags; mCreator = creator;
     }
@@ -102,7 +122,10 @@ public final class PendingIntent implements android.os.Parcelable {
         if ((mFlags & FLAG_ONE_SHOT) != 0) cancel();
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);
-        if (mKind == 0) mContext.startActivity(i);
+        if (mRemote != null && !(mKind == 0 && megler.GooglePackages.GMS.equals(mRemoteCreator) && !megler.GooglePackages.GMS.equals(megler.Native.packageName()))) {
+            if (!megler.Ipc.sendRemote(mRemote, code, fill)) throw new CanceledException("its process says it was canceled, or has ended");
+        }
+        else if (mKind == 0) mContext.startActivity(i);
         else if (mKind == 1) { if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }
         else mContext.startService(i);
         if (f != null) {
@@ -127,6 +150,7 @@ public final class PendingIntent implements android.os.Parcelable {
     /* The package of the context that made it, as Android records it: GmsCore's code in a client's process makes its own with
        its own context, and its task scheduler takes the package of a task's service from this (GcmNetworkManager's "app"). */
     public String getCreatorPackage() {
+        if (mRemoteCreator != null) return mRemoteCreator;
         String p = mContext == null ? null : mContext.getPackageName();
         return p != null ? p : megler.Native.packageName();
     }

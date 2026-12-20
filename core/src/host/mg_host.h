@@ -873,6 +873,31 @@ MG_HOSTAPI void mg_file_unlock(mg_file *f, u64 offset, u64 length);
 /* Whether another handle holds a lock on part of the range: a test, which takes nothing (SQLite's xCheckReservedLock). */
 MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
 /*
+ * A file two processes share as a channel between them (core/src/run/mg_ipc.c: an app's process and Google Play services'
+ * own, two packages of Megler's on Windows, each in an app container of its own, whose one common place is the publisher's
+ * shared folder). Opened for reading and writing by both, made where it is not, and grown to `size` (never shrunk): the
+ * other process may have made it. Its byte-range locks are taken one byte at a time, exclusive, and waited for -- the
+ * channel's signals: a process waits on a byte the other holds, and the other lets it go to wake it. Each handle's locks are
+ * its own and bind every other handle, of this process too (Windows' handles; Linux's open file descriptions, F_OFD_*), so a
+ * thread that waits on its own needs a handle of its own; and they go when the handle is closed or its process ends, however
+ * it ends: what tells each side of the other's end. NULL with *err set where the host has no such locks (Darwin, QNX; a
+ * Linux before 3.15) or cannot open the file.
+ */
+typedef struct mg_xfile mg_xfile;
+#define MG_XFILE_FOREVER 0xFFFFFFFFu
+MG_HOSTAPI mg_xfile *mg_xfile_open(const char *path, u64 size, int *err);
+MG_HOSTAPI void mg_xfile_close(mg_xfile *f);
+/* The byte at `at` taken, waiting up to `timeout_ms` (MG_XFILE_FOREVER: as long as it takes; 0: not at all). False when it
+   was not had in time. */
+MG_HOSTAPI bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms);
+MG_HOSTAPI void mg_xfile_give(mg_xfile *f, u64 at);
+/* The file's first `size` bytes mapped read-write and shared: what this process writes there the other reads. NULL where
+   the host cannot. Unmapped by mg_xfile_unmap. */
+MG_HOSTAPI void *mg_xfile_map(mg_xfile *f, size_t size);
+MG_HOSTAPI void mg_xfile_unmap(void *at, size_t size);
+/* This process's id, as the system numbers processes (a channel's two ends say each other's in the log). */
+MG_HOSTAPI u32 mg_process_self_id(void);
+/*
  * A view of [offset, offset + size) of a file, read-only, backed by the file (not memory of the process's): NULL when the
  * host cannot make one. `base` is what mg_section_unmap takes, with the size mapped from it (the view begins at the host's
  * granularity below `offset`).

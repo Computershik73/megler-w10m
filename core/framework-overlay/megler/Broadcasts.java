@@ -186,6 +186,9 @@ public final class Broadcasts {
         MicroG.sendImplicit(from, i);
         // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
         if (PlaySplits.broadcast(i)) return;
+        // One for another app whose process has a channel to this one goes there (megler.Ipc: Google Play services' process
+        // sends an app its FCM message so).
+        if (Ipc.deliverToClient(i)) return;
         deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options);
     }
     /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options. */
@@ -238,7 +241,7 @@ public final class Broadcasts {
     public static void sendOrdered(Context from, Intent i, String permission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets;
-        if (MicroG.send(from, i)) targets = new ArrayList<>();
+        if (MicroG.send(from, i) || Ipc.deliverToClient(i)) targets = new ArrayList<>();
         else {
             MicroG.sendImplicit(from, i);
             targets = targets(from, i, permission, null, false, true);

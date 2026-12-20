@@ -18,6 +18,11 @@
 //
 // And a parcel's table of objects is written the same way (objects), for the bytes Parcel.marshall gives: an app keeps them
 // in a file, and the app run again reads them back (VK keeps its account's UserId so, and read null for it, and ended).
+//
+// And for a live channel to another app's process (megler.Ipc: Google Play services in a process of their own), a Binder
+// can go, as Binder's driver carries one: the channel writes it as a number of its own and the other side makes a proxy of
+// it, or finds its own object again (Live, objects(table, live), objects(bytes, ..., live)). Without a channel it is left out.
+// A PendingIntent goes so too: what it is, and a binder its sends go through to where it was made.
 package megler;
 
 import android.content.ClipData;
@@ -50,7 +55,7 @@ public final class Flat {
     private static final int NULL = 0, STRING = 1, INT = 2, LONG = 3, BOOLEAN = 4, DOUBLE = 5, FLOAT = 6, SHORT = 7, BYTE = 8, CHAR = 9,
         BYTES = 10, INTS = 11, LONGS = 12, BOOLEANS = 13, DOUBLES = 14, FLOATS = 15, SHORTS = 16, CHARS = 17, STRINGS = 18, TEXTS = 19,
         BUNDLE = 20, PERSISTABLE = 21, INTENT = 22, COMPONENT = 23, URI = 24, LIST = 25, MAP = 26, PARCELABLES = 27, OBJECTS = 28,
-        SPARSE = 29, SERIALIZABLE = 30, PARCELABLE = 31;
+        SPARSE = 29, SERIALIZABLE = 30, PARCELABLE = 31, BINDER = 32, PENDING = 33;
     /* Read: a value the receiver cannot have (a Parcelable of a class it lacks): left out of what held it. */
     private static final Object DROPPED = new Object();
     /*
@@ -164,6 +169,31 @@ public final class Flat {
         } finally {
             if (outer == null) FROM.remove(); else FROM.set(outer);
         }
+    }
+
+    /** A live channel to another process (megler.Ipc), through which a Binder goes as a number of the channel's. */
+    public interface Live {
+        /** The binder written for the other side, or an IOException where it cannot go. */
+        void writeBinder(DataOutputStream out, android.os.IBinder b) throws IOException;
+        android.os.IBinder readBinder(DataInputStream in) throws IOException;
+        /** A PendingIntent of either side's: what it is, and the binder its sends go through. */
+        void writePending(DataOutputStream out, android.app.PendingIntent p) throws IOException;
+        android.app.PendingIntent readPending(DataInputStream in) throws IOException;
+    }
+    private static final ThreadLocal<Live> LIVE = new ThreadLocal<>();
+
+    /** A parcel's table for a live channel: as objects(Object[]), its Binders through `live`. */
+    public static byte[] objects(Object[] table, Live live) {
+        Live outer = LIVE.get();
+        LIVE.set(live);
+        try { return objects(table); } finally { if (outer == null) LIVE.remove(); else LIVE.set(outer); }
+    }
+
+    /** A table from a live channel: as objects(byte[], ...), its Binders through `live`. */
+    public static Object[] objects(byte[] b, int off, int len, ClassLoader l, Live live) {
+        Live outer = LIVE.get();
+        LIVE.set(live);
+        try { return objects(b, off, len, l); } finally { if (outer == null) LIVE.remove(); else LIVE.set(outer); }
     }
 
     // ---- an Intent
@@ -353,8 +383,30 @@ public final class Flat {
             out.writeByte(SPARSE); out.writeInt(a.size());
             for (int k = 0; k < a.size(); k++) { out.writeInt(a.keyAt(k)); writeValue(out, a.valueAt(k), depth + 1); }
         }
-        else if (v instanceof android.os.IBinder || v instanceof android.os.IInterface) throw new NotFlat("a Binder reaches no other app's process");
+        else if (v instanceof android.os.IBinder || v instanceof android.os.IInterface) {
+            Live live = LIVE.get();
+            if (live == null) throw new NotFlat("a Binder reaches no other app's process");
+            android.os.IBinder b = v instanceof android.os.IBinder ? (android.os.IBinder) v : ((android.os.IInterface) v).asBinder();
+            ByteArrayOutputStream one = new ByteArrayOutputStream(16);
+            try {
+                live.writeBinder(new DataOutputStream(one), b);
+            } catch (IOException e) {
+                throw new NotFlat(e.getMessage());
+            }
+            out.writeByte(BINDER);
+            one.writeTo(out);
+        }
         else if (v instanceof java.io.FileDescriptor || v instanceof android.os.ParcelFileDescriptor) throw new NotFlat("a file descriptor reaches no other app's process");
+        else if (v instanceof android.app.PendingIntent && LIVE.get() != null) {
+            ByteArrayOutputStream one = new ByteArrayOutputStream(128);
+            try {
+                LIVE.get().writePending(new DataOutputStream(one), (android.app.PendingIntent) v);
+            } catch (IOException e) {
+                throw new NotFlat(e.getMessage());
+            }
+            out.writeByte(PENDING);
+            one.writeTo(out);
+        }
         else if (v instanceof Parcelable) writeParcelable(out, (Parcelable) v, depth);
         else if (v instanceof java.io.Serializable) {
             ByteArrayOutputStream b = new ByteArrayOutputStream(128);
@@ -398,6 +450,16 @@ public final class Flat {
         int tag = in.readByte();
         switch (tag) {
         case NULL: return null;
+        case BINDER: {
+            Live live = LIVE.get();
+            if (live == null) throw new IOException("a Binder outside a live channel");
+            return live.readBinder(in);
+        }
+        case PENDING: {
+            Live live = LIVE.get();
+            if (live == null) throw new IOException("a PendingIntent outside a live channel");
+            return live.readPending(in);
+        }
         case STRING: return str(in);
         case INT: return in.readInt();
         case LONG: return in.readLong();

@@ -53,6 +53,9 @@ public final class Callers {
 
     /** What `self`.getCallingPackage() answers: Google Play services' package inside a call of theirs into `self`, else the app's. */
     public static String callingPackage(ContentProvider self) {
+        // (a call of another app's process, served here over a channel: that app, megler.Ipc)
+        String across = Ipc.callingPackage();
+        if (across != null) return across;
         Call c = current();
         return c != null && c.provider == self && !c.packageCleared ? GooglePackages.GMS : Native.packageName();
     }

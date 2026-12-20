@@ -39,6 +39,11 @@ constexpr const wchar_t* serviceName = L"megler.play";
 /// The request for which a package is started only to compile its app's code ahead of time (megler_compile_ahead_only), as
 /// Android's installd runs dex2oat when an app is installed: none of the app's own code runs, and the process ends.
 constexpr const char* aotRequest = "megler.Aot";
+/// The request for which a package is started to take up a channel another app's process made to it (megler.Ipc: Google Play
+/// services in a process of their own, which an app binds over it): this word and the channel file's name. Its connection is
+/// kept for as long as the asking app keeps it, not LONGEST_MS.
+constexpr const char* ipcRequest = "megler.Ipc:";
+inline bool isIpcRequest(const std::string& r) { return r.compare(0, 11, ipcRequest) == 0; }
 
 /// The waits, in one place (docs/PLAY-LICENSING.md, "The waits"). The package asked: from its activation to the request
 /// (the request is the connection's first message: this is for a connection that never says it), and the longest a

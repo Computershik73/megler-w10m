@@ -313,6 +313,8 @@ public final class AppRunner {
             Looper.loop();
             return;
         }
+        // (channels made for this process that no shell asks it to take up: the tests' two processes, megler.Ipc)
+        Ipc.scanIfAsked();
         // Started because another app asked for one of its activities (megler_start_activity before the app ran): that activity
         // is the app's first, with the intent the other app wrote, as Android starts the process for it -- not the launcher
         // activity and then it. Total Commander wakes its plug-ins by their LoadingActivity, and each opened with its main screen
@@ -738,6 +740,8 @@ public final class AppRunner {
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
+        // (a channel another app's process made to this one: megler.Ipc)
+        if (Ipc.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
         AppResults.requested(i.getComponent().getClassName());
@@ -773,7 +777,7 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
