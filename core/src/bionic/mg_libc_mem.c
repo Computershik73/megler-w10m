@@ -3589,6 +3589,14 @@ static void wx_region_say(const u8 *p)
     mg_info("mprotect: code the app wrote at %p: %s", (const void *)(p + 64), hex);
 }
 
+/* Whether [p, p + size) is within the calling thread's own stack, its lowest 64 KB above its lowest page (g_mprotect). */
+static bool own_stack_bottom(const u8 *p, size_t size)
+{
+    void *lo = NULL, *hi = NULL;
+    mg_thread_stack_bounds(&lo, &hi);
+    return lo && hi && size && p >= (const u8 *)lo + MG_PAGE && p + size <= (const u8 *)lo + 64 * 1024 && p + size <= (const u8 *)hi;
+}
+
 static int g_mprotect(void *addr, size_t len, int prot)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
@@ -3628,6 +3636,18 @@ static int g_mprotect(void *addr, size_t len, int prot)
             mg_warn("mprotect(%p, %u, prot %d): host memory, executable access refused", addr, (unsigned)len, prot);
             mg_set_errno(GE_ACCES);
             return -1;
+        }
+        /*
+         * The bottom of the calling thread's own stack, where ART puts the page that ends it for its compiled code
+         * (Thread::InstallImplicitProtection, ProtectStack and UnprotectStack): a frame's entry loads 16 KB below sp, and
+         * the fault on that page is a stack overflow ART's fault handler turns into StackOverflowError
+         * (mg_libc_misc.c, mg_signal_runtime_fault). Done as asked, within the stack's lowest 64 KB and above its lowest
+         * page -- on Windows the page above that is the stack's guard, which no-access ends the stack as the guard did
+         * (a thread that runs Android code has the rest committed, mg_thread_whole_stack). Where the host cannot, as before.
+         */
+        if (own_stack_bottom(p, size) && mg_mem_protect(p, size, host_prot(prot))) {
+            mg_trace("mprotect(%p, %u, prot %d): the bottom of the thread's own stack, as asked", addr, (unsigned)len, prot);
+            return 0;
         }
         /*
          * Memory the app did not get from mmap and that is not one of its
