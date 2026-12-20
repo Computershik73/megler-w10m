@@ -543,7 +543,7 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
 - **The graphics processor's keeps cut while addresses run short** (shell, GfxHost.cpp `gpuTrimForAddresses`):
   Qualcomm's driver maps the GPU's memory in 32 MB write-combined blocks that never go back (Facebook 950: 7, 238 MB).
   With the largest stretch under 32 MB, Direct2D's texture cache goes to 8 MB, the kept bitmaps to 16, no spare canvas
-  bitmaps; back at 64 MB (`no-gpu-trim`). The swap chain of two buffers is the flag `swap-chain-2` (14.5 MB at 1440x2560).
+  bitmaps; back at 128 MB (`no-gpu-trim`). The swap chain of two buffers is the flag `swap-chain-2` (14.5 MB at 1440x2560).
 
 Where Facebook's addresses go (940's map at its OOM, against Megler's own runtime on 938): ART's anonymous mappings 499 MB
 (the region space one 256 MB piece), the DEX files' views 442 MB (base.apk's 186 MB, GmsCore.apk's 119 MB), threads'

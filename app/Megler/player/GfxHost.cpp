@@ -6165,8 +6165,9 @@ uint32_t largestFreeMb() {
  * again (48 MB at most), the core's bitmaps kept (48 MB) and the canvases' spare bitmaps (12 MB) are what nothing draws
  * with now. While the largest free stretch of a 32-bit process is under 32 MB they are cut -- Direct2D's to 8 MB, the kept
  * bitmaps to 16 MB, no spare ones -- so that what the app draws next finds room in the blocks there are rather than in a
- * new one; as before once the stretch is 64 MB again. Checked every 5 s while canvases are flushed (noteDrawing). The flag
- * no-gpu-trim: never.
+ * new one; as before once the stretch is 128 MB again -- not at 64, which the heap's tail given back makes it at once
+ * (core/src/artvm/mg_artvm.c), and whose room is for what found none then. Checked every 5 s while canvases are flushed
+ * (noteDrawing). The flag no-gpu-trim: never.
  */
 void gpuTrimForAddresses() {
     State& s = G();
@@ -6198,7 +6199,7 @@ void gpuTrimForAddresses() {
             "%.1f MB to 16 at most, Direct2D's own textures to 8 MB, %.1f MB of spare canvases' bitmaps let go of -- so that the driver "
             "needs no new block of 32 MB (the flag no-gpu-trim keeps them)", unsigned(largest), double(keptWas) / 1048576.0,
             double(spare) / 1048576.0);
-    } else if (s.trimmed && largest >= 64) {
+    } else if (s.trimmed && largest >= 128) {
         {
             std::lock_guard<std::mutex> lock(s.gpuMutex);
             s.trimmed = false;
