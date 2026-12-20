@@ -5630,3 +5630,154 @@ int t_proc_dir(void)
     closedir(d);
     return pid && self;
 }
+
+/*
+ * Threads' stacks as each thread finds its own (bionic/mg_pthread.c: on 32-bit ARM a stack of the threads' stacks' region,
+ * region_main): `n` threads of `want` bytes of stack (0: the default), each reading its stack with pthread_getattr_np, as
+ * ART and a collector read it, and finding its own locals in it and the size it asked for; `seen` (the host's, may be 0)
+ * told the bounds and a local's address on the thread, for its own look; and, `deep_kb` not 0, that many frames of a
+ * kilobyte each written on the way down. The stacks' bases and sizes into los and sizes (may be 0). How many threads did
+ * not find all of it so; a negative number where one could not be started.
+ */
+int pthread_getattr_np(pthread_t, pthread_attr_t *);
+int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
+int pthread_attr_init(pthread_attr_t *);
+int pthread_attr_destroy(pthread_attr_t *);
+int pthread_attr_setstacksize(pthread_attr_t *, size_t);
+int pthread_attr_setdetachstate(pthread_attr_t *, int);
+void pthread_exit(void *) __attribute__((noreturn));
+typedef int (*t_stack_seen_fn)(void *lo, size_t size, void *sp);
+
+typedef struct t_stack_job {
+    size_t want;
+    int deep_kb, ok, depth;
+    t_stack_seen_fn seen;
+    void *lo;
+    size_t size;
+} t_stack_job;
+
+__attribute__((noinline)) static int stack_down(int kb)
+{
+    volatile unsigned char frame[1024];
+    __asm__ volatile("" : : "r"((const void *)frame) : "memory");
+    frame[0] = (unsigned char)kb;
+    frame[sizeof(frame) - 1] = (unsigned char)kb;
+    return kb > 1 ? stack_down(kb - 1) + (frame[0] == frame[sizeof(frame) - 1]) : 1;
+}
+
+static void *stack_job_run(void *p)
+{
+    t_stack_job *j = (t_stack_job *)p;
+    pthread_attr_t a;
+    void *lo = 0;
+    size_t size = 0;
+    volatile char here = 0;
+    if (!pthread_getattr_np(pthread_self(), &a)) {
+        pthread_attr_getstack(&a, &lo, &size);
+        pthread_attr_destroy(&a);
+    }
+    j->lo = lo;
+    j->size = size;
+    j->ok = lo && (char *)&here > (char *)lo && (char *)&here < (char *)lo + size && size >= j->want && (!j->seen || j->seen(lo, size, (void *)&here));
+    if (j->deep_kb) j->depth = stack_down(j->deep_kb);
+    return 0;
+}
+
+int t_stack_threads(int n, size_t want, int deep_kb, t_stack_seen_fn seen, void **los, size_t *sizes)
+{
+    pthread_t t[64];
+    t_stack_job *j;
+    pthread_attr_t a;
+    int i, bad = 0;
+    if (n > 64) n = 64;
+    j = (t_stack_job *)calloc((size_t)n, sizeof(*j));
+    if (!j) return -100;
+    for (i = 0; i < n; i++) {
+        j[i].want = want;
+        j[i].deep_kb = deep_kb;
+        j[i].seen = seen;
+        pthread_attr_init(&a);
+        if (want) pthread_attr_setstacksize(&a, want);
+        if (pthread_create(&t[i], &a, stack_job_run, &j[i]) != 0) {
+            pthread_attr_destroy(&a);
+            while (i-- > 0) pthread_join(t[i], 0);
+            free(j);
+            return -1;
+        }
+        pthread_attr_destroy(&a);
+    }
+    for (i = 0; i < n; i++) {
+        pthread_join(t[i], 0);
+        if (!j[i].ok || (deep_kb && j[i].depth != deep_kb)) bad++;
+        if (los) los[i] = j[i].lo;
+        if (sizes) sizes[i] = j[i].size;
+    }
+    free(j);
+    return bad;
+}
+
+/* pthread_exit from 200 frames down: the thread's value is what it gave pthread_exit (42), its frames left as they were. */
+__attribute__((noinline)) static int exit_down(int n)
+{
+    volatile unsigned char frame[512];
+    __asm__ volatile("" : : "r"((const void *)frame) : "memory");
+    frame[0] = 1;
+    if (!n) pthread_exit((void *)42L);
+    return exit_down(n - 1) + frame[0];
+}
+
+static void *exit_down_run(void *p) { (void)p; return (void *)(long)exit_down(200); }
+
+int t_stack_exit(void)
+{
+    pthread_t t;
+    void *r = 0;
+    if (pthread_create(&t, 0, exit_down_run, 0) != 0) return -1;
+    pthread_join(t, &r);
+    return (int)(long)r;
+}
+
+/*
+ * `rounds` rounds of 16 threads started and joined, their stacks of 640 KB to 1 MB by turns, and `detached` threads that
+ * nobody joins, each ending as it starts: how many of all of them ran (rounds * 16 + detached when all did; the detached
+ * waited for up to five seconds).
+ */
+static volatile int g_stack_ran;
+
+static void *stack_ran(void *p)
+{
+    volatile unsigned char frame[256];
+    __asm__ volatile("" : : "r"((const void *)frame) : "memory");
+    frame[0] = (unsigned char)(long)p;
+    __sync_fetch_and_add(&g_stack_ran, 1);
+    return 0;
+}
+
+int t_stack_churn(int rounds, int detached)
+{
+    pthread_t t[16];
+    pthread_attr_t a;
+    int r, i, started = 0;
+    long until;
+    g_stack_ran = 0;
+    for (r = 0; r < rounds; r++) {
+        int n = 0;
+        for (i = 0; i < 16; i++) {
+            pthread_attr_init(&a);
+            pthread_attr_setstacksize(&a, (size_t)(640 + 64 * ((r + i) % 7)) * 1024);
+            if (pthread_create(&t[n], &a, stack_ran, (void *)(long)i) == 0) n++;
+            pthread_attr_destroy(&a);
+        }
+        for (i = 0; i < n; i++) pthread_join(t[i], 0);
+        started += n;
+    }
+    for (i = 0; i < detached; i++) {
+        pthread_t d;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, 1);
+        if (pthread_create(&d, &a, stack_ran, (void *)(long)i) == 0) started++;
+        pthread_attr_destroy(&a);
+    }
+    for (until = now_ms() + 5000; g_stack_ran < started && now_ms() < until;) usleep(1000);
+    return g_stack_ran;
+}

@@ -25,6 +25,7 @@
 #include "mg_sensor_tests.h"
 #include "mg_bluetooth_tests.h"
 #include "mg_wifi_tests.h"
+#include "mg_stack_tests.h"
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
@@ -9989,6 +9990,84 @@ static void *guest_fn(mg_lib *lib, const char *name)
 #define FN(lib, type, name) MG_GFN(type, guest_fn(lib, name))
 
 /*
+ * Called by guest code on a thread of its own (t_stack_threads) with its stack as pthread_getattr_np says it and a local's
+ * address: the same stack as the host says it (mg_thread_stack_bounds: on Windows the TEB's, what the system goes by) and
+ * as the thread's record says it (what the collectors scan and the census counts), the local within it -- and, where the
+ * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM), one of the region's.
+ */
+static int host_stack_seen(void *lo, size_t size, void *sp)
+{
+    void *blo = NULL, *bhi = NULL;
+    mg_gthread *g = mg_gthread_self();
+    mg_thread_stack_bounds(&blo, &bhi);
+    if (blo != lo || bhi != (void *)((u8 *)lo + size)) return 0;
+    if (g->stack_lo != lo || g->stack_hi != (void *)((u8 *)lo + size)) return 0;
+    if ((u8 *)sp < (u8 *)lo || (u8 *)sp >= (u8 *)lo + size) return 0;
+    if (MG_ARCH_ARM32 && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
+    return 1;
+}
+
+/* The region's stacks back to `stacks` at most: a thread gives its stack back as it leaves it, after a join has returned. */
+static bool stack_region_settled(u32 stacks)
+{
+    mg_stack_region_info r;
+    int i;
+    for (i = 0; i < 500; i++) {
+        if (!mg_stack_region_stats(&r) || r.stacks <= stacks) return true;
+        mg_sleep_ns(10000000ull);
+    }
+    return false;
+}
+
+/*
+ * Guest threads on the threads' stacks' region (bionic/mg_pthread.c, region_main; 32-bit ARM's, where the region is: on
+ * the others the same threads on the host's own stacks, which every check but the region's holds for too). Sixteen
+ * threads of the default stack find it as pthread_getattr_np, the host and the thread's record say it, each a stack of
+ * the region of 1 MB and no two the same; four of 512 KB go 450 KB deep, a kilobyte a frame; pthread_exit 200 frames down
+ * gives the thread's value; a thread of 832 KB that has ended leaves its stack to the next of its size, in its place; and
+ * 20 rounds of 16 threads of 640 KB to 1 MB, with 64 detached ones, all run and give every stack back.
+ */
+static void test_stack_region_guest(mg_lib *lib)
+{
+    typedef int (*seen_fn)(void *, size_t, void *);
+    int (*threads)(int, size_t, int, seen_fn, void **, size_t *) =
+        (int (*)(int, size_t, int, seen_fn, void **, size_t *))SYM(lib, "t_stack_threads");
+    const bool region = MG_ARCH_ARM32 && mg_stack_region_size() > 0;
+    mg_stack_region_info before, after;
+    void *los[16], *lo1 = NULL, *lo2 = NULL;
+    size_t sizes[16], size1 = 0;
+    int i, k, distinct = 1, in_region = 0;
+    CHECK(threads != NULL);
+    if (!threads) return;
+    threads = MG_GFN(int (*)(int, size_t, int, seen_fn, void **, size_t *), threads);
+    memset(&before, 0, sizeof(before));
+    (void)mg_stack_region_stats(&before);
+    CHECK_INT(threads(16, 0, 0, host_stack_seen, los, sizes), 0);
+    for (i = 0; i < 16; i++) {
+        for (k = 0; k < i; k++) distinct = distinct && los[k] != los[i];
+        in_region += mg_stack_region_has(los[i]) && sizes[i] == ((size_t)1 << 20);
+    }
+    CHECK(distinct);
+    if (region) CHECK_INT(in_region, 16);
+    CHECK_INT(threads(4, (size_t)512 << 10, 450, host_stack_seen, NULL, NULL), 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_stack_exit")(), 42);
+    CHECK(stack_region_settled(before.stacks));
+    CHECK_INT(threads(1, (size_t)832 << 10, 0, NULL, &lo1, &size1), 0);
+    CHECK(stack_region_settled(before.stacks));
+    CHECK_INT(threads(1, (size_t)832 << 10, 0, NULL, &lo2, NULL), 0);
+    if (region) CHECK(lo1 && lo2 == lo1 && size1 == ((size_t)832 << 10) && mg_stack_region_has(lo1));
+    CHECK_INT(FN(lib, int (*)(int, int), "t_stack_churn")(20, 64), 20 * 16 + 64);
+    CHECK(stack_region_settled(before.stacks));
+    memset(&after, 0, sizeof(after));
+    (void)mg_stack_region_stats(&after);
+    if (region) CHECK(after.given - before.given >= 16 + 4 + 1 + 2 + 20 * 16 + 64 && after.past == before.past);
+    say("  threads' stacks %s: 16 of 1 MB as each finds its own, 4 of 512 KB 450 KB deep, pthread_exit 200 frames down, an ended "
+        "thread's 832 KB had by the next in its place, %u threads started and joined or ended (the region: %u stacks given out, "
+        "%u in %u pieces now, %u MB at the most)", region ? "in the region" : "of the host's own", 20 * 16 + 64,
+        (unsigned)(after.given - before.given), (unsigned)after.stacks, (unsigned)after.pieces, (unsigned)(after.most >> 20));
+}
+
+/*
  * A thread stopped as the collector stops one (mg_thread_suspend: dvm/mg_dvm_gc.c takes the registers it reads for the
  * thread's own, and keeps what they point at) while it keeps coming back from signals: t_gcr_spin (guest/t_basic.c) holds
  * a mark in each register in a loop that changes none of them, and another thread of the library's sends it a signal as
@@ -10242,6 +10321,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int), "t_map_pieces")(4096), 0);
     /* A 300 KB frame written bottom first, on this thread and on a new one. */
     CHECK_INT(FN(lib, int (*)(int), "t_big_frame")(10), 56);
+    /* Threads' stacks as the threads, the host and the collectors find them: on 32-bit ARM the threads' stacks' region's. */
+    test_stack_region_guest(lib);
     /* Signals between threads: a thread stopped and let go twenty times, wherever it was found. */
     CHECK_INT(FN(lib, int (*)(int), "t_signals")(20), 0);
     /* pause: a thread waits in it past a signal it has blocked, until a handler has run on it. */
@@ -14848,6 +14929,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());
     GROUP("bitmap_region", test_bitmap_region());
+    GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("alloc_fit", test_alloc_fit());
     GROUP("input", test_input());
     GROUP("looper_wake", test_looper_wake());
