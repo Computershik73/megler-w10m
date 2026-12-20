@@ -315,12 +315,47 @@ static void dirty(art_obj *a)
 }
 
 /* The array's elements read into its handle's copy, and the handle marked to be written back. */
+/*
+ * A Java array's copy for a native that found no memory: the copy left empty, counted and said (t_copy_fails, t_copy_failed),
+ * and bridge throws OutOfMemoryError to the caller as the native returns -- the native not run at all where an argument's
+ * copy failed -- as an Android app's runtime does where it cannot get an array for JNI. Not thrown here: the JNI calls that
+ * follow (the next arguments' handles, a sweep, the write-backs) may not run with an exception pending.
+ * Before, the copy's NULL went to GetPrimitiveArrayRegion as its buffer and ART ended the app: "JNI DETECTED ERROR IN
+ * APPLICATION: buf == null ... from int megler.Audio.trackWriteBytes" (Facebook's ExoPlayer on 0.1.0.951, its addresses
+ * short: the largest free stretch 8-35 MB for ten minutes).
+ */
+static MG_THREAD_LOCAL u32 t_copy_fails;
+static MG_THREAD_LOCAL char t_copy_failed[160];
+
+static void array_copy_failed(art_obj *a, u32 len, int esz)
+{
+    static volatile i32 said;
+    snprintf(t_copy_failed, sizeof(t_copy_failed), "Megler could not copy a Java array of %u elements (%u KB) for a native method: out of memory",
+             (unsigned)len, (unsigned)(((u64)len * (u64)esz) >> 10));
+    t_copy_fails++;
+    if (mg_atomic_add(&said, 1) <= 10) mg_warn("art: %s; OutOfMemoryError thrown to its caller", t_copy_failed);
+    if (a->etype == 'L') {
+        free(a->o.u.oarr.v);
+        a->o.u.oarr.v = NULL;
+        a->o.u.oarr.len = 0;
+    } else {
+        free(a->o.u.arr.data);
+        a->o.u.arr.data = NULL;
+        a->o.u.arr.len = 0;
+    }
+}
+
 static void array_read(void *env, art_obj *a)
 {
     u32 len = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, a->ref, NULL), i;
     if (a->etype == 'L') {
-        if (a->o.u.oarr.len != len) {
-            a->o.u.oarr.v = (mg_jobj **)realloc(a->o.u.oarr.v, sizeof(mg_jobj *) * (len ? len : 1));
+        if (a->o.u.oarr.len != len || !a->o.u.oarr.v) {
+            mg_jobj **v = (mg_jobj **)realloc(a->o.u.oarr.v, sizeof(mg_jobj *) * (len ? len : 1));
+            if (!v) {
+                array_copy_failed(a, len, (int)sizeof(mg_jobj *));
+                return;
+            }
+            a->o.u.oarr.v = v;
             a->o.u.oarr.len = len;
         }
         for (i = 0; i < len; i++) {
@@ -331,8 +366,13 @@ static void array_read(void *env, art_obj *a)
     } else {
         int esz = prim_size(a->etype);
         if (a->o.u.arr.len != len || !a->o.u.arr.data) {
+            void *data = calloc(len ? len : 1, (size_t)esz);
+            if (!data) {
+                array_copy_failed(a, len, esz);
+                return;
+            }
             free(a->o.u.arr.data);
-            a->o.u.arr.data = calloc(len ? len : 1, (size_t)esz);
+            a->o.u.arr.data = data;
             a->o.u.arr.len = len;
         }
         a->o.u.arr.esz = (u8)esz;
@@ -1589,10 +1629,13 @@ static u64 bridge(int slot, const u32 *w)
     mg_jcall c;
     int ncrn = 2, nsaa = 0, i;
     u64 result = 0;
+    u32 fails_before;
+    bool arg_failed;
     t_env = env;
     t_dirty = NULL;
     t_ndirty = t_dirty_cap = 0;
     t_depth++;
+    fails_before = t_copy_fails;
     memset(&c, 0, sizeof(c));
     c.cls = nat->jc;
     c.name = nat->name;
@@ -1613,8 +1656,11 @@ static u64 bridge(int slot, const u32 *w)
         args[i - 1] = from_word(env, t, v, false);
     }
     c.args = args;
-    nat->fn(&c);
-    if (!exc(env)) {
+    /* (An argument that could not be had -- an array whose copy found no memory, array_copy_failed: the native does not run
+       on the empty copy, and the caller gets OutOfMemoryError, below.) */
+    arg_failed = t_copy_fails != fails_before;
+    if (!arg_failed) nat->fn(&c);
+    if (!arg_failed && !exc(env)) {
         char r = nat->shorty[0];
         if (r == 'L') result = (u64)(mg_addr)new_local(env, mg_artvm_ref(c.ret.l));
         else if (r != 'V') result = to_jvalue(r, c.ret);
@@ -1624,6 +1670,10 @@ static u64 bridge(int slot, const u32 *w)
     flush_and_forget(env);
     free(t_dirty);
     if (--t_depth == 0) unpin_all(env);
+    /* An array's copy that found no memory, an argument's or one the native asked for itself: the caller gets
+       OutOfMemoryError as the native returns -- after the write-backs and the pins, JNI calls that may not run with an
+       exception pending. */
+    if (t_copy_fails != fails_before && !exc(env)) mg_artvm_throw_msg("java/lang/OutOfMemoryError", t_copy_failed);
     t_env = saved_env;
     t_dirty = saved_dirty;
     t_ndirty = saved_ndirty;
