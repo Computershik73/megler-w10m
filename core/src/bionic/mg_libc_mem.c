@@ -2749,6 +2749,23 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             return p;
         }
         p = (u8 *)mg_fd_host_file_map(fd, offset, len, &base, &mapped);
+        /*
+         * Or one the Java runtime's own code maps (a runtime library, ld/mg_ld.h): ART maps an app's DEX files straight from
+         * its APK where they are stored, and the boot class path's and the framework's, each whole, private and read-only --
+         * a copy of each here, Facebook's 22 alone 164 MB of the 489 MB of copies its process held under ART on 0.1.0.938
+         * (Megler's own runtime views them). A view of the file where it is a regular file opened read-only: the same
+         * addresses, none of the memory. ART never makes such a mapping writable (DexFile::EnableWrite is its host tool
+         * hiddenapi's alone), and a view is never made so (mprotect refuses it).
+         */
+        if (!p) {
+            const mg_addr site = mg_bionic_syscall_site();
+            const mg_lib *maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+            if (maker && mg_ld_lib_is_runtime(maker)) {
+                const int was = *mg_errno_ptr();
+                p = (u8 *)mg_fd_file_map(fd, offset, len, &base, &mapped);
+                if (!p) mg_set_errno(was);
+            }
+        }
         if (p) {
             r = (region *)mg_alloc(sizeof(*r));
             r->base = p;
