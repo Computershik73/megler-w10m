@@ -689,6 +689,20 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
             }
         }
         /*
+         * A thread whose stack was made smaller than it asked for (bionic/mg_pthread.c, stack_capped), out of stack or faulting
+         * at its stack's end: said so, for the flag that gives such threads what they ask.
+         */
+        {
+            mg_gthread *g = mg_guest_tp_get() ? (mg_gthread *)((void **)mg_guest_tp_get())[1] : NULL;
+            if (g && g->stack_asked_kb && g->stack_lo &&
+                (f->code == 0xC00000FDu || (f->kind == MG_FAULT_ACCESS && f->address >= (mg_addr)g->stack_lo && f->address < (mg_addr)g->stack_lo + 64 * 1024))) {
+                size_t n = strlen(report);
+                snprintf(report + n, sizeof(report) - n, "\n  the thread's stack was made %u KB of the %u KB it asked for (the cap on native threads' "
+                         "stacks, bionic/mg_pthread.c): the flag no-stack-cap gives such threads what they ask for",
+                         (unsigned)(((u8 *)g->stack_hi - (u8 *)g->stack_lo) >> 10), (unsigned)g->stack_asked_kb);
+            }
+        }
+        /*
          * A small pc, reached by a call when lr is where a call returns to: a call through a null pointer, or a little past
          * one, through a table of them. Not when lr is no return address -- in a library's data, after an instruction that
          * is no call, on the stack: the thread jumped or returned there, as a function returns whose frame's saved lr was

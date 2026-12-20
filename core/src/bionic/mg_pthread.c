@@ -737,6 +737,7 @@ static size_t stack_capped(size_t asked, const mg_lib *in)
 {
     const size_t cap = (size_t)g_stack_cap_kb << 10;
     const char *name;
+    bool first = false;
     int i;
     if (!cap || asked <= cap || asked > CAP_MOST || no_cap(in)) return asked;
     name = in ? mg_ld_lib_name(in) : "the host's code";
@@ -745,10 +746,15 @@ static size_t stack_capped(size_t asked, const mg_lib *in)
     g_capped_bytes += asked - cap;
     for (i = 0; i < CAP_LIBS && g_cap_by[i].n && strcmp(g_cap_by[i].name, name) != 0; i++) {}
     if (i < CAP_LIBS) {
-        if (!g_cap_by[i].n) mg_strlcpy(g_cap_by[i].name, name, sizeof(g_cap_by[i].name));
+        first = !g_cap_by[i].n;
+        if (first) mg_strlcpy(g_cap_by[i].name, name, sizeof(g_cap_by[i].name));
         g_cap_by[i].n++;
     }
     mg_lock_release(&g_cap_lock);
+    /* (Said for each library's first, of the first few libraries: an app's log says whose stacks were made smaller.) */
+    if (first)
+        mg_info("threads: %s's threads' stacks made %u KB where they ask for up to 1 MB (this one asked %u KB; the flags stack-cap-kb-<N>, "
+                "no-stack-cap)", name, (unsigned)g_stack_cap_kb, (unsigned)(asked >> 10));
     return cap;
 }
 
@@ -777,8 +783,10 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
     {
         mg_lib *in = mg_ld_lib_of((const void *)start);
+        const size_t asked = stack;
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
         stack = stack_capped(stack, in);
+        if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
     }
     mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->detached = attr && (attr->flags & 1) ? 1 : 0;

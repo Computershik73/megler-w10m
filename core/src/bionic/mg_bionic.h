@@ -271,6 +271,8 @@ typedef struct mg_gthread {
      */
     void *region_lo, *region_hi;
     void *volatile region;
+    /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
+    u32 stack_asked_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
