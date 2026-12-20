@@ -96,6 +96,44 @@ static float sample_at(const mg_voice *v, const u8 *frame, int channel)
     return (float)(i32)mg_rd32(p) / 2147483648.0f;
 }
 
+/*
+ * The mix to 16 bits (mg_audio.h): a limiter, not a hard clip, where voices summed go past full scale -- cut flat at 32767
+ * they crackled (Kingdom Rush Vengeance's effects, many at once: peak 32766). A mix within full scale passes as it is.
+ *
+ * The gain moves across the chunk, from where the last chunk left it to what this one's peak allows: down by the chunk's
+ * end, up over about a quarter of a second; what goes past full scale meanwhile is bent softly towards it. Before, the gain
+ * came down at the chunk's first frame to keep its peak under 0.95, came back up a step at each chunk's start, and
+ * everything over 0.9 was bent: harmless while an app's sound stayed low, but a song mastered near full scale set the gain
+ * stepping a hundred times a second -- Spotify's music on 0.1.0.952, no longer 9.6 dB under it once Android's media volume
+ * became Windows' own, sounded "as if too loud" at any volume, a buzz in it.
+ */
+void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain)
+{
+    const int n = frames * 2;
+    const float from = *gain;
+    float peak = 0.0f, want, to;
+    int i;
+    for (i = 0; i < n; i++) {
+        const float a = mix[i] < 0 ? -mix[i] : mix[i];
+        if (a > peak) peak = a;
+    }
+    want = peak > 1.0f ? 1.0f / peak : 1.0f;
+    to = want < from ? want : from + (want - from) * 0.04f;
+    for (i = 0; i < n; i++) {
+        const float g = from + (to - from) * (float)(i / 2 + 1) / (float)frames;
+        float x = mix[i] * g, a = x < 0 ? -x : x, s;
+        if (a > 0.98f) {
+            /* (0.98 to 1 and beyond into 0.98 to 1: a + k / (1 + k) with k the excess over 0.98, scaled.) */
+            const float k = (a - 0.98f) * 50.0f;
+            a = 0.98f + 0.02f * k / (1.0f + k);
+            x = x < 0 ? -a : a;
+        }
+        s = x * 32767.0f;
+        out[i] = (i16)(s > 32767.0f ? 32767 : s < -32768.0f ? -32768 : (i32)s);
+    }
+    *gain = to;
+}
+
 /* The first buffer leaves the queue, played (or, its last frame kept, as good as played). Called with the lock held. */
 static void dequeue(mg_voice *v)
 {
@@ -360,33 +398,8 @@ static MG_HOSTCB void mixer_thread(void *arg)
          * pace, as with no output.
          */
         if (g_host_open && run->audio.write && !mg_run_over()) {
-            /*
-             * A limiter, not a hard clip: voices summed past full scale were cut flat at 32767 and crackled (Kingdom Rush
-             * Vengeance's effects, many at once: peak 32766). The chunk's gain comes down at once to what keeps its peak
-             * under 0.95, and goes back up over about a quarter of a second; past 0.9 what is left is bent softly towards 1.
-             */
-            static float gain = 1.0f;
-            float peak = 0.0f, want;
-            for (i = 0; i < MG_AUDIO_CHUNK * 2; i++) {
-                float a = mix[i] < 0 ? -mix[i] : mix[i];
-                if (a > peak) peak = a;
-            }
-            /* (What the chunk's own peak allows, whatever the gain now: from the peak after the gain, a steady loud mix's gain
-               went down and up again at every other chunk, a flutter fifty times a second.) */
-            want = peak > 0.95f ? 0.95f / peak : 1.0f;
-            if (want < gain) gain = want;
-            else gain += (want - gain) * 0.04f;
-            for (i = 0; i < MG_AUDIO_CHUNK * 2; i++) {
-                float x = mix[i] * gain, a = x < 0 ? -x : x, s;
-                if (a > 0.9f) {
-                    /* (0.9 to 1 and beyond into 0.9 to 1: a + k / (1 + k) with k the excess over 0.9, scaled.) */
-                    float k = (a - 0.9f) * 10.0f;
-                    a = 0.9f + 0.1f * k / (1.0f + k);
-                    x = x < 0 ? -a : a;
-                }
-                s = x * 32767.0f;
-                out[i] = (i16)(s > 32767.0f ? 32767 : s < -32768.0f ? -32768 : (i32)s);
-            }
+            static float limit_gain = 1.0f;
+            mg_audio_limit(mix, out, MG_AUDIO_CHUNK, &limit_gain);
             record(out, MG_AUDIO_CHUNK);
             /* Silence is written too: the output paces the mixer, and write returns when there is room for more. */
             run->audio.write(run->audio.user, out, MG_AUDIO_CHUNK);
