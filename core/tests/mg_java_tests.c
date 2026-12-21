@@ -3999,6 +3999,12 @@ static void natives_windows(const int tap_at[2])
         snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
         snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
         CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+        /* The view's Surface, the child's and the view's control read back from a parcel (an AIDL call's, as Firefox hands its
+           GPU process its surface, reports #196 #267): windows of the same view's surface. */
+        snprintf(text, sizeof(text), "I/NativesWindow: parcel-window %dx%d own=%dx%d child=%dx%d control=%dx%d valid=true", lock[2], lock[3], lock[2], lock[3],
+                 lock[2], lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: parcel-window %dx%d own=32x16 child=32x16 control=32x16 valid=true", lock[2], lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
         /* The window's dataspace, set and read back through the functions Facebook's AV1 decoder looks up. */
         CHECK(find_line("I/NativesWindow: dataspace set=0 got=0x10c10000", 0) >= 0);
         /* A Surface on a control of no parent that is put under the view's afterwards (Facebook's full-screen video): the
