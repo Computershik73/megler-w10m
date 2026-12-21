@@ -1374,7 +1374,10 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   a few ms; the copy has the parent's thread's TEB and TLS, copy-on-write private memory, the shared views, threads,
   files and the parent's memory through a handle, but no thread pool and no Winsock (their handles are not the copy's),
   and none of the views the system maps `ViewUnmap` -- the CSR's shared section, without which `GetLocalTime` faults in
-  any copy, which the copy now makes again from the parent's bytes. A phone has not run the probe yet. The app's page
+  any copy, which the copy now makes again from the parent's bytes. On the HP Elite x3 (15254, ARM, 2026-12-22) Megler's process may
+  clone itself too, in 9 to 11 ms; its copies hung on two locks ntdll leaves held in them until the copy released those
+  (0.1.0.964: 20 of 20 under load ended, the probe's every step ran; Winsock and the thread pool raise 0xC0000008 there).
+  No app has forked on a phone yet. The app's page
   still says it is PairIP's (`core/src/apk/mg_apk.c`).
 - **Clash of Clans** (Promon SHIELD: Java `xjsxw.*`, `libsupercell_clashofclans.so`; seen on 0.1.0.957 and under qemu
   with 19.32.21, 2026-12-21). The library deciphers part of its own text at run time (+0x3fbdf0, 108 KB, with 37

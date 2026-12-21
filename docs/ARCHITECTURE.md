@@ -785,7 +785,13 @@ lets the loader's work drain and holds the loader's, the PEB's, the TLS
 tables' and the heap manager's locks across the clone; taking any of those from
 outside deadlocks against it (a thread in the middle of a load waits for the
 heap; tried), and 300 copies made while two threads allocated, freed and loaded
-DLLs all along ended well, on x64 and x86. The layer holds its own --
+DLLs all along ended well, on x64 and x86. Windows 10 Mobile 15254's leaves two
+of ntdll's locks held in the copy for good (the one over its `.mrdata`, which
+the vectored handlers, the function tables and the loader take, and the
+protected policies'), and a copy waited for ever at the first of those: the
+parent keeps ntdll's `.data` before the clone and the copy releases what was 0
+there and is 1 in it (`clone_locks_mend`; only where ntdll has no
+`RtlPrepareForProcessCloning`). The layer holds its own --
 the log's, the threads', the descriptors', the mappings', the linker's, the
 exit handlers' -- taken by trying, all or none, so that no order among them
 need be known, and let go of in both. The descriptors' files and shared
