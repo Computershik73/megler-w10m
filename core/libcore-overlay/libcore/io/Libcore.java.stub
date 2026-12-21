@@ -1,0 +1,7 @@
+package libcore.io;
+
+/** A stand-in for javac (the platform's own class runs): the fields android.system.Os calls through. */
+public final class Libcore {
+    public static Os rawOs;
+    public static volatile Os os;
+}

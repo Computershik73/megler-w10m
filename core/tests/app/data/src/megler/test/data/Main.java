@@ -11581,6 +11581,27 @@ public class Main extends Activity {
             detail = "builder " + (b != null) + ", made " + made + ", copied " + copied;
             return made && copied;
         });
+        // Android 11's Os.memfd_create, which Android 9's libcore has not (the libcore overlay): Chrome Canary ended on its
+        // NoSuchMethodError. The memory grows by ftruncate and reads back what was written; an unknown flag is EINVAL. (By
+        // reflection: the app is built against API 29.)
+        step("memfd", () -> {
+            java.lang.reflect.Method create = android.system.Os.class.getMethod("memfd_create", String.class, int.class);
+            java.io.FileDescriptor fd = (java.io.FileDescriptor) create.invoke(null, "megler-test", 1 /* MFD_CLOEXEC */);
+            android.system.Os.ftruncate(fd, 4096);
+            byte[] data = "shared".getBytes("UTF-8"), back = new byte[data.length];
+            android.system.Os.pwrite(fd, data, 0, data.length, 100);
+            android.system.Os.pread(fd, back, 0, back.length, 100);
+            long size = android.system.Os.fstat(fd).st_size;
+            android.system.Os.close(fd);
+            int badFlag = 0;
+            try {
+                create.invoke(null, "bad", 0x100);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                if (e.getCause() instanceof android.system.ErrnoException) badFlag = ((android.system.ErrnoException) e.getCause()).errno;
+            }
+            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
+            return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
+        });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
         // getResourceId before it reads a colour list. Android's ApplyStyle turns a reference resolved to @null back into

@@ -2163,6 +2163,29 @@ N(Native_setOrientation)
 }
 
 /*
+ * memfdCreate(String name, int flags): libcore's android.system.Os.memfd_create (Android 11's, which core/libcore-overlay
+ * adds to Android 9's Os, whose libjavacore has no native for it) -- the guest's own memfd_create, so the descriptor is the
+ * shared memory every mapping of it sees: the descriptor, or -errno.
+ */
+N(Native_memfdCreate)
+{
+    typedef int (*memfd_fn)(const char *, unsigned);
+    memfd_fn make = (memfd_fn)mg_bionic_find("memfd_create");
+    int fd, *err = mg_errno_ptr();
+    if (!c->args[0].l) {
+        c->ret.i = -14;    /* EFAULT */
+        return;
+    }
+    if (!make) {
+        c->ret.i = -38;    /* ENOSYS */
+        return;
+    }
+    *err = 0;
+    fd = make(text_of(c->args[0].l), (unsigned)c->args[1].i);
+    c->ret.i = fd >= 0 ? fd : -(*err ? *err : 22);
+}
+
+/*
  * exit(): the framework calls it when the last activity is gone. The main
  * loop is told to end, and megler.AppRunner.run returns to main_thread below.
  */
@@ -2300,6 +2323,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
+    { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
     { "megler/Native", "listAssets", NULL, Native_listAssets },
     { "megler/Native", "assetFd", NULL, Native_assetFd },
