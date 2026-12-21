@@ -282,9 +282,37 @@ void *mg_mem_reserve(size_t size)
 
 void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_RESERVE, PAGE_READWRITE) : NULL; }
 
-void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
+/*
+ * Places given back and taken again at once (mg_section_map_over, mg_section_unmap_reserve: an oat view put where its
+ * reservation was, bionic/mg_libc_mem.c): Windows 10 Mobile has no placeholders, so for a moment the addresses are free, and
+ * what the host itself puts at the top of what is free -- the app's mappings and views (MEM_TOP_DOWN), a reserve at the top
+ * of the largest stretch -- would take them first, the place given back being just there. Those wait for the moment
+ * (shared); the place is taken with the lock held alone. What the system or another library allocates goes from the bottom
+ * up, and takes such a place only where nothing below has room.
+ */
+static SRWLOCK g_place_lock = SRWLOCK_INIT;
+
+void *mg_mem_reserve_high(size_t size)
+{
+    void *p;
+    AcquireSRWLockShared(&g_place_lock);
+    p = valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    ReleaseSRWLockShared(&g_place_lock);
+    return p;
+}
+
+static void *reserve_largest(size_t size, size_t keep);
 
 void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    void *p;
+    AcquireSRWLockShared(&g_place_lock);
+    p = reserve_largest(size, keep);
+    ReleaseSRWLockShared(&g_place_lock);
+    return p;
+}
+
+static void *reserve_largest(size_t size, size_t keep)
 {
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
@@ -391,9 +419,12 @@ static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
     if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
     if (!nt_map_view()) return NULL;
     at.QuadPart = (LONGLONG)aligned;
-    /* (2: ViewUnmap, the view not handed to a child process.) */
+    /* (2: ViewUnmap, the view not handed to a child process. Not while a place is being taken again: g_place_lock.) */
+    AcquireSRWLockShared(&g_place_lock);
     if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 2, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
-        return NULL;
+        base = NULL;
+    ReleaseSRWLockShared(&g_place_lock);
+    if (!base) return NULL;
     mg_atomic_add(&g_views_high_made, 1);
     return base;
 }
@@ -496,6 +527,49 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     if (s->file) view_hold_dup(at, s->file);
     views_count(size, 1);
     return at;
+}
+
+/*
+ * Such a view put in place of a reservation (mg_host.h): the reservation given back and the view and the rest of it made
+ * at once in its place, the host's own allocations at the top waiting meanwhile (g_place_lock); where the view cannot be had
+ * there, the reservation whole again, and where that cannot be had either, what can of its two parts.
+ */
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    u8 *const base = (u8 *)at;
+    bool mapped, kept;
+    int result;
+    *head = *tail = true;
+    if (!s || !size || size > whole || ((mg_addr)at & 0xFFFF) || (size & 0xFFFF) || (whole & 0xFFFF)) return 0;
+    AcquireSRWLockExclusive(&g_place_lock);
+    VirtualFree(base, 0, MEM_RELEASE);
+    mapped = mg_section_map_private(s, offset, size, base) == base;
+    kept = mapped && (size == whole || valloc(base + size, whole - size, MEM_RESERVE, PAGE_READWRITE) == base + size);
+    if (mapped && kept) {
+        result = 1;
+    } else {
+        if (mapped) mg_section_unmap(base, size);
+        if (valloc(base, whole, MEM_RESERVE, PAGE_READWRITE) == base) {
+            result = 0;
+        } else {
+            *head = valloc(base, size, MEM_RESERVE, PAGE_READWRITE) == base;
+            *tail = size < whole && valloc(base + size, whole - size, MEM_RESERVE, PAGE_READWRITE) == base + size;
+            result = -1;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_place_lock);
+    return result;
+}
+
+/* Such a view unmapped and its place reserved again at once (mg_host.h), the host's own allocations at the top waiting meanwhile. */
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    void *p;
+    AcquireSRWLockExclusive(&g_place_lock);
+    mg_section_unmap(base, size);
+    p = valloc(base, size, MEM_RESERVE, PAGE_READWRITE);
+    ReleaseSRWLockExclusive(&g_place_lock);
+    return p == base ? p : NULL;
 }
 
 /*
@@ -4505,7 +4579,9 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     if (!m) return NULL;
     at.QuadPart = (LONGLONG)aligned;
     /* (2: ViewUnmap; at the top of what is free on a 32-bit host, as the app's other views: view_high.) */
+    AcquireSRWLockShared(&g_place_lock);
     if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 2, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
+    ReleaseSRWLockShared(&g_place_lock);
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -4574,6 +4650,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
 #endif
     if (!m) return NULL;
+    AcquireSRWLockShared(&g_place_lock);
     for (tries = 0; tries < 3 && !result; tries++) {
         u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
         PVOID b0, b1;
@@ -4593,6 +4670,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
         }
         result = at + delta;
     }
+    ReleaseSRWLockShared(&g_place_lock);
     CloseHandle(m);                    /* the views keep the mapping */
     if (!result) return NULL;
     view_hold_dup(result - delta, f->h);

@@ -2940,29 +2940,22 @@ static region *region_split(region *r, size_t at)
 
 /*
  * The reservation of region `r` (oat_fresh) made the view of `s`'s first `view` bytes at its base, and the rest of it a
- * reservation again, a region of its own: 1 when so. Windows 10 Mobile has no placeholders, so the reservation is given
- * back and the two made at once in its place. 0 where the view could not be made there, the reservation whole again (the
- * mapping a copy, as before); -1 where another thread took some of the addresses meanwhile: what could be had again stays
- * the app's (no-access, as it was), and *lost says what could not, which is not the app's any more. Under the lock.
+ * reservation still, a region of its own: 1 when so (mg_section_map_over: on Windows the reservation given back and the two
+ * made at once in its place, Windows 10 Mobile having no placeholders). 0 where the view could not be made there, the
+ * reservation as it was (the mapping a copy, as before); -1 where some of the addresses could not be had again: what could
+ * stays the app's (no-access, as it was), and *lost says what could not, which is not the app's any more. Under the lock.
  */
 static int oat_swap(region *r, mg_section *s, size_t view, size_t *lost)
 {
-    u8 *const base = r->base;
     const size_t size = r->size;
-    bool mapped, kept, head, tail;
+    bool head = true, tail = true;
+    const int made = mg_section_map_over(s, 0, view, r->base, size, &head, &tail);
     region *t;
     *lost = 0;
-    mg_mem_release(base, size);
-    mapped = mg_section_map_private(s, 0, view, base) == base;
-    kept = mapped && (view == size || mg_mem_reserve_at(base + view, size - view) == base + view);
-    if (mapped && kept) {
-        if (view < size) region_split(r, view);
-        return 1;
+    if (made >= 0) {
+        if (made > 0 && view < size) region_split(r, view);
+        return made;
     }
-    if (mapped) mg_section_unmap(base, view);
-    if (mg_mem_reserve_at(base, size) == base) return 0;
-    head = mg_mem_reserve_at(base, view) == base;
-    tail = view < size && mg_mem_reserve_at(base + view, size - view) == base + view;
     t = view < size ? region_split(r, view) : NULL;
     *lost = (head ? 0 : view) + (tail ? 0 : size - view);
     if (t && !tail) region_drop(t);
@@ -3000,13 +2993,12 @@ static bool oat_demote(region *r, u32 serial)
     /* (Every page read, the no-access ones too: what the app wrote there is its own when it gives them access again.) */
     mg_mem_protect(base, size, MG_PROT_R);
     memcpy(copy, base, size);
-    mg_section_unmap(r->view, r->view_size);
     r->view = NULL;
     r->view_size = 0;
     r->oat = false;
     mg_atomic_add(&g_oat_count, -1);
     g_oat_bytes -= size;
-    if (mg_mem_reserve_at(base, size) != base || !mg_mem_commit(base, size, MG_PROT_RW)) {
+    if (mg_section_unmap_reserve(base, size) != base || !mg_mem_commit(base, size, MG_PROT_RW)) {
         region_drop(r);
         mg_lock_release(&g_region_lock);
         mg_mem_release(copy, size);
@@ -3082,7 +3074,7 @@ static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, i
         free(path);
         return oat_demote(r, serial) ? NULL : G_MAP_FAILED;
     }
-    first = may_start && path && r && addr == r->base && oat_fresh(r) && (g_oat_any || (r->maker && mg_ld_lib_is_runtime(r->maker)));
+    first = may_start && path && r && addr == r->base && (g_oat_any || (r->maker && mg_ld_lib_is_runtime(r->maker))) && oat_fresh(r);
     serial = r ? r->serial : 0;
     mg_lock_release(&g_region_lock);
     if (!first) {

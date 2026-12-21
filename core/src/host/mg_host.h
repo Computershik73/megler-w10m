@@ -202,6 +202,20 @@ MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, 
  * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
  */
 MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
+/*
+ * Such a view of [offset, offset + size) of `s` (mg_section_map_private's: its pages no-access) put at `at` in place of the
+ * reservation of `whole` bytes there -- one allocation of the host's (mg_mem_reserve*), nothing of it committed that is
+ * needed --, the rest of which, [at + size, at + whole), stays reserved, one allocation of its own. 1 when so; 0 where the
+ * view could not be put there, the reservation as it was (whole and reserved); -1 where some of the addresses could not be
+ * had again: *head and *tail say whether [at, at + size) and the rest are still reserved (each one allocation), and what
+ * is not is somebody else's now. POSIX maps the view over the reservation at once (MAP_FIXED). Windows 10 Mobile has no
+ * placeholders: the reservation is given back and the view and the rest made at once in its place, while the host's own
+ * allocations at the top of what is free (the app's mappings and views) wait; what the system allocates from the bottom
+ * up could still take some of it, where nothing below has room. All multiples of MG_VIEW_GRANULE.
+ */
+MG_HOSTAPI int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail);
+/* Such a view (mg_section_map_private's, at `base`) unmapped and its place reserved again at once, as above: `base`, or NULL where it could not be had again. */
+MG_HOSTAPI void *mg_section_unmap_reserve(void *base, size_t size);
 /* Whether such views run code here: probed once (Windows: an app container may refuse executable views), and said. */
 MG_HOSTAPI bool mg_section_code_views(void);
 /* What a view's address, offset and size are multiples of: Windows' allocation granularity, a page elsewhere. */

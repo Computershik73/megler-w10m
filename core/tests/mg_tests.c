@@ -4528,6 +4528,34 @@ static void test_mmap_oat_views(const char *scratch)
         charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL);
     if (res) CHECK(munmap_(res, OT_LOADED) == 0);
     res = NULL;
+    /*
+     * The host's own: on Windows a view that cannot be had there (past the file's end) leaves the reservation whole again;
+     * a view put over a reservation, the rest of it still reserved, one allocation of its own; the view unmapped and its
+     * place reserved again.
+     */
+    {
+        enum { G = MG_VIEW_GRANULE, WHOLE = 0x500000 };
+        mg_section *sec = mg_section_of_file(path, true);
+        u8 *at = (u8 *)mg_mem_reserve(WHOLE);
+        bool head = false, tail = false;
+        CHECK(sec && at);
+        if (sec && at) {
+            if (MG_VIEW_GRANULE == 65536u) {
+                CHECK(mg_section_map_over(sec, 0, 0x410000, at, WHOLE, &head, &tail) == 0 && head && tail);
+                CHECK(!mg_mem_reserve_at(at + 0x480000, G) && mg_mem_commit(at + 0x480000, G, MG_PROT_RW));
+                at[0x480000] = 6;
+            }
+            CHECK(mg_section_map_over(sec, 0, 0x400000, at, WHOLE, &head, &tail) == 1 && head && tail);
+            CHECK(mg_mem_protect(at, 0x400000, MG_PROT_R) && at[0x10005] == data[0x10005] && at[0x3FFFFF] == data[0x3FFFFF]);
+            /* (The rest still the app's, one reservation: committed, written, given back.) */
+            CHECK(mg_mem_commit(at + 0x400000, G, MG_PROT_RW));
+            at[0x400000] = 5;
+            mg_mem_release(at + 0x400000, WHOLE - 0x400000);
+            CHECK(mg_section_unmap_reserve(at, 0x400000) == at && mg_mem_commit(at, 0x20000, MG_PROT_RW) && at[0x10005] == 0);
+            mg_mem_release(at, 0x400000);
+        }
+        mg_section_close(sec);
+    }
 out:
     if (fd >= 0 && close_) close_(fd);
     free(data);
