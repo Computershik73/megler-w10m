@@ -2929,8 +2929,11 @@ thrown away, and the app's loader making proxies afterwards.
 
 What else Google Play services and the Play Store reference of `java.*`,
 `javax.*`, `sun.*`, `dalvik.*` and `libcore.*` that Megler's boot class path
-lacks (a census of 26.41.31, 26.50.31 and its modules, Play Store 53.7.23,
-against Megler's boot class path and Android 14's own): `StackWalker` (only
+lacks (`tools/core-census.py`, which resolves every reference of an app's code
+against a boot class path and says who refers to what, from which features,
+behind which SDK checks; run on 26.41.31, 26.50.31 and its modules and Play
+Store 53.7.23, against Megler's boot class path and Android 14's own jars):
+`StackWalker` (only
 JNA's `Native.register`, which nothing calls), `HexFormat` (Wallet's NFC
 observe mode, an Android 15 callback), the XEC and EdEC keys and specs (Play
 services' BouncyCastle for X25519 and X448, and digital ID documents),
