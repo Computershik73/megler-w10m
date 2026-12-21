@@ -1005,6 +1005,12 @@ public class Main extends Activity {
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
         });
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE), as Android's Settings' Storage sends the user there:
+        // Windows' storage settings open (the test sees the core say so), no ActivityNotFoundException (report #278).
+        step("manage-storage", () -> {
+            startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
+            return true;
+        });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it
         // from another thread, then the result receiver, on its handler's thread, with the result as it ended.
