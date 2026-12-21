@@ -3083,15 +3083,25 @@ static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, i
     }
     /* The first segment: the file's view, as far as its segments lie in it as in memory (oat_extent), made before the lock. */
     host = mg_fs_host_path(path);
+    st.size = 0;
     view = host && mg_path_stat(host, &st, NULL) && !st.is_dir ? oat_extent(fd, st.size, &exec, &plain) : 0;
     if (view >= OAT_MIN && exec && !(s = mg_section_of_file(host, true))) {
         /* (Not to be run from the file here: a view of what is only read.) */
+        static volatile i32 said;
+        if (!mg_atomic_xchg(&said, 1))
+            mg_warn("mmap: ART's oat file %s could not be opened to be run here: its views are read-only, its .text a copy", path);
         view = MG_ALIGN_DOWN(plain, (size_t)MG_VIEW_GRANULE);
         exec = false;
     }
     if (view >= OAT_MIN && !s) s = mg_section_of_file(host, false);
     free(host);
     if (!s || view < OAT_MIN) {
+        /* (A big file of the runtime's that is no view after all: why, the first time.) */
+        static volatile i32 said;
+        if (st.size >= 2 * OAT_MIN && !mg_atomic_xchg(&said, 1))
+            mg_warn("mmap: ART's file %s (%u KB) mapped as its ElfFile maps an oat file is a copy, not a view: %s (%u KB)", path,
+                    (unsigned)(st.size >> 10), view < OAT_MIN ? "too little of it lies in it as in memory" : "the host could not open it for a view",
+                    (unsigned)(view >> 10));
         mg_section_close(s);
         free(path);
         return NULL;
