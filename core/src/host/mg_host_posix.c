@@ -5894,6 +5894,8 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
     return (u32)g_proc_words[i] != seq;
 }
 
+void mg_host_fork_started(void) {}
+
 int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
 {
     pid_t parent = getpid(), pid = fork();

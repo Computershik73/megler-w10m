@@ -513,6 +513,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         mg_info("%s: this is the child, pid %d (host %u), of %d%s%s", how, pid, (unsigned)mg_host_pid(), (int)T->p[slot].ppid,
                 why[0] ? "; " : "", why);
         agent_start();
+        mg_host_fork_started();
         /* (Stopped at its start for a tracer that follows forks: the agent stops it; it waits here till then.) */
         if (T->p[slot].want_stop) proc_stop_self(T->p[slot].want_stop, 0);
         atfork_run(2);

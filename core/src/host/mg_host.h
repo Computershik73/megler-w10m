@@ -1467,6 +1467,8 @@ MG_HOSTAPI bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns);
  * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said).
  */
 MG_HOSTAPI int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size);
+/* Said by a copy once it runs as a process of its own: one killed before it said so hung in its fork, and the log says where. */
+MG_HOSTAPI void mg_host_fork_started(void);
 /* The parent's handle as a copy has it, given it before the clone (0 in a process no fork made); this process's host id. */
 MG_HOSTAPI mg_hproc mg_host_parent(void);
 MG_HOSTAPI u32 mg_host_pid(void);

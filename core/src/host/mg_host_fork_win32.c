@@ -178,8 +178,12 @@ static struct {
     volatile LONG known[CLONE_LOCKS];     /* offsets in it, each + 1 */
 } g_clone_locks;
 
+static void handler_locks_find(void);
+static int handler_locks_mend(void);
+
 static void clone_locks_keep(void)
 {
+    handler_locks_find();
     if (nt.prepare || !nt.ntdll) return;
     if (!g_clone_locks.data) {
         const u8 *base = (const u8 *)nt.ntdll;
@@ -200,8 +204,9 @@ static void clone_locks_keep(void)
 static int clone_locks_mend(HANDLE parent, u32 *offs, int max)
 {
     size_t o;
-    int n = 0;
-    if (nt.prepare || !g_clone_locks.data) return 0;
+    int at_off = 0, n = handler_locks_mend();
+    memset(offs, 0, (size_t)max * sizeof(*offs));
+    if (nt.prepare || !g_clone_locks.data) return n;
     for (o = 0; o < g_clone_locks.size; o += sizeof(void *)) {
         volatile ULONG_PTR *w = (volatile ULONG_PTR *)(g_clone_locks.data + o);
         int k, at = -1;
@@ -213,7 +218,7 @@ static int clone_locks_mend(HANDLE parent, u32 *offs, int max)
         }
         if (!known && *(const ULONG_PTR *)(g_clone_locks.kept + o)) continue;
         ReleaseSRWLockExclusive((PSRWLOCK)w);
-        if (n < max) offs[n] = (u32)(g_clone_locks.data + o - (u8 *)nt.ntdll);
+        if (at_off < max) offs[at_off++] = (u32)(g_clone_locks.data + o - (u8 *)nt.ntdll);
         n++;
         if (!known && at >= 0) {
             LONG v = (LONG)o + 1;
@@ -222,6 +227,71 @@ static int clone_locks_mend(HANDLE parent, u32 *offs, int max)
             if (parent && nt.write_vm) nt.write_vm(parent, (PVOID)&g_clone_locks.known[at], &v, sizeof(v), &done);
         }
     }
+    return n;
+}
+
+/*
+ * The locks over ntdll's two lists of vectored handlers, which the clone does not take: every exception takes the first
+ * list's twice for each handler it asks, and the layer has exceptions all along (its libraries' code filled as touched). A copy
+ * made while another thread was at it had the lock held, or held with others waiting, by threads that are not in it, and
+ * waited for ever at its own first exception (the HP Elite x3, 2026-12-22: 2 copies of 79 of an app's process).
+ *
+ * The lists' heads are { the lock's address, the list } one after the other in ntdll's .mrdata, reached from a handler's own
+ * node: the list is a ring, and its one entry inside ntdll is the head. Found once, in the parent. In the copy both are
+ * free: its one thread is not in the walk (the lock is let go of while a handler runs, so a fork from one holds it neither).
+ */
+static volatile ULONG_PTR *volatile g_handler_locks[2];
+
+static LONG CALLBACK no_handler(EXCEPTION_POINTERS *info)
+{
+    (void)info;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void handler_locks_find(void)
+{
+    static volatile LONG looked;
+    const u8 *base = (const u8 *)nt.ntdll, *end;
+    const IMAGE_NT_HEADERS *h;
+    LIST_ENTRY *node, *e;
+    volatile ULONG_PTR *volatile found[2] = { NULL, NULL };
+    int i, k;
+    if (!base || InterlockedCompareExchange(&looked, 1, 0) != 0) return;
+    h = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    end = base + h->OptionalHeader.SizeOfImage;
+    node = (LIST_ENTRY *)AddVectoredExceptionHandler(0, no_handler);
+    if (!node) return;
+    /* (A layout that is another's, or a node freed under the walk, faults at worst: then the locks are left alone.) */
+    __try {
+    for (e = node->Flink, i = 0; e && e != node && i < 256; e = e->Flink, i++) {
+        if ((const u8 *)e < base || (const u8 *)e >= end) continue;
+        for (k = 0; k < 2; k++) {
+            /* The head's list entry, the lock's address before it; the second list's is the next such triple. */
+            void *const *head = (void *const *)e - 1 + 3 * k;
+            const u8 *lock = (const u8 *)head[0];
+            if (lock < base || lock >= end - sizeof(void *) || ((mg_addr)lock & (sizeof(void *) - 1))) break;
+            if (((LIST_ENTRY *)head[1])->Blink != (LIST_ENTRY *)(head + 1)) break;
+            found[k] = (volatile ULONG_PTR *)(mg_addr)lock;
+        }
+        break;
+    }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        found[0] = found[1] = NULL;
+    }
+    g_handler_locks[0] = found[0];
+    g_handler_locks[1] = found[1];
+    RemoveVectoredExceptionHandler(node);
+}
+
+/* In the copy, before anything that may fault. The number that were held is returned. */
+static int handler_locks_mend(void)
+{
+    int k, n = 0;
+    for (k = 0; k < 2; k++)
+        if (g_handler_locks[k] && *g_handler_locks[k]) {
+            *g_handler_locks[k] = 0;
+            n++;
+        }
     return n;
 }
 
@@ -237,6 +307,7 @@ struct probe_shared {
     volatile LONG phase;            /* 1 the child is waiting for the parent's look at its memory, 2 the parent has looked */
     volatile LONG child_marker;     /* written by the child: the view shared */
     volatile LONG len;
+    volatile LONG stress_held;      /* copies under load that had the vectored handlers' lock held */
     volatile LONG stress_said;      /* copies under load that said their exception (the first two) */
     volatile LONG mark;             /* how far a copy of one step came (probe_steps): 1 there, 2 its views made again, 3 the step done */
     char text[PROBE_TEXT];
@@ -992,6 +1063,24 @@ static LONG CALLBACK stress_child_exception(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* An exception raised and taken, as the layer's own faults are: the walk of the vectored handlers, under their lock. */
+static bool stress_raise(void)
+{
+    __try {
+        RaiseException(0xE04D4701u, 0, 0, NULL);
+    } __except (GetExceptionCode() == 0xE04D4701u ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return true;
+    }
+    return false;
+}
+
+static DWORD WINAPI stress_faults(void *arg)
+{
+    (void)arg;
+    while (!g_stress_stop) stress_raise();
+    return 0;
+}
+
 static DWORD WINAPI stress_churn(void *arg)
 {
     unsigned n = 0;
@@ -1011,19 +1100,24 @@ static DWORD WINAPI stress_churn(void *arg)
     return 0;
 }
 
+static int say_hung(char *out, size_t size, int at, HANDLE process, HANDLE thread);
+
 static int probe_stress(char *out, size_t size, int at)
 {
-    HANDLE churn[2];
+    enum { COPIES = 60, THREADS = 4 };
+    HANDLE churn[THREADS];
     int i, made = 0, hung = 0, other = 0, refused = 0;
     DWORD first_other = 0;
     LARGE_INTEGER f, c0, c1;
     g_stress_stop = 0;
     churn[0] = CreateThread(NULL, 0, stress_churn, NULL, 0, NULL);
     churn[1] = CreateThread(NULL, 0, stress_churn, (void *)1, 0, NULL);
+    churn[2] = CreateThread(NULL, 0, stress_faults, NULL, 0, NULL);
+    churn[3] = CreateThread(NULL, 0, stress_faults, NULL, 0, NULL);
     Sleep(50);
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&c0);
-    for (i = 0; i < 20; i++) {
+    for (i = 0; i < COPIES && hung < 5; i++) {
         mg_rtl_process_info info;
         mg_ntstatus st;
         DWORD code = 0;
@@ -1036,10 +1130,13 @@ static int probe_stress(char *out, size_t size, int at)
             u64 mended = 0;
             u32 offs[1];
             mg_host_probe_copy = 1;
+            if (g_probe.shared && ((g_handler_locks[0] && *g_handler_locks[0]) || (g_handler_locks[1] && *g_handler_locks[1])))
+                InterlockedIncrement(&g_probe.shared->stress_held);
             clone_locks_mend(g_probe.parent, offs, 1);
             SetUnhandledExceptionFilter(copy_unhandled);
-            AddVectoredExceptionHandler(1, stress_child_exception);
             clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);
+            if (!stress_raise()) nt.terminate(GetCurrentProcess(), 6);
+            AddVectoredExceptionHandler(1, stress_child_exception);
             b = malloc(1000);
             HANDLE t = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
             if (t) WaitForSingleObject(t, INFINITE);
@@ -1053,7 +1150,7 @@ static int probe_stress(char *out, size_t size, int at)
         made++;
         nt.resume(info.thread, NULL);
         if (WaitForSingleObjectEx(info.process, 3000, FALSE) != WAIT_OBJECT_0) {
-            hung++;
+            if (!hung++) at = say_hung(out, size, say(out, size, at, "the first copy under load that hung (number %d):\n", i + 1), info.process, info.thread);
             nt.terminate(info.process, 9);
             WaitForSingleObjectEx(info.process, 5000, FALSE);
         } else if (!GetExitCodeProcess(info.process, &code) || code != 7) {
@@ -1064,15 +1161,17 @@ static int probe_stress(char *out, size_t size, int at)
     }
     QueryPerformanceCounter(&c1);
     g_stress_stop = 1;
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < THREADS; i++)
         if (churn[i]) {
             WaitForSingleObject(churn[i], INFINITE);
             CloseHandle(churn[i]);
         }
-    return say(out, size, at, "copies under load (two threads allocating, freeing, starting threads): %d made in %llu ms, %d hung "
-               "(waited 3 s), %d ended otherwise (the first with 0x%08lx), %d refused\n", made,
+    return say(out, size, at, "copies under load (two threads allocating, freeing, starting threads, two raising exceptions): %d made in %llu ms, "
+               "%d hung (waited 3 s), %d ended otherwise (the first with 0x%08lx), %d refused; the handlers' locks at ntdll+0x%x and +0x%x, held in %ld of the copies\n", made,
                (unsigned long long)((c1.QuadPart - c0.QuadPart) * 1000 / f.QuadPart), hung, other, (unsigned long)first_other,
-               refused);
+               refused, g_handler_locks[0] ? (unsigned)((mg_addr)g_handler_locks[0] - (mg_addr)nt.ntdll) : 0,
+               g_handler_locks[1] ? (unsigned)((mg_addr)g_handler_locks[1] - (mg_addr)nt.ntdll) : 0,
+               g_probe.shared ? (long)g_probe.shared->stress_held : -1L);
 }
 
 /* ---- one step a copy: which of the system's calls a copy hangs in, and where (probe_steps) ---- */
@@ -1597,11 +1696,62 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
     return WaitForSingleObjectEx(g_events[i], ms, FALSE) == WAIT_OBJECT_0;
 }
 
+/*
+ * The copies made that have not said yet they run (mg_host_fork_started, their last step of a fork): one ended before it did
+ * hung on its way, and the log says where (fork_say_hung).
+ */
+enum { FORK_WATCH = 16 };
+static struct {
+    HANDLE thread;
+    DWORD id;                           /* the process's, whichever handle it is ended by */
+    volatile LONG started;
+} g_watch[FORK_WATCH];
+static int g_watch_at = -1;             /* in a copy, its own place there in its parent */
+static HANDLE g_watch_parent;
+
+void mg_host_fork_started(void)
+{
+    LONG one = 1;
+    SIZE_T done;
+    if (g_watch_at >= 0 && g_watch_parent && nt.write_vm)
+        nt.write_vm(g_watch_parent, (PVOID)&g_watch[g_watch_at].started, &one, sizeof(one), &done);
+    g_watch_at = -1;
+}
+
+static void fork_unwatch(HANDLE p, bool say)
+{
+    static char text[4096];
+    static volatile LONG busy;
+    const DWORD id = GetProcessId(p);
+    int i;
+    for (i = 0; i < FORK_WATCH && id; i++) {
+        HANDLE thread = g_watch[i].thread;
+        if (g_watch[i].id != id || !thread || InterlockedCompareExchangePointer((PVOID volatile *)&g_watch[i].thread, NULL, thread) != thread) continue;
+        if (say && !g_watch[i].started && WaitForSingleObjectEx(p, 0, FALSE) != WAIT_OBJECT_0 && InterlockedExchange(&busy, 1) == 0) {
+            char *line = text, *nl;
+            text[0] = 0;
+            say_hung(text, sizeof(text), 0, p, thread);
+            mg_warn("fork: a copy (host process %u) is ended that had not come out of its fork: it hung", (unsigned)id);
+            while (*line) {
+                nl = strchr(line, '\n');
+                if (nl) *nl = 0;
+                if (*line) mg_warn("fork: %s", line);
+                if (!nl) break;
+                line = nl + 1;
+            }
+            InterlockedExchange(&busy, 0);
+        }
+        CloseHandle(thread);
+        return;
+    }
+}
+
 int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
 {
     mg_rtl_process_info info;
     HANDLE self = NULL;
     mg_ntstatus st;
+    int watch;
     nt_find();
     if (!nt.clone || !nt.dup || !nt.resume) {
         snprintf(why, size, "ntdll has no RtlCloneUserProcess");
@@ -1614,6 +1764,9 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     if (st < 0) self = NULL;
     memset(&info, 0, sizeof(info));
     info.length = sizeof(info);
+    /* (One fork at a time: mg_proc_fork holds the processes' table.) */
+    for (watch = 0; watch < FORK_WATCH && g_watch[watch].thread; watch++) {}
+    if (watch < FORK_WATCH) g_watch[watch].started = 0;
     clone_locks_keep();
     st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
     if (st == MG_STATUS_PROCESS_CLONED) {
@@ -1628,6 +1781,9 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         SetUnhandledExceptionFilter(copy_unhandled);
         if (self) mg_host_handle_inherit(self, false);
         mg_host_threads_after_fork();
+        memset(g_watch, 0, sizeof(g_watch));
+        g_watch_at = watch < FORK_WATCH ? watch : -1;
+        g_watch_parent = self;
         return 0;
     }
     if (self) CloseHandle(self);
@@ -1635,8 +1791,12 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         snprintf(why, size, "RtlCloneUserProcess: 0x%08lx", (unsigned long)st);
         return -1;
     }
+    if (watch < FORK_WATCH) {
+        g_watch[watch].id = (DWORD)(mg_addr)info.client.process;
+        g_watch[watch].thread = info.thread;
+    }
     nt.resume(info.thread, NULL);
-    CloseHandle(info.thread);
+    if (watch >= FORK_WATCH) CloseHandle(info.thread);
     *child = (mg_hproc)(mg_addr)info.process;
     *host_id = (u32)(mg_addr)info.client.process;
     return 1;
@@ -1684,12 +1844,15 @@ bool mg_hproc_kill(mg_hproc p, int status)
 {
     int sig = (status & 0x7f) ? (status & 0x7f) : 9;
     nt_find();
+    if (p) fork_unwatch((HANDLE)(mg_addr)p, true);
     return p && nt.terminate && nt.terminate((HANDLE)(mg_addr)p, (mg_ntstatus)(MG_SIGNAL_CODE | (u32)sig)) >= 0;
 }
 
 void mg_hproc_close(mg_hproc p)
 {
-    if (p) CloseHandle((HANDLE)(mg_addr)p);
+    if (!p) return;
+    fork_unwatch((HANDLE)(mg_addr)p, false);
+    CloseHandle((HANDLE)(mg_addr)p);
 }
 
 mg_hproc mg_hproc_open(u32 host_id)
