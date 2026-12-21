@@ -11602,6 +11602,28 @@ public class Main extends Activity {
             detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
             return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
         });
+        // Android 13's SystemCleaner and Java 9's java.lang.ref.Cleaner, which Android 9's libcore has not (the libcore
+        // overlay): OpenBubbles ended on SystemCleaner's NoClassDefFoundError. A cleaner's action runs once, at clean() or
+        // once its object is unreachable. (By reflection: the app is built against API 29.)
+        step("system-cleaner", () -> {
+            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
+            final int[] ran = new int[2];
+            Object cleanable = register.invoke(cleaner, new Object(), (Runnable) () -> ran[0]++);
+            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
+            clean.invoke(cleanable);
+            clean.invoke(cleanable);
+            register.invoke(cleaner, new Object(), (Runnable) () -> { synchronized (ran) { ran[1]++; ran.notifyAll(); } });
+            for (int i = 0; i < 50; i++) {
+                Runtime.getRuntime().gc();
+                synchronized (ran) {
+                    if (ran[1] > 0) break;
+                    ran.wait(100);
+                }
+            }
+            detail = "cleaned " + ran[0] + ", collected " + ran[1];
+            return ran[0] == 1 && ran[1] == 1;
+        });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
         // getResourceId before it reads a colour list. Android's ApplyStyle turns a reference resolved to @null back into

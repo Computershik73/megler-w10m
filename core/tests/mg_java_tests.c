@@ -5852,6 +5852,8 @@ static int run_data(void)
                                          "phone-account",
                                          /* And libcore has Android 11's Os.memfd_create (Chrome Canary, report #214). */
                                          "memfd",
+                                         /* And Android 13's SystemCleaner and java.lang.ref.Cleaner (OpenBubbles, report #218). */
+                                         "system-cleaner",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",
