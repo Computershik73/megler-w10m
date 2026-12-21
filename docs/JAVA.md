@@ -2898,9 +2898,11 @@ stream's order.
 **`java.lang.ClassValue`** (Android 14's, Java 7's API: `computeValue`, `get`,
 `remove`) is the overlay's too (`java/lang/ClassValue.java`). Google Play
 services 26.45's Password Manager, opened from the Credential Manager's chooser,
-ended as it opened with `NoClassDefFoundError: java.lang.ClassValue`
-(0.1.0.957): kotlinx.coroutines keeps the constructors it copies exceptions
-with, as it recovers their stack traces, in one (`copyForStackTraceRecovery`;
+met `NoClassDefFoundError: java.lang.ClassValue` as it opened (0.1.0.957;
+what closed it was another thing, `SET_NEW_PASSWORD` resolving to nothing,
+below at "Android's screens where the phone's lock is set"): kotlinx.coroutines
+keeps the constructors it copies exceptions with, as it recovers their stack
+traces, in one (`copyForStackTraceRecovery`;
 26.41.31's `iqtc`, 26.50.31's `jahf`), and Play Store 53.7 and the Ads module
 reference it as well. Android 14 keeps a class's values in the class's
 `ClassExt` (`classValueMap`, a field ART 14 added), which neither ART 9's
@@ -11031,7 +11033,16 @@ enrolling a fingerprint or a face) open Windows' sign-in options
 (`ms-settings:signinoptions`, `AppRunner`), a caller that asked for a result
 hearing `RESULT_CANCELED` once it is in front again (the data app's step
 `lock-screens`); Sberbank Online's "set up a screen lock" ended on an
-`ActivityNotFoundException` before.
+`ActivityNotFoundException` before. They resolve as on a phone, where Android's
+Settings has every one of them: `resolveActivity` and `queryIntentActivities`
+answer with Settings' activity (`SetNewPasswordActivity`, the security page,
+the enrollments), a system app's (`AppRunner.lockScreenResolveInfo`), and that
+component started opens Windows' sign-in options as the action does, ahead of
+an installed AOSP Settings, whose lock is not Windows'. Google Play services'
+Password Manager asks `resolveActivity(SET_NEW_PASSWORD)` as it opens and,
+answered nothing, sent the user to passwords.google.com in the browser and
+finished ("Need to start password manager in browser"): the Credential
+Manager chooser's "Open Google Password Manager" closed at once (0.1.0.957).
 
 **A call's sound** goes where the app's `AudioManager` says, as on a phone:
 in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`, or with a communication device
