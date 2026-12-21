@@ -1474,34 +1474,47 @@ void MEGLER_CB settingsThunk(void*) {
     if (system.open_url) system.open_url(system.user, "ms-settings:bluetooth");
 }
 
-/// On the worker: the radio turned on or off, as Android's BluetoothAdapter.enable and disable (Windows asks the user whether
-/// Megler may, the first time: Radio.RequestAccessAsync). Its StateChanged says the new state as it comes (radioChanged).
-void powerOn(bool on) {
+/// The radio turned on or off, as Android's BluetoothAdapter.enable and disable. Windows' question whether Megler may
+/// (Radio.RequestAccessAsync, which asks the user the first time) is asked on the UI thread, where Windows can ask: asked
+/// on the worker and waited for there, it never answered (0.1.0.954 on the HP: Play services' passkey screen gave up on the
+/// radio after 30 s, and the worker -- every later Bluetooth call behind it -- waited for good). Nothing waits for it: the
+/// radio's StateChanged says the new state as it comes (radioChanged). Where there is no UI thread (the tests' program),
+/// on the pool's.
+winrt::fire_and_forget powerAsync(bool on) {
     Radio radio{nullptr};
     {
         std::lock_guard<std::mutex> lock(gMutex);
         radio = gRadioObject;
     }
+    const char* const word = on ? "on" : "off";
     if (!radio) {
         shellLog::write("bluetooth: the radio cannot be turned: Windows gave none");
-        return;
+        co_return;
     }
     try {
-        const auto access = Radio::RequestAccessAsync().get();
-        if (access != winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed) {
-            shellLog::write(format("bluetooth: Windows does not let Megler turn the radio %s (%d)", on ? "on" : "off", int(access)));
-            return;
+        winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
+        try {
+            const auto view = winrt::Windows::ApplicationModel::Core::CoreApplication::MainView();
+            dispatcher = part<winrt::Windows::ApplicationModel::Core::ICoreApplicationView2>(view).Dispatcher();
+        } catch (const winrt::hresult_error&) {
         }
-        const auto result = radio.SetStateAsync(on ? RadioState::On : RadioState::Off).get();
-        shellLog::write(format("bluetooth: the radio turned %s: %s", on ? "on" : "off",
+        if (dispatcher) co_await winrt::resume_foreground(dispatcher);
+        else co_await winrt::resume_background();
+        const auto access = co_await Radio::RequestAccessAsync();
+        if (access != winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed) {
+            shellLog::write(format("bluetooth: Windows does not let Megler turn the radio %s (%d)", word, int(access)));
+            co_return;
+        }
+        const auto result = co_await radio.SetStateAsync(on ? RadioState::On : RadioState::Off);
+        shellLog::write(format("bluetooth: the radio turned %s: %s", word,
                                result == winrt::Windows::Devices::Radios::RadioAccessStatus::Allowed ? "done" : "refused"));
     } catch (const winrt::hresult_error& e) {
-        shellLog::write(format("bluetooth: the radio could not be turned %s (0x%08X)", on ? "on" : "off", unsigned(e.code())));
+        shellLog::write(format("bluetooth: the radio could not be turned %s (0x%08X)", word, unsigned(e.code())));
     }
 }
 
 void MEGLER_CB powerThunk(void*, bool on) {
-    worker().post([on] { powerOn(on); });
+    worker().post([on] { powerAsync(on); });
 }
 
 } // namespace
