@@ -74,6 +74,12 @@ public class Main extends Activity {
         }
     }
 
+    /** The step "system-cleaner": `action` registered with `cleaner` for an object made here, so that no register or local of
+     *  the step's frame keeps it. */
+    private static void registerGarbage(Object cleaner, java.lang.reflect.Method register, Runnable action) throws Exception {
+        register.invoke(cleaner, new Object(), action);
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -11613,7 +11619,17 @@ public class Main extends Activity {
             java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
             clean.invoke(cleanable);
             clean.invoke(cleanable);
-            register.invoke(cleaner, new Object(), (Runnable) () -> { synchronized (ran) { ran[1]++; ran.notifyAll(); } });
+            // (Eight objects made on a thread that has ended, so that no word of a stack the collector scans keeps one; one is enough.)
+            final Runnable collected = () -> { synchronized (ran) { ran[1]++; ran.notifyAll(); } };
+            Thread maker = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 8; i++) registerGarbage(cleaner, register, collected);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }, "cleaner-test");
+            maker.start();
+            maker.join();
             for (int i = 0; i < 50; i++) {
                 Runtime.getRuntime().gc();
                 synchronized (ran) {
@@ -11621,8 +11637,8 @@ public class Main extends Activity {
                     ran.wait(100);
                 }
             }
-            detail = "cleaned " + ran[0] + ", collected " + ran[1];
-            return ran[0] == 1 && ran[1] == 1;
+            detail = "cleaned " + ran[0] + ", collected " + ran[1] + " of 8";
+            return ran[0] == 1 && ran[1] >= 1;
         });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
