@@ -2456,6 +2456,14 @@ static void g_fd_set_chk(int fd, u32 *set, size_t size) { fd_checked(fd, size, "
 static void g_fd_clr_chk(int fd, u32 *set, size_t size) { fd_checked(fd, size, "FD_CLR"); set[fd / 32] &= ~(1u << (fd % 32)); }
 static int g_fd_isset_chk(int fd, const u32 *set, size_t size) { fd_checked(fd, size, "FD_ISSET"); return (set[fd / 32] >> (fd % 32)) & 1; }
 
+/* The lock of this file a fork's child must not find held (mg_proc.c). */
+int mg_net_fork_locks(mg_lock **out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = &g_open_lock;
+    return 1;
+}
+
 const mg_sym mg_tab_net[] = {
     MG_WRAP("__cmsg_nxthdr", g_cmsg_nxthdr), MG_WRAP("__FD_SET_chk", g_fd_set_chk), MG_WRAP("__FD_CLR_chk", g_fd_clr_chk),
     MG_WRAP("__FD_ISSET_chk", g_fd_isset_chk),

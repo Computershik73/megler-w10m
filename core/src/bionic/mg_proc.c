@@ -120,6 +120,7 @@ static mg_gthread *g_agent_g;           /* the agent's own record, if it ever ma
 static volatile i32 g_dumpable;         /* PR_SET_DUMPABLE before the table is there: an app is not dumpable */
 static volatile i32 g_ptracer;
 static volatile i32 g_pdeathsig;
+static mg_lock g_kids_lock = MG_LOCK_INIT;   /* one look at the children at a time (kids_look) */
 static mg_lock g_proc_lock = MG_LOCK_INIT;   /* this process's own: making the table, the agent, the atfork list */
 
 /* The app's threads are to stop where they look (mg_signals_check): a stop for a tracer, or SIGSTOP. */
@@ -338,7 +339,10 @@ static void fork_locks_collect(void)
     g_nfork_locks += mg_libc_io_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_bionic_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_libc_misc_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
+    g_nfork_locks += mg_net_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
+    g_nfork_locks += mg_api_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_fork_locks[g_nfork_locks++] = &g_proc_lock;
+    g_fork_locks[g_nfork_locks++] = &g_kids_lock;
     g_nfork_locks += mg_base_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
 }
 
@@ -491,7 +495,10 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     t0 = mg_time_monotonic_ns() - t0;
     table_unlock();
     if (r == 0) {
-        /* The child. */
+        /* The child. Its lines go to the first process, which gives them to the adb daemon's logcat with its own: the tap
+           here would take the ring's lock, which another thread of the parent's may have held (the HP Elite x3, 0.1.0.965:
+           one child in 79 waited for it at its first line). */
+        mg_log_set_tap(NULL);
         if (held > 0) fork_locks_give(held);
         g_self = slot;
         g_pid = pid;
@@ -631,7 +638,6 @@ static bool wait_selects(const proc *p, int sel)
 }
 
 /* A child of this process's that ended with no word of its own (a fault, ended from outside): told now. */
-static mg_lock g_kids_lock = MG_LOCK_INIT;
 
 static void kids_look(void)
 {

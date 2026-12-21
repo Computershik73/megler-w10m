@@ -9292,8 +9292,20 @@ void mg_host_threads_after_fork(void)
             o->self = NULL;
             o->h = NULL;
         }
+    /*
+     * The host's own locks, free here whoever held them there: each is held over a few of the host's words and never by this
+     * thread, which is in mg_host_fork. They are not taken before the copy as the core's are (bionic/mg_proc.c): the clone
+     * waits for the loader's lock, and a DLL's start under it may want one of these.
+     */
     InitializeSRWLock(&g_list_lock);
     InitializeSRWLock(&g_place_lock);
+    InitializeSRWLock(&g_copy_views_lock);
+    InitializeSRWLock(&g_held_lock);
+    InitializeSRWLock(&g_fit_lock);
+    InitializeSRWLock(&g_timer_lock);
+    InitializeSRWLock(&g_by_handle_lock);
+    InitializeSRWLock(&g_ifs_lock);
+    InitializeSRWLock(&g_reserve_lock);
     g_list = NULL;
     g_live_threads = 1;
     if (!t) return;

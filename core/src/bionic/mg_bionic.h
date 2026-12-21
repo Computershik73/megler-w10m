@@ -855,6 +855,7 @@ void mg_signals_after_fork_child(void);
 /* Each file's locks a fork's child must not find held (mg_proc.c): put in `out`, how many. */
 int mg_bionic_fork_locks(mg_lock **out, int max);
 int mg_libc_misc_fork_locks(mg_lock **out, int max);
+int mg_net_fork_locks(mg_lock **out, int max);
 int mg_libc_io_fork_locks(mg_lock **out, int max);
 int mg_libc_mem_fork_locks(mg_lock **out, int max);
 /* Around a fork: the files of the mappings filled as touched (mg_libc_mem.c's lazy ones) handed down to the copy, or not. */

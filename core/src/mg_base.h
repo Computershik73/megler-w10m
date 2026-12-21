@@ -260,6 +260,7 @@ void mg_log_set_host_print(bool on);
 /* This file's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
 struct mg_lock;
 int mg_base_fork_locks(struct mg_lock **out, int max);
+int mg_api_fork_locks(struct mg_lock **out, int max);      /* the flags' (mg_api.c) */
 void mg_log_set_level(int min_level);
 /*
  * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the

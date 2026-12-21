@@ -63,6 +63,14 @@ bool mg_arm64_translation_available(void)
 static mg_lock g_flags_lock = MG_LOCK_INIT;
 static char g_flags_made_for[700];
 
+/* The lock of this file a fork's child must not find held (bionic/mg_proc.c). */
+int mg_api_fork_locks(mg_lock **out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = &g_flags_lock;
+    return 1;
+}
+
 bool mg_flag(const char *name)
 {
     char path[700];

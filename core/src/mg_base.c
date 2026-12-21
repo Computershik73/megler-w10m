@@ -217,11 +217,16 @@ void mg_trace_dump(int level, int newest)
 static u32 g_notes[NOTE_SLOTS];
 static mg_lock g_note_lock = MG_LOCK_INIT;
 
-/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', then the log's, taken last. */
+static mg_lock g_big_lock, g_sr_lock;
+
+/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', the large blocks', the random
+   numbers', then the log's, taken last. */
 int mg_base_fork_locks(mg_lock **out, int max)
 {
     int n = 0;
     if (n < max) out[n++] = &g_note_lock;
+    if (n < max) out[n++] = &g_big_lock;
+    if (n < max) out[n++] = &g_sr_lock;
     if (n < max) out[n++] = &g_log_lock;
     return n;
 }
