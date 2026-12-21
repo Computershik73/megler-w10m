@@ -886,6 +886,11 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d);
  * (mg_dvm_dex_names), which the file takes when it is added; else the names are read from the file.
  */
 bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names, size_t names_size);
+/* A file of the data folder's dex (the APK's deflated DEX inflated, mg_dvm_apk.c) found damaged, and let go of by its views:
+   inflated again from its APK in its place; false where its source is not known or it cannot be made. */
+bool mg_dvm_apk_dex_again(const char *cache, u64 size);
+/* Whether a file is such a copy (made or found by this process's registration of its APK). */
+bool mg_dvm_apk_dex_is_copy(const char *path);
 /* mg_dvm_apk.c: bytes of DEX files viewed now, for the memory line. */
 void mg_dvm_dex_viewed(u64 bytes);
 /*

@@ -5166,6 +5166,45 @@ void mg_tests_java_set_script(int count, char **steps)
 static const mg_battery k_battery_run2 = { 37, 100, 3, 0, 2, 3712, 301, true, "Li-poly" };
 
 /*
+ * The copies the first run inflated into the data folder's dex (its APK's deflated DEX, dvm/mg_dvm_apk.c) damaged in the
+ * middle, their size and header kept, as a power cut leaves such a file whose pages were still in Windows' cache: the
+ * Play Store's classes6.dex on an Xbox Series S (0.1.0.953), Google Play services' copy on a Lumia 650 (625). How many.
+ */
+typedef struct dex_copies {
+    char *dir;
+    int damaged;
+} dex_copies;
+
+static MG_HOSTCB void damage_dex_copy(const char *name, bool is_dir, void *user)
+{
+    dex_copies *d = (dex_copies *)user;
+    char *path;
+    size_t n = 0;
+    u8 *b;
+    if (is_dir || !strstr(name, "-classes") || strstr(name, ".part")) return;
+    path = mg_sprintf("%s/%s", d->dir, name);
+    b = mg_file_read_all(path, &n);
+    if (b && n > 0x1000) {
+        b[n / 2] ^= 0x5A;
+        b[n / 2 + 1] ^= 0xA5;
+        if (mg_file_write_all(path, b, n)) d->damaged++;
+    }
+    free(b);
+    free(path);
+}
+
+static int damage_dex_copies(void)
+{
+    dex_copies d;
+    int err = 0;
+    d.dir = mg_sprintf("%s/dex", megler_data_dir());
+    d.damaged = 0;
+    mg_path_list(d.dir, damage_dex_copy, &d, &err);
+    free(d.dir);
+    return d.damaged;
+}
+
+/*
  * The battery changing under the app, as the shell reports it (megler_set_battery). The app has a receiver registered for the
  * battery's broadcasts, which has heard the battery once already, when it was registered. It must hear each change once, on the
  * main thread: not the same battery reported again, not a voltage or a temperature that changed alone; and that the charger was
@@ -6160,6 +6199,8 @@ static int run_data(void)
     say("  this is run %d of the app on its database", run);
     /* The second starts with its cache cleared, as asked before it (mg_tests_java_run): the core says so, and the ask is gone. */
     if (run == 2) CHECK(find_line("run: the app's cache was cleared, as asked: ", 0) >= 0 && !megler_clear_cache_asked("megler.test.data"));
+    /* And its DEX file's damaged copy (damage_dex_copies) inflated again from its APK, the damaged one replaced (dvm/mg_dvm_dex.c). */
+    if (run == 2) CHECK(find_line(": the damaged copy is replaced", 0) >= 0 && find_line("could not be inflated again", 0) < 0);
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
         snprintf(text, sizeof(text), "I/DataTest: %s ok", steps[i]);
         expect_line(text, &at, 60);
@@ -8867,6 +8908,9 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) {
         CHECK(megler_ask_clear_cache("megler.test.data") && megler_clear_cache_asked("megler.test.data"));
     }
+    /* And the copy of its deflated DEX the first run inflated into the data folder's dex damaged (damage_dex_copies): the second
+       run inflates it again from its APK as its first class is needed, and goes on (run_data). */
+    if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) CHECK(damage_dex_copies() >= 1);
     /* And in a time zone the shell names, as it must, before the app starts: one with summer time, and in the second run a name that is no zone's. */
     if (!strcmp(which, "data")) megler_set_timezone(g_script_count && !strcmp(g_script[0], "run:2") ? "Nowhere/At_All" : "Europe/Berlin");
     /* And in the language and region the shell names, likewise before the start: English (United States), and in the second run Russian (Russia). */
