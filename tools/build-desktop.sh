@@ -163,8 +163,8 @@ export MSYS2_ARG_CONV_EXCL="*"
 # (mg_kmt_trace.c: the graphics kernel's trace is the phone's alone; on a desktop it is the stub that says so, which
 # mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0. And
 # mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
-# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls.)
-HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
+# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls; and mg_host_fork_win32.c, fork's copy of the process.)
+HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
            core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
            core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "$GLUE")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)

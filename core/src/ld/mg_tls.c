@@ -303,3 +303,6 @@ void *mg_tls_get_addr(u32 module, mg_addr offset)
     block = dynamic_block(tp, lib);
     return block ? block + offset : NULL;
 }
+
+/* (For mg_ld_fork_locks.) */
+mg_lock *mg_tls_fork_lock(void) { return &g_tls_lock; }

@@ -610,6 +610,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
     /*
+     * A fault in the app's code of a process another of the app's traces (a fork's child that traces its parent): its signal
+     * is the tracer's to see first, as Linux stops a traced process at every signal before its handler (bionic/mg_proc.c);
+     * the tracer's PTRACE_CONT with the signal passes it on to the process's own handlers below -- ART's among them.
+     */
+    if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_proc_fault(f)) return true;
+    /*
      * One of ART's implicit checks -- a null object's first access in its compiled code, or a probe of the stack's end --
      * which ART's own fault handler turns into an exception (bionic/mg_libc_misc.c, mg_signal_runtime_fault). After every
      * repair of the layer's: a fault the layer repairs is never one of ART's, and ART never sees it.
@@ -874,6 +880,15 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
                 }
                 gt->fault_guard = jb;
             }
+        }
+        /*
+         * A fork's copy (bionic/mg_proc.c): a fault in the app's code, which nothing else can take, ends it here, quietly, as
+         * its signal ends it on Linux; one in the system's code is left to the system's own handlers, and the copy's last
+         * chance ends it if none takes it. The shell's report is never made there: the shell is the app's process's.
+         */
+        if (mg_proc_slot() > 0) {
+            if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) mg_proc_fault_end(f);
+            return false;
         }
         {
             /*

@@ -62,6 +62,14 @@ long mg_syscall_abi_to_arm(long nr, long a[6])
         a[2] = a[1];
         a[1] = 0;
         break;
+#if MG_ARCH_X86_64
+    case 120: { /* clone: x86_64's flags, stack, ptid, ctid, tls; ARM's (and arm64's) flags, stack, ptid, tls, ctid */
+        long ctid = a[3];
+        a[3] = a[4];
+        a[4] = ctid;
+        break;
+    }
+#endif
 #else
     case 180: case 181: /* pread64, pwrite64: fd, buffer, count, low, high */
         a[5] = a[4];

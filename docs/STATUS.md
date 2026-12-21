@@ -1339,15 +1339,17 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   does; Megler names `lib/arm/libpairipcore.so`, which is Android's name only where the libraries are extracted, as
   Knowunity's are.)
 
-  The fork itself cannot be had on a phone: Megler runs an app in one Windows process, Windows has neither fork nor
-  ptrace, and a phone's app can start no process and reach no other process's memory. On desktop Windows a real child
-  might be had (ntdll's `RtlCloneUserProcess` clones a process copy-on-write; the clone could be handed a handle to its
-  parent with which to read and write its memory, and the parent wait for the clone's handle), if a packaged app may
-  clone itself at all -- not known -- and if Megler's runtime can go on in a clone that has one thread, every other
-  thread's locks held for good. Inside one process it could only be imitated (the child run first on the parent's
-  thread, the memory it writes put back afterwards), which is fork in name only unless every page the child writes is
-  tracked. Neither is done; the child's work is never done for it. The app's page says it is PairIP's
-  (`core/src/apk/mg_apk.c`).
+  Since fork-1129 (2026-11-30) the fork and the ptrace are real (docs/ARCHITECTURE.md, "The app's processes"): the
+  process is copied -- ntdll's `RtlCloneUserProcess` on Windows, `fork(2)` under qemu -- the child attaches to its parent,
+  reads and writes its memory through the handle it was handed (`NtReadVirtualMemory`; under qemu its agent does it), and
+  the parent's `wait4(__WCLONE)` sees it exit with 0: the tests' `t_fork_ptrace` does PairIP's steps. What Windows lets
+  an app's process do about a copy of itself was probed first (flag `fork-probe`, build/fork-probe-results.md): on this
+  PC a plain process, a desktop app container and Megler's own package may clone themselves, x64 and WOW64 x86 alike, in
+  a few ms; the copy has the parent's thread's TEB and TLS, copy-on-write private memory, the shared views, threads,
+  files and the parent's memory through a handle, but no thread pool and no Winsock (their handles are not the copy's),
+  and none of the views the system maps `ViewUnmap` -- the CSR's shared section, without which `GetLocalTime` faults in
+  any copy, which the copy now makes again from the parent's bytes. A phone has not run the probe yet. The app's page
+  still says it is PairIP's (`core/src/apk/mg_apk.c`).
 - C++ exceptions: on x86_64, arm64-v8a and x86 libc has the unwinder Android 11's exports
   (`_Unwind_RaiseException`, `_Unwind_Resume`, `_Unwind_Backtrace`...: `core/src/bionic/mg_unwind.c`, over
   the libraries' DWARF tables, its frames LLVM cursors to an app's own copy of LLVM's unwinder), which

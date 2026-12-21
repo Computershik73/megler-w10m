@@ -4701,3 +4701,18 @@ const mg_sym mg_tab_mem[] = {
     MG_WRAP("mincore", g_mincore),
     MG_END
 };
+
+/* The locks of this file a fork's child must not find held (mg_proc.c): the mappings', the allocator's. */
+int mg_libc_mem_fork_locks(mg_lock **out, int max)
+{
+    mg_lock *mine[6];
+    int n = 0, i;
+    mine[0] = &g_region_lock;
+    mine[1] = &g_write_back_lock;
+    mine[2] = &g_go_lock;
+    mine[3] = &g_caches_lock;
+    mine[4] = &g_live_lock;
+    mine[5] = &g_quarantine_lock;
+    for (i = 0; i < 6 && n < max; i++) out[n++] = mine[i];
+    return n;
+}

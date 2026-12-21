@@ -71,6 +71,8 @@
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
+/* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
+static bool g_package_selftest;
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -7941,29 +7943,57 @@ static void test_libc_odds(void)
         CHECK(storage && !strcmp(storage, "/storage") && assets && !strcmp(assets, "/system/app") && data && !strcmp(data, "/data"));
         CHECK(env && env("ASEC_MOUNTPOINT") && env("ANDROID_BOOTLOGO") && env("ANDROID_ROOT") && env("EXTERNAL_STORAGE") && !env("BOOTCLASSPATH"));
     }
-    /* bionic's exec family, all of it there and failing with ENOSYS, no program being started here: WhatsApp's libessential.so
-       imports execle, which was not provided (0.1.0.734). */
+    /*
+     * bionic's exec family, all of it there (WhatsApp's libessential.so imports execle, which was not provided in 0.1.0.734),
+     * and what each says of a program that is not here -- /system/bin/sh, as there is no /system/bin -- ENOENT, the caller
+     * going on; fexecve of no descriptor EBADF. (A program that is there is exec'd: t_fork_exec, in a fork's child.)
+     */
     {
-        static const char *const execs[] = { "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "fexecve" };
+        typedef int (*execl_fn)(const char *, const char *, ...);
+        typedef int (*execv_fn)(const char *, char *const *);
+        typedef int (*execve_fn)(const char *, char *const *, char *const *);
+        typedef int (*fexecve_fn)(int, char *const *, char *const *);
+        char *argv[] = { (char *)"sh", (char *)"-c", (char *)"true", NULL }, *envp[] = { (char *)"A=1", NULL };
+        execl_fn l;
+        execv_fn v;
+        execve_fn ve;
+        fexecve_fn fe;
         size_t k;
-        for (k = 0; k < MG_COUNT(execs); k++) {
-            typedef int (*exec_fn)(void);
-            exec_fn f = (exec_fn)mg_bionic_find(execs[k]);
-            CHECK(f != NULL);
-            if (!f) continue;
+        static const char *const lists[] = { "execl", "execlp" }, *const vecs[] = { "execv", "execvp" }, *const vecenvs[] = { "execve", "execvpe" };
+        for (k = 0; k < 2; k++) {
+            const char *path = k ? "sh" : "/system/bin/sh";
+            l = (execl_fn)mg_bionic_find(lists[k]);
+            v = (execv_fn)mg_bionic_find(vecs[k]);
+            ve = (execve_fn)mg_bionic_find(vecenvs[k]);
+            CHECK(l && v && ve);
+            if (!l || !v || !ve) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f() == -1 && *mg_errno_ptr() == GE_NOSYS);
+            CHECK(l(path, "sh", "-c", "true", (char *)NULL) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(v(path, argv) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(ve(path, argv, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
         }
-        /* posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid: Chrome's crashpad imports them. */
+        l = (execl_fn)mg_bionic_find("execle");
+        CHECK(l != NULL);
+        *mg_errno_ptr() = 0;
+        if (l) CHECK(l("/system/bin/sh", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
+        fe = (fexecve_fn)mg_bionic_find("fexecve");
+        CHECK(fe != NULL);
+        *mg_errno_ptr() = 0;
+        if (fe) CHECK(fe(-1, argv, envp) == -1 && *mg_errno_ptr() == GE_BADF);
+        /*
+         * posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid (Chrome's crashpad
+         * imports them): a program that is not here is ENOENT, said before any fork.
+         */
         for (k = 0; k < 2; k++) {
             typedef int (*spawn_fn)(int *, const char *, const void *, const void *, char *const *, char *const *);
             spawn_fn f = (spawn_fn)mg_bionic_find(k ? "posix_spawnp" : "posix_spawn");
-            char *argv[] = { (char *)"sh", NULL };
             int pid = 12345;
             CHECK(f != NULL);
             if (!f) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, argv + 1) == GE_NOSYS && pid == 12345 && *mg_errno_ptr() == 0);
+            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
         }
     }
     /*
@@ -10914,6 +10944,22 @@ static i64 round_sum_expected(int n)
     return sum;
 }
 
+/* The fork tests' watchdog: 1 once they are done; 2 when it had to end the children they were waiting for. */
+static volatile i32 g_fork_watch;
+/* The guest test libraries' folder, for the program exec's test runs (mg_tests_run). */
+static const char *g_tests_libdir = "";
+
+static MG_HOSTCB void fork_watchdog(void *arg)
+{
+    int pid;
+    u64 end = mg_time_monotonic_ns() + 120000000000ull;
+    (void)arg;
+    while (!g_fork_watch && mg_time_monotonic_ns() < end) mg_futex_wait(&g_fork_watch, 0, 1000000000ull);
+    if (mg_atomic_cas(&g_fork_watch, 0, 2) != 0) return;
+    say("  FAIL the fork tests did not end in 120 s: their children are killed");
+    for (pid = 20000; pid < 20200; pid++) mg_proc_kill(pid, 9);
+}
+
 static void test_library(mg_lib *lib, const char *what, const char *scratch)
 {
     char buf[128], word[16];
@@ -11231,6 +11277,70 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
     CHECK_INT(FN(lib, int (*)(void), "t_cpuclock")(), 6);
     CHECK_INT(FN(lib, int (*)(const char *), "t_ffcalls")(buf), 7);
+    /*
+     * The app's processes (bionic/mg_proc.c): a real fork -- the host's copy of this very process (RtlCloneUserProcess on
+     * Windows, fork(2) under qemu) -- its pid and parent, its memory a copy, the waits, a child killed, exit_group by
+     * number, clone(0)'s __WCLONE child, pthread_atfork's order; then what PairIP does as an app starts, a child tracing its
+     * parent with PTRACE_ATTACH, PEEKDATA and POKEDATA, and the same refused when the parent is not dumpable. Once (the first
+     * build of the library); not in a package's Self-test, where a copy of the package's process would be made.
+     */
+    {
+        static bool forked_once;
+        if (g_package_selftest) {
+            say("  (fork is not tried in a package's Self-test)");
+        } else if (!forked_once) {
+            int r;
+            mg_thread *dog;
+            forked_once = true;
+            /* (A child that never ends would hold the suite for good: after 120 s every child is killed, and the waits end.) */
+            g_fork_watch = 0;
+            dog = mg_thread_start(fork_watchdog, NULL, 64 * 1024, "fork watchdog");
+            r = FN(lib, int (*)(void), "t_fork")();
+            say("  fork, the waits, kill, exit_group, clone(0), pthread_atfork: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_ptrace")();
+            say("  a child that traces its parent (PairIP's way): %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_stop")();
+            say("  a child stopped and gone on (SIGSTOP, SIGCONT), its memory read with process_vm_readv: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_traceme")();
+            say("  a child traced by its parent (PTRACE_TRACEME) stopped by its own signal, its siginfo and registers: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_pipe")();
+            say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_eventfd")();
+            say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_killpg")();
+            say("  signals to a process group: kill(0), killpg of a child's own group, ESRCH for none: %d", r);
+            CHECK_INT(r, 0);
+            /* exec: the test program copied into the scratch folder, which the guest knows as /scratch. */
+            {
+                char *from = mg_sprintf("%s/libt_exec.so", g_tests_libdir), *to = mg_sprintf("%s/t_exec", scratch);
+                size_t n = 0;
+                u8 *bytes = mg_file_read_all(from, &n);
+                CHECK(bytes && mg_file_write_all(to, bytes, n));
+                free(bytes);
+                free(from);
+                free(to);
+                r = FN(lib, int (*)(const char *), "t_fork_exec")("/scratch/t_exec");
+                say("  exec in a fork's child of a program of the app's (its argv, environment, descriptors), ENOENT, ENOEXEC, posix_spawn: %d", r);
+                CHECK_INT(r, 0);
+            }
+            r = FN(lib, int (*)(void), "t_popen")();
+            say("  popen and pclose with no shell to run, as bionic's: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_mend")();
+            say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
+            CHECK_INT(r, 0);
+            mg_atomic_cas(&g_fork_watch, 0, 1);
+            mg_futex_wake(&g_fork_watch, true);
+            if (dog) mg_thread_join(dog);
+            CHECK_INT(g_fork_watch, 1);
+        }
+    }
     /* Go's runtime, as a library: its init function finds the auxiliary vector past envp, and its calls by number go. */
     CHECK_INT(FN(lib, int (*)(void), "t_init_auxv")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
@@ -15911,16 +16021,68 @@ static void group_end(const char *name)
 
 #define GROUP(name, call)                do {                                     if (group_begin(name)) {                 call;                                group_end(name);                 }                                } while (0)
 
+/*
+ * The host's copy of the process (mg_host_fork, bionic/mg_proc.c's fork): RtlCloneUserProcess on Windows -- the win suite's
+ * own check of it, where no guest code runs -- fork(2) on POSIX. The copy finds its private memory a copy of the parent's,
+ * writes into memory both share (mg_shared_alloc), reads the parent's memory through the handle it was handed (Windows),
+ * and ends with a status the parent's look at its handle gives back; its write to its own copy is not the parent's. Not in
+ * a package's Self-test, which would copy the package's process.
+ */
+static volatile i32 g_fork_private;
+
+static void test_host_fork(void)
+{
+    volatile i32 *shared;
+    mg_hproc child = 0;
+    u32 host_id = 0;
+    char why[200];
+    int r, st = -1;
+    if (g_package_selftest) {
+        say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");
+    shared = (volatile i32 *)mg_shared_alloc(4096);
+    CHECK(shared != NULL);
+    if (!shared) return;
+    g_fork_private = 5;
+    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+    if (r == 0) {
+        i32 seen = 0;
+        int code = g_fork_private == 5 ? 7 : 9;
+        g_fork_private = 6;
+        shared[0] = (i32)mg_host_pid();
+        if (mg_host_parent() && mg_hproc_read(mg_host_parent(), (mg_addr)&g_fork_private, &seen, sizeof(seen))) shared[1] = seen;
+        mg_host_exit_now(code << 8);
+    }
+    CHECK_INT(r, 1);
+    if (r != 1) {
+        say("  not made: %s", why);
+        return;
+    }
+    CHECK(mg_hproc_ended(child, 20000000000ull, &st));
+    CHECK_INT(st, 7 << 8);
+    CHECK_INT(g_fork_private, 5);
+    CHECK(shared[0] == (i32)host_id && host_id != mg_host_pid());
+    if (MG_HOST_WINDOWS) CHECK_INT(shared[1], 5);
+    mg_hproc_close(child);
+}
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
     g_checks = g_failed = 0;
+    g_package_selftest = sink != NULL;
+#if MG_GUEST_CODE
+    g_tests_libdir = libdir;
+#endif
     g_sink = sink;
     g_sink_user = user;
     can_run = mg_core_init();
     mg_path_mkdirs(scratch);
     if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
     GROUP("host", test_host(scratch));
+    GROUP("host_fork", test_host_fork());
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());

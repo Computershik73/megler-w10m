@@ -40,6 +40,7 @@
 #include <sys/syscall.h>
 #endif
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -1291,6 +1292,8 @@ struct mg_thread {
     volatile i32 users;
     /* Its level as last asked (mg_thread_set_priority). */
     volatile i32 level;
+    /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
+    volatile i32 gone;
 };
 
 static MG_THREAD_LOCAL mg_thread *t_current;
@@ -1601,6 +1604,53 @@ void mg_thread_interrupt_report(char *out, size_t size)
     snprintf(out, size, "%d asked for, %d found the thread in guest code", (int)g_interrupts_asked, (int)g_interrupts_done);
 }
 
+/* The interrupted code's context while the thread runs the function it was sent to (mg_thread_interrupted_regs). */
+static MG_THREAD_LOCAL void *t_interrupted_ctx;
+
+bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
+{
+    ucontext_t *uc = (ucontext_t *)t_interrupted_ctx;
+    int i;
+    if (!uc) return false;
+#if defined(__QNXNTO__)
+    /* (QNX lays its context out otherwise: not said there.) */
+    (void)uc;
+    (void)i;
+    (void)regs;
+    (void)flags;
+    return false;
+#elif defined(__arm__)
+    {
+        const unsigned long *r = &uc->uc_mcontext.arm_r0;
+        for (i = 0; i < 16; i++) regs[i] = (mg_addr)r[i];
+        *flags = (u32)uc->uc_mcontext.arm_cpsr;
+        if (*flags & 0x20u) regs[15] |= 1u;
+    }
+#elif defined(__aarch64__)
+    for (i = 0; i < 31; i++) regs[i] = (mg_addr)uc->uc_mcontext.regs[i];
+    regs[31] = (mg_addr)uc->uc_mcontext.sp;
+    regs[32] = (mg_addr)uc->uc_mcontext.pc;
+    *flags = (u32)uc->uc_mcontext.pstate;
+#elif defined(__x86_64__)
+    {
+        static const int g[] = { REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI, REG_R8, REG_R9, REG_R10,
+                                 REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_RIP };
+        for (i = 0; i < 17; i++) regs[i] = (mg_addr)uc->uc_mcontext.gregs[g[i]];
+        *flags = (u32)uc->uc_mcontext.gregs[REG_EFL];
+    }
+#elif defined(__i386__)
+    {
+        static const int g[] = { REG_EAX, REG_ECX, REG_EDX, REG_EBX, REG_ESP, REG_EBP, REG_ESI, REG_EDI, REG_EIP };
+        for (i = 0; i < 9; i++) regs[i] = (mg_addr)uc->uc_mcontext.gregs[g[i]];
+        *flags = (u32)uc->uc_mcontext.gregs[REG_EFL];
+    }
+#else
+    (void)i;
+    return false;
+#endif
+    return true;
+}
+
 /*
  * QNX keeps neither the VFP/NEON registers (d0-d31) nor FPSCR of a thread across a signal handler: what the handler's own code
  * leaves in them is what the interrupted code finds when it goes on (probe/neonprobe.c on the BlackBerry Leap: q0-q15 set to
@@ -1668,8 +1718,11 @@ static void VFP_BODY(on_interrupt)(int sig, siginfo_t *si, void *ctx)
         /* (The patcher's word for a register: the thread may have been in the middle of a piece of island that keeps one
            there, and what runs here may use the word too.) */
         mg_addr scratch = g_guest_scratch;
+        void *was = t_interrupted_ctx;
         mg_atomic_add(&g_interrupts_done, 1);
+        t_interrupted_ctx = ctx;
         g_interrupt_fn();
+        t_interrupted_ctx = was;
         g_guest_scratch = scratch;
     }
     errno = saved;
@@ -1845,7 +1898,7 @@ static void flag_wait(mg_thread *t, int want)
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));
-    if (!t || pthread_equal(t->t, pthread_self())) return false;
+    if (!t || t->gone || pthread_equal(t->t, pthread_self())) return false;
     u64 from;
     pthread_once(&g_suspend_once, suspend_setup);
     from = mg_time_monotonic_ns();
@@ -1862,7 +1915,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 
 void mg_thread_resume(mg_thread *t)
 {
-    if (!t) return;
+    if (!t || t->gone) return;
     if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
     mg_atomic_xchg(&t->go_on, 1);
     if (pthread_kill(t->t, RESUME_SIGNAL) != 0) return;
@@ -1893,7 +1946,7 @@ const char *mg_breakpoints_why(void) { return ""; }
 /* (Whether it found the thread in guest code is not known here: true means only that it was asked.) */
 bool mg_thread_interrupt(mg_thread *t)
 {
-    if (!t || !g_interrupt_fn) return false;
+    if (!t || t->gone || !g_interrupt_fn) return false;
     mg_atomic_add(&g_interrupts_asked, 1);
     return pthread_kill(t->t, INTERRUPT_SIGNAL) == 0;
 }
@@ -5420,6 +5473,13 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
     return false;
 }
 
+bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
+{
+    (void)dir; (void)shared_dir;
+    snprintf(out, size, "not probed on this host: fork(2) is the host's own here\n");
+    return false;
+}
+
 /* ------------------------------------------------------------------- misc */
 
 bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb)
@@ -5695,5 +5755,143 @@ void *mg_host_open_handle(const char *path, int flags, int kind, int *err)
     /* The descriptor plus one, so that no descriptor is NULL. */
     return (void *)(intptr_t)(fd + 1);
 }
+
+/* ------------------------------------------------------------- processes */
+
+/*
+ * fork(2) itself, the host's: under qemu-user the emulator forks with the guest (it takes its own locks around it), and the
+ * child has the calling thread alone, as Linux has it. Every descriptor is the child's (only exec closes the O_CLOEXEC
+ * ones), and MAP_SHARED memory stays shared. A process is named by its pid; its memory is not reached from another here
+ * (process_vm_readv is ENOSYS under qemu-user and /proc/<pid>/mem refused by Yama: bionic/mg_proc.c has the tracee do it).
+ */
+static pid_t g_parent_pid;
+
+void *mg_shared_alloc(size_t size)
+{
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static volatile i32 *g_proc_words;
+static int g_proc_nwords;
+
+bool mg_proc_events_make(int n)
+{
+    if (g_proc_words) return n <= g_proc_nwords;
+    g_proc_words = (volatile i32 *)mg_shared_alloc((size_t)n * sizeof(i32));
+    if (!g_proc_words) return false;
+    g_proc_nwords = n;
+    return true;
+}
+
+u32 mg_proc_event_seq(int i) { return g_proc_words && i >= 0 && i < g_proc_nwords ? (u32)g_proc_words[i] : 0; }
+
+void mg_proc_event_set(int i)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) return;
+    __atomic_add_fetch(&g_proc_words[i], 1, __ATOMIC_SEQ_CST);
+    syscall(SYS_futex, &g_proc_words[i], 1 /* FUTEX_WAKE, shared */, 0x7FFFFFFF, NULL, NULL, 0);
+}
+
+bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) {
+        mg_sleep_ns(timeout_ns);
+        return false;
+    }
+    if ((u32)g_proc_words[i] != seq) return true;
+    mg_futex_wait(&g_proc_words[i], (i32)seq, timeout_ns ? timeout_ns : 1);
+    return (u32)g_proc_words[i] != seq;
+}
+
+int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
+{
+    pid_t parent = getpid(), pid = fork();
+    if (pid < 0) {
+        snprintf(why, size, "fork: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        mg_thread *t = t_current, *o;
+        g_parent_pid = parent;
+        for (o = g_list; o; o = o->list_next)
+            if (o != t) o->gone = 1;
+        pthread_rwlock_init(&g_list_lock, NULL);
+        g_list = NULL;
+        if (t && t->listed) {
+            t->list_prev = t->list_next = NULL;
+            g_list = t;
+        }
+        if (t) t->t = pthread_self();
+        return 0;
+    }
+    *child = (mg_hproc)pid;
+    *host_id = (u32)pid;
+    return 1;
+}
+
+mg_hproc mg_host_parent(void) { return (mg_hproc)g_parent_pid; }
+u32 mg_host_pid(void) { return (u32)getpid(); }
+
+bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status)
+{
+    u64 end = mg_time_monotonic_ns() + timeout_ns;
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid((pid_t)p, &st, WNOHANG | __WALL);
+        if (r == (pid_t)p) {
+            *status = st;
+            return true;
+        }
+        /* (Not a child of this process's: gone when a signal cannot reach it.) */
+        if (r < 0 && errno == ECHILD && kill((pid_t)p, 0) < 0 && errno == ESRCH) {
+            *status = 0;
+            return true;
+        }
+        if (mg_time_monotonic_ns() >= end) return false;
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+bool mg_hproc_kill(mg_hproc p, int status)
+{
+    int sig = (status & 0x7f) ? (status & 0x7f) : SIGKILL;
+    return p && kill((pid_t)p, sig) == 0;
+}
+
+/* (A child of this process's that has ended, or is ending, reaped here, as its parent's wait reaps it on Linux.) */
+void mg_hproc_close(mg_hproc p)
+{
+    int i;
+    for (i = 0; p && i < 200; i++) {
+        pid_t r = waitpid((pid_t)p, NULL, WNOHANG | __WALL);
+        if (r != 0) break;
+        mg_sleep_ns(5000000ull);
+    }
+}
+mg_hproc mg_hproc_open(u32 host_id) { return (mg_hproc)host_id; }
+
+void mg_host_exit_now(int status)
+{
+    if ((status & 0x7f) == 0) _exit((status >> 8) & 0xff);
+    signal(status & 0x7f, SIG_DFL);
+    kill(getpid(), status & 0x7f);
+    _exit(128 + (status & 0x7f));
+}
+
+void mg_file_set_inherit(mg_file *f, bool on) { (void)f; (void)on; }
+void mg_section_set_inherit(mg_section *s, bool on) { (void)s; (void)on; }
 
 #endif /* !_WIN32 */
