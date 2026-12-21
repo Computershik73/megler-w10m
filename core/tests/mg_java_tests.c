@@ -8034,6 +8034,20 @@ static int run_procs(void)
     /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
        context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
     if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
+    /*
+     * The addresses said as each other process started (bionic/mg_libc_mem.c, mg_mmap_census_line); and under ART the APK's
+     * DEX, stored (the app's file dex-stored, as Google Play's apps have it), mapped by each process's loader, is the one
+     * copy-on-write view (cow_again): Instagram's ":fbns" mapped its 196 MB of DEX a second time (issue #296).
+     */
+    {
+        const int k = find_line("memory: the addresses as process ", 0);
+        CHECK(k >= 0);
+        if (k >= 0) say("  %.200s", strstr(line_at(k), "memory: "));
+        if (mg_artvm_routed()) {
+            CHECK(mg_mmap_cow_again() >= 1);
+            say("  the APK's DEX mapped again by another process's loader, given the view there was: %u time(s)", (unsigned)mg_mmap_cow_again());
+        }
+    }
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);
