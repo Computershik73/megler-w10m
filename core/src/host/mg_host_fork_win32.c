@@ -34,6 +34,7 @@
 WINBASEAPI HMODULE WINAPI GetModuleHandleW(LPCWSTR lpModuleName);
 WINBASEAPI DWORD WINAPI GetModuleFileNameW(HMODULE hModule, LPWSTR lpFilename, DWORD nSize);
 WINBASEAPI PVOID WINAPI AddVectoredExceptionHandler(ULONG First, PVECTORED_EXCEPTION_HANDLER Handler);
+WINBASEAPI ULONG WINAPI RemoveVectoredExceptionHandler(PVOID Handle);
 #else
 #define MG_UWP 0
 #endif
@@ -64,6 +65,7 @@ typedef mg_ntstatus(NTAPI *nt_create_process_ex_fn)(PHANDLE process, ACCESS_MASK
 typedef mg_ntstatus(NTAPI *nt_vm_fn)(HANDLE process, PVOID base, PVOID buffer, SIZE_T size, PSIZE_T done);
 typedef mg_ntstatus(NTAPI *nt_terminate_fn)(HANDLE process, mg_ntstatus status);
 typedef mg_ntstatus(NTAPI *nt_resume_fn)(HANDLE thread, PULONG count);
+typedef mg_ntstatus(NTAPI *nt_context_fn)(HANDLE thread, PCONTEXT context);
 typedef mg_ntstatus(NTAPI *nt_create_thread_ex_fn)(PHANDLE thread, ACCESS_MASK access, PVOID attributes, HANDLE process, PVOID start,
                                                    PVOID arg, ULONG flags, SIZE_T zero_bits, SIZE_T stack, SIZE_T max_stack, PVOID list);
 typedef mg_ntstatus(NTAPI *nt_query_process_fn)(HANDLE process, ULONG what, PVOID out, ULONG size, PULONG got);
@@ -91,6 +93,7 @@ static struct {
     nt_vm_fn read_vm, write_vm;
     nt_terminate_fn terminate;
     nt_resume_fn resume;
+    nt_context_fn get_context;
     nt_create_thread_ex_fn create_thread_ex;
     nt_query_process_fn query_process;
     nt_query_job_fn query_job;
@@ -123,6 +126,7 @@ static void nt_find(void)
         nt.write_vm = (nt_vm_fn)(void *)GetProcAddress(h, "NtWriteVirtualMemory");
         nt.terminate = (nt_terminate_fn)(void *)GetProcAddress(h, "NtTerminateProcess");
         nt.resume = (nt_resume_fn)(void *)GetProcAddress(h, "NtResumeThread");
+        nt.get_context = (nt_context_fn)(void *)GetProcAddress(h, "NtGetContextThread");
         nt.create_thread_ex = (nt_create_thread_ex_fn)(void *)GetProcAddress(h, "NtCreateThreadEx");
         nt.query_process = (nt_query_process_fn)(void *)GetProcAddress(h, "NtQueryInformationProcess");
         nt.query_job = (nt_query_job_fn)(void *)GetProcAddress(h, "NtQueryInformationJobObject");
@@ -166,6 +170,7 @@ struct probe_shared {
     volatile LONG child_marker;     /* written by the child: the view shared */
     volatile LONG len;
     volatile LONG stress_said;      /* copies under load that said their exception (the first two) */
+    volatile LONG mark;             /* how far a copy of one step came (probe_steps): 1 there, 2 its views made again, 3 the step done */
     char text[PROBE_TEXT];
 };
 
@@ -985,6 +990,221 @@ static int probe_stress(char *out, size_t size, int at)
                refused);
 }
 
+/* ---- one step a copy: which of the system's calls a copy hangs in, and where (probe_steps) ---- */
+
+/* "0x77a01234 (ntdll.dll+0x41234)": an address of a copy's, whose modules are where this process has them. */
+static int say_where(char *out, size_t size, int at, mg_addr a)
+{
+    MEMORY_BASIC_INFORMATION m;
+    WCHAR name[MAX_PATH];
+    char n8[MAX_PATH];
+    at = say(out, size, at, "0x%llx", (unsigned long long)a);
+    if (VirtualQuery((LPCVOID)a, &m, sizeof(m)) != sizeof(m) || m.Type != MEM_IMAGE || !m.AllocationBase) return at;
+    if (!GetModuleFileNameW((HMODULE)m.AllocationBase, name, MAX_PATH)) return at;
+    WideCharToMultiByte(CP_UTF8, 0, name, -1, n8, sizeof(n8), NULL, NULL);
+    return say(out, size, at, " (%s+0x%llx)", strrchr(n8, '\\') ? strrchr(n8, '\\') + 1 : n8,
+               (unsigned long long)(a - (mg_addr)m.AllocationBase));
+}
+
+/* A copy that hangs, as the parent sees it: its thread's registers, what they point at, and the code addresses on its stack. */
+static int say_hung(char *out, size_t size, int at, HANDLE process, HANDLE thread)
+{
+    enum { WORDS = 768 };
+    static mg_addr stack[WORDS];
+    CONTEXT c;
+    mg_addr r[16], pc, lr = 0, sp;
+    mg_ntstatus st;
+    SIZE_T got = 0;
+    int n = 0, i, said = 0;
+    memset(&c, 0, sizeof(c));
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    st = nt.get_context ? nt.get_context(thread, &c) : -1;
+    if (st < 0) return say(out, size, at, "  its thread's registers: not read, 0x%08lx\n", (unsigned long)st);
+#if defined(_M_ARM)
+    pc = c.Pc;
+    lr = c.Lr;
+    sp = c.Sp;
+    r[0] = c.R0; r[1] = c.R1; r[2] = c.R2; r[3] = c.R3; r[4] = c.R4; r[5] = c.R5; r[6] = c.R6; r[7] = c.R7;
+    r[8] = c.R8; r[9] = c.R9; r[10] = c.R10; r[11] = c.R11; r[12] = c.R12;
+    n = 13;
+#elif defined(_M_ARM64)
+    pc = c.Pc;
+    lr = c.Lr;
+    sp = c.Sp;
+    for (n = 0; n < 8; n++) r[n] = c.X[n];
+    for (; n < 16; n++) r[n] = c.X[n + 11];
+#elif defined(_M_X64)
+    pc = c.Rip;
+    sp = c.Rsp;
+    r[0] = c.Rcx; r[1] = c.Rdx; r[2] = c.R8; r[3] = c.R9; r[4] = c.R10; r[5] = c.Rbx; r[6] = c.Rsi; r[7] = c.Rdi;
+    r[8] = c.R12; r[9] = c.R13; r[10] = c.R14; r[11] = c.R15; r[12] = c.Rbp;
+    n = 13;
+#else
+    pc = c.Eip;
+    sp = c.Esp;
+    r[0] = c.Ecx; r[1] = c.Edx; r[2] = c.Eax; r[3] = c.Ebx; r[4] = c.Esi; r[5] = c.Edi; r[6] = c.Ebp;
+    n = 7;
+#endif
+    at = say(out, size, at, "  its thread at ");
+    at = say_where(out, size, at, pc);
+    if (lr) {
+        at = say(out, size, at, ", from ");
+        at = say_where(out, size, at, lr);
+    }
+    at = say(out, size, at, ", sp 0x%llx\n", (unsigned long long)sp);
+    for (i = 0; i < n; i++) {
+        mg_addr w[8];
+        int k;
+        at = say(out, size, at, "  r[%d] ", i);
+        at = say_where(out, size, at, r[i]);
+        if (r[i] >= 0x10000 && !(r[i] & 3) && nt.read_vm(process, (PVOID)r[i], w, sizeof(w), &got) >= 0) {
+            at = say(out, size, at, " ->");
+            for (k = 0; k < 8; k++) at = say(out, size, at, " %llx", (unsigned long long)w[k]);
+        }
+        at = say(out, size, at, "\n");
+    }
+    /* (Its stack page by page: the top of it may be nearer than the words asked for.) */
+    memset(stack, 0, sizeof(stack));
+    for (i = 0; i < WORDS; i += 64)
+        if (nt.read_vm(process, (PVOID)(sp + (mg_addr)i * sizeof(mg_addr)), &stack[i], 64 * sizeof(mg_addr), &got) < 0) break;
+    at = say(out, size, at, "  code on its stack:\n");
+    for (i = 0; i < WORDS && said < 40; i++) {
+        MEMORY_BASIC_INFORMATION m;
+        if (stack[i] < 0x10000 || VirtualQuery((LPCVOID)stack[i], &m, sizeof(m)) != sizeof(m) || m.Type != MEM_IMAGE ||
+            !(m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            continue;
+        at = say(out, size, at, "    sp+0x%x ", (unsigned)(i * sizeof(mg_addr)));
+        at = say_where(out, size, at, stack[i]);
+        at = say(out, size, at, "\n");
+        said++;
+    }
+    return at;
+}
+
+static LONG CALLBACK step_handler(EXCEPTION_POINTERS *e)
+{
+    (void)e;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static const char *const g_step_names[] = {
+    "nothing", "AddVectoredExceptionHandler", "the same, the views not made again", "the same, the parent's own just before",
+    "HeapAlloc and HeapFree of 1000 bytes", "HeapAlloc of 100000 bytes", "malloc", "GetModuleFileNameW", "TlsAlloc", "FlsAlloc",
+    "an event", "CreateThread, waited for", "a wait of 5 s, on purpose (what a hung copy looks like)",
+};
+
+static void step_child(int step)
+{
+    struct probe_shared *sh = g_probe.shared;
+    u64 mended = 0;
+    void *b;
+    WCHAR name[MAX_PATH];
+    HANDLE h;
+    DWORD slot;
+    sh->mark = 1;
+    mg_host_probe_copy = 1;
+    if (step != 2) clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);
+    sh->mark = 2;
+    switch (step) {
+    case 1:
+    case 2:
+    case 3: AddVectoredExceptionHandler(1, step_handler); break;
+    case 4:
+        b = HeapAlloc(GetProcessHeap(), 0, 1000);
+        if (b) HeapFree(GetProcessHeap(), 0, b);
+        break;
+    case 5:
+        b = HeapAlloc(GetProcessHeap(), 0, 100000);
+        if (b) HeapFree(GetProcessHeap(), 0, b);
+        break;
+    case 6: free(malloc(1000)); break;
+    case 7: GetModuleFileNameW(nt.ntdll, name, MAX_PATH); break;
+    case 8:
+        slot = TlsAlloc();
+        if (slot != TLS_OUT_OF_INDEXES) TlsFree(slot);
+        break;
+    case 9:
+        slot = FlsAlloc(NULL);
+        if (slot != FLS_OUT_OF_INDEXES) FlsFree(slot);
+        break;
+    case 10:
+        h = CreateEventExW(NULL, NULL, 0, EVENT_ALL_ACCESS);
+        if (h) CloseHandle(h);
+        break;
+    case 11:
+        h = CreateThread(NULL, 0, stress_nothing, NULL, 0, NULL);
+        if (h) WaitForSingleObject(h, INFINITE);
+        break;
+    case 12: probe_sleep_ms(5000); break;
+    default: break;
+    }
+    sh->mark = 3;
+    nt.terminate(GetCurrentProcess(), 7);
+}
+
+static int probe_steps(char *out, size_t size, int at)
+{
+    int step;
+    at = say(out, size, at, "one step a copy:\n");
+    for (step = 0; step < (int)MG_COUNT(g_step_names); step++) {
+        mg_rtl_process_info info;
+        mg_ntstatus st;
+        memset(&info, 0, sizeof(info));
+        info.length = sizeof(info);
+        g_probe.shared->mark = 0;
+        if (step == 3) {
+            PVOID v = AddVectoredExceptionHandler(1, step_handler);
+            if (v) RemoveVectoredExceptionHandler(v);
+        }
+        st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
+        if (st == MG_STATUS_PROCESS_CLONED) {
+            SetUnhandledExceptionFilter(copy_unhandled);
+            step_child(step);
+        }
+        if (st < 0) {
+            at = say(out, size, at, "%s: no copy, 0x%08lx\n", g_step_names[step], (unsigned long)st);
+            continue;
+        }
+        nt.resume(info.thread, NULL);
+        if (WaitForSingleObjectEx(info.process, 1500, FALSE) == WAIT_OBJECT_0) {
+            at = say(out, size, at, "%s: ended with 0x%lx, mark %ld\n", g_step_names[step], (unsigned long)process_exit_code(info.process),
+                     (long)g_probe.shared->mark);
+        } else {
+            at = say(out, size, at, "%s: HUNG, mark %ld\n", g_step_names[step], (long)g_probe.shared->mark);
+            at = say_hung(out, size, at, info.process, info.thread);
+            nt.terminate(info.process, 9);
+            WaitForSingleObjectEx(info.process, 5000, FALSE);
+        }
+        CloseHandle(info.thread);
+        CloseHandle(info.process);
+    }
+    return at;
+}
+
+/* The phone's own ntdll.dll copied beside the report, to read what the addresses above are. */
+static int save_ntdll(const WCHAR *dir, char *out, size_t size, int at)
+{
+    WCHAR from[MAX_PATH + 16], to[700];
+    HANDLE a, b;
+    static u8 buf[65536];
+    DWORD n, w;
+    u64 all = 0;
+    if (!GetModuleFileNameW(nt.ntdll, from, MAX_PATH) || wcslen(dir) + 20 >= MG_COUNT(to)) return at;
+    swprintf(to, MG_COUNT(to), L"%s\\ntdll-here.dll", dir);
+    a = CreateFile2(from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    if (a == INVALID_HANDLE_VALUE) return say(out, size, at, "ntdll.dll: not opened, error %lu\n", GetLastError());
+    b = CreateFile2(to, GENERIC_WRITE, 0, CREATE_ALWAYS, NULL);
+    if (b == INVALID_HANDLE_VALUE) {
+        at = say(out, size, at, "ntdll.dll's copy: not made, error %lu\n", GetLastError());
+    } else {
+        while (ReadFile(a, buf, sizeof(buf), &n, NULL) && n && WriteFile(b, buf, n, &w, NULL) && w == n) all += n;
+        CloseHandle(b);
+        at = say(out, size, at, "ntdll.dll copied: %llu bytes, here at %p\n", (unsigned long long)all, (void *)nt.ntdll);
+    }
+    CloseHandle(a);
+    return at;
+}
+
 bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
 {
     struct probe *p = &g_probe;
@@ -1171,6 +1391,7 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
         }
         if (WaitForSingleObjectEx(ph, 15000, FALSE) != WAIT_OBJECT_0) {
             at = say(out, size, at, "the child did not end in 15 s: ended by the parent\n");
+            at = say_hung(out, size, at, ph, th);
             if (nt.terminate) nt.terminate(ph, 99);
             WaitForSingleObjectEx(ph, 2000, FALSE);
         }
@@ -1195,7 +1416,9 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
         at = say(out, size, at, "after: private commit %llu KB, app memory %llu MB of %llu MB\n", (unsigned long long)after.private_usage >> 10,
                  (unsigned long long)mg_mem_usage() >> 20, (unsigned long long)mg_mem_limit() >> 20);
         at = say_job(out, size, at, "after");
+        at = probe_steps(out, size, at);
         at = probe_stress(out, size, at);
+        at = save_ntdll(p->dirs[0], out, size, at);
     }
     if (accepted != INVALID_SOCKET) closesocket(accepted);
     if (p->inherited_socket) closesocket((SOCKET)p->inherited_socket);
