@@ -13020,6 +13020,86 @@ out:
     free(path);
 }
 
+static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size);
+
+/*
+ * A library by its path into an archive, "<apk>!/<entry>", an entry outside lib/<abi>/, as LSPatch's loader in a patched app
+ * loads its own (System.load("<base.apk>!/assets/lspatch/so/armeabi-v7a/liblspatch.so"); report #297, Spotify on 957: "not
+ * found"): a stored entry loads and runs, as Android's linker maps it from the archive; a deflated one, or none of that name,
+ * is not found, as there.
+ */
+static void test_dlopen_zip_entry(const char *libdir, const char *scratch)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    const char *(*dl_error)(void) = (const char *(*)(void))mg_bionic_find("dlerror");
+    static const char *const names[] = { "assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so" };
+    const char *guest = "/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so";
+    char *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/zipentry", scratch), *apk = mg_sprintf("%s/zipentry/base.apk", scratch);
+    char *home = mg_fs_host_path(mg_fs_internal_dir()), *cache = home ? mg_sprintf("%s/code_cache/megler-zip-libs", home) : NULL;
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    mg_lib *lib, *libs[4];
+    int previous, n;
+    const char *e;
+    say("dlopen: a library by its path into an archive (<apk>!/<entry>), stored there, as LSPatch loads its own");
+    CHECK(dl_open != NULL && dl_error != NULL);
+    if (!file || !home || !dl_open || !dl_error) {
+        say("  (left out: %s)", !file ? "no libt_text.so -- tools/build-guest.sh makes it" : !home ? "the app's data folder has no place here" : "no dlopen");
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(mg_path_mkdirs(dir) && stored_apk(apk, names, data, sizes, 1));
+    mg_fs_mount("/data/app/megler.zipentry.test-1", dir);
+    previous = mg_ld_set_scope(69);
+    lib = (mg_lib *)dl_open(guest, 0);
+    e = lib ? NULL : dl_error();
+    say("  stored: %s%s", lib ? "loaded" : "not loaded: ", e ? e : "");
+    CHECK(lib != NULL);
+    if (lib) {
+        CHECK_INT(text_calls(lib), 0);
+        CHECK(!strcmp(mg_ld_lib_name(lib), "libt_zipentry.so"));
+    }
+    /* None of that name in it: not found, as before. */
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_none.so", 0) == NULL);
+    e = dl_error();
+    CHECK(e != NULL && strstr(e, "not found") != NULL);
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    CHECK_INT(n, lib ? 1 : 0);
+    mg_ld_release_unloaded(libs, n);
+    /* Deflated in its archive: refused, as Android's linker refuses it, and why said. */
+    CHECK(deflated_apk(apk, names[0], file, (u32)size));
+    previous = mg_ld_set_scope(69);
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so", 0) == NULL);
+    e = dl_error();
+    say("  deflated: %s", e ? e : "(no error)");
+    CHECK(e != NULL && strstr(e, "compressed") != NULL);
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    mg_ld_release_unloaded(libs, n);
+    mg_path_remove(apk, NULL);
+    mg_path_rmdir(dir, NULL);
+out:
+    /* (What was written out, gone: the folder of this test's own entries.) */
+    if (cache) {
+        char *one = mg_sprintf("%s/%08x/libt_zipentry.so", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        mg_path_remove(one, NULL);
+        mg_path_rmdir(onedir, NULL);
+        free(one);
+        free(onedir);
+    }
+    free(cache);
+    free(home);
+    free(file);
+    free(apk);
+    free(dir);
+    free(path);
+}
+
 /* An APK of one entry deflated, as an app's carries a library it has compressed (extractNativeLibs). False when it cannot be written. */
 static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size)
 {
@@ -14140,6 +14220,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_unresolved_imports();
     test_weak_imports();
     test_dlopen_system_libs();
+    test_dlopen_zip_entry(libdir, scratch);
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif

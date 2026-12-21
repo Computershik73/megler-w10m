@@ -332,10 +332,17 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
     } else if (mg_ld_has_lib(base)) {
         lib = mg_ld_load(base);
     } else {
-        char *host = slash ? mg_fs_host_path(name_or_path) : NULL;
+        char *host = slash ? mg_fs_host_path(name_or_path) : NULL, *entry;
         mg_stat st;
         if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > 0) {
             lib = mg_ld_load_file_at(host, name_or_path);
+        } else if ((entry = mg_dl_zip_entry_library(name_or_path, why, why_size)) != NULL) {
+            /* A stored entry of an archive, by its path into it (mg_dl_zip_entry_library): LSPatch's liblspatch.so. */
+            lib = mg_ld_load_file_at(entry, name_or_path);
+            free(entry);
+        } else if (why[0]) {
+            free(host);
+            return false;
         } else {
             snprintf(why, why_size, "dlopen failed: library \"%s\" not found", name_or_path);
             free(host);
