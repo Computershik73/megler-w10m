@@ -4449,7 +4449,7 @@ static int run_splits(void)
 static int run_isolated(void)
 {
     static const char *const steps[] = { "base-loader", "split-loader", "base-class", "activity-context", "split-context", "uses-split",
-                                         "no-such-split", "package-info", "replace-loader" };
+                                         "no-such-split", "package-info", "split-drawable", "replace-loader" };
     int at = -1, i;
     char want[160];
     expect_line("I/IsolatedTest: onCreate", &at, 120);

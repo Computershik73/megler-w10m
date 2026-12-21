@@ -19,6 +19,8 @@
 // And a <drawable class="..."> is inflated by the class's own inflate, with the element's attributes, as Android's
 // DrawableInflater makes it; the original made the class's object and skipped the element, so a custom drawable named so
 // never saw its attributes (one named by its tag was inflated already), and one without the attribute was null.
+// And the class such an element names is found as DrawableInflater finds it, with the Resources' class loader, and in
+// the loaders of the app's isolated splits (drawableClass): the original looked with its own loader alone.
 // Everything else is the original's, unchanged.
 //
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
@@ -366,19 +368,42 @@ public final class ResInflate {
             // makes it (see the top of the file)
             String cls = set.getAttributeValue(null, "class");
             if (cls == null) throw new android.view.InflateException("<drawable> tag must specify class attribute");
-            Drawable d = (Drawable) Class.forName(cls).newInstance();
+            Drawable d = (Drawable) drawableClass(r, cls).newInstance();
             d.inflate(r, p, set, t);
             return d;
         }
         default:
             if (name.indexOf('.') > 0) {
-                Drawable d = (Drawable) Class.forName(name).newInstance();
+                Drawable d = (Drawable) drawableClass(r, name).newInstance();
                 d.inflate(r, p, set, t);
                 return d;
             }
             android.util.Log.w("Megler", "unknown drawable tag " + name + " " + p.getPositionDescription());
             skip(p);
             return new ColorDrawable(0);
+        }
+    }
+    /*
+     * The class a drawable's element names (<drawable class="..."> or its tag), as Android's DrawableInflater finds it with the
+     * class loader of the Resources: the app's, then the Resources' own loader (an app's Resources subclass may give one),
+     * then the loaders of the app's isolated splits, one of whose resources it may be (megler.Splits.findClass; Chrome's
+     * split "chrome", report #252).
+     */
+    private static Class<?> drawableClass(Resources r, String name) throws ClassNotFoundException {
+        try {
+            return Class.forName(name);
+        } catch (ClassNotFoundException e) {
+            ClassLoader own = r != null ? r.getClassLoader() : null;
+            if (own != null && own != ResInflate.class.getClassLoader()) {
+                try {
+                    return Class.forName(name, true, own);
+                } catch (ClassNotFoundException ignored) {
+                    // (and on to the splits)
+                }
+            }
+            Class<?> c = Splits.findClass(name);
+            if (c == null) throw e;
+            return c;
         }
     }
     /** The private attributes frameDuration and framesCount in android.R.styleable.AnimatedRotateDrawable (megler.Styleables). */

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A drawable of the base's resources whose class is in the feature split "browser" (Browser's step "split-drawable"), as
+     Chrome 159 names org.chromium...UnsharableRippleDrawable, a class of its split "chrome", in its resources. -->
+<megler.test.isolated.browser.SplitDot />
