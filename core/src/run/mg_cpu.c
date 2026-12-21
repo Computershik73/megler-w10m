@@ -1265,6 +1265,8 @@ void mg_cpu_mark(int step)
                 (unsigned)s.classes_initialised, (unsigned)j.methods);
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
+    /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
+    mg_mmap_census_line("at the app's first frame");
 }
 
 /* ------------------------------------------------------------------ the sampler */

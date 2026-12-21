@@ -2204,6 +2204,20 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
 }
 
 /*
+ * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
+ * Megler's ART): ART maps the vdex on its own, read-only and shared, which the layer makes a view of the file -- no memory
+ * of the app's, one view for every class loader over the APK (bionic/mg_libc_mem.c, view_again) -- where over the odex's
+ * room, at a page's boundary no view can be put at, it was a copy: all of a DEX the APK keeps deflated (Facebook 583's
+ * 156 MB, Instagram 453's 174 MB) in each process. The flag art-vdex-in-oat keeps the room, as before. A libdex2oat.so
+ * without MeglerDex2oatVdexInOat keeps it in any case.
+ */
+static void vdex_room(mg_lib *lib)
+{
+    void *set = mg_ld_sym(lib, "MeglerDex2oatVdexInOat");
+    if (set) MG_GFN(void (*)(i32), (mg_addr)set)(mg_flag("art-vdex-in-oat") ? 1 : 0);
+}
+
+/*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
@@ -2272,7 +2286,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     argv[argc] = NULL;
+    /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
+    mg_mmap_cow_writer(true);
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
     return rc;
@@ -2634,6 +2651,7 @@ stamped:
         result = MEGLER_COMPILE_FAILED;
         goto out;
     }
+    vdex_room(lib);
     /* The context the app's class loader gives its base at run time: its shared libraries ahead of it (absolute, as the
        loader names them: android.test.base, Apache's HTTP client), then Megler's framework, its parent's. Without the
        libraries ART took the code for another context's and ran the app's DEX without it (the test app splits). */
@@ -2997,6 +3015,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     arm = mg_sprintf("%s/oat/arm", dir);
     if (!mg_path_mkdirs(arm)) goto out;
     if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) goto out;
+    vdex_room(lib);
     /* (Megler's framework as the class loader's parent, as for an app's base: GmsCore's classes extend its.) */
     ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
     for (i = 0; i < P.npaths; i++) {

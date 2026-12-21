@@ -1488,6 +1488,27 @@ class Dex2Oat FINAL {''', 'replace'),
 extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, char** argv) {''', 'replace'),
 ])
 
+# An app's odex keeps no room for its vdex (the .dex section, "oatdex"): ART then maps the vdex on its own (OatFileBase::
+# LoadVdex with no vdex_begin_: read-only, MAP_SHARED, anywhere), which Megler's layer makes a view of the file, shared by
+# every class loader over the APK (view_again), where over the odex's room, at a page's boundary, it was a copy -- a DEX
+# deflated in the APK is all in the vdex: Facebook 583's 156 MB, Instagram 453's 174 MB, each a copy, once per class
+# scope. The addresses are the same: the room is not reserved. The boot image's keeps its room (its oat file's address is
+# fixed). MeglerDex2oatVdexInOat(1), core/src/artvm/mg_artvm.c's flag art-vdex-in-oat, brings the room back.
+patch('dex2oat/dex2oat.cc', [
+    ('vdexinoatflag', 'class Dex2Oat FINAL {', '''static bool g_megler_vdex_in_oat = false;  // MEGLER: vdexinoatflag
+
+class Dex2Oat FINAL {''', 'replace'),
+    ('novdexroom', '''                                          oat_writer->GetVdexSize());
+        if (IsImage()) {''', '''                                          (IsBootImage() || g_megler_vdex_in_oat) ? oat_writer->GetVdexSize() : 0u);  // MEGLER: novdexroom
+        if (IsImage()) {''', 'replace'),
+    ('vdexinoatset', '''extern "C" __attribute__((visibility("default"))) int MeglerDex2oatInProcess(int argc, char** argv) {''',
+     '''extern "C" __attribute__((visibility("default"))) void MeglerDex2oatVdexInOat(int on) {  // MEGLER: vdexinoatset
+  art::g_megler_vdex_in_oat = on != 0;
+}
+
+extern "C" __attribute__((visibility("default"))) int MeglerDex2oatInProcess(int argc, char** argv) {''', 'replace'),
+])
+
 # An app's own profile (the baseline profile in its APK, assets/dexopt/baseline.prof, Android 9's format) names its DEX
 # files as the build had them, "classes.dex", "classes2.dex", not by the path dex2oat opens them by: as installd has
 # profman do for an app's profile (--copy-and-update-profile-key), the keys are made the opened files' own, each matched

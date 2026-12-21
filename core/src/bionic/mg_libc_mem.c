@@ -615,9 +615,26 @@ static void asker_said(mg_addr caller, char *out, size_t n)
  * for once more there (the smallest reserve that holds it; none when it is bigger than every reserve), and the first few
  * such blocks are said, with who asked and how the addresses stood. True: a reserve was given, ask again.
  */
+/*
+ * The addresses out (mg_mmap_census_line), said twice at most for each `what`: the first time, and the first time with no
+ * reserve of addresses left to give (mg_host.h) -- on Instagram's phone the first came 17 s before the end, a reserve
+ * still kept, and that was not where the end was.
+ */
+static void out_census(volatile i32 *said, const char *what)
+{
+    char when[120];
+    const bool none_left = !mg_host_reserve_held(NULL);
+    const i32 was = *said;
+    if (was >= 2 || (was == 1 && !none_left)) return;
+    if (mg_atomic_cas(said, was, none_left ? 2 : 1) != was) return;
+    snprintf(when, sizeof(when), "as %s%s found no room", what, none_left ? ", no reserve of addresses left," : " first");
+    mg_mmap_census_line(when);
+}
+
 static bool no_room(size_t bytes, mg_addr caller)
 {
-    static volatile i32 said;
+    static volatile i32 said, census_said;
+    out_census(&census_said, "a block of malloc");
     if (mg_atomic_add(&said, 1) < 8) {
         u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
         char who[128];
@@ -1251,6 +1268,8 @@ typedef struct region {
      * page a copy of its own (fix_fault_kind).
      */
     bool cow, cow_write;
+    /* Some page of that view was made a copy of its own (a write's fault): it is no longer the file's bytes alone (cow_again). */
+    bool cow_written;
     /*
      * A view of an ELF file's loadable segments, made over the reservation its loader made for them (oat views: ART's
      * compiled code): what of it a segment was mapped over has that segment's access, the rest none. `prots`, a byte a page:
@@ -2398,6 +2417,94 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     return NULL;
 }
 
+/*
+ * One copy-on-write view for the same bytes of a file the runtime maps privately again (region.cow). ART maps each DEX file
+ * stored in an APK straight from it (ZipEntry::MapDirectlyFromFile: PROT_READ | PROT_WRITE, MAP_PRIVATE, made read-only once
+ * the DexFile is open, never written) for every oat file it opens over the APK (OatFileBase::Setup, where the vdex holds no
+ * DEX), and every class loader over the APK opens one: each of the app's other processes is a class scope over its APK in
+ * the same 2 GB (megler.Processes), and each mapped all of it again. Instagram's 32 stored DEX files, 196 MB, were 392 MB of
+ * views once its ":fbns" process had started, and the process ran out of addresses 20 s later (issue #296, 0.1.0.957);
+ * Facebook's and the Play Store's scopes the same. On Android each process maps them into an address space of its own.
+ *
+ * So such a mapping whose bytes -- the file, its offset and length -- a copy-on-write view of the app's has already, all its
+ * pages mapped and none of them made a copy of its own (cow_written), while no mapping that has it may be written
+ * (cow_write: each DexFile made read-only), gets that view's address; the view goes when the last mapping that has it does
+ * (region_release), as view_again's. What the new mapping reads is the file's bytes, as its own view's would be. Both are the
+ * same addresses, so what is said of one is said of both: should a write the new mapping's access allows come before it is
+ * made read-only -- ART writes none -- its page becomes a copy that every mapping of the view sees (said once in the log;
+ * fix_fault_kind), and an mprotect with no access to one of them takes none from the others (mprotect). The flag
+ * mmap-cow-own-views: a view of its own for each, as before. NULL where there is none: a view of its own is made.
+ */
+static volatile i32 g_cow_again, g_cow_own = -1;
+/*
+ * This thread runs dex2oat (artvm/mg_artvm.c, dex2oat_one): what it maps it writes. Where an app's DEX stays in its APK
+ * dex2oat maps it so as well (OatWriter::OpenDexFiles, MapDirectlyOrExtract), makes it writable and quickens its code in
+ * place: given the view an open DexFile of the app has, that DexFile would see the quickened code. Never shared then.
+ */
+static MG_THREAD_LOCAL i32 t_cow_writer;
+
+void mg_mmap_cow_writer(bool on) { t_cow_writer += on ? 1 : -1; }
+
+u32 mg_mmap_cow_again(void) { return (u32)g_cow_again; }
+
+void mg_mmap_set_cow_own(int on) { g_cow_own = on < 0 ? -1 : on ? 1 : 0; }
+
+static bool cow_shared(const region *r) { return r->cow && r->view_users && *r->view_users > 1; }
+
+static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
+{
+    region *r, *s, *again;
+    u32 ino = 0;
+    char *path;
+    volatile i32 *users;
+    if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
+    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC)) return NULL;
+    path = mg_fd_file_path(fd, &ino);
+    if (!path) return NULL;
+    again = (region *)mg_alloc(sizeof(*again));
+    users = (volatile i32 *)mg_alloc(sizeof(*users));
+    region_maker(again, caller);
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->path_ino != ino || r->path_offset != offset ||
+            r->size != size || (size_t)r->live_pages * MG_PAGE != size || strcmp(r->path, path))
+            continue;
+        /* (Every mapping that has the view read-only, none of it written: see the top.) */
+        for (s = g_regions; s && !(s->view == r->view && (s->cow_write || s->cow_written || s->noaccess)); s = s->next) {}
+        if (!s) break;
+    }
+    if (r) {
+        if (!r->view_users) {
+            *users = 1;
+            r->view_users = users;
+            users = NULL;
+        }
+        mg_atomic_add(r->view_users, 1);
+        again->base = r->base;
+        again->size = r->size;
+        again->view = r->view;
+        again->view_size = r->view_size;
+        again->view_users = r->view_users;
+        again->cow = true;
+        again->cow_write = (prot & G_PROT_WRITE) != 0;
+        again->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+        region_mark(again, 0, size, true);
+        again->path = path;
+        again->path_ino = ino;
+        again->path_offset = offset;
+        again->path_prot = (u8)(prot & 7);
+        again->path_shared = false;
+        region_link(again);
+        mg_atomic_add(&g_cow_again, 1);
+    }
+    mg_lock_release(&g_region_lock);
+    free((void *)users);
+    if (r) return again->base;
+    free(path);
+    free(again);
+    return NULL;
+}
+
 static volatile i32 g_mmap_refusals;
 
 u32 mg_mmap_refused(void) { return (u32)g_mmap_refusals; }
@@ -3343,6 +3450,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             void *base = NULL;
             size_t mapped = 0;
             const int was = *mg_errno_ptr();
+            /* (The view of the same bytes there is, read-only and not written: cow_again.) */
+            if ((p = cow_again(fd, offset, size, prot, flags, caller)) != NULL) {
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the copy-on-write view of the file there was", addr, (unsigned)len, prot,
+                         (unsigned)flags, fd, (void *)p);
+                return p;
+            }
             p = (u8 *)mg_fd_file_map_cow(fd, offset, len, &base, &mapped);
             if (!p) mg_set_errno(was);
             if (p) {
@@ -3505,7 +3618,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
            need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
-        if (!p && reserve <= ((size_t)64 << 20)) mg_artvm_heap_short("an app's mapping found no room");
+        if (!p && reserve <= ((size_t)64 << 20)) {
+            static volatile i32 census_said;
+            mg_artvm_heap_short("an app's mapping found no room");
+            /* (Who holds the addresses: out_census.) */
+            out_census(&census_said, "an app's mapping");
+        }
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
             p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
@@ -4340,7 +4458,8 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * copy at the write's fault (fix_fault_kind) where the access the app last gave allows it.
          */
         if (r && r->cow) {
-            const int host = (prot & 7) ? MG_PROT_R : MG_PROT_NONE;
+            /* (A view other mappings share, cow_again: none of their access taken by this one's.) */
+            const int host = (prot & 7) || cow_shared(r) ? MG_PROT_R : MG_PROT_NONE;
             const size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             r->cow_write = (prot & G_PROT_WRITE) != 0;
             noaccess_mark(r, off, n, !(prot & 7));
@@ -4576,12 +4695,34 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
          * it may not (then cow_write is off) -- and a host that cannot tell a write from a read (Linux on ARM) says read.
          */
         bool cow;
+        u32 sharers = 0;
         mg_lock_acquire(&g_region_lock);
         r = region_of((const void *)address);
         cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
+        /*
+         * (A view other mappings share, cow_again: the mappings at one address, whichever of them may write it. Each of them
+         * has its pages no longer the file's alone from now on, and no mapping shares it any more.)
+         */
+        if (r && cow_shared(r)) {
+            region *s;
+            for (s = g_regions; s && !cow; s = s->next)
+                cow = s->view == r->view && s->cow_write && live_has(s, (size_t)(page - s->base) / MG_PAGE) &&
+                      !noaccess_has(s, (size_t)(page - s->base) / MG_PAGE);
+            sharers = (u32)*r->view_users;
+        }
+        if (cow) {
+            region *s;
+            for (s = g_regions; s; s = s->next)
+                if (s == r || (r->view_users && s->view == r->view)) s->cow_written = true;
+        }
         mg_lock_release(&g_region_lock);
         if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            static volatile i32 said;
             mg_atomic_add(&g_fixed_cow, 1);
+            if (sharers > 1 && !mg_atomic_xchg(&said, 1))
+                mg_warn("mmap: a page of a copy-on-write view %u mappings share (the same bytes of a file, mapped privately again) "
+                        "was written at %p: the copy is every one of theirs (the flag mmap-cow-own-views gives each a view of its own)",
+                        (unsigned)sharers, (void *)page);
             return true;
         }
     }
@@ -4973,6 +5114,30 @@ void mg_mmap_census(char *out, size_t cap)
         if (used >= cap) break;
     }
     mg_lock_release(&g_region_lock);
+}
+
+/*
+ * The addresses in one line at a moment that tells (`when`, "as process X starts"): free, the largest free stretch, the views,
+ * and the app's largest mappings (mg_mmap_census). Said as each of the app's other processes starts (mg_java.c,
+ * Native_processScope), at the app's first frame (run/mg_cpu.c) and the first time the addresses run out (no_room, an app's
+ * mapping that found no room): the census once a minute came too late -- Instagram's 392 MB of base.apk views were said only
+ * after its ":fbns" process had started, its end 15 s later said nothing more (issue #296, 0.1.0.957). Not where the
+ * mappings' lock is this thread's (it takes it).
+ */
+void mg_mmap_census_line(const char *when)
+{
+    char maps[1000], head[200];
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    u64 shm = 0, files = 0;
+    if (mg_holder_mine(&g_region_hold)) return;
+    mg_mmap_census(maps, sizeof(maps));
+    mg_mmap_view_usage(&shm, &files);
+    head[0] = 0;
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed))
+        snprintf(head, sizeof(head), "%u MB free (the largest stretch %u), %u reserved, %u committed; ", (unsigned)free_mb, (unsigned)largest,
+                 (unsigned)reserved, (unsigned)committed);
+    mg_info("memory: the addresses %s: %sviews of files %u MB, of shared memory %u MB; the app's mappings, the largest: %s", when, head,
+            (unsigned)(files >> 20), (unsigned)(shm >> 20), maps[0] ? maps : "none");
 }
 
 /*

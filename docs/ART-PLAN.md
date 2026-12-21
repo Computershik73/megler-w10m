@@ -689,6 +689,45 @@ file's. Now (bionic/mg_libc_mem.c, "oat views"):
   copies (17 MB of them the boot image's and the framework's), the .bss and the tails. The flag `oat-copies`: copies, as
   before.
 
+**Class scopes over one APK share its DEX views (2026-12-21, branch igmem-1221; report #296).** Instagram 458 on 0.1.0.957
+(Alcatel Idol 4S, 32-bit) ended on `std::bad_alloc` with 60 MB of addresses free, the largest stretch 1 MB. Its census said
+"base.apk 392 MB (a view, libart.so, 65)": the app's own /proc/self/maps (its MlockOptimization's warnings, before ":fbns"
+started) names 32 base.apk ranges, 196 MB -- its 32 DEX files, stored in the APK as Google Play delivers them. ART opens
+them in `OatFileBase::Setup` (the vdex holds no DEX) with `ZipEntry::MapDirectlyFromFile` -- read-write, MAP_PRIVATE, made
+read-only once the DexFile is open -- for every OatFile, and every class loader over the APK opens one: the ":fbns" process
+is a class scope (`megler.ServiceClassLoader`, accepted with the odex: patch `svcaccept`) in the same 2 GB, and mapped all
+196 MB again. On Android each process has an address space of its own.
+
+- Now (bionic/mg_libc_mem.c, `cow_again`) such a mapping gets the copy-on-write view of the same file, offset and length
+  there is, while all its pages are mapped, none was made a copy of its own (`cow_written`) and no mapping of it may be
+  written (each earlier DexFile read-only). The view goes with the last mapping; the census and /proc/self/maps say it once.
+  A write before the new mapping is made read-only (ART writes none) would make a copy every sharer sees, said once in the
+  log; `mprotect` with no access to one takes none from the others. The flag `mmap-cow-own-views`: a view each, as before.
+  Expected for #296: 196 MB of addresses back once ":fbns" has started. The test app procs has its DEX stored
+  (`dex-stored`, tools/build-test-app.sh) and checks under ART that its processes' loaders got the view there was.
+- A line `memory: the addresses <when>: ... the app's mappings, the largest: ...` at each other process's start, at the
+  first frame, and when malloc or a mapping first finds no room (and first with no reserve of addresses left).
+- Left: each scope still opens the odex again (Instagram's "dalvik-ElfFile reservation ... 118 MB (2)", 59 MB each): its
+  .bss is the OatFile's own and its code addresses it PC-relative, so two loaders cannot share one. For an app whose DEX is
+  deflated in its APK (APKPure's Instagram 453: 23 DEX files, 174 MB) the DEX lives in the vdex, which ART maps
+  MAP_SHARED | MAP_FIXED into the odex's reservation (the `oatdex` room every P odex has): each scope maps it again, and
+  `cow_again` could not help. Now (next item) an app's odex has no such room.
+
+**An app's vdex a view of its file (2026-12-21, branch igmem-1221).** Every odex Android 9's dex2oat writes keeps a room
+for its vdex after .bss (the .dex section, symbols `oatdex`/`oatdexlastword`), and ART maps the vdex over it
+(`OatFileBase::LoadVdex`, MAP_SHARED | MAP_FIXED, read-only) -- at a page's boundary, where Windows can put no view of the
+file's offset 0: a copy, read in whole and committed, in every class scope. For a DEX the APK keeps deflated the vdex holds
+all of it: Facebook 583's 156-164 MB, Instagram 453's (APKPure) 174 MB, microG's 46 MB. Patch `novdexroom` (with
+`vdexinoatflag`, `vdexinoatset`): dex2oat gives an app's odex no room (the boot image's keeps its own: its oat file sits at
+a fixed address), ART maps the vdex on its own, read-only and shared, anywhere, and the layer makes that a view of the file
+(no commit), one view however many class scopes open the odex (`view_again`). The odex's reservation is smaller by as
+much, so one process takes the same addresses as before, and each scope more takes none for its vdex. Under qemu (hello
+and procs compiled at start, `art-aot-at-start`, trace-live): "mmap((nil), 28672, prot 1, flags 0x1, fd 14) -> ..., a view
+of the file", and in procs' other scopes "the view of the file there was"; with the flag `art-vdex-in-oat`
+(`MeglerDex2oatVdexInOat`, artvm/mg_artvm.c `vdex_room`) the old `mmap(<room>, ..., flags 0x11)`. Needs libdex2oat.so
+rebuilt (tools/android9-art.sh); an odex made before keeps its room until it is compiled again (its stamp is unchanged,
+so an installed app gets the view at its next compile: an update of the app or of the boot image).
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
