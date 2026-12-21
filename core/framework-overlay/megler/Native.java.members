@@ -291,6 +291,16 @@
      *  Settings, an app's App info). False when it could not be asked. */
     public static native boolean askClearDataOf(String packageName);
     public static native boolean askClearCacheOf(String packageName);
+    /** What a package takes of the storage (megler.StorageUse): { its APK, code, data, cache, when its private files were
+     *  measured in milliseconds since 1970 (0: never), its part of the shared storage, and of code, data and cache what is in
+     *  its private files, 1 where those are on another volume }; null when nothing is known of it. Walks folders. */
+    public static native long[] storageUse(String packageName);
+    /** Whether an ask to clear a package waits still: 1 its cache's, 2 its data's, 3 both. */
+    public static native int storageAsked(String packageName);
+    /** This app's cache cleared now where that is asked, from under it, and the app measured. False: an ask still waits. */
+    public static native boolean settleStorage();
+    /** Whether a folder of the shared storage is known to be on another volume than it (the pictures on a memory card). */
+    public static native boolean onOtherVolume(String path);
     /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
      *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
     public static native void windowKeepsScreenOn(boolean on);

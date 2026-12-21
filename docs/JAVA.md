@@ -9635,7 +9635,8 @@ on a looper thread of its own and takes it back with `next()`.
   `StorageStats` with nothing counted. Firefox 152 times `queryStatsForUid` for
   its telemetry, Kotlin checks that the result is not null, and the
   `NullPointerException` on its worker thread ended the app. The data app's
-  step "storage-stats" asks for its own.
+  step "storage-stats" asks for its own. Since 2026-12-22 they are counted:
+  "What the apps take of the storage", below.
 - `android/os/storage/StorageManager.java`, the old way to list the storage:
   `getVolumeList`, `getVolumePaths`, `getVolumeState` and the static
   `getVolumeList(userId, flags)` were signatures answering null. They are
@@ -12856,3 +12857,46 @@ Things found while working that the plan leans on:
 The tests do not depend on any of these: the fixtures are assembled by
 `tools/dexasm.py`, and the two programs javac and d8 made are kept as they made
 them.
+
+## What the apps take of the storage
+
+Android's Settings' Storage page and an app's App info showed 0 bytes of every
+app (`StorageStatsManager` answered a `StorageStats` with nothing counted), and
+"Free up space" went to Windows' storage settings, which free nothing of
+Megler's. Since 2026-12-22:
+
+- **An app measures itself** (`core/src/run/mg_storage_use.c`). Its private
+  files are in its own Windows package, which no other package can read. A
+  thread of low priority measures them 25 seconds after the app's start and
+  again when it goes to the background (not more than once a minute), and after
+  a compile ahead of time; the figures are left in the shared folder,
+  `<shared>/apps/<package>/storage.txt`: code (native libraries, compiled
+  code, inflated DEX files), data, cache, when, and the volume they are on. The
+  log says `storage: <package> takes: code ... KB (its APK ...), data ... KB,
+  cache ... KB (measured in ... ms)`. The flag `no-storage-measure` keeps it off.
+- **`megler.StorageUse` answers** `queryStatsForPackage`, `queryStatsForUid`,
+  `queryStatsForUser` and `queryExternalStatsForUser` from those records, with
+  the APK and the app's part of /sdcard measured where they are. As on Android
+  the data has the cache in it. /sdcard's files are counted by kind from their
+  names; a folder of the phone's own reached by two paths is counted once, one on
+  another volume (a memory card) not at all. The shared files never come to
+  more than the apps leave of what is used, so that Settings' "System" is never
+  less than nothing.
+- **An app that never measured itself** (its package made by an older Megler,
+  and not started since) has its code and its shared files counted; its private
+  data is not known, and is not passed off as 0: Android's Settings has its
+  package started out of sight to measure itself (the request `megler.Storage`,
+  `player/PlayService.h`; none of the app's code runs), waits some seconds, and
+  a line on the screen and in the log says that some apps are still being
+  counted. An exception would be more honest still, but Settings 9's list of apps
+  stops at the first one.
+- **Clear cache and Clear data** in Android's Settings are done at once, by the
+  same request: the app's package clears what was asked and measures itself
+  again. A running app loses its cache from under it, as on Android; for its data
+  its process ends and a new one clears it. Where the package cannot be started,
+  it stays asked for the app's next start, and a line on the screen says so.
+- **"Free up space"** (`StorageManager.ACTION_MANAGE_STORAGE`) opens Megler's own
+  page (`megler:storage`; docs/PER-APP-PACKAGES.md, "Free Up Space").
+
+The data app's steps `storage-use`, `storage-use-other`, `storage-use-external`
+and `storage-clear-now` and `test_storage_use` of `mg_storage_tests.c` check it.

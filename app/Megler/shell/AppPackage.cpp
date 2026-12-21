@@ -12,6 +12,7 @@
 #include "shell/DevicePortal.h"
 #endif
 #include "shell/Files.h"
+#include "shell/FreeSpace.h"
 #include "shell/Graphics.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
@@ -2971,6 +2972,35 @@ std::optional<Copied> copiedPackage(const std::string& version) {
 
 std::atomic<bool> gCopiedLooking{false};
 
+}
+
+MeglerPackages installedMeglerPackages(bool remove) {
+    MeglerPackages all;
+    if (isSingleApp()) return all;
+    try {
+        for (auto const& folder : updateFolders()) {
+            for (auto const& file : folder.GetFilesAsync().get()) {
+                const std::string name = narrow(std::wstring(file.Name()));
+                if (!freeSpace::oldPackage(name, versionString())) continue;
+                uint64_t size = 0;
+                try {
+                    size = file.GetBasicPropertiesAsync().get().Size();
+                    // (For good: a PC would keep it in the Recycle Bin, and nothing would be freed.)
+                    if (remove) file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+                } catch (hresult_error const& e) {
+                    shellLog::write("app package: " + name + " in Pictures\\Megler could not be " + (remove ? "removed" : "read") + ": " + narrow(e.message()));
+                    all.failed++;
+                    continue;
+                }
+                if (remove) shellLog::write("app package: " + name + " in Pictures\\Megler, installed already, removed (" + formattedByteCount(size) + ")");
+                all.names.push_back(name);
+                all.bytes += size;
+            }
+        }
+    } catch (hresult_error const& e) {
+        shellLog::write("app package: Pictures\\Megler could not be looked in: " + narrow(e.message()));
+    }
+    return all;
 }
 
 bool installCopiedUpdate() {

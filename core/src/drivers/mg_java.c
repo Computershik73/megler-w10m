@@ -41,6 +41,7 @@
 #include "../run/mg_run.h"
 #include "../run/mg_cpu.h"
 #include "../run/mg_ipc.h"
+#include "../run/mg_storage_use.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
@@ -896,6 +897,47 @@ N(Native_storageThumbnail)
 N(Native_askClearData) { c->ret.z = megler_ask_clear_data(J.package); }
 /* askClearCache(): this app's cache cleared when it next starts (megler_ask_clear_cache), for Android's app info screen. */
 N(Native_askClearCache) { c->ret.z = megler_ask_clear_cache(J.package); }
+static char *other_apk_base(const char *package, bool say);
+static bool apps_package_ok(const char *package);
+/*
+ * storageUse(package): what a package takes of the storage (run/mg_storage_use.h), for android.app.usage.StorageStatsManager
+ * (megler.StorageUse): { its APK, code, data, cache, when its private files were measured (0 never), its part of the shared
+ * storage, and of code, data and cache what is private, 1 where the private files are on another volume }; null when nothing
+ * is known of it. It walks folders: not for the main thread.
+ */
+N(Native_storageUse)
+{
+    const char *package = text_of(c->args[0].l);
+    const bool self = !strcmp(package, J.package);
+    char *apk = self ? mg_strdup(J.config->apk_path) : other_apk_base(package, false);
+    mg_storage_use u;
+    c->ret.l = NULL;
+    if (mg_storage_use_read(megler_data_dir(), megler_storage_dir(), package, apk, &u)) {
+        const i64 said[] = { (i64)u.apk, (i64)u.code, (i64)u.data, (i64)u.cache, u.measured_ms, (i64)u.shared,
+                             (i64)u.private_code, (i64)u.private_data, (i64)u.private_cache, u.elsewhere ? 1 : 0 };
+        mg_jobj *a = mg_dvm_new_array("[J", (i32)MG_COUNT(said));
+        if (a) memcpy(a->u.arr.data, said, sizeof(said));
+        c->ret.l = a;
+    }
+    free(apk);
+}
+/* storageAsked(package): whether an ask to clear it still waits: 1 its cache's, 2 its data's, 3 both. */
+N(Native_storageAsked)
+{
+    const char *package = text_of(c->args[0].l);
+    c->ret.i = (megler_clear_cache_asked(package) ? 1 : 0) | (megler_clear_data_asked(package) ? 2 : 0);
+}
+/* settleStorage(): this app's own cleared cache gone now, and the app measured (megler_settle_storage). */
+N(Native_settleStorage) { c->ret.z = megler_settle_storage(J.package, J.config->apk_path); }
+/* onOtherVolume(path): whether a folder of the shared storage -- one of the phone's own, on a memory card -- is known to be on
+   another volume than the shared storage is. */
+N(Native_onOtherVolume)
+{
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    const u64 a = host ? mg_path_volume(host) : 0, b = a ? mg_path_volume(megler_storage_dir()) : 0;
+    c->ret.z = a && b && a != b;
+    free(host);
+}
 static void Native_frameMark(mg_jcall *c);
 static void Native_mainStarted(mg_jcall *c);
 static void Native_heapBound(mg_jcall *c);
@@ -2473,6 +2515,10 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "storageThumbnail", NULL, Native_storageThumbnail },
     { "megler/Native", "askClearData", NULL, Native_askClearData },
     { "megler/Native", "askClearCache", NULL, Native_askClearCache },
+    { "megler/Native", "storageUse", NULL, Native_storageUse },
+    { "megler/Native", "storageAsked", NULL, Native_storageAsked },
+    { "megler/Native", "settleStorage", NULL, Native_settleStorage },
+    { "megler/Native", "onOtherVolume", NULL, Native_onOtherVolume },
     { NULL, NULL, NULL, NULL },
 };
 

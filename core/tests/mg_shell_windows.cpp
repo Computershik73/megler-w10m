@@ -22,6 +22,10 @@
 //     Windows's installer, Megler's own installs, Update All, Google Play services from Megler's newer APK, packages made
 //     before Megler wrote down which folder a package reads; and on the disk, make's records, a listing read, decided and
 //     carried out, a folder whose APK an app has open left whole, each decision said once;
+//   - what can be taken away to make room (shell/FreeSpace.h): old logs, the files of apps not installed, what those left in
+//     the shared storage; what is chosen at first; nothing of an app's while the list of packages is missing or a package is
+//     being installed; and the deletion, which looks again: an APK folder an installed package, the library, a package that
+//     waits or one begun within the hour reads stays, and so does all of an app installed since the page looked;
 //   - an app's permissions (player/PermissionRules.cpp): the user's answers kept in its settings and forgotten, what the app
 //     is told of each kind of group -- a refused group Megler has nothing behind, Megler's no over Windows' yes, a group
 //     asked every time --, the groups a manifest asks for, and Google Play services' own location in Megler's settings;
@@ -91,6 +95,7 @@
 #include "shell/BundledApks.h"
 #include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
+#include "shell/FreeSpace.h"
 #include "shell/Graphics.h"
 #include "shell/HttpRange.h"
 #include "shell/OwnDelta.h"
@@ -966,6 +971,134 @@ void testSharedApks(const std::wstring& root) {
         files::removeTree(disk);
         files::removeTree(packages);
     }
+}
+
+/// What can be taken away to make room, and what never is (shell/FreeSpace.h), on a shared folder and a LocalState made here.
+void testFreeSpace(const std::wstring& root) {
+    printf("what can be taken away to make room\n");
+    using namespace shared;
+    namespace fs = freeSpace;
+    const std::wstring disk = root + L"\\free-shared", local = root + L"\\free-local", apks = disk + L"\\apks";
+    files::removeTree(disk);
+    files::removeTree(local);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const uint64_t now = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const auto identityOf = [](const std::string& package) { return "MeglerApp." + package + ".0123456789abcdef"; };
+    const std::string here = "com.example.here", gone = "com.example.gone", waits = "com.example.waits", kept = "com.example.library";
+    const auto fullOf = [&](const std::string& package) { return full(widen(identityOf(package)), "0.1.0.960"); };
+    const auto put = [](const std::wstring& path, uint64_t n) {
+        return files::makeDirectories(path.substr(0, path.find_last_of(L'\\'))) && makeFile(path, n, 5);
+    };
+    const auto apkOf = [&](const std::string& package, const std::wstring& token) { return apks + L"\\" + widen(identityOf(package)) + L"\\" + token; };
+
+    // An app installed, with the folder its package reads and an older one; one that is gone; one whose package waits for
+    // Windows's installer; one whose folder is being copied now; one that runs in Megler, its APK read by the library.
+    const std::wstring reads = tokenAt(now - 5 * kHour), older = tokenAt(now - 9 * kDay), fresh = tokenAt(now - 5 * kMinute);
+    bool made = put(apkOf(here, reads) + L"\\app.apk", 50000) && put(apkOf(here, older) + L"\\app.apk", 40000) && put(apkOf(gone, older) + L"\\app.apk", 30000) &&
+                put(apkOf(waits, reads) + L"\\app.apk", 20000) && put(apkOf(gone, fresh) + L"\\app.apk", 9000) && put(apkOf(kept, older) + L"\\app.apk", 8000);
+    made = sharedApks::recordMade(apkOf(here, reads), fullOf(here)) && sharedApks::recordMade(apkOf(here, older), full(widen(identityOf(here)), "0.1.0.900")) &&
+           sharedApks::recordMade(apkOf(gone, older), fullOf(gone)) && sharedApks::recordMade(apkOf(waits, reads), fullOf(waits)) && made;
+    const std::wstring appx = local + L"\\packages\\" + widen(identityOf(waits)) + L".appx";
+    made = put(appx, 100) && sharedApks::recordWaiting(appx, L"apks\\" + widen(identityOf(waits)) + L"\\" + reads, fullOf(waits)) && made;
+    for (const std::string& p : {here, gone, waits, kept, std::string("com.google.android.gms")}) {
+        const std::wstring w = widen(p);
+        made = put(disk + L"\\apps\\" + w + L"\\storage.txt", 10) && put(disk + L"\\apps\\" + w + L"\\settings.ini", 20) &&
+               put(disk + L"\\apps\\" + w + L"\\sdcard\\Android\\data\\" + w + L"\\files\\save.dat", 7000) && put(disk + L"\\aot\\" + w + L".result", 30) &&
+               put(disk + L"\\phone-apps\\" + w + L"\\source.txt", 40) && put(disk + L"\\phone-apps\\" + w + L".png", 50) && put(disk + L"\\clear-cache\\" + w, 1) && made;
+    }
+    // What the user has in the shared storage, and a folder that is no app's.
+    const std::wstring photo = disk + L"\\sdcard\\DCIM\\photo.jpg", odd = disk + L"\\apps\\notes\\sdcard\\mine.txt";
+    made = put(photo, 60000) && put(odd, 500) && made;
+    for (const std::wstring& folder : {local, disk + L"\\logs\\Megler", disk + L"\\logs\\" + widen(identityOf(here))})
+        made = put(folder + L"\\megler.log", 1000) && put(folder + L"\\megler.prev.log", 2000) && put(folder + L"\\megler.prev2.log", 3000) && made;
+    made = put(local + L"\\hang.prev.txt", 100) && put(local + L"\\fdkmt_hang_1.bin", 400) && put(local + L"\\settings.ini", 50) && put(local + L"\\logs\\megler-logs-1.zip", 700) && made;
+    check(made, "the folders made");
+
+    const fs::Places places{disk, local};
+    fs::Phone phone;
+    phone.listed = true;
+    phone.installed = {{identityOf(here), fullOf(here)}};
+    phone.library = {kept};
+    phone.read = {apkOf(kept, older)};
+    phone.identityOf = identityOf;
+    phone.now = now;
+    const auto thing = [](const std::vector<fs::Thing>& all, fs::Kind kind) {
+        for (const auto& t : all)
+            if (t.kind == kind) return t;
+        return fs::Thing{};
+    };
+    const auto named = [](const fs::Thing& t, const std::wstring& path) { return std::find(t.paths.begin(), t.paths.end(), path) != t.paths.end(); };
+
+    const std::vector<fs::Thing> found = fs::look(places, phone);
+    const fs::Thing logs = thing(found, fs::Kind::logs), left = thing(found, fs::Kind::leftovers), data = thing(found, fs::Kind::leftData);
+    check(found.size() == 3, format("look: three things (%zu)", found.size()));
+    check(logs.paths.size() == 8 && logs.bytes == 15500 && !named(logs, local + L"\\megler.log"),
+          format("the logs of the runs before and what a crash left, in Megler's folder and the packages' copies; not the last run's (%zu, %llu bytes)",
+                 logs.paths.size(), (unsigned long long)logs.bytes));
+    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 7,
+          format("the APK folders nothing reads and the records of the app that is gone (%zu)", left.paths.size()));
+    check(!named(left, apkOf(here, reads)) && !named(left, apkOf(waits, reads)) && !named(left, apkOf(gone, fresh)) && !named(left, apkOf(kept, older)),
+          "an APK folder is not offered that an installed package, a package that waits, a copy begun within the hour or the library reads");
+    check(data.package == gone && data.bytes == 7020 && data.paths.size() == 2, "what the app that is gone left in the shared storage, by its name");
+    check(fs::chosenAtFirst(fs::Kind::logs) && fs::chosenAtFirst(fs::Kind::leftovers) && !fs::chosenAtFirst(fs::Kind::leftData),
+          "chosen at first: the logs and the leftovers, never an app's data");
+
+    // Without the list, or while something is being installed, only the logs: an app not known to be gone is not gone.
+    fs::Phone unknown = phone;
+    unknown.listed = false;
+    unknown.installed.clear();
+    fs::Phone busy = phone;
+    busy.busy = true;
+    for (const fs::Phone& p : {unknown, busy}) {
+        const auto some = fs::look(places, p);
+        check(some.size() == 1 && some[0].kind == fs::Kind::logs, p.listed ? "while a package is being installed: the logs alone" : "no list of the packages: the logs alone");
+        const fs::Removed none = fs::remove({left, data}, places, p);
+        check(none.files == 0 && none.bytes == 0 && files::exists(apkOf(gone, older) + L"\\app.apk"), "... and nothing chosen before goes then");
+    }
+
+    // The app that was gone is installed while the page is open, its package made with the folder found: all of it stays. A
+    // path not found by look is not removed, whatever was passed.
+    fs::Phone since = phone;
+    since.installed.push_back({identityOf(gone), fullOf(gone)});
+    fs::Thing forged = left;
+    forged.paths.push_back(apkOf(here, reads));
+    forged.paths.push_back(photo);
+    const fs::Removed first = fs::remove({forged, data}, places, since);
+    check(first.files == 1 && first.failed == 0 && !files::exists(apkOf(here, older)) && files::exists(apkOf(gone, older) + L"\\app.apk") &&
+              files::exists(apkOf(here, reads) + L"\\app.apk") && files::exists(photo) &&
+              files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard") && files::exists(disk + L"\\apps\\" + widen(gone) + L"\\storage.txt"),
+          format("installed since the page looked: its APK, records and data stay, the installed app's older APK goes (%u)", first.files));
+
+    // Now for good, one APK open in an app: that folder stays whole.
+    const HANDLE held = CreateFile2((apkOf(gone, older) + L"\\app.apk").c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+    const fs::Removed second = fs::remove({left, logs}, places, phone);
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    check(second.failed == 1 && files::exists(apkOf(gone, older) + L"\\app.apk") && files::exists(apkOf(gone, older) + L"\\made.txt"),
+          "an APK an app has open keeps its folder whole, and the count says one could not go");
+    check(!files::exists(local + L"\\megler.prev.log") && files::exists(local + L"\\megler.log") && files::exists(local + L"\\settings.ini") &&
+              files::exists(local + L"\\logs\\megler-logs-1.zip") && !files::exists(disk + L"\\aot\\" + widen(gone) + L".result") &&
+              !files::exists(disk + L"\\phone-apps\\" + widen(gone)),
+          "the old logs and the records are gone; the last log, the settings and the user's ZIP are there");
+    check(files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard"), "data not chosen stays");
+    for (const std::string& p : {here, waits, kept, std::string("com.google.android.gms")})
+        check(files::exists(disk + L"\\apps\\" + widen(p) + L"\\sdcard\\Android\\data") && files::exists(disk + L"\\apps\\" + widen(p) + L"\\storage.txt") &&
+                  files::exists(disk + L"\\aot\\" + widen(p) + L".result") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L".png") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L"\\source.txt"),
+              p + ": everything stays");
+    const fs::Removed third = fs::remove({data}, places, phone);
+    check(third.bytes == 7020 && !files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard") && files::exists(photo) && files::exists(odd),
+          "data chosen goes, with its size said; the user's files and a folder that is no app's stay");
+    const std::vector<fs::Thing> after = fs::look(places, phone);
+    check(after.size() == 1 && after[0].kind == fs::Kind::leftovers && after[0].paths.size() == 1, "a look again: only the folder that was open is left to go");
+
+    check(fs::oldPackage("Megler_0.1.0.953_ARM.appx", "0.1.0.957") && fs::oldPackage("Megler_0.1.0.957_ARM (1).appx", "0.1.0.957") &&
+              fs::oldPackage("Megler_0.1.0.700_RT_ARM.appx", "0.1.0.957") && fs::oldPackage("Megler_0.1.0.956_x64.msix", "0.1.0.957"),
+          "Megler's packages of this version and older ones are installed already");
+    check(!fs::oldPackage("Megler_0.1.0.958_ARM.appx", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.appx.part", "0.1.0.957") &&
+              !fs::oldPackage("holiday.jpg", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.zip", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.appx", ""),
+          "a newer one, one still coming and any other file are not");
+    files::removeTree(disk);
+    files::removeTree(local);
 }
 
 using Kind = bundledApks::Task::Kind;
@@ -2846,6 +2979,7 @@ int wmain(int argc, wchar_t** argv) {
     testStartup();
     testBundled();
     testSharedApks(root);
+    testFreeSpace(root);
     testPackageVersions();
     testOwnUpdate();
     testHttpRange(root);

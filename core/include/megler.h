@@ -2797,6 +2797,26 @@ MEGLER_API void megler_set_integrity_profile(const char *package, const char *na
 MEGLER_API bool megler_ask_clear_cache(const char *package);
 /* Whether such an ask waits for the app's next start. Needs megler_init. */
 MEGLER_API bool megler_clear_cache_asked(const char *package);
+/*
+ * What an app takes of the storage, in bytes, as Android says it: `code` its APK, native libraries and compiled code, `cache`
+ * what Clear Cache takes, `data` everything else of its own (its Android/obb too). An app's private files are its own
+ * package's to read alone: each app measures itself while it runs, on a thread of the lowest priority, and leaves the
+ * figures in <storage_dir>/apps/<package>/storage.txt, which this reads; `measured_ms` (since 1970) says when. 0: they
+ * never were, and the figures are what the shared folder holds of the app alone -- its APK, its part of /sdcard -- which is
+ * not to be shown as all its data. `apk_path` its APK (its splits in <apk>.splits), NULL where not known. Walks folders:
+ * never the UI thread. False when nothing is known of the package. Needs megler_init.
+ */
+typedef struct megler_storage_use {
+    uint64_t code, data, cache;
+    int64_t measured_ms;
+} megler_storage_use;
+MEGLER_API bool megler_storage_used(const char *package, const char *apk_path, megler_storage_use *use);
+/*
+ * In the app's own package: what megler_ask_clear_cache and megler_ask_clear_data asked is done now, not at the app's next
+ * start, and the app measured (the request "megler.Storage", player/PlayService.h). While the app runs in this process its
+ * cache alone goes; an ask for its data stays, and false says so. Any thread but the UI's. Needs megler_init.
+ */
+MEGLER_API bool megler_settle_storage(const char *package, const char *apk_path);
 /* Frames presented since the app started. */
 MEGLER_API uint32_t megler_frames(void);
 

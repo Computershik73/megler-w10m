@@ -45,6 +45,13 @@ constexpr const char* aotRequest = "megler.Aot";
 constexpr const char* ipcRequest = "megler.Ipc:";
 inline bool isIpcRequest(const std::string& r) { return r.compare(0, 11, ipcRequest) == 0; }
 
+/// The request for which a package only sees to its own storage, as nobody else can (its private files are its own): what Clear
+/// Cache and Clear Data asked of its app's next start is done now, and what the app takes is measured and written down
+/// (megler_settle_storage). Android's Settings asks for it (megler.StorageUse), and Megler's page Free Up Space. The app is not
+/// started: none of its code runs. One that runs has its cache cleared from under it, as Android's does, and ends where its
+/// data is to go; asked again, its package's new process clears it.
+constexpr const char* storageRequest = "megler.Storage";
+
 /// The waits, in one place (docs/PLAY-LICENSING.md, "The waits"). The package asked: from its activation to the request
 /// (the request is the connection's first message: this is for a connection that never says it), and the longest a
 /// connection is kept. The asking side: from the start to the package's answer that it took the request.
@@ -53,6 +60,8 @@ constexpr int LONGEST_MS = 10 * 60000;
 constexpr int TAKEN_WAIT_MS = 90000;
 /// The longest a start of a package in front waits for its process started with no window to end (waitForHeadlessEnd).
 constexpr int HEADLESS_END_WAIT_MS = 15000;
+/// The longest settleStorage waits for a package.
+constexpr int SETTLE_WAIT_MS = 25000;
 /// The tries of an app's compile ahead of time cut off by Megler's suspension (compileAhead), in all.
 constexpr int AOT_TRIES = 3;
 
@@ -76,6 +85,11 @@ void setCoreStarter(std::function<void()> start);
 /// started again at once up to AOT_TRIES times while Megler is shown, else to be tried again once it is. A worker thread: it
 /// takes as long as dex2oat does (TikTok Lite's, 31 s on the HP Elite x3; Facebook's some 200 s).
 std::string compileAhead(const std::string& package, bool* cutOff = nullptr);
+
+/// `package`'s own package started out of sight for storageRequest, and waited for (SETTLE_WAIT_MS at most) until the cache
+/// asked to be cleared (megler_ask_clear_cache) is, by which time the app is measured too. False when it is still asked then:
+/// the app's next start clears it. A worker thread.
+bool settleStorage(const std::string& package);
 
 /// App::OnBackgroundActivated: a connection to megler.play. False for any other task.
 bool backgroundActivated(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& task);

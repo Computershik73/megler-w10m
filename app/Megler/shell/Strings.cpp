@@ -73,4 +73,13 @@ std::string localDateTime() {
     return buffer;
 }
 
+std::string localDateTimeOf(int64_t ms) {
+    if (ms <= 0) return std::string();
+    const uint64_t t = (uint64_t(ms) + 11644473600000ull) * 10000ull;
+    const FILETIME ft = {DWORD(t & 0xffffffffu), DWORD(t >> 32)};
+    SYSTEMTIME utc, st;
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &st)) return std::string();
+    return format("%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+}
+
 } // namespace megler::app

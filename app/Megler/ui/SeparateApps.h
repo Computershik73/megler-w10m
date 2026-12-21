@@ -13,6 +13,7 @@
 #pragma once
 
 #include "shell/AppPackage.h"
+#include "shell/FreeSpace.h"
 
 #include <functional>
 #include <memory>
@@ -101,6 +102,14 @@ void askList(AppShell& shell, std::function<void()> then);
 /// be had, the shell says why (on an Xbox whose Device Portal wants a user name and password, asks for them), and the list
 /// is asked for again for the next try. UI thread.
 bool requireList(AppShell& shell, std::function<void()> retry = {});
+
+/// What is installed, in the library and going on now, for what can be taken away to make room (shell/FreeSpace.h): the last
+/// list's packages; not `listed` where that did not come, or an APK of the library is still to be read (whose it is is not
+/// known). Any thread.
+freeSpace::Phone phoneNow();
+/// freeSpace::remove with phoneNow, while no package is made, installed or uninstalled: a job asked for meanwhile waits for it.
+/// Off the UI thread, after askList.
+freeSpace::Removed freeSpaceNow(const std::vector<freeSpace::Thing>& chosen, const freeSpace::Places& places);
 
 /*
  * Where the apps' packages are kept: one package volume for all of Megler's apps, Google Play services and Google Play

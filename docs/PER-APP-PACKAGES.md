@@ -956,6 +956,39 @@ listing then takes it as Megler's own install. The log says each one
 (`separate apps: the installed ..., which the library had no entry of, added to
 it as ...`) and how many of how many were added.
 
+## Free Up Space
+
+Megler's page of what can go to make room (`ui/FreeSpaceScreen.cpp`): from
+Megler's Settings, Apps' Storage, and from Android's Settings' Storage, "Free up
+space" (the link `megler:storage`). Each thing is shown with its size, chosen by
+the user, and confirmed once more; the page then measures again. Windows' own
+storage settings are one row below.
+
+| Offered | Chosen at first |
+| --- | --- |
+| The logs of the runs before the last, and what crashes left | yes |
+| Files of apps not installed: APK folders nothing reads, Megler's notes of the app (`phone-apps`, `aot`, `clear-*`, `storage.txt`) | yes |
+| What an app no longer installed left in the shared storage (its Android/data and obb, its settings in Megler) | no |
+| Megler's own packages in Pictures\Megler of this version or older | no |
+| Each app's cache | no |
+
+What is found and removed is `shell/FreeSpace.cpp`'s, which asks
+`sharedApks::plan` ("Which APK folders stay", above) for the APK folders: one an
+installed package, a package that waits for Windows's installer or the library
+reads, or begun within the hour, is never offered. Without the list of the
+installed packages, or while a package is being made or installed, nothing of any
+app's is offered. Before a deletion the list is asked for again and everything is
+looked for again: a path not found the second time stays, whatever was chosen; and
+an install asked for meanwhile waits for the deletion (`separateApps::freeSpaceNow`).
+`testFreeSpace` in `core/tests/mg_shell_windows.cpp` checks each of these.
+
+(A listing of the installed packages settles the APK folders by itself, so they
+are seldom there to be offered.)
+
+An app's cache is cleared by its own package, started out of sight for the request
+`megler.Storage` (`playService::settleStorage`); where that fails, by the app's
+next start, and the page names those apps.
+
 ## A memory card
 
 A user reported (2026-11-08, no log with it) that Megler crashes once it, or its

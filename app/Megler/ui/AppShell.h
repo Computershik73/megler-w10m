@@ -287,9 +287,16 @@ std::shared_ptr<Page> makeAppSettingsScreen(AppShell& shell, std::string package
 std::shared_ptr<SettingsView> makePermissionsView(AppShell& shell, SettingsScope scope);
 std::shared_ptr<Page> makePermissionsScreen(AppShell& shell, std::string package, std::string label);
 std::string permissionsSummary(const std::string& package, bool own);
-/// What an app's files take, as its own package last measured them (its Settings, Storage: Megler cannot read that package's
-/// files), kept in <shared>\apps\<package>\storage.txt for its page in Megler: its data and its cache, in bytes, and when
-/// (local time). `at` empty: never measured.
+/// Free Up Space: what Megler can take away to make room, chosen by the user (ui/FreeSpaceScreen.cpp). Megler's alone.
+std::shared_ptr<Page> makeFreeSpaceScreen(AppShell& shell);
+/// An app's cache asked to be cleared when it next starts (megler_ask_clear_cache); and then at once, in its own package,
+/// started out of sight for it (playService::settleStorage), or here for one that runs in Megler itself. False from the
+/// second: it still waits for the app's next start. The second on a worker thread.
+bool askClearCacheOf(const std::string& package);
+bool clearCacheNow(const std::string& package);
+/// What an app's files take, as it last measured itself (Megler cannot read its package's files), kept in
+/// <shared>\apps\<package>\storage.txt (core/src/run/mg_storage_use.h): its data and its cache, in bytes, and when (local
+/// time). `at` empty: never measured.
 struct AppStorageSizes {
     uint64_t data = 0, cache = 0;
     std::string at;

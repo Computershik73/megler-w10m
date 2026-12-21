@@ -269,6 +269,9 @@ public final class SystemScreens {
                     .setPositiveButton("OK", (d, w) -> AppRunner.finishAll())
                     .setNegativeButton("Cancel", null)
                     .show()), 28);
+            sizes = text(this, "Storage used: being counted…", 14, false, 0.7f);
+            add(this, column, sizes, 28);
+            showSizes();
             add(this, column, button(this, "Clear storage", v -> new AlertDialog.Builder(this)
                     .setTitle("Clear app storage?")
                     .setMessage("All this app's data will be deleted permanently: its files, settings, accounts and databases. "
@@ -283,15 +286,34 @@ public final class SystemScreens {
             add(this, column, button(this, "Open by default", v -> startActivity(new Intent("android.settings.APP_OPEN_BY_DEFAULT_SETTINGS",
                     android.net.Uri.fromParts("package", getPackageName(), null)))), 8);
             add(this, column, text(this, "Clear storage deletes the app's private files and its Android/data folder; "
-                    + "its Android/obb files stay, as on Android. Clear cache deletes what is in its cache folders when it next "
-                    + "starts; its files, settings and accounts stay.", 13, false, 0.7f), 16);
+                    + "its Android/obb files stay, as on Android. Clear cache deletes what is in its cache folders; "
+                    + "its files, settings and accounts stay.", 13, false, 0.7f), 16);
         }
 
+        private TextView sizes;
+
+        /* What the app takes, as Android's Storage & cache page says it (megler.StorageUse), counted off the main thread. */
+        private void showSizes() {
+            new Thread(() -> {
+                android.app.usage.StorageStats s = StorageUse.stats(getPackageName());
+                String said = "App " + size(s.getAppBytes()) + "  ·  data " + size(s.getDataBytes() - s.getCacheBytes()) + "  ·  cache " + size(s.getCacheBytes())
+                        + "\nTotal " + size(s.getAppBytes() + s.getDataBytes());
+                android.util.Log.i("Megler", "app info: " + said.replace('\n', ' '));
+                runOnUiThread(() -> sizes.setText(said));
+            }, "megler-app-info").start();
+        }
+        private String size(long bytes) { return android.text.format.Formatter.formatFileSize(this, Math.max(0, bytes)); }
+
+        /* Its cache goes at once, from under it, as Android's does; what could not go, when it next starts. */
         private void clearCache() {
-            boolean asked = Native.askClearCache();
-            android.util.Log.i("Megler", "app info: clear cache asked" + (asked ? "" : ", and the ask could not be written"));
-            Toast.makeText(this, asked ? "The app's cache is cleared the next time it starts." : "The app's cache could not be cleared.",
-                    Toast.LENGTH_LONG).show();
+            StorageUse.clear(getPackageName(), false, new Object() {
+                @SuppressWarnings("unused") public void onRemoveCompleted(String pkg, boolean cleared) {
+                    runOnUiThread(() -> {
+                        if (cleared) Toast.makeText(AppInfo.this, "The app's cache was cleared.", Toast.LENGTH_LONG).show();
+                        showSizes();
+                    });
+                }
+            });
         }
 
         private void clear() {
