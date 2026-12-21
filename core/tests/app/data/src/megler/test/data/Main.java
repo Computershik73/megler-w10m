@@ -18014,6 +18014,25 @@ public class Main extends Activity {
             return got && wrote && refused && part.equals(new android.graphics.Rect(0, 0, 4, 2)) && b != null && b.getWidth() == 4 && b.getHeight() == 2
                     && nearColor(left, 0xffffa573) && nearColor(right, 0xff970f00);
         });
+        /*
+         * A view told onRtlPropertiesChanged before its first measure, not again until its direction changes: Compose's
+         * AndroidComposeView sets its focus owner's direction there, and Back in a Compose app ended it on "lateinit property
+         * layoutDirection has not been initialized" (report #199). The line "rtl-properties".
+         */
+        step("rtl-properties", () -> {
+            final int[] told = new int[3];
+            android.view.View v = new android.view.View(this) {
+                @Override public void onRtlPropertiesChanged(int d) { told[0]++; told[1 + (d == LAYOUT_DIRECTION_RTL ? 1 : 0)]++; }
+            };
+            int spec = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+            v.measure(spec, spec);
+            v.measure(spec, spec);
+            boolean once = told[0] == 1 && told[1] == 1;
+            v.setLayoutDirection(android.view.View.LAYOUT_DIRECTION_RTL);
+            v.measure(spec, spec);
+            detail = "told " + told[0] + " ltr " + told[1] + " rtl " + told[2];
+            return once && told[0] == 2 && told[2] == 1;
+        });
     }
 
     /* Two colours within a JPEG's error of each other, channel by channel. */
