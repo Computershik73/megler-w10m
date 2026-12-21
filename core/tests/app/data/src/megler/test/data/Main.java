@@ -9482,6 +9482,46 @@ public class Main extends Activity {
                     + " spec=" + s.getSpec() + " items=" + items;
             return asked && answered;
         });
+        step("credential-request-values", () -> {
+            // What an app hands Android 14's Credential Manager and what it gets back, through a Parcel as a binder call's
+            // argument: the WebView's passkey request for a page (an option of a public-key credential, the request's data,
+            // the page's origin), the credential a provider answers with, and a request to make a passkey and its answer. The
+            // platform's classes had been signatures that dropped what they were given: Google's sign-in page in Play Store
+            // asked for a passkey with a request that asked for nothing (0.1.0.953).
+            android.os.Bundle retrieval = new android.os.Bundle(), query = new android.os.Bundle(), data = new android.os.Bundle();
+            retrieval.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON", "{\"rpId\":\"example.com\"}");
+            query.putBoolean("androidx.credentials.BUNDLE_KEY_IS_AUTO_SELECT_ALLOWED", true);
+            data.putBoolean("androidx.credentials.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS", false);
+            android.credentials.CredentialOption option = new android.credentials.CredentialOption.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", retrieval, query).build();
+            android.credentials.GetCredentialRequest request = new android.credentials.GetCredentialRequest.Builder(data).addCredentialOption(option)
+                    .setOrigin("https://example.com").build();
+            android.os.Bundle sent = new android.os.Bundle();
+            sent.putParcelable("request", request);
+            android.credentials.GetCredentialRequest got = (android.credentials.GetCredentialRequest) throughParcel(sent).getParcelable("request");
+            android.credentials.CredentialOption o = got.getCredentialOptions().get(0);
+            boolean asked = got.getCredentialOptions().size() == 1 && "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(o.getType())
+                    && "{\"rpId\":\"example.com\"}".equals(o.getCredentialRetrievalData().getString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON"))
+                    && o.getCandidateQueryData().getBoolean("androidx.credentials.BUNDLE_KEY_IS_AUTO_SELECT_ALLOWED") && !o.isSystemProviderRequired()
+                    && "https://example.com".equals(got.getOrigin()) && got.getData().containsKey("androidx.credentials.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS");
+            android.os.Bundle assertion = new android.os.Bundle();
+            assertion.putString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON", "{\"id\":\"k\"}");
+            sent = new android.os.Bundle();
+            sent.putParcelable("response", new android.credentials.GetCredentialResponse(new android.credentials.Credential("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", assertion)));
+            android.credentials.GetCredentialResponse response = (android.credentials.GetCredentialResponse) throughParcel(sent).getParcelable("response");
+            boolean answered = response.getCredential() != null && "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(response.getCredential().getType())
+                    && "{\"id\":\"k\"}".equals(response.getCredential().getData().getString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON"));
+            android.os.Bundle create = new android.os.Bundle();
+            create.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON", "{\"rp\":{\"id\":\"example.com\"}}");
+            android.credentials.CreateCredentialRequest made = new android.credentials.CreateCredentialRequest.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", create, new android.os.Bundle())
+                    .setOrigin("https://example.com").build();
+            android.os.Bundle registration = new android.os.Bundle();
+            registration.putString("androidx.credentials.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON", "{\"id\":\"n\"}");
+            boolean created = "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(made.getType()) && "https://example.com".equals(made.getOrigin())
+                    && made.getCredentialData().containsKey("androidx.credentials.BUNDLE_KEY_REQUEST_JSON") && made.getCandidateQueryData() != null
+                    && "{\"id\":\"n\"}".equals(new android.credentials.CreateCredentialResponse(registration).getData().getString("androidx.credentials.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON"));
+            detail = "asked=" + asked + " answered=" + answered + " created=" + created + " option=" + o;
+            return asked && answered && created;
+        });
     }
 
     /**
