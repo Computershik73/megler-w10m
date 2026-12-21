@@ -7334,7 +7334,13 @@ static int run_camera(void)
         expect_line("I/CameraTest: denied ok", &at, 120);
         CHECK(find_line("camera: camera 0 could not be opened: the user or the system refused Megler the camera: the stand-in refuses", 0) >= 0);
         CHECK(find_line("I/CameraTest: open refused java.lang.RuntimeException: Fail to connect to camera service cameras=2", 0) >= 0);
-        expect_line("I/CameraTest: done ok=1 failed=0", &at, 60);
+        /* Enumerated again and again (as a page's navigator.mediaDevices through Chromium): refused at once, Windows asked once a camera. */
+        expect_line("I/CameraTest: denied-again ok", &at, 120);
+        CHECK(find_line("camera: camera 0 refused at once, as Android refuses an app without the camera permission", 0) >= 0);
+        mg_camera_standin_counts_get(&k);
+        CHECK(k.asked == 2);
+        if (k.asked != 2) mg_info("test: the stand-in was asked to open a camera %d times, not 2", k.asked);
+        expect_line("I/CameraTest: done ok=2 failed=0", &at, 60);
         back_and_end("I/CameraTest: onDestroy", &at);
         say_app_lines("/CameraTest: ");
         return g_failed;

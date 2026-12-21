@@ -188,6 +188,8 @@ int mg_jcamera_count(void);
 bool mg_jcamera_info(int index, megler_camera_info *out);
 int mg_jcamera_features(void);
 mg_jcamera *mg_jcamera_open(int index, int *error);
+/* Whether Windows refused camera `index` a short while ago: an open is then refused at once, as Android refuses an app without the permission. */
+bool mg_jcamera_refused(int index);
 const megler_camera_caps *mg_jcamera_caps(mg_jcamera *c);
 bool mg_jcamera_start(mg_jcamera *c, int width, int height, int fps);
 void mg_jcamera_stop(mg_jcamera *c);
