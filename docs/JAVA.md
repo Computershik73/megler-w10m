@@ -2902,9 +2902,10 @@ ended as it opened with `NoClassDefFoundError: java.lang.ClassValue`
 (0.1.0.957): kotlinx.coroutines keeps the constructors it copies exceptions
 with, as it recovers their stack traces, in one (`copyForStackTraceRecovery`;
 26.41.31's `iqtc`, 26.50.31's `jahf`), and Play Store 53.7 and the Ads module
-reference it as well. Android 14 keeps a class's values in a field of
-`java.lang.Class`, which neither ART 9's `mirror::Class` nor Megler's runtime
-has. They are kept by the class's loader instead: in its `proxyCache`, the map
+reference it as well. Android 14 keeps a class's values in the class's
+`ClassExt` (`classValueMap`, a field ART 14 added), which neither ART 9's
+`mirror::ClassExt` nor Megler's runtime has. They are kept by the class's
+loader instead: in its `proxyCache`, the map
 Android 9's `ClassLoader` declares "so that these generated classes can be
 unloaded with their class loader" and that nothing reads any more (`Proxy`
 caches elsewhere), under a key of `ClassValue`'s own, a store of the values of
@@ -2925,7 +2926,8 @@ value computed once per class -- a boot class, the app's own, a primitive,
 arrays, 200 array classes --, each `ClassValue`'s own values, null as a value,
 an exception recorded as nothing, `remove` and a second computation, two
 threads at once, a late computation losing to an installed value, a stale one
-thrown away, and the app's loader making proxies afterwards.
+thrown away, the values found in the loader's `proxyCache` (the app's loader's
+and the boot loader's), and the app's loader making proxies afterwards.
 
 What else Google Play services and the Play Store reference of `java.*`,
 `javax.*`, `sun.*`, `dalvik.*` and `libcore.*` that Megler's boot class path
