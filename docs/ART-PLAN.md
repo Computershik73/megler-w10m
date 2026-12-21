@@ -434,7 +434,8 @@ took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 
   app's package is started out of sight with the request `megler.Aot` (player/PlayService.h, ui/SeparateApps.cpp), whose
   process only compiles (`megler_compile_ahead_only`) and ends. An app's own start never compiles: without compiled code
   it runs by the JIT and leaves `<shared>/aot/<package>.wanted`, which Megler compiles once it has listed its apps. A
-  compile out of sight that Windows ended is tried once more. The flag `art-aot-at-start` compiles at the start as before;
+  compile out of sight that Windows ended is counted and tried again, light after two (below, "The compile's memory"). The
+  flag `art-aot-at-start` compiles at the start as before;
   `art-compile-only` runs the compile alone (the qemu test runs).
 - The splits on the app's class loader are compiled with the base (context `PCL[base.apk:...]`, relative, with
   `--classpath-dir`), and ART runs no dex2oat of its own (`-Xnodex2oat`): it forked and exec'd a dex2oat that is not there
@@ -570,6 +571,44 @@ cuts the addresses up. Open, for the owner to choose:
   what the newest one was fitted to, so an app's decoders of one encoder's streams each have one block of 4.7 MB -- on
   942 three DRC blocks of 17.6 MB found no room and took the host's address reserve. An xHE-AAC decoder with DRC:
   30.7 MB before, 17.6 MB now; the same PCM to the bit (`mg_tests --xaac`).
+
+**The compile's memory (2026-12-21, branch aotmem-1221).** Spotify's compile out of sight on the HP Elite x3 (0.1.0.952)
+was 574 MB in Windows' count, in a process Windows gives 70 MB (a package activated for the shell's request, never in
+front: its limit stays 70 MB on the HP whether Megler is shown or not; the shell's own process has 2 GB). dex2oat itself
+said 90 MB. The 574 MB lived 0.1 s: ART's main space (-Xmx512m) is an ashmem region, whose section Megler made at
+ASHMEM_SET_SIZE (charged whole) and whose private mapping it committed whole, until RosAlloc's constructor madvised the
+capacity away. What a compile holds, by Megler's count under qemu (the census lines below; the same Spotify 9.1.94 APK):
+
+| | Spotify (88 MB DEX, profile: speed-profile) | Telegram 13.0.1 (26 MB DEX: speed) |
+|---|---|---|
+| before (flags `mmap-zero-committed mmap-shared-copies art-aot-no-swap`) | 301 MB at its end: anonymous 94, copies of files 110 (the vdex's DEX 88), malloc 97 | 276 MB: anonymous 79, copies 57, malloc 138 |
+| after, 4 threads | 272 at 20 s (malloc 229: the profile's layout of its 17 DEX files), 162 from 27 s to the end | 159 (malloc 71), 115-134 most of it |
+| after, 2 threads (a weak phone) | layout as above; the rest ~160 | 141, in 95 s against 57 |
+| light (quicken, no profile) | 136 MB, 37 s | -- |
+
+Cut, the compiled code the same: shared memory's section made only when needed; ART's spaces (private mappings of
+zero ashmem) committed as touched; the runtime's writable shared mappings of files views of the files (the vdex's DEX
+dex2oat maps for the whole compile, its swap file); a file's views to its last page (megler-framework.dex was a 7.7 MB
+copy in every compile, the vdex's DEX would have been); a swap file for apps of 20 MB of DEX or more (dex2oat's own check
+refused Spotify's once its profile had laid them out); the boot image's oat and vdex stay copies (MAP_FIXED, 31 MB). What
+is left of a profiled app's peak is dex2oat's own DexLayout (its IR of each DEX, one at a time, ~1 s for the largest).
+
+- **The plan** (`artvm/mg_aot.c`, `mg_aot_plan_for`): 4 threads at most, 2 on a phone of 1.5 GB or less (Windows' figure:
+  the Lumia 650's 1 GB is 927 MB); -Xms64m -Xmx512m always (the start changed nothing for Komi, Via, Telegram or Spotify;
+  the most is addresses alone now); the swap file always. Flags: `art-aot-memory-<MB>` (another phone's plan),
+  `art-aot-threads-<n>`, `art-aot-no-swap`, `art-aot-swap-always`.
+- **Cut-off compiles** (`compile_app`, `.megler-cuts` beside the app's code): a compile that finds the last one's stamp
+  begun and never ended counts it, but not where the shell says Megler's suspension or its going out of sight cut it off
+  (`<shared>/aot/<package>.suspended`, player/PlayService.cpp). After two the app is compiled light (quicken, no profile;
+  the stamp says `filter quicken`, so a change either way compiles again), after two light ones not at all (an update of
+  the app's tries light ones again). Flags: `art-aot-full`, `art-aot-light`.
+- **The census** (`mg_aot_watch_begin`/`_end`): "art: the compile's memory of <package> at its start / at its peak / at its
+  end, N s in: committed X MB of the process's own and Y MB of the sections it made (at most Z MB of its own so far), of
+  the W MB Windows allows the app now; the app's mappings ... anonymous and ... copies of files, malloc ...; ART's spaces
+  mapped as zero so far ..., ... of them touched; views, not committed: ...; the largest mappings: ...". The peak is
+  sampled every 100 ms (the largest mappings at each new most); Windows' own most (PeakPagefileUsage) is in every line.
+  The flag `trace-aot-memory` says it every 5 s as well. The flags `mmap-zero-committed` and `mmap-shared-copies` undo the
+  two layer cuts, to compare.
 
 ## How to tell it worked
 
