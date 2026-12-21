@@ -521,6 +521,7 @@ public class Main extends Activity {
         pfdDup();
         pfdDetachStream();
         pfdParcel();
+        pfdPipe();
         themeSelfRef();
         queueNext();
         storageStats();
@@ -6761,6 +6762,38 @@ public class Main extends Activity {
     /* (In a method of its own: nothing of the ParcelFileDescriptor or its stream stays on the step's frame for the collector.) */
     private static int detachedNumber(java.io.File file) throws java.io.IOException {
         return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).detachFd();
+    }
+
+    /**
+     * A pipe and a socket pair from ParcelFileDescriptor, as androidx.javascriptengine hands the sandbox the code it evaluates
+     * (Utils.writeBytesIntoPipeAsync): what is written into the write end is read from the read end, and closing the write end
+     * ends the reading; a socket pair's ends hear each other. createPipe threw "pipes are not supported" (report #291).
+     */
+    private void pfdPipe() {
+        step("pfd-pipe", () -> {
+            android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+            try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                out.write("1 + 1".getBytes("UTF-8"));
+            }
+            java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                byte[] b = new byte[64];
+                for (int n; (n = in.read(b)) > 0;) got.write(b, 0, n);
+            }
+            android.os.ParcelFileDescriptor[] pair = android.os.ParcelFileDescriptor.createSocketPair();
+            String heard = null;
+            if (pair != null) {
+                new java.io.FileOutputStream(pair[0].getFileDescriptor()).write("ping".getBytes("UTF-8"));
+                byte[] b = new byte[16];
+                int n = new java.io.FileInputStream(pair[1].getFileDescriptor()).read(b);
+                heard = new String(b, 0, Math.max(n, 0), "UTF-8");
+                pair[0].close();
+                pair[1].close();
+            }
+            String piped = got.toString("UTF-8");
+            detail = "piped \"" + piped + "\", the socket pair heard \"" + heard + "\"";
+            return "1 + 1".equals(piped) && "ping".equals(heard);
+        });
     }
 
     /**

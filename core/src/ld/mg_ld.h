@@ -117,6 +117,15 @@ void mg_ld_interpose(const char *name, void *fn);
  * system is the shims, not a library this linker owns.
  */
 mg_lib *mg_ld_load(const char *name);
+/*
+ * A library of the app's that the library, or one it needs, needs and that the app has nowhere (no APK, folder or runtime
+ * library of the name): its name, or NULL. Android's linker loads no such library ("dlopen failed: library "<it>" not found"),
+ * and an app's loader that tries one engine and then another goes by that: React Native's ReactInstanceManagerBuilder loads
+ * libjscexecutor.so, falling back to Hermes when it does not load, and an APK of Hermes alone has no libjsc.so (Discord 233,
+ * report #260: loaded here with its JavaScriptCore imports unbound, a call through a null pointer at its start). The flag
+ * ld-absent-needed-loads loads it as before.
+ */
+const char *mg_ld_absent_needed(const mg_lib *lib);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
 /*

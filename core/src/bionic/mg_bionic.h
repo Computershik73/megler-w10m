@@ -105,6 +105,9 @@ bool mg_bionic_art_runtime(void);
  * of its name, as it was. `other` (or NULL): whether the APK has a library of that name that the file is known not to be.
  */
 char *mg_dl_own_library(const char *path, bool *other);
+/* A stored entry of a ZIP file named by a path into it, "<zip>!/<entry>", written out to a file of the app's own to be loaded,
+   as Android's linker loads it from the archive: that file's host path, malloc'd; NULL, `why` said when it is a reason (mg_libdl.c). */
+char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size);
 
 /* The tables, one per file; each ends with MG_END. */
 extern const mg_sym mg_tab_mem[], mg_tab_str[], mg_tab_wchar[], mg_tab_stdio[], mg_tab_io[], mg_tab_misc[], mg_tab_time[], mg_tab_math[],
