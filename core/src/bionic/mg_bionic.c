@@ -1358,7 +1358,41 @@ static struct {
     mg_thread *h;
     u64 cpu;
     int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
+    bool fast;                         /* in state 1, Windows asked to run it on the fastest cores (not while they are parked or held back) */
 } g_place[PLACE_MAX];
+
+/*
+ * Whether the fastest cores are chosen now: as Windows has them (mg_host_fast_cores_now), what two checks in a row found, two
+ * seconds apart. Parked by Windows at a low battery (the HP Elite x3 at 15-17 %, its Kryo cores "parked" from the start), or
+ * held under the others' clock (the Lumia 950 XL's Cortex-A57s at 959 of 1958 MHz, its A53s allowed 1555), they are not:
+ * the busiest threads are left where Windows puts them. The flag fast-cores-always chooses them whatever Windows says.
+ */
+static bool g_fast_now = true;
+static int g_fast_seen = -1;           /* the last check's answer */
+
+static void place_follow_windows(void)
+{
+    static int said, always = -1;
+    char why[200];
+    bool now;
+    if (always < 0) always = mg_flag("fast-cores-always") ? 1 : 0;
+    if (always) return;
+    now = mg_host_fast_cores_now(why, sizeof(why));
+    if (g_fast_seen < 0) {
+        g_fast_seen = now;
+        g_fast_now = now;
+        mg_info("cores: %s: %s", why[0] ? why : "the fastest cores", now ? "the busiest threads go there" : "the busiest threads are left where Windows puts them");
+        return;
+    }
+    if ((int)now != g_fast_seen) {
+        g_fast_seen = now;
+        return;
+    }
+    if (now == g_fast_now) return;
+    g_fast_now = now;
+    if (said++ < 30)
+        mg_info("cores: %s now: %s", why[0] ? why : "the fastest cores", now ? "the busiest threads go there again" : "the busiest threads are left where Windows puts them");
+}
 
 /* The host priority thread i asked for by its nice value (priority_of_nice), under g_thread_lock. */
 static int place_asked(int i)
@@ -1402,6 +1436,7 @@ static MG_HOSTCB void place_observer(void *unused)
         mg_sleep_ns(2000000000ull);
         memset(used, 0, sizeof(used));
         if (mg_run_over()) return;
+        place_follow_windows();
         /*
          * The threads' times and what they asked are read under the threads' lock; each thread busy now or placed before is
          * held there (mg_thread_hold: it cannot end), and stopped, placed or put back with the lock let go. A stop lasts until
@@ -1422,6 +1457,7 @@ static MG_HOSTCB void place_observer(void *unused)
                 g_place[i].h = h;
                 g_place[i].cpu = mg_thread_cpu_ns(h);
                 g_place[i].state = 0;
+                g_place[i].fast = false;
                 continue;
             }
             now = mg_thread_cpu_ns(h);
@@ -1444,9 +1480,10 @@ static MG_HOSTCB void place_observer(void *unused)
             /* (Busy in the background the app put it in: left where it asked to be.) */
             if (used[i] < 400000000ull || look[k].background) {
                 if (g_place[i].state) {
-                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    if (g_place[i].state != 1 || g_place[i].fast) mg_thread_prefer_fast_cores(g_place[i].h, false);
                     mg_thread_set_priority(g_place[i].h, look[k].asked);
                     g_place[i].state = 0;
+                    g_place[i].fast = false;
                 }
                 continue;
             }
@@ -1460,6 +1497,7 @@ static MG_HOSTCB void place_observer(void *unused)
             if (lib && service_code(lib)) {
                 if (g_place[i].state != 2) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    g_place[i].fast = false;
                     mg_thread_set_priority(g_place[i].h, -2);
                     g_place[i].state = 2;
                     if (said++ < 40) mg_info("cores: thread %d runs a service's %s, %.0f%% of a core: let run at the lowest priority", i,
@@ -1480,20 +1518,29 @@ static MG_HOSTCB void place_observer(void *unused)
             i = look[k].i;
             if (g_place[i].state == 2 || (!want && !g_place[i].state)) continue;
             if (want && g_place[i].state != 1) {
-                bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
+                /* (Where Windows has the fastest cores parked or held back now, at normal priority all the same, on any core.) */
+                bool on = g_fast_now ? mg_thread_prefer_fast_cores(g_place[i].h, true) : false;
                 const int level = look[k].asked > 0 ? look[k].asked : 0;
                 mg_thread_set_priority(g_place[i].h, level);
                 g_place[i].state = 1;
+                g_place[i].fast = on;
                 if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i, look[k].name, (double)used[i] / 2e7,
-                                         on ? "on the fastest cores" : "the cores cannot be chosen here",
+                                         on ? "on the fastest cores" : !g_fast_now ? "on the cores Windows gives it (the fastest are parked or held back now)"
+                                                                               : "the cores cannot be chosen here",
                                          level > 0 ? "its own (above normal)" : "normal");
             } else if (want) {
                 /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
                 if (look[k].asked < 0) mg_thread_set_priority(g_place[i].h, 0);
+                /* (On the fastest cores or off them again, as Windows has them now.) */
+                if (g_place[i].fast != g_fast_now) {
+                    bool on = mg_thread_prefer_fast_cores(g_place[i].h, g_fast_now);
+                    g_place[i].fast = g_fast_now && on;
+                }
             } else if (g_place[i].state == 1) {
-                mg_thread_prefer_fast_cores(g_place[i].h, false);
+                if (g_place[i].fast) mg_thread_prefer_fast_cores(g_place[i].h, false);
                 mg_thread_set_priority(g_place[i].h, look[k].asked);
                 g_place[i].state = 0;
+                g_place[i].fast = false;
             }
             if (g_place[i].state == 1) fast++;
         }

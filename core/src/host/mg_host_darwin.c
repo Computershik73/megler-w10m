@@ -786,6 +786,21 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 
 bool mg_host_has_fast_cores(void) { return false; }
 bool mg_host_fast_cores_hard(void) { return false; }
+bool mg_host_fast_cores_now(char *why, size_t size)
+{
+    if (why && size) why[0] = 0;
+    return true;
+}
+bool mg_host_power_state(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
+bool mg_host_core_busy(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
 
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {

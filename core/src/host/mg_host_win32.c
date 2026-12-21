@@ -1640,6 +1640,10 @@ static volatile LONG g_fast_asked;
 /* The fastest class's logical processors as an affinity mask, for the flag fast-cores-hard (mg_host_fast_cores_hard). */
 static DWORD_PTR g_fast_class_mask;
 static volatile LONG g_fast_hard;
+/* The fastest cores' logical processors (group 0), however they were found, and the function that says which are parked
+   now: what mg_host_fast_cores_now looks at. */
+static DWORD_PTR g_fast_logical;
+static cpu_set_info_fn g_cpu_set_info;
 
 static void fast_cores_ask(void)
 {
@@ -1649,6 +1653,7 @@ static void fast_cores_ask(void)
     BYTE best = 0, worst = 255;
     BYTE *buf;
     g_set_thread_sets = kernel ? (thread_cpu_sets_fn)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
+    g_cpu_set_info = info;
     if (!info || !g_set_thread_sets) {
         mg_info("host: the cores cannot be chosen: %s is not there", !info ? "GetSystemCpuSetInformation" : "SetThreadSelectedCpuSets");
         return;
@@ -1690,6 +1695,7 @@ static void fast_cores_ask(void)
                     g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                     if (buf[at + 14] < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0)
                         g_fast_class_mask |= (DWORD_PTR)1 << buf[at + 14];
+                    g_fast_logical = g_fast_class_mask;
                 }
                 at += len;
             }
@@ -1724,7 +1730,10 @@ static void fast_cores_ask(void)
                     BYTE logical;
                     if (!len) break;
                     logical = buf[at + 14];
-                    if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    if (type == 0 && logical < count && cores[logical].max_mhz == top) {
+                        g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                        if (logical < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0) g_fast_logical |= (DWORD_PTR)1 << logical;
+                    }
                     at += len;
                 }
                 mg_info("host: every core is of efficiency class %u: the fastest are the %lu at %lu MHz (of %lu cores, %lu to %lu MHz)",
@@ -1890,6 +1899,7 @@ static void fast_mask_ask(void)
                                      (unsigned long)cores[i].number);
         }
     g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
+    if (!g_fast_logical) g_fast_logical = g_fast_mask;
     if (g_fast_mask)
         mg_info("host: no CPU sets to choose by: the fastest cores are %s (%lu MHz at most, the others %lu), threads kept on "
                 "them with SetThreadAffinityMask", said, (unsigned long)best, (unsigned long)worst);
@@ -2060,6 +2070,191 @@ bool mg_host_has_fast_cores(void)
         if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
     }
     return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
+}
+
+/* "2, 3" or "4-7": the logical processors of a mask, for the log. */
+static void mask_text(DWORD_PTR mask, char *out, size_t size)
+{
+    size_t at = 0;
+    ULONG i = 0;
+    out[0] = 0;
+    while (i < sizeof(DWORD_PTR) * 8 && at + 12 < size) {
+        ULONG j;
+        if (!(mask >> i & 1)) {
+            i++;
+            continue;
+        }
+        for (j = i; j + 1 < sizeof(DWORD_PTR) * 8 && (mask >> (j + 1) & 1); j++) { }
+        if (j >= i + 2) at += (size_t)snprintf(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else if (j == i + 1) at += (size_t)snprintf(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else at += (size_t)snprintf(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
+        i = j + 1;
+    }
+}
+
+/* The logical processors of group 0 that Windows has parked now (GetSystemCpuSetInformation's flags); false where it does not say. */
+static bool parked_now(DWORD_PTR *parked)
+{
+    static BYTE *buf;
+    static ULONG cap;
+    ULONG size = 0, at;
+    *parked = 0;
+    if (!g_cpu_set_info) return false;
+    g_cpu_set_info(NULL, 0, &size, GetCurrentProcess(), 0);
+    if (!size) return false;
+    if (size > cap) {
+        BYTE *grown = (BYTE *)realloc(buf, size);
+        if (!grown) return false;
+        buf = grown;
+        cap = size;
+    }
+    if (!g_cpu_set_info(buf, cap, &size, GetCurrentProcess(), 0)) return false;
+    for (at = 0; at + 24 <= size;) {
+        DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+        if (!len) break;
+        if (type == 0 && *(WORD *)(buf + at + 12) == 0 && buf[at + 14] < sizeof(DWORD_PTR) * 8 && (buf[at + 19] & 1))
+            *parked |= (DWORD_PTR)1 << buf[at + 14];
+        at += len;
+    }
+    return true;
+}
+
+/*
+ * Whether the fastest cores are worth choosing now, as Windows has them this moment. At 15-17 % of its battery the HP Elite
+ * x3 had its two 2.15 GHz Kryo cores parked from the start ("2 class 1 parked, 3 class 1 parked"; at 56 % they were not),
+ * and the threads Megler wished onto them ran at 20 to 67 % of a core where they had 76 to 98 (Spotify's compile: 111 s
+ * and 131 s of processor time on 0.1.0.957, 56 s and 97 s on 952, the 35 % more processor time being the 1.59 GHz cores');
+ * the Lumia 950 XL's arm64 port had its Cortex-A57s parked and limited to 959 of 1958 MHz while its A53s were allowed 1555.
+ * Parked or held under the others' limit, they are not.
+ */
+bool mg_host_fast_cores_now(char *why, size_t size)
+{
+    struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[64];
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    power_information_fn power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+    DWORD_PTR parked = 0;
+    char which[96];
+    SYSTEM_INFO si;
+    ULONG n, i, fast_limit = 0, fast_max = 0, other_limit = 0;
+    if (why && size) why[0] = 0;
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (!g_fast_logical) return true;
+    mask_text(g_fast_logical, which, sizeof(which));
+    if (parked_now(&parked) && (parked & g_fast_logical) == g_fast_logical) {
+        if (why && size) snprintf(why, size, "Windows has the fastest cores (%s) parked", which);
+        return false;
+    }
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors < MG_COUNT(cores) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(cores);
+    if (n > sizeof(DWORD_PTR) * 8) n = sizeof(DWORD_PTR) * 8;
+    memset(cores, 0, sizeof(cores));
+    if (!power || !n || power(11 /* ProcessorInformation */, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) {
+        if (why && size) snprintf(why, size, "the fastest cores (%s)%s", which, parked & g_fast_logical ? ", some of them parked" : "");
+        return true;
+    }
+    for (i = 0; i < n; i++) {
+        const ULONG limit = cores[i].mhz_limit ? cores[i].mhz_limit : cores[i].max_mhz;
+        if (cores[i].number >= sizeof(DWORD_PTR) * 8) continue;
+        if (g_fast_logical >> cores[i].number & 1) {
+            if (limit > fast_limit) fast_limit = limit;
+            if (cores[i].max_mhz > fast_max) fast_max = cores[i].max_mhz;
+        } else if (limit > other_limit) {
+            other_limit = limit;
+        }
+    }
+    if (fast_limit && other_limit && fast_limit <= other_limit) {
+        if (why && size) snprintf(why, size, "Windows limits the fastest cores (%s) to %lu of their %lu MHz, the others to %lu", which,
+                                  (unsigned long)fast_limit, (unsigned long)fast_max, (unsigned long)other_limit);
+        return false;
+    }
+    if (why && size)
+        snprintf(why, size, "the fastest cores (%s) may run at %lu MHz, the others at %lu%s", which, (unsigned long)fast_limit,
+                 (unsigned long)other_limit, parked & g_fast_logical ? "; some of them parked" : "");
+    return true;
+}
+
+/*
+ * The battery and Windows' saver (GetSystemPowerStatus: SystemStatusFlag 1 is the battery saver on, Windows 10), and which
+ * cores Windows has parked: "battery 16 %, on the charger, battery saver on; parked now: 2, 3".
+ */
+bool mg_host_power_state(char *out, size_t size)
+{
+    typedef struct { BYTE ac, flag, percent, saver; DWORD life, full; } power_status;
+    typedef BOOL(WINAPI * status_fn)(power_status *);
+    static status_fn status;
+    static volatile LONG looked;
+    power_status ps;
+    DWORD_PTR parked = 0;
+    size_t at = 0;
+    if (!size) return false;
+    out[0] = 0;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        status = kernel ? (status_fn)(void *)GetProcAddress(kernel, "GetSystemPowerStatus") : NULL;
+    }
+    memset(&ps, 0, sizeof(ps));
+    if (status && status(&ps)) {
+        /* (BatteryFlag: 8 charging, 128 no battery, 255 not known.) */
+        if (ps.flag != 255 && (ps.flag & 128)) at += (size_t)snprintf(out + at, size - at, "no battery");
+        else if (ps.percent <= 100) at += (size_t)snprintf(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
+        else at += (size_t)snprintf(out + at, size - at, "battery not known");
+        if (ps.flag != 255 && (ps.flag & 8)) at += (size_t)snprintf(out + at, size - at, ", charging");
+        if (ps.ac == 1) at += (size_t)snprintf(out + at, size - at, ", on the charger");
+        else if (ps.ac == 0) at += (size_t)snprintf(out + at, size - at, ", not on the charger");
+        at += (size_t)snprintf(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
+    }
+    if (at < size && parked_now(&parked)) {
+        char which[96];
+        mask_text(parked, which, sizeof(which));
+        at += (size_t)snprintf(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
+    }
+    return at > 0;
+}
+
+/*
+ * Each core's busy share since the last call, every process's (NtQuerySystemInformation's processor performance: idle,
+ * kernel with the idle in it, user): "core 0 71 %, core 1 64 %, core 2 3 %, core 3 2 %". Windows says which core ran how
+ * much, not whose: next to the process's own time it tells the slow cores from the fast ones doing the work.
+ */
+bool mg_host_core_busy(char *out, size_t size)
+{
+    typedef struct { LARGE_INTEGER idle, kernel, user, reserved1[2]; ULONG reserved2; } perf;
+    typedef LONG(NTAPI * query_fn)(int, void *, ULONG, ULONG *);
+    static query_fn query;
+    static volatile LONG looked;
+    static perf before[64];
+    static ULONG had;
+    perf now[64];
+    SYSTEM_INFO si;
+    ULONG n, i, got = 0;
+    size_t at = 0;
+    if (!size) return false;
+    out[0] = 0;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        query = nt ? (query_fn)(void *)GetProcAddress(nt, "NtQuerySystemInformation") : NULL;
+    }
+    if (!query) return false;
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors < MG_COUNT(now) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(now);
+    memset(now, 0, sizeof(now));
+    /* SystemProcessorPerformanceInformation (8). */
+    if (!n || query(8, now, (ULONG)(n * sizeof(now[0])), &got) < 0) return false;
+    if (got / sizeof(now[0]) < n) n = got / (ULONG)sizeof(now[0]);
+    if (had == n) {
+        for (i = 0; i < n && at + 24 < size; i++) {
+            const LONGLONG idle = now[i].idle.QuadPart - before[i].idle.QuadPart;
+            const LONGLONG all = (now[i].kernel.QuadPart - before[i].kernel.QuadPart) + (now[i].user.QuadPart - before[i].user.QuadPart);
+            const double busy = all > 0 ? 100.0 * (double)(all - idle) / (double)all : 0.0;
+            at += (size_t)snprintf(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
+        }
+    }
+    memcpy(before, now, sizeof(now[0]) * n);
+    had = n;
+    return at > 0;
 }
 
 bool mg_host_fast_cores_hard(void)

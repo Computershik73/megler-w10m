@@ -351,6 +351,16 @@ MG_HOSTAPI bool mg_host_has_fast_cores(void);
  * flag fast-cores-hard. False where there is no such mask (one class of cores, or no affinity on the host).
  */
 MG_HOSTAPI bool mg_host_fast_cores_hard(void);
+/*
+ * Whether the fastest cores are worth choosing now, as Windows has them this moment: not where Windows has parked every one
+ * of them, nor where it limits their clock to the others' or below (the battery, heat). In `why` (may be NULL) what it
+ * found, for the log. True where nothing says otherwise, and on a host without such cores.
+ */
+MG_HOSTAPI bool mg_host_fast_cores_now(char *why, size_t size);
+/* The battery, Windows' battery saver and the cores parked now, for the log ("battery 16 %, ..., battery saver on; parked now: 2, 3"). */
+MG_HOSTAPI bool mg_host_power_state(char *out, size_t size);
+/* Each core's busy share since the last call, every process's ("core 0 71 %, core 1 64 %, ..."); false at the first call or where unknown. */
+MG_HOSTAPI bool mg_host_core_busy(char *out, size_t size);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
