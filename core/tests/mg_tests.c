@@ -4327,6 +4327,242 @@ out:
 }
 
 /*
+ * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
+ * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
+ * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
+ * (bionic/mg_libc_mem.c, "oat views"; the tests' mg_mmap_set_oat_any for any code's): its bytes are the file's, none of it a
+ * copy among the app's mappings nor, where the host says it, the process's commit; .rodata read-only and .text read and
+ * run where the host can say a page's access; /proc/self/maps says the two by their access and the census the view by the
+ * file's name; mprotect over the view's end and past it; a page made writable and written is a copy of its own, the file
+ * and another load of it as they were; unmapped whole and loaded again at the same place, the file's bytes again; another
+ * mapping over the view makes it a copy first, what was written kept. With the views off (the flag oat-copies) a copy, and
+ * the commit grows by the file's size, as before.
+ */
+enum {
+    OT_RODATA = 0x101000, OT_TEXT = 0x300123, OT_BSS_AT = 0x402000, OT_BSS = 0x3000, OT_DYN_AT = 0x408000, OT_DYN_OFF = 0x402000, OT_DYN = 0x200,
+    OT_FILE = OT_DYN_OFF + OT_DYN, OT_LOADED = OT_DYN_AT + OT_DYN
+};
+typedef void *(*oat_mmap_fn)(void *, size_t, int, int, int, goff);
+typedef int (*oat_close_fn)(int);
+
+static void oat_put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void oat_put32(u8 *p, u32 v) { oat_put16(p, v); oat_put16(p + 2, v >> 16); }
+
+/* The oat file's loadable segments loaded as ElfFileImpl::Load loads them, from `fd`, at `at` if it is free: its base, NULL where a step failed. */
+static u8 *oat_test_load(oat_mmap_fn mmap_, oat_close_fn close_, int fd, void *at)
+{
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20 };
+    const int shm = mg_fd_shm_create("dalvik-ElfFile reservation for oat-test.odex", OT_LOADED);
+    u8 *res;
+    if (shm < 0) return NULL;
+    res = (u8 *)mmap_(at, OT_LOADED, 0, PRIVATE, shm, 0);
+    close_(shm);
+    if (!res || res == (u8 *)(mg_addr)-1) return NULL;
+    if (mmap_(res, OT_RODATA, READ, PRIVATE | FIXED, fd, 0) != res ||
+        mmap_(res + OT_RODATA, OT_TEXT, READ | EXEC, PRIVATE | FIXED, fd, OT_RODATA) != res + OT_RODATA ||
+        mmap_(res + OT_BSS_AT, OT_BSS, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) != res + OT_BSS_AT ||
+        mmap_(res + OT_DYN_AT, OT_DYN, READ, PRIVATE | FIXED, fd, OT_DYN_OFF) != res + OT_DYN_AT)
+        return NULL;
+    return res;
+}
+
+static bool oat_test_bytes(const u8 *res, const u8 *data)
+{
+    u32 i;
+    for (i = 0; i < OT_RODATA + OT_TEXT; i++)
+        if (res[i] != data[i]) return false;
+    for (i = 0; i < OT_DYN; i++)
+        if (res[OT_DYN_AT + i] != data[OT_DYN_OFF + i]) return false;
+    return res[OT_RODATA + OT_TEXT] == 0 && res[OT_BSS_AT] == 0 && res[OT_BSS_AT + OT_BSS - 1] == 0;
+}
+
+static void test_mmap_oat_views(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20, PAGE = 4096, MB = 1 << 20 };
+    oat_mmap_fn mmap_ = (oat_mmap_fn)mg_bionic_find("mmap");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    oat_close_fn close_ = (oat_close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/oat-test.odex", scratch);
+    u8 *data = (u8 *)mg_alloc(OT_FILE), *res = NULL, *again, *other;
+    u64 files0 = 0, files1 = 0, bytes0 = 0, bytes1 = 0, private0 = 0, private1 = 0, shared = 0, views0 = 0, views1 = 0;
+    u32 count0 = 0, count1 = 0, made0 = 0, made1 = 0, i, n = 0;
+    bool charge, committed, rodata_said = false, text_said = false;
+    int fd = -1, err = 0, prot = 0;
+    mg_mmap_file *maps;
+    mg_file *f;
+    char line[4096];
+    u8 back = 0;
+    say("mmap: an oat file loaded as ART loads one is a view of the file, not a copy");
+    /* An ELF file of ART's layout: .rodata from the start, .text after it, a .bss, the dynamic sections at an address of their own. */
+    for (i = 0; i < OT_FILE; i++) data[i] = (u8)(i * 29 + (i >> 11) + 1);
+    memset(data, 0, 52 + 4 * 32);
+    memcpy(data, "\177ELF\1\1\1", 7);
+    oat_put16(data + 16, 3);
+    oat_put16(data + 18, 40);
+    oat_put32(data + 20, 1);
+    oat_put32(data + 28, 52);
+    oat_put16(data + 40, 52);
+    oat_put16(data + 42, 32);
+    oat_put16(data + 44, 4);
+    {
+        static const u32 ph[4][8] = {
+            { 1, 0, 0, 0, OT_RODATA, OT_RODATA, 4, PAGE },
+            { 1, OT_RODATA, OT_RODATA, OT_RODATA, OT_TEXT, OT_TEXT, 5, PAGE },
+            { 1, 0, OT_BSS_AT, OT_BSS_AT, 0, OT_BSS, 6, PAGE },
+            { 1, OT_DYN_OFF, OT_DYN_AT, OT_DYN_AT, OT_DYN, OT_DYN, 4, PAGE },
+        };
+        int k, j;
+        for (k = 0; k < 4; k++)
+            for (j = 0; j < 8; j++) oat_put32(data + 52 + k * 32 + j * 4, ph[k][j]);
+    }
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
+    if (f) mg_file_close(f);
+    mg_fs_mount("/oat-files", scratch);
+    CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
+    if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
+    fd = open_("/oat-files/oat-test.odex", 0, 0);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_view_usage(NULL, &views0);
+    mg_mmap_oat_views(&count0, &bytes0, &made0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(res != NULL);
+    if (!res) goto out;
+    mg_mmap_oat_views(&count1, &bytes1, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(count1 == count0 + 1 && made1 == made0 + 1 && bytes1 - bytes0 >= OT_RODATA + OT_TEXT - 0x10000);
+    CHECK(oat_test_bytes(res, data));
+    /* None of it the app's copy but a segment's last part past the view, the .bss and the dynamic sections. */
+    CHECK(files1 - files0 < 256 * 1024);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 < private0 + MB);
+    say("  %u KB of the file a view, the app's copies of files %+lld KB, its commit %+lld KB (the host says: %s)", (unsigned)((bytes1 - bytes0) >> 10),
+        ((long long)files1 - (long long)files0) / 1024, charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL, charge ? "yes" : "no");
+    /* Each segment's access, where the host says a page's. */
+    if (mg_mem_page_state(res, &committed, &prot)) {
+        CHECK(prot == MG_PROT_R && !mg_mmap_writable(res + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot) && prot == MG_PROT_RX && !mg_mmap_writable(res + OT_RODATA + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + OT_TEXT - 1, &committed, &prot) && prot == MG_PROT_RX);
+    }
+    CHECK(mg_mmap_writable(res + OT_BSS_AT, 1));
+    res[OT_BSS_AT + 5] = 9;
+    /* /proc/self/maps: .rodata read-only, .text read and run; the census: the view by its file's name. */
+    maps = mg_mmap_files(&n);
+    for (i = 0; i < n; i++) {
+        if (maps[i].lo == (mg_addr)res) rodata_said = maps[i].hi == (mg_addr)(res + OT_RODATA) && maps[i].prot == READ && maps[i].offset == 0;
+        if (maps[i].lo == (mg_addr)(res + OT_RODATA))
+            text_said = maps[i].hi > maps[i].lo && maps[i].hi <= (mg_addr)(res + OT_BSS_AT) && maps[i].prot == (READ | EXEC) && maps[i].offset == OT_RODATA;
+    }
+    mg_mmap_files_free(maps, n);
+    CHECK(rodata_said && text_said);
+    mg_mmap_census(line, sizeof(line));
+    CHECK(!strstr(line, "oat-test.odex") || strstr(line, "oat-test.odex 4 MB (a view"));
+    mg_mmap_view_usage(NULL, &views1);
+    CHECK(views1 >= views0 + OT_RODATA + OT_TEXT - 0x10000);
+    /* mprotect over the view's end and past it, into the rest of the reservation. */
+    CHECK(mprotect_(res + 0x3F0000, 0x12000, READ | EXEC) == 0);
+    CHECK(res[0x3F0000] == data[0x3F0000] && res[0x401000] == data[0x401000]);
+    /* A page made writable and written: a copy of its own. */
+    CHECK(mprotect_(res + 0x10000, PAGE, READ | WRITE) == 0);
+    res[0x10005] = (u8)(data[0x10005] + 1);
+    CHECK(res[0x10005] == (u8)(data[0x10005] + 1) && res[0x10006] == data[0x10006] && res[0x11000] == data[0x11000]);
+    CHECK(mprotect_(res + 0x10000, PAGE, READ) == 0 && res[0x10005] == (u8)(data[0x10005] + 1));
+    /* Another load of the file meanwhile: the file's bytes, not the first's write. */
+    mg_mmap_set_oat_any(1);
+    other = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(other && other != res && other[0x10005] == data[0x10005] && oat_test_bytes(other, data));
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0 + 2);
+    if (other) CHECK(munmap_(other, OT_LOADED) == 0);
+    /* The file as it was. */
+    f = mg_file_open(path, MG_O_READ, &err);
+    CHECK(f && mg_file_pread(f, &back, 1, 0x10005, &err) == 1 && back == data[0x10005]);
+    if (f) mg_file_close(f);
+    /* Unmapped whole: no view left; loaded again at the same place, the file's bytes again. */
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    mg_mmap_set_oat_any(1);
+    again = oat_test_load(mmap_, close_, fd, res);
+    mg_mmap_set_oat_any(0);
+    CHECK(again == res);
+    res = again;
+    if (!res) goto out;
+    CHECK(res[0x10005] == data[0x10005] && oat_test_bytes(res, data));
+    /* Another mapping over the view: all of it a copy again first, what was written kept, the rest the file's. */
+    CHECK(mprotect_(res + 0x11000, PAGE, READ | WRITE) == 0);
+    res[0x11003] = (u8)(data[0x11003] + 2);
+    CHECK(mmap_(res + 0x20000, PAGE, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) == res + 0x20000);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    CHECK(res[0x20000] == 0 && res[0x20FFF] == 0 && res[0x21000] == data[0x21000] && res[0x11003] == (u8)(data[0x11003] + 2));
+    CHECK(res[0x11004] == data[0x11004] && res[OT_RODATA + 10] == data[OT_RODATA + 10] && res[OT_RODATA + OT_TEXT - 1] == data[OT_RODATA + OT_TEXT - 1]);
+    if (mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot)) CHECK(prot == MG_PROT_RX);
+    if (mg_mem_page_state(res + 0x30000, &committed, &prot)) CHECK(prot == MG_PROT_R);
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /* The views off (the flag oat-copies): a copy, as before, the commit grown by the file's size where the host says it. */
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_oat_views(0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    mg_mmap_set_oat_views(-1);
+    mg_mmap_oat_views(&count1, NULL, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(res && count1 == count0 && made1 == made0 + 3 && oat_test_bytes(res, data));
+    CHECK(files1 - files0 >= OT_RODATA + OT_TEXT);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 >= private0 + 4 * MB);
+    say("  the views off: the app's copies of files %+lld KB, its commit %+lld KB", ((long long)files1 - (long long)files0) / 1024,
+        charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL);
+    if (res) CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /*
+     * The host's own: on Windows a view that cannot be had there (past the file's end) leaves the reservation whole again;
+     * a view put over a reservation, the rest of it still reserved, one allocation of its own; the view unmapped and its
+     * place reserved again.
+     */
+    {
+        enum { G = MG_VIEW_GRANULE, WHOLE = 0x500000 };
+        mg_section *sec = mg_section_of_file(path, true);
+        u8 *at = (u8 *)mg_mem_reserve(WHOLE);
+        bool head = false, tail = false;
+        CHECK(sec && at);
+        if (sec && at) {
+            if (MG_VIEW_GRANULE == 65536u) {
+                CHECK(mg_section_map_over(sec, 0, 0x410000, at, WHOLE, &head, &tail) == 0 && head && tail);
+                CHECK(!mg_mem_reserve_at(at + 0x480000, G) && mg_mem_commit(at + 0x480000, G, MG_PROT_RW));
+                at[0x480000] = 6;
+            }
+            CHECK(mg_section_map_over(sec, 0, 0x400000, at, WHOLE, &head, &tail) == 1 && head && tail);
+            CHECK(mg_mem_protect(at, 0x400000, MG_PROT_R) && at[0x10005] == data[0x10005] && at[0x3FFFFF] == data[0x3FFFFF]);
+            /* (The rest still the app's, one reservation: committed, written, given back.) */
+            CHECK(mg_mem_commit(at + 0x400000, G, MG_PROT_RW));
+            at[0x400000] = 5;
+            mg_mem_release(at + 0x400000, WHOLE - 0x400000);
+            CHECK(mg_section_unmap_reserve(at, 0x400000) == at && mg_mem_commit(at, 0x20000, MG_PROT_RW) && at[0x10005] == 0);
+            mg_mem_release(at, 0x400000);
+        }
+        mg_section_close(sec);
+    }
+out:
+    if (fd >= 0 && close_) close_(fd);
+    free(data);
+    free(path);
+}
+
+/*
  * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
  * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
  * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
@@ -15897,6 +16133,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());

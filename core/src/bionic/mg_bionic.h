@@ -622,6 +622,14 @@ void mg_mmap_set_zero_lazy(int on);
 void mg_mmap_zero_lazy(u64 *mapped, u64 *touched);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
+/*
+ * ART's compiled code mapped as views of its files, not copies (mg_libc_mem.c, "oat views"): how many such views there are
+ * now and their bytes, and how many were made so far. The tests' switches: the views on or off (-1: as the flag oat-copies
+ * says), and made for any code's mappings, not the runtime's alone.
+ */
+void mg_mmap_oat_views(u32 *count, u64 *bytes, u32 *made);
+void mg_mmap_set_oat_views(int on);
+void mg_mmap_set_oat_any(int on);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
 u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */

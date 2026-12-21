@@ -2818,8 +2818,9 @@ static void meter_census(void)
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
         u32 caches = 0, compactions = 0, dex_out_files = 0;
         u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
-        u32 bitmaps = 0, bigs;
-        char code[160], commit[120], compacted[64], dex_out[120], fitted[80];
+        u32 bitmaps = 0, bigs, oat_views = 0;
+        u64 oat_bytes = 0;
+        char code[160], commit[120], compacted[64], dex_out[120], fitted[80], oat[96];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2834,6 +2835,11 @@ static void meter_census(void)
         bigs = mg_big_count(&big_bytes);
         mg_mmap_given_back(&given, &again);
         mg_mmap_usage(&anon, &files);
+        /* (And ART's compiled code mapped as views of its files, not copies: bionic/mg_libc_mem.c, "oat views".) */
+        mg_mmap_oat_views(&oat_views, &oat_bytes, NULL);
+        oat[0] = 0;
+        if (oat_views)
+            snprintf(oat, sizeof(oat), " (and ART's compiled code %u MB in %u views of its files)", (unsigned)(oat_bytes >> 20), (unsigned)oat_views);
         /* (And what the threads that allocate fast keep of the blocks they freed, for their next: mg_libc_mem.c, "each thread's cache".) */
         mg_g_malloc_caches(&caches, &cached);
         /*
@@ -2864,12 +2870,12 @@ static void meter_census(void)
         if (hi.fitted) snprintf(fitted, sizeof(fitted), " (%u of them in free stretches smaller than the largest)", (unsigned)hi.fitted);
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB%s, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
-                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
+                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files%s; %u MB given back with madvise, %u MB "
                  "of it touched again; the bitmaps' pixels %u MB in %u, %u MB of the core's in %u big blocks at the top of the addresses)",
                  (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, fitted, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
-                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
+                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20), oat,
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
                  (unsigned)bigs);
         /*

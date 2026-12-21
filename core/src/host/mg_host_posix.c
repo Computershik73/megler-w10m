@@ -541,6 +541,66 @@ bool mg_section_code_views(void)
 #endif
 }
 
+/*
+ * A file's section for views at exact addresses (mg_host.h): the file opened to be read, whose private mappings
+ * (mg_section_map_private) are the file's pages, copies of their own where written, and may be run where the file's file
+ * system allows it (`exec` asks nothing more here).
+ */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    struct stat st;
+    mg_section *s;
+    int fd;
+    (void)exec;
+    if (!path || mg_path_is_foreign(path)) return NULL;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        close(fd);
+        return NULL;
+    }
+    s->fd = fd;
+#if defined(__QNXNTO__)
+    s->size = (u64)st.st_size;
+    s->on_file = true;
+#endif
+    return s;
+}
+
+/*
+ * Such a view put over a reservation (mg_host.h): mapped over it at once (MAP_FIXED), what follows it left as it is. A
+ * failed MAP_FIXED may have taken the old mapping away: it is reserved again.
+ */
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    void *v;
+    *head = *tail = true;
+    if (!s || !size || size > whole || s->ashmem) return 0;
+#if defined(__QNXNTO__)
+    if (!s->on_file) return 0;
+#endif
+    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_FIXED, s->fd, (off_t)offset);
+    if (v == MAP_FAILED) {
+        *head = mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0) == at;
+        return *head ? 0 : -1;
+    }
+    views_count(size, 1);
+    return 1;
+}
+
+/* Such a view unmapped and its place reserved again at once: an anonymous reservation mapped over it (MAP_FIXED). */
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    void *p;
+    if (!base || !size) return NULL;
+#if defined(__QNXNTO__)
+    view_remove(base);
+#endif
+    p = mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
+    views_count(size, -1);
+    return p == base ? p : NULL;
+}
+
 /* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
 bool mg_view_holds_file(const void *base) { return base != NULL; }
 

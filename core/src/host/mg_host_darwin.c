@@ -250,6 +250,31 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     return v;
 }
 
+/* (A file's section for views at exact addresses: none here -- such mappings stay copies, bionic/mg_libc_mem.c's oat views.) */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    (void)path;
+    (void)exec;
+    return NULL;
+}
+
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    (void)s;
+    (void)offset;
+    (void)size;
+    (void)at;
+    (void)whole;
+    *head = *tail = true;
+    return 0;
+}
+
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    mg_section_unmap(base, size);
+    return mg_mem_reserve_at(base, size) == base ? base : NULL;
+}
+
 /*
  * Whether such views may be run: the entry was made of memory that may be run where the jailbreak lets it
  * (mg_sys_mem_entry), and a view of it then may be too. Asked once of a page's view, and said.
