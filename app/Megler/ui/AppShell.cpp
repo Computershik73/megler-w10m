@@ -19,6 +19,7 @@
 #include "shell/Strings.h"
 #include "shell/Text.h"
 #include "ui/AfterUpdate.h"
+#include "ui/Components.h"
 #include "ui/AndroidSettings.h"
 #include "ui/GooglePlay.h"
 #include "ui/Ota.h"
@@ -797,7 +798,7 @@ void AppShell::dialog(DialogSpec spec, std::function<void(int, std::string)> don
         t.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
         add(column, t);
     }
-    if (!spec.message.empty()) add(column, text(spec.message, font::bodyMedium, weightNormal(), p.onSurfaceVariant));
+    if (!spec.message.empty()) add(column, noticeText(spec.message, p.onSurfaceVariant));
     // The choices: rows of a radio button (the primary colour's ring, filled for the one chosen) and the choice's title and
     // line, each closing the dialog with its index after the buttons'. The rows reach out over the dialog's margin, as a list's.
     if (!spec.choices.empty()) {

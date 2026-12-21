@@ -126,6 +126,11 @@ struct mg_dvm_dex {
      */
     bool lazy, lazy_failed;
     char *map_path;
+// DEX cache recovery (disabled)
+//     /* Only for a deflated DEX kept outside its APK. Never replace an APK mapping. */
+//     char *cache_apk, *cache_entry;
+//     u32 cache_crc;
+// End DEX cache recovery
     u64 map_at;
     size_t map_size;
     u32 checksum;
@@ -885,6 +890,13 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d);
  * mg_dvm.c: such a file added to the class path, of the app or of a scope (`scope` > 0). `names`, when not NULL, is its pool
  * (mg_dvm_dex_names), which the file takes when it is added; else the names are read from the file.
  */
+// DEX cache recovery (disabled)
+// bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names,
+//                          size_t names_size, const char *apk, const char *entry, u32 crc);
+// /* mg_dvm_apk.c: bytes of DEX files viewed now, for the memory line. */
+// void mg_dvm_dex_viewed(u64 bytes);
+// bool mg_dvm_repair_cached_dex(const mg_dvm_dex *d);
+// End DEX cache recovery
 bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names, size_t names_size);
 /* mg_dvm_apk.c: bytes of DEX files viewed now, for the memory line. */
 void mg_dvm_dex_viewed(u64 bytes);

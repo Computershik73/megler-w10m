@@ -692,6 +692,9 @@ static bool hole_checksum(mg_dvm_dex *d, const u8 *b, u32 *sum)
     return ok;
 }
 
+// DEX cache recovery (disabled)
+// static bool dex_ready_here(mg_dvm_dex *d, bool repair);
+// End DEX cache recovery
 static bool dex_ready_here(mg_dvm_dex *d);
 
 #if defined(__QNXNTO__)
@@ -815,6 +818,14 @@ bool mg_dvm_dex_ready(mg_dvm_dex *d)
     bool ok;
     if (!d->lazy) return true;
     was = mg_dvm_doing_self(DVM_DOING_DEX);
+// DEX cache recovery (disabled)
+//     ok = dex_ready_here(d, true);
+//     mg_dvm_done_self(was);
+//     return ok;
+// }
+//
+// static bool dex_ready_here(mg_dvm_dex *d, bool repair)
+// End DEX cache recovery
     ok = dex_ready_here(d);
     mg_dvm_done_self(was);
     return ok;
@@ -891,6 +902,22 @@ read_ahead:
 #endif
     if (!b || ((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum || sum != d->checksum) {
         if (!b)
+// DEX cache recovery (disabled)
+//             mg_warn("dvm: %s: it cannot be viewed again (%s at %llu, error %d)", d->name, d->map_path,
+//                     (unsigned long long)d->map_at, err);
+//         else if (((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum)
+//             mg_warn("dvm: %s: it is not the file its classes were found in (%s at %llu: its header says %u bytes, checksum %08x; "
+//                     "registered %u, %08x)", d->name, d->map_path, (unsigned long long)d->map_at,
+//                     (unsigned)mg_dvm_rd32(b + 32), (unsigned)mg_dvm_rd32(b + 8), (unsigned)d->size, (unsigned)d->checksum);
+//         else
+//             mg_warn("dvm: %s: it is damaged (%s at %llu: its %u bytes sum to %08x, its checksum is %08x)", d->name, d->map_path, (unsigned long long)d->map_at, (unsigned)d->size, (unsigned)sum, (unsigned)d->checksum);
+//         if (d->hole_hi) unview_holed(d, bases, sizes);
+//         else if (base) mg_section_unmap(base, mapped);
+//         if (repair && d->cache_apk && mg_dvm_repair_cached_dex(d)) {
+//             mg_info("dvm: %s: replaced invalid DEX cache from APK, checking again", d->name);
+//             return dex_ready_here(d, false);
+//         }
+// End DEX cache recovery
             mg_warn("dvm: %s: it cannot be viewed again (%s at %llu, error %d), and none of its classes can be had", d->name, d->map_path,
                     (unsigned long long)d->map_at, err);
         else if (((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum)

@@ -110,6 +110,37 @@ TextBlock apkStatus(const ApkEntry& entry, double size) {
     return text(entry.report.status(), size, weightMedium(), ready ? p.green : p.orange);
 }
 
+FrameworkElement noticeText(std::string_view message, Color color) {
+#if defined(MEGLER_XBOX)
+    // portalSaid includes this guide only when the local portal could not be reached.
+    // Keep the URL in plain-text messages and as a fallback if XAML cannot load the image.
+    constexpr std::string_view guide = appPackage::loopbackGuide;
+    const auto pos = message.find(guide);
+    if (pos != std::string_view::npos) {
+        auto column = vstack(12);
+        if (pos) add(column, text(message.substr(0, pos), font::bodyMedium, weightNormal(), color));
+        Image qr;
+        qr.Width(225);
+        qr.Height(225);
+        qr.HorizontalAlignment(HorizontalAlignment::Center);
+        Automation::AutomationProperties::SetName(qr, hs(appPackage::loopbackGuide));
+        auto fallback = text(guide, font::bodyMedium, weightNormal(), color);
+        fallback.Visibility(Visibility::Collapsed);
+        qr.ImageFailed([fallback](auto const& sender, auto const&) {
+            sender.template as<Image>().Visibility(Visibility::Collapsed);
+            fallback.Visibility(Visibility::Visible);
+        });
+        qr.Source(Imaging::BitmapImage(winrt::Windows::Foundation::Uri(L"ms-appx:///Assets/Loopback.png")));
+        add(column, qr);
+        add(column, fallback);
+        auto rest = message.substr(pos + guide.size());
+        if (!rest.empty()) add(column, text(rest, font::bodyMedium, weightNormal(), color));
+        return column;
+    }
+#endif
+    return text(message, font::bodyMedium, weightNormal(), color);
+}
+
 Border warningCard(std::string_view message) {
     auto mark = icon(glyphs::warning, 24, palette().orange);
     mark.VerticalAlignment(VerticalAlignment::Top);
@@ -120,7 +151,7 @@ Border warningCard(std::string_view message) {
     g.ColumnDefinitions().Append(c0);
     g.ColumnDefinitions().Append(c1);
     g.Children().Append(mark);
-    auto words = text(message, font::bodyMedium, weightNormal(), palette().onSurface);
+    auto words = noticeText(message, palette().onSurface);
     words.Margin(ThicknessHelper::FromLengths(16, 2, 0, 0));
     Grid::SetColumn(words, 1);
     g.Children().Append(words);

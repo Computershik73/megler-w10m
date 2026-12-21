@@ -1807,7 +1807,7 @@ std::string portalHelp() {
     } catch (hresult_error const&) {
         family = "Megler_7p434m16tbgc6";
     }
-    return i18n::t("portal.xbox.help", {{"family", family}});
+    return i18n::t("portal.xbox.help", {{"family", family}, {"guide", loopbackGuide}});
 }
 #endif
 

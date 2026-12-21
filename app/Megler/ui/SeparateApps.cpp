@@ -768,9 +768,46 @@ void run(Job& job, int number, int total) {
     }
 }
 
+void finishListWaiters() {
+    std::vector<std::function<void()>> waiters;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        waiters.swap(gListWaiters);
+    }
+    for (auto& then : waiters) then();
+}
+
+#if defined(MEGLER_XBOX)
+// UI thread only. Cancel keeps the manual Sign In action available without
+// prompting again on every Library refresh.
+enum class PortalPrompt { idle, asking, dismissed };
+PortalPrompt gPortalPrompt = PortalPrompt::idle;
+void askPortalSignIn(AppShell& shell);
+
+void cancelPortalSignIn() {
+    // Deliver the failed result before allowing a waiter to open another prompt.
+    finishListWaiters();
+    gPortalPrompt = PortalPrompt::dismissed;
+}
+#endif
+
 /// A listing ended: what waited for it goes on (and, after the first since Megler started, the apps whose code is wanted
 /// compiled ahead of time: compileWanted, on a thread of its own, a few seconds on). UI thread.
-void listAnswered() {
+void listAnswered(AppShell& shell) {
+#if defined(MEGLER_XBOX)
+    if (appPackage::portalWantsSignIn() && !listProblem().empty()) {
+        if (gPortalPrompt == PortalPrompt::asking) return;
+        if (gPortalPrompt == PortalPrompt::idle) {
+            // Keep pending file activations until the authenticated listing returns.
+            askPortalSignIn(shell);
+            return;
+        }
+    } else if (listProblem().empty()) {
+        gPortalPrompt = PortalPrompt::idle;
+    }
+#else
+    (void)shell;
+#endif
     static bool wantedLooked = false;
     if (!wantedLooked && artHere()) {
         wantedLooked = true;
@@ -783,12 +820,7 @@ void listAnswered() {
             }
         }).detach();
     }
-    std::vector<std::function<void()>> waiters;
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        waiters.swap(gListWaiters);
-    }
-    for (auto& then : waiters) then();
+    finishListWaiters();
 }
 
 /// The worker: the jobs one after another, then the list again. UI thread.
@@ -871,7 +903,7 @@ void startWorker(AppShell& shell) {
                 gWorkingLine.clear();
                 gGeneration++;
             }
-            listAnswered();
+            listAnswered(*shellPointer);
             // Asked for while the last was going on.
             startWorker(*shellPointer);
         });
@@ -1034,12 +1066,17 @@ void askPlace(AppShell& shell) {
 } // namespace
 
 void refresh(AppShell& shell) {
+#if defined(MEGLER_XBOX)
+    if (gPortalPrompt == PortalPrompt::asking) return;
+#endif
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gListing || gWorking) return;
         gListing = true;
     }
-    shell.runInBackground([] { listInstalled(); }, [] { listAnswered(); });
+    shell.runInBackground([] { listInstalled(); }, [weak = shell.weak_from_this()] {
+        if (auto self = weak.lock()) listAnswered(*self);
+    });
 }
 
 void askList(AppShell& shell, std::function<void()> then) {
@@ -1075,6 +1112,8 @@ Status status(const std::string& androidPackage) {
 namespace {
 
 void askPortalSignIn(AppShell& shell) {
+    if (gPortalPrompt == PortalPrompt::asking) return;
+    gPortalPrompt = PortalPrompt::asking;
     /*
      * The user name and password of the console's Device Portal (Dev Home, Remote access settings, where its authentication
      * is on), one field at a time: a dialog has one. Kept in Windows's credential locker (shell/DevicePortal.h), forgotten
@@ -1088,9 +1127,9 @@ void askPortalSignIn(AppShell& shell) {
     name.fieldPlaceholder = t("portal.xbox.userName");
     name.buttons = {t("common.cancel"), t("common.next")};
     std::weak_ptr<AppShell> weak = shell.weak_from_this();
-    shell.dialog(std::move(name), [weak](int button, std::string user) {
+    shell.dialogWhenFree(std::move(name), [weak](int button, std::string user) {
         auto self = weak.lock();
-        if (!self || button != 1 || user.empty()) return;
+        if (!self || button != 1 || user.empty()) return cancelPortalSignIn();
         AppShell::DialogSpec password;
         password.title = t("portal.xbox.title");
         password.message = t("portal.xbox.password", {{"user", user}});
@@ -1098,11 +1137,12 @@ void askPortalSignIn(AppShell& shell) {
         password.secret = true;
         password.fieldPlaceholder = t("portal.xbox.passwordField");
         password.buttons = {t("common.cancel"), t("portal.xbox.signIn")};
-        self->dialog(std::move(password), [weak, user](int button, std::string word) {
+        self->dialogWhenFree(std::move(password), [weak, user](int button, std::string word) {
             auto self = weak.lock();
-            if (!self || button != 1) return;
+            if (!self || button != 1 || word.empty()) return cancelPortalSignIn();
             devicePortal::saveCredentials({user, word});
-            shellLog::write("separate apps: the Xbox's Device Portal's user name and password given, for " + user);
+            gPortalPrompt = PortalPrompt::idle;
+            shellLog::write("separate apps: retrying the Xbox Device Portal listing with credentials");
             refresh(*self);
         });
     });
@@ -1140,6 +1180,13 @@ bool requireList(AppShell& shell, std::function<void()> retry) {
         });
         return false;
     }
+#if defined(MEGLER_XBOX)
+    // Do not race the sign-in dialog with another unauthenticated request.
+    if (state == List::unavailable && appPackage::portalWantsSignIn()) {
+        askPortalSignIn(shell);
+        return false;
+    }
+#endif
     refresh(shell);  // asked again, for the next try
     if (state == List::unknown) {
         shell.alert(t("separate.listing.title"), t("separate.listing"));
@@ -1148,13 +1195,6 @@ bool requireList(AppShell& shell, std::function<void()> retry) {
     const std::string why = listProblem();
     shellLog::write("separate apps: nothing installed while no list of the installed apps can be had: " + why);
 #if defined(MEGLER_XBOX)
-    // The Xbox's Device Portal, which lists, installs and uninstalls the apps' packages on a console: its user name and
-    // password asked for where it wants them, else what it said and the way to it (appPackage::portalHelp, in `why` where
-    // it was not reached at all).
-    if (appPackage::portalWantsSignIn()) {
-        askPortalSignIn(shell);
-        return false;
-    }
     shell.alert(t("portal.xbox.title"), t("portal.xbox.noList", {{"why", why}}));
 #else
     /*

@@ -117,6 +117,45 @@ static MG_HOSTCB void remove_older(const char *name, bool is_dir, void *user)
     free(path);
 }
 
+// DEX cache recovery (disabled)
+// /* Verify the bytes written to disk, not only the stream produced by inflate.
+//  * Keep the old entry until its replacement is complete. */
+// static bool publish_dex(const mg_zip *z, const mg_zip_entry *e, const char *path)
+// {
+//     char why[160] = { 0 };
+//     char *tmp = mg_sprintf("%s.%u.part", path, (unsigned)mg_thread_self_id());
+//     u32 crc;
+//     u64 size;
+//     int err = 0;
+//     bool ok = mg_zip_extract_synced(z, e, tmp, why, sizeof(why));
+//     if (ok && (!mg_zip_file_crc(tmp, &crc, &size) || size != e->usize || crc != e->crc)) {
+//         mg_strlcpy(why, "temporary file failed size or CRC check", sizeof(why));
+//         ok = false;
+//     }
+//     if (ok) ok = mg_path_rename(tmp, path, &err);
+//     if (!ok) {
+//         mg_warn("dvm: cannot publish %s: %s (error %d)", path, why[0] ? why : "rename failed", err);
+//         mg_path_remove(tmp, NULL);
+//     }
+//     free(tmp);
+//     return ok;
+// }
+//
+// bool mg_dvm_repair_cached_dex(const mg_dvm_dex *d)
+// {
+//     mg_zip z;
+//     const mg_zip_entry *e;
+//     char why[160] = { 0 };
+//     bool ok;
+//     if (!d->cache_apk || !mg_zip_open(&z, d->cache_apk, why, sizeof(why))) return false;
+//     e = mg_zip_find(&z, d->cache_entry);
+//     /* An APK update must not substitute different bytecode for registered classes. */
+//     ok = e && e->method == 8 && e->crc == d->cache_crc && e->usize == d->map_size && publish_dex(&z, e, d->map_path);
+//     mg_zip_close(&z);
+//     return ok;
+// }
+//
+// End DEX cache recovery
 /*
  * A DEX file the APK deflates: inflated once into a file of its own, <data_dir>/dex/<APK>-<entry>-<its CRC-32>-<its size>,
  * and viewed from there, as one the APK stores as it is (view_of): the file's pages, not the process's memory. Android keeps
@@ -126,6 +165,13 @@ static MG_HOSTCB void remove_older(const char *name, bool is_dir, void *user)
  * update of Megler made another copy (four of Facebook's, of Play Store's 58 MB each). NULL where there is no data folder or
  * the file cannot be made or viewed: then it is read into memory, as before. `*made` says whether it was made now.
  */
+// DEX cache recovery (disabled)
+// static u8 *cached_view_of(const mg_zip *z, const mg_zip_entry *e, const char *apk_base, const char *entry, size_t *size,
+//                           bool *made, dex_view *v)
+// {
+//     const char *root = megler_data_dir();
+//     char *dir, *name, *path;
+// End DEX cache recovery
 static u8 *cached_view_of(const mg_zip *z, const mg_zip_entry *e, const char *apk, const char *apk_base, const char *entry, size_t *size,
                           bool *made, dex_view *v)
 {
@@ -137,6 +183,9 @@ static u8 *cached_view_of(const mg_zip *z, const mg_zip_entry *e, const char *ap
     mg_file *f;
     u8 *p = NULL;
     int err = 0;
+// DEX cache recovery (disabled)
+//     *made = false;
+// End DEX cache recovery
     (void)apk;
     *made = false;
     why[0] = 0;
@@ -149,6 +198,16 @@ static u8 *cached_view_of(const mg_zip *z, const mg_zip_entry *e, const char *ap
     o.entry = entry;
     o.keep = name;
     if (!mg_path_stat(path, &st, &err) || st.size != e->usize) {
+// DEX cache recovery (disabled)
+//         mg_path_mkdirs(dir);
+//         if (!publish_dex(z, e, path)) {
+//             free(path);
+//             free(name);
+//             free(dir);
+//             return NULL;
+//         }
+//         *made = true;
+// End DEX cache recovery
         tmp = mg_sprintf("%s.%u.part", path, (unsigned)mg_thread_self_id());
         mg_path_mkdirs(dir);
         if (mg_zip_extract(z, e, tmp, NULL, NULL, why, sizeof(why)) && mg_path_rename(tmp, path, &err)) {
@@ -305,6 +364,9 @@ static int add_apk_here(const char *path, int scope)
         view = !data && (data = view_of(&z, e, path, &size, &v)) != NULL;
         if (!data) {
             bool made = false;
+// DEX cache recovery (disabled)
+//             view = (data = cached_view_of(&z, e, base, name, &size, &made, &v)) != NULL;
+// End DEX cache recovery
             view = (data = cached_view_of(&z, e, path, base, name, &size, &made, &v)) != NULL;
             if (view) {
                 kept++;
@@ -339,6 +401,10 @@ static int add_apk_here(const char *path, int scope)
             }
             free(names_file);
             free(names_dir);
+// DEX cache recovery (disabled)
+//             lazy = mg_dvm_add_dex_lazy(data, size, label, scope, v.path, v.at, names, names_size,
+//                                        e->method == 8 ? path : NULL, name, e->crc);
+// End DEX cache recovery
             lazy = mg_dvm_add_dex_lazy(data, size, label, scope, v.path, v.at, names, names_size);
             if (!lazy && names) mg_dvm_meta_free_kind(names, names_size, DVM_META_POOL);
             mg_section_unmap(v.base, v.mapped);

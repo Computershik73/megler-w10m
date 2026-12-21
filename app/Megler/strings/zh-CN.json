@@ -1058,7 +1058,7 @@
   "selfUpdate.openFromPictures": "请在{opener}中打开 Pictures\\Megler 中的 {file}。",
   "selfUpdate.downloadAndOpen": "请从 GitHub 上 Megler 的发布页面下载 {file}，然后在{opener}中打开它。",
   "selfUpdate.notWhole": "Megler {version} 未安装：Pictures\\Megler\\{file} 不完整——仍在复制中，或在传输过程中被截断。等它完整之后，请重新打开 Megler。",
-  "portal.xbox.help": "Megler 通过主机自己的 Device Portal 在 Xbox 上安装其应用。请在 Dev Home 中开启它（Remote access settings：Enable Xbox Device Portal）。只有在获得指示后，Windows 才允许应用访问主机自己的地址：请从同一网络中的电脑打开到主机的 SSH 会话（用户 DevToolsUser，密码为 Dev Home 显示的 Visual Studio PIN），然后运行 CheckNetIsolation.exe LoopbackExempt -a -n={family}——每次启动主机后都需要重新运行。",
+  "portal.xbox.help": "在 Dev Home 的 Remote access settings 中启用 Xbox Device Portal。扫描二维码，查看如何使用安卓版 Xbox SSH Companion 为 Megler 启用本地访问（环回）。\n{guide}\n在同一网络下，在应用中输入 Xbox 的 IP 地址和 Dev Home 中的 Visual Studio PIN。每次重启主机后都要重复此操作。也可以用 DevToolsUser 通过 SSH 执行以下命令\nCheckNetIsolation.exe LoopbackExempt -a -n={family}",
   "placement.fromLibrary": "请打开 Megler，从其「应用库」重新安装该应用：Megler 会重新放入缺少的内容。",
   "placement.rest.phone": "移动应用对此没有任何改变：共享文件夹由 Megler 及其所有应用共用，位于手机内存中，无论应用位于手机内存还是存储卡上。如果仍然如此，请保存 Megler 的日志（在 Megler 中点击「保存所有日志」）并报告此问题。",
   "placement.rest.pc": "移动应用对此没有任何改变：共享文件夹由 Megler 及其所有应用共用，位于用户自己的文件夹中，无论应用位于哪个驱动器。如果仍然如此，请保存 Megler 的日志（在 Megler 中点击「保存所有日志」）并报告此问题。",
