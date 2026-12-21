@@ -11,6 +11,7 @@
 #include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
+#include "run/mg_storage_use.h"
 #include "sqlite/mg_sqlite.h"
 #include "webp/mg_webp.h"
 #include "ndk/mg_egl.h"
@@ -358,6 +359,8 @@ bool mg_compile_only(void)
 void mg_compile_only_done(int result, const char *said)
 {
     if (mg_atomic_xchg(&g_compile_said, 1)) return;
+    /* What the app takes now, its compiled code with it, for Android's Storage page: also of an app never started. */
+    mg_storage_use_now();
     if (!g_compiled) {
         mg_info("art: compiled ahead of time alone (the flag art-compile-only): %s (%d); the process ends", said ? said : "", result);
         exit(result == MEGLER_COMPILE_FAILED ? 1 : 0);
@@ -396,6 +399,24 @@ static bool ask_at_start(const char *folder, const char *package, const char *wh
 
 bool megler_ask_clear_data(const char *package) { return ask_at_start("clear-data", package, "data"); }
 bool megler_ask_clear_cache(const char *package) { return ask_at_start("clear-cache", package, "cache"); }
+
+bool megler_storage_used(const char *package, const char *apk_path, megler_storage_use *use)
+{
+    mg_storage_use u;
+    bool known = g_data_dir[0] && mg_storage_use_read(g_data_dir, megler_storage_dir(), package, apk_path, &u);
+    memset(use, 0, sizeof(*use));
+    if (!known) return false;
+    use->code = u.code;
+    use->data = u.data;
+    use->cache = u.cache;
+    use->measured_ms = u.measured_ms;
+    return true;
+}
+
+bool megler_settle_storage(const char *package, const char *apk_path)
+{
+    return g_data_dir[0] && mg_storage_use_settle(g_data_dir, megler_storage_dir(), package, apk_path, megler_running());
+}
 uint32_t megler_frames(void) { return mg_run_frames(); }
 
 /* The phone, for an app. The time zone is kept where Android's own code looks for it (bionic/mg_bionic.h). */
