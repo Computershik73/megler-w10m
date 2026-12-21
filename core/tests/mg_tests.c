@@ -12932,6 +12932,87 @@ out:
 }
 
 /*
+ * A library's span taken by another allocation in the moment the loader gives it back for its text's views
+ * (ld/mg_ld_text.c, mg_ld_text_make): on Windows 10 Mobile a view goes only where nothing is -- no placeholders, nothing
+ * that takes a place over a reservation as bionic's MAP_FIXED does -- and any thread's mapping may land there meanwhile.
+ * Discord on a Lumia 950 XL (0.1.0.957): libreact_codegen_RNCSlider.so lost its span so and was not loaded, libappmodules.so
+ * was linked without it, and Fabric read its import of RNCSliderProps's VTT, bound to 0, at address 8. Here the tests'
+ * own reservation takes the span (once, then twice in a row): the library is mapped again, at other addresses, and runs,
+ * its code a text of its own. Taken more times than the loader tries, the load fails, and nothing of it is left.
+ */
+static void test_text_span_taken(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/text-taken.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    u32 views0 = mg_views_kb();
+    u64 images0 = mg_ld_image_bytes(), bytes0 = 0, filled0 = 0, shared0 = 0, bytes = 0, filled = 0, shared = 0;
+    int k;
+    say("guest library: libt_text.so's span taken by another allocation as its text's views were to go there");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code, nothing is given back for views)");
+        goto out;
+    }
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    mg_ld_text_totals(&bytes0, &filled0, &shared0);
+    for (k = 0; k < 3; k++) {
+        /* Taken once, twice, and four times: as often as the loader maps a library at most. */
+        const int times = k == 2 ? 4 : k + 1, before = mg_ld_text_test_spans_taken();
+        mg_lib *lib, *libs[4];
+        mg_ld_text_info info;
+        int previous, n, taken;
+        CHECK(mg_ld_add_service_apk(apk, 65));
+        previous = mg_ld_set_scope(65);
+        mg_ld_text_test_take_spans(times);
+        lib = mg_ld_load("libt_text.so");
+        mg_ld_text_test_take_spans(0);
+        mg_ld_set_scope(previous);
+        taken = mg_ld_text_test_spans_taken() - before;
+        if (k < 2) {
+            say("  its span taken %d time%s: %s", taken, taken == 1 ? "" : "s",
+                lib ? "loaded, mapped again at other addresses" : "not loaded");
+            CHECK_INT(taken, times);
+            CHECK(lib && mg_ld_init(lib));
+            if (lib) {
+                CHECK(mg_ld_text_info_of(lib, &info) && !info.shared && info.users == 1);
+                CHECK_INT(text_calls(lib), 0);
+                n = mg_ld_unload_scope(65, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            }
+        } else {
+            say("  its span taken each of the %d times it was mapped: %s", taken, lib ? "loaded" : "not loaded, nothing of it left");
+            CHECK_INT(taken, times);
+            CHECK(lib == NULL);
+            if (lib) {
+                n = mg_ld_unload_scope(65, libs, 4);
+                mg_ld_release_unloaded(libs, n);
+            }
+        }
+        mg_ld_text_test_spans_free();
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    CHECK(mg_ld_image_bytes() == images0);
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
+    mg_path_remove(apk, NULL);
+out:
+    free(file);
+    free(apk);
+    free(path);
+}
+
+/*
  * A library's code patched by another thread while the library is still being linked: listed, and so in /proc/self/maps,
  * from the moment it is mapped, its code guest code only once it is linked (ld/mg_ld.c, mg_ld_wait_linked). Asphalt 9's
  * mod menu (libXaViewMenu.so) reads maps every second from a thread of its own until libAsphalt9.so is there and then
@@ -13794,6 +13875,7 @@ static void test_guest(const char *libdir, const char *scratch)
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
         test_text_gap(libdir, scratch);
+        test_text_span_taken(libdir, scratch);
         test_linking_patch(libdir, scratch);
         test_unpack_in_place(libdir, scratch);
 #if MG_ARCH_ARM32
