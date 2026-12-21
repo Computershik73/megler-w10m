@@ -3339,7 +3339,11 @@ static int g_posix_spawn(int *pid, const char *path, const void *actions, const 
     (void)actions;
     (void)attr;
     e = mg_proc_exec_check(path, "posix_spawn");
-    if (e) return e;
+    if (e) {
+        /* (Its error is its answer: errno as it was, as bionic's leaves it.) */
+        *mg_errno_ptr() = saved;
+        return e;
+    }
     if (actions || attr) mg_note_once("posix_spawn: its file actions and attributes are not applied here");
     child = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "posix_spawn");
     if (child < 0) {
