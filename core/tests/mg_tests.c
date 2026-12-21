@@ -50,6 +50,7 @@
 #include "../include/megler.h"
 #include "../src/jni/mg_jni.h"
 #include "../src/jni/mg_jni_loop.h"
+#include "../src/jni/mg_jni_android.h"
 #include "../src/ld/mg_ld.h"
 #include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_egl.h"
@@ -7911,6 +7912,39 @@ static void check_tone(uint32_t seed, int palette, int tone, uint32_t want)
     for (shift = 0; shift < 32; shift += 8) near = near && abs((int)((got >> shift) & 0xFF) - (int)((want >> shift) & 0xFF)) <= 1;
     if (!near) say("  palette %d at tone %d of #%08X is #%08X, not #%08X", palette, tone, (unsigned)seed, (unsigned)got, (unsigned)want);
     CHECK(near);
+}
+
+/*
+ * A certificate authority of Android's /system/etc/security/cacerts as native code's TrustManagerFactory gives it
+ * (X509TrustManager.getAcceptedIssuers, getEncoded): the DER of the file's PEM, its text around it left out. Unity's TLS
+ * verifies servers against these alone (report #298: none were given, and every HTTPS request failed).
+ */
+static void test_pem(void)
+{
+    static const char pem[] =
+        "Certificate:\n    Subject: C=US, O=Amazon, CN=Amazon Root CA 3\n"
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n"
+        "MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n"
+        "Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n"
+        "A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n"
+        "Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n"
+        "ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n"
+        "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n"
+        "ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n"
+        "BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n"
+        "YyRIHN8wfdVoOw==\n"
+        "-----END CERTIFICATE-----\n"
+        "SHA1-Fingerprint: 0D:44:DD:8C\n";
+    u32 len = 0;
+    u8 *der;
+    say("a certificate authority's PEM file as DER, for native code's TrustManagerFactory");
+    der = mg_jni_pem_certificate(pem, sizeof(pem) - 1, &len);
+    CHECK(der && len == 442);
+    CHECK(der && der[0] == 0x30 && der[1] == 0x82 && der[2] == 0x01 && der[3] == 0xb6);
+    CHECK(der && der[len - 4] == 0x7d && der[len - 3] == 0xd5 && der[len - 2] == 0x68 && der[len - 1] == 0x3b);
+    free(der);
+    CHECK(mg_jni_pem_certificate("no certificate here", 19, &len) == NULL && len == 0);
 }
 
 static void test_palette(void)
@@ -16216,6 +16250,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());
     GROUP("palette", test_palette());
+    GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());

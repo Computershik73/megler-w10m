@@ -393,6 +393,8 @@ struct t_unity_state {
     int current_activity;
     int wm_display;
     int touch_flags;
+    int trust;
+    int locales;
 };
 
 /*
@@ -454,6 +456,10 @@ int mg_tests_unity_run(const char *apk)
         /* MotionEvent's flags and KeyEvent's key codes as Android numbers them (Unity 2021.3 drops a touch whose flags have
            FLAG_WINDOW_IS_OBSCURED, which it reads at the first touch: read as zero, QB took no tap, report #282). */
         CHECK_INT(s->touch_flags, 1);
+        /* TrustManagerFactory's system certificate authorities, as Unity's TLS asks for them, and the configuration's locales
+           (report #298: Our Empire Remake's HTTPS requests all failed, "Curl error 60", and it showed no text). */
+        CHECK_INT(s->trust, 1);
+        CHECK_INT(s->locales, 1);
         /* Firebase's: found, loaded, its JNI_OnLoad run once with the driver's JavaVM, which gives the engine's thread its JNIEnv. */
         CHECK_INT(s->steps_done, 1);
         CHECK_INT(s->found_path, 1);

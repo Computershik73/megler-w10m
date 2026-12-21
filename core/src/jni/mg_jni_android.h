@@ -19,6 +19,8 @@ mg_jobj *mg_jni_android_activity(void);
 /* The objects a driver adds answers to: the default Display, the app's ApplicationInfo. */
 mg_jobj *mg_jni_android_display(void);
 mg_jobj *mg_jni_android_app_info(void);
+/* The first certificate of a PEM text, as DER (malloc'd, *len its size); NULL when the text holds none. */
+u8 *mg_jni_pem_certificate(const char *text, size_t size, u32 *len);
 /* Fills a DisplayMetrics object's fields. */
 void mg_jni_android_fill_metrics(mg_jobj *metrics);
 /* Where the app's native libraries are, as Android would have unpacked them ("/data/app/<package>-1/lib/<isa>"). */
