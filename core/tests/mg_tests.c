@@ -6467,6 +6467,37 @@ static void test_libc_gaps(const char *scratch)
             CHECK(tmpnam_(own) == own && !strncmp(own, "/data/local/tmp/tmp.", 20) && strcmp(own, first) != 0);
         }
     }
+    say("sbrk and brk: bionic's program break, which apps call (Amap's crash reporter)");
+    {
+        typedef void *(*sbrk_fn)(gssize);
+        typedef int (*brk_fn)(void *);
+        typedef int *(*errno_fn)(void);
+        sbrk_fn sbrk_ = (sbrk_fn)mg_bionic_find("sbrk");
+        brk_fn brk_ = (brk_fn)mg_bionic_find("brk");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        CHECK(sbrk_ && brk_ && errno_);
+        if (sbrk_ && brk_ && errno_) {
+            /* The break where it is, moved up by a block that can be written and is zero, moved back, and up again: zero again
+               where it was written; past its span, ENOMEM and (void *)-1, the break where it was. */
+            u8 *start = (u8 *)sbrk_(0), *block, *again;
+            CHECK(start != (u8 *)(mg_addr)-1 && start != NULL);
+            block = (u8 *)sbrk_(10000);
+            CHECK(block == start && (u8 *)sbrk_(0) == start + 10000);
+            if (block == start) {
+                CHECK(block[0] == 0 && block[9999] == 0);
+                memset(block, 0x5a, 10000);
+                CHECK((u8 *)sbrk_(-6000) == start + 10000 && (u8 *)sbrk_(0) == start + 4000);
+                again = (u8 *)sbrk_(6000);
+                CHECK(again == start + 4000 && block[3999] == 0x5a && block[4000] == 0 && block[9999] == 0);
+                *errno_() = 0;
+                CHECK(sbrk_((gssize)1 << 30) == (void *)(mg_addr)-1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 10000);
+                CHECK(brk_(start + 20000) == 0 && (u8 *)sbrk_(0) == start + 20000 && start[19999] == 0);
+                *errno_() = 0;
+                CHECK(brk_(start - 1) == -1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 20000);
+                CHECK(brk_(start) == 0 && (u8 *)sbrk_(0) == start);
+            }
+        }
+    }
 }
 
 /*

@@ -5113,6 +5113,81 @@ static int g_mincore(void *addr, size_t len, u8 *vec)
     return 0;
 }
 
+/*
+ * The program break, bionic's brk and sbrk: a span of address space of its own, reserved at the first call (mmap with no
+ * access, as for any reservation here) and committed as the break moves up, zero where it moves over memory it held
+ * before (as Linux gives fresh pages there); a break past the span, or below where it began, is refused with ENOMEM, as
+ * Linux's brk stops at the next mapping. Neither was there: Amap's crash reporter (libdumpcrash.so) takes its memory with
+ * sbrk, got nothing ("guest code called sbrk, which nothing provides"), and its start ended on a write at address 4
+ * (report #211). (The system call brk itself stays as it was, the break of none: mg_libc_misc.c, for Go's runtime.)
+ */
+#define BRK_SPAN ((mg_addr)32 << 20)
+static mg_lock g_brk_lock = MG_LOCK_INIT;
+static mg_addr g_brk_base, g_brk_cur, g_brk_top;
+
+/* Under g_brk_lock: the span reserved, once; false (ENOMEM) where it cannot be. */
+static bool brk_reserve(mg_addr caller)
+{
+    void *p;
+    if (g_brk_base) return true;
+    p = g_mmap_common(NULL, (size_t)BRK_SPAN, 0, 0x02 | G_MAP_ANONYMOUS, -1, 0, caller);
+    if (p == G_MAP_FAILED) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    g_brk_base = g_brk_cur = g_brk_top = (mg_addr)p;
+    mg_info("brk: the program break begins at %p, with %u MB of address space to grow into", p, (unsigned)(BRK_SPAN >> 20));
+    return true;
+}
+
+/* Under g_brk_lock, the span reserved: the break moved to `to`; false (ENOMEM) where it cannot be. */
+static bool brk_move(mg_addr to)
+{
+    if (to < g_brk_base || to > g_brk_base + BRK_SPAN) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    if (to > g_brk_top) {
+        mg_addr top = MG_ALIGN_UP(to, MG_PAGE);
+        if (g_mprotect((void *)g_brk_top, (size_t)(top - g_brk_top), G_PROT_READ | G_PROT_WRITE) != 0) {
+            mg_set_errno(GE_NOMEM);
+            return false;
+        }
+        if (g_brk_cur < g_brk_top) memset((void *)g_brk_cur, 0, (size_t)(g_brk_top - g_brk_cur));
+        g_brk_top = top;
+    } else if (to > g_brk_cur) {
+        memset((void *)g_brk_cur, 0, (size_t)(to - g_brk_cur));
+    }
+    g_brk_cur = to;
+    return true;
+}
+
+static int g_brk(void *end)
+{
+    bool ok;
+    mg_lock_acquire(&g_brk_lock);
+    ok = brk_reserve((mg_addr)CALLER()) && brk_move((mg_addr)end);
+    mg_lock_release(&g_brk_lock);
+    return ok ? 0 : -1;
+}
+
+/* The break before the move; (void *)-1 and ENOMEM where it cannot move. sbrk(0) says where it is. */
+static void *g_sbrk(gssize increment)
+{
+    mg_addr was;
+    bool ok;
+    mg_lock_acquire(&g_brk_lock);
+    ok = brk_reserve((mg_addr)CALLER());
+    was = g_brk_cur;
+    if (ok && increment) {
+        mg_addr to = was + (mg_addr)increment;
+        ok = increment > 0 ? to > was && brk_move(to) : to < was && brk_move(to);
+        if (!ok) mg_set_errno(GE_NOMEM);
+    }
+    mg_lock_release(&g_brk_lock);
+    return ok ? (void *)was : G_MAP_FAILED;
+}
+
 const mg_sym mg_tab_mem[] = {
     MG_WRAP("malloc", mg_g_malloc),
     MG_WRAP("calloc", mg_g_calloc),
@@ -5148,5 +5223,6 @@ const mg_sym mg_tab_mem[] = {
     MG_WRAP("munlock", g_mlock),
     MG_WRAP("msync", g_msync),
     MG_WRAP("mincore", g_mincore),
+    MG_WRAP("brk", g_brk), MG_WRAP("sbrk", g_sbrk),
     MG_END
 };
