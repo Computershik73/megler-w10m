@@ -227,6 +227,32 @@ public final class Processes {
     }
 
     /**
+     * An exception nothing caught on the main thread (android.os.Looper.loop), which runs every process's messages here: when
+     * the code that threw is that of another of the app's processes, one with a pid of its own (Native.thrownInService,
+     * ownPid) and no activity -- a process of services, receivers or providers alone, whose main thread on Android is its own
+     * --, that process ends alone (endForUncaught), as Android ends a process whose main thread throws, and true: the main
+     * thread goes on with the rest. exteraGram's ":widgets" process posts its Crashlytics start to its main thread, where
+     * FirebaseApp has never been made (its FirebaseInitProvider is the app's process's): the IllegalStateException ended the
+     * whole app at its start (report #240). False for anything else, which ends the app as before: an exception of the app's
+     * own process, or of a process with activities, whose window would stay on the screen with its process gone.
+     */
+    public static boolean endForMainThread(Throwable t) {
+        int scope;
+        try {
+            scope = Native.thrownInService(t);
+        } catch (Throwable e) {
+            return false;
+        }
+        if (scope == 0 || !ownPid(scope)) return false;
+        Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
+        if (s == null || s.dead) return false;
+        for (Manifest.Component a : Manifest.activities)
+            if (s.name.equals(Manifest.processOf(a))) return false;
+        android.util.Log.e("Megler", threadsOf(scope) + " code on the main thread ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", t);
+        return endForUncaught(scope, "main");
+    }
+
+    /**
      * While it is open, the thread's context class loader is that of the process whose code (of class loader `code`) runs on
      * it, when that is another of the app's processes: on Android each process's main thread has its own loader there, and the
      * threads its code starts take it from the thread that starts them. The main thread here is the app's own scope's, so a

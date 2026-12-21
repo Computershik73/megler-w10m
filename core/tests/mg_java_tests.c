@@ -8176,6 +8176,11 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /* The next one's message on the main thread throws: that process ends alone, as on Android its own main thread's would
+       end it (exteraGram's ":widgets", report #240), its client hears so, and the app goes on. */
+    CHECK(wait_line("code on the main thread ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", 0, 60) >= 0);
+    CHECK(wait_line("ends: its thread main ended with an uncaught exception", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-thrower disconnected", 0, 60) >= 0);
     /*
      * A thread of the next one's native code runs an undefined instruction, as Chromium's IMMEDIATE_CRASH ends a WebView
      * renderer out of memory, and one of the next's calls abort(): each process ends alone, as the kernel's signal ends it on
@@ -8204,7 +8209,7 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-six end: "1" and "0", which held all that, "0" again, the chain's, the thrower and the two crashers, which held nothing.) */
+        /* (Twenty-seven end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the two crashers, which held nothing.) */
         for (k = 0; k < 32 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
