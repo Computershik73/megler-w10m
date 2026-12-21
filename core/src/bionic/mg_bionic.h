@@ -262,6 +262,8 @@ typedef struct mg_gthread {
     volatile i32 park, parked, waiting;
     /* Stopped with the rest of the process's threads, for a tracer or SIGSTOP, where it looked (mg_proc.c). */
     volatile i32 proc_stopped;
+    /* Its end begun (mg_signals_thread_gone, under the signals' pump's lock): no signal's pump or kick reaches it any more. */
+    volatile i32 sig_gone;
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */

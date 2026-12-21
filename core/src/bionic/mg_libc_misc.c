@@ -2603,6 +2603,11 @@ static void sigpump_add(mg_gthread *t)
 {
     int i;
     mg_lock_acquire(&G_SIGPUMP.lock);
+    /* (A thread whose end has begun is never put back: its record may be freed, its host thread gone, once it is out.) */
+    if (t->sig_gone) {
+        mg_lock_release(&G_SIGPUMP.lock);
+        return;
+    }
     for (i = 0; i < G_SIGPUMP.count && G_SIGPUMP.threads[i] != t; i++) { }
     if (i == G_SIGPUMP.count && G_SIGPUMP.count < (int)MG_COUNT(G_SIGPUMP.threads)) G_SIGPUMP.threads[G_SIGPUMP.count++] = t;
     if (!G_SIGPUMP.thread) {
@@ -2620,7 +2625,14 @@ void mg_signals_kick(mg_gthread *t)
 {
     if (!t || t == mg_gthread_self()) return;
     sigpump_add(t);
-    sig_kick(t);
+    /*
+     * (Under the pump's lock, as the pump kicks: a thread whose end has begun is left alone. A stop kicks every thread of
+     * the process, and one in the middle of its end -- its host thread about to leave, its record about to be freed if
+     * it was detached -- could be put back in the pump after mg_signals_thread_gone and kicked after it had gone.)
+     */
+    mg_lock_acquire(&G_SIGPUMP.lock);
+    if (!t->sig_gone) sig_kick(t);
+    mg_lock_release(&G_SIGPUMP.lock);
 }
 
 /* In a fork's child: the pump's thread is the parent's and not here; one is started again when a signal needs it. */
@@ -2825,6 +2837,7 @@ void mg_signals_thread_gone(mg_gthread *t)
 {
     int i;
     mg_lock_acquire(&G_SIGPUMP.lock);
+    mg_atomic_xchg(&t->sig_gone, 1);
     for (i = 0; i < G_SIGPUMP.count; i++)
         if (G_SIGPUMP.threads[i] == t) G_SIGPUMP.threads[i--] = G_SIGPUMP.threads[--G_SIGPUMP.count];
     mg_lock_release(&G_SIGPUMP.lock);
