@@ -38,6 +38,7 @@
 #endif
 
 #include "../src/arm/mg_kuser.h"
+#include "../src/artvm/mg_aot.h"
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
@@ -4592,6 +4593,59 @@ static void test_mmap_zero_lazy(const char *scratch)
 out:
     free(data);
     free(path);
+}
+
+/*
+ * The compile process's census (artvm/mg_aot.c): its line for Spotify's compile at its peak, with the host's commit -- as
+ * Windows says it, the sections' part and not -- and without (the layer's own count), and as it is here.
+ */
+static void test_aot_census(void)
+{
+    const u64 mb = (u64)1 << 20;
+    char line[1400];
+    mg_aot_census c;
+    say("aot: the compile's census and its line");
+    memset(&c, 0, sizeof(c));
+    c.seconds = 12.34;
+    c.commit_said = true;
+    c.commit_private = 300 * mb;
+    c.commit_shared = 2 * mb;
+    c.peak_said = true;
+    c.commit_peak = 574 * mb;
+    c.limit = 70 * mb;
+    c.anon = 200 * mb;
+    c.copies = 88 * mb;
+    c.zero_mapped = 560 * mb;
+    c.zero_touched = 90 * mb;
+    c.views_files = 120 * mb;
+    c.views_shm = 1 * mb;
+    c.shared_views = 3;
+    c.malloc_bytes = 40 * mb;
+    snprintf(c.largest, sizeof(c.largest), "dalvik-main space 66 MB (anonymous, libart.so, 1)");
+    mg_aot_census_say(line, sizeof(line), "of com.spotify.music at its peak", &c);
+    CHECK(strstr(line, "the compile's memory of com.spotify.music at its peak, 12.3 s in: committed 300 MB of the process's own and 2 MB of the "
+                       "sections it made (at most 574 MB of its own so far), of the 70 MB Windows allows the app now; ") == line);
+    CHECK(strstr(line, "; the app's mappings 200 MB anonymous and 88 MB copies of files, malloc 40 MB; ART's spaces mapped as zero so far 560 MB, 90 MB "
+                       "of them touched; ") != NULL);
+    CHECK(strstr(line, "; views, not committed: of files 120 MB (3 writable ones made so far), of shared memory 1 MB; the largest mappings: "
+                       "dalvik-main space 66 MB (anonymous, libart.so, 1)") != NULL);
+    CHECK(mg_aot_census_figure(&c) == 302 * mb);
+    c.commit_shared = (u64)-1;
+    CHECK(mg_aot_census_figure(&c) == 300 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its end", &c);
+    CHECK(strstr(line, ", 12.3 s in: committed 300 MB of the process's own (at most 574 MB of its own so far), of the 70 MB") != NULL);
+    c.commit_said = c.peak_said = false;
+    c.limit = 0;
+    c.largest[0] = 0;
+    CHECK(mg_aot_census_figure(&c) == 328 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its start", &c);
+    CHECK(strstr(line, "the compile's memory of x at its start, 12.3 s in: 328 MB as the layer counts it (the host says no commit); the app's mappings") == line);
+    CHECK(strstr(line, "the largest") == NULL && strstr(line, "Windows allows") == NULL);
+    /* And as it is here. */
+    mg_aot_census_take(&c, true);
+    mg_aot_census_say(line, sizeof(line), "of the tests now", &c);
+    CHECK(strstr(line, "the compile's memory of the tests now, 0.0 s in: ") == line && strstr(line, "; the app's mappings ") != NULL);
+    say("  %s", line);
 }
 
 /*
@@ -15767,6 +15821,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
+    GROUP("aot_census", test_aot_census());
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));

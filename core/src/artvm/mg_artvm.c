@@ -17,6 +17,7 @@
 #include "../ld/mg_ld.h"
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
+#include "mg_aot.h"
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -2559,6 +2560,8 @@ stamped:
                     !profile_guest && dex_bytes >= VERY_LARGE_DEX ? ", very large: only verified" : "");
         }
         mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
+        /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
+        mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
         rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact);
         if (profile_host) mg_path_remove(profile_host, NULL);
@@ -2644,6 +2647,7 @@ stamped:
         }
         free(on_loader);
     }
+    mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
     mg_mmap_hold_for_art_again();
 out:
@@ -2829,6 +2833,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
+    mg_aot_watch_begin("Google Play services");
     tried++;
     if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
                     NULL, NULL, filter, boot_option, locations_option, false) == 0)
@@ -2878,6 +2883,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         if (n_said < said_size) snprintf(said + n_said, said_size - n_said, "; Google Play services: %d of %d APKs", made, tried);
         free(line);
     }
+    mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
     mg_mmap_hold_for_art_again();
 out:

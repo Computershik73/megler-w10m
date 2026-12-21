@@ -245,6 +245,12 @@ MG_HOSTAPI u64 mg_mem_page_faults(void);
  * (POSIX, which overcommits). Windows 10 Mobile has no pagefile: what the app may commit is what it may use.
  */
 MG_HOSTAPI bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes);
+/*
+ * The most the process's private commit has been since it began, as Windows keeps it (PeakPagefileUsage): what a
+ * sampler a tenth of a second apart misses -- ART's 512 MB main space in dex2oat was committed and given back within
+ * 0.1 s (Spotify's compile, 0.1.0.952). False where there is none to say (POSIX).
+ */
+MG_HOSTAPI bool mg_mem_commit_peak(u64 *peak_bytes);
 
 /* Copy a bottom-up, packed RGBA8 or BGRA8 frame to disjoint top-down BGRA8 storage with opaque alpha. */
 MG_HOSTAPI void mg_host_frame_bgra(u8 *out, const u8 *source, int width, int height, bool source_bgra);

@@ -1159,6 +1159,23 @@ bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
     return false;
 }
 
+bool mg_mem_commit_peak(u64 *peak_bytes)
+{
+    struct {
+        SIZE_T peak_virtual, virtual_size;
+        ULONG page_faults;
+        SIZE_T peak_working_set, working_set, quota_peak_paged, quota_paged, quota_peak_nonpaged, quota_nonpaged, pagefile, peak_pagefile;
+    } vm;
+    if (!g_query_process_tried) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_query_process = ntdll ? (query_process_fn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess") : NULL;
+        g_query_process_tried = 1;
+    }
+    if (!g_query_process || g_query_process(GetCurrentProcess(), 3, &vm, (ULONG)sizeof(vm), NULL) < 0) return false;
+    *peak_bytes = vm.peak_pagefile;
+    return true;
+}
+
 /* --------------------------------------------------------------- threads */
 
 struct mg_thread {

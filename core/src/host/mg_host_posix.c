@@ -1240,6 +1240,12 @@ bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
     return false;
 }
 
+bool mg_mem_commit_peak(u64 *peak_bytes)
+{
+    (void)peak_bytes;
+    return false;
+}
+
 u64 mg_mem_page_faults(void)
 {
     struct rusage u;
