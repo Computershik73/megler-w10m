@@ -584,7 +584,7 @@ if [ "$MODE" = arm ]; then
       # Copies of an app's process made by its native code while its Java side runs (mg_java_tests.c: run_forks).
       if [ -f "$ROOT/build/guest/java/forks.apk" ]; then
         job forks "java" "an app that forks"
-        note "the Java test app forks (build/guest/java/forks.apk), through megler_run: copies of the app's process"
+        note "the Java test app forks (build/guest/java/forks.apk), through megler_run: copies of its process, made by its native code"
         step "rm -rf $WB/java-data-forks"
         java_run forks forks - 0 480x800@160
       fi
