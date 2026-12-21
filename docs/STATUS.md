@@ -927,6 +927,25 @@ this was tried; sound through `AudioTrack` and decoders through `MediaCodec` are
 something Windows decodes (WebM/VP8, Ogg), and the listeners the engine registers
 (display, input devices, system UI) are never called.
 
+**Compatibility reports of 2026-12-21 (agent rgames).** Three things a game met:
+- Unity 2021.3 reads `MotionEvent.FLAG_WINDOW_IS_OBSCURED` at the first touch to drop
+  the touches of a covered window. The Unity driver's stand-in had no value for it, and
+  QB (de.goebel.QBpaid, report #282) took no tap. MotionEvent's flags and KeyEvent's key
+  codes are Android's numbers now (`mg_jni_android.c`).
+- Unity's TLS verifies servers only against what a `TrustManagerFactory`'s
+  `X509TrustManager.getAcceptedIssuers` gives. The driver gave nothing and every HTTPS
+  request failed ("Curl error 60 ... UnityTls error code: 7"; Our Empire Remake, #298,
+  fetched its texts so). The accepted issuers are now Android's own CA files,
+  `etc/security/cacerts` of the run's Android root (a native engine has no /system
+  mounted). `Configuration.getLocales` is the phone's locale.
+- Unity 4 and 5 on NativeActivity, run by the Java driver (prime31's
+  `UnityPlayerNativeActivity`, ForwardNativeEventsToDalvik), hand each touch the engine
+  read back to `getWindow().getDecorView().dispatchTouchEvent`. `megler.DecorView` put
+  that back into the NativeActivity's input queue, so each touch went round for ever and
+  CLARC (#280, #283) froze after a few steps. The window's own input now goes into the
+  queue in `megler.ViewRoot`, where ViewRootImpl's input stages put it. An event the app
+  hands the decor goes to the activity and its views (the natives app's `Glue.forward`).
+
 ## Logs
 
 Every package of Megler's, Megler and each app's own package, keeps its log in
