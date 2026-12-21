@@ -371,7 +371,21 @@ static void fork_locks_give(int held)
 /* ------------------------------------------------------------ the log of a copy */
 
 /*
- * A copy on Windows has none of the shell's threads and none of its handles: what it logs goes into the table's ring, and
+ * The table's log, one process at a time. A copy ended (SIGKILL) with the log in its hand never lets go of it, and every
+ * other process of the app would wait for it for ever: after a second -- a line takes microseconds -- it is taken over.
+ */
+static void log_take(void)
+{
+    u64 start = 0;
+    while (mg_atomic_cas(&T->log_lock, 0, 1) != 0) {
+        if (!start) start = mg_time_monotonic_ns();
+        else if (mg_time_monotonic_ns() - start > 1000000000ull) return;
+        mg_thread_yield();
+    }
+}
+
+/*
+ * A copy has none of the shell's threads (and, on Windows, none of its handles): what it logs goes into the table's ring, and
  * the first process's agent writes it to the app's log, each line said as the child's.
  */
 static void child_log_sink(int level, const char *line, void *user)
@@ -382,7 +396,7 @@ static void child_log_sink(int level, const char *line, void *user)
     (void)level;
     if (!T) return;
     h = (size_t)snprintf(head, sizeof(head), "[pid %d] ", (int)g_pid);
-    while (mg_atomic_cas(&T->log_lock, 0, 1) != 0) mg_thread_yield();
+    log_take();
     if (T->log_put - T->log_got + h + n + 1 < sizeof(T->log)) {
         for (i = 0; i < h; i++) T->log[(T->log_put++) % sizeof(T->log)] = head[i];
         for (i = 0; i < n; i++) T->log[(T->log_put++) % sizeof(T->log)] = line[i];
@@ -397,14 +411,14 @@ static void log_drain(void)
     char line[1100];
     size_t n = 0;
     if (!T || g_self != 0 || T->log_put == T->log_got) return;
-    while (mg_atomic_cas(&T->log_lock, 0, 1) != 0) mg_thread_yield();
+    log_take();
     while (T->log_got != T->log_put) {
         char c = T->log[(T->log_got++) % sizeof(T->log)];
         if (c == '\n' || n == sizeof(line) - 1) {
             line[n] = 0;
             mg_atomic_xchg(&T->log_lock, 0);
             mg_info("%s", line);
-            while (mg_atomic_cas(&T->log_lock, 0, 1) != 0) mg_thread_yield();
+            log_take();
             n = 0;
             if (c != '\n') line[n++] = c;
         } else {
@@ -430,6 +444,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     u32 host_id = 0;
     char why[200] = "";
     proc *me, *c;
+    mg_log_sink sink;
+    void *sink_user;
     bool traced_event;
     u64 t0;
     /* The flag no-fork: no copy is made, ENOSYS as before forks were real (to compare). */
@@ -508,7 +524,10 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         g_stopped_threads = 0;
         mg_proc_stop_all = 0;
         T->p[slot].host_id = mg_host_pid();
-        if (MG_HOST_WINDOWS) {
+        /* (A shell's sink is the first process's: it may take a lock of the shell's, held by another thread of the parent's as
+           the copy was made. With no sink a line goes to the console the copy shares, but on Windows, where it has none.) */
+        mg_log_get_sink(&sink, &sink_user);
+        if (MG_HOST_WINDOWS || sink) {
             mg_log_set_host_print(false);
             mg_log_set_sink(child_log_sink, NULL);
         }

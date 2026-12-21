@@ -72,7 +72,7 @@ static mg_lock g_log_lock = MG_LOCK_NAMED("the log's lock");
 /* Who holds g_log_lock (mg_log_holder): the host thread, since when, and the line, in its own frame while it writes it. */
 static mg_holder g_log_hold = MG_HOLDER_INIT;
 
-/* Whether a line goes to the host too (mg_host_print): not in a copy of the process on Windows, which has no console of its own. */
+/* Whether a line goes to the host too (mg_host_print): not in a copy of the process whose lines the first process writes. */
 static volatile bool g_host_print = true;
 void mg_log_set_host_print(bool on) { g_host_print = on; }
 
