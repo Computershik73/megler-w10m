@@ -25,6 +25,9 @@ typedef struct mg_storage_use {
     u64 apk;               /* the APK and its splits; part of code */
     u64 code, data, cache; /* data is without the cache */
     i64 measured_ms;       /* when the app's private files were measured (since 1970); 0: never, and what is above has none of them */
+    u64 private_code, private_data, private_cache;   /* of the three, what is in its private files */
+    u64 shared;            /* and of data and cache, what is in its part of the shared storage */
+    bool elsewhere;        /* its private files are on another volume than the shared storage (a memory card) */
 } mg_storage_use;
 
 /* The sizes of a folder's files, all the way down; 0 where there is none. Links of the shell's are not followed. */

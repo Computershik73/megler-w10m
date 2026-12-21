@@ -160,6 +160,7 @@ static char *record_path(const char *storage_dir, const char *package) { return 
 typedef struct record {
     bool there;
     u64 apk, code, data, cache; /* code, data and cache: the private files alone */
+    u64 volume;                 /* theirs (mg_path_volume); 0: not known */
     i64 time_ms;
     char folder[1024];
 } record;
@@ -214,6 +215,7 @@ static void record_read(const char *storage_dir, const char *package, record *ou
         out->there = true;
         out->time_ms = (i64)time;
         number_of(text, "apk", &out->apk);
+        number_of(text, "volume", &out->volume);
         if (line_of(text, "folder", &folder, &n) && n < sizeof(out->folder)) {
             memcpy(out->folder, folder, n);
             out->folder[n] = 0;
@@ -227,9 +229,10 @@ static bool record_write(const char *data_dir, const char *storage_dir, const ch
 {
     char *path = record_path(storage_dir, package), *part = mg_sprintf("%s.part", path), *dir = mg_sprintf("%s/apps/%s", storage_dir, package);
     /* (data= and cache= with the shared part, as the record always had them.) */
-    char *text = mg_sprintf("data=%llu\r\ncache=%llu\r\ncode=%llu\r\napk=%llu\r\nprivate-code=%llu\r\nprivate-data=%llu\r\nprivate-cache=%llu\r\ntime=%lld\r\nfolder=%s\r\n",
+    char *text = mg_sprintf("data=%llu\r\ncache=%llu\r\ncode=%llu\r\napk=%llu\r\nprivate-code=%llu\r\nprivate-data=%llu\r\nprivate-cache=%llu\r\ntime=%lld\r\nvolume=%llu\r\nfolder=%s\r\n",
                             (unsigned long long)use->data, (unsigned long long)use->cache, (unsigned long long)use->code, (unsigned long long)use->apk,
-                            (unsigned long long)p->code, (unsigned long long)p->data, (unsigned long long)p->cache, (long long)use->measured_ms, data_dir);
+                            (unsigned long long)p->code, (unsigned long long)p->data, (unsigned long long)p->cache, (long long)use->measured_ms,
+                            (unsigned long long)mg_path_volume(data_dir), data_dir);
     int err = 0;
     bool ok;
     mg_path_mkdirs(dir);
@@ -274,6 +277,7 @@ bool mg_storage_use_read(const char *data_dir, const char *storage_dir, const ch
     measure_shared(storage_dir, package, &data, &cache);
     out->data = data;
     out->cache = cache;
+    out->shared = data + cache;
     /* Its private files under this process's own data folder: but not those of a Megler that ran the app before it had a
        package of its own, whose record says another folder. */
     internal = mg_run_internal_dir(data_dir, storage_dir, package);
@@ -282,15 +286,23 @@ bool mg_storage_use_read(const char *data_dir, const char *storage_dir, const ch
     if (here) {
         parts p;
         measure_private(data_dir, storage_dir, package, &p);
-        out->code += p.code;
-        out->data += p.data;
-        out->cache += p.cache;
+        out->private_code = p.code;
+        out->private_data = p.data;
+        out->private_cache = p.cache;
         out->measured_ms = now_ms();
+        r.volume = mg_run_service_package(package) ? 0 : mg_path_volume(data_dir);
     } else if (r.there) {
-        out->code += r.code;
-        out->data += r.data;
-        out->cache += r.cache;
+        out->private_code = r.code;
+        out->private_data = r.data;
+        out->private_cache = r.cache;
         out->measured_ms = r.time_ms;
+    }
+    out->code += out->private_code;
+    out->data += out->private_data;
+    out->cache += out->private_cache;
+    if (r.volume) {
+        const u64 volume = mg_path_volume(storage_dir);
+        out->elsewhere = volume && volume != r.volume;
     }
     return out->apk || out->data || out->cache || out->measured_ms;
 }
@@ -309,6 +321,10 @@ bool mg_storage_use_measure(const char *data_dir, const char *storage_dir, const
     use.code = use.apk + p.code;
     use.data = p.data + data;
     use.cache = p.cache + cache;
+    use.private_code = p.code;
+    use.private_data = p.data;
+    use.private_cache = p.cache;
+    use.shared = data + cache;
     use.measured_ms = now_ms();
     ok = record_write(data_dir, storage_dir, package, &p, &use);
     mg_info("storage: %s takes: code %llu KB (its APK %llu), data %llu KB, cache %llu KB (measured in %llu ms%s)", package,

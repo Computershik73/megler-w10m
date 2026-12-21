@@ -4154,6 +4154,20 @@ bool mg_path_space(const char *path, u64 *total, u64 *available)
     return true;
 }
 
+u64 mg_path_volume(const char *path)
+{
+    struct stat s;
+    int err = 0;
+    if (mg_path_is_foreign(path)) {
+        int fd = foreign_fd(path, MG_O_READ, MG_FOREIGN_ANY, &err), r;
+        if (fd < 0) return 0;
+        r = fstat(fd, &s);
+        close(fd);
+        return r == 0 ? (u64)s.st_dev : 0;
+    }
+    return stat(path, &s) == 0 ? (u64)s.st_dev : 0;
+}
+
 void mg_map_close(mg_map *m)
 {
     if (m->data) munmap((void *)m->data, (size_t)m->size);

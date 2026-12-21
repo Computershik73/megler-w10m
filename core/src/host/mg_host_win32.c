@@ -6495,6 +6495,30 @@ bool mg_path_space(const char *path, u64 *total, u64 *available)
     return true;
 }
 
+u64 mg_path_volume(const char *path)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE h;
+    BOOL ok;
+    int err = 0;
+    if (mg_path_is_foreign(path)) h = foreign_handle(path, MG_O_READ, MG_FOREIGN_ANY, &err);
+    else {
+        CREATEFILE2_EXTENDED_PARAMETERS params;
+        wchar_t *w = wide_path(path);
+        memset(&params, 0, sizeof(params));
+        params.dwSize = sizeof(params);
+        params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+        h = CreateFile2(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &params);
+        free(w);
+        if (h == INVALID_HANDLE_VALUE) h = NULL;
+    }
+    if (!h) return 0;
+    ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    /* (A volume whose number is 0, as some virtual ones have it, is one that cannot be told.) */
+    return ok ? info.dwVolumeSerialNumber : 0;
+}
+
 void mg_map_close(mg_map *m)
 {
     if (m->data) UnmapViewOfFile(m->data);

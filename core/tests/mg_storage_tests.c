@@ -1096,6 +1096,8 @@ static void test_storage_use(const char *base)
     CHECK_INT(u.data, 330000);
     CHECK_INT(u.cache, 3333);
     CHECK(u.measured_ms > 1500000000000ll);
+    CHECK(u.private_code == 7000 && u.private_data == 30000 && u.private_cache == 333 && u.shared == 303000 && !u.elsewhere);
+    CHECK(mg_path_volume(own) == mg_path_volume(shared) && !mg_path_volume("/no/such/folder"));
     CHECK(mg_storage_use_read(own, shared, USE_PKG, apk, &u) && u.code == 62000 && u.data == 330000 && u.cache == 3333);
     CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.code == 62000 && u.data == 330000 && u.cache == 3333 && u.measured_ms > 0);
     CHECK(mg_storage_use_read(other, shared, USE_PKG, NULL, &u) && u.code == 62000 && u.apk == 55000);
