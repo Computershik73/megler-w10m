@@ -6193,7 +6193,9 @@ static int run_data(void)
                                          /* And ParcelFileDescriptor.fromSocket's descriptor (Facebook Lite's early socket). */
                                          "pfd-from-socket",
                                          /* And the device media's sound is routed to, the loudspeaker (Spotify 9.2's player). */
-                                         "audio-route-devices" };
+                                         "audio-route-devices",
+                                         /* And KeyguardManager's lock, which changes nothing (iVMS-4500's live view, report #226). */
+                                         "keyguard-lock" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

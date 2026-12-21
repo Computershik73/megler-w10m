@@ -17971,6 +17971,22 @@ public class Main extends Activity {
             detail = "devices " + devices + " type " + type;
             return type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         });
+        /*
+         * KeyguardManager.newKeyguardLock: a lock whose disableKeyguard and reenableKeyguard change nothing, as on a phone with a
+         * secure lock screen; it was null, and iVMS-4500's live view ended on disableKeyguard() (report #226). And
+         * exitKeyguardSecurely answered at once: the keyguard is not locked. The line "keyguard-lock".
+         */
+        step("keyguard-lock", () -> {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            android.app.KeyguardManager.KeyguardLock lock = km.newKeyguardLock("DataTest");
+            if (lock == null) return false;
+            lock.disableKeyguard();
+            lock.reenableKeyguard();
+            final boolean[] told = new boolean[2];
+            km.exitKeyguardSecurely(success -> { told[0] = true; told[1] = success; });
+            detail = "told " + told[0] + " success " + told[1] + " locked " + km.isKeyguardLocked();
+            return told[0] && told[1] && !km.isKeyguardLocked();
+        });
     }
 
     /*
