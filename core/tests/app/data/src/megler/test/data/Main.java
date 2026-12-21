@@ -17987,6 +17987,39 @@ public class Main extends Activity {
             detail = "told " + told[0] + " success " + told[1] + " locked " + km.isKeyguardLocked();
             return told[0] && told[1] && !km.isKeyguardLocked();
         });
+        /*
+         * YuvImage: an NV21 picture's getters, and compressToJpeg of a part of it -- its rectangle made even at its left, top,
+         * width and height, as Android's -- a JPEG of that part decoded again, its colours JFIF's YCbCr turned to RGB. It was
+         * the generated stub: no bytes and false, and Rostelecom's face check ended on a null bitmap (report #234). The line
+         * "yuv-jpeg". (The tests' graphics stand-in writes its JPEG losslessly; a phone's is near.)
+         */
+        step("yuv-jpeg", () -> {
+            int w = 6, h = 4;
+            byte[] nv21 = new byte[w * h * 3 / 2];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) nv21[y * w + x] = (byte) (x < 2 ? 200 : 50);
+            for (int i = w * h; i < nv21.length; i += 2) { nv21[i] = (byte) 200; nv21[i + 1] = (byte) 80; }     /* V, U */
+            android.graphics.YuvImage img = new android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, w, h, null);
+            boolean got = img.getWidth() == w && img.getHeight() == h && img.getYuvFormat() == android.graphics.ImageFormat.NV21
+                    && img.getYuvData() == nv21 && img.getStrides() != null && img.getStrides().length == 2 && img.getStrides()[0] == w;
+            android.graphics.Rect part = new android.graphics.Rect(1, 1, 6, 4);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean wrote = img.compressToJpeg(part, 95, out);
+            android.graphics.Bitmap b = wrote ? android.graphics.BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size()) : null;
+            int left = b != null ? b.getPixel(0, 0) : 0, right = b != null ? b.getPixel(3, 1) : 0;
+            detail = "getters " + got + " wrote " + wrote + " bytes " + out.size() + " rect " + part + " size " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight())
+                    + " left " + Integer.toHexString(left) + " right " + Integer.toHexString(right);
+            boolean refused = false;
+            try { img.compressToJpeg(new android.graphics.Rect(0, 0, 7, 4), 90, out); } catch (IllegalArgumentException e) { refused = true; }
+            /* Y 200, U 80, V 200: (255, 165, 115); Y 50: (151, 15, 0). */
+            return got && wrote && refused && part.equals(new android.graphics.Rect(0, 0, 4, 2)) && b != null && b.getWidth() == 4 && b.getHeight() == 2
+                    && nearColor(left, 0xffffa573) && nearColor(right, 0xff970f00);
+        });
+    }
+
+    /* Two colours within a JPEG's error of each other, channel by channel. */
+    private static boolean nearColor(int a, int b) {
+        for (int shift = 0; shift < 32; shift += 8) if (Math.abs((a >>> shift & 0xff) - (b >>> shift & 0xff)) > 12) return false;
+        return true;
     }
 
     /*

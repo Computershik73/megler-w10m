@@ -6195,7 +6195,9 @@ static int run_data(void)
                                          /* And the device media's sound is routed to, the loudspeaker (Spotify 9.2's player). */
                                          "audio-route-devices",
                                          /* And KeyguardManager's lock, which changes nothing (iVMS-4500's live view, report #226). */
-                                         "keyguard-lock" };
+                                         "keyguard-lock",
+                                         /* And YuvImage's JPEG of a part of an NV21 picture (Rostelecom's face check, report #234). */
+                                         "yuv-jpeg" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
