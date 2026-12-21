@@ -533,7 +533,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     t0 = mg_time_monotonic_ns();
     r = mg_host_fork(&child, &host_id, why, sizeof(why));
     t0 = mg_time_monotonic_ns() - t0;
-    table_unlock();
+    /* (The parent's to let go of, in the memory the two share: the child's release came later, and took it from whoever had it by then.) */
+    if (r != 0) table_unlock();
     if (r == 0) {
         /* The child. Its lines go to the first process, which gives them to the adb daemon's logcat with its own: the tap
            here would take the ring's lock, which another thread of the parent's may have held (the HP Elite x3, 0.1.0.965:
