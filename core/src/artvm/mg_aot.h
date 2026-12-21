@@ -41,6 +41,34 @@ void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
  */
 void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
 
+/* ------------------------------------------------------------------------------------- the cut-off compiles */
+
+/*
+ * Whether a stamp file's text (compile_app's .megler) says a compile began and never ended: its process ended during it --
+ * ": started", ": started out of sight", ": started out of sight again", or the base compiled and its splits not ("; splits
+ * started"). An unfinished compile of another APK's counts as well.
+ */
+bool mg_aot_stamp_cut(const char *text, size_t n);
+
+/* How heavy the app's compile is: as the app's DEX and profile say (full), quickened only (light), or none any more. */
+typedef enum { MG_AOT_FULL, MG_AOT_LIGHT, MG_AOT_NONE } mg_aot_level;
+
+/* The light compile after this many cut off, and none after this many (two light ones cut off as well). */
+#define MG_AOT_LIGHT_AFTER 2u
+#define MG_AOT_NONE_AFTER 4u
+
+/*
+ * The level for an app whose compiles were cut off `cutoffs` times, by the flags art-aot-full and art-aot-light (`full`,
+ * `light`; full wins); `why` says it, for the log (a literal).
+ */
+mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **why);
+
+/* The app's count of cut-off compiles, kept in the file at `path` (beside its code); 0 where there is none. */
+u32 mg_aot_cutoffs_read(const char *path);
+bool mg_aot_cutoffs_write(const char *path, u32 cutoffs, const char *last);
+/* Whether the last compile cut off was of an APK of `apk_size` bytes (its stamp, "apk <size> ...", said in the file). */
+bool mg_aot_cutoffs_of_apk(const char *path, u64 apk_size);
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 /* The compile process's memory at a moment (mg_aot_census_take). */

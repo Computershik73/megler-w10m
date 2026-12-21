@@ -522,6 +522,11 @@ std::string compileAhead(const std::string& package, bool* cutOff) {
         if (why.empty()) break;
         const bool interrupted = watch.interrupted();
         if (!interrupted && !hidden) break;
+        // Said for the app's next compile (artvm/mg_artvm.c, compile_app): the cut it finds in its stamp was Megler's, not
+        // its process's own end -- Windows ending it, over its memory -- which it counts, and compiles light after two.
+        files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
+        if (!files::write(appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L".suspended", "cut off by Megler's suspension or its going out of sight\r\n"))
+            shellLog::write(format("play service: %s.suspended could not be written (error %lu)", package.c_str(), GetLastError()));
         const std::string how = std::string(interrupted ? "Megler was suspended or its extended execution session taken back" : "Megler was out of sight") +
                                 " during it (" + extendedExecution::duration(watch.totalMs()) + ", " + extendedExecution::duration(watch.awakeMs()) +
                                 " of them running)";

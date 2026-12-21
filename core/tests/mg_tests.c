@@ -4683,6 +4683,50 @@ static void test_aot_plan(void)
 }
 
 /*
+ * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
+ * the flags, and the count kept in its file beside the app's code, with the APK it was for.
+ */
+static void test_aot_cutoffs(const char *scratch)
+{
+    static const char *const cut[] = { "apk 5 dex 1 filter speed: started", "apk 5 dex 1 filter speed-profile profile 2: started out of sight\n",
+                                       "apk 5 dex 1 filter speed: started out of sight again", "apk 5 filter speed: compiled in 3.0 s, 10 KB; splits started" };
+    static const char *const ended[] = { "apk 5 dex 1 filter speed: compiled in 57.5 s\n", "apk 5 filter quicken: dex2oat failed in 2.0 s, run interpreted and by the JIT\n",
+                                         "apk 5 filter quicken: ended unfinished, run interpreted and by the JIT\n",
+                                         "apk 5 filter speed: compiled in 3.0 s, 10 KB; the splits' compile ended unfinished\n" };
+    char *path = mg_sprintf("%s/aot.megler-cuts", scratch);
+    const char *why = NULL;
+    size_t i;
+    say("aot: the compiles cut off by their process's end, counted");
+    /* The stamp: begun and never ended, or ended one way or another. */
+    for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_stamp_cut(cut[i], strlen(cut[i])));
+    for (i = 0; i < MG_COUNT(ended); i++) CHECK(!mg_aot_stamp_cut(ended[i], strlen(ended[i])));
+    CHECK(!mg_aot_stamp_cut(NULL, 0) && !mg_aot_stamp_cut("", 0));
+    /* The level: whole, light after two cut off, none after four; the flags either way, art-aot-full first. */
+    CHECK(mg_aot_level_for(0, false, false, &why) == MG_AOT_FULL && why && !why[0]);
+    CHECK(mg_aot_level_for(1, false, false, &why) == MG_AOT_FULL && strstr(why, "once"));
+    CHECK(mg_aot_level_for(2, false, false, &why) == MG_AOT_LIGHT && strstr(why, "twice"));
+    CHECK(mg_aot_level_for(3, false, false, &why) == MG_AOT_LIGHT);
+    CHECK(mg_aot_level_for(4, false, false, &why) == MG_AOT_NONE && strstr(why, "four times"));
+    CHECK(mg_aot_level_for(9, false, false, &why) == MG_AOT_NONE);
+    CHECK(mg_aot_level_for(9, true, false, &why) == MG_AOT_FULL && !strcmp(why, "the flag art-aot-full"));
+    CHECK(mg_aot_level_for(0, false, true, &why) == MG_AOT_LIGHT && !strcmp(why, "the flag art-aot-light"));
+    CHECK(mg_aot_level_for(3, true, true, &why) == MG_AOT_FULL);
+    /* The count, in its file beside the app's code: none, one, two of an APK, none again (the file gone). */
+    mg_path_remove(path, NULL);
+    CHECK(mg_aot_cutoffs_read(path) == 0 && !mg_aot_cutoffs_of_apk(path, 153798178));
+    CHECK(mg_aot_cutoffs_write(path, 1, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight"));
+    CHECK(mg_aot_cutoffs_read(path) == 1 && mg_aot_cutoffs_of_apk(path, 153798178) && !mg_aot_cutoffs_of_apk(path, 153798177));
+    CHECK(mg_aot_cutoffs_write(path, 2, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight again"));
+    CHECK(mg_aot_cutoffs_read(path) == 2);
+    CHECK(mg_aot_cutoffs_write(path, 0, NULL) && mg_aot_cutoffs_read(path) == 0);
+    {
+        mg_stat st;
+        CHECK(!mg_path_stat(path, &st, NULL));
+    }
+    free(path);
+}
+
+/*
  * The host's own fonts in Android's font list (bionic/mg_libc_io.c, mg_fs_host_fonts; megler_run_config.host_fonts,
  * issue #7): the list the app reads is the root's with a family for each font whose file is there, before its end, the
  * root's own left as it was; a font's file is read where the host has it under a name of the guest's, is not opened for
@@ -15857,6 +15901,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());
+    GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));

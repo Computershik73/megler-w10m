@@ -89,6 +89,91 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap)
                         : "a swap file for its code");
 }
 
+/* ------------------------------------------------------------------------------------- the cut-off compiles */
+
+static bool ends_with(const char *text, size_t n, const char *tail)
+{
+    size_t k = strlen(tail);
+    return n >= k && !memcmp(text + n - k, tail, k);
+}
+
+bool mg_aot_stamp_cut(const char *text, size_t n)
+{
+    if (!text) return false;
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    return ends_with(text, n, ": started") || ends_with(text, n, ": started out of sight") || ends_with(text, n, ": started out of sight again") ||
+           ends_with(text, n, "; splits started");
+}
+
+mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **why)
+{
+    if (full) {
+        *why = "the flag art-aot-full";
+        return MG_AOT_FULL;
+    }
+    if (light) {
+        *why = "the flag art-aot-light";
+        return MG_AOT_LIGHT;
+    }
+    if (cutoffs >= MG_AOT_NONE_AFTER) {
+        *why = "its compiles were cut off by their process's end four times, the last two light ones";
+        return MG_AOT_NONE;
+    }
+    if (cutoffs >= MG_AOT_LIGHT_AFTER) {
+        *why = "its compiles were cut off by their process's end twice";
+        return MG_AOT_LIGHT;
+    }
+    *why = cutoffs ? "its compile was cut off by its process's end once" : "";
+    return MG_AOT_FULL;
+}
+
+u32 mg_aot_cutoffs_read(const char *path)
+{
+    size_t n = 0;
+    char *text = path ? (char *)mg_file_read_all(path, &n) : NULL;
+    unsigned v = 0;
+    char line[32];
+    if (!text) return 0;
+    snprintf(line, sizeof(line), "%.*s", (int)(n < sizeof(line) - 1 ? n : sizeof(line) - 1), text);
+    free(text);
+    return sscanf(line, "cut off %u", &v) == 1 ? (u32)v : 0;
+}
+
+bool mg_aot_cutoffs_write(const char *path, u32 cutoffs, const char *last)
+{
+    char *text;
+    bool ok;
+    if (!path) return false;
+    if (!cutoffs) {
+        mg_stat st;
+        return mg_path_remove(path, NULL) || !mg_path_stat(path, &st, NULL);
+    }
+    text = mg_sprintf("cut off %u\nthe last: %s\n", (unsigned)cutoffs, last ? last : "");
+    ok = mg_file_write_all(path, text, strlen(text));
+    free(text);
+    return ok;
+}
+
+bool mg_aot_cutoffs_of_apk(const char *path, u64 apk_size)
+{
+    size_t n = 0;
+    char *text = path ? (char *)mg_file_read_all(path, &n) : NULL, *z, *at;
+    unsigned long long size = 0;
+    bool same;
+    if (!text) return false;
+    if (!(z = (char *)malloc(n + 1))) {
+        free(text);
+        return false;
+    }
+    memcpy(z, text, n);
+    z[n] = 0;
+    free(text);
+    at = strstr(z, "the last: apk ");
+    same = at && sscanf(at + 14, "%llu", &size) == 1 && (u64)size == apk_size;
+    free(z);
+    return same;
+}
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 void mg_aot_census_take(mg_aot_census *c, bool largest)
