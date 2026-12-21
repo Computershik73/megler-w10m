@@ -864,7 +864,18 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   only where nothing is reserved, and part of a reservation cannot be given back. So
   such a library's addresses are found as one range, given back, and reserved again at
   once in parts -- the island below, the span, the rest -- again elsewhere should
-  another thread take some of it meanwhile. Views of a section that run code may be
+  another thread take some of it meanwhile. The first copy's span is given back once
+  more, for a moment, when its reservation is swapped for the text's views; should
+  another thread's mapping land there then (the app's go to the highest free stretch
+  on a 32-bit host, and a library just mapped at the top is that stretch), the
+  library is mapped again from the start at other addresses, up to four times, and the
+  log says "mapped again at other addresses". That load failed before, and a library
+  that needed it was linked without it: Discord 359.20 on a Lumia 950 XL (0.1.0.957)
+  lost `libreact_codegen_RNCSlider.so` so, and Fabric read `libappmodules.so`'s import
+  of `RNCSliderProps`'s VTT, bound to 0, at address 8. `test_text_span_taken` takes
+  the span in that moment (`mg_ld_text_test_take_spans`); on a device the flags
+  `ld-span-taken` and `ld-span-taken-<library's file name>` do it to that library
+  once. Views of a section that run code may be
   refused in an app container: probed once (`mg_section_code_views`), and where they
   are, every copy stays private, as before. A library placed in the app's own
   reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
