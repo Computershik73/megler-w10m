@@ -33,6 +33,9 @@ struct Hooks {
     /// UI thread: a question for the user, Material's dialog with these buttons (the confirming one last), shown once no
     /// other is up; `done` gets the button pressed, -1 when it was put away unanswered (Back).
     std::function<void(const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> done)> ask;
+    /// UI thread: Megler's page Free Up Space, for an app that runs in Megler itself (from an app's own package, Megler is
+    /// opened on it: the link megler:storage).
+    std::function<void()> freeSpace;
 };
 
 /// UI thread, once: where the app's requests go from now on.

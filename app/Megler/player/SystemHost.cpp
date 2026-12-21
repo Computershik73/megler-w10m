@@ -57,6 +57,12 @@ fire_and_forget openUri(std::wstring uri) {
     }
 }
 
+/// The hooks as they are now, for calling outside the lock.
+Hooks hooks() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return gHooks;
+}
+
 /// A megler: link opened in the package of that family name; `then` gets whether Windows did.
 fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void(bool)> then) {
     bool ok = false;
@@ -73,8 +79,24 @@ fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void
 
 std::wstring escaped(const std::string& s) { return std::wstring(Uri::EscapeComponent(hs(s))); }
 
+/// Megler's page of what can go to make room (ui/FreeSpaceScreen.cpp), in Megler's own package; Windows' storage settings
+/// where that could not be opened.
+void openFreeSpace() {
+    if (!appPackage::isSingleApp()) {
+        if (auto h = hooks(); h.freeSpace) h.freeSpace();
+        return;
+    }
+    openIn(meglerFamilyName(), appPackage::linkScheme() + L":storage", [](bool opened) {
+        if (!opened) onUi([] { openUri(L"ms-settings:storagesense"); });
+    });
+}
+
 void openUrlThunk(void*, const char* uri) {
     const std::wstring u = widen(uri ? uri : "");
+    if (u == L"megler:storage") {
+        onUi([] { openFreeSpace(); });
+        return;
+    }
     onUi([u] { openUri(u); });
 }
 
@@ -108,12 +130,6 @@ void shareTextThunk(void*, const char* text, const char*) {
             shellLog::write(format("system: no share sheet (0x%08X)", unsigned(e.code().value)));
         }
     });
-}
-
-/// The hooks as they are now, for calling outside the lock.
-Hooks hooks() {
-    std::lock_guard<std::mutex> lock(gMutex);
-    return gHooks;
 }
 
 void cannotLaunch(const std::string& why) {

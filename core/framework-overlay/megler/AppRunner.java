@@ -39,7 +39,7 @@
 // on; a caller that asked for a result hears RESULT_CANCELED once it is in front again, as from Android's Settings' Back. They
 // had opened nothing. Android's screens of the phone's lock (SET_NEW_PASSWORD, the security settings, enrolling a fingerprint)
 // open Windows' sign-in options (ms-settings:signinoptions) so, and Android's "free up space"
-// (StorageManager.ACTION_MANAGE_STORAGE) Windows' storage settings (ms-settings:storagesense).
+// (StorageManager.ACTION_MANAGE_STORAGE) Megler's page Free Up Space (megler:storage).
 //
 // And the app's network security configuration is put in place before its Application is made, where Android 9's
 // handleBindApplication does it (android.security.net.config.NetworkSecurityConfigProvider says why): the authorities its
@@ -1037,12 +1037,13 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
-        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Windows' storage
-        // settings, where the phone's space is freed. Android's Settings opens it from Storage's "Free up space" and ended on
-        // the ActivityNotFoundException below (report #278).
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Megler's own page
+        // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
+        // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
+        // space" and ended on the ActivityNotFoundException below (report #278).
         if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
-            android.util.Log.d("Megler", "startActivity " + i + " -> Windows' storage settings (ms-settings:storagesense)");
-            Native.openUrl("ms-settings:storagesense");
+            android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what can be freed (megler:storage)");
+            Native.openUrl("megler:storage");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }

@@ -6289,10 +6289,10 @@ static int run_data(void)
     CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 3);
     CHECK(find_line("cmp=com.android.settings/.password.SetNewPasswordActivity } -> Windows' sign-in options", 0) >= 0);
     CHECK(find_line("java: the app opens ms-settings:signinoptions", 0) >= 0);
-    /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Windows' storage
-       settings, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278). */
-    CHECK(find_line("-> Windows' storage settings (ms-settings:storagesense)", 0) >= 0);
-    CHECK(find_line("java: the app opens ms-settings:storagesense", 0) >= 0);
+    /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Megler's page of what
+       can go, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278). */
+    CHECK(find_line("-> Megler's page of what can be freed (megler:storage)", 0) >= 0);
+    CHECK(find_line("java: the app opens megler:storage", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /*
