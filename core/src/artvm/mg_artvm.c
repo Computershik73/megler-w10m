@@ -3344,6 +3344,16 @@ static bool create_vm(void)
        forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
        its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
     options[n++].option = "-Xnodex2oat";
+    /* The phone's language and region (mg_locale_tag: the shell's, or the one set in Megler's Settings), which libcore makes
+       Locale.getDefault() of, as Android's AndroidRuntime passes persist.sys.locale. Megler's own runtime says it in
+       VMRuntime.properties (dvm/mg_dvm_art.c); without it here, apps on ART ran in en-US whatever the phone's language
+       (#127, 0.1.0.953). */
+    {
+        static char locale[64];
+        snprintf(locale, sizeof(locale), "-Duser.locale=%s", mg_locale_tag());
+        options[n++].option = locale;
+        mg_info("art: the language and region %s (user.locale)", mg_locale_tag());
+    }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
     for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;
