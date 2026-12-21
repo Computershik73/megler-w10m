@@ -1174,6 +1174,14 @@ void giveBitmap(Ref<ID2D1Bitmap1>&& bitmap, bool readable, const GpuDevice* d) {
 /// stays between BeginDraw and EndDraw while drawing goes from one to
 /// another, and ends it (handing what was drawn to the processor) before
 /// memory is uploaded or read back.
+// Shared pin between a source Surface's GPU bitmap and any GpuContext holding an unflushed drawCanvas reading from it.
+// Low 31 bits: active unflushed readers; bit 31: the owning Surface detached or gave back the bitmap, so the last reader
+// returns it to the bitmap pool in GpuContext::handedOver().
+struct ReadPin {
+    static constexpr uint32_t retired = 0x80000000u;
+    std::atomic<uint32_t> state{0};
+};
+
 struct GpuContext {
     const GpuDevice* dev = nullptr; // the device it is of, and everything drawn through it
     Ref<ID2D1DeviceContext> dc;
@@ -1207,6 +1215,15 @@ struct GpuContext {
     // Layers' bitmaps laid from in what is drawing now: kept for another layer (giveBitmap) once that is handed over --
     // another canvas's context could draw into them before it is (Surface::giveBackGpu).
     std::vector<Ref<ID2D1Bitmap1>> givenAfter;
+    // Source canvases' bitmaps laid from by drawCanvas in what is drawing now: pinned until this batch's EndDraw hands over,
+    // avoiding a full EndDraw flush per drawCanvas call (7+ per frame in Compose/Android View apps).
+    struct HeldRead {
+        Ref<ID2D1Bitmap1> bitmap;
+        std::shared_ptr<ReadPin> pin;
+    };
+    std::vector<HeldRead> heldReads;
+
+    ~GpuContext() { handedOver(); }
 
     /// Nothing drawing through it, and what was drawn handed over; `why` (State::EndWhy) for the log's count.
     void finish(int why);
@@ -1353,6 +1370,7 @@ struct Surface {
     // -- is kept one picture with it by two boxes of the canvas's pixels, of which one at most is ever not empty:
     GpuContext* gc = nullptr;   // null: a surface in memory
     Ref<ID2D1Bitmap1> gpu;
+    std::shared_ptr<ReadPin> readPin; // non-null once drawn by drawCanvas; tracks unflushed readers of `gpu`
     Ref<ID2D1Bitmap1> readable; // what read-backs go through, taken at the first
     Box gpuAhead;               // drawn on the processor and not yet read back into the memory
     Box memAhead;               // in the memory and not yet uploaded
@@ -1404,11 +1422,44 @@ struct Surface {
         return true;
     }
 
+    /// If another context's unflushed drawCanvas is still reading `gpu`, move this surface onto a fresh GPU bitmap before
+    /// modifying it so the pending draw reads the picture as it stood at drawCanvas time.
+    void detachPinnedGpu(bool copyContents) {
+        if (!readPin || (readPin->state.load(std::memory_order_acquire) & ~ReadPin::retired) == 0u) return;
+        if (!gc || !gpu || !gpuCurrent(gc->dev)) return;
+        Ref<ID2D1Bitmap1> fresh = takeBitmap(gc->dev, w, h, false);
+        if (!fresh) return;
+        unbind();
+        if (copyContents) {
+            const D2D1_POINT_2U origin = D2D1::Point2U(0, 0);
+            const D2D1_RECT_U all = D2D1::RectU(0, 0, UINT32(w), UINT32(h));
+            if (FAILED(fresh->CopyFromBitmap(&origin, gpu.get(), &all))) {
+                giveBitmap(std::move(fresh), false, gc->dev);
+                return;
+            }
+        }
+        if (readPin->state.fetch_or(ReadPin::retired, std::memory_order_acq_rel) == 0u)
+            giveBitmap(std::move(gpu), false, gc->dev);
+        readPin.reset();
+        gpu = std::move(fresh);
+    }
+
     /// The processor's bitmaps handed back to be kept for the next canvas --
     /// after what the context has drawn with them is handed to the
     /// processor, since the next canvas's context may draw into them first.
     void giveBackGpu() {
         if (!gc) return;
+        if (readPin && (readPin->state.load(std::memory_order_acquire) & ~ReadPin::retired) != 0u) {
+            // Still read by another context's unflushed drawCanvas: mark retired so the last reader returns `gpu` to the
+            // pool once its EndDraw completes (or return it right here if the last reader finished before fetch_or).
+            unbind();
+            if (readPin->state.fetch_or(ReadPin::retired, std::memory_order_acq_rel) == 0u)
+                giveBitmap(std::move(gpu), false, gc->dev);
+            readPin.reset();
+            giveBitmap(std::move(readable), true, gc->dev);
+            forgetGpu();
+            return;
+        }
         if (gc->inDraw && gpu && gc->target != gpu.get() && !readable) {
             // Laid from in what the context draws now (a layer restored): kept once that is handed over, which is not
             // done here for it.
@@ -1441,6 +1492,7 @@ struct Surface {
         if (gc && gpu && gc->target == gpu.get()) gc->target = nullptr;
         gc = nullptr;
         gpu.reset();
+        readPin.reset();
         readable.reset();
         rt.reset();
         brush.reset();
@@ -1467,6 +1519,7 @@ struct Surface {
     void upload(Box box) {
         box.intersect(bounds());
         if (box.empty() || !px || !gpu || !gpuCurrent(gc->dev)) return;
+        detachPinnedGpu(box.l > ox || box.t > oy || box.r < ox + w || box.b < oy + h);
         gc->finish(State::endUpload);
         const uint64_t from = ticksNow();
         const D2D1_RECT_U rect = D2D1::RectU(UINT32(box.l - ox), UINT32(box.t - oy), UINT32(box.r - ox), UINT32(box.b - oy));
@@ -1558,6 +1611,7 @@ struct Surface {
             upload(memAhead);
             memAhead = Box();
         }
+        detachPinnedGpu(true);
         if (gc->target != gpu.get()) {
             gc->dc->SetTarget(gpu.get());
             gc->target = gpu.get();
@@ -1778,6 +1832,11 @@ void GpuContext::finish(int why) {
 void GpuContext::handedOver() {
     for (Ref<ID2D1Bitmap1>& b : givenAfter) giveBitmap(std::move(b), false, dev);
     givenAfter.clear();
+    for (HeldRead& h : heldReads) {
+        if (h.pin->state.fetch_sub(1, std::memory_order_acq_rel) == (ReadPin::retired | 1u))
+            giveBitmap(std::move(h.bitmap), false, dev);
+    }
+    heldReads.clear();
 }
 
 /// Direct2D and DirectWrite, at the first call from the core. False when the
@@ -6894,47 +6953,63 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
         }
         from->base.unbind();
         GpuContext& g = *cv->gc;
-        Ref<ID2D1Image> image(from->base.gpu);
         const unsigned alpha = paint.color >> 24;
-        if (alpha < 255) {
-            ID2D1Effect* opacity = g.effect(GpuContext::opacity);
-            if (!opacity) return;
-            const float k = float(alpha) / 255.0f;
-            opacity->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0));
-            opacity->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
-            opacity->SetInput(0, image.get());
-            image.reset();
-            opacity->GetOutput(image.put());
-        }
-        if (paint.filter_mode >= 0) image = filtered(g, image.get(), paint.filter_mode, paint.filter_color);
-        if (!image) return;
-        const auto interpolation = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
-        Ref<ID2D1ImageBrush> brush;
-        const Matrix3x2F placement = Matrix3x2F::Scale((dst[2] - dst[0]) / src[2], (dst[3] - dst[1]) / src[3]) * Matrix3x2F::Translation(dst[0], dst[1]);
-        const HRESULT hr = g.dc->CreateImageBrush(image.get(),
-            D2D1::ImageBrushProperties(D2D1::RectF(src[0], src[1], src[2], src[3]), D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, interpolation),
-            D2D1::BrushProperties(1.0f, placement), brush.put());
-        if (FAILED(hr)) return;
-        auto put = [&](Surface& s) {
-            if (!s.begin()) return false;
-            s.useClip(cv->clip());
-            s.setMatrix(cv->matrix);
-            s.rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
-            s.rt->FillRectangle(ink.box, brush.get());
-            s.drew(box);
-            return true;
-        };
-        if (paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
-            if (!put(*target)) return;
+        if (paint.filter_mode < 0 && paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
+            // Fast path: unfiltered SRC_OVER whole-canvas draw uses DrawBitmap directly instead of building a ColorMatrix
+            // effect and an ID2D1ImageBrush per call (avoids ~18 ms/5s brush churn and image-graph overhead on Adreno 305).
+            if (!target->begin()) return;
+            target->useClip(cv->clip(), &box);
+            target->setMatrix(cv->matrix);
+            target->rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+            const auto sampling = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            const D2D1_RECT_F fromRect = D2D1::RectF(src[0], src[1], src[2], src[3]);
+            target->rt->DrawBitmap(from->base.gpu.get(), &ink.box, float(alpha) / 255.0f, sampling, &fromRect);
+            target->drew(box);
             ++G().direct;
         } else {
-            const bool keeps = keepsUncovered(paint.blend);
-            Surface* cover = keeps ? nullptr : gpuCoverage(*cv, ink, box, true, Canvas::workC);
-            Surface* colours = keeps || cover ? workSurface(*cv, Canvas::workA, box) : nullptr;
-            ++G().effectsBy[State::whyCanvas];
-            if (!colours || !put(*colours) || !gpuPut(*cv, *target, box, colours->gpu.get(), cover ? cover->gpu.get() : nullptr, paint.blend)) return;
+            Ref<ID2D1Image> image(from->base.gpu);
+            if (alpha < 255) {
+                ID2D1Effect* opacity = g.effect(GpuContext::opacity);
+                if (!opacity) return;
+                const float k = float(alpha) / 255.0f;
+                opacity->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0));
+                opacity->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
+                opacity->SetInput(0, image.get());
+                image.reset();
+                opacity->GetOutput(image.put());
+            }
+            if (paint.filter_mode >= 0) image = filtered(g, image.get(), paint.filter_mode, paint.filter_color);
+            if (!image) return;
+            const auto interpolation = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            Ref<ID2D1ImageBrush> brush;
+            const Matrix3x2F placement = Matrix3x2F::Scale((dst[2] - dst[0]) / src[2], (dst[3] - dst[1]) / src[3]) * Matrix3x2F::Translation(dst[0], dst[1]);
+            const HRESULT hr = g.dc->CreateImageBrush(image.get(),
+                D2D1::ImageBrushProperties(D2D1::RectF(src[0], src[1], src[2], src[3]), D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, interpolation),
+                D2D1::BrushProperties(1.0f, placement), brush.put());
+            if (FAILED(hr)) return;
+            auto put = [&](Surface& s) {
+                if (!s.begin()) return false;
+                s.useClip(cv->clip(), &box);
+                s.setMatrix(cv->matrix);
+                s.rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+                s.rt->FillRectangle(ink.box, brush.get());
+                s.drew(box);
+                return true;
+            };
+            if (paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
+                if (!put(*target)) return;
+                ++G().direct;
+            } else {
+                const bool keeps = keepsUncovered(paint.blend);
+                Surface* cover = keeps ? nullptr : gpuCoverage(*cv, ink, box, true, Canvas::workC);
+                Surface* colours = keeps || cover ? workSurface(*cv, Canvas::workA, box) : nullptr;
+                ++G().effectsBy[State::whyCanvas];
+                if (!colours || !put(*colours) || !gpuPut(*cv, *target, box, colours->gpu.get(), cover ? cover->gpu.get() : nullptr, paint.blend)) return;
+            }
         }
-        g.finish(State::endOther);
+        if (!from->base.readPin) from->base.readPin = std::make_shared<ReadPin>();
+        from->base.readPin->state.fetch_add(1, std::memory_order_acq_rel);
+        g.heldReads.push_back({from->base.gpu, from->base.readPin});
         drawn = true;
     });
     return drawn;

@@ -516,6 +516,34 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     const auto memory = source;
     h->canvas_discard(h->user, sc);
     check(source == memory && gfx.counts().readBacks == before.readBacks, "  FAIL discarding a temporary read it back");
+    // Deferred draw_canvas flush: mutating or discarding the source before the destination is flushed must preserve
+    // what was drawn into the destination (copy-on-write and deferred pool return of pinned GPU targets).
+    {
+        std::vector<uint32_t> s1(16 * 16, 0), s2(16 * 16, 0), dstPx(32 * 32, 0);
+        void* cs1 = h->canvas_new(h->user, s1.data(), 16, 16, 64);
+        void* cs2 = h->canvas_new(h->user, s2.data(), 16, 16, 64);
+        void* cd = h->canvas_new(h->user, dstPx.data(), 32, 32, 128);
+        check(cs1 && cs2 && cd, "  FAIL deferred draw_canvas fixture could not be created");
+        if (cs1 && cs2 && cd) {
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1;
+            const float left[] = {0, 0, 16, 16}, right[] = {16, 0, 32, 16};
+            h->draw_color(h->user, cd, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs1, 0xFF2040E0u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs2, 0xFFE08020u, MEGLER_GFX_BLEND_SRC);
+            check(h->draw_canvas(h->user, cd, cs1, src, left, &paint), "  FAIL deferred draw_canvas (mutate) rejected");
+            check(h->draw_canvas(h->user, cd, cs2, src, right, &paint), "  FAIL deferred draw_canvas (discard) rejected");
+            // Mutate cs1 and discard cs2 BEFORE flushing cd.
+            h->draw_color(h->user, cs1, 0xFF10FF10u, MEGLER_GFX_BLEND_SRC);
+            h->canvas_discard(h->user, cs2);
+            h->flush(h->user, cd);
+            h->flush(h->user, cs1);
+            check(dstPx[8 * 32 + 8] == 0xFF2040E0u, "  FAIL mutating a pinned draw_canvas source corrupted the unflushed destination");
+            check(dstPx[8 * 32 + 24] == 0xFFE08020u, "  FAIL discarding a pinned draw_canvas source corrupted the unflushed destination");
+            check(s1[8 * 16 + 8] == 0xFF10FF10u, "  FAIL mutating a pinned draw_canvas source did not update the source itself");
+            h->canvas_free(h->user, cs1);
+            h->canvas_free(h->user, cd);
+        }
+    }
     h->canvas_free(h->user, ac); h->canvas_free(h->user, ec);
     h->bitmap_gone(h->user, 0x7F000001u);
     // A changing upload must preserve earlier unflushed drawings, other
