@@ -89,6 +89,8 @@
  * `isoproc` binds an isolated service as two instances, each a process of its own with its own copy of the app's native
  * library, as Chrome's renderers are (run_isoproc).
  *
+ * `forks` has native code that makes copies of the app's process while its Java side runs (run_forks).
+ *
  * `phoenix` restarts its own process as ProcessPhoenix does (Viber): run three times over one data folder (the script's
  * `first`, `second`, `third`), each run a process of its own, as the shell starts the app again for the activities its
  * process ended with (run_phoenix).
@@ -8188,6 +8190,31 @@ static int run_phoenix(void)
 }
 
 /*
+ * `forks` (core/tests/app/forks): copies of an app's process made by its native code -- a child that ends, one that works
+ * (memory, text, the time, a mapping, a thread), a pipe, a file, a child that traces its parent as PairIP's does -- on a
+ * quiet app and under load (threads that allocate, the collector, threads starting), and one that lives on beside 100 MB of
+ * the app's. A copy that hangs is killed after 10 s and counted.
+ */
+static int run_forks(void)
+{
+    static const char *const steps[] = {
+        "a child that ends", "a child that works", "a pipe from the child", "a file by the child", "a child that traces its parent",
+        "under load: a child that ends", "under load: a child that works", "under load: a pipe", "under load: a trace",
+        "a child that lives 5 s, the app 100 MB more",
+    };
+    size_t i;
+    CHECK(wait_line("I/forks: done: ", 0, 600) >= 0);
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        char line[160];
+        snprintf(line, sizeof(line), "I/forks: %s: ok", steps[i]);
+        CHECK(find_line(line, 0) >= 0);
+    }
+    CHECK(find_line("I/forks: done: 0 failed", 0) >= 0);
+    CHECK(running());
+    return 0;
+}
+
+/*
  * `isoproc` (core/tests/app/isoproc): isolated processes, as Chrome's renderers are -- an isolated service bound by
  * Context.bindIsolatedService as the instances "0" and "1", each a process of its own (megler.Processes.instance) with its
  * own copy of the app's native library: each counts from 1 where the launcher's copy has counted to 3, has a pid of its own
@@ -9179,6 +9206,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "procs")) run_procs();
         else if (!strcmp(which, "phoenix")) run_phoenix();
         else if (!strcmp(which, "isoproc")) run_isoproc();
+        else if (!strcmp(which, "forks")) run_forks();
         else if (g_any_app) run_app();
         else run_hello();
         if (running()) {

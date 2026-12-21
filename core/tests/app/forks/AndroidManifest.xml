@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of forks (tools/build-test-app.sh): an app whose native code makes copies of its process, as apps do (a
+     child that works and ends, one that writes to a pipe, one that attaches to its parent with ptrace (PairIP's way), a file
+     written by the child) while its Java side runs: threads that allocate, and the collector. Each step's result is a line of
+     the log ("forks: <step>: <result>") and of the screen; the last line says how many failed. For a phone, where the tests
+     that fork the tests' own process (core/tests/guest/t_basic.c, t_fork...) do not run. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.forks" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <application android:label="@string/app_name">
+        <activity android:name=".Main" android:label="@string/app_name" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
