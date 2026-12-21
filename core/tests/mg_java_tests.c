@@ -113,6 +113,7 @@
 #include "../include/megler.h"
 #include "../src/apk/mg_apk.h"
 #include "../src/appx/mg_appx.h"
+#include "../src/artvm/mg_artvm.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/drivers/mg_driver.h"
 #include "../src/drivers/mg_java.h"
@@ -7808,6 +7809,22 @@ static int run_procs(void)
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
     CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
+    /*
+     * Under ART, the loader of the app's other process (megler.ServiceClassLoader, as Google Play services' is where an app
+     * hosts them) is one ART walks itself, a PathClassLoader's way (tools/android9-art/patch-art.py, "svcloader"): a class of
+     * the APK nothing named yet is there through findLoadedClass, and the APK's 100 classes looked up by name are found -- none
+     * through a call of the loader's loadClass in Java past the framework's ClassNotFoundException, the Play Store's verifier
+     * waiting seconds on them (0.1.0.957). (And ART never says "Unsupported class loader" for such a loader: at the end.)
+     */
+    {
+        const int k = wait_line("I/ProcsTest: far-service lookups loader=", 0, 120);
+        CHECK(k >= 0);
+        if (k >= 0) say("  FarService's %s", strstr(line_at(k), "lookups "));
+        if (k >= 0 && mg_artvm_routed()) {
+            snprintf(line, sizeof(line), "I/ProcsTest: far-service lookups loader=%s walk=found found=100 us=", far ? "PathClassLoader" : "ServiceClassLoader");
+            CHECK(strstr(line_at(k), line) != NULL);
+        }
+    }
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
     procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
@@ -7921,6 +7938,9 @@ static int run_procs(void)
     CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
     CHECK(count_lines("I/ProcsTest: application made in ") == 5);
+    /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
+       context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
+    if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);

@@ -18,6 +18,8 @@ public class FarService extends Service {
         Thread t = new Thread(() -> Log.i("ProcsTest", "far-service context loader: " + bound + ", its thread's "
             + (Thread.currentThread().getContextClassLoader() == own ? "own" : "other")), "FarContext");
         t.start();
+        // Its process's loader looked into by name (Lookups): a loader the runtime walks itself, as ART does a PathClassLoader.
+        Log.i("ProcsTest", "far-service lookups loader=" + own.getClass().getSimpleName() + " " + Lookups.probe(own));
         return new Binder();
     }
 

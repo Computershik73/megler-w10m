@@ -1047,3 +1047,69 @@ patch('runtime/interpreter/unstarted_runtime.cc', [
   }
 ''', 'replace'),
 ])
+
+# megler.ServiceClassLoader (core/framework-overlay/megler/ServiceClassLoader.java) is a PathClassLoader to ART: the loader of
+# what Megler hosts in an app's process (Google Play services, the WebView, another app's code) and of the app's own other
+# processes, a PathClassLoader subclass of Megler's framework whose classes are a PathClassLoader's -- its parent's first (the
+# framework's loader, the system class loader, under ART), then its path list's. ART knew PathClassLoader and DexClassLoader
+# by their exact classes alone: for any other it called the loader's loadClass in Java for every class the loader's code
+# named, and there each of Google Play services' classes went through a ClassNotFoundException of the framework's loader first
+# ("Unsupported class loader"; the Play Store's log on 0.1.0.957: 145 verifications of 0.1 s or more in 10 minutes, 244 s in
+# all, on some 180 threads, the longest 15.8 s, waiting on those calls). Taken for a PathClassLoader, its lookups are ART's own
+# (FindClassInBaseDexClassLoader, VMClassLoader.findLoadedClass), as Android's for a package's loader, with no Java and no
+# lock; a chain ART does not know above it (Facebook Lite puts a loader of its own as the parent) still goes through loadClass.
+#   - "svcloader", "svcpath": IsPathOrDexClassLoader (class_loader_utils.h, the class linker's and the class loader
+#     context's test) takes it too: a class whose superclass is PathClassLoader itself, of that name.
+#   - "svcoatinclude", "svccollisions", "svcaccept": a DEX file opened for such a loader or one under it (Google Play services'
+#     modules in DelegateLastClassLoaders) is taken with its oat file as before ART knew the loader: Megler compiles those APKs
+#     against its framework alone (artvm/mg_artvm.c, compile_gms; tools/android9-art-image.sh), not in the chains they are
+#     opened in, and ART, not knowing the loader, took such an oat file with no check of duplicate classes; a chain it knows
+#     but whose context differs from the compile's would have been checked class by class against GmsCore's 119 MB of DEX.
+SERVICE_LOADER = r'''// MEGLER: svcloader (tools/android9-art/patch-art.py)
+// megler.ServiceClassLoader, the loader of what Megler hosts in an app's process and of the app's other processes: a
+// PathClassLoader of Megler's framework whose classes are a PathClassLoader's, its parent's first, then its path list's.
+inline bool MeglerIsServiceClassLoader(ScopedObjectAccessAlreadyRunnable& soa, ObjPtr<mirror::Class> c)
+    REQUIRES_SHARED(Locks::mutator_lock_) {
+  return c != nullptr &&
+      c->GetSuperClass() == soa.Decode<mirror::Class>(WellKnownClasses::dalvik_system_PathClassLoader) &&
+      c->DescriptorEquals("Lmegler/ServiceClassLoader;");
+}
+
+'''
+
+patch('runtime/class_loader_utils.h', [
+    ('svcincludes', '#include "mirror/class_loader.h"\n', '#include "mirror/class_loader.h"\n#include "mirror/class-inl.h"  // MEGLER: svcincludes\n', 'replace'),
+    ('svcloader', '// Returns true if the given class loader is either a PathClassLoader or a DexClassLoader.\n', SERVICE_LOADER, 'before'),
+    ('svcpath', '''          soa.Decode<mirror::Class>(WellKnownClasses::dalvik_system_DexClassLoader));
+}''', '''          soa.Decode<mirror::Class>(WellKnownClasses::dalvik_system_DexClassLoader)) ||
+      MeglerIsServiceClassLoader(soa, class_loader_class);  // MEGLER: svcpath
+}''', 'replace'),
+])
+
+SERVICE_COLLISIONS = r'''// MEGLER: svccollisions (tools/android9-art/patch-art.py)
+// Whether `class_loader` is a megler.ServiceClassLoader or under one: its DEX files' oat files are taken as Megler compiled
+// them, without a check of duplicate classes (patch-art.py says why).
+static bool MeglerThroughServiceLoader(jobject class_loader) {
+  if (class_loader == nullptr) {
+    return false;
+  }
+  ScopedObjectAccess soa(Thread::Current());
+  int depth = 0;
+  for (ObjPtr<mirror::ClassLoader> l = soa.Decode<mirror::ClassLoader>(class_loader); l != nullptr && depth < 32;
+       l = l->GetParent(), ++depth) {
+    if (MeglerIsServiceClassLoader(soa, l->GetClass())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+'''
+
+patch('runtime/oat_file_manager.cc', [
+    ('svcoatinclude', '#include "class_loader_context.h"\n', '#include "class_loader_context.h"\n#include "class_loader_utils.h"  // MEGLER: svcoatinclude\n', 'replace'),
+    ('svccollisions', 'bool OatFileManager::HasCollisions(const OatFile* oat_file,', SERVICE_COLLISIONS, 'before'),
+    ('svcaccept', '''    bool accept_oat_file =
+        !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', '''    bool accept_oat_file = MeglerThroughServiceLoader(class_loader) ||  // MEGLER: svcaccept
+        !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', 'replace'),
+])

@@ -610,6 +610,34 @@ is left of a profiled app's peak is dex2oat's own DexLayout (its IR of each DEX,
   The flag `trace-aot-memory` says it every 5 s as well. The flags `mmap-zero-committed` and `mmap-shared-copies` undo the
   two layer cuts, to compare.
 
+**Google Play services' class lookups (2026-12-21, branch psslow-art-1221).** The Play Store's log on the HP Elite x3
+(0.1.0.957): 145 "Verification of ... took" warnings in 10 minutes, 244 s in all, the longest 15.8 s for a 3-argument
+delegation, on some 180 threads, and "Unsupported class loader" 15 times. Google Play services run there in a
+`megler.ServiceClassLoader`, which ART knew no more than any loader that is not exactly a PathClassLoader or a
+DexClassLoader: every class their code named was resolved by a call of the loader's `loadClass` in Java -- under its monitor,
+past a ClassNotFoundException of the framework's loader, with its stack trace -- and the verifier waited on those calls.
+On Android the loader of a package's process is a plain PathClassLoader, whose lookups ART makes itself
+(`ClassLinker::FindClassInBaseDexClassLoader`).
+- ART takes `megler.ServiceClassLoader` for a PathClassLoader (patch `svcloader`, `svcpath`: `IsPathOrDexClassLoader` in
+  `class_loader_utils.h`, a class of that name whose superclass is PathClassLoader itself): the class linker's lookups,
+  `VMClassLoader.findLoadedClass` and the class loader context of the DEX files such a loader opens (no more "Unsupported
+  class loader").
+- Its parent under ART is the framework's loader, the system class loader (Megler's framework is not on ART's boot class
+  path), for Google Play services and the WebView too, which had none: ART's walk goes up the parents and then the loader's
+  path list, as `loadClass` did. On Megler's runtime nothing changed (no parent, `findClassNative`).
+- `loadClass` takes no monitor under ART, as Android's takes none. ART calls it now only for a name in none of the chain (to
+  throw), for code that calls it itself (then `findLoadedClass` finds what is there ART's way), and where the app has put a
+  loader of its own above (Facebook Lite's): there, as before, the framework's classes, the APK's, then that loader's.
+- The DEX files such a loader (or one under it: Google Play services' modules in DelegateLastClassLoaders) opens are taken with
+  their oat files as before (patch `svccollisions`, `svcaccept`): Megler compiles them against the framework alone
+  (`compile_gms`, `tools/android9-art-image.sh`), not in the chains they are opened in, and ART took them, not knowing the
+  loader, with no check of duplicate classes; with the chain known, a context that differs from the compile's would have had
+  every class of GmsCore's DEX files checked against the module's, or the module run without its compiled code.
+- Checked under qemu by the test app procs (`FarService`, in ":far", a ServiceClassLoader): a class of its APK nothing named
+  yet is there through `findLoadedClass` (`walk=found`; `none` before), the first lookups of the APK's 100 classes by name
+  took 3.4 ms against 19.9 ms before, and no "Unsupported class loader" in the run (25 lines before). procs, isoproc,
+  crossapp, plugin, webview, natives, hello and jit on ART pass.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
