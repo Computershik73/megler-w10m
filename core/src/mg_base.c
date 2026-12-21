@@ -219,8 +219,8 @@ static mg_lock g_note_lock = MG_LOCK_INIT;
 
 static mg_lock g_big_lock, g_sr_lock;
 
-/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', the large blocks', the random
-   numbers', then the log's, taken last. */
+/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', the large blocks', the stacks'
+   region's, then the log's, taken last. */
 int mg_base_fork_locks(mg_lock **out, int max)
 {
     int n = 0;
