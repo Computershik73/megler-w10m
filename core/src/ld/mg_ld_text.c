@@ -775,6 +775,33 @@ static MG_HOSTCB void before_system_read(const void *p, size_t size) { pages_in(
 
 void mg_ld_text_settle(void *p, size_t size) { pages_in(p, size, true); }
 
+/*
+ * Around a fork (bionic/mg_proc.c): `on`, before the copy is made, each text's file and section handed down to it, by the
+ * same handles -- a fork's child runs the same libraries' code, and a page of it not filled yet is filled there as here,
+ * from the file into the section both share (Clash of Clans' protection runs in its child from a library 576 KB of whose
+ * 4288 KB were filled); after it, no longer. `child`: in the copy, on its one thread, each text's fill lock anew -- one a
+ * thread of the parent's held as the copy was made would be held there for good, and a fill is the same bytes again.
+ */
+void mg_ld_text_fork(bool on, bool child)
+{
+    mg_ld_text *t;
+    if (!child) mg_lock_acquire(&g_texts_lock);
+    for (t = g_texts; t; t = t->next) {
+        if (t->file) mg_file_set_inherit(t->file, on);
+        if (t->sec) mg_section_set_inherit(t->sec, on);
+        if (child && t->demand) mg_lock_init(&t->lock);
+    }
+    if (!child) mg_lock_release(&g_texts_lock);
+}
+
+int mg_ld_text_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_texts_lock;
+    if (n < max) out[n++] = &g_ranges_lock;
+    return n;
+}
+
 bool mg_ld_text_page_in(const void *p, size_t size) { return pages_in(p, size, false); }
 
 /* A copy's pages per page of its span, whether given their access and whether the app's (a copy of a text filled as touched). */

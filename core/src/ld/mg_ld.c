@@ -2740,5 +2740,6 @@ int mg_ld_fork_locks(mg_lock **out, int max)
     mine[2] = &g_code_range_lock;
     mine[3] = mg_tls_fork_lock();
     for (i = 0; i < 4 && n < max; i++) out[n++] = mine[i];
-    return n;
+    /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
+    return n + mg_ld_text_fork_locks(out + n, max - n);
 }

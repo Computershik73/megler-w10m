@@ -3133,6 +3133,9 @@ int mg_libc_io_fork_locks(mg_lock **out, int max)
     if (n < max) out[n++] = &g_mount_lock;
     if (n < max) out[n++] = &g_exec_lock;
     if (n < max) out[n++] = &g_io_lock;
+    /* (A path the child opens may look for another app's parts or its APK under these.) */
+    if (n < max) out[n++] = &g_others_lock;
+    if (n < max) out[n++] = &g_apk_lock;
     return n;
 }
 void mg_fd_unlock(void) { mg_lock_release(&g_io_lock); }

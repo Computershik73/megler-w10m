@@ -816,6 +816,8 @@ int mg_bionic_fork_locks(mg_lock **out, int max);
 int mg_libc_misc_fork_locks(mg_lock **out, int max);
 int mg_libc_io_fork_locks(mg_lock **out, int max);
 int mg_libc_mem_fork_locks(mg_lock **out, int max);
+/* Around a fork: the files of the mappings filled as touched (mg_libc_mem.c's lazy ones) handed down to the copy, or not. */
+void mg_mmap_fork_inherit(bool on);
 /* A guest thread told to look at its signals at once, and again until it has (mg_proc.c: a stop). */
 void mg_signals_kick(mg_gthread *t);
 

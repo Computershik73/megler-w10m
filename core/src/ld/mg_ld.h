@@ -404,6 +404,10 @@ bool mg_ld_text_page_in(const void *p, size_t size);
 size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, char *out, size_t cap);
 /* With the flag ld-demand-audit: the pages of the texts filled as touched that have their access, compared with what they are to hold. */
 void mg_ld_text_audit(void);
+/* Around a fork (bionic/mg_proc.c): the texts' files and sections handed down to the copy (`on`) or not; in the copy (`child`)
+   their fill locks made anew. And the texts' list locks a fork's child must not find held. */
+void mg_ld_text_fork(bool on, bool child);
+int mg_ld_text_fork_locks(struct mg_lock **out, int max);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */

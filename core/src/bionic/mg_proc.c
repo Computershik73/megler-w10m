@@ -479,6 +479,9 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         return -1;
     }
     mg_fd_fork_inherit(true);
+    /* (And the files and sections the child fills its libraries' code and its lazy mappings from, as here.) */
+    mg_ld_text_fork(true, false);
+    mg_mmap_fork_inherit(true);
     mg_fd_fork_pipes(slot);
     held = fork_locks_take();
     /* (The table's own lock too, last: no other thread of this process holds it in the copy.) */
@@ -504,6 +507,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         }
         mg_bionic_after_fork_child(pid);
         mg_fd_fork_inherit(false);
+        mg_ld_text_fork(false, true);
+        mg_mmap_fork_inherit(false);
         if (ctid && (flags & CL_CHILD_SETTID)) *(volatile i32 *)ctid = pid;
         mg_info("%s: this is the child, pid %d (host %u), of %d%s%s", how, pid, (unsigned)mg_host_pid(), (int)T->p[slot].ppid,
                 why[0] ? "; " : "", why);
@@ -516,6 +521,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     if (held > 0) fork_locks_give(held);
     else if (held < 0) mg_warn("%s: the layer's locks were not all to be had in 2 s: the copy is made without them", how);
     mg_fd_fork_inherit(false);
+    mg_ld_text_fork(false, false);
+    mg_mmap_fork_inherit(false);
     if (r < 0) {
         mg_fd_pipes_forget(slot);
         table_lock();
