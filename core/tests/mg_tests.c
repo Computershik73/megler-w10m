@@ -909,8 +909,11 @@ static void test_starved_watch(void)
         n, (double)v.lowered / 1e6, v.worked > from ? (double)(v.worked - from) / 1e6 : -1.0, (unsigned)v.lifts,
         v.level, (double)(ran1[3] - ran0[3]) / 1e6, (double)(ran1[6] - ran0[6]) / 1e6);
     CHECK(v.worked > from && v.worked - from < 1500000000ull);
-    /* (Lifted, unless it was not starved at all this time: a core came free within the watch's 100 ms.) */
-    CHECK(v.level == -1 && (v.lifts >= 1 || v.worked - from < 100000000ull));
+    /*
+     * (Lifted, unless a core came free before the watch could tell: it lifts a thread that has not run for 100 ms, and looks every
+     * 25 ms, or every 250 while the app is neither seen nor heard, as here. On a busy PC a core came free after 122 ms, 2026-12-22.)
+     */
+    CHECK(v.level == -1 && (v.lifts >= 1 || v.worked - from < 350000000ull));
     CHECK(ran1[3] > ran0[3]);
 #endif
 }
