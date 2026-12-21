@@ -2628,8 +2628,9 @@ stamped:
                         (unsigned long long)(dex_bytes >> 20), (unsigned)profile_size);
             }
         } else if (dex_bytes >= VERY_LARGE_DEX) {
-            mg_info("art: the app's DEX is very large (%llu MB) and the app has no profile of Android 9's kind: only verified",
-                    (unsigned long long)(dex_bytes >> 20));
+            /* (A light compile leaves the profile out: dex2oat makes quicken verify for a very large app as well.) */
+            mg_info("art: the app's DEX is very large (%llu MB) and %s: only verified", (unsigned long long)(dex_bytes >> 20),
+                    level == MG_AOT_LIGHT ? "its compile is light, its profile left out" : "the app has no profile of Android 9's kind");
         }
         if (compact) {
             /*
