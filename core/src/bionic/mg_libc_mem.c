@@ -4454,19 +4454,22 @@ void mg_mmap_census(char *out, size_t cap)
         const char *name = NULL, *maker = r->maker ? mg_ld_lib_name(r->maker) : "the layer";
         u8 kind;
         size_t page, pages = r->size / MG_PAGE;
-        u64 n = 0, closed = 0, reserved;
+        u64 n = 0, closed = 0, reserved, gone = 0;
         for (page = 0; page < pages; page++)
             if (live_has(r, page)) {
                 if (!noaccess_has(r, page)) n++;
                 else closed++;
+                if (gone_has(r, page)) gone++;
             }
         /*
          * (A view other mappings share, view_again, counted a part each: Android's ICU data is mapped by libjavacore and by
          * ICU4J, one view of 23 MB that the line said as 45, on 0.1.0.950.)
          */
         if (r->view && r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
-        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses.) */
+        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses -- at
+           least its pages given back or never touched (gone_mark), where the host says nothing of it, as POSIX's does not.) */
         reserved = r->view ? 0 : mg_host_reserved_in(r->base, r->size);
+        if (gone * MG_PAGE > reserved) reserved = gone * MG_PAGE;
         if (!n && !closed && reserved < ((u64)1 << 20)) continue;
         if (r->path) {
             name = strrchr(r->path, '/');
