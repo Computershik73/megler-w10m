@@ -987,11 +987,23 @@ public class Main extends Activity {
         });
         // Android's screens where the phone's lock is set, as an app sends the user there to set one up (SberPay's "set up a screen
         // lock" asks for SET_NEW_PASSWORD): Windows' sign-in options open (the test sees the core say so), no
-        // ActivityNotFoundException.
+        // ActivityNotFoundException. And they resolve, as on a phone, to Android's Settings' activities, a system app's:
+        // Google Play services' Password Manager checks resolveActivity(SET_NEW_PASSWORD) as it opens and, with none, went to
+        // the browser and finished. The component answered opens Windows' sign-in options too.
         step("lock-screens", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo set = pm.resolveActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD), 0);
+            android.content.pm.ResolveInfo security = pm.resolveActivity(new android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS), 0);
+            boolean settings = set != null && "com.android.settings".equals(set.activityInfo.packageName)
+                && (set.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                && security != null && "com.android.settings".equals(security.activityInfo.packageName);
             startActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD));
             startActivity(new android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
-            return true;
+            if (set != null) startActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD)
+                .setClassName(set.activityInfo.packageName, set.activityInfo.name));
+            detail = "set=" + (set == null ? null : set.activityInfo.packageName + "/" + set.activityInfo.name)
+                     + " security=" + (security == null ? null : security.activityInfo.name);
+            return settings;
         });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it

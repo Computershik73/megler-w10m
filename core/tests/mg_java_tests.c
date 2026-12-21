@@ -6232,9 +6232,11 @@ static int run_data(void)
 #endif
         say("  the integrity tools: %s", profile >= 0 && strstr(line_at(profile), "not in this build") ? "not in this build" : "in this build");
     }
-    /* Android's screens of the phone's lock (the step lock-screens: SET_NEW_PASSWORD, the security settings) opened Windows'
-       sign-in options, where the phone's PIN and Windows Hello are set up. */
-    CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 2);
+    /* Android's screens of the phone's lock (the step lock-screens: SET_NEW_PASSWORD, the security settings, and Android's
+       Settings' component PackageManager answered for the first) opened Windows' sign-in options, where the phone's PIN and
+       Windows Hello are set up. */
+    CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 3);
+    CHECK(find_line("cmp=com.android.settings/.password.SetNewPasswordActivity } -> Windows' sign-in options", 0) >= 0);
     CHECK(find_line("java: the app opens ms-settings:signinoptions", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
