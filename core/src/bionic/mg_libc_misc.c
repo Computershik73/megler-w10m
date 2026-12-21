@@ -2558,7 +2558,16 @@ static void sig_kick(mg_gthread *t)
     if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
         mg_addr lo = 0, hi = 0;
         kick_stack(t, &lo, &hi);
-        mg_thread_interrupt_on(t->sig_thread, lo, hi);
+        /*
+         * Only a host thread that is there now: a record's host thread may have ended long ago -- any thread that called
+         * into the layer has a record (mg_gthread_self), kept after it ends, its host thread's freed -- and interrupting
+         * that killed the process (a stop for a tracer kicks every record: the arm suite's t_fork_ptrace after the earlier
+         * groups' threads, SIGSEGV in pthread_kill). A thread mg_thread_start did not start is not in the host's list: the
+         * first one (the process's main thread, which the layer did not start) is interrupted as before, any other looks
+         * when it next comes into the layer.
+         */
+        if (!mg_thread_interrupt_live(t->sig_thread, lo, hi) && (t->tid == 1 || t->tid == mg_proc_pid()))
+            mg_thread_interrupt_on(t->sig_thread, lo, hi);
     }
 }
 

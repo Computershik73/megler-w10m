@@ -511,6 +511,11 @@ MG_HOSTAPI bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w);
 MG_HOSTAPI void mg_thread_wait_say(const char *what);
 /* The name of `t` (mg_thread_name) copied into `out`, if it is a thread of the list (mg_thread_each) now; false if not. */
 MG_HOSTAPI bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap);
+/*
+ * mg_thread_interrupt_on, only if `t` is a thread of the list (mg_thread_each) now -- looked for and interrupted under the
+ * list's lock, so that it cannot leave and go meanwhile. False if it is not (ended, or never one mg_thread_start started).
+ */
+MG_HOSTAPI bool mg_thread_interrupt_live(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
 MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
 /*

@@ -1380,6 +1380,18 @@ void mg_thread_wait_say(const char *what)
     if (t_current) t_current->wait_say = what;
 }
 
+bool mg_thread_interrupt_live(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
+{
+    mg_thread *x;
+    bool done = false;
+    if (!t) return false;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (x = g_list; x && x != t; x = x->list_next) {}
+    if (x) done = mg_thread_interrupt_on(t, stack_lo, stack_hi);
+    pthread_rwlock_unlock(&g_list_lock);
+    return done;
+}
+
 bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap)
 {
     mg_thread *x;
