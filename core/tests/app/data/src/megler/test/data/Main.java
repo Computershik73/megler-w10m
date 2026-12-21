@@ -1394,6 +1394,10 @@ public class Main extends Activity {
             return v == 0xE3069283L && two.getValue() == v && three.getValue() == v && one.getValue() == 0x90F599E3L
                    && adler.getValue() == 0x091E01DEL && !direct.hasRemaining();
         });
+        // java.lang.ClassValue, which Android 14 has (the libcore overlay's; Google Play services 26.45's Password Manager
+        // ended as it opened without it): a value computed once per class and kept, each ClassValue's own, removed and
+        // computed again, two threads at once getting the value installed first, a stale one thrown away (ClassValues.java).
+        step("class-value", () -> (detail = ClassValues.check()).isEmpty());
         // OpenJDK 11's comparisons of arrays and of their ranges, which Android 13 has (java.util.Arrays.equals(byte[], int, int,
         // byte[], int, int) and the rest, the libcore overlay's): Aliucord Manager's patching of Discord's APK called that one
         // and ended on a NoSuchMethodError. By reflection: the app is built against Android 10's android.jar.
