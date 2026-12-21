@@ -6873,7 +6873,7 @@ static int run_jit(void)
 {
     static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
                                          "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
-                                         "speed", "swap", "bench" };
+                                         "speed", "swap", "hot", "bench" };
     int at = -1, i, tries;
     char text[240];
     expect_line("I/JitTest: onCreate", &at, 120);
@@ -6904,6 +6904,44 @@ static int run_jit(void)
         snprintf(text, sizeof(text), "I/JitTest: build: %s %d ", model, sdk >= 16 ? sdk : 34);
         CHECK(find_line(text, 0) >= 0);
         if (find_line(text, 0) < 0) say("  (expected \"%s\")", text);
+    }
+    if (mg_artvm_routed()) {
+        /*
+         * The step hot: the main thread about 3 s each running in Hot.spin, blocked entering the monitor of a Hot$Gate the
+         * thread hot-holder holds, in Hot.blocked, and waiting on a Hot$Bell in Hot.waits -- each found by ART's sampler of the
+         * main thread (patch-art.py "hotsampler"; artvm/mg_artvm.c, mg_artvm_hot_start) in its lines' places for a share of
+         * their samples that comes, over all the lines, to half a second's worth or more of the 300 its 10 ms make in 3 s; and
+         * Megler's own sampler's line, which under ART said "outside Java 100%", not said.
+         */
+        static const char *const places[] = {
+            "% runnable in megler.test.jit.Hot.spin from megler.test.jit.Hot.run",
+            "% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate from megler.test.jit.Hot.run, held by thread ",
+            "% waiting in java.lang.Object.wait on a megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits",
+        };
+        double seen[MG_COUNT(places)] = { 0 };
+        bool holder = false;
+        int k, lines = 0;
+        CHECK(find_line("hot: the main thread is sampled by ART every ", 0) >= 0);
+        CHECK(find_line("hot: the main thread, ", 0) < 0);
+        for (i = 0; i < g_nlines; i++) {
+            const char *l = g_lines[i], *p = strstr(l, "hot: the main thread (ART), ");
+            unsigned n;
+            if (!p || !strstr(p, ", where it was:") || sscanf(p, "hot: the main thread (ART), %u samples", &n) != 1) continue;
+            lines++;
+            for (k = 0; k < (int)MG_COUNT(places); k++) {
+                const char *q = strstr(p, places[k]), *d;
+                unsigned share = 0, mul = 1;
+                if (!q) continue;
+                for (d = q; d > p && d[-1] >= '0' && d[-1] <= '9'; d--, mul *= 10) share += (unsigned)(d[-1] - '0') * mul;
+                seen[k] += (double)n * share / 100.0;
+                if (k == 1 && strstr(q, "\"hot-holder\"")) holder = true;
+            }
+        }
+        say("  ART's sampler of the main thread: %d lines of places; about %.0f samples running in Hot.spin, %.0f blocked in "
+            "Hot.blocked%s, %.0f waiting in Hot.waits", lines, seen[0], seen[1], holder ? " (held by hot-holder)" : "", seen[2]);
+        for (k = 0; k < (int)MG_COUNT(places); k++) CHECK(seen[k] >= 50.0);
+        CHECK(holder);
+        if (g_failed) for (i = 0; i < g_nlines; i++) if (strstr(g_lines[i], "hot: the main thread")) say("  %s", g_lines[i]);
     }
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);

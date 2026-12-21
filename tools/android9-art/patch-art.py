@@ -553,6 +553,619 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
     ('threaddump', '// MEGLER: gctotals', DUMPER, 'before'),
 ])
 
+# Where the app's main thread is, sampled always under ART (core/src/drivers/mg_java.c, hot_main; artvm/mg_artvm.c,
+# mg_artvm_hot_start): Megler's own runtime's sampler reads the method its interpreter writes as it runs, which ART never
+# writes, and said "outside Java 100%" every ten seconds while the Play Store's main thread left frames undrawn for 12 s.
+# A thread of ART's own ("Megler hot", attached as the dumper's is) takes, every `interval` ms (MeglerHotStart, from the main
+# thread itself; MeglerHotInterval: 0 rests it), the main thread's state and the top 8 frames of its Java stack, with the
+# object a wait or a monitor's entry is on and, for an entry, the monitor's holder:
+#   - the thread running Java (Runnable): a checkpoint (Thread::RequestCheckpoint) whose closure walks the thread's own stack
+#     at its next suspend point, as Thread::RequestSynchronousCheckpoint does -- but waited for 100 ms at most: a thread that
+#     does not come to one is counted "not answering" (it runs in the runtime itself: classes loaded, linked or verified, a
+#     JNI call of native code; the 0.1.0.957 Play Store's verifier spent seconds so), and no other request is made until that
+#     one has run, each sample meanwhile counted so too;
+#   - the thread not running Java (in native code, waiting, blocked, suspended): kept from running Java again by its suspend
+#     count raised, its stack walked here, then let go of (ThreadList::Resume), as RequestSynchronousCheckpoint does; one that
+#     came back to Java just before is waited for 100 ms at most as above.
+# Each sample's method names are copied as it is taken (no method is read later, when its class may be gone), into fixed
+# tables of the ten seconds: no allocation a sample. While the thread waits for its looper's next message (Object.wait from
+# MessageQueue.next) it is sampled four times less often, each sample counting four. MeglerHotReport makes the ten seconds'
+# lines and begins the next ten: called by Megler's own sampler thread, not ART's, it reads the tables alone.
+HOT = r'''// MEGLER: hotsampler (tools/android9-art/patch-art.py)
+namespace {
+
+constexpr int kHotFrames = 8;            // frames read from the top of the main thread's Java stack
+constexpr size_t kHotName = 112;         // a method's name, "pkg.Class.method", cut to this
+constexpr size_t kHotObject = 96;        // what a wait or an entry is on: "a pkg.Class" or "the class pkg.Class"
+constexpr int kHotMethods = 1024;        // methods seen in ten seconds (a power of two)
+constexpr int kHotPlaces = 512;          // places: a state with its top frame, its caller and its object
+constexpr int kHotObjects = 64;
+constexpr int kHotOwners = 16;           // monitors' holders by ART's thread id, with their names
+constexpr uint32_t kHotAnswerMs = 100;   // the longest a sample waits for the thread
+
+// (kHotUnanswered: running with Java's state and no suspend point for 100 ms -- in the runtime itself, loading, linking or
+// verifying classes, or a JNI call of native code into it -- whose frames are not read.)
+enum HotState { kHotRunnable, kHotNative, kHotWaiting, kHotSleeping, kHotBlocked, kHotSuspended, kHotCollector, kHotOther,
+                kHotUnanswered, kHotStates };
+const char* const kHotStateNames[kHotStates] = { "runnable", "native", "waiting", "sleeping", "blocked", "suspended",
+                                                 "the collector", "other", "not answering" };
+
+HotState HotStateOf(ThreadState s) {
+  switch (s) {
+    case kRunnable: return kHotRunnable;
+    case kNative: return kHotNative;
+    case kWaiting: case kTimedWaiting: return kHotWaiting;
+    case kSleeping: return kHotSleeping;
+    case kBlocked: return kHotBlocked;
+    case kSuspended: return kHotSuspended;
+    case kWaitingForGcToComplete: case kWaitingPerformingGc: case kWaitingForCheckPointsToRun: case kWaitingForGcThreadFlip:
+    case kWaitingWeakGcRootRead: case kWaitingForVisitObjects: case kWaitingForGetObjectsAllocated:
+      return kHotCollector;
+    default: return kHotOther;
+  }
+}
+
+// One sample: filled where the thread stands, its names copied then.
+struct HotSample {
+  uint8_t state;
+  uint8_t n;
+  ArtMethod* frames[kHotFrames];
+  char names[kHotFrames][kHotName];
+  char object[kHotObject];
+  uint32_t owner;                        // a blocked entry's monitor's holder (ART's thread id), 0 for none
+};
+
+// "Lpkg/Class;" as "pkg.Class", after `prefix`.
+void HotDescriptor(const char* prefix, const char* d, char* out, size_t cap) {
+  size_t at = 0;
+  for (; prefix != nullptr && *prefix != 0 && at + 1 < cap; prefix++) out[at++] = *prefix;
+  if (d != nullptr && d[0] == 'L') d++;
+  for (; d != nullptr && *d != 0 && *d != ';' && at + 1 < cap; d++) out[at++] = *d == '/' ? '.' : *d;
+  out[at] = 0;
+}
+
+void HotMethodName(ArtMethod* m, char* out, size_t cap) REQUIRES_SHARED(Locks::mutator_lock_) {
+  m = m->GetInterfaceMethodIfProxy(kRuntimePointerSize);
+  HotDescriptor(nullptr, m->GetDeclaringClassDescriptor(), out, cap);
+  size_t at = strlen(out);
+  const char* name = m->GetName();
+  if (at + 1 < cap) out[at++] = '.';
+  for (; name != nullptr && *name != 0 && at + 1 < cap; name++) out[at++] = *name;
+  out[at] = 0;
+}
+
+class HotVisitor : public StackVisitor {
+ public:
+  HotVisitor(Thread* t, HotSample* s) REQUIRES_SHARED(Locks::mutator_lock_)
+      : StackVisitor(t, nullptr, StackVisitor::StackWalkKind::kIncludeInlinedFrames), s_(s) {}
+  bool VisitFrame() OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+    ArtMethod* m = GetMethod();
+    if (m == nullptr || m->IsRuntimeMethod()) {
+      return true;
+    }
+    s_->frames[s_->n] = m;
+    HotMethodName(m, s_->names[s_->n], kHotName);
+    return ++s_->n < kHotFrames;
+  }
+ private:
+  HotSample* const s_;
+};
+
+// The state and frames of `t`, which is this thread or one kept from running Java.
+void HotTake(Thread* t, HotSample* s) REQUIRES_SHARED(Locks::mutator_lock_) {
+  const ThreadState st = t->GetState();
+  s->state = HotStateOf(st);
+  s->n = 0;
+  s->object[0] = 0;
+  s->owner = 0;
+  HotVisitor visitor(t, s);
+  visitor.WalkStack(false);
+  if (st == kBlocked || st == kWaiting || st == kTimedWaiting) {
+    mirror::Object* o = Monitor::GetContendedMonitor(t);
+    if (o != nullptr) {
+      std::string storage;
+      if (o->IsClass()) {
+        HotDescriptor("the class ", o->AsClass()->GetDescriptor(&storage), s->object, kHotObject);
+      } else {
+        HotDescriptor("a ", o->GetClass()->GetDescriptor(&storage), s->object, kHotObject);
+      }
+      if (st == kBlocked) {
+        s->owner = Monitor::GetLockOwnerThreadId(o);
+      }
+    }
+  }
+}
+
+// The checkpoint the main thread runs at its next suspend point while it runs Java.
+class HotClosure : public Closure {
+ public:
+  void Run(Thread* self) OVERRIDE NO_THREAD_SAFETY_ANALYSIS {
+    HotTake(self, &sample);
+    std::lock_guard<std::mutex> g(mu);
+    done = true;
+    cv.notify_all();
+  }
+  HotSample sample;
+  std::mutex mu;
+  std::condition_variable cv;
+  bool asked = false;                    // asked of the thread, and not yet seen run
+  bool done = false;
+};
+
+struct HotMethod {
+  ArtMethod* m;
+  uint32_t any;                          // samples with it among their top frames
+  char name[kHotName];
+};
+
+struct HotPlace {
+  uint8_t state;
+  int16_t top, from, object;             // methods' and objects' indexes, -1 for none
+  uint32_t owner;                        // the last holder seen, for an entry
+  uint32_t n;
+};
+
+struct Hot {
+  std::atomic<uint32_t> interval_ms;     // 0 while it rests
+  uint32_t main_id;                      // the main thread's id in ART, and its tid
+  pid_t main_tid;
+  std::mutex mu;                         // the tables, between the sampler and a report
+  HotMethod methods[kHotMethods];
+  HotPlace places[kHotPlaces];
+  int nplaces;
+  char objects[kHotObjects][kHotObject];
+  int nobjects;
+  uint32_t owner_ids[kHotOwners];
+  char owner_names[kHotOwners][48];
+  int next_owner;
+  uint32_t samples, states[kHotStates], lost;
+  uint64_t since_ns;
+};
+
+Hot* g_hot = nullptr;
+HotClosure* g_hot_closure = nullptr;
+
+int HotMethodIndex(Hot* h, ArtMethod* m, const char* name) {
+  uint32_t i = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(m) >> 3) * 2654435761u) & (kHotMethods - 1);
+  for (int k = 0; k < kHotMethods; k++, i = (i + 1) & (kHotMethods - 1)) {
+    if (h->methods[i].m == m) {
+      return static_cast<int>(i);
+    }
+    if (h->methods[i].m == nullptr) {
+      h->methods[i].m = m;
+      h->methods[i].any = 0;
+      strlcpy(h->methods[i].name, name, kHotName);
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+int HotObjectIndex(Hot* h, const char* object) {
+  if (object[0] == 0) {
+    return -1;
+  }
+  for (int i = 0; i < h->nobjects; i++) {
+    if (strcmp(h->objects[i], object) == 0) {
+      return i;
+    }
+  }
+  if (h->nobjects == kHotObjects) {
+    return -1;
+  }
+  strlcpy(h->objects[h->nobjects], object, kHotObject);
+  return h->nobjects++;
+}
+
+// Whether two of the methods' indexes (-1 for none) name one method (overloads are one place).
+bool HotSameName(Hot* h, int a, int b) {
+  return a == b || (a >= 0 && b >= 0 && strcmp(h->methods[a].name, h->methods[b].name) == 0);
+}
+
+// A sample counted `weight` times (under h->mu).
+void HotCount(Hot* h, const HotSample& s, uint32_t weight) {
+  int index[kHotFrames];
+  h->samples += weight;
+  h->states[s.state] += weight;
+  for (int k = 0; k < s.n; k++) {
+    index[k] = HotMethodIndex(h, s.frames[k], s.names[k]);
+    // (Each name once a sample: Object.wait(long) calls Object.wait(long, int), two methods of one name.)
+    bool before = index[k] < 0;
+    for (int j = 0; j < k && !before; j++) {
+      before = index[j] == index[k] || strcmp(s.names[j], s.names[k]) == 0;
+    }
+    if (!before) {
+      h->methods[index[k]].any += weight;
+    }
+  }
+  // Its caller: the first frame below the top of another name (Object.wait(long) calls Object.wait(long, int)).
+  int top = s.n > 0 ? index[0] : -1, from = -1;
+  for (int k = 1; k < s.n; k++) {
+    if (strcmp(s.names[k], s.names[0]) != 0) {
+      from = index[k];
+      break;
+    }
+  }
+  if (s.n > 0 && top < 0) {
+    h->lost += weight;
+    return;
+  }
+  const int object = HotObjectIndex(h, s.object);
+  for (int i = 0; i < h->nplaces; i++) {
+    HotPlace& p = h->places[i];
+    if (p.state == s.state && p.object == object && HotSameName(h, p.top, top) && HotSameName(h, p.from, from)) {
+      p.n += weight;
+      if (s.owner != 0) p.owner = s.owner;
+      return;
+    }
+  }
+  if (h->nplaces == kHotPlaces) {
+    h->lost += weight;
+    return;
+  }
+  HotPlace& p = h->places[h->nplaces++];
+  p.state = s.state;
+  p.top = static_cast<int16_t>(top);
+  p.from = static_cast<int16_t>(from);
+  p.object = static_cast<int16_t>(object);
+  p.owner = s.owner;
+  p.n = weight;
+}
+
+// A monitor holder's name kept by its id, read from ART's list of threads (on the sampler's thread, attached, holding no lock).
+void HotOwnerName(Thread* self, Hot* h, uint32_t id) {
+  {
+    std::lock_guard<std::mutex> g(h->mu);
+    for (int i = 0; i < kHotOwners; i++) {
+      if (h->owner_ids[i] == id) {
+        return;
+      }
+    }
+  }
+  std::string name;
+  {
+    MutexLock mu(self, *Locks::thread_list_lock_);
+    Thread* o = Runtime::Current()->GetThreadList()->FindThreadByThreadId(id);
+    if (o != nullptr) {
+      o->GetThreadName(name);
+    }
+  }
+  std::lock_guard<std::mutex> g(h->mu);
+  const int i = h->next_owner;
+  h->next_owner = (i + 1) % kHotOwners;
+  h->owner_ids[i] = id;
+  strlcpy(h->owner_names[i], name.empty() ? "?" : name.c_str(), sizeof(h->owner_names[i]));
+}
+
+// One sample of the main thread: 0 taken (*got); 1 none, an earlier checkpoint of ours not run yet (the thread has not come
+// to a suspend point since); 3 none, it did not answer in kHotAnswerMs; 4 none this time; 2 the thread is gone.
+int HotOne(Thread* self, Hot* h, HotSample* here, HotSample** got) NO_THREAD_SAFETY_ANALYSIS {
+  HotClosure* c = g_hot_closure;
+  ThreadList* list = Runtime::Current()->GetThreadList();
+  ScopedObjectAccess soa(self);
+  Locks::thread_list_lock_->ExclusiveLock(self);
+  Thread* t = list->FindThreadByThreadId(h->main_id);
+  if (t == nullptr || t == self || t->GetTid() != h->main_tid) {
+    Locks::thread_list_lock_->ExclusiveUnlock(self);
+    return 2;
+  }
+  {
+    std::lock_guard<std::mutex> g(c->mu);
+    if (c->asked && !c->done) {
+      Locks::thread_list_lock_->ExclusiveUnlock(self);
+      return 1;
+    }
+    c->asked = false;
+    c->done = false;
+  }
+  if (t->GetState() == kRunnable) {
+    bool installed;
+    {
+      std::lock_guard<std::mutex> g(c->mu);
+      c->asked = true;
+    }
+    {
+      MutexLock mu(self, *Locks::thread_suspend_count_lock_);
+      installed = t->RequestCheckpoint(c);
+    }
+    if (installed) {
+      // (Not runnable while it waits, so that a collection need not wait for it; the closure is ours for good.)
+      Locks::thread_list_lock_->ExclusiveUnlock(self);
+      bool answered;
+      {
+        ScopedThreadSuspension sts(self, kWaiting);
+        std::unique_lock<std::mutex> g(c->mu);
+        answered = c->cv.wait_for(g, std::chrono::milliseconds(kHotAnswerMs), [c] { return c->done; });
+        if (answered) {
+          c->asked = false;
+        }
+      }
+      if (!answered) {
+        return 3;
+      }
+      *got = &c->sample;
+      return 0;
+    }
+    std::lock_guard<std::mutex> g(c->mu);
+    c->asked = false;
+  }
+  // Not running Java: kept from it while its stack is read here. The suspension keeps the thread from being deleted.
+  bool raised;
+  {
+    MutexLock mu(self, *Locks::thread_suspend_count_lock_);
+    raised = t->ModifySuspendCount(self, +1, nullptr, SuspendReason::kInternal);
+  }
+  Locks::thread_list_lock_->ExclusiveUnlock(self);
+  if (!raised) {
+    return 4;
+  }
+  bool stopped;
+  {
+    // (It may have come back to Java before its count went up: then it stops at its next suspend point.)
+    ScopedThreadSuspension sts(self, kWaiting);
+    const uint64_t until = NanoTime() + MsToNs(kHotAnswerMs);
+    while (!(stopped = t->GetState() != kRunnable) && NanoTime() < until) {
+      sched_yield();
+    }
+  }
+  if (stopped) {
+    HotTake(t, here);
+  }
+  // Let go of: still running Java (it never stopped), it cannot be waiting for the count to fall, which it does only once
+  // it is not runnable, and the count is lowered here; else as ThreadList::Resume does, which wakes it.
+  bool lowered = false;
+  {
+    MutexLock mu(self, *Locks::thread_suspend_count_lock_);
+    if (t->GetState() == kRunnable) {
+      lowered = t->ModifySuspendCount(self, -1, nullptr, SuspendReason::kInternal);
+    }
+  }
+  if (!lowered) {
+    bool resumed = list->Resume(t, SuspendReason::kInternal);
+    (void)resumed;
+  }
+  if (!stopped) {
+    return 3;
+  }
+  *got = here;
+  return 0;
+}
+
+// Its looper's wait for the next message: Object.wait from MessageQueue.next.
+bool HotIdle(const HotSample& s) {
+  if (s.state != kHotWaiting || s.n < 2) {
+    return false;
+  }
+  for (int k = 1; k < s.n; k++) {
+    if (strcmp(s.names[k], s.names[0]) != 0) {
+      return strcmp(s.names[k], "android.os.MessageQueue.next") == 0;
+    }
+  }
+  return false;
+}
+
+void HotLoop() {
+  Runtime* runtime = Runtime::Current();
+  if (runtime == nullptr || !runtime->AttachCurrentThread("Megler hot", true, nullptr, false)) {
+    return;
+  }
+  Thread* self = Thread::Current();
+  Hot* h = g_hot;
+  HotSample* here = new HotSample();
+  uint32_t weight = 1;
+  for (;;) {
+    const uint32_t ms = h->interval_ms.load(std::memory_order_relaxed);
+    if (ms == 0) {
+      // (Resting while the app rests: a look a second, as Megler's own sampler's.)
+      usleep(1000 * 1000);
+      weight = 1;
+      continue;
+    }
+    usleep(ms * weight * 1000);
+    if (runtime->IsShuttingDown(self)) {
+      // (Never ended attached: the runtime's end keeps its daemon threads.)
+      for (;;) {
+        sleep(3600);
+      }
+    }
+    HotSample* got = nullptr;
+    const int r = HotOne(self, h, here, &got);
+    if (r == 2) {
+      break;
+    }
+    if (r == 1 || r == 3) {
+      // Not answering: each sample skipped for it counts one, a wait of kHotAnswerMs for an answer as many as it lasted.
+      const uint32_t w = r == 3 ? std::max(1u, kHotAnswerMs / ms) : 1u;
+      std::lock_guard<std::mutex> g(h->mu);
+      h->samples += w;
+      h->states[kHotUnanswered] += w;
+      weight = 1;
+      continue;
+    }
+    if (r == 4) {
+      weight = 1;
+      continue;
+    }
+    if (got->owner != 0) {
+      HotOwnerName(self, h, got->owner);
+    }
+    {
+      std::lock_guard<std::mutex> g(h->mu);
+      HotCount(h, *got, weight);
+    }
+    weight = HotIdle(*got) ? 4 : 1;
+  }
+  runtime->DetachCurrentThread();
+}
+
+// Text added at `*at` of `out`, cut where `end` is.
+void HotPut(char* out, size_t end, size_t* at, const char* fmt, ...) {
+  if (*at + 1 >= end) {
+    return;
+  }
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(out + *at, end - *at, fmt, ap);
+  va_end(ap);
+  if (n > 0) {
+    *at = *at + static_cast<size_t>(n) < end ? *at + static_cast<size_t>(n) : end - 1;
+  }
+}
+
+unsigned HotShare(uint32_t n, uint32_t of) {
+  return of != 0 ? static_cast<unsigned>((static_cast<uint64_t>(n) * 100 + of / 2) / of) : 0;
+}
+
+}  // namespace
+
+extern "C" {
+
+// The main thread's sampler, every `interval_ms` ms, made once: called on the main thread itself (it is the thread sampled).
+__attribute__((visibility("default"))) int MeglerHotStart(int interval_ms) {
+  static std::atomic<int> started(0);
+  Thread* self = Thread::Current();
+  if (interval_ms <= 0 || self == nullptr || started.exchange(1) != 0) {
+    return 0;
+  }
+  g_hot_closure = new HotClosure();
+  g_hot = new Hot();
+  g_hot->main_id = self->GetThreadId();
+  g_hot->main_tid = self->GetTid();
+  g_hot->since_ns = NanoTime();
+  g_hot->interval_ms.store(static_cast<uint32_t>(interval_ms));
+  std::thread(HotLoop).detach();
+  return 1;
+}
+
+// Every `interval_ms` ms again, or none while it rests (0).
+__attribute__((visibility("default"))) void MeglerHotInterval(int interval_ms) {
+  if (g_hot != nullptr) {
+    g_hot->interval_ms.store(interval_ms > 0 ? static_cast<uint32_t>(interval_ms) : 0u);
+  }
+}
+
+// The lines of the samples since the last report, one a line ("\n" between them, each under 1000 characters), into `out`;
+// its length. The tables begin again. From any thread: no Java and none of ART's locks.
+__attribute__((visibility("default"))) int MeglerHotReport(char* out, int cap) {
+  Hot* h = g_hot;
+  if (h == nullptr || out == nullptr || cap < 64) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> g(h->mu);
+  const uint64_t now = NanoTime();
+  const uint32_t all = h->samples;
+  size_t at = 0, end;
+  out[0] = 0;
+  // The states.
+  end = std::min(static_cast<size_t>(cap), at + 1000);
+  HotPut(out, end, &at, "hot: the main thread (ART), %u samples in %.0f s:", all, (now - h->since_ns) / 1e9);
+  bool said = false;
+  for (int i = 0; i < kHotStates; i++) {
+    if (h->states[i] * 100 >= all && all != 0) {
+      HotPut(out, end, &at, "%s %s %u%%", said ? "," : "", kHotStateNames[i], HotShare(h->states[i], all));
+      said = true;
+    }
+  }
+  if (h->lost != 0) {
+    HotPut(out, end, &at, "; %u samples not counted (the tables full)", h->lost);
+  }
+  if (all != 0) {
+    // Where it was: its places, the most first, each of 1% or more.
+    HotPut(out, static_cast<size_t>(cap), &at, "\n");
+    end = std::min(static_cast<size_t>(cap), at + 1000);
+    HotPut(out, end, &at, "hot: the main thread (ART), %u samples, where it was:", all);
+    said = false;
+    for (int k = 0; k < 12; k++) {
+      int best = -1;
+      for (int i = 0; i < h->nplaces; i++) {
+        if (h->places[i].n != 0 && (best < 0 || h->places[i].n > h->places[best].n)) best = i;
+      }
+      if (best < 0 || h->places[best].n * 100 < all) break;
+      HotPlace& p = h->places[best];
+      const size_t before = at;
+      HotPut(out, end, &at, "%s %u%% %s", said ? ";" : "", HotShare(p.n, all), kHotStateNames[p.state]);
+      if (p.top >= 0) HotPut(out, end, &at, " in %s", h->methods[p.top].name);
+      if (p.object >= 0) HotPut(out, end, &at, p.state == kHotBlocked ? " to enter the monitor of %s" : " on %s", h->objects[p.object]);
+      if (p.from >= 0) HotPut(out, end, &at, " from %s", h->methods[p.from].name);
+      if (p.owner != 0) {
+        const char* name = "?";
+        for (int i = 0; i < kHotOwners; i++) {
+          if (h->owner_ids[i] == p.owner) name = h->owner_names[i];
+        }
+        HotPut(out, end, &at, ", held by thread %u \"%s\"", p.owner, name);
+      }
+      if (p.state == kHotWaiting && p.from >= 0 && strcmp(h->methods[p.from].name, "android.os.MessageQueue.next") == 0) {
+        HotPut(out, end, &at, " (its looper's wait for a message)");
+      }
+      if (at + 1 >= end) {
+        // (No room for the whole of it: left out.)
+        at = before;
+        out[at] = 0;
+        break;
+      }
+      p.n = 0;
+      said = true;
+    }
+    // The methods most seen anywhere in its top frames.
+    HotPut(out, static_cast<size_t>(cap), &at, "\n");
+    end = std::min(static_cast<size_t>(cap), at + 1000);
+    HotPut(out, end, &at, "hot: the main thread (ART), %u samples, the methods most in its top %d frames:", all, kHotFrames);
+    said = false;
+    for (int k = 0; k < 16; k++) {
+      int best = -1;
+      for (int i = 0; i < kHotMethods; i++) {
+        if (h->methods[i].m != nullptr && h->methods[i].any != 0 && (best < 0 || h->methods[i].any > h->methods[best].any)) best = i;
+      }
+      if (best < 0) break;
+      // (Its name's other methods with it: each sample counted one of them.)
+      uint32_t any = h->methods[best].any;
+      for (int i = 0; i < kHotMethods; i++) {
+        if (i != best && h->methods[i].m != nullptr && h->methods[i].any != 0 && strcmp(h->methods[i].name, h->methods[best].name) == 0) {
+          any += h->methods[i].any;
+          h->methods[i].any = 0;
+        }
+      }
+      if (any * 100 < all) break;
+      const size_t before = at;
+      HotPut(out, end, &at, "%s %u%% %s", said ? "," : "", HotShare(any, all), h->methods[best].name);
+      if (at + 1 >= end) {
+        at = before;
+        out[at] = 0;
+        break;
+      }
+      h->methods[best].any = 0;
+      said = true;
+    }
+  }
+  // The next ten seconds.
+  memset(h->methods, 0, sizeof(h->methods));
+  h->nplaces = 0;
+  h->nobjects = 0;
+  h->samples = 0;
+  memset(h->states, 0, sizeof(h->states));
+  h->lost = 0;
+  h->since_ns = now;
+  return static_cast<int>(at);
+}
+
+}  // extern "C"
+
+'''
+
+patch('runtime/native/dalvik_system_VMDebug.cc', [
+    ('hotincludes', '#include <thread>  // MEGLER: threadinclude\n', '''#include <thread>  // MEGLER: threadinclude
+#include <atomic>  // MEGLER: hotincludes
+#include <condition_variable>
+#include <mutex>
+#include <stdarg.h>
+#include "monitor.h"
+#include "stack.h"
+#include "thread-inl.h"
+#include "thread_pool.h"
+''', 'replace'),
+    ('hotsampler', '// MEGLER: gctotals', HOT, 'before'),
+])
+
 # One library per app process (class scope): Android loads a library into one class loader, each process its own copy; under
 # Megler an app's processes are scopes of one runtime, whose loaders each load the same path into their own copy (the
 # linker's scope). So a path that another loader already has is kept under a name of its own for this loader.

@@ -638,6 +638,16 @@ On Android the loader of a package's process is a plain PathClassLoader, whose l
   took 3.4 ms against 19.9 ms before, and no "Unsupported class loader" in the run (25 lines before). procs, isoproc,
   crossapp, plugin, webview, natives, hello and jit on ART pass.
 
+**The main thread's sampler under ART (2026-12-21, the same branch).** Megler's own sampler reads the method its interpreter
+writes, which ART never does: under ART it said "outside Java 100%" every 10 s, while the Play Store's main thread left
+frames undrawn for 12 s at a time. ART samples it now (patch `hotsampler`, `MeglerHotStart`/`MeglerHotReport`/
+`MeglerHotInterval`; `mg_artvm_hot_start`, `drivers/mg_java.c` `hot_main`): every 10 ms its state and the top 8 frames of
+its Java stack, by a checkpoint it runs at its next suspend point while it runs Java (as `Thread::RequestSynchronousCheckpoint`
+does, but waited for 100 ms at most, then counted "not answering"), or with its suspend count raised and its stack read by the
+sampler while it does not run Java; the method names copied as each sample is taken, into fixed tables. The lines and the
+flags (`no-hot-art`, `hot-art-ms-<N>`) are in `docs/PERFORMANCE.md`. The test app jit's step hot keeps the main thread 3 s each
+running, blocked on a monitor another thread holds and waiting on an object, and checks the lines name each with about 30%.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
