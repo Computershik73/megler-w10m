@@ -2895,6 +2895,58 @@ refused, every mutator, the copies, a round trip through `ObjectOutputStream`,
 a collector's parts combined as a parallel stream combines them, a merge in the
 stream's order.
 
+**`java.lang.ClassValue`** (Android 14's, Java 7's API: `computeValue`, `get`,
+`remove`) is the overlay's too (`java/lang/ClassValue.java`). Google Play
+services 26.45's Password Manager, opened from the Credential Manager's chooser,
+met `NoClassDefFoundError: java.lang.ClassValue` as it opened (0.1.0.957;
+what closed it was another thing, `SET_NEW_PASSWORD` resolving to nothing,
+below at "Android's screens where the phone's lock is set"): kotlinx.coroutines
+keeps the constructors it copies exceptions with, as it recovers their stack
+traces, in one (`copyForStackTraceRecovery`;
+26.41.31's `iqtc`, 26.50.31's `jahf`), and Play Store 53.7 and the Ads module
+reference it as well. Android 14 keeps a class's values in the class's
+`ClassExt` (`classValueMap`, a field ART 14 added), which neither ART 9's
+`mirror::ClassExt` nor Megler's runtime has. They are kept by the class's
+loader instead: in its `proxyCache`, the map
+Android 9's `ClassLoader` declares "so that these generated classes can be
+unloaded with their class loader" and that nothing reads any more (`Proxy`
+caches elsewhere), under a key of `ClassValue`'s own, a store of the values of
+the loader's classes. A value so lives as long as its class can, and one that
+refers to its class or its loader keeps nothing alive that would otherwise go;
+a primitive type's are kept in a static store. Within a class, each
+`ClassValue`'s slot refers to the `ClassValue` weakly, and a collected one's
+slots are dropped as its reference queue says. Races go as OpenJDK's:
+`computeValue` runs with no lock held; of two threads computing a class's
+value at once, the first to install it wins and both get it; a value computed
+while another was installed and removed is thrown away and `get` is done again
+(a stale value is never installed); `remove` of a class without a value does
+nothing. `get` finds a class's slot with no lock, in a table of the
+`ClassValue`'s own (weak references to slots, by the class's identity hash;
+grown to 4096). The data app's step "class-value" (`ClassValues.java`, built
+against a stub of the class: Android 10's `android.jar` has none) checks a
+value computed once per class -- a boot class, the app's own, a primitive,
+arrays, 200 array classes --, each `ClassValue`'s own values, null as a value,
+an exception recorded as nothing, `remove` and a second computation, two
+threads at once, a late computation losing to an installed value, a stale one
+thrown away, the values found in the loader's `proxyCache` (the app's loader's
+and the boot loader's), and the app's loader making proxies afterwards.
+
+What else Google Play services and the Play Store reference of `java.*`,
+`javax.*`, `sun.*`, `dalvik.*` and `libcore.*` that Megler's boot class path
+lacks (`tools/core-census.py`, which resolves every reference of an app's code
+against a boot class path and says who refers to what, from which features,
+behind which SDK checks; run on 26.41.31, 26.50.31 and its modules and Play
+Store 53.7.23, against Megler's boot class path and Android 14's own jars):
+`StackWalker` (only
+JNA's `Native.register`, which nothing calls), `HexFormat` (Wallet's NFC
+observe mode, an Android 15 callback), the XEC and EdEC keys and specs (Play
+services' BouncyCastle for X25519 and X448, and digital ID documents),
+`InputStream.readAllBytes` and `readNBytes` (Wallet), and the desugared
+library's wrappers of `FileStore` and of streams' `takeWhile` and `dropWhile`;
+none on the sign-in, account, Credential Manager or Password Manager paths.
+`Thread.threadId()` (Android 16) and Java 24's stream gatherers are not
+Android 14's either, and their callers check for a later Android.
+
 **Methods core-libart's classes lack** cannot be added that way: core-libart
 (ICU4J among it) is a file of DEX code here, without its sources. A reference
 to such a method that a class does not have is looked for in the framework's
@@ -10981,7 +11033,16 @@ enrolling a fingerprint or a face) open Windows' sign-in options
 (`ms-settings:signinoptions`, `AppRunner`), a caller that asked for a result
 hearing `RESULT_CANCELED` once it is in front again (the data app's step
 `lock-screens`); Sberbank Online's "set up a screen lock" ended on an
-`ActivityNotFoundException` before.
+`ActivityNotFoundException` before. They resolve as on a phone, where Android's
+Settings has every one of them: `resolveActivity` and `queryIntentActivities`
+answer with Settings' activity (`SetNewPasswordActivity`, the security page,
+the enrollments), a system app's (`AppRunner.lockScreenResolveInfo`), and that
+component started opens Windows' sign-in options as the action does, ahead of
+an installed AOSP Settings, whose lock is not Windows'. Google Play services'
+Password Manager asks `resolveActivity(SET_NEW_PASSWORD)` as it opens and,
+answered nothing, sent the user to passwords.google.com in the browser and
+finished ("Need to start password manager in browser"): the Credential
+Manager chooser's "Open Google Password Manager" closed at once (0.1.0.957).
 
 **A call's sound** goes where the app's `AudioManager` says, as on a phone:
 in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`, or with a communication device

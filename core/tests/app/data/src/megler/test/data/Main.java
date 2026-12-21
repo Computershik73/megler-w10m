@@ -987,11 +987,23 @@ public class Main extends Activity {
         });
         // Android's screens where the phone's lock is set, as an app sends the user there to set one up (SberPay's "set up a screen
         // lock" asks for SET_NEW_PASSWORD): Windows' sign-in options open (the test sees the core say so), no
-        // ActivityNotFoundException.
+        // ActivityNotFoundException. And they resolve, as on a phone, to Android's Settings' activities, a system app's:
+        // Google Play services' Password Manager checks resolveActivity(SET_NEW_PASSWORD) as it opens and, with none, went to
+        // the browser and finished. The component answered opens Windows' sign-in options too.
         step("lock-screens", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ResolveInfo set = pm.resolveActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD), 0);
+            android.content.pm.ResolveInfo security = pm.resolveActivity(new android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS), 0);
+            boolean settings = set != null && "com.android.settings".equals(set.activityInfo.packageName)
+                && (set.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                && security != null && "com.android.settings".equals(security.activityInfo.packageName);
             startActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD));
             startActivity(new android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));
-            return true;
+            if (set != null) startActivity(new android.content.Intent(android.app.admin.DevicePolicyManager.ACTION_SET_NEW_PASSWORD)
+                .setClassName(set.activityInfo.packageName, set.activityInfo.name));
+            detail = "set=" + (set == null ? null : set.activityInfo.packageName + "/" + set.activityInfo.name)
+                     + " security=" + (security == null ? null : security.activityInfo.name);
+            return settings;
         });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it
@@ -1394,6 +1406,10 @@ public class Main extends Activity {
             return v == 0xE3069283L && two.getValue() == v && three.getValue() == v && one.getValue() == 0x90F599E3L
                    && adler.getValue() == 0x091E01DEL && !direct.hasRemaining();
         });
+        // java.lang.ClassValue, which Android 14 has (the libcore overlay's; Google Play services 26.45's Password Manager
+        // ended as it opened without it): a value computed once per class and kept, each ClassValue's own, removed and
+        // computed again, two threads at once getting the value installed first, a stale one thrown away (ClassValues.java).
+        step("class-value", () -> (detail = ClassValues.check()).isEmpty());
         // OpenJDK 11's comparisons of arrays and of their ranges, which Android 13 has (java.util.Arrays.equals(byte[], int, int,
         // byte[], int, int) and the rest, the libcore overlay's): Aliucord Manager's patching of Discord's APK called that one
         // and ended on a NoSuchMethodError. By reflection: the app is built against Android 10's android.jar.

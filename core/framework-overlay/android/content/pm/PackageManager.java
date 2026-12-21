@@ -512,6 +512,8 @@ public class PackageManager {
         ResolveInfo system = megler.Pickers.resolveInfo(i);
         // (or the text-to-speech engine's check for voices and the like: megler.Speech, which an app asks for before it starts one)
         if (system == null) system = megler.Speech.activityResolveInfo(i);
+        // (or Android's Settings' screens of the phone's lock, SET_NEW_PASSWORD and the like: Windows' sign-in options open)
+        if (system == null) system = megler.AppRunner.lockScreenResolveInfo(i);
         if (system != null) {
             if (c != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(r); }
             l.add(system);
