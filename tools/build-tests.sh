@@ -133,7 +133,8 @@
 #       the package volume every package Megler installs goes to, the one
 #       Megler itself is on (Placement.cpp: a memory card's or the phone's),
 #       and which folders of the apps' APKs in the shared folder an installed
-#       package reads and which go (SharedApks.cpp), and the phone's network
+#       package reads and which go (SharedApks.cpp), what can be taken away
+#       to make room and what never is (FreeSpace.cpp), and the phone's network
 #       as an app's ConnectivityManager is told of it (player/
 #       NetworkState.cpp: Windows' profiles, and this PC's own network).
 #       And, in another (mg_report_tests.exe, tools/report-test.sh), the
@@ -1013,7 +1014,7 @@ elif [ "$MODE" = win ]; then
   SHELL_SRC=("$(w "$ROOT/app/Megler/shell/Files.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/app/Megler/shell/ShellLog.cpp")"
              "$(w "$ROOT/app/Megler/shell/Startup.cpp")" "$(w "$ROOT/app/Megler/shell/BundledApks.cpp")" "$(w "$ROOT/app/Megler/shell/Placement.cpp")"
              "$(w "$ROOT/app/Megler/shell/SharedApks.cpp")" "$(w "$ROOT/app/Megler/shell/Settings.cpp")" "$(w "$ROOT/app/Megler/player/PermissionRules.cpp")"
-             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
+             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")" "$(w "$ROOT/app/Megler/shell/FreeSpace.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
              "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/app/Megler/shell/HttpRange.cpp")" "$(w "$ROOT/app/Megler/shell/OwnDelta.cpp")"
              "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
@@ -1023,7 +1024,7 @@ elif [ "$MODE" = win ]; then
   python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/shellobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" -- "${SHELL_SRC[@]}"
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   echo "compiled $COMPILED files (the others' objects were up to date)"

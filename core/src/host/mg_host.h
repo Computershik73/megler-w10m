@@ -1112,6 +1112,8 @@ MG_HOSTAPI void mg_map_close(mg_map *m);
 
 /* How much the volume a folder is on holds and how much of that this process may still fill, in bytes; false where it cannot be asked (of a foreign path: never). */
 MG_HOSTAPI bool mg_path_space(const char *path, u64 *total, u64 *available);
+/* Which volume a folder is on, a foreign one's too: its serial number (Windows) or device (POSIX), the same for two paths on one volume; 0 where it cannot be told. */
+MG_HOSTAPI u64 mg_path_volume(const char *path);
 
 /* ---------------------------------------------------------- foreign paths
  *

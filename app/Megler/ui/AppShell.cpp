@@ -205,6 +205,10 @@ UIElement AppShell::root() {
             spec.buttons = buttons;
             self->dialogWhenFree(std::move(spec), [done](int button, std::string) { done(button); });
         };
+        // Android's "free up space", asked for by an app that runs in Megler itself.
+        hooks.freeSpace = [weak] {
+            if (auto self = weak.lock()) self->push(makeFreeSpaceScreen(*self));
+        };
         systemHost::attach(std::move(hooks));
     }
 
@@ -1472,6 +1476,11 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
     } else if (what == L"library") {
         // (Google Play Store's own package sends the owner here to install Google Play services: the Library in front.)
         if (selectedTab_ != 0) selectTab(0);
+    } else if (what == L"storage") {
+        // Android's Settings' own package sends the user here from its Storage's "Free up space" (player/SystemHost.cpp).
+        if (appPackage::isSingleApp()) return;
+        if (session::snapshot().state == session::State::idle && selectedTab_ != 0) selectTab(0);
+        push(makeFreeSpaceScreen(*this));
     } else if (what == L"relaunch") {
         /*
          * An app's own package ends to be started again (megler_restart_asked: ProcessPhoenix's way; shell/Relaunch.h), and its

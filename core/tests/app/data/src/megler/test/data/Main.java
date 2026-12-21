@@ -530,7 +530,7 @@ public class Main extends Activity {
         pfdPipe();
         themeSelfRef();
         queueNext();
-        storageStats();
+        storageStats(run);
         broadcastExplicit();
         serviceStopThread();
         boundServiceLifetime();
@@ -1054,7 +1054,7 @@ public class Main extends Activity {
                 && java.util.Arrays.equals(f, fbff) && lone && after;
         });
         // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE), as Android's Settings' Storage sends the user there:
-        // Windows' storage settings open (the test sees the core say so), no ActivityNotFoundException (report #278).
+        // Megler's page of what can go opens (the test sees the core say so), no ActivityNotFoundException (report #278).
         step("manage-storage", () -> {
             startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
             return true;
@@ -6928,13 +6928,102 @@ public class Main extends Activity {
     }
 
     /** The app's own storage statistics, as Firefox times them for its telemetry: there, not null. */
-    private void storageStats() {
+    private void storageStats(final long run) {
         step("storage-stats", () -> {
             android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
             android.app.usage.StorageStats s = m.queryStatsForUid(android.os.storage.StorageManager.UUID_DEFAULT, android.os.Process.myUid());
             detail = "queryStatsForUid gave " + s;
             return s != null && s.getAppBytes() >= 0 && s.getDataBytes() >= 0;
         });
+        // What the app takes, counted: its APK in its code, a file of each kind in its data and its cache (which is in the
+        // data too, as on Android), by its name, its uid and its user; nothing over the cache's quota.
+        step("storage-use", () -> {
+            android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
+            java.util.UUID where = android.os.storage.StorageManager.UUID_DEFAULT;
+            android.os.UserHandle user = android.os.Process.myUserHandle();
+            File[] files = { new File(getFilesDir(), "use-data.bin"), new File(getCacheDir(), "use-cache.bin"), new File(getExternalFilesDir(null), "use-external.bin") };
+            int[] sizes = { 300000, 70000, 5000 };
+            for (File f : files) f.delete();
+            android.os.SystemClock.sleep(1100);          /* (the figures stand for a second) */
+            android.app.usage.StorageStats before = m.queryStatsForPackage(where, getPackageName(), user);
+            for (int i = 0; i < files.length; i++) fill(files[i], sizes[i]);
+            android.os.SystemClock.sleep(1100);
+            android.app.usage.StorageStats now = m.queryStatsForPackage(where, getPackageName(), user), uid = m.queryStatsForUid(where, android.os.Process.myUid()),
+                all = m.queryStatsForUser(where, user);
+            long data = now.getDataBytes() - before.getDataBytes(), cache = now.getCacheBytes() - before.getCacheBytes();
+            long apk = new File(getApplicationInfo().sourceDir).length();
+            long quota = (Long) m.getClass().getMethod("getCacheQuotaBytes", String.class, int.class).invoke(m, (String) null, android.os.Process.myUid());
+            long code = (Long) now.getClass().getMethod("getCodeBytes").invoke(now);
+            boolean unknown = false;
+            try { m.queryStatsForPackage(where, "com.example.none", user); } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown = true; }
+            for (File f : files) f.delete();
+            detail = "data +" + data + " cache +" + cache + " app " + now.getAppBytes() + " code " + code + " apk " + apk + " uid " + uid.getDataBytes() + " user "
+                    + all.getDataBytes() + " quota " + quota + " unknown=" + unknown;
+            // (Other threads write a little of their own meanwhile -- the second run has another's 30800 bytes in the cache --,
+            // which is in the data as well: the data without the cache is the two files'.)
+            return cache >= 70000 && cache < 70000 + 200000 && data - cache >= 305000 && data - cache < 305000 + 60000 && apk > 0 && now.getAppBytes() >= apk && code == now.getAppBytes()
+                    && uid.getDataBytes() >= 375000 && all.getDataBytes() >= uid.getDataBytes() - 60000 && all.getAppBytes() > now.getAppBytes() && quota >= now.getCacheBytes() && unknown;
+        });
+        // Another app's, whose private files are its own package's to read: as it measured them and left them in the shared
+        // folder (the test's C side wrote com.example.other's record), its APK measured here.
+        step("storage-use-other", () -> {
+            android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
+            android.app.usage.StorageStats s = m.queryStatsForPackage(android.os.storage.StorageManager.UUID_DEFAULT, "com.example.other", android.os.Process.myUserHandle());
+            long apk = new File(getPackageManager().getApplicationInfo("com.example.other", 0).sourceDir).length();
+            detail = "app " + s.getAppBytes() + " data " + s.getDataBytes() + " cache " + s.getCacheBytes() + " apk " + apk;
+            return apk > 0 && s.getAppBytes() == 1000 + apk && s.getDataBytes() == 20300 && s.getCacheBytes() == 300;
+        });
+        // The files of the shared storage by their kind, the apps' own parts of it apart; and nothing more than is used.
+        step("storage-use-external", () -> {
+            android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
+            java.util.UUID where = android.os.storage.StorageManager.UUID_DEFAULT;
+            android.os.UserHandle user = android.os.Process.myUserHandle();
+            File dir = new File(android.os.Environment.getExternalStorageDirectory(), "Documents/use-test");
+            dir.mkdirs();
+            File[] files = { new File(dir, "a.mp3"), new File(dir, "b.JPG"), new File(dir, "c.mp4"), new File(dir, "d.pdf"), new File(getExternalFilesDir(null), "e.mp3") };
+            int[] sizes = { 40000, 50000, 60000, 70000, 80000 };
+            for (int i = 0; i < files.length; i++) fill(files[i], sizes[i]);
+            android.os.SystemClock.sleep(1100);
+            android.app.usage.ExternalStorageStats e = m.queryExternalStatsForUser(where, user);
+            android.app.usage.StorageStats apps = m.queryStatsForUser(where, user);
+            for (File f : files) f.delete();
+            dir.delete();
+            long used = getFilesDir().getTotalSpace() - getFilesDir().getFreeSpace();
+            long media = e.getAudioBytes() + e.getImageBytes() + e.getVideoBytes(), other = e.getTotalBytes() - e.getAppBytes() - media;
+            detail = "audio " + e.getAudioBytes() + " images " + e.getImageBytes() + " video " + e.getVideoBytes() + " other " + other + " apps' " + e.getAppBytes()
+                    + " total " + e.getTotalBytes() + "; apps " + (apps.getAppBytes() + apps.getDataBytes()) + ", used " + used;
+            return e.getAudioBytes() >= 40000 && e.getImageBytes() >= 50000 && e.getVideoBytes() >= 60000 && other >= 70000 && e.getAppBytes() >= 80000
+                    && apps.getAppBytes() + apps.getDataBytes() + e.getTotalBytes() - e.getAppBytes() <= used;
+        });
+        // Its own cache cleared as an app of the platform's asks it (PackageManager.deleteApplicationCacheFiles): at once,
+        // from under it, its data staying, and the figures fall with it. In the second run: the first's cache is the step
+        // cache-cleared's.
+        step("storage-clear-now", () -> {
+            if (run != 2) return true;
+            android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
+            File cached = new File(getCacheDir(), "clear-now/a.bin"), kept = new File(getFilesDir(), "clear-now.bin");
+            cached.getParentFile().mkdirs();
+            fill(cached, 90000);
+            fill(kept, 1000);
+            final java.util.concurrent.CountDownLatch heard = new java.util.concurrent.CountDownLatch(1);
+            final boolean[] cleared = new boolean[1];
+            Class<?> observer = Class.forName("android.content.pm.IPackageDataObserver");
+            Object o = java.lang.reflect.Proxy.newProxyInstance(getClassLoader(), new Class<?>[] { observer }, (p, method, args) -> {
+                if (method.getName().equals("onRemoveCompleted")) { cleared[0] = (Boolean) args[1] && getPackageName().equals(args[0]); heard.countDown(); }
+                return null;
+            });
+            android.content.pm.PackageManager.class.getMethod("deleteApplicationCacheFiles", String.class, observer).invoke(getPackageManager(), getPackageName(), o);
+            boolean told = heard.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            android.app.usage.StorageStats s = m.queryStatsForPackage(android.os.storage.StorageManager.UUID_DEFAULT, getPackageName(), android.os.Process.myUserHandle());
+            boolean stays = kept.length() == 1000;
+            kept.delete();
+            detail = "told=" + told + " cleared=" + cleared[0] + " there=" + cached.exists() + " kept=" + stays + " cache " + s.getCacheBytes();
+            return told && cleared[0] && !cached.exists() && getCacheDir().isDirectory() && stays && s.getCacheBytes() < 90000;
+        });
+    }
+
+    private static void fill(File f, int size) throws java.io.IOException {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(new byte[size]); }
     }
 
     static int relayHeard, targetHeard, offHeard, remoteHeard, hereHeard;

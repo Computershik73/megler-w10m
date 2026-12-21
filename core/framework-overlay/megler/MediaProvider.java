@@ -822,7 +822,7 @@ public final class MediaProvider extends ContentProvider {
     }
 
     /* An entry of a listing ("." the folder itself, first; its id 0 where the host says none). */
-    private static final class Entry {
+    static final class Entry {
         String name;
         boolean dir;
         long size, mtime, id;
@@ -845,7 +845,7 @@ public final class MediaProvider extends ContentProvider {
         long now;
     }
 
-    private static ArrayList<Entry> list(String dir) {
+    static ArrayList<Entry> list(String dir) {
         String text = null;
         try { text = Native.listFolder(dir); } catch (UnsatisfiedLinkError e) { }
         ArrayList<Entry> l = new ArrayList<>();

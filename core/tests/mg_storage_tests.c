@@ -25,6 +25,7 @@
 #include "../src/mg_base.h"
 #include "../src/host/mg_host.h"
 #include "../src/run/mg_run.h"
+#include "../src/run/mg_storage_use.h"
 
 
 static int t_checks, t_failed;
@@ -1029,6 +1030,110 @@ static void test_clear_cache(const char *base)
     CHECK(mg_path_stat(p, &st, NULL));
     free(p);
     free(data);
+}
+
+/* A file of `size` bytes at <base>/<name>, its folders made. */
+static bool make_sized(const char *base, const char *name, size_t size)
+{
+    char *p = mg_sprintf("%s/%s", base, name), *dir = mg_strdup(p);
+    u8 *bytes = (u8 *)mg_alloc(size + 1);
+    bool ok;
+    memset(bytes, 'x', size);
+    *strrchr(dir, '/') = 0;
+    ok = mg_path_mkdirs(dir) && mg_file_write_all(p, bytes, size);
+    free(bytes);
+    free(dir);
+    free(p);
+    return ok;
+}
+
+/*
+ * What an app takes of the storage (run/mg_storage_use.h), its private files in a package's own data folder and the rest in
+ * the shared one, as on a phone: measured in its own package, read from another -- whose data folder has nothing of it --
+ * out of the record, with what the shared folder holds of it measured then; the APK the reader names counted, not the
+ * record's; an app that never measured itself said so, its APK and shared files alone counted; and Clear cache and Clear
+ * data carried out at once, the figures falling with them, an app that runs keeping its data until it does not.
+ */
+static void test_storage_use(const char *base)
+{
+#define USE_PKG "org.megler.test.sized"
+    char *root = mg_sprintf("%s/sizes", base), *own = mg_sprintf("%s/own", root), *shared = mg_sprintf("%s/shared", root), *other = mg_sprintf("%s/other", root);
+    char *apk = mg_sprintf("%s/apks/id/tok/app.apk", shared), *text, *p;
+    static const struct { const char *name; size_t size; } mine[] = {
+        { "apps/" USE_PKG "/data/lib/libone.so", 1000 },          { "apps/" USE_PKG "/dalvik-cache/arm/classes.dex", 2000 },
+        { "dex/app-classes.dex", 4000 },
+        { "apps/" USE_PKG "/data/databases/main.db", 10000 },     { "apps/" USE_PKG "/data/files/a/b/c.dat", 20000 },
+        { "apps/" USE_PKG "/data/cache/images/1.jpg", 300 },      { "apps/" USE_PKG "/data/code_cache/x.bin", 30 },
+        { "apps/" USE_PKG "/jit-cache/m.bin", 3 },
+    };
+    mg_storage_use u;
+    size_t i, size = 0;
+    say("what an app takes of the storage: measured in its own package, read from another's; cleared at once");
+    for (i = 0; i < MG_COUNT(mine); i++) CHECK(make_sized(own, mine[i].name, mine[i].size));
+    CHECK(make_sized(shared, "apps/" USE_PKG "/sdcard/Android/data/" USE_PKG "/files/save.dat", 100000));
+    CHECK(make_sized(shared, "apps/" USE_PKG "/sdcard/Android/data/" USE_PKG "/cache/v.tmp", 3000));
+    CHECK(make_sized(shared, "apps/" USE_PKG "/sdcard/Android/obb/" USE_PKG "/main.1.obb", 200000));
+    CHECK(make_sized(shared, "apks/id/tok/app.apk", 50000) && make_sized(shared, "apks/id/tok/app.apk.splits/split_config.ru.apk", 5000));
+    CHECK(mg_path_mkdirs(other));
+    /* Never measured: from another package its APK and what is in the shared folder, and no time. */
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u));
+    CHECK_INT(u.measured_ms, 0);
+    CHECK_INT(u.apk, 55000);
+    CHECK_INT(u.code, 55000);
+    CHECK_INT(u.data, 300000);
+    CHECK_INT(u.cache, 3000);
+    CHECK(!mg_storage_use_read(other, shared, "org.megler.test.unknown", NULL, &u));
+    CHECK(!mg_storage_use_read(other, shared, "../" USE_PKG, NULL, &u));
+    /* A record of a Megler before: its figures cannot be told apart, and are not taken. */
+    text = mg_sprintf("%s/apps/" USE_PKG "/storage.txt", shared);
+    CHECK(mg_file_write_all(text, "data=77\r\ncache=88\r\nat=now\r\n", 27));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u));
+    CHECK_INT(u.measured_ms, 0);
+    CHECK_INT(u.data, 300000);
+    /* Measured in its own package; read there, and from the other: the same. */
+    CHECK(mg_storage_use_measure(own, shared, USE_PKG, apk, &u));
+    CHECK_INT(u.code, 55000 + 7000);
+    CHECK_INT(u.data, 330000);
+    CHECK_INT(u.cache, 3333);
+    CHECK(u.measured_ms > 1500000000000ll);
+    CHECK(u.private_code == 7000 && u.private_data == 30000 && u.private_cache == 333 && u.shared == 303000 && !u.elsewhere);
+    CHECK(mg_path_volume(own) == mg_path_volume(shared) && !mg_path_volume("/no/such/folder"));
+    CHECK(mg_storage_use_read(own, shared, USE_PKG, apk, &u) && u.code == 62000 && u.data == 330000 && u.cache == 3333);
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.code == 62000 && u.data == 330000 && u.cache == 3333 && u.measured_ms > 0);
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, NULL, &u) && u.code == 62000 && u.apk == 55000);
+    /* The shared part is measured when it is read, the private one as the record has it. */
+    CHECK(make_sized(shared, "apps/" USE_PKG "/sdcard/Android/obb/" USE_PKG "/patch.1.obb", 7) && make_sized(own, "apps/" USE_PKG "/data/files/new.dat", 9));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.data == 330007);
+    CHECK(mg_storage_use_read(own, shared, USE_PKG, apk, &u) && u.data == 330016);
+    /* Files another data folder has of the app -- a Megler that ran it before it had its own package -- are not the app's. */
+    CHECK(make_sized(other, "apps/" USE_PKG "/data/files/old.dat", 999999));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.data == 330007);
+    /* Clear cache at once, from under the app that runs; its data waits for it to end. */
+    p = mg_sprintf("%s/clear-cache", shared);
+    CHECK(mg_path_mkdirs(p) && make_sized(shared, "clear-cache/" USE_PKG, 0));
+    free(p);
+    CHECK(mg_storage_use_settle(own, shared, USE_PKG, apk, true));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.cache == 0 && u.data == 330016 && u.code == 62000);
+    CHECK(make_sized(shared, "clear-data/" USE_PKG, 0));
+    CHECK(!mg_storage_use_settle(own, shared, USE_PKG, apk, true) && mg_run_clear_data_asked(shared, USE_PKG));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u) && u.data == 330016);
+    CHECK(mg_storage_use_settle(own, shared, USE_PKG, apk, false) && !mg_run_clear_data_asked(shared, USE_PKG));
+    CHECK(mg_storage_use_read(other, shared, USE_PKG, apk, &u));
+    CHECK_INT(u.data, 200007);                             /* (its Android/obb stays, as on Android) */
+    CHECK_INT(u.code, 55000 + 6000);                       /* (its libraries are in its private folder: unpacked again as it starts) */
+    CHECK(u.measured_ms > 0);
+    /* Nothing half written is left beside the record. */
+    p = mg_sprintf("%s.part", text);
+    free(mg_file_read_all(p, &size));
+    CHECK_INT(size, 0);
+    free(p);
+    free(text);
+    free(apk);
+    free(other);
+    free(shared);
+    free(own);
+    free(root);
+#undef USE_PKG
 }
 
 static const megler_storage_link k_links[] = {
@@ -2253,6 +2358,7 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
         if (libc_found()) {
             test_clear_data(data);
             test_clear_cache(data);
+            test_storage_use(data);
             test_layout(data);
             test_thumbnails(make != NULL);
             test_threads();

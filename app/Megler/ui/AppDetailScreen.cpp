@@ -574,10 +574,25 @@ private:
     /// Clear Cache likewise, in the folder clear-cache: what is in the app's cache folders goes at its next start, and nothing
     /// else -- its permissions stay.
     void askClearCache(const std::string& package, const std::string& title) {
-        const bool asked = askAtStart(megler_ask_clear_cache(package.c_str()), L"clear-cache", package);
+        const bool asked = askClearCacheOf(package);
         shellLog::write("app page: clear the cache of " + package + (asked ? ", asked" : ", could not be asked"));
-        shell_.alert(asked ? t("app.clearCache.asked.title") : t("app.clearCache.failed"),
-                     asked ? t("app.clearCache.asked", {{"app", title}}) : t("app.clear.notWritten"));
+        if (!asked) {
+            shell_.alert(t("app.clearCache.failed"), t("app.clear.notWritten"));
+            return;
+        }
+        // At once, by the app's own package started out of sight for it; where that cannot be, when the app next starts.
+        opened_ = t("free.clearing", {{"app", title}});
+        rebuild();
+        auto cleared = std::make_shared<bool>(false);
+        const std::weak_ptr<Page> weak = shared_from_this();
+        shell_.runInBackground([package, cleared] { *cleared = clearCacheNow(package); }, [this, weak, package, title, cleared] {
+            if (!weak.lock()) return;
+            shellLog::write("app page: the cache of " + package + (*cleared ? " is cleared" : " goes when it next starts"));
+            opened_.clear();
+            rebuild();
+            shell_.alert(t(*cleared ? "app.clearCache.done.title" : "app.clearCache.asked.title"),
+                         t(*cleared ? "app.clearCache.done" : "app.clearCache.asked", {{"app", title}}));
+        });
     }
 
     /// An ask the core wrote (`asked`) in Megler's storage, written in the shared folder too while Megler's storage is not it.

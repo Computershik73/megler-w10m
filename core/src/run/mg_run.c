@@ -24,6 +24,7 @@
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
+#include "mg_storage_use.h"
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -646,7 +647,7 @@ static void other_apps_find(void *user)
  * whichever Google Play services it is run with -- the app may be on microG and the Play Store is not.
  */
 #define PLAY_SPLITS_GUEST "/data/megler-play-splits"
-static bool service_package(const char *package)
+bool mg_run_service_package(const char *package)
 {
     return !strcmp(package, "com.google.android.gms") || !strcmp(package, "com.google.android.gsf") ||
            (g_config.gms_package && !strcmp(package, g_config.gms_package));
@@ -662,9 +663,9 @@ static bool g_services_microg;
 static const char *services_folder(void) { return g_services_microg ? "data-microg" : "data"; }
 
 /* The host folder of an app's private files (/data/data/<package>), malloc'd: its own, or the services' shared one's part. */
-static char *internal_dir(const char *data_dir, const char *storage_dir, const char *package)
+char *mg_run_internal_dir(const char *data_dir, const char *storage_dir, const char *package)
 {
-    return service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
+    return mg_run_service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
 }
 
 /* A folder and everything in it. */
@@ -774,7 +775,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     external = mg_sprintf("%s/Android/data/%s", own, package);
     memset(&t, 0, sizeof(t));
@@ -807,7 +808,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     dirs[0] = mg_sprintf("%s/cache", internal);
     dirs[1] = mg_sprintf("%s/code_cache", internal);
@@ -930,7 +931,7 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_data_if_asked(data_dir, storage_dir, package);
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
     integrity_apply(storage_dir, package, internal);
 #endif
@@ -1140,6 +1141,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_nfc_set_host(&g_config.nfc);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
+    /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
+    mg_storage_use_watch(info.package, config->apk_path);
     /* adb's daemon (docs/ADB.md), which listens while USB debugging is on: the app's files are in place, its code not started yet. */
     mg_adbd_start_for_app(info.package, g_config.apps_dir, ask_adb_key, NULL, install_for_adb, NULL);
 
@@ -1455,6 +1458,7 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
+    if (paused) mg_storage_use_paused();
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }

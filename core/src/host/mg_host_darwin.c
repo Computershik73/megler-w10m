@@ -2362,6 +2362,13 @@ bool mg_path_space(const char *path, u64 *total, u64 *available)
     return mg_sys_space(path, total, available) == 0;
 }
 
+/* (Not told here: everything of an app's is on the device's one volume.) */
+u64 mg_path_volume(const char *path)
+{
+    (void)path;
+    return 0;
+}
+
 void mg_map_close(mg_map *m)
 {
     if (m->data) munmap((void *)m->data, (size_t)m->size);

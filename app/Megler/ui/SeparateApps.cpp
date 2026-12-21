@@ -755,6 +755,8 @@ void run(Job& job, int number, int total) {
         const appPackage::InstallResult result = appPackage::uninstall(app);
         setRefused(job.package, !result.ok && result.accessDenied);
         if (result.ok) {
+            // (What its files took is no more: core/src/run/mg_storage_use.h.)
+            files::remove(appPackage::sharedFolder() + L"\\apps\\" + widen(job.package) + L"\\storage.txt");
             std::lock_guard<std::mutex> lock(gMutex);
             gInstalled.erase(std::remove_if(gInstalled.begin(), gInstalled.end(),
                                             [&](const appPackage::InstalledApp& a) { return a.identity == app.identity; }),
@@ -1049,6 +1051,63 @@ void askList(AppShell& shell, std::function<void()> then) {
     }
     // (A listing or the worker under way runs them as it ends.)
     refresh(shell);
+}
+
+namespace {
+
+/// phoneNow, under gMutex but for the library's part.
+freeSpace::Phone phoneLocked(const std::vector<ApkEntry>& entries) {
+    freeSpace::Phone phone;
+    phone.listed = gListed && gProblem.empty();
+    phone.busy = gWorking || !gJobs.empty() || gSettling;
+    for (const auto& app : gInstalled) phone.installed.push_back({app.identity, app.fullName});
+    for (const ApkEntry& entry : entries) {
+        if (entry.report.package.empty()) phone.listed = false;
+        else phone.library.push_back(entry.report.package);
+        if (appPackage::inSharedApks(entry.path)) phone.read.push_back(entry.path.substr(0, entry.path.find_last_of(L'\\')));
+    }
+    phone.identityOf = identityOf;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    phone.now = (uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+    return phone;
+}
+
+}
+
+freeSpace::Phone phoneNow() {
+    const std::vector<ApkEntry> entries = Library::instance().entries();
+    std::lock_guard<std::mutex> lock(gMutex);
+    return phoneLocked(entries);
+}
+
+freeSpace::Removed freeSpaceNow(const std::vector<freeSpace::Thing>& chosen, const freeSpace::Places& places) {
+    // (The APK folders a listing settles are settled within seconds: waited for.)
+    for (int i = 0; i < 100; i++) {
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            if (!gSettling) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const std::vector<ApkEntry> entries = Library::instance().entries();
+    freeSpace::Phone phone;
+    bool held = false;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        phone = phoneLocked(entries);
+        if (!phone.busy) held = gSettling = true;
+    }
+    struct Held {
+        bool held;
+        ~Held() {
+            if (!held) return;
+            std::lock_guard<std::mutex> lock(gMutex);
+            gSettling = false;
+        }
+    } letGo{held};
+    // (With a package being installed, only the logs go: freeSpace::look finds nothing else then.)
+    return freeSpace::remove(chosen, places, phone);
 }
 
 unsigned generation() {
