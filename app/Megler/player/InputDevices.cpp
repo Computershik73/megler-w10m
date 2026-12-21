@@ -109,7 +109,13 @@ void addLocked(Gamepad const& gamepad, RawGameController const& raw)
     }
     try {
         if (info) {
-            pad.name = text(info.DisplayName());
+            /*
+             * Its name is IRawGameController2's (Windows 10 1709), which Windows 10 Mobile 15254 does not have: C++/WinRT
+             * calls such an interface through what QueryInterface gave, null there, so DisplayName() was an access violation,
+             * not an hresult_error -- every app ended at its start on a phone with a game controller (report #285, 903:
+             * Megler.exe+0x403520, addLocked, called from Windows.Gaming.Input.dll). Asked only where it is there.
+             */
+            if (const auto named = info.try_as<IRawGameController2>()) pad.name = text(named.DisplayName());
             pad.vendor = info.HardwareVendorId();
             pad.product = info.HardwareProductId();
         }
