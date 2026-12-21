@@ -43,6 +43,17 @@ bool mg_kuser_read(mg_addr address, const u8 *insn, bool thumb, u32 *regs, mg_ad
 bool mg_kuser_swp(const u8 *insn, u32 *regs, u32 cpsr);
 
 /*
+ * The barriers of ARMv6 by the system coprocessor, CP15 (`mcr p15, 0, Rt, c7, c10, 5`, data memory barrier; c7, c10, 4,
+ * data synchronization barrier; c7, c5, 4, instruction synchronization barrier), ARM state only: ARMv7 runs them where the
+ * system turns them on (SCTLR.CP15BEN, as Linux does), ARMv8 Linux does them in the kernel when not (Android's cp15_barrier
+ * emulation), and Windows refuses them as undefined. `insn` is the instruction the processor refused: when it is one of
+ * the three, a full barrier is made here -- or nothing where its condition does not hold with the flags of `cpsr` -- and
+ * the thread goes on after it. False for any other instruction. Code built for ARMv6 locks so: Opera Mini's libmini.so
+ * ended at its start (reports #245 #250).
+ */
+bool mg_kuser_cp15_barrier(const u8 *insn, u32 cpsr);
+
+/*
  * A load or store of several words at an address not aligned to four, which the processor refuses with an alignment fault
  * however it is set (LDRD and STRD, LDM and STM, PUSH and POP): Linux's kernel does it in the processor's place
  * (arch/arm/mm/alignment.c, which Android leaves at "fixup"), and the program goes on; Windows raises

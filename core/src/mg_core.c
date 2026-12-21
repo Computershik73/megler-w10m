@@ -558,6 +558,15 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, pc + 4);
             return true;
         }
+        /* A barrier by CP15 (mcr p15, 0, Rt, c7, c10, 5 and its kin) in ARM code, which Windows refuses: made here, as Linux
+           makes it (arm/mg_kuser.h), and the thread on after it. */
+        if (f->cpsr && !(*f->cpsr & 0x20u) && !(f->regs[15] & 3u) && mg_kuser_cp15_barrier((const u8 *)pc, *f->cpsr)) {
+            static volatile i32 said;
+            if (!said && !mg_atomic_xchg(&said, 1))
+                mg_info("a CP15 barrier in the app's ARM code (ARMv6's mcr p15, c7), which Windows refuses: each one is a fault, made a barrier in its place");
+            mg_fault_resume_at(f, pc + 4);
+            return true;
+        }
 #endif
         if (mg_ld_plt_target(pc, &target) || mg_stubs_once_target(pc, &target)) {
             mg_fault_resume_at(f, target);

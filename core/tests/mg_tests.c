@@ -15736,6 +15736,31 @@ static void test_kuser(void)
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
     }
     /*
+     * The CP15 barriers ARMv6 code makes, which Windows refuses (mg_kuser_cp15_barrier; Opera Mini, reports #245 #250):
+     * mcr p15, 0, r0, c7, c10, 5 (DMB, as libmini.so has it), c7, c10, 4 (DSB) with r3, c7, c5, 4 (ISB) taken, the registers
+     * untouched; one whose condition fails taken too (gone past); c7, c10, 1 (a cache clean, no barrier), mrc (a read) and
+     * the bits with no condition not taken.
+     */
+    {
+        u32 before[16];
+        memset(r, 0x5a, sizeof(r));
+        memcpy(before, r, sizeof(r));
+        code[0] = 0xba; code[1] = 0x0f; code[2] = 0x07; code[3] = 0xee;
+        CHECK(mg_kuser_cp15_barrier(code, 0) && !memcmp(r, before, sizeof(r)));
+        code[0] = 0x9a; code[1] = 0x3f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0x95; code[1] = 0x0f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[3] = 0x1e;                /* mcrne with Z set */
+        CHECK(mg_kuser_cp15_barrier(code, 0x40000000u));
+        code[0] = 0x3a; code[3] = 0xee;                /* c7, c10, 1 */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[2] = 0x17;                /* mrc */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[2] = 0x07; code[3] = 0xfe;
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+    }
+    /*
      * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
      * refuses them (mg_kuser_align; monobank, issue #107): Thumb's LDRD, STRD with its base written back, PUSH and POP with
      * pc (where the thread goes on), LDMIA.W written back; ARM's LDRD with a negative offset, STMDB written back, and one
