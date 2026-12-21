@@ -2963,6 +2963,26 @@ void *mg_file_map_code(const char *path, size_t *size)
     return v;
 }
 
+void *mg_file_map_code_at(const char *path, u64 offset, size_t size, void *at)
+{
+    struct stat st;
+    void *v;
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    int fd;
+    if (!path || !size || !at || ((mg_addr)at & (page - 1)) || (offset & (page - 1))) return NULL;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) || st.st_size <= 0 || offset + size > (u64)st.st_size) {
+        close(fd);
+        return NULL;
+    }
+    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)offset);
+    close(fd);
+    if (v == MAP_FAILED) return NULL;
+    views_count(size, 1);
+    return v;
+}
+
 /*
  * A call of the host's made again while a signal broke into it (EINTR): the layer's own signals stop and go on threads
  * (the collector's, the processor's profile), and an open, a stat, a rename... that one met failed with EINTR -- an I/O

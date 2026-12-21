@@ -4431,6 +4431,122 @@ out:
 }
 
 /*
+ * Leading read-only/executable PT_LOAD segments of an ELF (.oat/.odex) mapped MAP_FIXED over an untouched PROT_NONE
+ * reservation (including ashmem PROT_NONE, as ART's ElfFile makes it) are backed by an executable file view, costing no
+ * private commit, while a straddling tail and writable .bss stay private.
+ */
+static void put16_le(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void put32_le(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24); }
+
+static void test_mmap_elf_view(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*close_fn)(int);
+    enum {
+        READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 2, FIXED = 0x10, ANON = 0x20,
+        PAGE = 4096, CHUNK = 65536,
+        SEG0_SZ = CHUNK,                    /* 64 KB R  (.oatdata) */
+        SEG1_SZ = CHUNK + 2 * PAGE,         /* 72 KB RX (.oatexec, straddles 128 KB view boundary by 8 KB) */
+        FILE_SZ = SEG0_SZ + SEG1_SZ,        /* 136 KB */
+        RES_SZ = 3 * CHUNK,                 /* 192 KB reservation (includes tail + RW .bss) */
+    };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/mmap-elf-view.oat", scratch);
+    u8 *data = (u8 *)mg_alloc(FILE_SZ);
+    mg_file *f;
+    int err = 0, fd = -1;
+    u8 *res = NULL, *m0, *m1, *m2;
+    u32 views = mg_mmap_elf_views();
+    u64 files0 = 0, files1 = 0;
+    size_t i;
+    bool ok0 = true, ok1 = true;
+    i64 c_view, c_tail;
+    say("mmap: ART ElfFile PT_LOAD segments over a PROT_NONE reservation use an executable file view");
+    for (i = 0; i < FILE_SZ; i++) data[i] = (u8)((i * 29 + (i >> 8)) ^ 0x5A);
+    /* Minimal little-endian ELF32 header with 3 PT_LOADs: R [0, 64K), RX [64K, 136K), RW .bss [136K, 140K). */
+    memset(data, 0, 256);
+    data[0] = 0x7f; data[1] = 'E'; data[2] = 'L'; data[3] = 'F';
+    data[4] = 1; data[5] = 1; data[6] = 1;
+    put16_le(data + 16, 3);     /* ET_DYN */
+    put16_le(data + 18, 40);    /* EM_ARM */
+    put32_le(data + 20, 1);     /* EV_CURRENT */
+    put32_le(data + 28, 64);    /* e_phoff */
+    put16_le(data + 40, 52);    /* e_ehsize */
+    put16_le(data + 42, 32);    /* e_phentsize */
+    put16_le(data + 44, 3);     /* e_phnum */
+    /* PT_LOAD[0]: off=0, va=0x50000000, fsz=SEG0_SZ, msz=SEG0_SZ, PF_R */
+    put32_le(data + 64 + 0, 1);
+    put32_le(data + 64 + 4, 0);
+    put32_le(data + 64 + 8, 0x50000000u);
+    put32_le(data + 64 + 16, SEG0_SZ);
+    put32_le(data + 64 + 20, SEG0_SZ);
+    put32_le(data + 64 + 24, 4);
+    /* PT_LOAD[1]: off=SEG0_SZ, va=0x50000000+SEG0_SZ, fsz=SEG1_SZ, msz=SEG1_SZ, PF_R|PF_X */
+    put32_le(data + 96 + 0, 1);
+    put32_le(data + 96 + 4, SEG0_SZ);
+    put32_le(data + 96 + 8, 0x50000000u + SEG0_SZ);
+    put32_le(data + 96 + 16, SEG1_SZ);
+    put32_le(data + 96 + 20, SEG1_SZ);
+    put32_le(data + 96 + 24, 5);
+    /* PT_LOAD[2]: off=0, va=0x50000000+FILE_SZ, fsz=0, msz=PAGE, PF_R|PF_W (.oatbss) */
+    put32_le(data + 128 + 0, 1);
+    put32_le(data + 128 + 4, 0);
+    put32_le(data + 128 + 8, 0x50000000u + FILE_SZ);
+    put32_le(data + 128 + 16, 0);
+    put32_le(data + 128 + 20, PAGE);
+    put32_le(data + 128 + 24, 6);
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, FILE_SZ, &err) == FILE_SZ);
+    if (f) mg_file_close(f);
+    mg_fs_mount("/data/dalvik-cache/elfview-test", scratch);
+    fd = open_ ? open_("/data/dalvik-cache/elfview-test/mmap-elf-view.oat", 0, 0) : -1;
+    CHECK(mmap_ && munmap_ && mprotect_ && open_ && close_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !open_ || !close_ || fd < 0) goto out;
+    mg_mmap_usage(NULL, &files0);
+    res = (u8 *)mmap_(NULL, RES_SZ, 0, PRIVATE | ANON, -1, 0);
+    CHECK(res && res != (u8 *)(mg_addr)-1);
+    if (!res || res == (u8 *)(mg_addr)-1) goto out;
+    mg_mmap_set_elf_views_any(1);
+    m0 = (u8 *)mmap_(res, SEG0_SZ, READ, PRIVATE | FIXED, fd, 0);
+    mg_mmap_set_elf_views_any(0);
+    CHECK(m0 == res && mg_mmap_elf_views() == views + 1);
+    m1 = (u8 *)mmap_(res + SEG0_SZ, SEG1_SZ, READ | EXEC, PRIVATE | FIXED, fd, SEG0_SZ);
+    CHECK(m1 == res + SEG0_SZ);
+    m2 = (u8 *)mmap_(res + FILE_SZ, PAGE, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0);
+    CHECK(m2 == res + FILE_SZ);
+    if (m0 == res && m1 == res + SEG0_SZ && m2 == res + FILE_SZ) {
+        for (i = 0; i < SEG0_SZ; i++) if (m0[i] != data[i]) ok0 = false;
+        for (i = 0; i < SEG1_SZ; i++) if (m1[i] != data[SEG0_SZ + i]) ok1 = false;
+        CHECK(ok0 && ok1);
+        /* View part [0, 128 KB) has 0 private commit; straddling tail [128 KB, 136 KB) + RW .bss are private. */
+        c_view = mg_mem_committed(res, 2 * CHUNK);
+        c_tail = mg_mem_committed(res + 2 * CHUNK, 3 * PAGE);
+        CHECK(c_view == -1 || c_view == 0);
+        CHECK(c_tail == -1 || c_tail == 3 * PAGE);
+        mg_mmap_usage(NULL, &files1);
+        CHECK(files1 < files0 + SEG0_SZ);
+        m2[0] = 0xAB; m2[PAGE - 1] = 0xCD;
+        CHECK(m2[0] == 0xAB && m2[PAGE - 1] == 0xCD);
+        CHECK(mprotect_(res + SEG0_SZ, SEG1_SZ, READ) == 0);
+        CHECK(mprotect_(res + SEG0_SZ, SEG1_SZ, READ | EXEC) == 0);
+        say("  128 KB viewed (%lld B own), 8 KB straddling tail + 4 KB RW bss (%lld B own), bytes %s",
+            (long long)c_view, (long long)c_tail, ok0 && ok1 ? "match" : "MISMATCH");
+    }
+    CHECK(munmap_(res, RES_SZ) == 0);
+out:
+    if (fd >= 0) close_(fd);
+    free(data);
+    free(path);
+}
+
+/*
  * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
  * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
  * where the host says it -- and reads as zero; written through the descriptor, what was written is there; mapped shared,
@@ -15898,6 +16014,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("mmap_elf_view", test_mmap_elf_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());

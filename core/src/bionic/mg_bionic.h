@@ -614,6 +614,12 @@ void mg_mmap_set_cow_any(int on);
 void mg_mmap_set_shared_views_any(int on);
 u32 mg_mmap_shared_views(void);
 /*
+ * The tests': a MAP_FIXED read-only/exec ELF mapping over an untouched PROT_NONE reservation by any code backed by an
+ * executable file view (mg_libc_mem.c, region.elf_view), not the runtime's alone.
+ */
+void mg_mmap_set_elf_views_any(int on);
+u32 mg_mmap_elf_views(void);
+/*
  * Private mappings of shared memory never written (ART's spaces), 1 MB or more: committed as touched (mg_libc_mem.c,
  * zero_lazy_wanted). The tests' switch (-1: as the flag mmap-zero-committed says, 0: committed at once, 1: as touched);
  * the bytes mapped so far, and of them those touched (committed) since.

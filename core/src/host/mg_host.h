@@ -963,6 +963,12 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
  */
 MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
 /*
+ * An executable read-only view of [offset, offset + size) of the regular file at `path`, mapped at `at` (which must be
+ * free and 64 KB-aligned, as must `offset`). Backed by the file until mg_section_unmap(at, size), costing no private
+ * commit (ART's ElfFile .oat/.odex segments, bionic/mg_libc_mem.c). NULL if refused or out of range.
+ */
+MG_HOSTAPI void *mg_file_map_code_at(const char *path, u64 offset, size_t size, void *at);
+/*
  * Whether the view of a file at `base` (mg_file_map, mg_file_map_holed's two, mg_file_map_code) holds its file, so that a
  * rename over the file or its removal cannot take its bytes from under the view: Windows keeps a handle of the file with
  * each such view until mg_section_unmap (a view alone does not keep it there); POSIX's mmap holds the file itself.

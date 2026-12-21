@@ -4880,6 +4880,46 @@ void *mg_file_map_code(const char *path, size_t *size)
     return v;
 }
 
+void *mg_file_map_code_at(const char *path, u64 offset, size_t size, void *at)
+{
+    wchar_t *w;
+    HANDLE h, m;
+    LARGE_INTEGER sz, off;
+    PVOID base = at;
+    SIZE_T view_size = size;
+    if (!path || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view() || mg_path_is_foreign(path))
+        return NULL;
+    w = wide_path(path);
+    h = CreateFile2(w, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || offset + size > (u64)sz.QuadPart) {
+        CloseHandle(h);
+        return NULL;
+    }
+#if MG_UWP
+    m = CreateFileMappingFromApp(h, NULL, PAGE_EXECUTE_READ, 0, NULL);
+#else
+    m = CreateFileMappingW(h, NULL, PAGE_EXECUTE_READ, 0, 0, NULL);
+#endif
+    if (!m) {
+        CloseHandle(h);
+        return NULL;
+    }
+    off.QuadPart = (LONGLONG)offset;
+    /* (2: ViewUnmap, the view not handed to a child process. A base given, the view is there or not at all.) */
+    if (g_nt_map_view(m, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_READ) < 0 || base != at) {
+        if (base && base != at) UnmapViewOfFile(base);
+        CloseHandle(m);
+        CloseHandle(h);
+        return NULL;
+    }
+    CloseHandle(m);
+    if (!view_hold(base, h)) CloseHandle(h);
+    views_count(size, 1);
+    return base;
+}
+
 mg_file *mg_file_open(const char *path, int flags, int *err)
 {
     wchar_t *w;

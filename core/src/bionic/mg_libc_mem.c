@@ -1194,6 +1194,28 @@ static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -
 void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
 u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
 
+/*
+ * Executable file views for ART's ElfFile .oat/.odex mappings (MAP_FIXED over a PROT_NONE reservation): the leading
+ * read-only and executable PT_LOAD segments mapped straight from the file via mg_file_map_code_at, costing no private
+ * commit (boot.oat, megler-framework.odex, app .oat files). The flag mmap-no-elf-views keeps them private copies.
+ */
+static volatile i32 g_elf_views, g_elf_views_any, g_elf_views_off = -1;
+
+void mg_mmap_set_elf_views_any(int on) { g_elf_views_any = on ? 1 : 0; }
+u32 mg_mmap_elf_views(void) { return (u32)g_elf_views; }
+
+static bool elf_view_wanted(mg_addr caller)
+{
+    mg_addr site;
+    const mg_lib *maker;
+    if (g_elf_views_any) return true;
+    if (g_elf_views_off < 0) g_elf_views_off = mg_flag("mmap-no-elf-views") ? 1 : 0;
+    if (g_elf_views_off) return false;
+    site = mg_bionic_syscall_site();
+    maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+    return maker && mg_ld_lib_is_runtime(maker);
+}
+
 static bool shared_view_wanted(mg_addr caller)
 {
     mg_addr site;
@@ -1250,6 +1272,12 @@ typedef struct region {
      * page a copy of its own (fix_fault_kind).
      */
     bool cow, cow_write;
+    /*
+     * Leading read-only/executable PT_LOAD segments of an ELF (.oat/.odex) mapped as an executable file view at
+     * [base, base + view_size), with private reserved memory (pieced if `pieced`, else one reservation) at
+     * [base + view_size, base + size) for the tail, writable .bss/.dynamic, and any .vdex.
+     */
+    bool elf_view;
     /* Some page of it was mapped or made accessible (mmap's or mprotect's protection not PROT_NONE): see hint_followed. */
     bool opened;
     /* Which pages madvise gave back and nothing has touched since, a bit each (gone_mark); NULL until the first. */
@@ -2356,7 +2384,7 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next)
-        if (r->view && !r->cow && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
+        if (r->view && !r->cow && !r->elf_view && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
             (size_t)r->live_pages * MG_PAGE == size && !strcmp(r->path, path))
             break;
     if (r) {
@@ -2776,6 +2804,86 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
     mg_lock_release(&g_region_lock);
 }
 
+static u16 rd16_le(const u8 *p) { return (u16)((u16)p[0] | ((u16)p[1] << 8)); }
+static u32 rd32_le(const u8 *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
+static u64 rd64_le(const u8 *p) { return (u64)rd32_le(p) | ((u64)rd32_le(p + 4) << 32); }
+
+/*
+ * Leading contiguous read-only/executable PT_LOAD span of the ELF file on `fd` starting at file offset 0, where every
+ * segment up to it has (p_vaddr - first_va) == p_offset and no writable or zero-filled expansion, rounded down to
+ * `granule` (64 KB, or PIECE = 1 MB for a pieced reservation). 0 if `fd` is not such an ELF or the span is < `granule`.
+ */
+static size_t elf_ro_span(int fd, size_t max_len, u64 file_size, size_t granule)
+{
+    u8 eh[64], ph[32 * 64];
+    bool is64;
+    u64 phoff, min_va = ~(u64)0, ro_end = 0, first_stop = ~(u64)0;
+    u16 phentsize, phnum, i;
+    size_t ph_bytes, limit;
+    if (file_size < 64 || max_len < granule) return 0;
+    if (mg_fd_pread(fd, eh, 64, 0) < 52) return 0;
+    if (eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F' || eh[5] != 1) return 0;
+    if (eh[4] == 1) {
+        is64 = false;
+        phoff = rd32_le(eh + 28);
+        phentsize = rd16_le(eh + 42);
+        phnum = rd16_le(eh + 44);
+        if (phentsize < 32 || phentsize > 64) return 0;
+    } else if (eh[4] == 2) {
+        is64 = true;
+        phoff = rd64_le(eh + 32);
+        phentsize = rd16_le(eh + 54);
+        phnum = rd16_le(eh + 56);
+        if (phentsize < 56 || phentsize > 64) return 0;
+    } else {
+        return 0;
+    }
+    if (!phnum || phnum > 32) return 0;
+    ph_bytes = (size_t)phnum * (size_t)phentsize;
+    if (phoff + ph_bytes > file_size || mg_fd_pread(fd, ph, (u32)ph_bytes, phoff) != (i32)ph_bytes) return 0;
+    for (i = 0; i < phnum; i++) {
+        const u8 *e = ph + (size_t)i * phentsize;
+        u32 type = rd32_le(e);
+        u64 va;
+        if (type != 1) continue; /* PT_LOAD */
+        va = is64 ? rd64_le(e + 16) : (u64)rd32_le(e + 8);
+        va = MG_ALIGN_DOWN(va, (u64)MG_PAGE);
+        if (va < min_va) min_va = va;
+    }
+    if (min_va == ~(u64)0) return 0;
+    for (i = 0; i < phnum; i++) {
+        const u8 *e = ph + (size_t)i * phentsize;
+        u32 type = rd32_le(e), flg;
+        u64 off, va, fsz, msz, va_rel;
+        if (type != 1) continue;
+        if (is64) {
+            flg = rd32_le(e + 4);
+            off = rd64_le(e + 8);
+            va = rd64_le(e + 16);
+            fsz = rd64_le(e + 32);
+            msz = rd64_le(e + 40);
+        } else {
+            off = rd32_le(e + 4);
+            va = rd32_le(e + 8);
+            fsz = rd32_le(e + 16);
+            msz = rd32_le(e + 20);
+            flg = rd32_le(e + 24);
+        }
+        va_rel = va - min_va;
+        if ((flg & 2u) || !fsz || msz > MG_ALIGN_UP(fsz, (u64)MG_PAGE) || va_rel != off) {
+            u64 stop = MG_ALIGN_DOWN(va_rel, (u64)MG_PAGE);
+            if (stop < first_stop) first_stop = stop;
+        } else {
+            u64 seg_end = va_rel + fsz;
+            if (seg_end > ro_end) ro_end = seg_end;
+        }
+    }
+    if (first_stop < ro_end) ro_end = first_stop;
+    if (file_size < ro_end) ro_end = file_size;
+    limit = ro_end < (u64)max_len ? (size_t)ro_end : max_len;
+    return MG_ALIGN_DOWN(limit, granule);
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -2967,7 +3075,11 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
     }
     lazy_path = lazy_wanted(fd, len, prot, flags, offset);
     if (flags & G_MAP_FIXED) {
-        bool view;
+        bool view, elf_view = false, elf_try = false;
+        u8 *elf_base = NULL;
+        size_t elf_view_size = 0, elf_rsize = 0;
+        u32 elf_rserial = 0, elf_path_ino = 0;
+        bool elf_pieced = false;
         void *fixed_dropped = NULL;
         /* Only over memory this layer already owns: a fresh address cannot be demanded of the host. */
         mg_lock_acquire(&g_region_lock);
@@ -2983,6 +3095,76 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             if (mg_atomic_add(&said, 1) <= 8)
                 mg_warn("mmap(MAP_FIXED) at %p, %u bytes, prot %d, flags 0x%x, fd %d: an address the layer does not own%s%s", addr, (unsigned)len,
                         prot, (unsigned)flags, fd, in ? ", in the image of " : "", in ? mg_ld_lib_name(in) : "");
+            mg_set_errno(GE_NOMEM);
+            return G_MAP_FAILED;
+        }
+        if (!r->opened && !r->view && !r->file && r->anon && addr == r->base && !offset && !(flags & (G_MAP_SHARED | G_MAP_ANONYMOUS)) &&
+            (prot & G_PROT_READ) && !(prot & G_PROT_WRITE) && !((mg_addr)r->base & 0xFFFF) && elf_view_wanted(caller)) {
+            elf_try = true;
+            elf_base = r->base;
+            elf_rsize = r->size;
+            elf_rserial = r->serial;
+            elf_pieced = r->pieced;
+        }
+        mg_lock_release(&g_region_lock);
+        if (elf_try && mg_fd_shm_prot(fd) < 0) {
+            u32 ino = 0;
+            char *guest = mg_fd_file_path(fd, &ino);
+            char *host = guest ? mg_fs_host_path(guest) : NULL;
+            mg_stat st;
+            size_t gran = elf_pieced ? PIECE : 65536;
+            size_t vlen = (host && mg_path_stat(host, &st, NULL) && !st.is_dir) ? elf_ro_span(fd, elf_rsize, st.size, gran) : 0;
+            if (vlen >= gran) {
+                void *v = NULL;
+                mg_lock_acquire(&g_region_lock);
+                r = region_of(addr);
+                if (r && r->serial == elf_rserial && !r->opened && !r->view && !r->file) {
+                    if (r->pieced) {
+                        size_t np = vlen / PIECE, k;
+                        pieces_release(r->base, r->size, 0, np);
+                        v = mg_file_map_code_at(host, 0, vlen, r->base);
+                        if (!v) {
+                            for (k = 0; k < np; k++) mg_mem_reserve_at(r->base + k * PIECE, piece_size(r->size, k));
+                        }
+                    } else {
+                        mg_mem_release(r->base, r->size);
+                        v = mg_file_map_code_at(host, 0, vlen, r->base);
+                        if (v && vlen < r->size && mg_mem_reserve_at(r->base + vlen, r->size - vlen) != r->base + vlen) {
+                            mg_section_unmap(v, vlen);
+                            v = NULL;
+                        }
+                        if (!v) mg_mem_reserve_at(r->base, r->size);
+                    }
+                    if (v) {
+                        r->view = v;
+                        r->view_size = vlen;
+                        r->elf_view = true;
+                        if (!r->path) {
+                            r->path = guest;
+                            r->path_ino = ino;
+                            r->path_offset = 0;
+                            r->path_prot = (u8)(prot & 7);
+                            guest = NULL;
+                        }
+                    }
+                }
+                mg_lock_release(&g_region_lock);
+                if (v) {
+                    static volatile i32 said_elf;
+                    mg_atomic_add(&g_elf_views, 1);
+                    if (mg_atomic_add(&said_elf, 1) <= 16)
+                        mg_info("mmap: %u KB of %s backed by an executable file view at %p", (unsigned)(vlen >> 10),
+                                host ? host : "?", v);
+                }
+            }
+            free(host);
+            free(guest);
+        }
+        mg_lock_acquire(&g_region_lock);
+        r = region_of(addr);
+        if (!r || (u8 *)addr + size > r->base + r->size) {
+            mg_lock_release(&g_region_lock);
+            free(lazy_path);
             mg_set_errno(GE_NOMEM);
             return G_MAP_FAILED;
         }
@@ -3003,13 +3185,52 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!(flags & G_MAP_ANONYMOUS) && !private_shm) r->anon = false;
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
-        view = r->view != NULL;
+        elf_view = r->elf_view;
+        elf_base = r->base;
+        elf_view_size = r->view_size;
+        elf_path_ino = r->path_ino;
+        view = r->view != NULL && !r->elf_view;
         mg_lock_release(&g_region_lock);
         if (fixed_dropped) {
             mg_atomic_add(&g_file_copies, -1);
             mg_fd_let_go(fixed_dropped);
         }
         p = (u8 *)addr;
+        if (elf_view && p < elf_base + elf_view_size) {
+            u8 *v_end = elf_base + elf_view_size;
+            size_t v_n = p + size <= v_end ? size : (size_t)(v_end - p);
+            u32 ino = 0;
+            char *gpath = (!(flags & G_MAP_ANONYMOUS) && !(prot & G_PROT_WRITE)) ? mg_fd_file_path(fd, &ino) : NULL;
+            const bool has_path = gpath != NULL;
+            free(gpath);
+            free(lazy_path);
+            if (!has_path || ino != elf_path_ino || offset != (u64)(p - elf_base)) {
+                mg_set_errno(GE_ACCES);
+                return G_MAP_FAILED;
+            }
+            if (!mg_mem_protect(p, v_n, host_prot(prot))) {
+                mg_set_errno(GE_ACCES);
+                return G_MAP_FAILED;
+            }
+            if (prot & G_PROT_EXEC) mg_icache_flush(p, v_n);
+            if (v_n < size) {
+                size_t t_n = size - v_n, want = len > v_n ? len - v_n : 0, got = 0;
+                if (!mg_mem_commit(v_end, t_n, MG_PROT_RW) || !mg_mem_protect(v_end, t_n, MG_PROT_RW)) {
+                    mg_set_errno(GE_NOMEM);
+                    return G_MAP_FAILED;
+                }
+                memset(v_end, 0, t_n);
+                while (got < want) {
+                    i32 n = mg_fd_pread(fd, v_end + got, (u32)(want - got), offset + v_n + got);
+                    if (n <= 0) break;
+                    got += (size_t)n;
+                }
+                if (host_prot(prot) != MG_PROT_RW) mg_mem_protect(v_end, t_n, host_prot(prot));
+                if (prot & G_PROT_EXEC) mg_icache_flush(v_end, t_n);
+            }
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, executable file view", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+            return p;
+        }
         if (!(prot & 7) && (flags & G_MAP_ANONYMOUS) && !view) {
             /* No access: given back, to be committed (zeroed) when mprotect gives it some. */
             mg_mem_decommit(p, size);
@@ -3047,6 +3268,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
         /* (Shared memory never written, mapped privately, readable and writable: committed as touched, see zero_lazy_wanted.) */
         const bool zero_lazy = private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size);
+        /* (Zero shared memory mapped PROT_NONE -- ART's dalvik-ElfFile reservation: reserved alone, uncommitted and unopened.) */
+        const bool shm_none = private_shm && !(prot & 7) && mg_fd_shm_zero(fd);
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
@@ -3081,7 +3304,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             pieced = made > 0;
         }
         /* (Anonymous and with no access, reserved alone: see the top. Zero shared memory too, committed as touched.) */
-        if (!p || (!lazy_path && !zero_lazy && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+        if (!p || (!lazy_path && !zero_lazy && !shm_none && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
@@ -3099,7 +3322,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
         region_mark(r, 0, size, true);
         if (!(prot & 7)) noaccess_mark(r, 0, size, true);
-        r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
+        r->opened = (prot & 7) || (!(flags & G_MAP_ANONYMOUS) && !shm_none);
         if (!(flags & G_MAP_ANONYMOUS)) region_name(r, fd, offset, prot, flags);
         if (private_shm) r->shm_name = mg_fd_shm_name(fd);
         t_last_answer = p;
@@ -3182,7 +3405,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         lazy_add(p, size, lazy, offset, lazy_size, prot);
         mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, filled as touched", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
         return p;
-    } else if (host_prot(prot) != MG_PROT_RW && ((prot & 7) || !(flags & G_MAP_ANONYMOUS))) {
+    } else if (host_prot(prot) != MG_PROT_RW && ((prot & 7) || (!(flags & G_MAP_ANONYMOUS) && !(private_shm && mg_fd_shm_zero(fd))))) {
         mg_mem_protect(p, size, host_prot(prot));
         if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
     }
@@ -3217,6 +3440,10 @@ static void region_release(region *r)
         if (!r->view_users || mg_atomic_add(r->view_users, -1) == 0) {
             mg_section_unmap(r->view, r->view_size);
             free((void *)r->view_users);
+        }
+        if (r->elf_view && r->view_size < r->size) {
+            if (r->pieced) pieces_release(r->base, r->size, r->view_size / PIECE, piece_count(r->size));
+            else mg_mem_release(r->base + r->view_size, r->size - r->view_size);
         }
     } else if (r->pieced) {
         pieces_release(r->base, r->size, 0, piece_count(r->size));
@@ -3400,6 +3627,10 @@ static int g_munmap(void *addr, size_t len)
          * someone else's the moment after.)
          */
         if (!r->view) mg_mem_decommit(r->base + offset, n);
+        else if (r->elf_view && offset + n > r->view_size) {
+            size_t t_off = offset > r->view_size ? offset : r->view_size;
+            mg_mem_decommit(r->base + t_off, offset + n - t_off);
+        }
         mem_note('U', r->base + offset, n);
         {
             /* (Said, the first times, where it is much: Chrome's linker's range, of which its library took half.) */
@@ -3469,10 +3700,11 @@ void mg_mem_scope_usage(int scope, u64 *own, u64 *views)
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
         if (!r->maker || mg_ld_lib_scope(r->maker) != scope) continue;
-        if (r->view) {
+        if (r->view && !r->elf_view) {
             *views += (u64)r->live_pages * MG_PAGE;
             continue;
         }
+        if (r->elf_view) *views += (u64)r->view_size;
         if (count == cap) {
             cap = cap ? cap * 2 : 64;
             spans = (struct span *)mg_realloc(spans, sizeof(*spans) * (size_t)cap);
@@ -3910,6 +4142,37 @@ static int g_mprotect(void *addr, size_t len, int prot)
             return mg_mem_protect(p, size, host) ? 0 : (mg_set_errno(GE_ACCES), -1);
         }
         /* (Pages madvise gave back are the app's to say the access of again: committed below if given some, zero.) */
+        if (r && r->elf_view) {
+            u8 *v_end = r->base + r->view_size;
+            size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
+            if (r->gone_pages) gone_mark(r, off, n, false);
+            noaccess_mark(r, off, n, !(prot & 7));
+            if (prot & 7) r->opened = true;
+            mem_note((prot & 7) ? 'A' : 'P', p, n);
+            mg_lock_release(&g_region_lock);
+            if (p < v_end) {
+                size_t v_n = p + size <= v_end ? size : (size_t)(v_end - p);
+                if ((prot & G_PROT_WRITE) || !mg_mem_protect(p, v_n, host_prot(prot))) {
+                    mg_set_errno(GE_ACCES);
+                    return -1;
+                }
+                if (prot & G_PROT_EXEC) mg_icache_flush(p, v_n);
+                if (v_n == size) return 0;
+                p = v_end;
+                size -= v_n;
+            }
+            if ((prot & 7) && !mg_mem_commit(p, size, MG_PROT_RW)) {
+                mg_set_errno(GE_NOMEM);
+                return -1;
+            }
+            if (!(prot & 7)) return mg_mem_protect_committed(p, size, MG_PROT_NONE) ? 0 : (mg_set_errno(GE_ACCES), -1);
+            if (!mg_mem_protect(p, size, host_prot(prot))) {
+                mg_set_errno(GE_ACCES);
+                return -1;
+            }
+            if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
+            return 0;
+        }
         if (r) {
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             if (r->gone_pages) gone_mark(r, off, n, false);
@@ -4423,9 +4686,9 @@ void mg_mmap_usage(u64 *anon, u64 *files)
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
         u64 n = 0;
-        if (r->view) continue;
+        if (r->view && !r->elf_view) continue;
         pages = r->size / MG_PAGE;
-        for (page = 0; page < pages; page++)
+        for (page = r->elf_view ? r->view_size / MG_PAGE : 0; page < pages; page++)
             if (live_has(r, page) && !noaccess_has(r, page) && !gone_has(r, page)) n++;
         if (r->anon) a += n * MG_PAGE;
         else f += n * MG_PAGE;
