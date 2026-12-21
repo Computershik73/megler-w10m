@@ -109,6 +109,8 @@ std::vector<Thing> look(const Places& places, const Phone& phone) {
     }
     for (const auto& name : files::listFolders(places.shared + L"\\phone-apps", L"*"))
         if (apps.gone(narrow(name))) addFolder(left, places.shared + L"\\phone-apps\\" + name);
+    for (const auto& name : files::list(places.shared + L"\\phone-apps", L"*.png"))  // (their icons)
+        if (apps.gone(narrow(name.substr(0, name.size() - 4)))) addFile(left, places.shared + L"\\phone-apps\\" + name);
     // <shared>\aot\<package>.result, .wanted, .suspended; the asks of an app's next start; what it takes, by its own record.
     for (const auto& name : files::list(places.shared + L"\\aot", L"*")) {
         const size_t dot = name.find_last_of(L'.');

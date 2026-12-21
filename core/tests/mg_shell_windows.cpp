@@ -1005,7 +1005,7 @@ void testFreeSpace(const std::wstring& root) {
         const std::wstring w = widen(p);
         made = put(disk + L"\\apps\\" + w + L"\\storage.txt", 10) && put(disk + L"\\apps\\" + w + L"\\settings.ini", 20) &&
                put(disk + L"\\apps\\" + w + L"\\sdcard\\Android\\data\\" + w + L"\\files\\save.dat", 7000) && put(disk + L"\\aot\\" + w + L".result", 30) &&
-               put(disk + L"\\phone-apps\\" + w + L"\\source.txt", 40) && put(disk + L"\\clear-cache\\" + w, 1) && made;
+               put(disk + L"\\phone-apps\\" + w + L"\\source.txt", 40) && put(disk + L"\\phone-apps\\" + w + L".png", 50) && put(disk + L"\\clear-cache\\" + w, 1) && made;
     }
     // What the user has in the shared storage, and a folder that is no app's.
     const std::wstring photo = disk + L"\\sdcard\\DCIM\\photo.jpg", odd = disk + L"\\apps\\notes\\sdcard\\mine.txt";
@@ -1036,7 +1036,7 @@ void testFreeSpace(const std::wstring& root) {
     check(logs.paths.size() == 8 && logs.bytes == 15500 && !named(logs, local + L"\\megler.log"),
           format("the logs of the runs before and what a crash left, in Megler's folder and the packages' copies; not the last run's (%zu, %llu bytes)",
                  logs.paths.size(), (unsigned long long)logs.bytes));
-    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 6,
+    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 7,
           format("the APK folders nothing reads and the records of the app that is gone (%zu)", left.paths.size()));
     check(!named(left, apkOf(here, reads)) && !named(left, apkOf(waits, reads)) && !named(left, apkOf(gone, fresh)) && !named(left, apkOf(kept, older)),
           "an APK folder is not offered that an installed package, a package that waits, a copy begun within the hour or the library reads");
@@ -1083,7 +1083,7 @@ void testFreeSpace(const std::wstring& root) {
     check(files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard"), "data not chosen stays");
     for (const std::string& p : {here, waits, kept, std::string("com.google.android.gms")})
         check(files::exists(disk + L"\\apps\\" + widen(p) + L"\\sdcard\\Android\\data") && files::exists(disk + L"\\apps\\" + widen(p) + L"\\storage.txt") &&
-                  files::exists(disk + L"\\aot\\" + widen(p) + L".result") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L"\\source.txt"),
+                  files::exists(disk + L"\\aot\\" + widen(p) + L".result") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L".png") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L"\\source.txt"),
               p + ": everything stays");
     const fs::Removed third = fs::remove({data}, places, phone);
     check(third.bytes == 7020 && !files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard") && files::exists(photo) && files::exists(odd),
