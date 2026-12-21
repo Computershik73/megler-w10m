@@ -782,6 +782,24 @@ libreactnative.so sdallocx", in ARM state, the variable's address being even
 (0.1.0.758, a Surface 2). The guest libraries `libt_weak*.so` (`t_weak.c`,
 `test_weak_imports`) are that case, the global group and a sibling's export.
 
+A library that needs one of the app's that the app has nowhere -- no APK of any
+scope, no folder, no runtime library of the name -- is not handed out by `dlopen`,
+`android_dlopen_ext` or `System.load` ("dlopen failed: library ... not found: needed
+by ..."), as Android's linker loads no such library (`mg_ld_absent_needed`); one
+whose dependency failed for a reason of Megler's own (a scope that does not see the
+APK, a mapping that failed) still loads, with what it needs unbound. React Native's
+loader tries `libjscexecutor.so` and falls back to Hermes when it does not load; an
+APK of Hermes alone has no `libjsc.so`, and Discord 233 ran the JavaScriptCore
+executor with its 51 imports bound to 0 (report #260). The flag
+`ld-absent-needed-loads` loads such a library as before.
+
+A path into an archive, `<zip>!/<entry>`, names that entry, as Android's linker
+maps a stored entry from the archive: one that is no library of the APKs'
+`lib/<abi>/` is written out once to `<data>/code_cache/megler-zip-libs/<CRC-32>/`
+and loaded from there under the path given; a deflated entry is refused, as bionic
+refuses it (`mg_dl_zip_entry_library`). LSPatch's loader loads its
+`assets/lspatch/so/<abi>/liblspatch.so` so (report #297).
+
 One reservation holds `[island] image [island]`. Segments are committed read-write,
 filled, relocated (REL, Android's packed APS2, RELR) and patched, and then each gets
 its final protection: text becomes execute-read. Nothing is written to it again.
