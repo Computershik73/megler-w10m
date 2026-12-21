@@ -1436,12 +1436,11 @@ void mg_thread_let_go(mg_thread *t)
     if (t) self_give(t);
 }
 
+static u64 qpc_to_ns(u64 ticks);
+
 static u64 qpc_ns(LONGLONG ticks)
 {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    if (ticks <= 0) return 0;
-    return (u64)(ticks / freq.QuadPart) * 1000000000ull + (u64)(ticks % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+    return ticks <= 0 ? 0 : qpc_to_ns((u64)ticks);
 }
 
 void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)
@@ -4381,14 +4380,80 @@ static u64 filetime_to_unix_ns(FILETIME ft)
     return (t - 116444736000000000ull) * 100ull;
 }
 
+/*
+ * QPC ticks to nanoseconds without 64-bit software division (__rt_sdiv64/__rt_udiv64 were ~5% of Megler.exe on 32-bit ARM):
+ * precompute (mult, shift) once so floor((10^9 * 2^shift) / freq) fits in 64 bits with full precision, then multiply 64x64->128
+ * (four UMULLs on ARMv7) and shift right. Exact to within 1 ns over 500+ years, and strictly monotonic.
+ */
+static volatile LONG g_qpc_state;      /* 0 uninit, 1 initing, 2 ready */
+static u64 g_qpc_freq;
+static u64 g_qpc_mult;
+static u32 g_qpc_shift;
+
+static void qpc_init(void)
+{
+    if (InterlockedCompareExchange(&g_qpc_state, 1, 0) == 0) {
+        LARGE_INTEGER f;
+        u64 freq, rem = 0, q = 0;
+        u32 shift = 63, i;
+        QueryPerformanceFrequency(&f);
+        freq = f.QuadPart > 0 ? (u64)f.QuadPart : 10000000ull;
+        g_qpc_freq = freq;
+        /* Largest shift in [0, 63] such that floor(10^9 / freq) < 2^(64 - shift), so floor(10^9 * 2^shift / freq) < 2^64. */
+        {
+            const u64 whole = 1000000000ull / freq;
+            while (shift > 0 && whole >= (1ull << (64u - shift))) shift--;
+        }
+        /* Exact 128-bit long division of (1000000000 << shift) by freq, one bit at a time (runs once per process). */
+        {
+            const u64 num_hi = shift ? (1000000000ull >> (64u - shift)) : 0ull;
+            const u64 num_lo = 1000000000ull << shift;
+            for (i = 0; i < 128u; i++) {
+                const u64 bit = i < 64u ? ((num_hi >> (63u - i)) & 1ull) : ((num_lo >> (127u - i)) & 1ull);
+                const bool ov = (rem >> 63) != 0;
+                rem = (rem << 1) | bit;
+                q <<= 1;
+                if (ov || rem >= freq) {
+                    rem -= freq;
+                    q |= 1ull;
+                }
+            }
+        }
+        g_qpc_mult = q;
+        g_qpc_shift = shift;
+        MemoryBarrier();
+        InterlockedExchange(&g_qpc_state, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_qpc_state, 2, 2) != 2) SwitchToThread();
+    }
+}
+
+static u64 qpc_to_ns(u64 ticks)
+{
+    u64 a0, a1, b0, b1, p00, p01, p10, p11, mid, lo, hi;
+    u32 shift;
+    if (g_qpc_state != 2) qpc_init();
+    if (g_qpc_freq == 10000000ull) return ticks * 100ull;
+    a0 = (u32)ticks;
+    a1 = ticks >> 32;
+    b0 = (u32)g_qpc_mult;
+    b1 = g_qpc_mult >> 32;
+    p00 = a0 * b0;
+    p01 = a0 * b1;
+    p10 = a1 * b0;
+    p11 = a1 * b1;
+    mid = (p00 >> 32) + (u32)p01 + (u32)p10;
+    lo = (p00 & 0xFFFFFFFFull) | (mid << 32);
+    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    shift = g_qpc_shift;
+    return shift ? ((hi << (64u - shift)) | (lo >> shift)) : lo;
+}
+
 u64 mg_time_monotonic_ns(void)
 {
-    static LARGE_INTEGER freq;
     LARGE_INTEGER now;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
-    return (u64)(now.QuadPart / freq.QuadPart) * 1000000000ull +
-           (u64)(now.QuadPart % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+    return now.QuadPart <= 0 ? 0 : qpc_to_ns((u64)now.QuadPart);
 }
 
 u64 mg_time_ticks(void)
@@ -4400,9 +4465,7 @@ u64 mg_time_ticks(void)
 
 u64 mg_ticks_ns(u64 ticks)
 {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    return ticks / (u64)freq.QuadPart * 1000000000ull + ticks % (u64)freq.QuadPart * 1000000000ull / (u64)freq.QuadPart;
+    return qpc_to_ns(ticks);
 }
 
 u64 mg_time_realtime_ns(void)
