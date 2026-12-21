@@ -666,6 +666,8 @@ void AudioHost::ownerLoop() {
         windowsVolume::start([](const windowsVolume::Reading& r) { megler_set_media_volume(r.followed ? r.level : -1.0f, r.muted, r.settable); });
     }).detach();
     unsigned long long outputLookedAt = GetTickCount64();
+    // Windows has said its default output changed while it was the same one (said in the log once).
+    bool sameSaid = false;
     winrt::event_token outputToken{};
     try {
         using namespace winrt::Windows::Media::Devices;
@@ -756,7 +758,17 @@ void AudioHost::ownerLoop() {
                     id = std::wstring(winrt::Windows::Media::Devices::MediaDevice::GetDefaultAudioRenderId(winrt::Windows::Media::Devices::AudioDeviceRole::Default));
                 } catch (winrt::hresult_error const&) {
                 }
-                if (said || id != output.id) {
+                /*
+                 * Only an output that is another one is made again. Windows says its default output changed whenever a call's
+                 * sound is routed (setPhoneEndpoint, below), the same endpoint as before or not; taken for a new output each
+                 * time, the engine was made again, routed again, and Windows said so again: a Viber call on 957 had its engine
+                 * made 392 times in 47 s, the other side never heard (report #295).
+                 */
+                if (said && id == output.id && !id.empty()) {
+                    if (!sameSaid) shellLog::write("audio: Windows says its default output changed, but it is the one the sound goes to: kept "
+                                                   "(said once)");
+                    sameSaid = true;
+                } else if (id != output.id) {
                     output = lookOutput();
                     tellOutput(said ? "is now, as Windows says," : "is now, as a look finds,");
                     // (A PC's volume is the default output's: followed on the new one.)
