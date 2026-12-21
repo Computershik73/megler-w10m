@@ -43,6 +43,8 @@ bool mg_run_gamepad_axes_now(int device_id, float *axes);
 int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
+/* How many times the app's window has had the focus again (mg_run_set_focused true): a refusal of Windows' kept until then (the camera's) is asked again. */
+u32 mg_run_focus_gained(void);
 void mg_run_stop(void);
 /*
  * mg_run_stop for a reason of Megler's own (a graphics device lost for good: ndk/mg_egl.c): the reason is megler_last_error's,

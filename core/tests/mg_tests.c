@@ -9701,6 +9701,19 @@ static void test_camera(void)
     mg_camera_standin_refuse(true);
     CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED);
     mg_camera_standin_refuse(false);
+    /*
+     * And refused again at once, Windows not asked, as Android refuses an app without the permission: a web page's
+     * enumeration of the cameras asked Windows at each page (0.1.0.957). Asked again once the app has the focus again (the
+     * user back from Settings, Privacy, Camera).
+     */
+    mg_camera_standin_counts_get(&k0);
+    err = MEGLER_CAMERA_OK;
+    CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED && mg_jcamera_refused(0) && !mg_jcamera_refused(1));
+    mg_camera_standin_counts_get(&k1);
+    CHECK_INT(k1.asked, k0.asked);
+    mg_run_set_focused(false);
+    mg_run_set_focused(true);
+    CHECK(!mg_jcamera_refused(0));
     /* What the app leaves open is closed when it ends. */
     mg_camera_standin_counts_get(&k0);
     c = mg_jcamera_open(0, &err);

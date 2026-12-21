@@ -1449,8 +1449,12 @@ void mg_run_set_paused(bool paused)
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }
 
+static volatile i32 g_focus_gained;
+u32 mg_run_focus_gained(void) { return (u32)mg_atomic_add(&g_focus_gained, 0); }
+
 void mg_run_set_focused(bool focused)
 {
+    if (focused) mg_atomic_add(&g_focus_gained, 1);
     if (g_active && g_driver && g_driver->set_focused) g_driver->set_focused(focused);
 }
 
