@@ -532,13 +532,23 @@ public final class AppRunner {
             Manifest.Component p = null;
             for (Manifest.Component c : Manifest.providers) if (info.name.equals(c.name)) { p = c; break; }
             if (p != null && !p.enabled) continue;
-            try {
-                ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
-                cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
-                ContentResolver.register(info.authority, cp);
-            } catch (Throwable t) {
-                android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
-            }
+            // (One of another of the app's processes: made in that process's scope, when that process starts or the provider is
+            // first asked for, as Android starts the process for it -- megler.Processes.deferProvider.)
+            if (Processes.deferProvider(p, info)) continue;
+            installProvider(context, info, p);
+        }
+    }
+
+    /** One provider made by the app's component factory and attached in the app's own scope, as installProviders makes each. */
+    static ContentProvider installProvider(Context context, ProviderInfo info, Manifest.Component p) {
+        try {
+            ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
+            cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
+            ContentResolver.register(info.authority, cp);
+            return cp;
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
+            return null;
         }
     }
 

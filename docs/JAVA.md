@@ -5964,10 +5964,24 @@ base context of its own with that process's class loader, Application and
 intent's objects made again by that scope's classes; the app's Instrumentation
 is not asked for it. The test app `procs` runs both ways (its launcher in the
 package's process; started for its activity in `:far`), each component saying
-the process it is told and the Application it has. Not done:
-the providers of every process are made in the own scope as the app starts (on
-Android a process installs its own, and another's starts that process when
-asked), and a receiver of the manifest in another process than the own
+the process it is told and the Application it has.
+
+A provider of a process other than the package's own and the own scope's
+(`android:process`) is made in that process's scope, between its
+Application's attach and its `onCreate`, as `handleBindApplication` installs a
+process's providers; the first use of its authority starts that process
+(`Processes.deferProvider`, `providerElsewhere`: on the main thread, a
+caller on another thread waiting for it up to 5 seconds), and its `call`
+answer's objects are made again by the caller's classes
+(`Processes.answerFor`). Yandex Passport keeps its `InternalProvider` in
+`:passport` and takes the process its provider was created in for the
+passport's own: made in the app's own scope, it told Yandex Market's main
+activity it was not in the main process ("You must init passport api only on
+main application process", reports #269 #270 #281), and Yandex Smart Home's
+`:passport` sign-in waited a minute for its graph ("Dagger init timeout",
+report #284). The providers of the package's own process stay the own
+scope's, whichever process that is (the data app's step `provider-process`).
+Not done: a receiver of the manifest in another process than the own
 scope's is not run (`megler.Broadcasts`); `/proc/self` says the own scope's
 process to a scope's code too, there being one native process, and
 `ActivityThread.currentApplication` is the own scope's Application. Google

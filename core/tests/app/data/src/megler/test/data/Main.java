@@ -1005,6 +1005,19 @@ public class Main extends Activity {
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
         });
+        // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
+        // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
+        // process's class.
+        step("provider-process", () -> {
+            boolean before = Faraway.sCreated;
+            android.os.Bundle r = getContentResolver().call(android.net.Uri.parse("content://megler.test.data.faraway"), "where", null, null);
+            String process = r == null ? null : r.getString("process");
+            Object note = r == null ? null : r.get("note");
+            detail = "before=" + before + " after=" + Faraway.sCreated + " process=" + process + " created=" + (r != null && r.getBoolean("created"))
+                     + " note=" + (note == null ? null : note.getClass().getClassLoader() == Main.class.getClassLoader() ? ((Note) note).text : "foreign");
+            return !before && !Faraway.sCreated && (getPackageName() + ":faraway").equals(process) && r.getBoolean("created")
+                && note instanceof Note && ("from " + process).equals(((Note) note).text);
+        });
         // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
         // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
         // HeyTap Health ended in a static initialiser on "bad base-64" where Android decodes (report #275).
@@ -7265,6 +7278,31 @@ public class Main extends Activity {
     static volatile boolean syncSaid;
 
     /** The provider Main's sync adapter syncs: it holds nothing. */
+    /*
+     * A provider of process ":faraway" (the step provider-process): made in that process alone, which its first use starts, as
+     * Android does. Yandex Passport's InternalProvider, in ":passport", marks the process it was created in as the passport's
+     * own, and the app's main process, where Megler had made every provider, took itself for that one (reports #269 #281).
+     */
+    public static final class Faraway extends android.content.ContentProvider {
+        static volatile boolean sCreated;
+        @Override public boolean onCreate() { sCreated = true; return true; }
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            android.os.Bundle b = new android.os.Bundle();
+            String process;
+            try { process = (String) android.app.Application.class.getMethod("getProcessName").invoke(null); }
+            catch (ReflectiveOperationException e) { process = String.valueOf(e); }
+            b.putString("process", process);
+            b.putBoolean("created", sCreated);
+            b.putParcelable("note", new Note("from " + process));
+            return b;
+        }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
     public static final class Synced extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }
         @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
