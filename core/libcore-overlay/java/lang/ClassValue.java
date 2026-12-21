@@ -15,15 +15,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * remove). Android 9's libcore has none, and Google Play services 26.45 ended its Password Manager's screen with
  * NoClassDefFoundError (a ClassValue of its own) as it opened.
  *
- * Android 14 keeps a class's values in a field of java.lang.Class; Android 9's runtimes (ART's mirror::Class and Megler's
- * own) have no such slot. They are kept by the class's loader instead, in the map ClassLoader.proxyCache, a field
- * Android 9's ClassLoader declares "so that these generated classes can be unloaded with their class loader" and that
- * nothing reads any more (Proxy keeps its classes elsewhere): one entry under a key of this class's own, the loader's
- * store of the values of its classes. A value so lives as long as its class's loader, which is as long as the class can
- * live, and a value that refers to its class or loader keeps alive nothing that would otherwise go. The values of
- * primitive types, which have no loader, are kept here. Within a class, each ClassValue's slot refers to the ClassValue
- * weakly: a ClassValue collected takes its values with it (the slots are dropped as the queue says, OpenJDK's
- * WeakHashMap way).
+ * Android 14 keeps a class's values in its ClassExt (Class.extData's classValueMap, a field ART 14 added); Android 9's
+ * runtimes (ART's mirror::ClassExt, Megler's own) have no such slot. They are kept by the class's loader instead, in
+ * ClassLoader.proxyCache, a map Android 9's ClassLoader declares "so that these generated classes can be unloaded with
+ * their class loader" and that nothing reads any more (Proxy keeps its classes elsewhere): one entry under a key of this
+ * class's own, the loader's store of the values of its classes. A value so lives as long as its class's loader, which
+ * is as long as the class can live, and a value that refers to its class or loader keeps alive nothing that would
+ * otherwise go. The values of primitive types, which have no loader, are kept here. Within a class, each ClassValue's
+ * slot refers to the ClassValue weakly: a ClassValue collected takes its values with it (the slots are dropped as the
+ * queue says, OpenJDK's WeakHashMap way).
  *
  * As OpenJDK: computeValue runs with no lock held, and when two threads compute a class's value at once the first value
  * installed is the one every caller gets; a value computed while another was installed and removed is thrown away and
