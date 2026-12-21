@@ -3754,6 +3754,12 @@ static MG_HOSTCB void hot_main(void *arg)
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
+    /*
+     * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
+     * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
+     * every 100 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
+     */
+    const bool art = mg_artvm_routed();
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -3773,11 +3779,11 @@ static MG_HOSTCB void hot_main(void *arg)
          * within 20 ms, every 5 from then on.
          */
         const u32 weight = idle_before ? 4 : 1;
-        mg_sleep_ns(idle_before ? 20000000ull : 5000000ull);
+        mg_sleep_ns(art ? 100000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
-        t = g_hot_main;
+        t = art ? NULL : g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
         samples += weight;
@@ -3859,9 +3865,10 @@ static MG_HOSTCB void hot_main(void *arg)
             memory_look(now);
         }
         if (now - since >= 10000000000ull) {
-            hot_say(samples, outside, collecting);
+            if (art) mg_artvm_hot_say();
+            else hot_say(samples, outside, collecting);
             /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
-            {
+            if (!art) {
                 static int force = -1, forced;
                 if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
                 if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
@@ -3885,6 +3892,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 u32 seconds = 0;
                 mg_info("hot: the app is not on the screen and nothing of it is heard: the main thread is not sampled meanwhile, "
                         "and the memory's lines come once a minute");
+                mg_artvm_hot_rest(true);
                 mg_dvm_jit_cache_save_new("as the app went to the background");
                 while (hot_rests() && !mg_run_over()) {
                     mg_sleep_ns(1000000000ull);
@@ -3897,6 +3905,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     }
                 }
                 if (mg_run_over()) return;
+                mg_artvm_hot_rest(false);
                 mg_info("hot: the main thread is sampled again, after %.0f s", (double)(mg_time_monotonic_ns() - now) / 1e9);
                 /* (A wait seen before the rest is counted from here: nobody saw the thread stand in it meanwhile.) */
                 wait_since = 0;
@@ -3935,6 +3944,8 @@ static void hot_watch(const mg_dvm_thread *t)
 N(Native_mainStarted)
 {
     mg_cpu_mark(MG_CPU_MAIN);
+    /* Under ART its Java frames are ART's to read: ART's sampler of this thread (artvm/mg_artvm.c), whose lines hot_main says. */
+    if (mg_artvm_routed()) mg_artvm_hot_start();
     hot_watch(mg_dvm_self());
 }
 
