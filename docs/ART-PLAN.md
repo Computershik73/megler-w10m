@@ -610,6 +610,44 @@ is left of a profiled app's peak is dex2oat's own DexLayout (its IR of each DEX,
   The flag `trace-aot-memory` says it every 5 s as well. The flags `mmap-zero-committed` and `mmap-shared-copies` undo the
   two layer cuts, to compare.
 
+**Oat views (2026-12-21, branch psslow-oat-1221).** The Play Store on the HP Elite x3 (0.1.0.957) reached 1045 MB in
+Windows' count while it signed in to Google, and Windows ended it out of sight (1 GB there; 390 MB on a Lumia 650). 186 MB
+of it were "copies of files": ART's oat files, whose segments ElfOatFile maps MAP_PRIVATE | MAP_FIXED over a reservation
+of no access ("dalvik-ElfFile reservation for ...": the app's own oat 37 MB, loaded three times; the boot image's 29; the
+framework's 13; the WebView's 7; the legacy HTTP client's five times), each read in whole and committed, used or not --
+and the reservation itself, an ashmem region mapped PROT_NONE, committed whole as well. On Android those pages are the
+file's. Now (bionic/mg_libc_mem.c, "oat views"):
+
+- At the first segment (offset 0, at the base of a reservation nothing was mapped over yet, made by a runtime library) the
+  file's loadable segments that lie in it as in memory -- from the first, address less the first's equal to the offset,
+  each right after the one before, wholly in the file, none writable: .rodata and .text -- are one view of the file, to
+  the last 64 KB boundary they reach. The reservation is given back and the view mapped in its place at once
+  (NtMapViewOfSection with a base: Windows 10 Mobile 15254 has no placeholders), the rest reserved again at once as a
+  region of its own (where another thread took some of the addresses meanwhile, what was taken is said lost and the oat
+  file fails to load: "another allocation took some of the addresses of ART's reservation"). The file is opened to be
+  run and its section is PAGE_EXECUTE_READ (host `mg_section_of_file`); where it may not be run, the view is read-only and
+  ends before .text. Windows charges nothing for such views.
+- The view's pages have no access until a segment is mapped over them; .text, the same file at its offset, only gives its
+  pages their access. What of .text lies past the view (under 64 KB), the .bss, the .dex section with the vdex over it and
+  the dynamic sections are in the rest of the reservation, copies as before, and the rest is no longer committed whole.
+- A page made writable (mprotect) is the file's until written, then a copy of its own (PAGE_WRITECOPY, the host's copy
+  views). Anything else mapped over the view (MAP_FIXED) makes all of it a copy again first, written pages kept.
+  /proc/self/maps lists .rodata as `r--p` and .text as `r-xp` of the oat file; the census says "<oat file> N MB (a view,
+  libart.so, n)"; the memory line says "the app's mappings X MB anonymous and Y MB of files (and ART's compiled code Z MB
+  in N views of its files)"; the first view says "mmap: ART's compiled code is mapped as views of its files, not copies,
+  the first ... KB of <file> at <address> (read and run; ...)".
+- Left copies: the vdex (ART maps it MAP_SHARED | MAP_FIXED at the .dex section, a 4 KB boundary -- 0x66c000 in the
+  framework's odex, 0x51548000 in the boot image's -- where a view can show a file's offset 0 only at a 64 KB one: 10 MB for
+  the boot image, 7 for the framework, little for an app whose DEX stays in its APK; dex2oat aligning .dex to 64 KB would
+  let it be a view too). The boot image's oat at its fixed address takes the same path as an app's (its reservation's base,
+  0x50190000, is on 64 KB: patch `oat64k`). ART writes none of these pages (-Xnorelocate; the .bss is anonymous).
+- Expected for the Play Store's 957 census: of the 186 MB of copies, .rodata and .text of each oat file less its last
+  64 KB become views -- the boot image's 19.6 MB of 29, the framework's 6.3 of 13, the WebView's 5.7 of 7, the legacy HTTP
+  client's about 0.75 of each 1.2, the app's own all of each 37 MB but its vdex (its quickening data: not measured here),
+  .bss and last 64 KB -- some 130 MB less of the process's own, with the reservations' commit; what stays are the vdex
+  copies (17 MB of them the boot image's and the framework's), the .bss and the tails. The flag `oat-copies`: copies, as
+  before.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
