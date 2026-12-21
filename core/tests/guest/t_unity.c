@@ -93,6 +93,9 @@ struct t_unity_state {
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;              /* UnityPlayer.currentActivity: the Context initJni was given (1), null (0), another (-1) */
     int wm_display;                    /* the activity's getWindowManager().getDefaultDisplay(): a display that says its rate (1), null (0) */
+    int touch_flags;                   /* MotionEvent.FLAG_WINDOW_IS_OBSCURED 1, _PARTIALLY_OBSCURED 2, KeyEvent.KEYCODE_VOLUME_DOWN 25 (1) */
+    int trust;                         /* TrustManagerFactory's PKIX, its one X509TrustManager, its issuers the root's one CA (1) */
+    int locales;                       /* Configuration.getLocales(): one, the phone's Locale (1) */
 };
 struct t_unity_state t_unity_state;
 
@@ -178,6 +181,77 @@ static void firebase_steps(JNIEnv *env)
         jobject disp = wm ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, wm, get_disp, 0) : 0;
         float rate = disp ? JNI(env, 57, float (*)(JNIEnv *, jobject, void *, const jvalue *))(env, disp, get_rate, 0) : 0;   /* CallFloatMethodA */
         s->wm_display = !wm ? -1 : !disp ? 0 : rate > 0 ? 1 : -2;
+    }
+    /*
+     * Unity 2021.3's touch filter: a touch is dropped when its flags have MotionEvent.FLAG_WINDOW_IS_OBSCURED, a constant
+     * the engine reads through JNI at its first touch. Read as zero, QB (de.goebel.QBpaid) took none of the finger's taps.
+     */
+    {
+        jobject motion = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/MotionEvent");
+        jobject key = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/KeyEvent");
+        void *f1 = motion ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, motion, "FLAG_WINDOW_IS_OBSCURED", "I") : 0;
+        void *f2 = motion ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, motion, "FLAG_WINDOW_IS_PARTIALLY_OBSCURED", "I") : 0;
+        void *f3 = key ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, key, "KEYCODE_VOLUME_DOWN", "I") : 0;
+        int obscured = f1 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, motion, f1) : -1;          /* GetStaticIntField */
+        int partly = f2 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, motion, f2) : -1;
+        int volume = f3 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, key, f3) : -1;
+        s->touch_flags = obscured == 1 && partly == 2 && volume == 25 ? 1 : obscured == 0 ? 0 : -1;
+    }
+    /*
+     * The system's certificate authorities as Unity's TLS asks for them, and the configuration's locales as Unity 6 does. A game
+     * in the Unity driver got null from TrustManagerFactory and every HTTPS request failed (report #298, "Curl error 60").
+     */
+    {
+        jobject tmf_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "javax/net/ssl/TrustManagerFactory");
+        jobject x509_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "javax/net/ssl/X509TrustManager");
+        void *alg_id = JNI(env, 113, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, tmf_cls, "getDefaultAlgorithm", "()Ljava/lang/String;");
+        void *inst_id = JNI(env, 113, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, tmf_cls, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;");
+        void *init_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, tmf_cls, "init", "(Ljava/security/KeyStore;)V");
+        void *tms_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, tmf_cls, "getTrustManagers", "()[Ljavax/net/ssl/TrustManager;");
+        void *issuers_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, x509_cls, "getAcceptedIssuers", "()[Ljava/security/cert/X509Certificate;");
+        jvalue b[1];
+        jobject alg = alg_id ? JNI(env, 116, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tmf_cls, alg_id, 0) : 0;     /* CallStaticObjectMethodA */
+        const char *alg_text = alg ? JNI(env, 169, const char *(*)(JNIEnv *, jobject, void *))(env, alg, 0) : 0;
+        jobject tmf, tms, tm = 0, issuers = 0;
+        b[0].j = 0;
+        b[0].l = alg;
+        tmf = inst_id ? JNI(env, 116, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tmf_cls, inst_id, b) : 0;
+        b[0].l = 0;
+        if (tmf && init_id) JNI(env, 63, void (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tmf, init_id, b);      /* CallVoidMethodA */
+        tms = tmf && tms_id ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tmf, tms_id, 0) : 0;
+        if (tms && JNI(env, 171, int (*)(JNIEnv *, jobject))(env, tms) == 1)                                            /* GetArrayLength */
+            tm = JNI(env, 173, jobject (*)(JNIEnv *, jobject, int))(env, tms, 0);                                      /* GetObjectArrayElement */
+        if (tm && JNI(env, 32, unsigned char (*)(JNIEnv *, jobject, jobject))(env, tm, x509_cls) && issuers_id)          /* IsInstanceOf */
+            issuers = JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tm, issuers_id, 0);
+        /* The test's Android root holds one, Amazon Root CA 3: 442 bytes of DER, 30 82 01 b6 first. */
+        {
+            void *enc_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "java/security/cert/X509Certificate"), "getEncoded", "()[B");
+            int count = issuers ? JNI(env, 171, int (*)(JNIEnv *, jobject))(env, issuers) : -1;
+            jobject cert = count == 1 ? JNI(env, 173, jobject (*)(JNIEnv *, jobject, int))(env, issuers, 0) : 0;
+            jobject der = cert && enc_id ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, cert, enc_id, 0) : 0;
+            unsigned char *bytes = der ? JNI(env, 184, unsigned char *(*)(JNIEnv *, jobject, void *))(env, der, 0) : 0;   /* GetByteArrayElements */
+            int good = der && JNI(env, 171, int (*)(JNIEnv *, jobject))(env, der) == 442 && bytes && bytes[0] == 0x30 && bytes[1] == 0x82 && bytes[3] == 0xb6;
+            s->trust = alg_text && !strcmp(alg_text, "PKIX") && good ? 1 : !tmf ? 0 : count == 0 ? -2 : -1;
+        }
+    }
+    {
+        jobject conf_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/content/res/Configuration");
+        jobject list_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/os/LocaleList");
+        jobject res_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/content/res/Resources");
+        jobject ctx_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/content/Context");
+        void *get_res = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, ctx_cls, "getResources", "()Landroid/content/res/Resources;");
+        void *get_conf = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, res_cls, "getConfiguration", "()Landroid/content/res/Configuration;");
+        void *get_locales = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, conf_cls, "getLocales", "()Landroid/os/LocaleList;");
+        void *size_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, list_cls, "size", "()I");
+        void *get_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, list_cls, "get", "(I)Ljava/util/Locale;");
+        jobject res = g_context ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, g_context, get_res, 0) : 0;
+        jobject conf = res ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, res, get_conf, 0) : 0;
+        jobject list = conf ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, conf, get_locales, 0) : 0;
+        jvalue i0[1];
+        int n = list ? JNI(env, 51, int (*)(JNIEnv *, jobject, void *, const jvalue *))(env, list, size_id, 0) : -1;   /* CallIntMethodA */
+        i0[0].j = 0;
+        i0[0].i = 0;
+        s->locales = n == 1 && JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, list, get_id, i0) ? 1 : !conf ? -2 : !list ? 0 : -1;
     }
     a[0].j = 0;
     a[0].l = string(env, "t_unity_fb");

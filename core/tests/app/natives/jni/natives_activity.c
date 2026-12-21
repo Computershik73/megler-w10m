@@ -4,8 +4,10 @@
  * onCreate, asks the activity's own Java class through JNI on clazz, on the main thread and from a thread of its own that
  * attaches (KOReader's android_main asks its MainActivity for extractAssets() so); its window, drawn with ANativeWindow_lock
  * in the window's format (RGB 565, NativeActivity's), green; its input queue, read on that thread from a looper of its own:
- * touches handled, keys not (so that Back goes on to the activity, which finishes). Each callback says itself in the log, in
- * the order the framework calls them; the test (core/tests/mg_java_tests.c, natives_activity) reads it.
+ * touches handled, keys not (so that Back goes on to the activity, which finishes). Each touch going down or up is handed
+ * back to Java as well (Glue.forward), as Unity 4 and 5 on NativeActivity hand every touch to forwardMotionEventToDalvik, whose
+ * Java gives it to the window's decor view. Each callback says itself in the log, in the order the framework calls them; the
+ * test (core/tests/mg_java_tests.c, natives_activity) reads it.
  */
 #include <jni.h>
 
@@ -45,16 +47,27 @@ static void ask_java(JNIEnv *env, ANativeActivity *a, const char *who)
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
+/* A touch handed back to the activity's Java (Glue.forward), from this thread, outside the lock. */
+static void forward(JNIEnv *env, int action, int x, int y)
+{
+    jclass cls;
+    jmethodID m;
+    if (!env) return;
+    cls = (*env)->GetObjectClass(env, g_activity->clazz);
+    m = (*env)->GetMethodID(env, cls, "forward", "(IFF)V");
+    if (m) (*env)->CallVoidMethod(env, g_activity->clazz, m, action, (jfloat)x, (jfloat)y);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, cls);
+}
+
 /* The app's own thread, as android_native_app_glue's: attached to Java, a looper of its own with the input queue on it. */
 static void *app_thread(void *arg)
 {
     JNIEnv *env = NULL;
     JavaVM *vm = g_activity->vm;
     (void)arg;
-    if ((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK && env) {
-        ask_java(env, g_activity, "thread");
-        (*vm)->DetachCurrentThread(vm);
-    }
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK && env) ask_java(env, g_activity, "thread");
+    else env = NULL;
     pthread_mutex_lock(&g_lock);
     g_looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
     pthread_cond_broadcast(&g_wake);
@@ -68,6 +81,7 @@ static void *app_thread(void *arg)
             g_attached = NULL;
             pthread_cond_broadcast(&g_wake);
             pthread_mutex_unlock(&g_lock);
+            if (env) (*vm)->DetachCurrentThread(vm);
             break;
         }
         if (g_queue != g_attached) {
@@ -79,14 +93,21 @@ static void *app_thread(void *arg)
         q = g_attached;
         pthread_mutex_unlock(&g_lock);
         if (ALooper_pollAll(50, NULL, NULL, NULL) != 1 || !q) continue;
+        int nback = 0, back[16][3];
         pthread_mutex_lock(&g_lock);
         while (q == g_attached && AInputQueue_getEvent(q, &e) >= 0) {
             int handled = 0;
             if (AInputQueue_preDispatchEvent(q, e)) continue;
             if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_MOTION) {
                 int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
-                if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP)
+                if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP) {
                     SAY("touch %s at %d,%d", action == AMOTION_EVENT_ACTION_DOWN ? "down" : "up", (int)AMotionEvent_getX(e, 0), (int)AMotionEvent_getY(e, 0));
+                    if (nback < 16) {
+                        back[nback][0] = action;
+                        back[nback][1] = (int)AMotionEvent_getX(e, 0);
+                        back[nback++][2] = (int)AMotionEvent_getY(e, 0);
+                    }
+                }
                 handled = 1;
             } else {
                 SAY("key %d %s, not handled", AKeyEvent_getKeyCode(e), AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN ? "down" : "up");
@@ -94,6 +115,7 @@ static void *app_thread(void *arg)
             AInputQueue_finishEvent(q, e, handled);
         }
         pthread_mutex_unlock(&g_lock);
+        for (int k = 0; k < nback; k++) forward(env, back[k][0], back[k][1], back[k][2]);
     }
     return NULL;
 }

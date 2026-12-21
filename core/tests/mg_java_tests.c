@@ -4197,7 +4197,10 @@ static void natives_stack(const int tap_at[2])
  * ended at its start, issue #23). The callbacks in the framework's order; the window, the whole of the activity's, in RGB 565 as
  * NativeActivity's is, painted green by the library and all of the window that is seen; a tap in it read from the input queue
  * on the library's thread, in the window's coordinates; and Back, which the library leaves unhandled, gone on to the activity,
- * which finishes.
+ * which finishes. Each touch the library reads it hands back to Glue's Java, which gives it to the window's decor view, as
+ * Unity 4 and 5 on NativeActivity do (forwardMotionEventToDalvik): it reaches the activity's onTouchEvent and the library
+ * reads it once. (The decor put it into the input queue again before, and each touch came round for ever: CLARC,
+ * com.GoldenTricycle.ClarcPrem, froze after a few steps.)
  */
 static void natives_activity(const int tap_at[2])
 {
@@ -4236,6 +4239,18 @@ static void natives_activity(const int tap_at[2])
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
     CHECK(wait_line(text, 0, 30) >= 0);
+    /* Handed back to the decor: the activity's onTouchEvent has it, and the library read each of the two once. */
+    snprintf(text, sizeof(text), "I/NativesActivity: Java onTouchEvent down at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/NativesActivity: Java onTouchEvent up at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    mg_sleep_ns(1000000000ull);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch down at %d,%d", x, y);
+    say("  the library read the touch down %d time(s), the activity's onTouchEvent had it %d time(s)", count_lines(text),
+        count_lines("I/NativesActivity: Java onTouchEvent down at "));
+    CHECK(count_lines(text) == 1);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
+    CHECK(count_lines(text) == 1);
     /* And off the middle, where a turned or mirrored axis would show (Minecraft's touches on a Lumia 950 XL in landscape did not
        land where the finger was): AMotionEvent_getX and _getY are the window's pixels the shell gave, as Android's. */
     x = g_screen_w / 4 + 3;
