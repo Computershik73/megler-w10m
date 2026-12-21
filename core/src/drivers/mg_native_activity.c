@@ -172,6 +172,7 @@ static bool na_start(const megler_run_config *config, const mg_apk_info *info)
     for (p = cls; *p; p++)
         if (*p == '.') *p = '/';
     activity = mg_jni_android_setup(cls, info->package, config->apk_path, config->width, config->height, config->density_dpi);
+    mg_jni_android_set_root(config->android_root);
 
     snprintf(N.internal, sizeof(N.internal), "%s/files", mg_fs_internal_dir());
     snprintf(N.external, sizeof(N.external), "%s/Android/data/%s/files", mg_fs_external_dir(), info->package);

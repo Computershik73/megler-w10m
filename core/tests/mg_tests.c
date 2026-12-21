@@ -7919,27 +7919,29 @@ static void check_tone(uint32_t seed, int palette, int tone, uint32_t want)
  * (X509TrustManager.getAcceptedIssuers, getEncoded): the DER of the file's PEM, its text around it left out. Unity's TLS
  * verifies servers against these alone (report #298: none were given, and every HTTPS request failed).
  */
+/* Android's cacerts file of Amazon Root CA 3 (7a7c655d.0), cut short: its text, the PEM, a line after. */
+static const char k_ca_pem[] =
+    "Certificate:\n    Subject: C=US, O=Amazon, CN=Amazon Root CA 3\n"
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n"
+    "MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n"
+    "Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n"
+    "A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n"
+    "Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n"
+    "ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n"
+    "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n"
+    "ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n"
+    "BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n"
+    "YyRIHN8wfdVoOw==\n"
+    "-----END CERTIFICATE-----\n"
+    "SHA1-Fingerprint: 0D:44:DD:8C\n";
+
 static void test_pem(void)
 {
-    static const char pem[] =
-        "Certificate:\n    Subject: C=US, O=Amazon, CN=Amazon Root CA 3\n"
-        "-----BEGIN CERTIFICATE-----\n"
-        "MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n"
-        "MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n"
-        "Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n"
-        "A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n"
-        "Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n"
-        "ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n"
-        "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n"
-        "ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n"
-        "BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n"
-        "YyRIHN8wfdVoOw==\n"
-        "-----END CERTIFICATE-----\n"
-        "SHA1-Fingerprint: 0D:44:DD:8C\n";
     u32 len = 0;
     u8 *der;
     say("a certificate authority's PEM file as DER, for native code's TrustManagerFactory");
-    der = mg_jni_pem_certificate(pem, sizeof(pem) - 1, &len);
+    der = mg_jni_pem_certificate(k_ca_pem, sizeof(k_ca_pem) - 1, &len);
     CHECK(der && len == 442);
     CHECK(der && der[0] == 0x30 && der[1] == 0x82 && der[2] == 0x01 && der[3] == 0xb6);
     CHECK(der && der[len - 4] == 0x7d && der[len - 3] == 0xd5 && der[len - 2] == 0x68 && der[len - 1] == 0x3b);

@@ -259,6 +259,13 @@ static mg_lock g_ca_lock = MG_LOCK_INIT;
 static ca_cert **g_cas;
 static int g_ncas = -1;
 static mg_jobj *g_trust_factory, *g_trust_manager;
+static char *g_android_root;
+
+void mg_jni_android_set_root(const char *root)
+{
+    free(g_android_root);
+    g_android_root = root && root[0] ? mg_strdup(root) : NULL;
+}
 
 static int b64_value(int ch)
 {
@@ -346,20 +353,30 @@ static void MG_HOSTCB ca_file(const char *name, bool is_dir, void *user)
     s->v[s->n++] = c;
 }
 
-/* Read once, at the first asking: the folder's certificates; none where the Android root has no such folder. */
+/*
+ * Read once, at the first asking: the folder's certificates; none where the Android root has no such folder. A native engine's
+ * app has no /system mounted (only the Java runtimes mount it): the folder is then the Android root's the run was given
+ * (megler_run_config.android_root, else the package's `android`, as the Java driver finds it).
+ */
 static void ca_load(void)
 {
     mg_lock_acquire(&g_ca_lock);
     if (g_ncas < 0) {
         ca_scan s;
         char *dir = mg_fs_host_path("/system/etc/security/cacerts");
+        mg_stat st;
         memset(&s, 0, sizeof(s));
+        if (!dir || !mg_path_stat(dir, &st, NULL)) {
+            free(dir);
+            dir = g_android_root ? mg_sprintf("%s/etc/security/cacerts", g_android_root)
+                                 : megler_package_dir() ? mg_sprintf("%s/android/etc/security/cacerts", megler_package_dir()) : NULL;
+        }
         s.dir = dir;
         if (dir) mg_path_list(dir, ca_file, &s, NULL);
-        free(dir);
         g_cas = s.v;
         g_ncas = s.n;
-        mg_info("tls: the system's certificate authorities for native code's TrustManagerFactory: %d, from /system/etc/security/cacerts", s.n);
+        mg_info("tls: the system's certificate authorities for native code's TrustManagerFactory: %d, from %s", s.n, dir ? dir : "nowhere");
+        free(dir);
     }
     mg_lock_release(&g_ca_lock);
 }

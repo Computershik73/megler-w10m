@@ -418,6 +418,15 @@ int mg_tests_unity_run(const char *apk)
     g_checks = g_failed = 0;
     g_sink = NULL;
     say("a Unity game through the Unity driver, and Firebase's System.load through its JNI");
+    /* An Android root with one certificate authority, where the package's is (no android_root given): the driver's
+       TrustManagerFactory gives it (TLS verifies against these), with no /system mounted for a native engine. */
+    {
+        char *dir = mg_sprintf("%s/android/etc/security/cacerts", megler_package_dir()), *file = mg_sprintf("%s/7a7c655d.0", dir);
+        mg_path_mkdirs(dir);
+        CHECK(mg_file_write_all(file, k_ca_pem, sizeof(k_ca_pem) - 1));
+        free(file);
+        free(dir);
+    }
     report = megler_apk_report(apk);
     CHECK(report && strstr(report, "\"engine\":\"unity\"") && strstr(report, "\"runnable\":true"));
     megler_free(report);

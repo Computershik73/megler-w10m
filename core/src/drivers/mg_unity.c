@@ -1276,6 +1276,7 @@ static bool un_start(const megler_run_config *config, const mg_apk_info *info)
     for (p = cls; *p; p++)
         if (*p == '.') *p = '/';
     U.activity = mg_jni_android_setup(cls, info->package, config->apk_path, config->width, config->height, config->density_dpi);
+    mg_jni_android_set_root(config->android_root);
 
     mg_jni_class("android/view/View", "java/lang/Object");
     mg_jni_class("android/view/ViewGroup", "android/view/View");

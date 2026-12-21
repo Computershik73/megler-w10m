@@ -94,7 +94,7 @@ struct t_unity_state {
     int current_activity;              /* UnityPlayer.currentActivity: the Context initJni was given (1), null (0), another (-1) */
     int wm_display;                    /* the activity's getWindowManager().getDefaultDisplay(): a display that says its rate (1), null (0) */
     int touch_flags;                   /* MotionEvent.FLAG_WINDOW_IS_OBSCURED 1, _PARTIALLY_OBSCURED 2, KeyEvent.KEYCODE_VOLUME_DOWN 25 (1) */
-    int trust;                         /* TrustManagerFactory's PKIX, its one X509TrustManager, getAcceptedIssuers an array (1) */
+    int trust;                         /* TrustManagerFactory's PKIX, its one X509TrustManager, its issuers the root's one CA (1) */
     int locales;                       /* Configuration.getLocales(): one, the phone's Locale (1) */
 };
 struct t_unity_state t_unity_state;
@@ -223,7 +223,16 @@ static void firebase_steps(JNIEnv *env)
             tm = JNI(env, 173, jobject (*)(JNIEnv *, jobject, int))(env, tms, 0);                                      /* GetObjectArrayElement */
         if (tm && JNI(env, 32, unsigned char (*)(JNIEnv *, jobject, jobject))(env, tm, x509_cls) && issuers_id)          /* IsInstanceOf */
             issuers = JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, tm, issuers_id, 0);
-        s->trust = alg_text && !strcmp(alg_text, "PKIX") && issuers && JNI(env, 171, int (*)(JNIEnv *, jobject))(env, issuers) >= 0 ? 1 : !tmf ? 0 : -1;
+        /* The test's Android root holds one, Amazon Root CA 3: 442 bytes of DER, 30 82 01 b6 first. */
+        {
+            void *enc_id = JNI(env, 33, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "java/security/cert/X509Certificate"), "getEncoded", "()[B");
+            int count = issuers ? JNI(env, 171, int (*)(JNIEnv *, jobject))(env, issuers) : -1;
+            jobject cert = count == 1 ? JNI(env, 173, jobject (*)(JNIEnv *, jobject, int))(env, issuers, 0) : 0;
+            jobject der = cert && enc_id ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, cert, enc_id, 0) : 0;
+            unsigned char *bytes = der ? JNI(env, 184, unsigned char *(*)(JNIEnv *, jobject, void *))(env, der, 0) : 0;   /* GetByteArrayElements */
+            int good = der && JNI(env, 171, int (*)(JNIEnv *, jobject))(env, der) == 442 && bytes && bytes[0] == 0x30 && bytes[1] == 0x82 && bytes[3] == 0xb6;
+            s->trust = alg_text && !strcmp(alg_text, "PKIX") && good ? 1 : !tmf ? 0 : count == 0 ? -2 : -1;
+        }
     }
     {
         jobject conf_cls = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/content/res/Configuration");
