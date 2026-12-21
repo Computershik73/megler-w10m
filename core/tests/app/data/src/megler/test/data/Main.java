@@ -555,6 +555,16 @@ public class Main extends Activity {
                     data.recycle();
                     reply.recycle();
                     Log.i("DataTest", "process-loader " + said);
+                    // And what that process's binder throws, as Android's Binder.execTransact ends it: an exception of the app's
+                    // own kind is that process's to log and the call fails (false); one of the kinds a reply carries reaches
+                    // this caller (WeChat's web pages and its main process's stub service, reports #200 and #202).
+                    android.os.Parcel d4 = android.os.Parcel.obtain(), r4 = android.os.Parcel.obtain();
+                    String unknown, known;
+                    try { unknown = String.valueOf(b.transact(11, d4, r4, 0)) + "/" + r4.dataSize(); } catch (Throwable e) { unknown = String.valueOf(e); }
+                    try { b.transact(12, d4, r4, 0); known = "none"; } catch (Throwable e) { known = String.valueOf(e); }
+                    d4.recycle();
+                    r4.recycle();
+                    Log.i("DataTest", "process-exception unknown=" + unknown + " known=" + known);
                     // A thread of that process ending with an uncaught exception ends alone, and the log names the process.
                     data = android.os.Parcel.obtain();
                     reply = android.os.Parcel.obtain();
@@ -7187,6 +7197,11 @@ public class Main extends Activity {
         @Override public android.os.IBinder onBind(android.content.Intent intent) {
             return new android.os.Binder() {
                 @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+                    if (code == 11) {
+                        reply.writeString("half an answer");
+                        throw new RuntimeException("an exception of elsewhere's own") {};
+                    }
+                    if (code == 12) throw new IllegalStateException("elsewhere refuses");
                     if (code == 10) {
                         // a thread of this process that ends with an uncaught exception (the log names whose it was)
                         new Thread(() -> { throw new IllegalStateException("a thread of elsewhere's ends"); }, "ElsewhereEnds").start();
@@ -18090,6 +18105,92 @@ public class Main extends Activity {
             detail = "devices " + devices + " type " + type;
             return type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         });
+        /*
+         * KeyguardManager.newKeyguardLock: a lock whose disableKeyguard and reenableKeyguard change nothing, as on a phone with a
+         * secure lock screen; it was null, and iVMS-4500's live view ended on disableKeyguard() (report #226). And
+         * exitKeyguardSecurely answered at once: the keyguard is not locked. The line "keyguard-lock".
+         */
+        step("keyguard-lock", () -> {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            android.app.KeyguardManager.KeyguardLock lock = km.newKeyguardLock("DataTest");
+            if (lock == null) return false;
+            lock.disableKeyguard();
+            lock.reenableKeyguard();
+            final boolean[] told = new boolean[2];
+            km.exitKeyguardSecurely(success -> { told[0] = true; told[1] = success; });
+            detail = "told " + told[0] + " success " + told[1] + " locked " + km.isKeyguardLocked();
+            return told[0] && told[1] && !km.isKeyguardLocked();
+        });
+        /*
+         * YuvImage: an NV21 picture's getters, and compressToJpeg of a part of it -- its rectangle made even at its left, top,
+         * width and height, as Android's -- a JPEG of that part decoded again, its colours JFIF's YCbCr turned to RGB. It was
+         * the generated stub: no bytes and false, and Rostelecom's face check ended on a null bitmap (report #234). The line
+         * "yuv-jpeg". (The tests' graphics stand-in writes its JPEG losslessly; a phone's is near.)
+         */
+        step("yuv-jpeg", () -> {
+            int w = 6, h = 4;
+            byte[] nv21 = new byte[w * h * 3 / 2];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) nv21[y * w + x] = (byte) (x < 2 ? 200 : 50);
+            for (int i = w * h; i < nv21.length; i += 2) { nv21[i] = (byte) 200; nv21[i + 1] = (byte) 80; }     /* V, U */
+            android.graphics.YuvImage img = new android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, w, h, null);
+            boolean got = img.getWidth() == w && img.getHeight() == h && img.getYuvFormat() == android.graphics.ImageFormat.NV21
+                    && img.getYuvData() == nv21 && img.getStrides() != null && img.getStrides().length == 2 && img.getStrides()[0] == w;
+            android.graphics.Rect part = new android.graphics.Rect(1, 1, 6, 4);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean wrote = img.compressToJpeg(part, 95, out);
+            android.graphics.Bitmap b = wrote ? android.graphics.BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size()) : null;
+            int left = b != null ? b.getPixel(0, 0) : 0, right = b != null ? b.getPixel(3, 1) : 0;
+            detail = "getters " + got + " wrote " + wrote + " bytes " + out.size() + " rect " + part + " size " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight())
+                    + " left " + Integer.toHexString(left) + " right " + Integer.toHexString(right);
+            boolean refused = false;
+            try { img.compressToJpeg(new android.graphics.Rect(0, 0, 7, 4), 90, out); } catch (IllegalArgumentException e) { refused = true; }
+            /* Y 200, U 80, V 200: (255, 165, 115); Y 50: (151, 15, 0). */
+            return got && wrote && refused && part.equals(new android.graphics.Rect(0, 0, 4, 2)) && b != null && b.getWidth() == 4 && b.getHeight() == 2
+                    && nearColor(left, 0xffffa573) && nearColor(right, 0xff970f00);
+        });
+        /*
+         * A view told onRtlPropertiesChanged before its first measure, not again until its direction changes: Compose's
+         * AndroidComposeView sets its focus owner's direction there, and Back in a Compose app ended it on "lateinit property
+         * layoutDirection has not been initialized" (report #199). The line "rtl-properties".
+         */
+        step("rtl-properties", () -> {
+            final int[] told = new int[3];
+            android.view.View v = new android.view.View(this) {
+                @Override public void onRtlPropertiesChanged(int d) { told[0]++; told[1 + (d == LAYOUT_DIRECTION_RTL ? 1 : 0)]++; }
+            };
+            int spec = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+            v.measure(spec, spec);
+            v.measure(spec, spec);
+            boolean once = told[0] == 1 && told[1] == 1;
+            v.setLayoutDirection(android.view.View.LAYOUT_DIRECTION_RTL);
+            v.measure(spec, spec);
+            detail = "told " + told[0] + " ltr " + told[1] + " rtl " + told[2];
+            return once && told[0] == 2 && told[2] == 1;
+        });
+        /*
+         * A permission's info names the package that defines it, and its group's info is there: "android" for the camera and
+         * its group; the app's own for its own; one no package here defines, NameNotFoundException, as on Android. Aurora
+         * Store's permission screen ended on the null package name (report #266). The line "permission-definers".
+         */
+        step("permission-definers", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.PermissionInfo camera = pm.getPermissionInfo(android.Manifest.permission.CAMERA, 0);
+            android.content.pm.PermissionInfo own = pm.getPermissionInfo(getPackageName() + ".permission.C2D_MESSAGE", 0);
+            android.content.pm.PermissionGroupInfo group = pm.getPermissionGroupInfo(camera.group, 0);
+            boolean unknown = false, noGroup = false;
+            try { pm.getPermissionInfo("com.example.nowhere.permission.READ", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown = true; }
+            try { pm.getPermissionGroupInfo("com.example.nowhere.permission-group.X", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { noGroup = true; }
+            detail = "camera " + camera.packageName + "/" + camera.group + " own " + own.packageName + " group " + (group == null ? null : group.name + "/" + group.packageName)
+                    + " unknown " + unknown + " noGroup " + noGroup;
+            return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
+                    && "android".equals(group.packageName) && unknown && noGroup;
+        });
+    }
+
+    /* Two colours within a JPEG's error of each other, channel by channel. */
+    private static boolean nearColor(int a, int b) {
+        for (int shift = 0; shift < 32; shift += 8) if (Math.abs((a >>> shift & 0xff) - (b >>> shift & 0xff)) > 12) return false;
+        return true;
     }
 
     /*

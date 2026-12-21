@@ -856,6 +856,16 @@ static size_t g_mo_hist_size(const g_input_event *e) { (void)e; return 0; }
 static gfloat g_mo_hist_f(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_x(e, i); }
 static gfloat g_mo_hist_fy(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_y(e, i); }
 static i64 g_mo_hist_time(const g_input_event *e, size_t h) { (void)h; return e->event_time; }
+/* The other historical values, as the X and Y above: no history is kept (getHistorySize 0), so a sample asked for anyway is
+   the event's own. They were not there, and a native activity that imports them (Artflow's libmain.so) had them unbound. */
+static gfloat g_mo_hist_pressure(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_pressure(e, i); }
+static gfloat g_mo_hist_sz(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_size(e, i); }
+static gfloat g_mo_hist_touch_major(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_touch_major(e, i); }
+static gfloat g_mo_hist_touch_minor(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_touch_minor(e, i); }
+static gfloat g_mo_hist_tool_major(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_tool_major(e, i); }
+static gfloat g_mo_hist_tool_minor(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_tool_minor(e, i); }
+static gfloat g_mo_hist_orientation(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_orientation(e, i); }
+static gfloat g_mo_hist_axis(const g_input_event *e, int axis, size_t i, size_t h) { (void)h; return g_mo_axis(e, axis, i); }
 static int g_mo_tool(const g_input_event *e, size_t i) { return e->full && i < (size_t)e->pointer_count ? e->tools[i] : 1; }   /* TOOL_TYPE_FINGER */
 static int g_key_action(const g_input_event *e) { return e->action; }
 static int g_key_code(const g_input_event *e) { return e->keycode; }
@@ -2013,6 +2023,11 @@ const mg_sym mg_tab_ndk[] = {
     N("AMotionEvent_getXPrecision", g_mo_fone0), N("AMotionEvent_getYPrecision", g_mo_fone0), N("AMotionEvent_getHistorySize", g_mo_hist_size),
     N("AMotionEvent_getHistoricalX", g_mo_hist_f), N("AMotionEvent_getHistoricalY", g_mo_hist_fy),
     N("AMotionEvent_getHistoricalEventTime", g_mo_hist_time),
+    N("AMotionEvent_getHistoricalRawX", g_mo_hist_f), N("AMotionEvent_getHistoricalRawY", g_mo_hist_fy),
+    N("AMotionEvent_getHistoricalPressure", g_mo_hist_pressure), N("AMotionEvent_getHistoricalSize", g_mo_hist_sz),
+    N("AMotionEvent_getHistoricalTouchMajor", g_mo_hist_touch_major), N("AMotionEvent_getHistoricalTouchMinor", g_mo_hist_touch_minor),
+    N("AMotionEvent_getHistoricalToolMajor", g_mo_hist_tool_major), N("AMotionEvent_getHistoricalToolMinor", g_mo_hist_tool_minor),
+    N("AMotionEvent_getHistoricalOrientation", g_mo_hist_orientation), N("AMotionEvent_getHistoricalAxisValue", g_mo_hist_axis),
     N("AKeyEvent_getAction", g_key_action), N("AKeyEvent_getKeyCode", g_key_code), N("AKeyEvent_getRepeatCount", g_key_repeat),
     N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_key_scan),
     N("AKeyEvent_getDownTime", g_mo_down_time), N("AKeyEvent_getEventTime", g_mo_event_time),

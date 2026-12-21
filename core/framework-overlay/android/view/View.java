@@ -523,6 +523,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
         if (mRoot != null && mRoot.focused() == this) mRoot.setFocused(null);
         mRoot = null;
+        mRtlResolved = false;               /* (resolved again before its next measure, as Android's resetRtlProperties at a detach) */
     }
     protected void onAttachedToWindow() {}
     protected void onDetachedFromWindow() {}
@@ -740,10 +741,25 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void setAutofillHints(String... h) { mAutofillHints = h; }
     public int getAutofillType() { return AUTOFILL_TYPE_NONE; }
     public void setImportantForContentCapture(int m) {}
-    public void setLayoutDirection(int d) { if (mLayoutDirection != d) { mLayoutDirection = d; requestLayout(); } }
+    public void setLayoutDirection(int d) { if (mLayoutDirection != d) { mLayoutDirection = d; mRtlResolved = false; requestLayout(); } }
     public int getLayoutDirection() { return mLayoutDirection == LAYOUT_DIRECTION_RTL ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR; }
     public int getRawLayoutDirection() { return mLayoutDirection; }
     public void onRtlPropertiesChanged(int d) {}
+    /*
+     * The view's direction resolved and the view told, onRtlPropertiesChanged, as Android's resolveRtlPropertiesIfNeeded does
+     * before a view's first measure, and again after its direction changed or it was detached: true when it was told now. No
+     * view was ever told: Jetpack Compose sets its focus owner's layout direction there (AndroidComposeView), and an app's first
+     * key that moved focus -- Back, which Megler hands the window as a key -- ended it with "lateinit property layoutDirection
+     * has not been initialized" in FocusOwnerImpl (report #199). (The direction itself stays what getLayoutDirection says.)
+     */
+    public boolean resolveRtlPropertiesIfNeeded() {
+        if (mRtlResolved) return false;
+        mRtlResolved = true;
+        onRtlPropertiesChanged(getLayoutDirection());
+        return true;
+    }
+    public void resetRtlProperties() { mRtlResolved = false; }
+    private boolean mRtlResolved;
     public boolean canResolveLayoutDirection() { return true; }
     public void setTextAlignment(int a) { mTextAlignment = a; }
     public int getTextAlignment() { return mTextAlignment; }
@@ -1120,6 +1136,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         boolean force = (mPrivateFlags & PFLAG_FORCE_LAYOUT) != 0;
         boolean changed = ws != mOldWidthSpec || hs != mOldHeightSpec;
         if (force || changed) {
+            resolveRtlPropertiesIfNeeded();
             // layout params resolve start/end against the direction, as Android does before measuring (ConstraintLayout's need it)
             if (mLayoutParams != null) mLayoutParams.resolveLayoutDirection(getLayoutDirection());
             onMeasure(ws, hs);
@@ -2501,13 +2518,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void resetResolvedPadding() {}
     public void resetResolvedTextAlignment() {}
     public void resetResolvedTextDirection() {}
-    public void resetRtlProperties() {}
     public void resetSubtreeAutofillIds() {}
     protected void resolveDrawables() {}
     public boolean resolveLayoutDirection() { return false; }
     public void resolveLayoutParams() {}
     public void resolvePadding() {}
-    public boolean resolveRtlPropertiesIfNeeded() { return false; }
     public boolean resolveTextAlignment() { return false; }
     public boolean resolveTextDirection() { return false; }
     public boolean restoreFocusInCluster(int p0) { return false; }

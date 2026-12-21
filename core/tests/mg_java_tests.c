@@ -6208,7 +6208,15 @@ static int run_data(void)
                                          /* And ParcelFileDescriptor.fromSocket's descriptor (Facebook Lite's early socket). */
                                          "pfd-from-socket",
                                          /* And the device media's sound is routed to, the loudspeaker (Spotify 9.2's player). */
-                                         "audio-route-devices" };
+                                         "audio-route-devices",
+                                         /* And KeyguardManager's lock, which changes nothing (iVMS-4500's live view, report #226). */
+                                         "keyguard-lock",
+                                         /* And YuvImage's JPEG of a part of an NV21 picture (Rostelecom's face check, report #234). */
+                                         "yuv-jpeg",
+                                         /* And a view told onRtlPropertiesChanged before its first measure (Compose's focus owner, report #199). */
+                                         "rtl-properties",
+                                         /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
+                                         "permission-definers" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
@@ -6427,6 +6435,10 @@ static int run_data(void)
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
        loader's after, with the APK's Twin). */
     CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+    /* A binder of another process throwing: the app's own kind of exception logged there and the call false with an empty reply,
+       an IllegalStateException on to the caller, as Binder.execTransact has them (WeChat, reports #200 and #202). */
+    CHECK(wait_line("I/DataTest: process-exception unknown=false/0 known=java.lang.IllegalStateException: elsewhere refuses", 0, 30) >= 0);
+    CHECK(find_line("W/Binder: *** Uncaught remote exception!", 0) >= 0);
     CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
     /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */
