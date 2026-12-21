@@ -157,6 +157,74 @@ static bool handle_inherit(HANDLE h)
     return nt.set_object && nt.set_object(h, 4, &flags, (ULONG)sizeof(flags)) >= 0;
 }
 
+/*
+ * Locks of ntdll's own that a copy starts with held, for good, on an older Windows. RtlCloneUserProcess takes ntdll's locks
+ * before the copy is made and lets them go on both sides after; the child cannot release one as its owner, so each is written
+ * 1 (a held SRW lock with nobody waiting) and released. Windows 10 Mobile 15254's writes that 1 to two of them and goes on
+ * without the release: the lock over ntdll's read-only-after-start data (LdrpMrdataLock, ntdll+0xf17cc there) and the
+ * protected policies' (+0xf2824). The first is taken by AddVectoredExceptionHandler, by the function tables (RtlAddFunctionTable)
+ * and by the loader: a copy that came to any of them waited for ever (the HP Elite x3, 2026-12-22: 20 copies of 20).
+ *
+ * Neither lock has a name to be found by, and each build has them elsewhere. So the parent keeps ntdll's data as it is just
+ * before the copy, and the copy releases what was 0 then and is 1 now -- nothing else runs in it, and the locks the clone did
+ * release are 0 again. What a copy finds it tells its parent, for the copies after: a lock another thread held at the moment
+ * the data was kept is then known all the same. A Windows with RtlPrepareForProcessCloning (the PC's) has no such lock left.
+ */
+enum { CLONE_LOCKS = 8 };
+static struct {
+    u8 *data;                       /* ntdll's .data */
+    size_t size;
+    u8 *kept;
+    volatile LONG known[CLONE_LOCKS];     /* offsets in it, each + 1 */
+} g_clone_locks;
+
+static void clone_locks_keep(void)
+{
+    if (nt.prepare || !nt.ntdll) return;
+    if (!g_clone_locks.data) {
+        const u8 *base = (const u8 *)nt.ntdll;
+        const IMAGE_NT_HEADERS *h = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+        const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(h);
+        int i;
+        for (i = 0; i < h->FileHeader.NumberOfSections; i++)
+            if (!memcmp(s[i].Name, ".data\0\0", 8)) {
+                g_clone_locks.size = s[i].Misc.VirtualSize & ~(sizeof(void *) - 1);
+                g_clone_locks.kept = (u8 *)malloc(g_clone_locks.size);
+                if (g_clone_locks.kept) g_clone_locks.data = (u8 *)nt.ntdll + s[i].VirtualAddress;
+            }
+    }
+    if (g_clone_locks.data) memcpy(g_clone_locks.kept, g_clone_locks.data, g_clone_locks.size);
+}
+
+/* In the copy, before anything else: the locks left held released. Their offsets in ntdll go to `offs`; the number is returned. */
+static int clone_locks_mend(HANDLE parent, u32 *offs, int max)
+{
+    size_t o;
+    int n = 0;
+    if (nt.prepare || !g_clone_locks.data) return 0;
+    for (o = 0; o < g_clone_locks.size; o += sizeof(void *)) {
+        volatile ULONG_PTR *w = (volatile ULONG_PTR *)(g_clone_locks.data + o);
+        int k, at = -1;
+        bool known = false;
+        if (*w != 1) continue;
+        for (k = 0; k < CLONE_LOCKS; k++) {
+            if (g_clone_locks.known[k] == (LONG)o + 1) known = true;
+            else if (!g_clone_locks.known[k] && at < 0) at = k;
+        }
+        if (!known && *(const ULONG_PTR *)(g_clone_locks.kept + o)) continue;
+        ReleaseSRWLockExclusive((PSRWLOCK)w);
+        if (n < max) offs[n] = (u32)(g_clone_locks.data + o - (u8 *)nt.ntdll);
+        n++;
+        if (!known && at >= 0) {
+            LONG v = (LONG)o + 1;
+            SIZE_T done;
+            g_clone_locks.known[at] = v;
+            if (parent && nt.write_vm) nt.write_vm(parent, (PVOID)&g_clone_locks.known[at], &v, sizeof(v), &done);
+        }
+    }
+    return n;
+}
+
 /* --------------------------------------------------------------- the probe */
 
 /*
@@ -562,6 +630,7 @@ static void step_clone_again(struct probe *p)
     put("child: a copy of the copy: ");
     memset(&gi, 0, sizeof(gi));
     gi.length = sizeof(gi);
+    clone_locks_keep();
     st = nt.clone(MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &gi);
     if (st == MG_STATUS_PROCESS_CLONED) {
         if (nt.terminate) nt.terminate(GetCurrentProcess(), 7);
@@ -675,6 +744,19 @@ static void probe_child(void)
 
     /* The core's exception handler is the parent's: a probe copy's exceptions are its own (mg_host_win32.c, on_exception). */
     mg_host_probe_copy = 1;
+    {
+        u32 offs[CLONE_LOCKS];
+        int i, n = clone_locks_mend(p->parent, offs, CLONE_LOCKS);
+        if (n) {
+            put("child: ntdll's locks left held, released: ");
+            put_dec((u32)n);
+            for (i = 0; i < n && i < CLONE_LOCKS; i++) {
+                put(" ntdll+");
+                put_hex(offs[i]);
+            }
+            put("\n");
+        }
+    }
     SetUnhandledExceptionFilter(copy_unhandled);
     /* The system's views first: put_where's calls read them (GetModuleFileName, the code pages). */
     run_step(step_views, p);
@@ -947,11 +1029,14 @@ static int probe_stress(char *out, size_t size, int at)
         DWORD code = 0;
         memset(&info, 0, sizeof(info));
         info.length = sizeof(info);
+        clone_locks_keep();
         st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
         if (st == MG_STATUS_PROCESS_CLONED) {
             void *b;
             u64 mended = 0;
+            u32 offs[1];
             mg_host_probe_copy = 1;
+            clone_locks_mend(g_probe.parent, offs, 1);
             SetUnhandledExceptionFilter(copy_unhandled);
             AddVectoredExceptionHandler(1, stress_child_exception);
             clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);
@@ -1088,7 +1173,7 @@ static LONG CALLBACK step_handler(EXCEPTION_POINTERS *e)
 }
 
 static const char *const g_step_names[] = {
-    "nothing", "AddVectoredExceptionHandler", "the same, the views not made again", "the same, the parent's own just before",
+    "nothing", "AddVectoredExceptionHandler", "the same, ntdll's locks and the views left as they are", "the same, the parent's own just before",
     "HeapAlloc and HeapFree of 1000 bytes", "HeapAlloc of 100000 bytes", "malloc", "GetModuleFileNameW", "TlsAlloc", "FlsAlloc",
     "an event", "CreateThread, waited for", "a wait of 5 s, on purpose (what a hung copy looks like)",
 };
@@ -1097,12 +1182,14 @@ static void step_child(int step)
 {
     struct probe_shared *sh = g_probe.shared;
     u64 mended = 0;
+    u32 offs[1];
     void *b;
     WCHAR name[MAX_PATH];
     HANDLE h;
     DWORD slot;
     sh->mark = 1;
     mg_host_probe_copy = 1;
+    if (step != 2) clone_locks_mend(g_probe.parent, offs, 1);
     if (step != 2) clone_views_mend(g_probe.parent, 64u << 20, &mended, NULL, 0);
     sh->mark = 2;
     switch (step) {
@@ -1156,6 +1243,7 @@ static int probe_steps(char *out, size_t size, int at)
             PVOID v = AddVectoredExceptionHandler(1, step_handler);
             if (v) RemoveVectoredExceptionHandler(v);
         }
+        clone_locks_keep();
         st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
         if (st == MG_STATUS_PROCESS_CLONED) {
             SetUnhandledExceptionFilter(copy_unhandled);
@@ -1321,6 +1409,7 @@ bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size
     info.length = sizeof(info);
     QueryPerformanceCounter(&c);
     t0 = (u64)c.QuadPart;
+    clone_locks_keep();
     st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
     if (st == MG_STATUS_PROCESS_CLONED) {
         probe_child();      /* does not come back */
@@ -1525,14 +1614,17 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     if (st < 0) self = NULL;
     memset(&info, 0, sizeof(info));
     info.length = sizeof(info);
+    clone_locks_keep();
     st = nt.clone(MG_CLONE_SUSPENDED | MG_CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
     if (st == MG_STATUS_PROCESS_CLONED) {
         /* The copy: its parent's handle, handed down by the same value, kept from any copy of its own; the system's views. */
         u64 bytes = 0;
-        int views;
+        u32 offs[1];
+        int views, locks = clone_locks_mend(self, offs, 1);
         g_parent = self;
         views = clone_views_mend(self, 64u << 20, &bytes, NULL, 0);
-        snprintf(why, size, "%d of the parent's views made again (%llu KB)", views, (unsigned long long)(bytes >> 10));
+        snprintf(why, size, "%d of the parent's views made again (%llu KB), %d of ntdll's locks released", views,
+                 (unsigned long long)(bytes >> 10), locks);
         SetUnhandledExceptionFilter(copy_unhandled);
         if (self) mg_host_handle_inherit(self, false);
         mg_host_threads_after_fork();
