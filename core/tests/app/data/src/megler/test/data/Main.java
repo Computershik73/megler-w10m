@@ -554,6 +554,16 @@ public class Main extends Activity {
                     data.recycle();
                     reply.recycle();
                     Log.i("DataTest", "process-loader " + said);
+                    // And what that process's binder throws, as Android's Binder.execTransact ends it: an exception of the app's
+                    // own kind is that process's to log and the call fails (false); one of the kinds a reply carries reaches
+                    // this caller (WeChat's web pages and its main process's stub service, reports #200 and #202).
+                    android.os.Parcel d4 = android.os.Parcel.obtain(), r4 = android.os.Parcel.obtain();
+                    String unknown, known;
+                    try { unknown = String.valueOf(b.transact(11, d4, r4, 0)) + "/" + r4.dataSize(); } catch (Throwable e) { unknown = String.valueOf(e); }
+                    try { b.transact(12, d4, r4, 0); known = "none"; } catch (Throwable e) { known = String.valueOf(e); }
+                    d4.recycle();
+                    r4.recycle();
+                    Log.i("DataTest", "process-exception unknown=" + unknown + " known=" + known);
                     // A thread of that process ending with an uncaught exception ends alone, and the log names the process.
                     data = android.os.Parcel.obtain();
                     reply = android.os.Parcel.obtain();
@@ -7093,6 +7103,11 @@ public class Main extends Activity {
         @Override public android.os.IBinder onBind(android.content.Intent intent) {
             return new android.os.Binder() {
                 @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+                    if (code == 11) {
+                        reply.writeString("half an answer");
+                        throw new RuntimeException("an exception of elsewhere's own") {};
+                    }
+                    if (code == 12) throw new IllegalStateException("elsewhere refuses");
                     if (code == 10) {
                         // a thread of this process that ends with an uncaught exception (the log names whose it was)
                         new Thread(() -> { throw new IllegalStateException("a thread of elsewhere's ends"); }, "ElsewhereEnds").start();

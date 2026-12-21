@@ -6416,6 +6416,10 @@ static int run_data(void)
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
        loader's after, with the APK's Twin). */
     CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+    /* A binder of another process throwing: the app's own kind of exception logged there and the call false with an empty reply,
+       an IllegalStateException on to the caller, as Binder.execTransact has them (WeChat, reports #200 and #202). */
+    CHECK(wait_line("I/DataTest: process-exception unknown=false/0 known=java.lang.IllegalStateException: elsewhere refuses", 0, 30) >= 0);
+    CHECK(find_line("W/Binder: *** Uncaught remote exception!", 0) >= 0);
     CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
     /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */

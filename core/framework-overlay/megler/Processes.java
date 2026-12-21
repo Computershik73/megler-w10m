@@ -137,6 +137,13 @@ public final class Processes {
         return scoped != null ? scoped : own();
     }
 
+    /** Whether a call into `binder` crosses from the calling code's process (current) to another: the binder's class is of
+     *  another scope (nameOf; the own scope's where none). Asked by Binder.transact as the callee threw. */
+    public static boolean otherProcess(Object binder) {
+        String callee = nameOf(binder.getClass().getClassLoader());
+        return !(callee != null ? callee : own()).equals(current());
+    }
+
     /** The scope of the process an activity of the app's runs in (megler.AppRunner.make): null for the own scope's, and for
      *  Google Play services' own package. */
     public static Scope ofActivity(Manifest.Component c) { return apart() ? of(c) : null; }
