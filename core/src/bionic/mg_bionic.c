@@ -294,7 +294,8 @@ mg_gthread *mg_gthread_of_tid_or_first(i32 tid)
     thread_lock("mg_gthread_of_tid_or_first");
     if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid] && !g_tid_thread[tid]->exited) t = g_tid_thread[tid];
     for (i = 1; !t && i < (int)MG_COUNT(g_tid_thread); i++)
-        if (g_tid_thread[i] && !g_tid_thread[i]->exited && g_tid_thread[i]->sig_thread && strcmp(g_tid_thread[i]->name, "proc agent"))
+        if (g_tid_thread[i] && !g_tid_thread[i]->exited && g_tid_thread[i]->sig_thread && mg_thread_there(g_tid_thread[i]->sig_thread) &&
+            strcmp(g_tid_thread[i]->name, "proc agent"))
             t = g_tid_thread[i];
     thread_unlock();
     return t;

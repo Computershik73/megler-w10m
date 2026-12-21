@@ -974,6 +974,8 @@ static bool stop_and_read(mach_port_t port, mg_thread_regs *out)
     return true;
 }
 
+bool mg_thread_there(mg_thread *t) { return t != NULL; }
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));

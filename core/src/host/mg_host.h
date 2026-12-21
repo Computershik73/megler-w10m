@@ -473,6 +473,11 @@ typedef struct mg_thread_regs {
     int kernel;
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
+/*
+ * Whether the host's thread of the record still runs. One the layer did not start (mg_thread_current made its record) ends
+ * without a word, and its record stays.
+ */
+MG_HOSTAPI bool mg_thread_there(mg_thread *t);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
  * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`

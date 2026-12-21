@@ -3368,6 +3368,14 @@ static bool stop_lift(mg_thread *t, HANDLE h)
     return true;
 }
 
+bool mg_thread_there(mg_thread *t)
+{
+    HANDLE h = t ? self_take(t) : NULL;
+    bool there = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    if (h) self_give(t);
+    return there;
+}
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     CONTEXT ctx;

@@ -1354,7 +1354,26 @@ struct mg_thread {
     volatile i32 level;
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
     volatile i32 gone;
+    /*
+     * The kernel's number for it (Linux; 0 not known). Signals go to it by this, not by pthread_kill: a thread the layer did
+     * not start ends unseen, its pthread_t is the next thread's that is made, and a stop meant for the one waited for ever
+     * for the answer of the other -- the thread that waits on the sockets, which takes no signal (t_fork_ptrace, arm64).
+     */
+    volatile i32 tid;
 };
+
+#if defined(__linux__)
+static void thread_note(mg_thread *t) { t->tid = (i32)syscall(SYS_gettid); }
+static int thread_signal(mg_thread *t, int sig)
+{
+    return t->tid ? (syscall(SYS_tgkill, getpid(), t->tid, sig) == 0 ? 0 : errno) : pthread_kill(t->t, sig);
+}
+bool mg_thread_there(mg_thread *t) { return t && !t->gone && (!t->tid || syscall(SYS_tgkill, getpid(), t->tid, 0) == 0); }
+#else
+static void thread_note(mg_thread *t) { (void)t; }
+static int thread_signal(mg_thread *t, int sig) { return pthread_kill(t->t, sig); }
+bool mg_thread_there(mg_thread *t) { return t && !t->gone; }
+#endif
 
 static MG_THREAD_LOCAL mg_thread *t_current;
 
@@ -1494,6 +1513,7 @@ static void *thread_main(void *p)
 {
     mg_thread *t = (mg_thread *)p;
     t_current = t;
+    thread_note(t);
     list_join(t);
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
@@ -1662,6 +1682,7 @@ mg_thread *mg_thread_current(void)
     if (!t_current) {
         t_current = (mg_thread *)mg_alloc(sizeof(*t_current));
         t_current->t = pthread_self();
+        thread_note(t_current);
     }
     return t_current;
 }
@@ -1990,7 +2011,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     pthread_once(&g_suspend_once, suspend_setup);
     from = mg_time_monotonic_ns();
     t->go_on = 0;
-    if (pthread_kill(t->t, SUSPEND_SIGNAL) != 0) return false;
+    if (thread_signal(t, SUSPEND_SIGNAL) != 0) return false;
     /* (An interlocked read: the registers were saved before the flag was set.) */
     flag_wait(t, 1);
     *out = t->regs;
@@ -2005,7 +2026,7 @@ void mg_thread_resume(mg_thread *t)
     if (!t || t->gone) return;
     if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
     mg_atomic_xchg(&t->go_on, 1);
-    if (pthread_kill(t->t, RESUME_SIGNAL) != 0) return;
+    if (thread_signal(t, RESUME_SIGNAL) != 0) return;
     flag_wait(t, 0);
 }
 
@@ -2035,7 +2056,7 @@ bool mg_thread_interrupt(mg_thread *t)
 {
     if (!t || t->gone || !g_interrupt_fn) return false;
     mg_atomic_add(&g_interrupts_asked, 1);
-    return pthread_kill(t->t, INTERRUPT_SIGNAL) == 0;
+    return thread_signal(t, INTERRUPT_SIGNAL) == 0;
 }
 
 /* (The stack is not looked at here: mg_host.h. The core moves the guest's handler itself.) */
@@ -5928,7 +5949,10 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
             t->list_prev = t->list_next = NULL;
             g_list = t;
         }
-        if (t) t->t = pthread_self();
+        if (t) {
+            t->t = pthread_self();
+            thread_note(t);
+        }
         return 0;
     }
     *child = (mg_hproc)pid;
