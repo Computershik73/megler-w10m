@@ -555,11 +555,6 @@ static void le16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 static void le32(u8 *p, u32 v) { le16(p, v & 0xFFFF); le16(p + 2, v >> 16); }
 
 /* An APK of one file, stored as it is on a four-byte boundary (as zipalign puts it, with its extra field); where its data starts. */
-// DEX cache recovery (disabled)
-// static bool write_test_apk(const char *path, const char *name, const u8 *data, size_t size, size_t *data_at, bool deflated)
-// {
-//     size_t n = strlen(name), local = 30 + n + 7, packed = size + (deflated ? 5 : 0), total = local + packed + 46 + n + 22;
-// End DEX cache recovery
 bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t size, size_t *data_at)
 {
     size_t n = strlen(name), local = 30 + n + 7, total = local + size + 46 + n + 22;
@@ -569,11 +564,6 @@ bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t
     if (!z) return false;
     le32(z, 0x04034b50u);
     le16(z + 4, 20);
-// DEX cache recovery (disabled)
-//     le16(z + 8, deflated ? 8 : 0);
-//     le32(z + 14, crc);
-//     le32(z + 18, (u32)packed);
-// End DEX cache recovery
     le32(z + 14, crc);
     le32(z + 18, (u32)size);
     le32(z + 22, (u32)size);
@@ -583,23 +573,6 @@ bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t
     le16(z + 30 + n, 0xD935);          /* zipalign's: the alignment, and the padding */
     le16(z + 30 + n + 2, 3);
     le16(z + 30 + n + 4, 4);
-// DEX cache recovery (disabled)
-//     if (deflated) {
-//         /* One final uncompressed DEFLATE block, for the small lazy DEX fixtures. */
-//         if (size > 65535) { free(z); return false; }
-//         z[local] = 1;
-//         le16(z + local + 1, (u32)size);
-//         le16(z + local + 3, ~(u32)size);
-//     }
-//     memcpy(z + local + packed - size, data, size);
-//     c = z + local + packed;
-//     le32(c, 0x02014b50u);
-//     le16(c + 4, 20);
-//     le16(c + 6, 20);
-//     le16(c + 10, deflated ? 8 : 0);
-//     le32(c + 16, crc);
-//     le32(c + 20, (u32)packed);
-// End DEX cache recovery
     memcpy(z + local, data, size);
     c = z + local + size;
     le32(c, 0x02014b50u);
@@ -615,45 +588,6 @@ bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t
     le16(e + 8, 1);
     le16(e + 10, 1);
     le32(e + 12, (u32)(46 + n));
-// DEX cache recovery (disabled)
-//     le32(e + 16, (u32)(local + packed));
-//     ok = mg_file_write_all(path, z, total);
-//     free(z);
-//     *data_at = local;
-//     return ok;
-// }
-//
-// bool write_stored_apk(const char *path, const char *name, const u8 *data, size_t size, size_t *data_at)
-// {
-//     return write_test_apk(path, name, data, size, data_at, false);
-// }
-//
-// /* Play Store: the cache file kept the original header and length but lost its tail.
-//  * The first use must recover the registered classes, without restarting the app. */
-// static void test_dex_cache_repair(const char *scratch, const u8 *dex, size_t size)
-// {
-//     char *apk = mg_sprintf("%s/lazy-repair.apk", scratch);
-//     char *cache = mg_sprintf("%s/lazy-repair.dex", scratch);
-//     u8 *broken = (u8 *)mg_alloc(size);
-//     size_t at = 0;
-//     mg_dvm_dex *d;
-//     memcpy(broken, dex, size / 2);
-//     CHECK(write_test_apk(apk, "classes6.dex", dex, size, &at, true));
-//     CHECK(mg_file_write_all(cache, broken, size));
-//     d = mg_dvm_dex_open_lazy(dex, size, "classes6.dex", cache, 0);
-//     CHECK(d != NULL);
-//     if (d) {
-//         d->b = NULL;
-//         d->cache_apk = mg_strdup(apk);
-//         d->cache_entry = mg_strdup("classes6.dex");
-//         d->cache_crc = (u32)crc32(0, dex, (uInt)size);
-//         CHECK(mg_dvm_dex_ready(d));
-//         CHECK(d->b && !memcmp(d->b, dex, size));
-//     }
-//     free(broken);
-//     free(cache);
-//     free(apk);
-// End DEX cache recovery
     le32(e + 16, (u32)(local + size));
     ok = mg_file_write_all(path, z, total);
     free(z);
@@ -692,9 +626,6 @@ void test_lazy_dex(const char *fixtures, const char *scratch)
         goto done;
     }
     mg_path_mkdirs(scratch);
-// DEX cache recovery (disabled)
-//     test_dex_cache_repair(scratch, dex, size);
-// End DEX cache recovery
     CHECK(write_stored_apk(bad, "classes.dex", dex, size, &at));
     CHECK_INT(mg_dvm_add_apk_scope(bad, 15), 1);
     {

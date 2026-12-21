@@ -38,6 +38,7 @@
 #endif
 
 #include "../src/arm/mg_kuser.h"
+#include "../src/artvm/mg_aot.h"
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
@@ -4214,6 +4215,18 @@ static void test_mmap_file(const char *scratch)
             CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[CHUNK - 1] == 0);
             CHECK(munmap_(q, CHUNK) == 0);
         }
+        /* Its end in whole pages, as ART's MemMap asks for a file (mg_libc_io.c, view_bytes): a view still, zero past the end. */
+        {
+            u64 files0 = 0, files1 = 0;
+            mg_mmap_usage(NULL, &files0);
+            q = (u8 *)mmap_(NULL, 4096, READ, SHARED, fd, 3 * CHUNK);
+            mg_mmap_usage(NULL, &files1);
+            CHECK(q && q != (u8 *)(mg_addr)-1 && files1 == files0);
+            if (q && q != (u8 *)(mg_addr)-1) {
+                CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[4095] == 0);
+                CHECK(munmap_(q, 4096) == 0);
+            }
+        }
         close_(fd);
     }
     free(data);
@@ -4286,6 +4299,20 @@ static void test_mmap_cow(const char *scratch)
         CHECK(munmap_(p, 4 * PAGE) == 0);
         CHECK(munmap_(q, 4 * PAGE) == 0);
     }
+    /* The whole file in whole pages, as ART's MemMap maps a DEX file (mg_libc_io.c, view_bytes): a view still, zero past its end. */
+    {
+        u64 files0 = 0, files1 = 0;
+        mg_mmap_usage(NULL, &files0);
+        mg_mmap_set_cow_any(1);
+        p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN, PAGE), READ | WRITE, PRIVATE, fd, 0);
+        mg_mmap_set_cow_any(0);
+        mg_mmap_usage(NULL, &files1);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && files1 == files0);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            CHECK(p[0] == data[0] && p[LEN - 1] == data[LEN - 1] && p[LEN] == 0 && p[MG_ALIGN_UP(LEN, PAGE) - 1] == 0);
+            CHECK(munmap_(p, MG_ALIGN_UP(LEN, PAGE)) == 0);
+        }
+    }
     close_(fd);
     /* The file as it was. */
     back = (u8 *)mg_file_read_all(path, &back_size);
@@ -4296,6 +4323,406 @@ static void test_mmap_cow(const char *scratch)
 out:
     free(back);
     free(data);
+    free(path);
+}
+
+/*
+ * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
+ * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
+ * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
+ * it is in the file at once, read through the descriptor and after the descriptor is closed; what is written through the
+ * descriptor is in it; mprotect read-only and back; unmapped like any other. Any code's otherwise is a copy, as before.
+ */
+static bool file_has(const char *path, u64 at, const char *text);
+
+static void test_mmap_shared_view(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    enum { READ = 1, WRITE = 2, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, LEN = 3 * 65536 + 300 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    char *path = mg_sprintf("%s/shared-view.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    char back[8];
+    mg_file *f;
+    u32 views = mg_mmap_shared_views();
+    u64 files0 = 0, files1 = 0;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c;
+    say("mmap: a writable shared mapping of a file the runtime makes is a view of the file, not a copy");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 13 + (i >> 10));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && pread_ && pwrite_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || !pread_ || !pwrite_ || fd < 0) goto out;
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, 2 * CHUNK, READ | WRITE, SHARED, fd, CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(NULL, &files1);
+        CHECK(mg_mmap_shared_views() == views + 1);
+        CHECK(files1 == files0);
+        for (i = 0; i < 2 * CHUNK; i++)
+            if (p[i] != data[CHUNK + i]) same = false;
+        CHECK(same);
+        c = mg_mem_committed(p, 2 * CHUNK);
+        CHECK(c == -1 || c == 0);
+        /* Written into: the file's at once, through the descriptor. */
+        memcpy(p + 10, "viewed", 6);
+        CHECK(pread_(fd, back, 6, CHUNK + 10) == 6 && !memcmp(back, "viewed", 6));
+        /* Written through the descriptor: in the view. */
+        CHECK(pwrite_(fd, "fd-way", 6, CHUNK + PAGE + 3) == 6 && !memcmp(p + PAGE + 3, "fd-way", 6));
+        /* Read-only and writable again, as dex2oat makes its DEX's view. */
+        CHECK(mprotect_(p, 2 * CHUNK, READ) == 0 && p[10] == 'v');
+        CHECK(mprotect_(p, 2 * CHUNK, READ | WRITE) == 0);
+        p[2 * CHUNK - 1] = 0x5C;
+        say("  128 KB of it from 64 KB on: %s; %lld bytes of the process's own (-1: the host does not say); the app's copies of files %+lld KB",
+            same ? "its bytes" : "NOT its bytes", (long long)c, (long long)(files1 - files0) / 1024);
+        CHECK(munmap_(p, 2 * CHUNK) == 0);
+    }
+    /* Its end in whole pages, as ART's MemMap asks: a view still, the file's bytes to its end and zero past it. */
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE), READ | WRITE, SHARED, fd, 2 * CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[0] == data[2 * CHUNK] && p[LEN - 2 * CHUNK - 1] == data[LEN - 1] && p[LEN - 2 * CHUNK] == 0);
+        p[CHUNK + 5] = 0x3E;
+        CHECK(munmap_(p, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE)) == 0);
+    }
+    close_(fd);
+    CHECK(file_has(path, CHUNK + 10, "viewed") && file_has(path, CHUNK + PAGE + 3, "fd-way") && file_has(path, 3 * CHUNK + 5, ">"));
+    {
+        u8 last = 0;
+        f = mg_file_open(path, MG_O_READ, &err);
+        CHECK(f && mg_file_pread(f, &last, 1, 3 * CHUNK - 1, &err) == 1 && last == 0x5C);
+        if (f) mg_file_close(f);
+    }
+    /* Any code's, without the switch: a copy, as before (the tests' code is no runtime library). */
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        p = (u8 *)mmap_(NULL, CHUNK, READ | WRITE, SHARED, fd, 0);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            mg_mmap_usage(NULL, &files1);
+            CHECK(files1 >= files0 + CHUNK && p[5] == data[5]);
+            CHECK(munmap_(p, CHUNK) == 0);
+        }
+        close_(fd);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+/*
+ * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
+ * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
+ * where the host says it -- and reads as zero; written through the descriptor, what was written is there; mapped shared,
+ * the mapping has it and the descriptor sees what the mapping writes; a region mapped shared twice before anything was
+ * written is one memory.
+ */
+static void test_shm_lazy(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*ftruncate_fn)(int, goff);
+    enum { MB = 1 << 20, SIZE = 64 * MB, RW = 3, SHARED = 1 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    u64 private0 = 0, shared0 = (u64)-1, private1 = 0, shared1 = (u64)-1;
+    bool charge;
+    char back[4] = { 1, 1, 1, 1 };
+    u8 *p, *q;
+    int fd;
+    say("shared memory: its section made only once its pages are needed");
+    CHECK(mmap_ && munmap_ && close_ && pread_ && pwrite_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !close_ || !pread_ || !pwrite_ || !ftruncate_) return;
+    charge = mg_mem_commit_charge(&private0, &shared0);
+    fd = mg_fd_shm_create("lazy", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(pread_(fd, back, 4, SIZE - 4) == 4 && !memcmp(back, "\0\0\0\0", 4));
+    CHECK(ftruncate_(fd, SIZE + MB) == 0 && mg_fd_shm_zero(fd));
+    if (charge && mg_mem_commit_charge(&private1, &shared1) && shared0 != (u64)-1 && shared1 != (u64)-1) {
+        CHECK(shared1 < shared0 + 8 * MB);
+        say("  65 MB of it made, read and grown: the sections' commit %+lld MB", ((long long)shared1 - (long long)shared0) >> 20);
+    }
+    CHECK(pwrite_(fd, "xyz", 3, 5) == 3 && !mg_fd_shm_zero(fd));
+    memset(back, 0, sizeof(back));
+    CHECK(pread_(fd, back, 3, 5) == 3 && !memcmp(back, "xyz", 3));
+    p = (u8 *)mmap_(NULL, SIZE + MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[5] == 'x' && p[7] == 'z' && p[SIZE] == 0);
+        p[SIZE + 9] = 7;
+        CHECK(pread_(fd, back, 1, SIZE + 9) == 1 && back[0] == 7);
+        CHECK(munmap_(p, SIZE + MB) == 0);
+    }
+    close_(fd);
+    /* Mapped shared twice before anything was written: one section, one memory. */
+    fd = mg_fd_shm_create("lazy-twice", MB);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    p = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    q = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && p != q);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        p[100] = 42;
+        CHECK(q[100] == 42 && q[101] == 0);
+    }
+    if (p && p != (u8 *)(mg_addr)-1) munmap_(p, MB);
+    if (q && q != (u8 *)(mg_addr)-1) munmap_(q, MB);
+    close_(fd);
+}
+
+/*
+ * A private mapping of shared memory never written, readable and writable -- each of ART's spaces -- is committed as it is
+ * touched (bionic/mg_libc_mem.c, zero_lazy_wanted): mapped, none of it among the app's mappings (mg_mmap_usage) or the
+ * process's own memory, where the host says it; a page touched and the rest of its 64 KB are, zero, and counted as touched
+ * first, not "touched again" (mg_mmap_given_back); read() into an untouched part (the system's write commits it first)
+ * gives the file's bytes; no access and back, and madvise, as for any anonymous memory. With the tests' switch off (the
+ * flag mmap-zero-committed), committed whole as it is mapped, as before.
+ */
+static void test_mmap_zero_lazy(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*read_fn)(int, void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, DONTNEED = 4, KB64 = 65536, MB = 1 << 20, SIZE = 16 * MB, LEN = 10000 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    read_fn read_ = (read_fn)mg_bionic_find("read");
+    char *path = mg_sprintf("%s/zero-lazy.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    u64 anon0 = 0, anon1 = 0, anon2 = 0, mapped0 = 0, mapped1 = 0, touched0 = 0, touched1 = 0, given0 = 0, again0 = 0, given1 = 0, again1 = 0;
+    mg_file *f;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c0, c1;
+    say("mmap: a private mapping of shared memory never written is committed as it is touched");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_ && read_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_ || !read_) goto out;
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 3 + 1);
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_zero_lazy(&mapped0, &touched0);
+    mg_mmap_given_back(&given0, &again0);
+    fd = mg_fd_shm_create("dalvik-lazy space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_set_zero_lazy(1);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) goto out;
+    mg_mmap_usage(&anon1, NULL);
+    mg_mmap_zero_lazy(&mapped1, NULL);
+    c0 = mg_mem_committed(p, SIZE);
+    CHECK(anon1 < anon0 + KB64 && mapped1 == mapped0 + SIZE);
+    CHECK(c0 == -1 || c0 == 0);
+    /* Touched: that page and the rest of its 64 KB, zero. */
+    p[3 * MB + 5] = 7;
+    CHECK(p[3 * MB + 5] == 7 && p[3 * MB + 6] == 0 && p[3 * MB + KB64 - 1] == 0 && p[MB] == 0);
+    mg_mmap_usage(&anon2, NULL);
+    mg_mmap_zero_lazy(NULL, &touched1);
+    mg_mmap_given_back(&given1, &again1);
+    c1 = mg_mem_committed(p, SIZE);
+    CHECK(anon2 == anon1 + 2 * KB64 && touched1 == touched0 + 2 * KB64 && again1 == again0);
+    CHECK(c1 == -1 || c1 == 2 * KB64);
+    say("  16 MB mapped: %+lld KB of the app's mappings, %lld bytes committed (-1: the host does not say); two pages touched: %+lld KB, %lld bytes",
+        (long long)(anon1 - anon0) / 1024, (long long)c0, (long long)(anon2 - anon0) / 1024, (long long)c1);
+    /* read() into a part never touched: the system's write commits it first. */
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(fd >= 0 && read_(fd, p + 8 * MB + 100, LEN) == LEN);
+    if (fd >= 0) close_(fd);
+    for (i = 0; i < LEN; i++)
+        if (p[8 * MB + 100 + i] != data[i]) same = false;
+    CHECK(same && p[8 * MB + 99] == 0);
+    /* No access and back: zero; madvise: given back, zero when touched again. */
+    CHECK(mprotect_(p + 12 * MB, 4 * MB, NONE) == 0 && mprotect_(p + 12 * MB, 4 * MB, RW) == 0 && p[15 * MB] == 0);
+    p[15 * MB] = 9;
+    CHECK(madvise_(p + 3 * MB, KB64, DONTNEED) == 0 && p[3 * MB + 5] == 0 && p[15 * MB] == 9);
+    CHECK(munmap_(p, SIZE) == 0);
+    /* The switch off: committed whole as it is mapped. */
+    fd = mg_fd_shm_create("dalvik-committed space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_set_zero_lazy(0);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(&anon1, NULL);
+        CHECK(anon1 >= anon0 + SIZE);
+        CHECK(munmap_(p, SIZE) == 0);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+/*
+ * The compile process's census (artvm/mg_aot.c): its line for Spotify's compile at its peak, with the host's commit -- as
+ * Windows says it, the sections' part and not -- and without (the layer's own count), and as it is here.
+ */
+static void test_aot_census(void)
+{
+    const u64 mb = (u64)1 << 20;
+    char line[1400];
+    mg_aot_census c;
+    say("aot: the compile's census and its line");
+    memset(&c, 0, sizeof(c));
+    c.seconds = 12.34;
+    c.commit_said = true;
+    c.commit_private = 300 * mb;
+    c.commit_shared = 2 * mb;
+    c.peak_said = true;
+    c.commit_peak = 574 * mb;
+    c.limit = 70 * mb;
+    c.anon = 200 * mb;
+    c.copies = 88 * mb;
+    c.zero_mapped = 560 * mb;
+    c.zero_touched = 90 * mb;
+    c.views_files = 120 * mb;
+    c.views_shm = 1 * mb;
+    c.shared_views = 3;
+    c.malloc_bytes = 40 * mb;
+    snprintf(c.largest, sizeof(c.largest), "dalvik-main space 66 MB (anonymous, libart.so, 1)");
+    mg_aot_census_say(line, sizeof(line), "of com.spotify.music at its peak", &c);
+    CHECK(strstr(line, "the compile's memory of com.spotify.music at its peak, 12.3 s in: committed 300 MB of the process's own and 2 MB of the "
+                       "sections it made (at most 574 MB of its own so far), of the 70 MB Windows allows the app now; ") == line);
+    CHECK(strstr(line, "; the app's mappings 200 MB anonymous and 88 MB copies of files, malloc 40 MB; ART's spaces mapped as zero so far 560 MB, 90 MB "
+                       "of them touched; ") != NULL);
+    CHECK(strstr(line, "; views, not committed: of files 120 MB (3 writable ones made so far), of shared memory 1 MB; the largest mappings: "
+                       "dalvik-main space 66 MB (anonymous, libart.so, 1)") != NULL);
+    CHECK(mg_aot_census_figure(&c) == 302 * mb);
+    c.commit_shared = (u64)-1;
+    CHECK(mg_aot_census_figure(&c) == 300 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its end", &c);
+    CHECK(strstr(line, ", 12.3 s in: committed 300 MB of the process's own (at most 574 MB of its own so far), of the 70 MB") != NULL);
+    c.commit_said = c.peak_said = false;
+    c.limit = 0;
+    c.largest[0] = 0;
+    CHECK(mg_aot_census_figure(&c) == 328 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its start", &c);
+    CHECK(strstr(line, "the compile's memory of x at its start, 12.3 s in: 328 MB as the layer counts it (the host says no commit); the app's mappings") == line);
+    CHECK(strstr(line, "the largest") == NULL && strstr(line, "Windows allows") == NULL);
+    /* And as it is here. */
+    mg_aot_census_take(&c, true);
+    mg_aot_census_say(line, sizeof(line), "of the tests now", &c);
+    CHECK(strstr(line, "the compile's memory of the tests now, 0.0 s in: ") == line && strstr(line, "; the app's mappings ") != NULL);
+    say("  %s", line);
+}
+
+/*
+ * dex2oat's plan by the phone's memory (artvm/mg_aot.c): the HP Elite x3's 3.20 GB, the Lumia 950 XL's 2.86, the Lumia
+ * 930's 1.88, the Lumia 650's 927 MB, 1.5 GB on either side, one not known; one, two and eight cores.
+ */
+static void test_aot_plan(void)
+{
+    const u64 mb = (u64)1 << 20;
+    mg_aot_plan p;
+    say("aot: dex2oat's plan by the phone's memory");
+    /* The plan: four threads at most, two on a weak phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
+    mg_aot_plan_for(3277 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak);
+    mg_aot_plan_for(2929 * mb, 8, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(1925 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(927 * mb, 4, &p);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
+        (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
+    mg_aot_plan_for(1536 * mb, 4, &p);
+    CHECK(p.weak && p.threads == 2);
+    mg_aot_plan_for(1536 * mb + 1, 4, &p);
+    CHECK(!p.weak && p.threads == 4);
+    mg_aot_plan_for(0, 4, &p);
+    CHECK(!p.weak && p.threads == 4 && p.heap_start_mb == 64);
+    mg_aot_plan_for(927 * mb, 1, &p);
+    CHECK(p.threads == 1);
+    mg_aot_plan_for(3277 * mb, 2, &p);
+    CHECK(p.threads == 2);
+    mg_aot_plan_for(3277 * mb, 0, &p);
+    CHECK(p.threads == 4);
+}
+
+/*
+ * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
+ * the flags, and the count kept in its file beside the app's code, with the APK it was for.
+ */
+static void test_aot_cutoffs(const char *scratch)
+{
+    static const char *const cut[] = { "apk 5 dex 1 filter speed: started", "apk 5 dex 1 filter speed-profile profile 2: started out of sight\n",
+                                       "apk 5 dex 1 filter speed: started out of sight again", "apk 5 filter speed: compiled in 3.0 s, 10 KB; splits started" };
+    static const char *const ended[] = { "apk 5 dex 1 filter speed: compiled in 57.5 s\n", "apk 5 filter quicken: dex2oat failed in 2.0 s, run interpreted and by the JIT\n",
+                                         "apk 5 filter quicken: ended unfinished, run interpreted and by the JIT\n",
+                                         "apk 5 filter speed: compiled in 3.0 s, 10 KB; the splits' compile ended unfinished\n" };
+    char *path = mg_sprintf("%s/aot.megler-cuts", scratch);
+    const char *why = NULL;
+    size_t i;
+    say("aot: the compiles cut off by their process's end, counted");
+    /* The stamp: begun and never ended, or ended one way or another. */
+    for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_stamp_cut(cut[i], strlen(cut[i])));
+    for (i = 0; i < MG_COUNT(ended); i++) CHECK(!mg_aot_stamp_cut(ended[i], strlen(ended[i])));
+    CHECK(!mg_aot_stamp_cut(NULL, 0) && !mg_aot_stamp_cut("", 0));
+    /* The level: whole, light after two cut off, none after four; the flags either way, art-aot-full first. */
+    CHECK(mg_aot_level_for(0, false, false, &why) == MG_AOT_FULL && why && !why[0]);
+    CHECK(mg_aot_level_for(1, false, false, &why) == MG_AOT_FULL && strstr(why, "once"));
+    CHECK(mg_aot_level_for(2, false, false, &why) == MG_AOT_LIGHT && strstr(why, "twice"));
+    CHECK(mg_aot_level_for(3, false, false, &why) == MG_AOT_LIGHT);
+    CHECK(mg_aot_level_for(4, false, false, &why) == MG_AOT_NONE && strstr(why, "four times"));
+    CHECK(mg_aot_level_for(9, false, false, &why) == MG_AOT_NONE);
+    CHECK(mg_aot_level_for(9, true, false, &why) == MG_AOT_FULL && !strcmp(why, "the flag art-aot-full"));
+    CHECK(mg_aot_level_for(0, false, true, &why) == MG_AOT_LIGHT && !strcmp(why, "the flag art-aot-light"));
+    CHECK(mg_aot_level_for(3, true, true, &why) == MG_AOT_FULL);
+    /* The count, in its file beside the app's code: none, one, two of an APK, none again (the file gone). */
+    mg_path_remove(path, NULL);
+    CHECK(mg_aot_cutoffs_read(path) == 0 && !mg_aot_cutoffs_of_apk(path, 153798178));
+    CHECK(mg_aot_cutoffs_write(path, 1, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight"));
+    CHECK(mg_aot_cutoffs_read(path) == 1 && mg_aot_cutoffs_of_apk(path, 153798178) && !mg_aot_cutoffs_of_apk(path, 153798177));
+    CHECK(mg_aot_cutoffs_write(path, 2, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight again"));
+    CHECK(mg_aot_cutoffs_read(path) == 2);
+    CHECK(mg_aot_cutoffs_write(path, 0, NULL) && mg_aot_cutoffs_read(path) == 0);
+    {
+        mg_stat st;
+        CHECK(!mg_path_stat(path, &st, NULL));
+    }
     free(path);
 }
 
@@ -15470,6 +15897,11 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
+    GROUP("aot_census", test_aot_census());
+    GROUP("aot_plan", test_aot_plan());
+    GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
@@ -15489,6 +15921,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
     GROUP("chromium_oom_report", test_chromium_oom_report());
     GROUP("shm_views", test_shm_views());
+    GROUP("shm_lazy", test_shm_lazy());
     GROUP("free_stretches", test_free_stretches());
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());

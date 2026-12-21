@@ -1845,6 +1845,11 @@ typedef struct gobj {
      * (shm_copy). A view of its own took the region's size in address space once more while the descriptor was open:
      * Chromium in a single process maps each image it decodes twice, so that made three stretches of its size, and
      * Spotify's WebView ended out of memory on one of 126 MB with 135 MB the largest stretch free.
+     *
+     * Made only once something needs its pages (shm_section): a shared mapping of it, or a write. Until then it is all zero,
+     * which a private mapping or a read needs no section for. Windows charges a section's whole size to the commit as it is
+     * made, and ART makes each of its spaces an ashmem region it maps privately and closes at once: its 512 MB main space
+     * in dex2oat was 512 MB more for an instant beside the private mapping's own (Spotify's compile, 0.1.0.952, 574 MB).
      */
     mg_section *section;
     size_t capacity;
@@ -3471,10 +3476,38 @@ static bool section_copy(mg_section *s, u64 at, void *buf, size_t n, bool write)
     return true;
 }
 
+/*
+ * The section of shared memory, made now where it is not yet (see the struct), for its size so far: false, errno ENOMEM,
+ * where it cannot be. Two threads making it at once keep the first one's.
+ */
+static bool shm_section(gobj *o)
+{
+    mg_section *s;
+    size_t capacity = MG_ALIGN_UP(o->mem_size, MG_PAGE);
+    if (o->section) return true;
+    if (!capacity || !(s = mg_section_create(capacity))) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    if (mg_atomic_cas_ptr((void *volatile *)(void *)&o->section, NULL, s) != NULL) {
+        mg_section_close(s);
+        return true;
+    }
+    o->capacity = capacity;
+    return true;
+}
+
 /* Shared memory's bytes for read and write (see the struct). */
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write)
 {
-    return !n || (o->section && section_copy(o->section, at, buf, n, write));
+    if (!n) return true;
+    /* (No section yet: all of it is zero -- read as zero, zeroed already; written, the section made first.) */
+    if (!o->section && !write) {
+        memset(buf, 0, n);
+        return true;
+    }
+    if (!o->section && !buf) return true;
+    return shm_section(o) && section_copy(o->section, at, buf, n, write);
 }
 
 /*
@@ -3498,6 +3531,11 @@ static bool shm_resize(gobj *o, size_t size)
     }
     if (!size) {
         o->mem_size = 0;
+        return true;
+    }
+    /* (No section yet and nothing written: a new size alone, all of it zero still. The section is made when needed.) */
+    if (!o->section && !o->shm_written) {
+        o->mem_size = size;
         return true;
     }
     s = mg_section_create(capacity);
@@ -3527,6 +3565,19 @@ static bool shm_resize(gobj *o, size_t size)
 }
 
 /*
+ * The bytes of a regular file of `st` that a view of [offset, offset + len) maps: `len`, or what the file has from `offset`
+ * where `len` goes past its end within its last page, the view holding that page whole, zero past the end, as Linux's
+ * mapping does. ART's MemMap asks for whole pages, and a file ends where it ends: dex2oat's class loader context maps
+ * megler-framework.dex (7.7 MB) so, and it was a copy for that alone (Spotify's compile under qemu, 0.1.0.953). 0 where the
+ * range goes further.
+ */
+static size_t view_bytes(const mg_stat *st, u64 offset, size_t len)
+{
+    if (offset >= st->size || offset + len > MG_ALIGN_UP(st->size, (u64)MG_PAGE)) return 0;
+    return offset + len > st->size ? (size_t)(st->size - offset) : len;
+}
+
+/*
  * A view of a descriptor's shared memory for mmap(MAP_SHARED) (bionic/mg_libc_mem.c): the same pages as every other
  * mapping of it, writable when the region still allows writing. NULL, with errno, when the descriptor is no shared memory
  * (ENODEV: the caller makes a private copy as before) or the range is past its end.
@@ -3535,11 +3586,12 @@ void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map(o->file, offset, len, base, mapped);
+        p = mg_file_map(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);
@@ -3550,11 +3602,29 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map_cow(o->file, offset, len, base, mapped);
+        p = mg_file_map_cow(o->file, offset, n, base, mapped);
+        if (!p) mg_set_errno(GE_NODEV);
+    }
+    fd_put(o);
+    return p;
+}
+
+/* (To the file's end where the length goes past it within its last page, view_bytes: the DEX dex2oat copied into the vdex.) */
+void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped)
+{
+    void *p = NULL;
+    mg_stat st;
+    size_t n = 0;
+    WITH_FD(fd, o, NULL)
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 2 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
+        mg_set_errno(GE_NODEV);
+    } else {
+        p = mg_file_map_shared(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);
@@ -3585,8 +3655,10 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
     WITH_FD(fd, o, NULL)
     if (o->type != OBJ_MEM || !o->shm) {
         mg_set_errno(GE_NODEV);
-    } else if (!o->section || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
+    } else if (!o->mem_size || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
         mg_set_errno(GE_INVAL);
+    } else if (!shm_section(o)) {
+        /* (errno ENOMEM: the section could not be made.) */
     } else {
         *writable = (o->shm_prot & 2) != 0;
         p = code ? mg_section_map_code(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), base) : NULL;
@@ -5728,7 +5800,7 @@ int mg_fd_shm_create(const char *name, u64 size)
     o->refs = 1;
     o->shm = true;
     o->shm_prot = 7;                                 /* PROT_READ | PROT_WRITE | PROT_EXEC */
-    /* (Its pages are a section's, made for its size: shm_resize. An app asking for too much is told so.) */
+    /* (Its pages are a section's, made for its size once they are needed: shm_resize, shm_section.) */
     if (!shm_resize(o, (size_t)size)) {
         free(o);
         return -1;

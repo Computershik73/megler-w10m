@@ -1146,7 +1146,9 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * 55 MB of them, each read into memory of the app's before. So is a private read-only mapping of a file of the host's
  * own that nobody here writes (mg_fd_host_file_map: Windows's fonts, which Skia and FreeType map so, 13 to 21 MB each for
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
- * (EACCES), which nothing that maps a font does. Any other mapping of a file is a copy of what it holds.
+ * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
+ * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap).
+ * Any other mapping of a file is a copy of what it holds.
  *
  * Anonymous memory an allocator is done with and gives back with madvise (MADV_DONTNEED, MADV_FREE) is the system's
  * again: its readable and writable pages are decommitted, and stay the app's -- touched again, a page is committed again,
@@ -1181,6 +1183,28 @@ static volatile i32 g_cow_views;
 static volatile i32 g_cow_any;
 
 void mg_mmap_set_cow_any(int on) { g_cow_any = on ? 1 : 0; }
+
+/*
+ * Writable shared views of files (mmap, "Writable, by the Java runtime's own code"): how many were made, and the tests'
+ * switch that makes one for any code's writable shared mapping of a regular file, not the runtime's alone. The flag
+ * mmap-shared-copies: none, the runtime's such mappings copies as before.
+ */
+static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -1;
+
+void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
+u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
+
+static bool shared_view_wanted(mg_addr caller)
+{
+    mg_addr site;
+    const mg_lib *maker;
+    if (g_shared_views_any) return true;
+    if (g_shared_copies_flag < 0) g_shared_copies_flag = mg_flag("mmap-shared-copies") ? 1 : 0;
+    if (g_shared_copies_flag) return false;
+    site = mg_bionic_syscall_site();
+    maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+    return maker && mg_ld_lib_is_runtime(maker);
+}
 
 typedef struct region {
     u8 *base;
@@ -1231,6 +1255,12 @@ typedef struct region {
     /* Which pages madvise gave back and nothing has touched since, a bit each (gone_mark); NULL until the first. */
     u8 *gone;
     u32 gone_pages;
+    /*
+     * Which of those were never touched since it was mapped as zero shared memory, committed as touched (zero_lazy_wanted):
+     * their first touch is no page "touched again" after madvise (g_taken_again). NULL for a region not mapped so.
+     */
+    u8 *zero;
+    u32 zero_pages;
     /* Which pages the app made no-access itself (mmap or mprotect with PROT_NONE), a bit each: a fault there is the app's. */
     u8 *noaccess;
     /*
@@ -1513,6 +1543,11 @@ static void gone_mark(region *r, size_t offset, size_t size, bool on)
         if (on) r->gone_pages++;
         else r->gone_pages--;
         mg_atomic_add(&g_gone, on ? 1 : -1);
+        /* (Not given back any more: not a zero page untouched either.) */
+        if (!on && r->zero && (r->zero[page >> 3] & bit)) {
+            r->zero[page >> 3] &= (u8)~bit;
+            r->zero_pages--;
+        }
     }
 }
 
@@ -1541,7 +1576,7 @@ static bool live_has(const region *r, size_t page) { return (r->live[page >> 3] 
  * What was last done to the access of the app's anonymous memory and to what of it is committed, for a fault that finds a
  * page in a state it should not be in (mg_mmap_fix_fault says those of its page): D madvise gave it back, N mapped again
  * with no access, U unmapped, P made no-access, A given access, F committed again when touched, S committed again for the
- * system to write into.
+ * system to write into, Z mapped as zero shared memory, committed as touched (zero_lazy_wanted).
  */
 typedef struct mem_event {
     u32 ms, thread;
@@ -1578,7 +1613,7 @@ static void mem_events_of(const u8 *page, char *out, size_t cap)
 }
 
 /* The pages given back in [offset, offset + size) of a region, committed again (zero) and the app's as before. Under the lock. */
-static u64 g_taken_again, g_given_back;
+static u64 g_taken_again, g_given_back, g_zero_touched;
 static bool gone_back(region *r, size_t offset, size_t size)
 {
     size_t page = offset / MG_PAGE, end = (offset + size + MG_PAGE - 1) / MG_PAGE, first;
@@ -1592,8 +1627,13 @@ static bool gone_back(region *r, size_t offset, size_t size)
         }
         for (first = page; page < end && gone_has(r, page); page++) {}
         if (mg_mem_commit(r->base + first * MG_PAGE, (page - first) * MG_PAGE, MG_PROT_RW)) {
+            size_t i, zero = 0;
+            /* (Pages of zero shared memory touched the first time: not "touched again", zero_lazy_wanted.) */
+            if (r->zero_pages)
+                for (i = first; i < page; i++) zero += (r->zero[i >> 3] >> (i & 7)) & 1;
             gone_mark(r, first * MG_PAGE, (page - first) * MG_PAGE, false);
-            g_taken_again += (u64)(page - first) * MG_PAGE;
+            g_taken_again += (u64)(page - first - zero) * MG_PAGE;
+            g_zero_touched += (u64)zero * MG_PAGE;
             mem_note('F', r->base + first * MG_PAGE, (page - first) * MG_PAGE);
         } else {
             ok = false;
@@ -2704,6 +2744,38 @@ static void lazy_forget(const void *p, size_t size)
     }
 }
 
+/*
+ * Shared memory never written (mg_fd_shm_zero) mapped privately, readable and writable, of ZERO_LAZY_MIN or more: its pages
+ * left uncommitted and marked as madvise leaves the pages it gives back (gone_mark), committed zero as they are touched
+ * (fix_fault, before_system_write), as Linux gives them. ART maps every space of its so -- an ashmem region mapped
+ * MAP_PRIVATE -- and Linux commits none of it until touched: here each was committed whole as it was mapped. dex2oat's
+ * main space (-Xmx512m) was 512 MB committed until RosAlloc gave it back a tenth of a second later (madvise of its whole
+ * capacity), the 574 MB Windows counted in Spotify's compile (HP Elite x3, 0.1.0.952); and the spaces nothing gives back
+ * stayed committed whole, touched or not: the live and mark bitmaps (capacity / 64 each: 8 MB for dex2oat's 512 MB, 4 MB
+ * for an app's 256), the allocation and live stacks (8 MB each), the card table. The flag mmap-zero-committed: committed
+ * at once, as before.
+ */
+#define ZERO_LAZY_MIN ((size_t)1 << 20)
+static volatile i32 g_zero_lazy_on = -1;
+static u64 g_zero_lazy_bytes;               /* mapped so, under g_region_lock: for the census */
+
+static bool zero_lazy_wanted(int fd, size_t size)
+{
+    if (size < ZERO_LAZY_MIN) return false;
+    if (g_zero_lazy_on < 0) g_zero_lazy_on = mg_flag("mmap-zero-committed") ? 0 : 1;
+    return g_zero_lazy_on && mg_fd_shm_zero(fd);
+}
+
+void mg_mmap_set_zero_lazy(int on) { g_zero_lazy_on = on < 0 ? -1 : on ? 1 : 0; }
+
+void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
+{
+    mg_lock_acquire(&g_region_lock);
+    if (mapped) *mapped = g_zero_lazy_bytes;
+    if (touched) *touched = g_zero_touched;
+    mg_lock_release(&g_region_lock);
+}
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
@@ -2788,6 +2860,38 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 region_link(r);
                 mg_lock_release(&g_region_lock);
                 mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a view of the file", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+                return p;
+            }
+        }
+        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller)) {
+            /*
+             * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
+             * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's
+             * commit. dex2oat maps so the app's DEX it has copied into the vdex, for the whole compile (OatWriter::OpenDexFiles:
+             * PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks (SwapSpace, the compiled code): as copies, read
+             * in whole and committed, Spotify's 88 MB of DEX were the compile process's own for its 57 s on the HP Elite x3
+             * (0.1.0.952), in a process Windows gives 70 MB out of sight, and written back whole as they were unmapped. An
+             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before.
+             */
+            const int was = *mg_errno_ptr();
+            p = (u8 *)mg_fd_file_map_shared(fd, offset, len, &base, &mapped);
+            if (!p) mg_set_errno(was);
+            if (p) {
+                r = (region *)mg_alloc(sizeof(*r));
+                r->base = p;
+                r->size = size;
+                r->view = base;
+                r->view_size = mapped;
+                region_maker(r, caller);
+                r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+                region_mark(r, 0, size, true);
+                region_name(r, fd, offset, prot, flags);
+                mg_lock_acquire(&g_region_lock);
+                region_link(r);
+                mg_lock_release(&g_region_lock);
+                mg_atomic_add(&g_shared_views, 1);
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a writable view of the file", addr, (unsigned)len, prot, (unsigned)flags,
+                         fd, (void *)p);
                 return p;
             }
         }
@@ -2941,6 +3045,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (Go's runtime's own, by the system call's place: they stay where Windows puts them, see reserve_app.) */
         const mg_addr site = mg_bionic_syscall_site();
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
+        /* (Shared memory never written, mapped privately, readable and writable: committed as touched, see zero_lazy_wanted.) */
+        const bool zero_lazy = private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size);
         size_t align = 0;
         bool pieced = false;
         t_answer_refused = false;
@@ -2974,8 +3080,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             for (tries = 0; p && tries < 4 && (made = pieces_make(p, reserve)) < 0; tries++) p = (u8 *)mg_mem_reserve_lasting(reserve);
             pieced = made > 0;
         }
-        /* (Anonymous and with no access, reserved alone: see the top.) */
-        if (!p || (!lazy_path && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+        /* (Anonymous and with no access, reserved alone: see the top. Zero shared memory too, committed as touched.) */
+        if (!p || (!lazy_path && !zero_lazy && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
@@ -2999,7 +3105,17 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         t_last_answer = p;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
+        /* (Its pages as madvise leaves them: the app's, uncommitted, zero when first touched.) */
+        if (zero_lazy) {
+            gone_mark(r, 0, size, true);
+            r->zero = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
+            memcpy(r->zero, r->gone, reserve / MG_PAGE / 8 + 1);
+            r->zero_pages = r->gone_pages;
+            mem_note('Z', p, size);
+            g_zero_lazy_bytes += size;
+        }
         mg_lock_release(&g_region_lock);
+        if (zero_lazy) mg_mem_set_before_system_write(before_system_write);
     }
     if (lazy_path) {
         mg_stat st;
@@ -3168,6 +3284,8 @@ static size_t region_cut(region *r, size_t offset, size_t size)
         t->gone = bits_from(r->gone, from, pages, &gone);
         t->gone_pages = gone;
         t->noaccess = bits_from(r->noaccess, from, pages, NULL);
+        t->zero = bits_from(r->zero, from, pages, &gone);
+        t->zero_pages = gone;
         t->path = r->path ? mg_strdup(r->path) : NULL;
         t->shm_name = r->shm_name ? mg_strdup(r->shm_name) : NULL;
         t->path_offset = r->path_offset + cut_hi;
@@ -3176,6 +3294,7 @@ static size_t region_cut(region *r, size_t offset, size_t size)
             free(r->live);
             free(r->gone);
             free(r->noaccess);
+            free(r->zero);
             free(r->path);
             free(r->shm_name);
             t->next = r->next;
@@ -3186,6 +3305,7 @@ static size_t region_cut(region *r, size_t offset, size_t size)
         }
         r->live_pages -= t->live_pages;
         r->gone_pages -= t->gone_pages;
+        r->zero_pages -= t->zero_pages;
         region_link(t);
     }
     r->size = cut_lo;
@@ -3267,6 +3387,7 @@ static int g_munmap(void *addr, size_t len)
             free(r->live);
             free(r->gone);
             free(r->noaccess);
+            free(r->zero);
             free(r->path);
             free(r->shm_name);
             free(r);
@@ -4333,19 +4454,22 @@ void mg_mmap_census(char *out, size_t cap)
         const char *name = NULL, *maker = r->maker ? mg_ld_lib_name(r->maker) : "the layer";
         u8 kind;
         size_t page, pages = r->size / MG_PAGE;
-        u64 n = 0, closed = 0, reserved;
+        u64 n = 0, closed = 0, reserved, gone = 0;
         for (page = 0; page < pages; page++)
             if (live_has(r, page)) {
                 if (!noaccess_has(r, page)) n++;
                 else closed++;
+                if (gone_has(r, page)) gone++;
             }
         /*
          * (A view other mappings share, view_again, counted a part each: Android's ICU data is mapped by libjavacore and by
          * ICU4J, one view of 23 MB that the line said as 45, on 0.1.0.950.)
          */
         if (r->view && r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
-        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses.) */
+        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses -- at
+           least its pages given back or never touched (gone_mark), where the host says nothing of it, as POSIX's does not.) */
         reserved = r->view ? 0 : mg_host_reserved_in(r->base, r->size);
+        if (gone * MG_PAGE > reserved) reserved = gone * MG_PAGE;
         if (!n && !closed && reserved < ((u64)1 << 20)) continue;
         if (r->path) {
             name = strrchr(r->path, '/');

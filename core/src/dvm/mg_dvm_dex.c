@@ -692,9 +692,6 @@ static bool hole_checksum(mg_dvm_dex *d, const u8 *b, u32 *sum)
     return ok;
 }
 
-// DEX cache recovery (disabled)
-// static bool dex_ready_here(mg_dvm_dex *d, bool repair);
-// End DEX cache recovery
 static bool dex_ready_here(mg_dvm_dex *d);
 
 #if defined(__QNXNTO__)
@@ -818,14 +815,6 @@ bool mg_dvm_dex_ready(mg_dvm_dex *d)
     bool ok;
     if (!d->lazy) return true;
     was = mg_dvm_doing_self(DVM_DOING_DEX);
-// DEX cache recovery (disabled)
-//     ok = dex_ready_here(d, true);
-//     mg_dvm_done_self(was);
-//     return ok;
-// }
-//
-// static bool dex_ready_here(mg_dvm_dex *d, bool repair)
-// End DEX cache recovery
     ok = dex_ready_here(d);
     mg_dvm_done_self(was);
     return ok;
@@ -841,6 +830,7 @@ static bool dex_ready_here(mg_dvm_dex *d)
     mg_dvm_dex *other;
     u32 sites_off = 0, sites = 0, sum = 0;
     int err = 0;
+    bool healed = false;
     if (!d->lazy) return true;
     if (d->lazy_failed) return false;
     /*
@@ -865,6 +855,7 @@ static bool dex_ready_here(mg_dvm_dex *d)
         goto read_ahead;
     }
 #endif
+view_again:
     f = mg_file_open(d->map_path, MG_O_READ, &err);
     if (f) {
         /* Without its code where it is to be (above, "The code left out"), else whole. */
@@ -900,24 +891,33 @@ static bool dex_ready_here(mg_dvm_dex *d)
 #if defined(__QNXNTO__)
 read_ahead:
 #endif
+    /*
+     * A damaged copy of the data folder's dex (an APK's deflated DEX inflated there, mg_dvm_apk.c) is inflated again from its
+     * APK and viewed again, not left for this and every later start to fail on: the Play Store's classes6.dex on an Xbox
+     * Series S summed to 5665bf8d for its checksum 278b4e9f at every start, and the app ended at each (0.1.0.953).
+     */
+    if (b && !healed && !((mg_addr)b & 3) && mg_dvm_rd32(b + 32) == d->size && mg_dvm_rd32(b + 8) == d->checksum && sum != d->checksum &&
+        d->map_at == 0 && mg_dvm_apk_dex_is_copy(d->map_path)) {
+        /* (Its views let go of first: Windows removes no file a view is of. Then viewed again as at first, without its code where it was.) */
+        if (d->hole_hi) unview_holed(d, bases, sizes);
+        else if (base) mg_section_unmap(base, mapped);
+        d->hole_lo = d->hole_hi = 0;
+        b = NULL;
+        base = NULL;
+        mapped = 0;
+        healed = true;
+        if (mg_dvm_apk_dex_again(d->map_path, d->map_size)) {
+            bases[0] = bases[1] = NULL;
+            sizes[0] = sizes[1] = 0;
+            sites_off = sites = sum = 0;
+            goto view_again;
+        }
+    }
     if (!b || ((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum || sum != d->checksum) {
-        if (!b)
-// DEX cache recovery (disabled)
-//             mg_warn("dvm: %s: it cannot be viewed again (%s at %llu, error %d)", d->name, d->map_path,
-//                     (unsigned long long)d->map_at, err);
-//         else if (((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum)
-//             mg_warn("dvm: %s: it is not the file its classes were found in (%s at %llu: its header says %u bytes, checksum %08x; "
-//                     "registered %u, %08x)", d->name, d->map_path, (unsigned long long)d->map_at,
-//                     (unsigned)mg_dvm_rd32(b + 32), (unsigned)mg_dvm_rd32(b + 8), (unsigned)d->size, (unsigned)d->checksum);
-//         else
-//             mg_warn("dvm: %s: it is damaged (%s at %llu: its %u bytes sum to %08x, its checksum is %08x)", d->name, d->map_path, (unsigned long long)d->map_at, (unsigned)d->size, (unsigned)sum, (unsigned)d->checksum);
-//         if (d->hole_hi) unview_holed(d, bases, sizes);
-//         else if (base) mg_section_unmap(base, mapped);
-//         if (repair && d->cache_apk && mg_dvm_repair_cached_dex(d)) {
-//             mg_info("dvm: %s: replaced invalid DEX cache from APK, checking again", d->name);
-//             return dex_ready_here(d, false);
-//         }
-// End DEX cache recovery
+        if (!b && healed)
+            mg_warn("dvm: %s: it is damaged (%s), and could not be inflated again from its APK: none of its classes can be had", d->name,
+                    d->map_path);
+        else if (!b)
             mg_warn("dvm: %s: it cannot be viewed again (%s at %llu, error %d), and none of its classes can be had", d->name, d->map_path,
                     (unsigned long long)d->map_at, err);
         else if (((mg_addr)b & 3) || mg_dvm_rd32(b + 32) != d->size || mg_dvm_rd32(b + 8) != d->checksum)

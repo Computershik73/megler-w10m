@@ -17,6 +17,7 @@
 #include "../ld/mg_ld.h"
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
+#include "mg_aot.h"
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -2014,6 +2015,8 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
     }
 }
 
+/* An app whose code dex2oat keeps in a swap file: 20 MB of DEX and more, as dex2oat's own threshold has it (compile_app). */
+#define SWAP_DEX (20u << 20)
 /* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
 #define VERY_LARGE_DEX 64000000u
 /*
@@ -2143,15 +2146,19 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
- * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps). Its status.
+ * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps); with the threads and the heap
+ * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none). Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
-                       const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact)
+                       const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
+                       const mg_aot_plan *plan, int swap_fd)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
     char *profile_arg = profile ? mg_sprintf("--profile-file=%s", profile) : NULL;
     char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
+    char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
+    char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
     char *argv[40];
     int argc = 0;
     i32 rc;
@@ -2165,7 +2172,13 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--instruction-set-variant=cortex-a7";
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
-    argv[argc++] = (char *)"-j4";
+    argv[argc++] = threads_arg;
+    /* (The code it compiles kept in the swap file's view to the end, not in its memory: mg_aot.c, mg_aot_plan_for.) */
+    if (swap_arg) argv[argc++] = swap_arg;
+    if (swap_arg && plan->swap_always) {
+        argv[argc++] = (char *)"--swap-dex-count-threshold=0";
+        argv[argc++] = (char *)"--swap-dex-size-threshold=0";
+    }
     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard, Ark ReCode's
        protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (By a profile dex2oat makes a DEX it
        copies into the vdex -- one stored packed in the APK -- CompactDex all the same: OatWriter's constructor raises
@@ -2193,13 +2206,14 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--runtime-arg";
     argv[argc++] = (char *)"-Xnorelocate";
     argv[argc++] = (char *)"--runtime-arg";
-    argv[argc++] = (char *)"-Xms64m";
+    argv[argc++] = xms_arg;
     argv[argc++] = (char *)"--runtime-arg";
-    argv[argc++] = (char *)"-Xmx512m";
+    argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     argv[argc] = NULL;
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
+    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
     return rc;
 }
 
@@ -2230,6 +2244,14 @@ static void remove_split_oats(const char *pkg)
         }
         free(oat);
     }
+}
+
+/* dex2oat's swap file beside the app's code (compile_app): one a compile left, cut off, can be hundreds of megabytes. */
+static void remove_swap(const char *host_oat)
+{
+    char *swap = mg_sprintf("%.*s.swap", (int)(strlen(host_oat) - 4), host_oat);
+    mg_path_remove(swap, NULL);
+    free(swap);
 }
 
 /* The app's shared libraries (g_app_library_hosts) by content: a DEX file by its header's checksum, an archive by its DEX
@@ -2282,9 +2304,20 @@ static void aot_wanted(const char *pkg)
 static int compile_app(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     const bool only = mg_compile_only();
+    /* (A compile here: this process's for it alone, or the app's start with the flag art-aot-at-start.) */
+    const bool here = only || mg_flag("art-aot-at-start");
     int result = MEGLER_COMPILE_NONE;
     static const char speed[] = "--compiler-filter=speed", speed_profile[] = "--compiler-filter=speed-profile";
+    static const char quicken[] = "--compiler-filter=quicken";
     const char *filter = speed;
+    char *cut_path = NULL, *swap_guest = NULL, *swap_host = NULL;
+    u32 cutoffs = 0;
+    mg_aot_level level = MG_AOT_FULL;
+    const char *level_why = "";
+    mg_aot_plan plan;
+    char plan_said[320];
+    int swap_fd = -1;
+    bool retry = false, suspended = false;
     const char *pkg = mg_fs_package();
     u8 *profile = NULL;
     size_t profile_size = 0;
@@ -2322,6 +2355,51 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         goto out;
     }
     stamp_path = mg_sprintf("%s.megler", host_oat);
+    /*
+     * The app's compiles that their process's end cut off -- Windows ended it: over its memory out of sight, after the
+     * shell's ten minutes -- counted beside its code for the app, whatever its APK (.megler-cuts): a compile that begins here
+     * finds the last one's stamp saying it began and never ended (mg_aot_stamp_cut), and counts it, but where Megler's
+     * suspension or its going out of sight cut it off, which the shell says in <shared>/aot/<package>.suspended
+     * (player/PlayService.cpp). After two cut off the app is compiled light -- quickened, as Google Play services' code is --
+     * and after two light ones not at all (mg_aot_level_for); an update of the app's has light ones tried again. The flags
+     * art-aot-full and art-aot-light choose either way. Spotify's compile out of sight was 574 MB in Windows' count, of the
+     * 70 it gives such a process on the HP Elite x3 (0.1.0.952), where a phone of 1 GB has little to spare; before, a
+     * compile cut off twice left the app with no compiled code for good, and one at the app's start was not tried again.
+     * The light compile has no profile, so dex2oat lays nothing out: Spotify's compile at most 136 MB under qemu, against
+     * 272 whole (the layout of its 17 DEX files by its profile, malloc 229 MB at once).
+     */
+    before = mg_file_read_all(stamp_path, &before_size);
+    cut_path = mg_sprintf("%s.megler-cuts", host_oat);
+    cutoffs = mg_aot_cutoffs_read(cut_path);
+    if (cutoffs >= MG_AOT_NONE_AFTER && !mg_aot_cutoffs_of_apk(cut_path, apk_st.size)) {
+        mg_info("art: the app's compiles were cut off %u times, for an APK of another size: light ones tried again", (unsigned)cutoffs);
+        cutoffs = MG_AOT_LIGHT_AFTER;
+    }
+    if (here) {
+        /* (The shell's word, taken whether or not a cut is found: it is for the last compile alone.) */
+        char *dir = aot_folder(), *mark = dir ? mg_sprintf("%s/%s.suspended", dir, pkg) : NULL;
+        mg_stat mark_st;
+        suspended = mark && mg_path_stat(mark, &mark_st, NULL);
+        if (suspended) mg_path_remove(mark, NULL);
+        free(mark);
+        free(dir);
+    }
+    if (here && before && mg_aot_stamp_cut((const char *)before, before_size)) {
+        size_t n = before_size;
+        while (n && (before[n - 1] == '\n' || before[n - 1] == '\r')) n--;
+        if (suspended) {
+            mg_info("art: the app's last compile was cut off by Megler's suspension or its going out of sight: not counted (%u so far)", (unsigned)cutoffs);
+        } else {
+            char *last = mg_sprintf("%.*s", (int)n, (const char *)before);
+            cutoffs++;
+            if (!mg_aot_cutoffs_write(cut_path, cutoffs, last)) mg_warn("art: %s could not be written", cut_path);
+            mg_warn("art: the app's last compile was cut off by its process's end, %u time%s so far (%.*s)", (unsigned)cutoffs, cutoffs == 1 ? "" : "s",
+                    (int)n, (const char *)before);
+            free(last);
+        }
+    }
+    level = mg_aot_level_for(cutoffs, mg_flag("art-aot-full"), mg_flag("art-aot-light"), &level_why);
+    if (level != MG_AOT_FULL) filter = quicken;
     /* The app's DEX copied into its vdex as CompactDex or left as it is (k_compact_dex_apps): said in the stamp (" cdex"),
        ahead of the filter, so that a change of the choice either way compiles the app again -- neither stamp begins the
        other -- and every app that keeps the DEX as it is keeps the stamp it had. */
@@ -2337,8 +2415,12 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         size_t id_size = 0;
         u8 *id = mg_file_read_all(id_path, &id_size);
         u64 dex = 0;
-        /* (A large app by its own profile: the filter speed-profile and the profile's hash say so.) */
+        /* (A large app by its own profile: the filter speed-profile and the profile's hash say so. A light compile has none.) */
         if (id) profile = app_profile(host_apk, &profile_size, &dex_bytes, &dex);
+        if (level != MG_AOT_FULL) {
+            free(profile);
+            profile = NULL;
+        }
         free(id_path);
         if (id && dex) {
             /* (And the splits compiled with it, by their names and DEX files.) */
@@ -2355,10 +2437,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                                (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", filter + 18);
             if (profile) {
                 /*
-                 * By the profile, said so in the stamp -- unless a compile by it ended unfinished or failed before: then
-                 * as before, a very large app verified only, a large one compiled whole. For a very large app that compile
-                 * takes more of the process's memory (Spotify under qemu: 414 MB at most against 302, 73 s against 44),
-                 * and a process out of sight Windows ended twice in it would otherwise leave the app with no compiled code.
+                 * By the profile, said so in the stamp -- unless a compile by it failed before: then as before, a very large
+                 * app verified only, a large one compiled whole. (A compile by it that its process's end cut off is counted
+                 * above: the light compile after two.)
                  */
                 char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx",
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
@@ -2367,11 +2448,10 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                                         (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
                 size_t was_size = 0;
                 char *was = (char *)mg_file_read_all(stamp_path, &was_size);
-                bool fell = was && was_size > strlen(with) && !memcmp(was, with, strlen(with)) &&
-                            (has_text(was, was_size, ": ended unfinished") || has_text(was, was_size, ": dex2oat failed"));
+                bool fell = was && was_size > strlen(with) && !memcmp(was, with, strlen(with)) && has_text(was, was_size, ": dex2oat failed");
                 free(was);
                 if (fell) {
-                    mg_warn("art: the app's compile by its own profile did not end before: its DEX (%llu MB) %s", (unsigned long long)(dex_bytes >> 20),
+                    mg_warn("art: the app's compile by its own profile failed before: its DEX (%llu MB) %s", (unsigned long long)(dex_bytes >> 20),
                             dex_bytes >= VERY_LARGE_DEX ? "only verified" : "compiled whole");
                     free(profile);
                     profile = NULL;
@@ -2406,66 +2486,72 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         stamp = more;
     }
 stamped:
-    before = mg_file_read_all(stamp_path, &before_size);
     if (before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp))) {
         /* What the stamp says came of this APK's compile: ": compiled in ...", ": dex2oat failed ...", ": ended unfinished ...",
-           or a compile begun and not ended -- ": started" in the app's own start, ": started out of sight" (and "... again")
-           in a process the shell started for it alone (megler_compile_ahead_only), which Windows may end before it is over. */
+           or a compile begun and not ended (mg_aot_stamp_cut, counted above) -- ": started" in the app's own start, ": started
+           out of sight" (and "... again") in a process the shell started for it alone (megler_compile_ahead_only), which
+           Windows may end before it is over, or the base compiled and its splits begun ("; splits started"). */
         const char *tail = (const char *)before + strlen(stamp);
         size_t tail_n = before_size - strlen(stamp);
-        bool out_of_sight, again;
+        const bool cut = mg_aot_stamp_cut((const char *)before, before_size);
         while (tail_n && (tail[tail_n - 1] == '\n' || tail[tail_n - 1] == '\r')) tail_n--;
-        out_of_sight = tail_n >= 22 && !memcmp(tail, ": started out of sight", 22);
-        again = out_of_sight && tail_n > 22;
-        if (out_of_sight && only && !again) {
-            /* Its process ended during it once (Windows ends a package out of sight that the user left Megler meanwhile, or
-               that went over its memory): tried once more. */
-            mg_warn("art: the app's code was being compiled out of sight when that process ended: tried once more");
-        } else if (out_of_sight && !only) {
-            /* The app started before the shell's compile was over: its files, maybe cut short, go; it runs by the JIT, and the
-               shell tries again (the stamp says it is to be once more). */
-            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
-            mg_path_remove(host_oat, NULL);
-            mg_path_remove(vdex, NULL);
-            free(vdex);
-            aot_wanted(pkg);
-            mg_warn("art: the app's code was being compiled out of sight and that was not over: it runs by the JIT; Megler "
-                    "compiles it again");
-            snprintf(said, said_size, "a compile out of sight was not over: the app runs by the JIT");
-            goto out;
-        } else if ((tail_n == 9 && !memcmp(tail, ": started", 9)) || again) {
-            /* A compile of this APK that began and never ended: the app was ended during it (dex2oat in the app's own
-               process runs out of the 32-bit address space on a very large app: Facebook's 236 MB APK, 0.1.0.929). Its
-               files, maybe cut short, go; the app runs interpreted and by the JIT, and the compile is not tried again for
-               this APK, which every start did before, and the app never came to a frame. */
-            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
-            char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
-            mg_path_remove(host_oat, NULL);
-            mg_path_remove(vdex, NULL);
-            mg_file_write_all(stamp_path, line, strlen(line));
-            mg_warn("art: the app's code was being compiled ahead of time when the app ended last: it runs interpreted and by "
-                    "the JIT, not compiled again for this APK");
-            snprintf(said, said_size, "a compile of this APK ended unfinished before: not tried again");
-            result = only ? MEGLER_COMPILE_FAILED : MEGLER_COMPILE_NONE;
-            free(vdex);
-            free(line);
-            goto out;
-        } else {
+        if (tail_n >= 16 && !memcmp(tail + tail_n - 16, "; splits started", 16)) {
             /* The base compiled, and its splits begun and never ended (dex2oat ended the process): theirs go, maybe cut
                short; they run by the JIT. */
-            if (tail_n >= 16 && !memcmp(tail + tail_n - 16, "; splits started", 16)) {
-                char *line = mg_sprintf("%.*s; the splits' compile ended unfinished\n", (int)(before_size - (size_t)((const char *)before + before_size - (tail + tail_n)) - 16),
-                                        (const char *)before);
-                remove_split_oats(pkg);
-                mg_file_write_all(stamp_path, line, strlen(line));
-                mg_warn("art: the app's splits were being compiled ahead of time when the process ended: their code goes, they run by the JIT");
-                free(line);
-            }
+            char *line = mg_sprintf("%.*s; the splits' compile ended unfinished\n", (int)(before_size - (size_t)((const char *)before + before_size - (tail + tail_n)) - 16),
+                                    (const char *)before);
+            remove_split_oats(pkg);
+            remove_swap(host_oat);
+            mg_file_write_all(stamp_path, line, strlen(line));
+            mg_warn("art: the app's splits were being compiled ahead of time when the process ended: their code goes, they run by the JIT");
+            mg_info("art: the app's code: %s", line);
+            snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
+            result = MEGLER_COMPILED_ALREADY;
+            free(line);
+            goto out;
+        } else if (cut && !here) {
+            /* The app started after a compile of it -- the shell's out of sight, or one at a start with the flag
+               art-aot-at-start -- whose process ended before it was over: its files, maybe cut short, go; it runs by the JIT,
+               and Megler compiles it again (the compile counts that one, above). */
+            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            mg_path_remove(host_oat, NULL);
+            mg_path_remove(vdex, NULL);
+            remove_swap(host_oat);
+            free(vdex);
+            aot_wanted(pkg);
+            mg_warn("art: the app's code was being compiled when that process ended, before it was over: it runs by the JIT; Megler "
+                    "compiles it again");
+            snprintf(said, said_size, "a compile was not over: the app runs by the JIT");
+            goto out;
+        } else if (!cut) {
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;
         }
+        /* (Begun and cut off, counted above: compiled again now, light where it was cut off too often.) */
+        retry = true;
+    }
+    /*
+     * Not compiled at all any more: its compiles were cut off too often (mg_aot_level_for). Said so in the stamp, which the
+     * next look finds as it is (above); the app runs interpreted and by the JIT.
+     */
+    if (level == MG_AOT_NONE) {
+        if (here) {
+            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
+            mg_path_remove(host_oat, NULL);
+            mg_path_remove(vdex, NULL);
+            remove_swap(host_oat);
+            mg_file_write_all(stamp_path, line, strlen(line));
+            free(vdex);
+            free(line);
+        }
+        mg_warn("art: the app's code is not compiled ahead of time any more: %s; it runs interpreted and by the JIT (the flags "
+                "art-aot-full and art-aot-light compile it)", level_why);
+        snprintf(said, said_size, "not compiled ahead of time: %s", level_why);
+        result = only ? MEGLER_COMPILE_FAILED : MEGLER_COMPILE_NONE;
+        goto out;
     }
     /*
      * Not compiled for this APK, boot image and framework yet. At the app's own start it is not compiled now -- dex2oat
@@ -2522,7 +2608,6 @@ stamped:
     {
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
-            const bool retry = only && before && before_size > strlen(stamp) && !memcmp(before, stamp, strlen(stamp));
             char *line = mg_sprintf("%s: started%s", stamp, !only ? "" : retry ? " out of sight again" : " out of sight");
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
@@ -2543,8 +2628,9 @@ stamped:
                         (unsigned long long)(dex_bytes >> 20), (unsigned)profile_size);
             }
         } else if (dex_bytes >= VERY_LARGE_DEX) {
-            mg_info("art: the app's DEX is very large (%llu MB) and the app has no profile of Android 9's kind: only verified",
-                    (unsigned long long)(dex_bytes >> 20));
+            /* (A light compile leaves the profile out: dex2oat makes quicken verify for a very large app as well.) */
+            mg_info("art: the app's DEX is very large (%llu MB) and %s: only verified", (unsigned long long)(dex_bytes >> 20),
+                    level == MG_AOT_LIGHT ? "its compile is light, its profile left out" : "the app has no profile of Android 9's kind");
         }
         if (compact) {
             /*
@@ -2558,10 +2644,41 @@ stamped:
             mg_info("art: the app's DEX (%llu MB) goes into its vdex as CompactDex (%s)%s", (unsigned long long)(dex_bytes >> 20), compact_why,
                     !profile_guest && dex_bytes >= VERY_LARGE_DEX ? ", very large: only verified" : "");
         }
-        mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
+        mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat%s%s", loc, (unsigned long long)(apk_st.size >> 10),
+                level == MG_AOT_LIGHT ? ", light (quickened only): " : "", level == MG_AOT_LIGHT ? level_why : "");
+        /* dex2oat's threads, heap and swap file by the phone's memory (mg_aot.c, mg_aot_plan_for). */
+        mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        mg_info("art: dex2oat by %s", plan_said);
+        /*
+         * (The swap file for an app of 20 MB of DEX or more, as installd's dex2oat takes it, said by Megler: dex2oat's own
+         * check, UseSwap, found Spotify's 17 files and 88 MB too few once its profile had them laid out, and kept its
+         * code in its memory -- 74 MB of malloc at the compile's end against 56 with the swap file, under qemu.)
+         */
+        if (plan.swap && !plan.swap_always) {
+            if (!dex_bytes) dex_bytes = apk_dex_bytes(host_apk);
+            plan.swap_always = dex_bytes >= SWAP_DEX;
+        }
+        if (plan.swap) {
+            /* The swap file beside the code, as the vdex: opened here, handed over open (--swap-fd), as installd does; one a
+               compile cut off left goes first. O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, guest values. */
+            swap_guest = mg_sprintf("%.*s.swap", (int)(strlen(oat) - 4), oat);
+            swap_host = mg_sprintf("%.*s.swap", (int)(strlen(host_oat) - 4), host_oat);
+            mg_path_remove(swap_host, NULL);
+            swap_fd = mg_guest_open(swap_guest, 02 | 0100 | 01000 | 02000000, 0600);
+            if (swap_fd < 0) mg_warn("art: dex2oat's swap file %s could not be made: it keeps the code it compiles in its memory", swap_guest);
+        }
+        /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
+        mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd);
         if (profile_host) mg_path_remove(profile_host, NULL);
+        if (swap_fd >= 0) {
+            /* (dex2oat closes it as it ends, or as it takes no swap -- a small app; closed here where it did not.) */
+            char *still = mg_fd_file_path(swap_fd, NULL);
+            if (still && !strcmp(still, swap_guest)) mg_guest_close(swap_fd);
+            free(still);
+        }
+        if (swap_host) mg_path_remove(swap_host, NULL);
     }
     {
         mg_stat oat_st;
@@ -2580,9 +2697,15 @@ stamped:
                           (unsigned long long)(oat_st.size >> 10), oat, vdex_kb);
         else mg_warn("art: dex2oat did not compile the app's code (%d): it runs interpreted and by the JIT; not tried again for this APK", (int)rc);
         mg_file_write_all(stamp_path, line, strlen(line));
-        if (made) snprintf(said, said_size, "compiled in %.1f s, %llu KB%s", (double)(mg_time_monotonic_ns() - t0) / 1e9, (unsigned long long)(oat_st.size >> 10), vdex_kb);
+        if (made) snprintf(said, said_size, "compiled in %.1f s, %llu KB%s%s", (double)(mg_time_monotonic_ns() - t0) / 1e9, (unsigned long long)(oat_st.size >> 10),
+                           vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        /* (Compiled whole after one cut off, or by the flag art-aot-full: none counted from now on.) */
+        if (made && level == MG_AOT_FULL && cutoffs) {
+            mg_aot_cutoffs_write(cut_path, 0, NULL);
+            mg_info("art: the app's compile was cut off %u time%s before and is whole now: none counted any more", (unsigned)cutoffs, cutoffs == 1 ? "" : "s");
+        }
         free(line);
     }
     /*
@@ -2619,8 +2742,8 @@ stamped:
             tried++;
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
-                                   compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed, boot_option,
-                                   locations_option, compact);
+                                   level != MG_AOT_FULL ? quicken : compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed,
+                                   boot_option, locations_option, compact, &plan, -1);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
             {
@@ -2644,11 +2767,13 @@ stamped:
         }
         free(on_loader);
     }
+    mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
     mg_mmap_hold_for_art_again();
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
+    free(cut_path); free(swap_guest); free(swap_host);
     return result;
 }
 
@@ -2795,6 +2920,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     size_t tries_size = 0, n_said;
     int tries = 0, n = 0, i, made = 0, tried = 0;
     mg_stat st;
+    mg_aot_plan plan;
+    char plan_said[320];
     u64 t0 = mg_time_monotonic_ns();
     if (!dir) return;
     done = mg_sprintf("%s/done", dir);
@@ -2829,9 +2956,14 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
+    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened, it compiles no code.) */
+    mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+    plan.swap = false;
+    mg_info("art: dex2oat by %s", plan_said);
+    mg_aot_watch_begin("Google Play services");
     tried++;
     if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
-                    NULL, NULL, filter, boot_option, locations_option, false) == 0)
+                    NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0)
         made++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -2843,7 +2975,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
         tried++;
-        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false) == 0) made++;
+        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0) made++;
         free(guest);
         free(location);
         free(oat);
@@ -2856,7 +2988,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
             tried++;
             if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false) == 0)
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false,
+                            &plan, -1) == 0)
                 made++;
         }
         free(gsf);
@@ -2878,6 +3011,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         if (n_said < said_size) snprintf(said + n_said, said_size - n_said, "; Google Play services: %d of %d APKs", made, tried);
         free(line);
     }
+    mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
     mg_mmap_hold_for_art_again();
 out:
@@ -3210,6 +3344,16 @@ static bool create_vm(void)
        forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
        its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
     options[n++].option = "-Xnodex2oat";
+    /* The phone's language and region (mg_locale_tag: the shell's, or the one set in Megler's Settings), which libcore makes
+       Locale.getDefault() of, as Android's AndroidRuntime passes persist.sys.locale. Megler's own runtime says it in
+       VMRuntime.properties (dvm/mg_dvm_art.c); without it here, apps on ART ran in en-US whatever the phone's language
+       (#127, 0.1.0.953). */
+    {
+        static char locale[64];
+        snprintf(locale, sizeof(locale), "-Duser.locale=%s", mg_locale_tag());
+        options[n++].option = locale;
+        mg_info("art: the language and region %s (user.locale)", mg_locale_tag());
+    }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
     for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;

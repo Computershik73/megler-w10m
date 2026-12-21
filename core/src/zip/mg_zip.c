@@ -548,10 +548,6 @@ static bool extract_piece(void *user, const u8 *data, size_t n)
     return true;
 }
 
-// DEX cache recovery (disabled)
-// static bool extract_file(const mg_zip *z, const mg_zip_entry *e, const char *path, void (*progress)(void *user, u64 written), void *user,
-//                          char *err, size_t errlen, bool sync)
-// End DEX cache recovery
 bool mg_zip_extract(const mg_zip *z, const mg_zip_entry *e, const char *path, void (*progress)(void *user, u64 written), void *user,
                     char *err, size_t errlen)
 {
@@ -574,26 +570,6 @@ bool mg_zip_extract(const mg_zip *z, const mg_zip_entry *e, const char *path, vo
     x.user = user;
     ok = mg_zip_stream(z, e, extract_piece, &x, err, errlen) && !x.failed;
     if (x.failed) fail(err, errlen, "the file cannot be written (is the storage full?)");
-// DEX cache recovery (disabled)
-//     if (ok && sync && !mg_file_sync(x.out)) {
-//         fail(err, errlen, "the extracted file could not be flushed");
-//         ok = false;
-//     }
-//     mg_file_close(x.out);
-//     if (!ok) mg_path_remove(path, NULL);
-//     return ok;
-// }
-//
-// bool mg_zip_extract(const mg_zip *z, const mg_zip_entry *e, const char *path, void (*progress)(void *user, u64 written), void *user,
-//                     char *err, size_t errlen)
-// {
-//     return extract_file(z, e, path, progress, user, err, errlen, false);
-// }
-//
-// bool mg_zip_extract_synced(const mg_zip *z, const mg_zip_entry *e, const char *path, char *err, size_t errlen)
-// {
-//     return extract_file(z, e, path, NULL, NULL, err, errlen, true);
-// End DEX cache recovery
     mg_file_close(x.out);
     if (!ok) mg_path_remove(path, NULL);
     return ok;

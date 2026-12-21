@@ -161,18 +161,6 @@ bool mg_dvm_add_dex(const void *data, size_t size, const char *label)
     return add_dex(data, size, label, !g_dvm.running);
 }
 
-// DEX cache recovery (disabled)
-// bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names,
-//                          size_t names_size, const char *apk, const char *entry, u32 crc)
-// {
-//     mg_dvm_dex *d = mg_dvm_dex_open_lazy((const u8 *)data, size, label, map_path, map_at);
-//     if (!d) return false;
-//     if (apk) {
-//         d->cache_apk = mg_strdup(apk);
-//         d->cache_entry = mg_strdup(entry);
-//         d->cache_crc = crc;
-//     }
-// End DEX cache recovery
 bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names, size_t names_size)
 {
     mg_dvm_dex *d = mg_dvm_dex_open_lazy((const u8 *)data, size, label, map_path, map_at);

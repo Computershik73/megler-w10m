@@ -9417,9 +9417,54 @@ on a looper thread of its own and takes it back with `next()`.
   until Back). The provider's answer comes back the same way, each credential
   a `CredentialEntry` whose `Slice` holds its texts, times and PendingIntent.
   The data app's step "credential-provider-values" sends both through a
-  Parcel. (`android.credentials`' own request classes are still signatures:
-  only Android 14's Credential Manager reads them, and here it answers "no
-  credential" before it would.)
+  Parcel.
+- `android/credentials`: the values an app hands Android 14's Credential
+  Manager and gets back (`GetCredentialRequest`, `CredentialOption`,
+  `GetCredentialResponse`, `Credential`, `CreateCredentialRequest`,
+  `CreateCredentialResponse`), as Android's -- the generated ones dropped
+  what they were given, and the WebView's passkey request for Google's
+  sign-in page asked for nothing (the data app's step
+  "credential-request-values") -- and the manager itself
+  (`CredentialManager.java`, `megler/Credentials.java`). With nothing to ask
+  it answers as Android does with no credential provider: "no credential"
+  (`TYPE_NO_CREDENTIAL`), nothing to create one with, the state cleared; an
+  app's sign-in form waits for that (Avito's waited for ever on a call that
+  never answered). A request with an option of a passkey
+  (`androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL`), and a request to make
+  one, go to the credential providers of Google Play services hosted in the
+  app, as Android's `CredentialManagerService` asks them: their
+  `PasswordAndPasskeyService`, `GoogleIdService` and `RemoteService` (a
+  passkey on another device) -- each only for the types the capabilities of
+  its meta-data `android.credentials.provider` name, as Android filters them
+  (`GoogleIdService` takes Google's ID tokens alone, and is not asked for a
+  passkey) --, each bound by the manager's own binding
+  (`CredentialProviderService.onBind` gives that one the service, in this
+  process, and any other binding nothing), asked `onBeginGetCredential` with
+  the app's options and a `CallingAppInfo` (the app's package and
+  signatures, and a page's origin from an app that holds
+  `CREDENTIAL_MANAGER_SET_ORIGIN` or from Google Play services themselves).
+  What they answer is shown over the app's activity -- one entry is opened
+  at once, several are a list -- and the entry's PendingIntent is started for
+  a result from that activity (`Activity.meglerStartIntentSenderForResult`)
+  with the request filled in (`EXTRA_GET_CREDENTIAL_REQUEST`); its
+  `EXTRA_GET_CREDENTIAL_RESPONSE` or `EXTRA_GET_CREDENTIAL_EXCEPTION` is the
+  app's answer, Back on it the user's cancel. The passkey is Play services'
+  own business (their FIDO2 code, their hybrid screen for one on another
+  device); nothing here touches a key or an attestation. Google's sign-in in
+  Play Store asks for the account's passkey through the WebView ("Use your
+  passkey to confirm it's really you"), which asks this manager wherever
+  `getSystemService(CREDENTIAL_SERVICE)` gives one, and CONTINUE did nothing
+  on "no credential" (0.1.0.953); the WebView's own way to Play services'
+  FIDO2 API is closed in Play Store's process (its availability check wants
+  the application's `com.google.android.gms.version` to be the WebView's).
+  A request for passwords alone is answered "no credential" as before, and
+  an app that carries Play services' AndroidX provider is not given the
+  manager at all (`megler.ContextImpl`, the flag `framework-credentials`).
+  The flag `no-credential-providers` takes the providers away again. The
+  data app's F9 ("credential-providers") gives the manager two providers of
+  its own in their place, declared with their capabilities as Play services'
+  are: one entry opened and its assertion answered, Back, a list of two, a
+  password alone, and the provider of ID tokens never asked.
 - `android/media/audiofx/AudioEffect.java`, the effect types
   (`EFFECT_TYPE_EQUALIZER` and the twelve others): Android's UUIDs, Android
   9's and, for the haptic generator and the spatializer, Android 14's, where
