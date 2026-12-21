@@ -1006,6 +1006,67 @@ public class Main extends Activity {
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
         });
+        // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
+        // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
+        // process's class.
+        step("provider-process", () -> {
+            boolean before = Faraway.sCreated;
+            android.os.Bundle r = getContentResolver().call(android.net.Uri.parse("content://megler.test.data.faraway"), "where", null, null);
+            String process = r == null ? null : r.getString("process");
+            Object note = r == null ? null : r.get("note");
+            detail = "before=" + before + " after=" + Faraway.sCreated + " process=" + process + " created=" + (r != null && r.getBoolean("created"))
+                     + " note=" + (note == null ? null : note.getClass().getClassLoader() == Main.class.getClassLoader() ? ((Note) note).text : "foreign");
+            return !before && !Faraway.sCreated && (getPackageName() + ":faraway").equals(process) && r.getBoolean("created")
+                && note instanceof Note && ("from " + process).equals(((Note) note).text);
+        });
+        // Android 13's android.system.SystemCleaner and Java 9's java.lang.ref.Cleaner (libcore's overlay), as UniFFI's bindings
+        // take them on Android 13 and later (Proton Mail, report #276): an action run once by clean(), and one run by the
+        // cleaner's thread once its object is unreachable. By reflection: the SDK this app compiles against has neither.
+        step("system-cleaner", () -> {
+            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
+            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
+            final java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+            Object kept = new Object();
+            Object cleanable = register.invoke(cleaner, kept, (Runnable) ran::incrementAndGet);
+            clean.invoke(cleanable);
+            clean.invoke(cleanable);
+            int byClean = ran.get();
+            final java.util.concurrent.CountDownLatch collected = new java.util.concurrent.CountDownLatch(1);
+            register.invoke(cleaner, new Object(), (Runnable) collected::countDown);
+            boolean byGc = false;
+            for (int i = 0; i < 50 && !byGc; i++) {
+                Runtime.getRuntime().gc();
+                byGc = collected.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+            detail = "byClean=" + byClean + " byGc=" + byGc + " same=" + (cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null))
+                     + " kept=" + (kept != null);
+            return byClean == 1 && byGc && cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+        });
+        // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
+        // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
+        // HeyTap Health ended in a static initialiser on "bad base-64" where Android decodes (report #275).
+        step("base64-android", () -> {
+            String a = new String(android.util.Base64.decode("\"aGVs.bG8=\"", 0), "US-ASCII");
+            String b = new String(android.util.Base64.decode("aGVsbG8", android.util.Base64.NO_WRAP), "US-ASCII");
+            byte[] c = android.util.Base64.decode("-_8", android.util.Base64.URL_SAFE);
+            byte[] e = android.util.Base64.decode("+/8=", 0);
+            byte[] f = android.util.Base64.decode("-+_/8", 0);            /* '-' and '_' skipped without URL_SAFE */
+            boolean lone = false, after = false;
+            try { android.util.Base64.decode("aGVsb", 0); } catch (IllegalArgumentException x) { lone = "bad base-64".equals(x.getMessage()); }
+            try { android.util.Base64.decode("aGU=x", 0); } catch (IllegalArgumentException x) { after = true; }
+            detail = "a=" + a + " b=" + b + " c=" + java.util.Arrays.toString(c) + " e=" + java.util.Arrays.toString(e)
+                     + " f=" + java.util.Arrays.toString(f) + " lone=" + lone + " after=" + after;
+            byte[] fbff = { (byte) 0xfb, (byte) 0xff };
+            return "hello".equals(a) && "hello".equals(b) && java.util.Arrays.equals(c, fbff) && java.util.Arrays.equals(e, fbff)
+                && java.util.Arrays.equals(f, fbff) && lone && after;
+        });
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE), as Android's Settings' Storage sends the user there:
+        // Windows' storage settings open (the test sees the core say so), no ActivityNotFoundException (report #278).
+        step("manage-storage", () -> {
+            startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
+            return true;
+        });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it
         // from another thread, then the result receiver, on its handler's thread, with the result as it ended.
@@ -7274,6 +7335,31 @@ public class Main extends Activity {
     static volatile boolean syncSaid;
 
     /** The provider Main's sync adapter syncs: it holds nothing. */
+    /*
+     * A provider of process ":faraway" (the step provider-process): made in that process alone, which its first use starts, as
+     * Android does. Yandex Passport's InternalProvider, in ":passport", marks the process it was created in as the passport's
+     * own, and the app's main process, where Megler had made every provider, took itself for that one (reports #269 #281).
+     */
+    public static final class Faraway extends android.content.ContentProvider {
+        static volatile boolean sCreated;
+        @Override public boolean onCreate() { sCreated = true; return true; }
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            android.os.Bundle b = new android.os.Bundle();
+            String process;
+            try { process = (String) android.app.Application.class.getMethod("getProcessName").invoke(null); }
+            catch (ReflectiveOperationException e) { process = String.valueOf(e); }
+            b.putString("process", process);
+            b.putBoolean("created", sCreated);
+            b.putParcelable("note", new Note("from " + process));
+            return b;
+        }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
     public static final class Synced extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }
         @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }

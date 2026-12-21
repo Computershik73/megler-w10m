@@ -38,7 +38,8 @@
 // told the location is off) open Windows' page of them (ms-settings:privacy-location), where the phone's location is switched
 // on; a caller that asked for a result hears RESULT_CANCELED once it is in front again, as from Android's Settings' Back. They
 // had opened nothing. Android's screens of the phone's lock (SET_NEW_PASSWORD, the security settings, enrolling a fingerprint)
-// open Windows' sign-in options (ms-settings:signinoptions) so.
+// open Windows' sign-in options (ms-settings:signinoptions) so, and Android's "free up space"
+// (StorageManager.ACTION_MANAGE_STORAGE) Windows' storage settings (ms-settings:storagesense).
 //
 // And the app's network security configuration is put in place before its Application is made, where Android 9's
 // handleBindApplication does it (android.security.net.config.NetworkSecurityConfigProvider says why): the authorities its
@@ -531,13 +532,23 @@ public final class AppRunner {
             Manifest.Component p = null;
             for (Manifest.Component c : Manifest.providers) if (info.name.equals(c.name)) { p = c; break; }
             if (p != null && !p.enabled) continue;
-            try {
-                ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
-                cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
-                ContentResolver.register(info.authority, cp);
-            } catch (Throwable t) {
-                android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
-            }
+            // (One of another of the app's processes: made in that process's scope, when that process starts or the provider is
+            // first asked for, as Android starts the process for it -- megler.Processes.deferProvider.)
+            if (Processes.deferProvider(p, info)) continue;
+            installProvider(context, info, p);
+        }
+    }
+
+    /** One provider made by the app's component factory and attached in the app's own scope, as installProviders makes each. */
+    static ContentProvider installProvider(Context context, ProviderInfo info, Manifest.Component p) {
+        try {
+            ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
+            cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
+            ContentResolver.register(info.authority, cp);
+            return cp;
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
+            return null;
         }
     }
 
@@ -1023,6 +1034,15 @@ public final class AppRunner {
         if ("android.settings.LOCATION_SOURCE_SETTINGS".equals(action)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Windows' location settings (ms-settings:privacy-location)");
             Native.openUrl("ms-settings:privacy-location");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Windows' storage
+        // settings, where the phone's space is freed. Android's Settings opens it from Storage's "Free up space" and ended on
+        // the ActivityNotFoundException below (report #278).
+        if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
+            android.util.Log.d("Megler", "startActivity " + i + " -> Windows' storage settings (ms-settings:storagesense)");
+            Native.openUrl("ms-settings:storagesense");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
