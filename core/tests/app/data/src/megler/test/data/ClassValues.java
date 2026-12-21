@@ -54,6 +54,9 @@ final class ClassValues {
         for (Class<?> c : types) if (!two.get(c).startsWith("two:" + c.getName() + "#")) failed.add("own " + two.get(c));
         for (int i = 0; i < types.length; i++) if (one.get(types[i]) != first[i]) failed.add("kept " + types[i].getName());
         if (one.computed.get() != types.length || two.computed.get() != types.length) failed.add("apart " + one.computed + " " + two.computed);
+        // Kept by the class's loader (Android 9's runtimes have no slot in Class for them): in its proxyCache, a map of its
+        // classes' values, so that they go with the loader; libcore's classes' in the boot loader's.
+        for (Class<?> c : new Class<?>[] { Main.class, String.class }) if (!keptByLoader(c)) failed.add("loader " + c.getName());
         // Many classes (arrays of 1 to 200 dimensions): past the first table's size, each once, each found again.
         Counted many = new Counted("many");
         List<Class<?>> arrays = new ArrayList<>();
@@ -128,6 +131,17 @@ final class ClassValues {
         CharSequence p = (CharSequence) Proxy.newProxyInstance(Main.class.getClassLoader(), new Class<?>[] { CharSequence.class }, h);
         if (!"proxied".equals(p.toString()) || one.get(p.getClass()) == null || one.get(Main.class) != first[types.length - 1]) failed.add("proxy");
         return String.join(", ", failed);
+    }
+
+    /** Whether the class's loader keeps its values: a map in the loader's proxyCache that has the class. */
+    private static boolean keptByLoader(Class<?> c) throws ReflectiveOperationException {
+        java.lang.reflect.Field f = ClassLoader.class.getDeclaredField("proxyCache");
+        f.setAccessible(true);
+        java.util.Map<?, ?> cache = (java.util.Map<?, ?>) f.get(c.getClassLoader());
+        synchronized (cache) {
+            for (Object v : cache.values()) if (v instanceof java.util.Map && ((java.util.Map<?, ?>) v).containsKey(c)) return true;
+        }
+        return false;
     }
 
     /** Two threads asking at once, both computing (each waits for the other to begin): both get the one value installed first. */
