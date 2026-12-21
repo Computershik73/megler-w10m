@@ -1052,6 +1052,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         w.prefix = prefix;
         for (k = 0; k < nzips; k++) mg_zip_each(zips[k], prefix, lib_seen, &w);
     }
+    info->flutter = w.has[L_FLUTTER];
 
     /*
      * A Unity game that carries Firebase's C++ SDK, with bytecode and an activity of its own, is a Java app's. Firebase's

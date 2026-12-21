@@ -896,6 +896,15 @@ static int below_9_3(void)
     const int level = mg_flag("egl-level-9_1") ? 0x9100 : mg_host_d3d11_hardware_level();
     return level > 0 && level < 0x9300 ? level : 0;
 }
+
+int mg_egl_angle_level_ahead(void)
+{
+    int level;
+    if (mg_flag("egl-level-9_3")) return 0x9300;
+    if (g_provider || g_mesa_asked || mg_flag("egl-default-display") || mg_flag("egl-level-9_1")) return 0;
+    level = mg_host_d3d11_hardware_level();
+    return level >= 0x9300 ? level : 0;
+}
 static bool g_said_software;
 
 /*

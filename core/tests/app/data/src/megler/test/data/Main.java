@@ -74,6 +74,12 @@ public class Main extends Activity {
         }
     }
 
+    /** The step "system-cleaner": `action` registered with `cleaner` for an object made here, so that no register or local of
+     *  the step's frame keeps it. */
+    private static void registerGarbage(Object cleaner, java.lang.reflect.Method register, Runnable action) throws Exception {
+        register.invoke(cleaner, new Object(), action);
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -521,6 +527,7 @@ public class Main extends Activity {
         pfdDup();
         pfdDetachStream();
         pfdParcel();
+        pfdPipe();
         themeSelfRef();
         queueNext();
         storageStats();
@@ -554,6 +561,16 @@ public class Main extends Activity {
                     data.recycle();
                     reply.recycle();
                     Log.i("DataTest", "process-loader " + said);
+                    // And what that process's binder throws, as Android's Binder.execTransact ends it: an exception of the app's
+                    // own kind is that process's to log and the call fails (false); one of the kinds a reply carries reaches
+                    // this caller (WeChat's web pages and its main process's stub service, reports #200 and #202).
+                    android.os.Parcel d4 = android.os.Parcel.obtain(), r4 = android.os.Parcel.obtain();
+                    String unknown, known;
+                    try { unknown = String.valueOf(b.transact(11, d4, r4, 0)) + "/" + r4.dataSize(); } catch (Throwable e) { unknown = String.valueOf(e); }
+                    try { b.transact(12, d4, r4, 0); known = "none"; } catch (Throwable e) { known = String.valueOf(e); }
+                    d4.recycle();
+                    r4.recycle();
+                    Log.i("DataTest", "process-exception unknown=" + unknown + " known=" + known);
                     // A thread of that process ending with an uncaught exception ends alone, and the log names the process.
                     data = android.os.Parcel.obtain();
                     reply = android.os.Parcel.obtain();
@@ -1004,6 +1021,43 @@ public class Main extends Activity {
             detail = "set=" + (set == null ? null : set.activityInfo.packageName + "/" + set.activityInfo.name)
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
+        });
+        // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
+        // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
+        // process's class.
+        step("provider-process", () -> {
+            boolean before = Faraway.sCreated;
+            android.os.Bundle r = getContentResolver().call(android.net.Uri.parse("content://megler.test.data.faraway"), "where", null, null);
+            String process = r == null ? null : r.getString("process");
+            Object note = r == null ? null : r.get("note");
+            detail = "before=" + before + " after=" + Faraway.sCreated + " process=" + process + " created=" + (r != null && r.getBoolean("created"))
+                     + " note=" + (note == null ? null : note.getClass().getClassLoader() == Main.class.getClassLoader() ? ((Note) note).text : "foreign");
+            return !before && !Faraway.sCreated && (getPackageName() + ":faraway").equals(process) && r.getBoolean("created")
+                && note instanceof Note && ("from " + process).equals(((Note) note).text);
+        });
+        // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
+        // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
+        // HeyTap Health ended in a static initialiser on "bad base-64" where Android decodes (report #275).
+        step("base64-android", () -> {
+            String a = new String(android.util.Base64.decode("\"aGVs.bG8=\"", 0), "US-ASCII");
+            String b = new String(android.util.Base64.decode("aGVsbG8", android.util.Base64.NO_WRAP), "US-ASCII");
+            byte[] c = android.util.Base64.decode("-_8", android.util.Base64.URL_SAFE);
+            byte[] e = android.util.Base64.decode("+/8=", 0);
+            byte[] f = android.util.Base64.decode("-+_/8", 0);            /* '-' and '_' skipped without URL_SAFE */
+            boolean lone = false, after = false;
+            try { android.util.Base64.decode("aGVsb", 0); } catch (IllegalArgumentException x) { lone = "bad base-64".equals(x.getMessage()); }
+            try { android.util.Base64.decode("aGU=x", 0); } catch (IllegalArgumentException x) { after = true; }
+            detail = "a=" + a + " b=" + b + " c=" + java.util.Arrays.toString(c) + " e=" + java.util.Arrays.toString(e)
+                     + " f=" + java.util.Arrays.toString(f) + " lone=" + lone + " after=" + after;
+            byte[] fbff = { (byte) 0xfb, (byte) 0xff };
+            return "hello".equals(a) && "hello".equals(b) && java.util.Arrays.equals(c, fbff) && java.util.Arrays.equals(e, fbff)
+                && java.util.Arrays.equals(f, fbff) && lone && after;
+        });
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE), as Android's Settings' Storage sends the user there:
+        // Windows' storage settings open (the test sees the core say so), no ActivityNotFoundException (report #278).
+        step("manage-storage", () -> {
+            startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
+            return true;
         });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
         // the receiver of the higher priority first, its result passed to the next, which goes asynchronous and adds to it
@@ -6764,6 +6818,38 @@ public class Main extends Activity {
     }
 
     /**
+     * A pipe and a socket pair from ParcelFileDescriptor, as androidx.javascriptengine hands the sandbox the code it evaluates
+     * (Utils.writeBytesIntoPipeAsync): what is written into the write end is read from the read end, and closing the write end
+     * ends the reading; a socket pair's ends hear each other. createPipe threw "pipes are not supported" (report #291).
+     */
+    private void pfdPipe() {
+        step("pfd-pipe", () -> {
+            android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+            try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                out.write("1 + 1".getBytes("UTF-8"));
+            }
+            java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                byte[] b = new byte[64];
+                for (int n; (n = in.read(b)) > 0;) got.write(b, 0, n);
+            }
+            android.os.ParcelFileDescriptor[] pair = android.os.ParcelFileDescriptor.createSocketPair();
+            String heard = null;
+            if (pair != null) {
+                new java.io.FileOutputStream(pair[0].getFileDescriptor()).write("ping".getBytes("UTF-8"));
+                byte[] b = new byte[16];
+                int n = new java.io.FileInputStream(pair[1].getFileDescriptor()).read(b);
+                heard = new String(b, 0, Math.max(n, 0), "UTF-8");
+                pair[0].close();
+                pair[1].close();
+            }
+            String piped = got.toString("UTF-8");
+            detail = "piped \"" + piped + "\", the socket pair heard \"" + heard + "\"";
+            return "1 + 1".equals(piped) && "ping".equals(heard);
+        });
+    }
+
+    /**
      * A ParcelFileDescriptor through a Parcel, as an AIDL stub passes one (microG's People service hands Play Store the
      * account's picture so): written with writeToParcel and read with CREATOR, it reads the file after the writer closed its own.
      */
@@ -7093,6 +7179,11 @@ public class Main extends Activity {
         @Override public android.os.IBinder onBind(android.content.Intent intent) {
             return new android.os.Binder() {
                 @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+                    if (code == 11) {
+                        reply.writeString("half an answer");
+                        throw new RuntimeException("an exception of elsewhere's own") {};
+                    }
+                    if (code == 12) throw new IllegalStateException("elsewhere refuses");
                     if (code == 10) {
                         // a thread of this process that ends with an uncaught exception (the log names whose it was)
                         new Thread(() -> { throw new IllegalStateException("a thread of elsewhere's ends"); }, "ElsewhereEnds").start();
@@ -7241,6 +7332,31 @@ public class Main extends Activity {
     static volatile boolean syncSaid;
 
     /** The provider Main's sync adapter syncs: it holds nothing. */
+    /*
+     * A provider of process ":faraway" (the step provider-process): made in that process alone, which its first use starts, as
+     * Android does. Yandex Passport's InternalProvider, in ":passport", marks the process it was created in as the passport's
+     * own, and the app's main process, where Megler had made every provider, took itself for that one (reports #269 #281).
+     */
+    public static final class Faraway extends android.content.ContentProvider {
+        static volatile boolean sCreated;
+        @Override public boolean onCreate() { sCreated = true; return true; }
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            android.os.Bundle b = new android.os.Bundle();
+            String process;
+            try { process = (String) android.app.Application.class.getMethod("getProcessName").invoke(null); }
+            catch (ReflectiveOperationException e) { process = String.valueOf(e); }
+            b.putString("process", process);
+            b.putBoolean("created", sCreated);
+            b.putParcelable("note", new Note("from " + process));
+            return b;
+        }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
     public static final class Synced extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }
         @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
@@ -11564,6 +11680,75 @@ public class Main extends Activity {
             detail = "the layer " + (dot == null ? "none" : dot.getClass().getName()) + ", inflated=" + inflated + " (drawn "
                 + Integer.toHexString(pixel) + "), " + layers + " layers";
             return inflated && pixel == 0xff0080ff && layers == 2;
+        });
+        // A telephone account made as apps make theirs: PhoneAccount.builder() was null, and Teams ended at its first activity
+        // (builder(handle, label).setCapabilities(...)). The builder keeps the handle and label, the capabilities and schemes
+        // set, and the account answers from them; toBuilder copies it.
+        step("phone-account", () -> {
+            android.telecom.PhoneAccountHandle handle = new android.telecom.PhoneAccountHandle(new android.content.ComponentName(this, Main.class), "teams");
+            android.telecom.PhoneAccount.Builder b = android.telecom.PhoneAccount.builder(handle, "Calls");
+            android.telecom.PhoneAccount a = b == null ? null : b.setCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED
+                | android.telecom.PhoneAccount.CAPABILITY_VIDEO_CALLING).addSupportedUriScheme("sip").build();
+            android.telecom.PhoneAccount copy = a == null ? null : a.toBuilder().setShortDescription("copy").build();
+            boolean made = a != null && a.getAccountHandle() == handle && "Calls".equals(String.valueOf(a.getLabel()))
+                && a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED) && !a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_RTT)
+                && a.supportsUriScheme("sip") && !a.supportsUriScheme("tel");
+            boolean copied = copy != null && copy.getAccountHandle() == handle && copy.getCapabilities() == a.getCapabilities() && "copy".equals(String.valueOf(copy.getShortDescription()));
+            detail = "builder " + (b != null) + ", made " + made + ", copied " + copied;
+            return made && copied;
+        });
+        // Android 11's Os.memfd_create, which Android 9's libcore has not (the libcore overlay): Chrome Canary ended on its
+        // NoSuchMethodError. The memory grows by ftruncate and reads back what was written; an unknown flag is EINVAL. (By
+        // reflection: the app is built against API 29.)
+        step("memfd", () -> {
+            java.lang.reflect.Method create = android.system.Os.class.getMethod("memfd_create", String.class, int.class);
+            java.io.FileDescriptor fd = (java.io.FileDescriptor) create.invoke(null, "megler-test", 1 /* MFD_CLOEXEC */);
+            android.system.Os.ftruncate(fd, 4096);
+            byte[] data = "shared".getBytes("UTF-8"), back = new byte[data.length];
+            android.system.Os.pwrite(fd, data, 0, data.length, 100);
+            android.system.Os.pread(fd, back, 0, back.length, 100);
+            long size = android.system.Os.fstat(fd).st_size;
+            android.system.Os.close(fd);
+            int badFlag = 0;
+            try {
+                create.invoke(null, "bad", 0x100);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                if (e.getCause() instanceof android.system.ErrnoException) badFlag = ((android.system.ErrnoException) e.getCause()).errno;
+            }
+            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
+            return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
+        });
+        // Android 13's SystemCleaner and Java 9's java.lang.ref.Cleaner, which Android 9's libcore has not (the libcore
+        // overlay): OpenBubbles ended on SystemCleaner's NoClassDefFoundError. A cleaner's action runs once, at clean() or
+        // once its object is unreachable. (By reflection: the app is built against API 29.)
+        step("system-cleaner", () -> {
+            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
+            final int[] ran = new int[2];
+            Object cleanable = register.invoke(cleaner, new Object(), (Runnable) () -> ran[0]++);
+            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
+            clean.invoke(cleanable);
+            clean.invoke(cleanable);
+            // (Eight objects made on a thread that has ended, so that no word of a stack the collector scans keeps one; one is enough.)
+            final Runnable collected = () -> { synchronized (ran) { ran[1]++; ran.notifyAll(); } };
+            Thread maker = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 8; i++) registerGarbage(cleaner, register, collected);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }, "cleaner-test");
+            maker.start();
+            maker.join();
+            for (int i = 0; i < 50; i++) {
+                Runtime.getRuntime().gc();
+                synchronized (ran) {
+                    if (ran[1] > 0) break;
+                    ran.wait(100);
+                }
+            }
+            detail = "cleaned " + ran[0] + ", collected " + ran[1] + " of 8";
+            return ran[0] == 1 && ran[1] >= 1;
         });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
@@ -17971,6 +18156,92 @@ public class Main extends Activity {
             detail = "devices " + devices + " type " + type;
             return type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         });
+        /*
+         * KeyguardManager.newKeyguardLock: a lock whose disableKeyguard and reenableKeyguard change nothing, as on a phone with a
+         * secure lock screen; it was null, and iVMS-4500's live view ended on disableKeyguard() (report #226). And
+         * exitKeyguardSecurely answered at once: the keyguard is not locked. The line "keyguard-lock".
+         */
+        step("keyguard-lock", () -> {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            android.app.KeyguardManager.KeyguardLock lock = km.newKeyguardLock("DataTest");
+            if (lock == null) return false;
+            lock.disableKeyguard();
+            lock.reenableKeyguard();
+            final boolean[] told = new boolean[2];
+            km.exitKeyguardSecurely(success -> { told[0] = true; told[1] = success; });
+            detail = "told " + told[0] + " success " + told[1] + " locked " + km.isKeyguardLocked();
+            return told[0] && told[1] && !km.isKeyguardLocked();
+        });
+        /*
+         * YuvImage: an NV21 picture's getters, and compressToJpeg of a part of it -- its rectangle made even at its left, top,
+         * width and height, as Android's -- a JPEG of that part decoded again, its colours JFIF's YCbCr turned to RGB. It was
+         * the generated stub: no bytes and false, and Rostelecom's face check ended on a null bitmap (report #234). The line
+         * "yuv-jpeg". (The tests' graphics stand-in writes its JPEG losslessly; a phone's is near.)
+         */
+        step("yuv-jpeg", () -> {
+            int w = 6, h = 4;
+            byte[] nv21 = new byte[w * h * 3 / 2];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) nv21[y * w + x] = (byte) (x < 2 ? 200 : 50);
+            for (int i = w * h; i < nv21.length; i += 2) { nv21[i] = (byte) 200; nv21[i + 1] = (byte) 80; }     /* V, U */
+            android.graphics.YuvImage img = new android.graphics.YuvImage(nv21, android.graphics.ImageFormat.NV21, w, h, null);
+            boolean got = img.getWidth() == w && img.getHeight() == h && img.getYuvFormat() == android.graphics.ImageFormat.NV21
+                    && img.getYuvData() == nv21 && img.getStrides() != null && img.getStrides().length == 2 && img.getStrides()[0] == w;
+            android.graphics.Rect part = new android.graphics.Rect(1, 1, 6, 4);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            boolean wrote = img.compressToJpeg(part, 95, out);
+            android.graphics.Bitmap b = wrote ? android.graphics.BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size()) : null;
+            int left = b != null ? b.getPixel(0, 0) : 0, right = b != null ? b.getPixel(3, 1) : 0;
+            detail = "getters " + got + " wrote " + wrote + " bytes " + out.size() + " rect " + part + " size " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight())
+                    + " left " + Integer.toHexString(left) + " right " + Integer.toHexString(right);
+            boolean refused = false;
+            try { img.compressToJpeg(new android.graphics.Rect(0, 0, 7, 4), 90, out); } catch (IllegalArgumentException e) { refused = true; }
+            /* Y 200, U 80, V 200: (255, 165, 115); Y 50: (151, 15, 0). */
+            return got && wrote && refused && part.equals(new android.graphics.Rect(0, 0, 4, 2)) && b != null && b.getWidth() == 4 && b.getHeight() == 2
+                    && nearColor(left, 0xffffa573) && nearColor(right, 0xff970f00);
+        });
+        /*
+         * A view told onRtlPropertiesChanged before its first measure, not again until its direction changes: Compose's
+         * AndroidComposeView sets its focus owner's direction there, and Back in a Compose app ended it on "lateinit property
+         * layoutDirection has not been initialized" (report #199). The line "rtl-properties".
+         */
+        step("rtl-properties", () -> {
+            final int[] told = new int[3];
+            android.view.View v = new android.view.View(this) {
+                @Override public void onRtlPropertiesChanged(int d) { told[0]++; told[1 + (d == LAYOUT_DIRECTION_RTL ? 1 : 0)]++; }
+            };
+            int spec = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+            v.measure(spec, spec);
+            v.measure(spec, spec);
+            boolean once = told[0] == 1 && told[1] == 1;
+            v.setLayoutDirection(android.view.View.LAYOUT_DIRECTION_RTL);
+            v.measure(spec, spec);
+            detail = "told " + told[0] + " ltr " + told[1] + " rtl " + told[2];
+            return once && told[0] == 2 && told[2] == 1;
+        });
+        /*
+         * A permission's info names the package that defines it, and its group's info is there: "android" for the camera and
+         * its group; the app's own for its own; one no package here defines, NameNotFoundException, as on Android. Aurora
+         * Store's permission screen ended on the null package name (report #266). The line "permission-definers".
+         */
+        step("permission-definers", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.PermissionInfo camera = pm.getPermissionInfo(android.Manifest.permission.CAMERA, 0);
+            android.content.pm.PermissionInfo own = pm.getPermissionInfo(getPackageName() + ".permission.C2D_MESSAGE", 0);
+            android.content.pm.PermissionGroupInfo group = pm.getPermissionGroupInfo(camera.group, 0);
+            boolean unknown = false, noGroup = false;
+            try { pm.getPermissionInfo("com.example.nowhere.permission.READ", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown = true; }
+            try { pm.getPermissionGroupInfo("com.example.nowhere.permission-group.X", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { noGroup = true; }
+            detail = "camera " + camera.packageName + "/" + camera.group + " own " + own.packageName + " group " + (group == null ? null : group.name + "/" + group.packageName)
+                    + " unknown " + unknown + " noGroup " + noGroup;
+            return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
+                    && "android".equals(group.packageName) && unknown && noGroup;
+        });
+    }
+
+    /* Two colours within a JPEG's error of each other, channel by channel. */
+    private static boolean nearColor(int a, int b) {
+        for (int shift = 0; shift < 32; shift += 8) if (Math.abs((a >>> shift & 0xff) - (b >>> shift & 0xff)) > 12) return false;
+        return true;
     }
 
     /*

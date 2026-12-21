@@ -192,6 +192,30 @@ MG_HOSTAPI void *mg_section_map_code(mg_section *s, u64 offset, size_t size, voi
  * Unmapped by mg_section_unmap(at, size). A library's code that its copies share (ld/mg_ld_text.c).
  */
 MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at);
+/*
+ * A section of a file, for private views of it at exact addresses (mg_section_map_private): the file at `path` (a host
+ * path), whose views may be read and run where `exec` (Windows: the file opened to be run, its section PAGE_EXECUTE_READ),
+ * read only otherwise. Such a view is the file's pages until a page of it is written -- which Windows charges to no
+ * process's commit, where a copy of the bytes is the process's own -- and holds the file while it is mapped
+ * (mg_view_holds_file). Views go no further than the file's end. NULL where the file cannot be had so (Windows: one the
+ * app may not run, or another package's) or the host makes none (Darwin). Closed by mg_section_close; its views stay.
+ * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
+ */
+MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
+/*
+ * Such a view of [offset, offset + size) of `s` (mg_section_map_private's: its pages no-access) put at `at` in place of the
+ * reservation of `whole` bytes there -- one allocation of the host's (mg_mem_reserve*), nothing of it committed that is
+ * needed --, the rest of which, [at + size, at + whole), stays reserved, one allocation of its own. 1 when so; 0 where the
+ * view could not be put there, the reservation as it was (whole and reserved); -1 where some of the addresses could not be
+ * had again: *head and *tail say whether [at, at + size) and the rest are still reserved (each one allocation), and what
+ * is not is somebody else's now. POSIX maps the view over the reservation at once (MAP_FIXED). Windows 10 Mobile has no
+ * placeholders: the reservation is given back and the view and the rest made at once in its place, while the host's own
+ * allocations at the top of what is free (the app's mappings and views) wait; what the system allocates from the bottom
+ * up could still take some of it, where nothing below has room. All multiples of MG_VIEW_GRANULE.
+ */
+MG_HOSTAPI int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail);
+/* Such a view (mg_section_map_private's, at `base`) unmapped and its place reserved again at once, as above: `base`, or NULL where it could not be had again. */
+MG_HOSTAPI void *mg_section_unmap_reserve(void *base, size_t size);
 /* Whether such views run code here: probed once (Windows: an app container may refuse executable views), and said. */
 MG_HOSTAPI bool mg_section_code_views(void);
 /* What a view's address, offset and size are multiples of: Windows' allocation granularity, a page elsewhere. */
@@ -351,6 +375,16 @@ MG_HOSTAPI bool mg_host_has_fast_cores(void);
  * flag fast-cores-hard. False where there is no such mask (one class of cores, or no affinity on the host).
  */
 MG_HOSTAPI bool mg_host_fast_cores_hard(void);
+/*
+ * Whether the fastest cores are worth choosing now, as Windows has them this moment: not where Windows has parked every one
+ * of them, nor where it limits their clock to the others' or below (the battery, heat). In `why` (may be NULL) what it
+ * found, for the log. True where nothing says otherwise, and on a host without such cores.
+ */
+MG_HOSTAPI bool mg_host_fast_cores_now(char *why, size_t size);
+/* The battery, Windows' battery saver and the cores parked now, for the log ("battery 16 %, ..., battery saver on; parked now: 2, 3"). */
+MG_HOSTAPI bool mg_host_power_state(char *out, size_t size);
+/* Each core's busy share since the last call, every process's ("core 0 71 %, core 1 64 %, ..."); false at the first call or where unknown. */
+MG_HOSTAPI bool mg_host_core_busy(char *out, size_t size);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
@@ -653,6 +687,16 @@ MG_HOSTAPI void mg_thread_stack_untell(const mg_stack_told *was);
  * decoder on the graphics thread, 0.7 s into the first scene.)
  */
 MG_HOSTAPI void mg_thread_whole_stack(void);
+/*
+ * The calling thread's stack laid out to be committed as it grows, before any Android code runs on it (Windows: its top
+ * `top` bytes committed and its bottom 64 KB, a guard page under each, the rest reserved; an access below the top's guard
+ * is committed down to there and 64 KB more by the exception handler), and mg_thread_whole_stack leaves it so. Where the
+ * stack is too small for that, or on a host that commits as touched anyway, nothing. ART's own threads, which run Java
+ * code: their stacks of 832 KB held some 190 MB of the Play Store's commit while each used 32 KB or so (0.1.0.957).
+ */
+MG_HOSTAPI void mg_thread_stack_lazy(size_t top);
+/* How many stacks were laid out so, and how many times one grew past its guard by more than a page. */
+MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
 
 /* Thread-local slots of the host's own. */
 MG_HOSTAPI u32 mg_tls_alloc(void);

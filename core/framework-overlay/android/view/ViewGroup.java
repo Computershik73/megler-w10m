@@ -949,7 +949,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean resolveLayoutDirection() { return false; }
     public void resolveLayoutParams() {}
     public void resolvePadding() {}
-    public boolean resolveRtlPropertiesIfNeeded() { return false; }
     public boolean resolveTextAlignment() { return false; }
     public boolean resolveTextDirection() { return false; }
     public boolean restoreFocusInCluster(int p0) { return false; }

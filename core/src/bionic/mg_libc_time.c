@@ -33,6 +33,33 @@ static int g_gettimeofday(g_timeval *tv, void *tz)
 }
 
 /*
+ * ftime, bionic's (sys/timeb.h): the time in seconds and milliseconds, rounded as bionic rounds them, and the kernel's time
+ * zone -- none, on Android (0 minutes west, no daylight saving). It was not there: iVMS-4500's libraries call it (report
+ * #226: "guest code called ftime, which nothing provides"), and were given nothing in their struct.
+ */
+typedef struct {
+    gtime time;
+    u16 millitm;
+    i16 zone;           /* (timezone, dstflag) */
+    i16 dst;
+} g_timeb;
+static int g_ftime(g_timeb *tb)
+{
+    u64 now = mg_time_realtime_ns();
+    gtime sec = (gtime)(now / 1000000000ull);
+    u32 ms = (u32)((now % 1000000000ull / 1000 + 500) / 1000);
+    if (ms == 1000) {
+        sec++;
+        ms = 0;
+    }
+    tb->time = sec;
+    tb->millitm = (u16)ms;
+    tb->zone = 0;
+    tb->dst = 0;
+    return 0;
+}
+
+/*
  * A clock of processor time, numbered as the kernel numbers them: CLOCK_PROCESS_CPUTIME_ID (2), CLOCK_THREAD_CPUTIME_ID
  * (3), and a negative one made by pthread_getcpuclockid or clock_getcpuclockid -- the thread or process id negated in the
  * high bits, the per-thread bit (4) set for a thread. Its time now in *now; false for any other number, and for a thread
@@ -746,7 +773,7 @@ void mg_time_init(void)
 u64 mg_time_process_start_ns(void) { return g_process_start; }
 
 const mg_sym mg_tab_time[] = {
-    MG_WRAP("time", g_time), MG_WRAP("gettimeofday", g_gettimeofday), MG_WRAP("clock_gettime", g_clock_gettime), MG_WRAP("clock_getcpuclockid", g_clock_getcpuclockid),
+    MG_WRAP("time", g_time), MG_WRAP("gettimeofday", g_gettimeofday), MG_WRAP("ftime", g_ftime), MG_WRAP("clock_gettime", g_clock_gettime), MG_WRAP("clock_getcpuclockid", g_clock_getcpuclockid),
     MG_WRAP("clock_getres", g_clock_getres), MG_WRAP("nanosleep", g_nanosleep), MG_WRAP("clock_nanosleep", g_clock_nanosleep),
     MG_WRAP("usleep", g_usleep), MG_WRAP("sleep", g_sleep), MG_WRAP("clock", g_clock), MG_WRAP("times", g_times),
     MG_WRAP("gmtime", g_gmtime), MG_WRAP("gmtime_r", g_gmtime_r), MG_WRAP("localtime", g_localtime), MG_WRAP("localtime_r", g_localtime_r),

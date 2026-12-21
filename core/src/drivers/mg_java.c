@@ -90,6 +90,7 @@ static struct {
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
     int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
+    bool flutter;                      /* its native code has Flutter's engine (mg_apk_info.flutter): mg_java_compat_decide */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
      * ("config.armeabi_v7a"), their paths as the app sees them (Native.splitPaths), and whether they have code.
@@ -712,7 +713,19 @@ N(Native_setProcessName)
  * is the linker's scope of that number: getpid there answers `pid`, and exit and _exit there end that process alone
  * (mg_bionic_set_process); pid 0 forgets it. Such an end is told to megler.Processes.exited (process_exited).
  */
-N(Native_processScope) { mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i); }
+N(Native_processScope)
+{
+    mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i);
+    /*
+     * And the addresses as it starts, its loader's DEX files opened (bionic/mg_libc_mem.c, mg_mmap_census_line): each such
+     * process is the same 2 GB's, and its class scope maps its APK's DEX again where it is not shared (issue #296).
+     */
+    if (c->args[1].i) {
+        char when[64];
+        snprintf(when, sizeof(when), "as process %d (class scope %d) starts", (int)c->args[1].i, (int)c->args[0].i);
+        mg_mmap_census_line(when);
+    }
+}
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
 /* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
@@ -2163,6 +2176,29 @@ N(Native_setOrientation)
 }
 
 /*
+ * memfdCreate(String name, int flags): libcore's android.system.Os.memfd_create (Android 11's, which core/libcore-overlay
+ * adds to Android 9's Os, whose libjavacore has no native for it) -- the guest's own memfd_create, so the descriptor is the
+ * shared memory every mapping of it sees: the descriptor, or -errno.
+ */
+N(Native_memfdCreate)
+{
+    typedef int (*memfd_fn)(const char *, unsigned);
+    memfd_fn make = (memfd_fn)mg_bionic_find("memfd_create");
+    int fd, *err = mg_errno_ptr();
+    if (!c->args[0].l) {
+        c->ret.i = -14;    /* EFAULT */
+        return;
+    }
+    if (!make) {
+        c->ret.i = -38;    /* ENOSYS */
+        return;
+    }
+    *err = 0;
+    fd = make(text_of(c->args[0].l), (unsigned)c->args[1].i);
+    c->ret.i = fd >= 0 ? fd : -(*err ? *err : 22);
+}
+
+/*
  * exit(): the framework calls it when the last activity is gone. The main
  * loop is told to end, and megler.AppRunner.run returns to main_thread below.
  */
@@ -2300,6 +2336,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "gamepadConnected", "()Z", Native_gamepadConnected },
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
+    { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
     { "megler/Native", "listAssets", NULL, Native_listAssets },
     { "megler/Native", "assetFd", NULL, Native_assetFd },
@@ -2818,8 +2855,9 @@ static void meter_census(void)
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
         u32 caches = 0, compactions = 0, dex_out_files = 0;
         u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
-        u32 bitmaps = 0, bigs;
-        char code[160], commit[120], compacted[64], dex_out[120], fitted[80];
+        u32 bitmaps = 0, bigs, oat_views = 0;
+        u64 oat_bytes = 0;
+        char code[160], commit[120], compacted[64], dex_out[120], fitted[80], oat[96];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2834,6 +2872,11 @@ static void meter_census(void)
         bigs = mg_big_count(&big_bytes);
         mg_mmap_given_back(&given, &again);
         mg_mmap_usage(&anon, &files);
+        /* (And ART's compiled code mapped as views of its files, not copies: bionic/mg_libc_mem.c, "oat views".) */
+        mg_mmap_oat_views(&oat_views, &oat_bytes, NULL);
+        oat[0] = 0;
+        if (oat_views)
+            snprintf(oat, sizeof(oat), " (and ART's compiled code %u MB in %u views of its files)", (unsigned)(oat_bytes >> 20), (unsigned)oat_views);
         /* (And what the threads that allocate fast keep of the blocks they freed, for their next: mg_libc_mem.c, "each thread's cache".) */
         mg_g_malloc_caches(&caches, &cached);
         /*
@@ -2864,12 +2907,12 @@ static void meter_census(void)
         if (hi.fitted) snprintf(fitted, sizeof(fitted), " (%u of them in free stretches smaller than the largest)", (unsigned)hi.fitted);
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB%s, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
-                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
+                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files%s; %u MB given back with madvise, %u MB "
                  "of it touched again; the bitmaps' pixels %u MB in %u, %u MB of the core's in %u big blocks at the top of the addresses)",
                  (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, fitted, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
-                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
+                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20), oat,
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
                  (unsigned)bigs);
         /*
@@ -3754,6 +3797,12 @@ static MG_HOSTCB void hot_main(void *arg)
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
+    /*
+     * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
+     * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
+     * every 100 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
+     */
+    const bool art = mg_artvm_routed();
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -3773,11 +3822,11 @@ static MG_HOSTCB void hot_main(void *arg)
          * within 20 ms, every 5 from then on.
          */
         const u32 weight = idle_before ? 4 : 1;
-        mg_sleep_ns(idle_before ? 20000000ull : 5000000ull);
+        mg_sleep_ns(art ? 100000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
-        t = g_hot_main;
+        t = art ? NULL : g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
         samples += weight;
@@ -3859,9 +3908,10 @@ static MG_HOSTCB void hot_main(void *arg)
             memory_look(now);
         }
         if (now - since >= 10000000000ull) {
-            hot_say(samples, outside, collecting);
+            if (art) mg_artvm_hot_say();
+            else hot_say(samples, outside, collecting);
             /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
-            {
+            if (!art) {
                 static int force = -1, forced;
                 if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
                 if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
@@ -3885,6 +3935,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 u32 seconds = 0;
                 mg_info("hot: the app is not on the screen and nothing of it is heard: the main thread is not sampled meanwhile, "
                         "and the memory's lines come once a minute");
+                mg_artvm_hot_rest(true);
                 mg_dvm_jit_cache_save_new("as the app went to the background");
                 while (hot_rests() && !mg_run_over()) {
                     mg_sleep_ns(1000000000ull);
@@ -3897,6 +3948,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     }
                 }
                 if (mg_run_over()) return;
+                mg_artvm_hot_rest(false);
                 mg_info("hot: the main thread is sampled again, after %.0f s", (double)(mg_time_monotonic_ns() - now) / 1e9);
                 /* (A wait seen before the rest is counted from here: nobody saw the thread stand in it meanwhile.) */
                 wait_since = 0;
@@ -3935,6 +3987,8 @@ static void hot_watch(const mg_dvm_thread *t)
 N(Native_mainStarted)
 {
     mg_cpu_mark(MG_CPU_MAIN);
+    /* Under ART its Java frames are ART's to read: ART's sampler of this thread (artvm/mg_artvm.c), whose lines hot_main says. */
+    if (mg_artvm_routed()) mg_artvm_hot_start();
     hot_watch(mg_dvm_self());
 }
 
@@ -4502,8 +4556,10 @@ static void add_platform_framework(void)
                                          "platform-telephony-common.dex", "platform-ims-common.dex" };
     int i, added = 0;
     if (!J.platform_app) return;
-    /* (Its interfaces and classes in place of Megler's generated empty ones: mg_dvm_fill_empty_interfaces.) */
+    /* (Its interfaces and classes in place of Megler's generated empty ones: mg_dvm_fill_empty_interfaces, and under ART its
+       class linker's lookups, mg_artvm_fill_standins.) */
     mg_dvm_fill_empty_interfaces(true);
+    if (mg_artvm_routed()) mg_artvm_fill_standins();
     for (i = 0; i < (int)MG_COUNT(parts); i++) {
         char *path = mg_sprintf("%s/framework/%s", J.root, parts[i]);
         added += mg_dvm_add_dex_file(path) ? 1 : 0;
@@ -4628,7 +4684,7 @@ static MG_HOSTCB void main_thread(void *arg)
     /* The app's compatibility profile, if it has one and the phone needs it (mg_java_compat.c); not where the process only
        compiles the app's code (its string swaps would not reach dex2oat in any case). */
     mg_java_media_set_host(&J.config->codec);
-    if (!mg_compile_only()) mg_java_compat_decide(J.package);
+    if (!mg_compile_only()) mg_java_compat_decide(J.package, J.flutter, J.min_sdk);
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
@@ -4851,6 +4907,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.test_base = test_base_wanted(info);
     J.platform_app = !strcmp(info->shared_user_id, "android.uid.system");
     J.min_sdk = info->min_sdk;
+    J.flutter = info->flutter;
     /* The splits, in megler_run's order, which is info->splits' (run/mg_run.c): as many as the framework reads. */
     J.nsplits = config->split_count < info->nsplits ? config->split_count : info->nsplits;
     if (J.nsplits > MAX_SPLITS) {

@@ -1757,6 +1757,38 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
             (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
 }
 
+/*
+ * Whether the app has a library of this name anywhere it could be found: an APK of its own (every scope's, whatever scope
+ * loads now), one of its folders, or the runtime's (a public library of the Android root's, as libicuuc.so). Called with
+ * the loader's lock held. A library that needs one it has nowhere is not loaded by Android's linker (mg_ld_absent_needed).
+ */
+static bool lib_anywhere(const char *name)
+{
+    char path[300];
+    int i, a;
+    mg_stat st;
+    for (a = 0; a < (int)MG_COUNT(g_abis); a++) {
+        snprintf(path, sizeof(path), "lib/%s/%s", g_abis[a], name);
+        for (i = 0; i < g_napks; i++)
+            if (mg_zip_find(&g_apks[i], path)) return true;
+        for (i = 1; i < MG_LD_MAX_SCOPES; i++)
+            if (g_service_apk_ready[i] && mg_zip_find(&g_service_apks[i], path)) return true;
+    }
+    for (i = 0; i < g_ndirs; i++) {
+        char *p = mg_sprintf("%s/%s", g_dirs[i], name);
+        bool there = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
+        if (there) return true;
+    }
+    for (i = 0; i < g_nruntime_dirs; i++) {
+        char *p = mg_sprintf("%s/%s", g_runtime_dirs[i], name);
+        bool there = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
+        if (there) return true;
+    }
+    return false;
+}
+
 static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
@@ -1831,6 +1863,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         /* Where this one came from, and nowhere else: an app's library is never handed one of the runtime's, nor the other way round. */
         lib->needed[i] = load_lib(lib->needed_names[i], runtime, NULL);
         if (!lib->needed[i]) mg_warn("ld: %s needs %s, which did not load", lib->name, lib->needed_names[i]);
+        if (!lib->needed[i] && !runtime && !lib->absent && !lib_anywhere(lib->needed_names[i])) lib->absent = lib->needed_names[i];
     }
     steps[4] = mg_time_monotonic_ns();
     build_scope(lib);
@@ -2122,6 +2155,18 @@ void *mg_ld_libc_function(const char *name)
 }
 
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
+
+const char *mg_ld_absent_needed(const mg_lib *lib)
+{
+    const char *absent = NULL;
+    int i;
+    if (!lib || lib->runtime || mg_flag("ld-absent-needed-loads")) return NULL;
+    load_lock();
+    for (i = 0; i < lib->nscope && !absent; i++) absent = lib->scope[i]->absent;
+    if (!lib->nscope) absent = lib->absent;
+    load_unlock();
+    return absent;
+}
 
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi)
 {

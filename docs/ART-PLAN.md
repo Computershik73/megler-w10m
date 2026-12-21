@@ -610,7 +610,143 @@ is left of a profiled app's peak is dex2oat's own DexLayout (its IR of each DEX,
   The flag `trace-aot-memory` says it every 5 s as well. The flags `mmap-zero-committed` and `mmap-shared-copies` undo the
   two layer cuts, to compare.
 
+**Google Play services' class lookups (2026-12-21, branch psslow-art-1221).** The Play Store's log on the HP Elite x3
+(0.1.0.957): 145 "Verification of ... took" warnings in 10 minutes, 244 s in all, the longest 15.8 s for a 3-argument
+delegation, on some 180 threads, and "Unsupported class loader" 15 times. Google Play services run there in a
+`megler.ServiceClassLoader`, which ART knew no more than any loader that is not exactly a PathClassLoader or a
+DexClassLoader: every class their code named was resolved by a call of the loader's `loadClass` in Java -- under its monitor,
+past a ClassNotFoundException of the framework's loader, with its stack trace -- and the verifier waited on those calls.
+On Android the loader of a package's process is a plain PathClassLoader, whose lookups ART makes itself
+(`ClassLinker::FindClassInBaseDexClassLoader`).
+- ART takes `megler.ServiceClassLoader` for a PathClassLoader (patch `svcloader`, `svcpath`: `IsPathOrDexClassLoader` in
+  `class_loader_utils.h`, a class of that name whose superclass is PathClassLoader itself): the class linker's lookups,
+  `VMClassLoader.findLoadedClass` and the class loader context of the DEX files such a loader opens (no more "Unsupported
+  class loader").
+- Its parent under ART is the framework's loader, the system class loader (Megler's framework is not on ART's boot class
+  path), for Google Play services and the WebView too, which had none: ART's walk goes up the parents and then the loader's
+  path list, as `loadClass` did. On Megler's runtime nothing changed (no parent, `findClassNative`).
+- `loadClass` takes no monitor under ART, as Android's takes none. ART calls it now only for a name in none of the chain (to
+  throw), for code that calls it itself (then `findLoadedClass` finds what is there ART's way), and where the app has put a
+  loader of its own above (Facebook Lite's): there, as before, the framework's classes, the APK's, then that loader's.
+- The DEX files such a loader (or one under it: Google Play services' modules in DelegateLastClassLoaders) opens are taken with
+  their oat files as before (patch `svccollisions`, `svcaccept`): Megler compiles them against the framework alone
+  (`compile_gms`, `tools/android9-art-image.sh`), not in the chains they are opened in, and ART took them, not knowing the
+  loader, with no check of duplicate classes; with the chain known, a context that differs from the compile's would have had
+  every class of GmsCore's DEX files checked against the module's, or the module run without its compiled code.
+- Checked under qemu by the test app procs (`FarService`, in ":far", a ServiceClassLoader): a class of its APK nothing named
+  yet is there through `findLoadedClass` (`walk=found`; `none` before), the first lookups of the APK's 100 classes by name
+  took 3.4 ms against 19.9 ms before, and no "Unsupported class loader" in the run (25 lines before). procs, isoproc,
+  crossapp, plugin, webview, natives, hello and jit on ART pass.
+
+**The main thread's sampler under ART (2026-12-21, the same branch).** Megler's own sampler reads the method its interpreter
+writes, which ART never does: under ART it said "outside Java 100%" every 10 s, while the Play Store's main thread left
+frames undrawn for 12 s at a time. ART samples it now (patch `hotsampler`, `MeglerHotStart`/`MeglerHotReport`/
+`MeglerHotInterval`; `mg_artvm_hot_start`, `drivers/mg_java.c` `hot_main`): every 10 ms its state and the top 8 frames of
+its Java stack, by a checkpoint it runs at its next suspend point while it runs Java (as `Thread::RequestSynchronousCheckpoint`
+does, but waited for 100 ms at most, then counted "not answering"), or with its suspend count raised and its stack read by the
+sampler while it does not run Java; the method names copied as each sample is taken, into fixed tables. The lines and the
+flags (`no-hot-art`, `hot-art-ms-<N>`) are in `docs/PERFORMANCE.md`. The test app jit's step hot keeps the main thread 3 s each
+running, blocked on a monitor another thread holds and waiting on an object, and checks the lines name each with about 30%.
+
+**Oat views (2026-12-21, branch psslow-oat-1221).** The Play Store on the HP Elite x3 (0.1.0.957) reached 1045 MB in
+Windows' count while it signed in to Google, and Windows ended it out of sight (1 GB there; 390 MB on a Lumia 650). 186 MB
+of it were "copies of files": ART's oat files, whose segments ElfOatFile maps MAP_PRIVATE | MAP_FIXED over a reservation
+of no access ("dalvik-ElfFile reservation for ...": the app's own oat 37 MB, loaded three times; the boot image's 29; the
+framework's 13; the WebView's 7; the legacy HTTP client's five times), each read in whole and committed, used or not --
+and the reservation itself, an ashmem region mapped PROT_NONE, committed whole as well. On Android those pages are the
+file's. Now (bionic/mg_libc_mem.c, "oat views"):
+
+- At the first segment (offset 0, at the base of a reservation nothing was mapped over yet, made by a runtime library) the
+  file's loadable segments that lie in it as in memory -- from the first, address less the first's equal to the offset,
+  each right after the one before, wholly in the file, none writable: .rodata and .text -- are one view of the file, to
+  the last 64 KB boundary they reach. The reservation is given back and the view mapped in its place at once
+  (NtMapViewOfSection with a base: Windows 10 Mobile 15254 has no placeholders), the rest reserved again at once as a
+  region of its own (host `mg_section_map_over`), while the host's own allocations at the top of what is free -- the app's
+  next mappings and views, which would take the place first -- wait on a lock of the host's; POSIX maps the view over the
+  reservation at once (MAP_FIXED). Where something else took some of the addresses meanwhile (only what the system
+  allocates from the bottom up, where nothing below has room), what was taken is said lost and the oat file fails to load:
+  "another allocation took some of the addresses of ART's reservation". The file is opened to be
+  run and its section is PAGE_EXECUTE_READ (host `mg_section_of_file`); where it may not be run, the view is read-only and
+  ends before .text. Windows charges nothing for such views.
+- The view's pages have no access until a segment is mapped over them; .text, the same file at its offset, only gives its
+  pages their access. What of .text lies past the view (under 64 KB), the .bss, the .dex section with the vdex over it and
+  the dynamic sections are in the rest of the reservation, copies as before, and the rest is no longer committed whole.
+- A page made writable (mprotect) is the file's until written, then a copy of its own (PAGE_WRITECOPY, the host's copy
+  views). Anything else mapped over the view (MAP_FIXED) makes all of it a copy again first, written pages kept.
+  /proc/self/maps lists .rodata as `r--p` and .text as `r-xp` of the oat file; the census says "<oat file> N MB (a view,
+  libart.so, n)"; the memory line says "the app's mappings X MB anonymous and Y MB of files (and ART's compiled code Z MB
+  in N views of its files)"; the first view says "mmap: ART's compiled code is mapped as views of its files, not copies,
+  the first ... KB of <file> at <address> (read and run; ...)".
+- Left copies: the vdex (ART maps it MAP_SHARED | MAP_FIXED at the .dex section, a 4 KB boundary -- 0x66c000 in the
+  framework's odex, 0x51548000 in the boot image's -- where a view can show a file's offset 0 only at a 64 KB one: 10 MB for
+  the boot image, 7 for the framework, little for an app whose DEX stays in its APK; dex2oat aligning .dex to 64 KB would
+  let it be a view too). The boot image's oat at its fixed address takes the same path as an app's (its reservation's base,
+  0x50190000, is on 64 KB: patch `oat64k`). ART writes none of these pages (-Xnorelocate; the .bss is anonymous).
+- Expected for the Play Store's 957 census: of the 186 MB of copies, .rodata and .text of each oat file less its last
+  64 KB become views -- the boot image's 19.6 MB of 29, the framework's 6.3 of 13, the WebView's 5.7 of 7, the legacy HTTP
+  client's about 0.75 of each 1.2, the app's own all of each 37 MB but its vdex (its quickening data: not measured here),
+  .bss and last 64 KB -- some 130 MB less of the process's own, with the reservations' commit; what stays are the vdex
+  copies (17 MB of them the boot image's and the framework's), the .bss and the tails. The flag `oat-copies`: copies, as
+  before.
+
+**Class scopes over one APK share its DEX views (2026-12-21, branch igmem-1221; report #296).** Instagram 458 on 0.1.0.957
+(Alcatel Idol 4S, 32-bit) ended on `std::bad_alloc` with 60 MB of addresses free, the largest stretch 1 MB. Its census said
+"base.apk 392 MB (a view, libart.so, 65)": the app's own /proc/self/maps (its MlockOptimization's warnings, before ":fbns"
+started) names 32 base.apk ranges, 196 MB -- its 32 DEX files, stored in the APK as Google Play delivers them. ART opens
+them in `OatFileBase::Setup` (the vdex holds no DEX) with `ZipEntry::MapDirectlyFromFile` -- read-write, MAP_PRIVATE, made
+read-only once the DexFile is open -- for every OatFile, and every class loader over the APK opens one: the ":fbns" process
+is a class scope (`megler.ServiceClassLoader`, accepted with the odex: patch `svcaccept`) in the same 2 GB, and mapped all
+196 MB again. On Android each process has an address space of its own.
+
+- Now (bionic/mg_libc_mem.c, `cow_again`) such a mapping gets the copy-on-write view of the same file, offset and length
+  there is, while all its pages are mapped, none was made a copy of its own (`cow_written`) and no mapping of it may be
+  written (each earlier DexFile read-only). The view goes with the last mapping; the census and /proc/self/maps say it once.
+  A write before the new mapping is made read-only (ART writes none) would make a copy every sharer sees, said once in the
+  log; `mprotect` with no access to one takes none from the others. The flag `mmap-cow-own-views`: a view each, as before.
+  Expected for #296: 196 MB of addresses back once ":fbns" has started. The test app procs has its DEX stored
+  (`dex-stored`, tools/build-test-app.sh) and checks under ART that its processes' loaders got the view there was.
+- A line `memory: the addresses <when>: ... the app's mappings, the largest: ...` at each other process's start, at the
+  first frame, and when malloc or a mapping first finds no room (and first with no reserve of addresses left).
+- Left: each scope still opens the odex again (Instagram's "dalvik-ElfFile reservation ... 118 MB (2)", 59 MB each): its
+  .bss is the OatFile's own and its code addresses it PC-relative, so two loaders cannot share one. For an app whose DEX is
+  deflated in its APK (APKPure's Instagram 453: 23 DEX files, 174 MB) the DEX lives in the vdex, which ART maps
+  MAP_SHARED | MAP_FIXED into the odex's reservation (the `oatdex` room every P odex has): each scope maps it again, and
+  `cow_again` could not help. Now (next item) an app's odex has no such room.
+
+**An app's vdex a view of its file (2026-12-21, branch igmem-1221).** Every odex Android 9's dex2oat writes keeps a room
+for its vdex after .bss (the .dex section, symbols `oatdex`/`oatdexlastword`), and ART maps the vdex over it
+(`OatFileBase::LoadVdex`, MAP_SHARED | MAP_FIXED, read-only) -- at a page's boundary, where Windows can put no view of the
+file's offset 0: a copy, read in whole and committed, in every class scope. For a DEX the APK keeps deflated the vdex holds
+all of it: Facebook 583's 156-164 MB, Instagram 453's (APKPure) 174 MB, microG's 46 MB. Patch `novdexroom` (with
+`vdexinoatflag`, `vdexinoatset`): dex2oat gives an app's odex no room (the boot image's keeps its own: its oat file sits at
+a fixed address), ART maps the vdex on its own, read-only and shared, anywhere, and the layer makes that a view of the file
+(no commit), one view however many class scopes open the odex (`view_again`). The odex's reservation is smaller by as
+much, so one process takes the same addresses as before, and each scope more takes none for its vdex. Under qemu (hello
+and procs compiled at start, `art-aot-at-start`, trace-live): "mmap((nil), 28672, prot 1, flags 0x1, fd 14) -> ..., a view
+of the file", and in procs' other scopes "the view of the file there was"; with the flag `art-vdex-in-oat`
+(`MeglerDex2oatVdexInOat`, artvm/mg_artvm.c `vdex_room`) the old `mmap(<room>, ..., flags 0x11)`. Needs libdex2oat.so
+rebuilt (tools/android9-art.sh); an odex made before keeps its room until it is compiled again (its stamp is unchanged,
+so an installed app gets the view at its next compile: an update of the app or of the boot image).
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
 lengths and how often they come, and whether the feed still plays after ten minutes.
+
+**ART's threads' stacks committed as they grow (2026-12-21, branch psslow-1221).** Every thread that runs Android code had
+its whole stack committed on Windows (`mg_thread_whole_stack`, host/mg_host_win32.c), so that a frame bigger than a page,
+which Android code makes without probing, never lands beyond the guard page where Windows cannot even deliver the fault.
+ART's threads' stacks are 832 KB (ART's 768 KB for native code beside the thread's own), and the Play Store had some 230 of
+them as it signed in to Google (0.1.0.957): about 190 MB of its 1045 MB in Windows' count, while "by the most each has
+used: 32 KB or less 153, 64 38, 128 2". Now a thread ART makes (its start in libart.so, bionic/mg_pthread.c
+`stack_lazy_kb`) lays its stack out before any Android code runs on it (`mg_thread_stack_lazy`): its top 256 KB committed
+with Windows' own guard page below (a thread that grows a page at a time is given the next by the kernel, as any is), its
+bottom 64 KB committed as a whole stack's is (ART's page at its end lies there, `mg_mem_stack_end` now commits it as a
+guard), and the rest reserved. An access below the top's guard -- ART's compiled code's probe 16 KB below sp, a frame of
+a few pages -- comes to the exception handler, which commits down to it and 64 KB more and puts the guard under that
+(`stack_grow`). A frame that moves sp itself past the guard and that slack still ends the process with no word, as before
+the stacks were committed whole: why engines' threads (Unity's graphics thread had a 300 KB frame), the main thread and
+every other thread keep their stacks whole. Flags `stack-commit-kb-<N>` (64 to 1024 KB at first), `stack-commit-whole`.
+The stacks' census line says how many were laid out so and how often one grew past its guard. Under the Windows suite
+(`mg_stack_tests.c`, `test_lazy_stack`): the layout, a read 100 KB below the guard taken by the handler, 600 KB of 4 KB
+frames down the rest. Not tried on a phone.

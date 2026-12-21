@@ -34,7 +34,13 @@
 // And in a window whose input is taken (Window.takeInputQueue, NativeActivity's): its touches and keys go into the queue
 // native code reads (Window.meglerTakenInput) instead of to the callback and the views, and the queue is made when the
 // window is added and goes when it is removed (Window.meglerAttached, meglerDetached), as ViewRootImpl has it. An app on
-// top of NativeActivity, run by the Java driver since issue #23 (KOReader), reads all its input so.
+// top of NativeActivity, run by the Java driver since issue #23 (KOReader), reads all its input so. The input is put
+// there where the window's input arrives (megler.ViewRoot.dispatchTouch, dispatchKey, dispatchGeneric: ViewRootImpl's
+// input stages), not in this view's dispatchTouchEvent: an event the app itself hands the decor goes to the callback and
+// the views, as Android's DecorView does. Unity 4 and 5 on NativeActivity (ForwardNativeEventsToDalvik) hand every touch
+// its native code read back to getWindow().getDecorView().dispatchTouchEvent; put into the queue again, each came round
+// for ever, and CLARC (com.GoldenTricycle.ClarcPrem) froze after a few steps, its main thread and the engine's passing
+// thousands of touches a second.
 //
 // Everything else is the original's, unchanged.
 package megler;
@@ -375,7 +381,6 @@ public final class DecorView extends FrameLayout {
     // ---- events
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         Window.Callback cb = mWindow.getCallback();
-        if (e.getActionMasked() != MotionEvent.ACTION_OUTSIDE && mWindow.meglerTakenInput(e)) return true;
         if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE || (mCloseOnTouchOutside && e.getActionMasked() == MotionEvent.ACTION_DOWN && outside(e))) {
             if (cb != null && !mWindow.isDestroyed()) cb.dispatchTouchEvent(e);
             return true;
@@ -383,14 +388,13 @@ public final class DecorView extends FrameLayout {
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchTouchEvent(e) : super.dispatchTouchEvent(e);
     }
     private boolean outside(MotionEvent e) { return e.getX() < 0 || e.getY() < 0 || e.getX() >= getWidth() || e.getY() >= getHeight(); }
+    /** The window's own input (megler.ViewRoot), put into the queue of a window whose input is taken: true when it went there. */
+    boolean meglerQueueInput(android.view.InputEvent e) { return mWindow.meglerTakenInput(e); }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (mWindow.meglerTakenInput(e)) return true;
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
-        // (A mouse's and a game controller's events go into a taken input queue too, as Android's ViewRootImpl puts every one.)
-        if (mWindow.meglerTakenInput(e)) return true;
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchGenericMotionEvent(e) : super.dispatchGenericMotionEvent(e);
     }

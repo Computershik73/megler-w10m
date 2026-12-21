@@ -162,6 +162,7 @@ static char *g_app_libraries, *g_app_library_hosts;
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    bool fill_standins;                /* an app of the platform's own: Megler's stand-ins give their names to Android 9's */
     char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
     char **paths;                  /* guest paths of the class path, in order */
@@ -880,6 +881,66 @@ void mg_artvm_detach(void)
     unpin_all(env);
     MG_GFN(u32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
     t_env = NULL;
+}
+
+/*
+ * Where the app's main thread is under ART (tools/android9-art/patch-art.py, "hotsampler"): Megler's own sampler of it
+ * (drivers/mg_java.c, hot_main) reads the method its runtime's interpreter writes, which ART never writes -- under ART it
+ * said "outside Java 100%" every ten seconds, while the Play Store's main thread left frames undrawn for 12 s (0.1.0.957).
+ * A thread of ART's own takes the main thread's state and the top frames of its Java stack every HOT_MS ms (at its next
+ * suspend point while it runs Java, at once while it does not); hot_main says the ten seconds' lines (mg_artvm_hot_say) and
+ * rests it while the app rests (mg_artvm_hot_rest). The flag no-hot-art leaves it off, hot-art-ms-<N> samples every N ms.
+ */
+#define HOT_MS 10
+static struct {
+    mg_addr start, report, interval;   /* libart's MeglerHotStart, MeglerHotReport, MeglerHotInterval, or 0 */
+    u32 ms;                            /* its interval once started, 0 before */
+} HS;
+
+static void hot_ms_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 1 && n <= 1000) *(u32 *)user = (u32)n;
+}
+
+bool mg_artvm_hot_start(void)
+{
+    u32 ms = HOT_MS;
+    if (!A.on || !HS.start || HS.ms) return false;
+    if (mg_flag("no-hot-art")) {
+        mg_info("hot: the main thread is not sampled (the flag no-hot-art)");
+        return false;
+    }
+    mg_flags_each("hot-art-ms-", hot_ms_flag, &ms);
+    if (!MG_GFN(u32 (*)(u32), HS.start)(ms)) return false;
+    HS.ms = ms;
+    mg_info("hot: the main thread is sampled by ART every %u ms: its state and the top 8 frames of its Java stack, taken at its "
+            "next suspend point while it runs Java and at once while it does not; while it waits for a message, every %u ms, "
+            "each sample counting 4; a line every 10 s (the flags no-hot-art, hot-art-ms-<N>)", (unsigned)ms, (unsigned)(ms * 4));
+    return true;
+}
+
+bool mg_artvm_hot_say(void)
+{
+    static char text[3200];            /* (hot_main's alone) */
+    u32 n;
+    char *p, *next;
+    if (!HS.ms || !HS.report || mg_run_over()) return false;
+    n = MG_GFN(u32 (*)(void *, u32), HS.report)(text, (u32)sizeof(text));
+    if (n >= sizeof(text)) n = sizeof(text) - 1;
+    text[n] = 0;
+    for (p = text; p && *p; p = next) {
+        next = strchr(p, '\n');
+        if (next) *next++ = 0;
+        if (*p) mg_info("%s", p);
+    }
+    return true;
+}
+
+void mg_artvm_hot_rest(bool rest)
+{
+    if (!HS.ms || !HS.interval) return;
+    MG_GFN(void (*)(u32), HS.interval)(rest ? 0 : HS.ms);
 }
 
 /* ART's own counts of its collections and the time they took (VMDebug.getRuntimeStat, milliseconds there). */
@@ -2143,6 +2204,20 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
 }
 
 /*
+ * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
+ * Megler's ART): ART maps the vdex on its own, read-only and shared, which the layer makes a view of the file -- no memory
+ * of the app's, one view for every class loader over the APK (bionic/mg_libc_mem.c, view_again) -- where over the odex's
+ * room, at a page's boundary no view can be put at, it was a copy: all of a DEX the APK keeps deflated (Facebook 583's
+ * 156 MB, Instagram 453's 174 MB) in each process. The flag art-vdex-in-oat keeps the room, as before. A libdex2oat.so
+ * without MeglerDex2oatVdexInOat keeps it in any case.
+ */
+static void vdex_room(mg_lib *lib)
+{
+    void *set = mg_ld_sym(lib, "MeglerDex2oatVdexInOat");
+    if (set) MG_GFN(void (*)(i32), (mg_addr)set)(mg_flag("art-vdex-in-oat") ? 1 : 0);
+}
+
+/*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
@@ -2211,7 +2286,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     argv[argc] = NULL;
+    /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
+    mg_mmap_cow_writer(true);
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
     return rc;
@@ -2573,6 +2651,7 @@ stamped:
         result = MEGLER_COMPILE_FAILED;
         goto out;
     }
+    vdex_room(lib);
     /* The context the app's class loader gives its base at run time: its shared libraries ahead of it (absolute, as the
        loader names them: android.test.base, Apache's HTTP client), then Megler's framework, its parent's. Without the
        libraries ART took the code for another context's and ran the app's DEX without it (the test app splits). */
@@ -2936,6 +3015,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     arm = mg_sprintf("%s/oat/arm", dir);
     if (!mg_path_mkdirs(arm)) goto out;
     if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) goto out;
+    vdex_room(lib);
     /* (Megler's framework as the class loader's parent, as for an app's base: GmsCore's classes extend its.) */
     ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
     for (i = 0; i < P.npaths; i++) {
@@ -3106,6 +3186,30 @@ bool mg_artvm_add_path(const char *host_path)
 
 void mg_artvm_app_follows(void) { P.app = true; }
 
+void mg_artvm_fill_standins(void) { P.fill_standins = true; }
+
+/*
+ * For an app of the platform's own (mg_artvm_fill_standins): ART's class path lookups give the name of one of Megler's
+ * generated stand-ins -- an interface with no method, an abstract class with no instance field (core/framework/gen-src) --
+ * to Android 9's whole definition in a later file of the class path (platform-framework*.dex), as Megler's own runtime does
+ * (mg_dvm_fill_empty_interfaces). libart's MeglerFillStandIns (tools/android9-art/patch-art.py, "fillstandinsfind").
+ */
+static void fill_standins_to_art(mg_lib *art)
+{
+    int *fill;
+    if (!P.fill_standins) return;
+    fill = (int *)mg_ld_sym(art, "MeglerFillStandIns");
+    if (fill) {
+        *fill = 1;
+        mg_info("art: an app of the platform's own: Megler's empty stand-ins of the platform's interfaces and classes give their "
+                "names to Android 9's own (IOverlayManager, IConnectivityManager...)");
+    } else {
+        mg_warn("art: an app of the platform's own, and this ART takes Megler's empty stand-ins of the platform's interfaces for "
+                "Android 9's (no MeglerFillStandIns: tools/android9-art/patch-art.py, \"fillstandinsfind\"): its calls through "
+                "them end in NoSuchMethodError");
+    }
+}
+
 /*
  * A shared library of the app's (org.apache.http.legacy, android.test.base): on the app's own class loader, ahead of its
  * APK, as Android's package manager puts it (the framework's megler.AppRunner asks for them: Native.appLibraryPaths), not
@@ -3247,6 +3351,7 @@ static bool create_vm(void)
         return false;
     }
     string_swaps_to_art(art);
+    fill_standins_to_art(art);
     /* The boot class path: Megler's libcore overlay first (its classes win), then libcore's own -- as a jar with its
        resources where the root has one (framework/art/<name>.jar, ICU's and Xalan's resources are read out of it). */
     boot_path = mg_strdup("-Xbootclasspath:");
@@ -3385,6 +3490,10 @@ static bool create_vm(void)
         return false;
     }
     mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
+    HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
+    HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
+    HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
     /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
     if (mg_flag("trace-stacks")) {
         mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
@@ -3425,6 +3534,7 @@ bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs onl
 /* The rest of the layer: never reached where nothing is routed to ART (MG_ART_ROUTE), there for the linker. */
 bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_app_follows(void) { }
+void mg_artvm_fill_standins(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }
@@ -3465,6 +3575,9 @@ void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
 bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+bool mg_artvm_hot_start(void) { return false; }
+bool mg_artvm_hot_say(void) { return false; }
+void mg_artvm_hot_rest(bool rest) { (void)rest; }
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)

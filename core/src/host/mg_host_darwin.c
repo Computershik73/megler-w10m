@@ -250,6 +250,31 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     return v;
 }
 
+/* (A file's section for views at exact addresses: none here -- such mappings stay copies, bionic/mg_libc_mem.c's oat views.) */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    (void)path;
+    (void)exec;
+    return NULL;
+}
+
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    (void)s;
+    (void)offset;
+    (void)size;
+    (void)at;
+    (void)whole;
+    *head = *tail = true;
+    return 0;
+}
+
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    mg_section_unmap(base, size);
+    return mg_mem_reserve_at(base, size) == base ? base : NULL;
+}
+
 /*
  * Whether such views may be run: the entry was made of memory that may be run where the jailbreak lets it
  * (mg_sys_mem_entry), and a view of it then may be too. Asked once of a page's view, and said.
@@ -798,6 +823,21 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 
 bool mg_host_has_fast_cores(void) { return false; }
 bool mg_host_fast_cores_hard(void) { return false; }
+bool mg_host_fast_cores_now(char *why, size_t size)
+{
+    if (why && size) why[0] = 0;
+    return true;
+}
+bool mg_host_power_state(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
+bool mg_host_core_busy(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
 
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {
@@ -1247,6 +1287,9 @@ static void fault_stack_take(void)
 
 /* A thread's stack is all there from the start here (and the first thread's grows wherever it is touched); its faults get a stack of their own. */
 void mg_thread_whole_stack(void) { fault_stack_take(); }
+/* (Linux and Darwin commit a stack's pages as they are touched: nothing to lay out.) */
+void mg_thread_stack_lazy(size_t top) { (void)top; }
+void mg_thread_stacks_lazy(u32 *laid, u32 *grown) { *laid = *grown = 0; }
 
 /* Nothing of the host's own goes by a thread's stack limits here. */
 void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)

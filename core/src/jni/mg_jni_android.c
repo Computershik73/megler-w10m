@@ -229,6 +229,192 @@ static void locale_toString(mg_jcall *c)
     snprintf(text, sizeof(text), "%s%s%s", language, region[0] ? "_" : "", region);
     c->ret.l = mg_jni_new_string(text);
 }
+/*
+ * The locales of the configuration (Configuration.getLocales, Android 7's LocaleList): the phone's, alone, as the Locale
+ * getDefault gives. Unity 6 asks for them as it starts; with null it had no language list of the phone's (Our Empire Remake,
+ * report #298).
+ */
+static mg_jobj *g_locale_list;
+static void config_getLocales(mg_jcall *c) { c->ret.l = g_locale_list; }
+static void localelist_size(mg_jcall *c) { c->ret.i = 1; }
+static void localelist_isEmpty(mg_jcall *c) { c->ret.z = 0; }
+static void localelist_get(mg_jcall *c) { c->ret.l = c->args[0].i == 0 ? g_locale : NULL; }
+static void localelist_toLanguageTags(mg_jcall *c)
+{
+    char language[8], region[8], text[20];
+    mg_locale_parts(language, sizeof(language), region, sizeof(region));
+    snprintf(text, sizeof(text), "%s%s%s", language, region[0] ? "-" : "", region);
+    c->ret.l = mg_jni_new_string(text);
+}
+
+/*
+ * The system's certificate authorities, as a TrustManagerFactory's X509TrustManager gives them (getAcceptedIssuers, each
+ * one's getEncoded): Unity's TLS (UnityWebRequest, UnityTls) verifies a server's chain against these and nothing else. They
+ * are Android's own, /system/etc/security/cacerts, a PEM file each. Without them every HTTPS request of a game in the Unity
+ * driver failed ("Curl error 60: Cert verify failed ... UnityTls error code: 7"): Our Empire Remake fetched its texts from
+ * drive.google.com so and showed none (report #298); QB asked too (#282).
+ */
+typedef struct ca_cert { u32 len; u8 der[4]; } ca_cert;      /* der: len bytes, made as long as it needs */
+static mg_lock g_ca_lock = MG_LOCK_INIT;
+static ca_cert **g_cas;
+static int g_ncas = -1;
+static mg_jobj *g_trust_factory, *g_trust_manager;
+static char *g_android_root;
+
+void mg_jni_android_set_root(const char *root)
+{
+    free(g_android_root);
+    g_android_root = root && root[0] ? mg_strdup(root) : NULL;
+}
+
+static int b64_value(int ch)
+{
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+    if (ch == '+') return 62;
+    if (ch == '/') return 63;
+    return -1;
+}
+
+/* The first certificate of a PEM text, DER; NULL when it has none. */
+static ca_cert *pem_certificate(const char *text, size_t size)
+{
+    static const char begin[] = "-----BEGIN CERTIFICATE-----", end[] = "-----END CERTIFICATE-----";
+    const char *p = NULL, *e = NULL, *q;
+    size_t i;
+    ca_cert *c;
+    u32 bits = 0, n = 0;
+    int have = 0;
+    for (i = 0; i + sizeof(begin) - 1 <= size && !p; i++)
+        if (!memcmp(text + i, begin, sizeof(begin) - 1)) p = text + i + sizeof(begin) - 1;
+    if (!p) return NULL;
+    for (q = p; q + sizeof(end) - 1 <= text + size && !e; q++)
+        if (!memcmp(q, end, sizeof(end) - 1)) e = q;
+    if (!e) return NULL;
+    c = (ca_cert *)malloc(sizeof(*c) + (size_t)(e - p) * 3 / 4 + 4);
+    if (!c) return NULL;
+    for (q = p; q < e; q++) {
+        int v = b64_value((unsigned char)*q);
+        if (*q == '=') break;
+        if (v < 0) continue;
+        bits = (bits << 6) | (u32)v;
+        have += 6;
+        if (have >= 8) {
+            have -= 8;
+            c->der[n++] = (u8)(bits >> have);
+        }
+    }
+    c->len = n;
+    if (n < 16 || c->der[0] != 0x30) {
+        free(c);
+        return NULL;
+    }
+    return c;
+}
+
+u8 *mg_jni_pem_certificate(const char *text, size_t size, u32 *len)
+{
+    ca_cert *c = pem_certificate(text, size);
+    u8 *der = c ? (u8 *)malloc(c->len ? c->len : 1) : NULL;
+    *len = 0;
+    if (der) {
+        memcpy(der, c->der, c->len);
+        *len = c->len;
+    }
+    free(c);
+    return der;
+}
+
+typedef struct ca_scan { const char *dir; ca_cert **v; int n, cap; } ca_scan;
+static void MG_HOSTCB ca_file(const char *name, bool is_dir, void *user)
+{
+    ca_scan *s = (ca_scan *)user;
+    char *path;
+    u8 *text;
+    size_t size = 0;
+    ca_cert *c;
+    if (is_dir || name[0] == '.') return;
+    path = mg_sprintf("%s/%s", s->dir, name);
+    text = mg_file_read_all(path, &size);
+    free(path);
+    c = text ? pem_certificate((const char *)text, size) : NULL;
+    free(text);
+    if (!c) return;
+    if (s->n == s->cap) {
+        ca_cert **v = (ca_cert **)realloc(s->v, sizeof(*v) * (size_t)(s->cap ? s->cap * 2 : 64));
+        if (!v) {
+            free(c);
+            return;
+        }
+        s->v = v;
+        s->cap = s->cap ? s->cap * 2 : 64;
+    }
+    s->v[s->n++] = c;
+}
+
+/*
+ * Read once, at the first asking: the folder's certificates; none where the Android root has no such folder. A native engine's
+ * app has no /system mounted (only the Java runtimes mount it): the folder is then the Android root's the run was given
+ * (megler_run_config.android_root, else the package's `android`, as the Java driver finds it).
+ */
+static void ca_load(void)
+{
+    mg_lock_acquire(&g_ca_lock);
+    if (g_ncas < 0) {
+        ca_scan s;
+        char *dir = mg_fs_host_path("/system/etc/security/cacerts");
+        mg_stat st;
+        memset(&s, 0, sizeof(s));
+        if (!dir || !mg_path_stat(dir, &st, NULL)) {
+            free(dir);
+            dir = g_android_root ? mg_sprintf("%s/etc/security/cacerts", g_android_root)
+                                 : megler_package_dir() ? mg_sprintf("%s/android/etc/security/cacerts", megler_package_dir()) : NULL;
+        }
+        s.dir = dir;
+        if (dir) mg_path_list(dir, ca_file, &s, NULL);
+        g_cas = s.v;
+        g_ncas = s.n;
+        mg_info("tls: the system's certificate authorities for native code's TrustManagerFactory: %d, from %s", s.n, dir ? dir : "nowhere");
+        free(dir);
+    }
+    mg_lock_release(&g_ca_lock);
+}
+
+static void tmf_getDefaultAlgorithm(mg_jcall *c) { c->ret.l = mg_jni_new_string("PKIX"); }
+static void tmf_getInstance(mg_jcall *c) { c->ret.l = g_trust_factory; }
+static void tmf_getTrustManagers(mg_jcall *c)
+{
+    mg_jobj *a = mg_jni_new_object_array("javax/net/ssl/TrustManager", 1);
+    a->u.oarr.v[0] = mg_jni_ref(g_trust_manager);
+    c->ret.l = a;
+}
+static void tm_getAcceptedIssuers(mg_jcall *c)
+{
+    mg_jobj *a;
+    int i;
+    ca_load();
+    a = mg_jni_new_object_array("java/security/cert/X509Certificate", (u32)g_ncas);
+    for (i = 0; i < g_ncas; i++) {
+        mg_jobj *cert = mg_jni_new_object("java/security/cert/X509Certificate");
+        cert->native = g_cas[i];
+        a->u.oarr.v[i] = cert;
+    }
+    c->ret.l = a;
+}
+static void cert_getEncoded(mg_jcall *c)
+{
+    const ca_cert *cert = c->self ? (const ca_cert *)c->self->native : NULL;
+    mg_jobj *b;
+    if (!cert) {
+        c->ret.l = NULL;
+        return;
+    }
+    b = mg_jni_new_prim_array('B', cert->len);
+    memcpy(b->u.arr.data, cert->der, cert->len);
+    c->ret.l = b;
+}
+
 static void window_getDecorView(mg_jcall *c) { c->ret.l = permanent(mg_jni_new_object("android/view/View")); }
 static void wm_getDefaultDisplay(mg_jcall *c) { c->ret.l = g_display; }
 static void display_getWidth(mg_jcall *c) { c->ret.i = g_width; }
@@ -530,6 +716,20 @@ static const mg_jhle g_android[] = {
     { "java/util/Locale", "getLanguage", NULL, locale_getLanguage },
     { "java/util/Locale", "getCountry", NULL, locale_getCountry },
     { "java/util/Locale", "toString", NULL, locale_toString },
+    { "android/content/res/Configuration", "getLocales", NULL, config_getLocales },
+    { "android/os/LocaleList", "getDefault", NULL, config_getLocales },
+    { "android/os/LocaleList", "getAdjustedDefault", NULL, config_getLocales },
+    { "android/os/LocaleList", "size", NULL, localelist_size },
+    { "android/os/LocaleList", "isEmpty", NULL, localelist_isEmpty },
+    { "android/os/LocaleList", "get", NULL, localelist_get },
+    { "android/os/LocaleList", "toLanguageTags", NULL, localelist_toLanguageTags },
+    { "javax/net/ssl/TrustManagerFactory", "getDefaultAlgorithm", NULL, tmf_getDefaultAlgorithm },
+    { "javax/net/ssl/TrustManagerFactory", "getInstance", NULL, tmf_getInstance },
+    { "javax/net/ssl/TrustManagerFactory", "init", NULL, ret_void },
+    { "javax/net/ssl/TrustManagerFactory", "getTrustManagers", NULL, tmf_getTrustManagers },
+    { "javax/net/ssl/X509TrustManager", "getAcceptedIssuers", NULL, tm_getAcceptedIssuers },
+    { "java/security/cert/X509Certificate", "getEncoded", NULL, cert_getEncoded },
+    { "java/security/cert/Certificate", "getEncoded", NULL, cert_getEncoded },
     { "android/view/Window", "getDecorView", NULL, window_getDecorView },
     { "android/view/Window", "addFlags", NULL, ret_void },
     { "android/view/Window", "clearFlags", NULL, ret_void },
@@ -753,6 +953,32 @@ static void android_constants(void)
         { "android/view/InputDevice", "SOURCE_CLASS_JOYSTICK", 16 },
         { "android/view/InputDevice", "SOURCE_CLASS_BUTTON", 1 },
         { "android/view/InputDevice", "SOURCE_CLASS_POINTER", 2 },
+        /*
+         * A touch's flags (getFlags, which says none of them here): Unity 2021.3's engine reads FLAG_WINDOW_IS_OBSCURED at a
+         * game's first touch to drop the touches of a window something covers ("Filter Touches When Obscured"). Read as zero,
+         * no touch reached QB (de.goebel.QBpaid, Unity 2021.3.39f1, the Unity driver): the game was drawn and every tap went
+         * nowhere (report #282).
+         */
+        { "android/view/MotionEvent", "FLAG_WINDOW_IS_OBSCURED", 1 },
+        { "android/view/MotionEvent", "FLAG_WINDOW_IS_PARTIALLY_OBSCURED", 2 },
+        { "android/view/MotionEvent", "FLAG_CANCELED", 32 },
+        { "android/view/MotionEvent", "EDGE_TOP", 1 },
+        { "android/view/MotionEvent", "EDGE_BOTTOM", 2 },
+        { "android/view/MotionEvent", "EDGE_LEFT", 4 },
+        { "android/view/MotionEvent", "EDGE_RIGHT", 8 },
+        /* And the keys a game asks for by name (QB reads these five once it has started; zero is KEYCODE_UNKNOWN). */
+        { "android/view/KeyEvent", "KEYCODE_BACK", 4 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_UP", 24 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_DOWN", 25 },
+        { "android/view/KeyEvent", "KEYCODE_CAMERA", 27 },
+        { "android/view/KeyEvent", "KEYCODE_ENTER", 66 },
+        { "android/view/KeyEvent", "KEYCODE_DEL", 67 },
+        { "android/view/KeyEvent", "KEYCODE_MENU", 82 },
+        { "android/view/KeyEvent", "KEYCODE_SEARCH", 84 },
+        { "android/view/KeyEvent", "KEYCODE_ESCAPE", 111 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_MUTE", 164 },
+        { "android/view/KeyEvent", "KEYCODE_ZOOM_IN", 168 },
+        { "android/view/KeyEvent", "KEYCODE_ZOOM_OUT", 169 },
     };
     mg_jvalue v;
     size_t i;
@@ -802,6 +1028,13 @@ mg_jobj *mg_jni_android_setup(const char *activity_class, const char *package, c
     g_window = permanent(mg_jni_new_object("android/view/Window"));
     g_display = permanent(mg_jni_new_object("android/view/Display"));
     g_locale = permanent(mg_jni_new_object("java/util/Locale"));
+    g_locale_list = permanent(mg_jni_new_object("android/os/LocaleList"));
+    mg_jni_class("javax/net/ssl/TrustManager", "java/lang/Object");
+    mg_jni_class("javax/net/ssl/X509TrustManager", "javax/net/ssl/TrustManager");
+    mg_jni_class("java/security/cert/Certificate", "java/lang/Object");
+    mg_jni_class("java/security/cert/X509Certificate", "java/security/cert/Certificate");
+    g_trust_factory = permanent(mg_jni_new_object("javax/net/ssl/TrustManagerFactory"));
+    g_trust_manager = permanent(mg_jni_new_object("javax/net/ssl/X509TrustManager"));
     g_app_info = permanent(mg_jni_new_object("android/content/pm/ApplicationInfo"));
     g_activity = permanent(mg_jni_new_object(activity_class ? activity_class : "android/app/NativeActivity"));
 

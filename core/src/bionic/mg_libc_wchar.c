@@ -216,6 +216,15 @@ static size_t g_wcslcpy(gwc *d, const gwc *s, size_t cap)
     }
     return n;
 }
+/* wcslcat, bionic's (BSD's): s after d in a buffer of cap wide characters, cut to fit with its end; the length it tried to
+   make. It was not there: ibisPaint's libibispaint.so imports it. */
+static size_t g_wcslcat(gwc *d, const gwc *s, size_t cap)
+{
+    size_t have = 0, n = g_wcslen(s);
+    while (have < cap && d[have]) have++;
+    if (have == cap) return cap + n;
+    return have + g_wcslcpy(d + have, s, cap - have);
+}
 
 /* ---------------------------------------------------------- conversions */
 
@@ -556,7 +565,7 @@ const mg_sym mg_tab_wchar[] = {
     W("wcsncat", g_wcsncat), W("wcscmp", g_wcscmp), W("wcsncmp", g_wcsncmp), W("wcschr", g_wcschr), W("wcsrchr", g_wcsrchr),
     W("wcsstr", g_wcsstr), W("wcsspn", g_wcsspn), W("wcscspn", g_wcscspn), W("wcspbrk", g_wcspbrk), W("wcstok", g_wcstok),
     W("wcsdup", g_wcsdup), W("wmemcpy", g_wmemcpy), W("wmemmove", g_wmemmove), W("wmemset", g_wmemset), W("wmemcmp", g_wmemcmp),
-    W("wmemchr", g_wmemchr), W("wcscoll", g_wcscmp), W("wcsxfrm", g_wcsxfrm), W("wcslcpy", g_wcslcpy),
+    W("wmemchr", g_wmemchr), W("wcscoll", g_wcscmp), W("wcsxfrm", g_wcsxfrm), W("wcslcpy", g_wcslcpy), W("wcslcat", g_wcslcat),
     W("wcscasecmp", g_wcscasecmp), W("wcsncasecmp", g_wcsncasecmp),
     W("mbrtowc", g_mbrtowc), W("mbtowc", g_mbtowc), W("mbrlen", g_mbrlen), W("mblen", g_mblen), W("mbsinit", g_mbsinit),
     W("wcrtomb", g_wcrtomb), W("wctomb", g_wctomb), W("mbsnrtowcs", g_mbsnrtowcs), W("mbsrtowcs", g_mbsrtowcs),

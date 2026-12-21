@@ -113,6 +113,7 @@
 #include "../include/megler.h"
 #include "../src/apk/mg_apk.h"
 #include "../src/appx/mg_appx.h"
+#include "../src/artvm/mg_artvm.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/drivers/mg_driver.h"
 #include "../src/drivers/mg_java.h"
@@ -3998,6 +3999,12 @@ static void natives_windows(const int tap_at[2])
         snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
         snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
         CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+        /* The view's Surface, the child's and the view's control read back from a parcel (an AIDL call's, as Firefox hands its
+           GPU process its surface, reports #196 #267): windows of the same view's surface. */
+        snprintf(text, sizeof(text), "I/NativesWindow: parcel-window %dx%d own=%dx%d child=%dx%d control=%dx%d valid=true", lock[2], lock[3], lock[2], lock[3],
+                 lock[2], lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: parcel-window %dx%d own=32x16 child=32x16 control=32x16 valid=true", lock[2], lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
         /* The window's dataspace, set and read back through the functions Facebook's AV1 decoder looks up. */
         CHECK(find_line("I/NativesWindow: dataspace set=0 got=0x10c10000", 0) >= 0);
         /* A Surface on a control of no parent that is put under the view's afterwards (Facebook's full-screen video): the
@@ -4196,7 +4203,10 @@ static void natives_stack(const int tap_at[2])
  * ended at its start, issue #23). The callbacks in the framework's order; the window, the whole of the activity's, in RGB 565 as
  * NativeActivity's is, painted green by the library and all of the window that is seen; a tap in it read from the input queue
  * on the library's thread, in the window's coordinates; and Back, which the library leaves unhandled, gone on to the activity,
- * which finishes.
+ * which finishes. Each touch the library reads it hands back to Glue's Java, which gives it to the window's decor view, as
+ * Unity 4 and 5 on NativeActivity do (forwardMotionEventToDalvik): it reaches the activity's onTouchEvent and the library
+ * reads it once. (The decor put it into the input queue again before, and each touch came round for ever: CLARC,
+ * com.GoldenTricycle.ClarcPrem, froze after a few steps.)
  */
 static void natives_activity(const int tap_at[2])
 {
@@ -4235,6 +4245,18 @@ static void natives_activity(const int tap_at[2])
     CHECK(wait_line(text, 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
     CHECK(wait_line(text, 0, 30) >= 0);
+    /* Handed back to the decor: the activity's onTouchEvent has it, and the library read each of the two once. */
+    snprintf(text, sizeof(text), "I/NativesActivity: Java onTouchEvent down at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    snprintf(text, sizeof(text), "I/NativesActivity: Java onTouchEvent up at %d,%d", x, y);
+    CHECK(wait_line(text, 0, 30) >= 0);
+    mg_sleep_ns(1000000000ull);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch down at %d,%d", x, y);
+    say("  the library read the touch down %d time(s), the activity's onTouchEvent had it %d time(s)", count_lines(text),
+        count_lines("I/NativesActivity: Java onTouchEvent down at "));
+    CHECK(count_lines(text) == 1);
+    snprintf(text, sizeof(text), "I/NativesActivity: touch up at %d,%d", x, y);
+    CHECK(count_lines(text) == 1);
     /* And off the middle, where a turned or mirrored axis would show (Minecraft's touches on a Lumia 950 XL in landscape did not
        land where the finger was): AMotionEvent_getX and _getY are the window's pixels the shell gave, as Android's. */
     x = g_screen_w / 4 + 3;
@@ -4442,7 +4464,7 @@ static int run_splits(void)
 static int run_isolated(void)
 {
     static const char *const steps[] = { "base-loader", "split-loader", "base-class", "activity-context", "split-context", "uses-split",
-                                         "no-such-split", "package-info", "replace-loader" };
+                                         "no-such-split", "package-info", "split-drawable", "replace-loader" };
     int at = -1, i;
     char want[160];
     expect_line("I/IsolatedTest: onCreate", &at, 120);
@@ -5708,7 +5730,7 @@ static int run_data(void)
                                             the APK as a descriptor whose number is taken from its ParcelFileDescriptor. And the app's task as
                                             ActivityManager describes it. And registerReceiver's other forms through a ContextWrapper. And a
                                             ViewGroup made without its constructor calling an overridable setWillNotDraw. And an EditText's
-                                            cursor and selection handles. And ParcelFileDescriptor's dup, detachFd and adoptFd, and one
+                                            cursor and selection handles. And ParcelFileDescriptor's dup, detachFd and adoptFd, its pipe and socket pair, and one
                                             through a Parcel (writeToParcel and CREATOR), as an AIDL stub passes it. And a theme
                                             attribute that names itself. And MessageQueue.next(), and the app's storage statistics. And a
                                             broadcast that names its receiver, which reaches that receiver alone. And a service stopped from
@@ -5719,8 +5741,8 @@ static int run_data(void)
                                             custom action, as PlaybackStateCompat makes it, and a RemoteUserInfo, as AndroidX Media
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
-                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "pfd-pipe",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -5840,6 +5862,13 @@ static int run_data(void)
                                          /* And a <drawable class="..."> is the class's drawable inflated by its own inflate with
                                             the element's attributes, as Android's DrawableInflater makes it. */
                                          "drawable-class",
+                                         /* And PhoneAccount.builder() and toBuilder() give builders that keep what is set (Teams'
+                                            start, reports #238 #239). */
+                                         "phone-account",
+                                         /* And libcore has Android 11's Os.memfd_create (Chrome Canary, report #214). */
+                                         "memfd",
+                                         /* And Android 13's SystemCleaner and java.lang.ref.Cleaner (OpenBubbles, report #218). */
+                                         "system-cleaner",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",
@@ -6192,7 +6221,15 @@ static int run_data(void)
                                          /* And ParcelFileDescriptor.fromSocket's descriptor (Facebook Lite's early socket). */
                                          "pfd-from-socket",
                                          /* And the device media's sound is routed to, the loudspeaker (Spotify 9.2's player). */
-                                         "audio-route-devices" };
+                                         "audio-route-devices",
+                                         /* And KeyguardManager's lock, which changes nothing (iVMS-4500's live view, report #226). */
+                                         "keyguard-lock",
+                                         /* And YuvImage's JPEG of a part of an NV21 picture (Rostelecom's face check, report #234). */
+                                         "yuv-jpeg",
+                                         /* And a view told onRtlPropertiesChanged before its first measure (Compose's focus owner, report #199). */
+                                         "rtl-properties",
+                                         /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
+                                         "permission-definers" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
@@ -6241,6 +6278,10 @@ static int run_data(void)
     CHECK(count_lines("-> Windows' sign-in options (ms-settings:signinoptions)") >= 3);
     CHECK(find_line("cmp=com.android.settings/.password.SetNewPasswordActivity } -> Windows' sign-in options", 0) >= 0);
     CHECK(find_line("java: the app opens ms-settings:signinoptions", 0) >= 0);
+    /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Windows' storage
+       settings, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278). */
+    CHECK(find_line("-> Windows' storage settings (ms-settings:storagesense)", 0) >= 0);
+    CHECK(find_line("java: the app opens ms-settings:storagesense", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /*
@@ -6407,6 +6448,10 @@ static int run_data(void)
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
        loader's after, with the APK's Twin). */
     CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+    /* A binder of another process throwing: the app's own kind of exception logged there and the call false with an empty reply,
+       an IllegalStateException on to the caller, as Binder.execTransact has them (WeChat, reports #200 and #202). */
+    CHECK(wait_line("I/DataTest: process-exception unknown=false/0 known=java.lang.IllegalStateException: elsewhere refuses", 0, 30) >= 0);
+    CHECK(find_line("W/Binder: *** Uncaught remote exception!", 0) >= 0);
     CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
     /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */
@@ -6877,7 +6922,7 @@ static int run_jit(void)
 {
     static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
                                          "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
-                                         "speed", "swap", "bench" };
+                                         "speed", "swap", "hot", "bench" };
     int at = -1, i, tries;
     char text[240];
     expect_line("I/JitTest: onCreate", &at, 120);
@@ -6908,6 +6953,44 @@ static int run_jit(void)
         snprintf(text, sizeof(text), "I/JitTest: build: %s %d ", model, sdk >= 16 ? sdk : 34);
         CHECK(find_line(text, 0) >= 0);
         if (find_line(text, 0) < 0) say("  (expected \"%s\")", text);
+    }
+    if (mg_artvm_routed()) {
+        /*
+         * The step hot: the main thread about 3 s each running in Hot.spin, blocked entering the monitor of a Hot$Gate the
+         * thread hot-holder holds, in Hot.blocked, and waiting on a Hot$Bell in Hot.waits -- each found by ART's sampler of the
+         * main thread (patch-art.py "hotsampler"; artvm/mg_artvm.c, mg_artvm_hot_start) in its lines' places for a share of
+         * their samples that comes, over all the lines, to half a second's worth or more of the 300 its 10 ms make in 3 s; and
+         * Megler's own sampler's line, which under ART said "outside Java 100%", not said.
+         */
+        static const char *const places[] = {
+            "% runnable in megler.test.jit.Hot.spin from megler.test.jit.Hot.run",
+            "% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate from megler.test.jit.Hot.run, held by thread ",
+            "% waiting in java.lang.Object.wait on a megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits",
+        };
+        double seen[MG_COUNT(places)] = { 0 };
+        bool holder = false;
+        int k, lines = 0;
+        CHECK(find_line("hot: the main thread is sampled by ART every ", 0) >= 0);
+        CHECK(find_line("hot: the main thread, ", 0) < 0);
+        for (i = 0; i < g_nlines; i++) {
+            const char *l = g_lines[i], *p = strstr(l, "hot: the main thread (ART), ");
+            unsigned n;
+            if (!p || !strstr(p, ", where it was:") || sscanf(p, "hot: the main thread (ART), %u samples", &n) != 1) continue;
+            lines++;
+            for (k = 0; k < (int)MG_COUNT(places); k++) {
+                const char *q = strstr(p, places[k]), *d;
+                unsigned share = 0, mul = 1;
+                if (!q) continue;
+                for (d = q; d > p && d[-1] >= '0' && d[-1] <= '9'; d--, mul *= 10) share += (unsigned)(d[-1] - '0') * mul;
+                seen[k] += (double)n * share / 100.0;
+                if (k == 1 && strstr(q, "\"hot-holder\"")) holder = true;
+            }
+        }
+        say("  ART's sampler of the main thread: %d lines of places; about %.0f samples running in Hot.spin, %.0f blocked in "
+            "Hot.blocked%s, %.0f waiting in Hot.waits", lines, seen[0], seen[1], holder ? " (held by hot-holder)" : "", seen[2]);
+        for (k = 0; k < (int)MG_COUNT(places); k++) CHECK(seen[k] >= 50.0);
+        CHECK(holder);
+        if (g_failed) for (i = 0; i < g_nlines; i++) if (strstr(g_lines[i], "hot: the main thread")) say("  %s", g_lines[i]);
     }
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
@@ -7339,7 +7422,13 @@ static int run_camera(void)
         expect_line("I/CameraTest: denied ok", &at, 120);
         CHECK(find_line("camera: camera 0 could not be opened: the user or the system refused Megler the camera: the stand-in refuses", 0) >= 0);
         CHECK(find_line("I/CameraTest: open refused java.lang.RuntimeException: Fail to connect to camera service cameras=2", 0) >= 0);
-        expect_line("I/CameraTest: done ok=1 failed=0", &at, 60);
+        /* Enumerated again and again (as a page's navigator.mediaDevices through Chromium): refused at once, Windows asked once a camera. */
+        expect_line("I/CameraTest: denied-again ok", &at, 120);
+        CHECK(find_line("camera: camera 0 refused at once, as Android refuses an app without the camera permission", 0) >= 0);
+        mg_camera_standin_counts_get(&k);
+        CHECK(k.asked == 2);
+        if (k.asked != 2) mg_info("test: the stand-in was asked to open a camera %d times, not 2", k.asked);
+        expect_line("I/CameraTest: done ok=2 failed=0", &at, 60);
         back_and_end("I/CameraTest: onDestroy", &at);
         say_app_lines("/CameraTest: ");
         return g_failed;
@@ -7813,6 +7902,22 @@ static int run_procs(void)
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
     CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
+    /*
+     * Under ART, the loader of the app's other process (megler.ServiceClassLoader, as Google Play services' is where an app
+     * hosts them) is one ART walks itself, a PathClassLoader's way (tools/android9-art/patch-art.py, "svcloader"): a class of
+     * the APK nothing named yet is there through findLoadedClass, and the APK's 100 classes looked up by name are found -- none
+     * through a call of the loader's loadClass in Java past the framework's ClassNotFoundException, the Play Store's verifier
+     * waiting seconds on them (0.1.0.957). (And ART never says "Unsupported class loader" for such a loader: at the end.)
+     */
+    {
+        const int k = wait_line("I/ProcsTest: far-service lookups loader=", 0, 120);
+        CHECK(k >= 0);
+        if (k >= 0) say("  FarService's %s", strstr(line_at(k), "lookups "));
+        if (k >= 0 && mg_artvm_routed()) {
+            snprintf(line, sizeof(line), "I/ProcsTest: far-service lookups loader=%s walk=found found=100 us=", far ? "PathClassLoader" : "ServiceClassLoader");
+            CHECK(strstr(line_at(k), line) != NULL);
+        }
+    }
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
     procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
@@ -7926,6 +8031,23 @@ static int run_procs(void)
     CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
     CHECK(count_lines("I/ProcsTest: application made in ") == 5);
+    /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
+       context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
+    if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
+    /*
+     * The addresses said as each other process started (bionic/mg_libc_mem.c, mg_mmap_census_line); and under ART the APK's
+     * DEX, stored (the app's file dex-stored, as Google Play's apps have it), mapped by each process's loader, is the one
+     * copy-on-write view (cow_again): Instagram's ":fbns" mapped its 196 MB of DEX a second time (issue #296).
+     */
+    {
+        const int k = find_line("memory: the addresses as process ", 0);
+        CHECK(k >= 0);
+        if (k >= 0) say("  %.200s", strstr(line_at(k), "memory: "));
+        if (mg_artvm_routed()) {
+            CHECK(mg_mmap_cow_again() >= 1);
+            say("  the APK's DEX mapped again by another process's loader, given the view there was: %u time(s)", (unsigned)mg_mmap_cow_again());
+        }
+    }
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);
@@ -8103,6 +8225,11 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /* The next one's message on the main thread throws: that process ends alone, as on Android its own main thread's would
+       end it (exteraGram's ":widgets", report #240), its client hears so, and the app goes on. */
+    CHECK(wait_line("code on the main thread ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", 0, 60) >= 0);
+    CHECK(wait_line("ends: its thread main ended with an uncaught exception", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-thrower disconnected", 0, 60) >= 0);
     /*
      * A thread of the next one's native code runs an undefined instruction, as Chromium's IMMEDIATE_CRASH ends a WebView
      * renderer out of memory, and one of the next's calls abort(): each process ends alone, as the kernel's signal ends it on
@@ -8131,7 +8258,7 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-six end: "1" and "0", which held all that, "0" again, the chain's, the thrower and the two crashers, which held nothing.) */
+        /* (Twenty-seven end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the two crashers, which held nothing.) */
         for (k = 0; k < 32 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;

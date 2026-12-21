@@ -1496,6 +1496,14 @@ public final class ViewRoot implements ViewParent {
     }
 
     // ---- input
+    /*
+     * A window whose input native code took (Window.takeInputQueue, NativeActivity's) has the window's touches, keys and
+     * other events put into its queue here, where they arrive, as ViewRootImpl's native input stages put them -- a key
+     * before the views' pre-IME pass, the rest before the views. An event the app hands its views itself
+     * (getDecorView().dispatchTouchEvent) goes to them, not into the queue: Unity on NativeActivity hands back so every
+     * touch its native code read (megler.DecorView says more).
+     */
+    private boolean queueInput(android.view.InputEvent e) { return mView instanceof DecorView && ((DecorView) mView).meglerQueueInput(e); }
     /** A touch in screen coordinates, to the window it is for. */
     public static boolean dispatchTouch(MotionEvent e) {
         int am = e.getActionMasked();
@@ -1528,7 +1536,7 @@ public final class ViewRoot implements ViewParent {
         if (r == null) return false;
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
-        boolean h = r.mView.dispatchTouchEvent(l);
+        boolean h = r.queueInput(l) || r.mView.dispatchTouchEvent(l);
         if (touchLog() && am != MotionEvent.ACTION_MOVE)
             android.util.Log.d("Touch", MotionEvent.actionToString(am) + " " + l.getX() + "," + l.getY() + " -> window " + r.mView.getClass().getName() + " at " + r.mX + "," + r.mY + " " + r.mW + "x" + r.mH + ": " + (h ? "handled" : "not handled") + ", under it " + deepest(r.mView, l.getX(), l.getY()));
         if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) sTouchTarget = null;
@@ -1538,6 +1546,7 @@ public final class ViewRoot implements ViewParent {
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (!r.focusable() || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
+            if (r.queueInput(e)) return true;
             if (r.mView.dispatchKeyEventPreIme(e)) return true;
             return r.mView.dispatchKeyEvent(e);
         }
@@ -1562,7 +1571,7 @@ public final class ViewRoot implements ViewParent {
             } else if (!r.focusable()) continue;
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
-            return r.mView.dispatchGenericMotionEvent(l);
+            return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
         }
         return false;
     }

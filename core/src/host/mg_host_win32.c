@@ -282,9 +282,37 @@ void *mg_mem_reserve(size_t size)
 
 void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_RESERVE, PAGE_READWRITE) : NULL; }
 
-void *mg_mem_reserve_high(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE); }
+/*
+ * Places given back and taken again at once (mg_section_map_over, mg_section_unmap_reserve: an oat view put where its
+ * reservation was, bionic/mg_libc_mem.c): Windows 10 Mobile has no placeholders, so for a moment the addresses are free, and
+ * what the host itself puts at the top of what is free -- the app's mappings and views (MEM_TOP_DOWN), a reserve at the top
+ * of the largest stretch -- would take them first, the place given back being just there. Those wait for the moment
+ * (shared); the place is taken with the lock held alone. What the system or another library allocates goes from the bottom
+ * up, and takes such a place only where nothing below has room.
+ */
+static SRWLOCK g_place_lock = SRWLOCK_INIT;
+
+void *mg_mem_reserve_high(size_t size)
+{
+    void *p;
+    AcquireSRWLockShared(&g_place_lock);
+    p = valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    ReleaseSRWLockShared(&g_place_lock);
+    return p;
+}
+
+static void *reserve_largest(size_t size, size_t keep);
 
 void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    void *p;
+    AcquireSRWLockShared(&g_place_lock);
+    p = reserve_largest(size, keep);
+    ReleaseSRWLockShared(&g_place_lock);
+    return p;
+}
+
+static void *reserve_largest(size_t size, size_t keep)
 {
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
@@ -319,6 +347,10 @@ void *mg_mem_reserve_largest(size_t size, size_t keep)
  */
 struct mg_section {
     HANDLE handle;
+    /* A file's section (mg_section_of_file): the file, which each view of it holds (view_hold_dup), and whether its views
+       may only be read (a file not opened to be run: PAGE_READONLY). NULL and false for one of the pagefile's. */
+    HANDLE file;
+    bool readonly;
 };
 
 static volatile i32 g_views_kb;
@@ -387,9 +419,13 @@ static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
     if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
     if (!nt_map_view()) return NULL;
     at.QuadPart = (LONGLONG)aligned;
-    /* (1: ViewShare, the view handed down to a copy of the process, as MapViewOfFile hands it: fork, mg_host_fork_win32.c.) */
+    /* (1: ViewShare, the view handed down to a copy of the process, as MapViewOfFile hands it: fork, mg_host_fork_win32.c. Not while a
+       place is being taken again: g_place_lock.) */
+    AcquireSRWLockShared(&g_place_lock);
     if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 1, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
-        return NULL;
+        base = NULL;
+    ReleaseSRWLockShared(&g_place_lock);
+    if (!base) return NULL;
     mg_atomic_add(&g_views_high_made, 1);
     return base;
 }
@@ -469,8 +505,11 @@ static void copy_view_note(void *base, bool on)
  * as it is mapped (a 200 MB one, +200 MB at once on Windows 11), where read-execute is charged nothing -- its pages are the
  * section's, whose commit was charged once, to whoever made it. A page asked writable later (an app's hook) is made
  * copy-on-write then, a page at a time (copy_view): Windows takes PAGE_WRITECOPY on such a view's page, and a page so
- * written is a copy of its own, the section's left as it was.
+ * written is a copy of its own, the section's left as it was. A file's section's view is read-only where the file was not
+ * opened to be run, and holds the file (mg_section_of_file).
  */
+static void view_hold_dup(void *base, HANDLE file);
+
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     PVOID base = at;
@@ -479,14 +518,59 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     if (!s || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view()) return NULL;
     off.QuadPart = (LONGLONG)offset;
     /* (1: ViewShare, handed down to a copy of the process: a fork's child runs the same libraries' code, mg_host_fork_win32.c.) */
-    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, PAGE_EXECUTE_READ) < 0) return NULL;
+    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, s->readonly ? PAGE_READONLY : PAGE_EXECUTE_READ) < 0)
+        return NULL;
     if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
         UnmapViewOfFile(base);
         return NULL;
     }
     copy_view_note(at, true);
+    if (s->file) view_hold_dup(at, s->file);
     views_count(size, 1);
     return at;
+}
+
+/*
+ * Such a view put in place of a reservation (mg_host.h): the reservation given back and the view and the rest of it made
+ * at once in its place, the host's own allocations at the top waiting meanwhile (g_place_lock); where the view cannot be had
+ * there, the reservation whole again, and where that cannot be had either, what can of its two parts.
+ */
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    u8 *const base = (u8 *)at;
+    bool mapped, kept;
+    int result;
+    *head = *tail = true;
+    if (!s || !size || size > whole || ((mg_addr)at & 0xFFFF) || (size & 0xFFFF) || (whole & 0xFFFF)) return 0;
+    AcquireSRWLockExclusive(&g_place_lock);
+    VirtualFree(base, 0, MEM_RELEASE);
+    mapped = mg_section_map_private(s, offset, size, base) == base;
+    kept = mapped && (size == whole || valloc(base + size, whole - size, MEM_RESERVE, PAGE_READWRITE) == base + size);
+    if (mapped && kept) {
+        result = 1;
+    } else {
+        if (mapped) mg_section_unmap(base, size);
+        if (valloc(base, whole, MEM_RESERVE, PAGE_READWRITE) == base) {
+            result = 0;
+        } else {
+            *head = valloc(base, size, MEM_RESERVE, PAGE_READWRITE) == base;
+            *tail = size < whole && valloc(base + size, whole - size, MEM_RESERVE, PAGE_READWRITE) == base + size;
+            result = -1;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_place_lock);
+    return result;
+}
+
+/* Such a view unmapped and its place reserved again at once (mg_host.h), the host's own allocations at the top waiting meanwhile. */
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    void *p;
+    AcquireSRWLockExclusive(&g_place_lock);
+    mg_section_unmap(base, size);
+    p = valloc(base, size, MEM_RESERVE, PAGE_READWRITE);
+    ReleaseSRWLockExclusive(&g_place_lock);
+    return p == base ? p : NULL;
 }
 
 /*
@@ -648,6 +732,7 @@ void mg_section_close(mg_section *s)
 {
     if (!s) return;
     CloseHandle(s->handle);
+    if (s->file) CloseHandle(s->file);
     free(s);
 }
 
@@ -740,7 +825,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
-bool mg_mem_stack_end(void *p, size_t size) { return vprotect(p, size, PAGE_READWRITE | PAGE_GUARD) != 0; }
+/* (Committed as a guard: in a stack committed as it grows the pages may be reserved alone, mg_thread_stack_lazy.) */
+bool mg_mem_stack_end(void *p, size_t size) { return valloc(p, size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) != NULL; }
 
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)
@@ -1652,6 +1738,10 @@ static volatile LONG g_fast_asked;
 /* The fastest class's logical processors as an affinity mask, for the flag fast-cores-hard (mg_host_fast_cores_hard). */
 static DWORD_PTR g_fast_class_mask;
 static volatile LONG g_fast_hard;
+/* The fastest cores' logical processors (group 0), however they were found, and the function that says which are parked
+   now: what mg_host_fast_cores_now looks at. */
+static DWORD_PTR g_fast_logical;
+static cpu_set_info_fn g_cpu_set_info;
 
 static void fast_cores_ask(void)
 {
@@ -1661,6 +1751,7 @@ static void fast_cores_ask(void)
     BYTE best = 0, worst = 255;
     BYTE *buf;
     g_set_thread_sets = kernel ? (thread_cpu_sets_fn)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets") : NULL;
+    g_cpu_set_info = info;
     if (!info || !g_set_thread_sets) {
         mg_info("host: the cores cannot be chosen: %s is not there", !info ? "GetSystemCpuSetInformation" : "SetThreadSelectedCpuSets");
         return;
@@ -1702,6 +1793,7 @@ static void fast_cores_ask(void)
                     g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
                     if (buf[at + 14] < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0)
                         g_fast_class_mask |= (DWORD_PTR)1 << buf[at + 14];
+                    g_fast_logical = g_fast_class_mask;
                 }
                 at += len;
             }
@@ -1736,7 +1828,10 @@ static void fast_cores_ask(void)
                     BYTE logical;
                     if (!len) break;
                     logical = buf[at + 14];
-                    if (type == 0 && logical < count && cores[logical].max_mhz == top) g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                    if (type == 0 && logical < count && cores[logical].max_mhz == top) {
+                        g_fast_sets[n++] = *(DWORD *)(buf + at + 8);
+                        if (logical < sizeof(DWORD_PTR) * 8 && *(WORD *)(buf + at + 12) == 0) g_fast_logical |= (DWORD_PTR)1 << logical;
+                    }
                     at += len;
                 }
                 mg_info("host: every core is of efficiency class %u: the fastest are the %lu at %lu MHz (of %lu cores, %lu to %lu MHz)",
@@ -1902,6 +1997,7 @@ static void fast_mask_ask(void)
                                      (unsigned long)cores[i].number);
         }
     g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
+    if (!g_fast_logical) g_fast_logical = g_fast_mask;
     if (g_fast_mask)
         mg_info("host: no CPU sets to choose by: the fastest cores are %s (%lu MHz at most, the others %lu), threads kept on "
                 "them with SetThreadAffinityMask", said, (unsigned long)best, (unsigned long)worst);
@@ -2072,6 +2168,191 @@ bool mg_host_has_fast_cores(void)
         if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
     }
     return (g_fast_count > 0 && g_set_thread_sets != NULL) || (g_fast_mask && g_set_affinity);
+}
+
+/* "2, 3" or "4-7": the logical processors of a mask, for the log. */
+static void mask_text(DWORD_PTR mask, char *out, size_t size)
+{
+    size_t at = 0;
+    ULONG i = 0;
+    out[0] = 0;
+    while (i < sizeof(DWORD_PTR) * 8 && at + 12 < size) {
+        ULONG j;
+        if (!(mask >> i & 1)) {
+            i++;
+            continue;
+        }
+        for (j = i; j + 1 < sizeof(DWORD_PTR) * 8 && (mask >> (j + 1) & 1); j++) { }
+        if (j >= i + 2) at += (size_t)snprintf(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else if (j == i + 1) at += (size_t)snprintf(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else at += (size_t)snprintf(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
+        i = j + 1;
+    }
+}
+
+/* The logical processors of group 0 that Windows has parked now (GetSystemCpuSetInformation's flags); false where it does not say. */
+static bool parked_now(DWORD_PTR *parked)
+{
+    static BYTE *buf;
+    static ULONG cap;
+    ULONG size = 0, at;
+    *parked = 0;
+    if (!g_cpu_set_info) return false;
+    g_cpu_set_info(NULL, 0, &size, GetCurrentProcess(), 0);
+    if (!size) return false;
+    if (size > cap) {
+        BYTE *grown = (BYTE *)realloc(buf, size);
+        if (!grown) return false;
+        buf = grown;
+        cap = size;
+    }
+    if (!g_cpu_set_info(buf, cap, &size, GetCurrentProcess(), 0)) return false;
+    for (at = 0; at + 24 <= size;) {
+        DWORD len = *(DWORD *)(buf + at), type = *(DWORD *)(buf + at + 4);
+        if (!len) break;
+        if (type == 0 && *(WORD *)(buf + at + 12) == 0 && buf[at + 14] < sizeof(DWORD_PTR) * 8 && (buf[at + 19] & 1))
+            *parked |= (DWORD_PTR)1 << buf[at + 14];
+        at += len;
+    }
+    return true;
+}
+
+/*
+ * Whether the fastest cores are worth choosing now, as Windows has them this moment. At 15-17 % of its battery the HP Elite
+ * x3 had its two 2.15 GHz Kryo cores parked from the start ("2 class 1 parked, 3 class 1 parked"; at 56 % they were not),
+ * and the threads Megler wished onto them ran at 20 to 67 % of a core where they had 76 to 98 (Spotify's compile: 111 s
+ * and 131 s of processor time on 0.1.0.957, 56 s and 97 s on 952, the 35 % more processor time being the 1.59 GHz cores');
+ * the Lumia 950 XL's arm64 port had its Cortex-A57s parked and limited to 959 of 1958 MHz while its A53s were allowed 1555.
+ * Parked or held under the others' limit, they are not.
+ */
+bool mg_host_fast_cores_now(char *why, size_t size)
+{
+    struct { ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state; } cores[64];
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    power_information_fn power = nt ? (power_information_fn)(void *)GetProcAddress(nt, "NtPowerInformation") : NULL;
+    DWORD_PTR parked = 0;
+    char which[96];
+    SYSTEM_INFO si;
+    ULONG n, i, fast_limit = 0, fast_max = 0, other_limit = 0;
+    if (why && size) why[0] = 0;
+    if (!InterlockedExchange(&g_fast_asked, 1)) {
+        fast_cores_ask();
+        if (!g_fast_count || !g_set_thread_sets) fast_mask_ask();
+    }
+    if (!g_fast_logical) return true;
+    mask_text(g_fast_logical, which, sizeof(which));
+    if (parked_now(&parked) && (parked & g_fast_logical) == g_fast_logical) {
+        if (why && size) snprintf(why, size, "Windows has the fastest cores (%s) parked", which);
+        return false;
+    }
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors < MG_COUNT(cores) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(cores);
+    if (n > sizeof(DWORD_PTR) * 8) n = sizeof(DWORD_PTR) * 8;
+    memset(cores, 0, sizeof(cores));
+    if (!power || !n || power(11 /* ProcessorInformation */, NULL, 0, cores, (ULONG)(n * sizeof(cores[0]))) < 0) {
+        if (why && size) snprintf(why, size, "the fastest cores (%s)%s", which, parked & g_fast_logical ? ", some of them parked" : "");
+        return true;
+    }
+    for (i = 0; i < n; i++) {
+        const ULONG limit = cores[i].mhz_limit ? cores[i].mhz_limit : cores[i].max_mhz;
+        if (cores[i].number >= sizeof(DWORD_PTR) * 8) continue;
+        if (g_fast_logical >> cores[i].number & 1) {
+            if (limit > fast_limit) fast_limit = limit;
+            if (cores[i].max_mhz > fast_max) fast_max = cores[i].max_mhz;
+        } else if (limit > other_limit) {
+            other_limit = limit;
+        }
+    }
+    if (fast_limit && other_limit && fast_limit <= other_limit) {
+        if (why && size) snprintf(why, size, "Windows limits the fastest cores (%s) to %lu of their %lu MHz, the others to %lu", which,
+                                  (unsigned long)fast_limit, (unsigned long)fast_max, (unsigned long)other_limit);
+        return false;
+    }
+    if (why && size)
+        snprintf(why, size, "the fastest cores (%s) may run at %lu MHz, the others at %lu%s", which, (unsigned long)fast_limit,
+                 (unsigned long)other_limit, parked & g_fast_logical ? "; some of them parked" : "");
+    return true;
+}
+
+/*
+ * The battery and Windows' saver (GetSystemPowerStatus: SystemStatusFlag 1 is the battery saver on, Windows 10), and which
+ * cores Windows has parked: "battery 16 %, on the charger, battery saver on; parked now: 2, 3".
+ */
+bool mg_host_power_state(char *out, size_t size)
+{
+    typedef struct { BYTE ac, flag, percent, saver; DWORD life, full; } power_status;
+    typedef BOOL(WINAPI * status_fn)(power_status *);
+    static status_fn status;
+    static volatile LONG looked;
+    power_status ps;
+    DWORD_PTR parked = 0;
+    size_t at = 0;
+    if (!size) return false;
+    out[0] = 0;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        status = kernel ? (status_fn)(void *)GetProcAddress(kernel, "GetSystemPowerStatus") : NULL;
+    }
+    memset(&ps, 0, sizeof(ps));
+    if (status && status(&ps)) {
+        /* (BatteryFlag: 8 charging, 128 no battery, 255 not known.) */
+        if (ps.flag != 255 && (ps.flag & 128)) at += (size_t)snprintf(out + at, size - at, "no battery");
+        else if (ps.percent <= 100) at += (size_t)snprintf(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
+        else at += (size_t)snprintf(out + at, size - at, "battery not known");
+        if (ps.flag != 255 && (ps.flag & 8)) at += (size_t)snprintf(out + at, size - at, ", charging");
+        if (ps.ac == 1) at += (size_t)snprintf(out + at, size - at, ", on the charger");
+        else if (ps.ac == 0) at += (size_t)snprintf(out + at, size - at, ", not on the charger");
+        at += (size_t)snprintf(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
+    }
+    if (at < size && parked_now(&parked)) {
+        char which[96];
+        mask_text(parked, which, sizeof(which));
+        at += (size_t)snprintf(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
+    }
+    return at > 0;
+}
+
+/*
+ * Each core's busy share since the last call, every process's (NtQuerySystemInformation's processor performance: idle,
+ * kernel with the idle in it, user): "core 0 71 %, core 1 64 %, core 2 3 %, core 3 2 %". Windows says which core ran how
+ * much, not whose: next to the process's own time it tells the slow cores from the fast ones doing the work.
+ */
+bool mg_host_core_busy(char *out, size_t size)
+{
+    typedef struct { LARGE_INTEGER idle, kernel, user, reserved1[2]; ULONG reserved2; } perf;
+    typedef LONG(NTAPI * query_fn)(int, void *, ULONG, ULONG *);
+    static query_fn query;
+    static volatile LONG looked;
+    static perf before[64];
+    static ULONG had;
+    perf now[64];
+    SYSTEM_INFO si;
+    ULONG n, i, got = 0;
+    size_t at = 0;
+    if (!size) return false;
+    out[0] = 0;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        query = nt ? (query_fn)(void *)GetProcAddress(nt, "NtQuerySystemInformation") : NULL;
+    }
+    if (!query) return false;
+    GetNativeSystemInfo(&si);
+    n = si.dwNumberOfProcessors < MG_COUNT(now) ? si.dwNumberOfProcessors : (ULONG)MG_COUNT(now);
+    memset(now, 0, sizeof(now));
+    /* SystemProcessorPerformanceInformation (8). */
+    if (!n || query(8, now, (ULONG)(n * sizeof(now[0])), &got) < 0) return false;
+    if (got / sizeof(now[0]) < n) n = got / (ULONG)sizeof(now[0]);
+    if (had == n) {
+        for (i = 0; i < n && at + 24 < size; i++) {
+            const LONGLONG idle = now[i].idle.QuadPart - before[i].idle.QuadPart;
+            const LONGLONG all = (now[i].kernel.QuadPart - before[i].kernel.QuadPart) + (now[i].user.QuadPart - before[i].user.QuadPart);
+            const double busy = all > 0 ? 100.0 * (double)(all - idle) / (double)all : 0.0;
+            at += (size_t)snprintf(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
+        }
+    }
+    memcpy(before, now, sizeof(now[0]) * n);
+    had = n;
+    return at > 0;
 }
 
 bool mg_host_fast_cores_hard(void)
@@ -3501,12 +3782,106 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     tib->StackBase = hi;
 }
 
+/*
+ * Stacks committed as they grow (mg_thread_stack_lazy): a thread whose stack was laid out so, its top committed, and how
+ * many of them there have been and how often one grew past its guard by more than a page (stack_grow).
+ */
+static MG_THREAD_LOCAL bool t_stack_lazy;
+static volatile LONG g_stacks_lazy, g_stacks_grown;
+/* The bottom part of a lazy stack committed as the whole stack is (ART's page at its end lies there, mg_mem_stack_end). */
+#define STACK_LAZY_BOTTOM ((size_t)64 << 10)
+/* What a grow past the guard commits below the address it was touched at, for the frames and the exception that follow. */
+#define STACK_LAZY_SLACK ((size_t)64 << 10)
+
+void mg_thread_stack_lazy(size_t top)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    ULONG_PTR low = 0, high = 0;
+    const size_t page = 4096;
+    u8 *bottom, *limit, *lowest, *want, *floor_top;
+    GetCurrentThreadStackLimits(&low, &high);
+    bottom = (u8 *)low;
+    limit = (u8 *)tib->StackLimit;
+    lowest = bottom + 2 * page;
+    top = (top + page - 1) & ~(page - 1);
+    want = (u8 *)high - top;
+    floor_top = bottom + STACK_LAZY_BOTTOM;
+    /* (Too small a stack for a hole between its bottom and its top: whole, as any other thread's, mg_thread_whole_stack.) */
+    if (!bottom || !top || limit <= lowest || limit > (u8 *)high || (size_t)((u8 *)high - bottom) < top + STACK_LAZY_BOTTOM + 4 * page || want <= floor_top + page ||
+        want >= limit)
+        return;
+    /*
+     * Its top committed, a guard page below that (Windows' own: a thread that grows a page at a time is given the next by the
+     * kernel, as any thread is), its bottom 64 KB committed as a whole stack's is with the guard page that ends it, and the
+     * rest between them left reserved: a commit charge of the top and the bottom, not of the whole. An access below the
+     * guard -- a frame bigger than a page, ART's compiled code's probe 16 KB below sp -- comes to the exception handler,
+     * which commits down to it and 64 KB more (stack_grow). A frame that moves sp itself more than the guard and the slack
+     * below what is committed leaves Windows no stack to say so on, and the process ends: Unity's graphics thread did with a
+     * 300 KB frame (mg_thread_whole_stack), which is why only ART's threads, Java code's, are laid out so.
+     */
+    if (!valloc(want, (size_t)(limit - want), MEM_COMMIT, PAGE_READWRITE)) return;
+    vprotect(want, (size_t)(limit - want), PAGE_READWRITE);
+    if (!valloc(want - page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) ||
+        !valloc(lowest, (size_t)(floor_top - lowest), MEM_COMMIT, PAGE_READWRITE) || !vprotect(lowest, (size_t)(floor_top - lowest), PAGE_READWRITE) ||
+        !valloc(bottom + page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)) {
+        mg_warn("host: thread %lu's stack could not be laid out to be committed as it grows (error %lu): whole", (unsigned long)GetCurrentThreadId(),
+                (unsigned long)GetLastError());
+        return;
+    }
+    tib->StackLimit = want;
+    t_stack_lazy = true;
+    InterlockedIncrement(&g_stacks_lazy);
+}
+
+void mg_thread_stacks_lazy(u32 *laid, u32 *grown)
+{
+    *laid = (u32)g_stacks_lazy;
+    *grown = (u32)g_stacks_grown;
+}
+
+/*
+ * An access fault in the reserved part of the calling thread's lazy stack (mg_thread_stack_lazy): the part from it up to
+ * what is committed is committed, and STACK_LAZY_SLACK below it, Windows' guard page under that; StackLimit says the new
+ * end. Only a run of reserved pages that reaches up to the committed part, and above the bottom part: what lies below the
+ * bottom part's guard, or ART's page in it, is a stack's end as before.
+ */
+static bool stack_grow(DWORD_PTR address)
+{
+    NT_TIB *tib;
+    ULONG_PTR low = 0, high = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    const size_t page = 4096;
+    u8 *at, *limit, *from, *run_lo, *run_hi;
+    if (!t_stack_lazy) return false;
+    tib = (NT_TIB *)NtCurrentTeb();
+    GetCurrentThreadStackLimits(&low, &high);
+    limit = (u8 *)tib->StackLimit;
+    if (address < low + STACK_LAZY_BOTTOM || address >= (DWORD_PTR)limit) return false;
+    at = (u8 *)(address & ~(DWORD_PTR)(page - 1));
+    /*
+     * (VirtualQuery's region starts at the page asked of and goes up: reserved from there up to the committed part, or up to
+     * Windows' guard page just under it. Its low end is the bottom part's top, which nothing commits below the hole's.)
+     */
+    if (!VirtualQuery(at, &mbi, sizeof(mbi)) || mbi.State != MEM_RESERVE) return false;
+    run_lo = (u8 *)low + STACK_LAZY_BOTTOM;
+    run_hi = (u8 *)mbi.BaseAddress + mbi.RegionSize;
+    if (run_hi != limit && run_hi != limit - page) return false;
+    from = at >= run_lo + STACK_LAZY_SLACK ? at - STACK_LAZY_SLACK : run_lo;
+    if (!valloc(from, (size_t)(limit - from), MEM_COMMIT, PAGE_READWRITE) || !vprotect(from, (size_t)(limit - from), PAGE_READWRITE)) return false;
+    if (from >= run_lo + page) valloc(from - page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+    tib->StackLimit = from;
+    InterlockedIncrement(&g_stacks_grown);
+    return true;
+}
+
 void mg_thread_whole_stack(void)
 {
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     ULONG_PTR low = 0, high = 0;
     const size_t page = 4096;
     u8 *bottom, *limit, *lowest;
+    /* (Laid out to be committed as it grows, mg_thread_stack_lazy: left so.) */
+    if (t_stack_lazy) return;
     GetCurrentThreadStackLimits(&low, &high);
     bottom = (u8 *)low;
     limit = (u8 *)tib->StackLimit;
@@ -4217,6 +4592,9 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         f.kind = MG_FAULT_ILLEGAL;
         break;
     case EXCEPTION_ACCESS_VIOLATION:
+        /* (Below the guard of a stack committed as it grows: committed down to there, mg_thread_stack_lazy.) */
+        if (er->NumberParameters >= 2 && stack_grow((DWORD_PTR)er->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+        /* fall through */
     case EXCEPTION_IN_PAGE_ERROR:
         f.kind = MG_FAULT_ACCESS;
         if (er->NumberParameters >= 2) {
@@ -4539,7 +4917,9 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     /* (1: ViewShare, handed down to a fork's copy as Linux's fork hands down a MAP_PRIVATE mapping -- the pages the process
        wrote its copy's, the others the file's -- mg_host_fork_win32.c; at the top of what is free on a 32-bit host, as the
        app's other views: view_high.) */
+    AcquireSRWLockShared(&g_place_lock);
     if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 1, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
+    ReleaseSRWLockShared(&g_place_lock);
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -4608,6 +4988,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
 #endif
     if (!m) return NULL;
+    AcquireSRWLockShared(&g_place_lock);
     for (tries = 0; tries < 3 && !result; tries++) {
         u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
         PVOID b0, b1;
@@ -4628,6 +5009,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
         }
         result = at + delta;
     }
+    ReleaseSRWLockShared(&g_place_lock);
     CloseHandle(m);                    /* the views keep the mapping */
     if (!result) return NULL;
     view_hold_dup(result - delta, f->h);
@@ -4923,6 +5305,37 @@ void *mg_file_map_code(const char *path, size_t *size)
     views_count((size_t)sz.QuadPart, 1);
     *size = (size_t)sz.QuadPart;
     return v;
+}
+
+/*
+ * A file's section for views at exact addresses (mg_host.h): opened to be read (and run, `exec`) as mg_file_map_code opens
+ * one, its section PAGE_EXECUTE_READ (PAGE_READONLY), which lets its views be copies where written (PAGE_WRITECOPY). The
+ * handle stays with the section, and a duplicate with each view (mg_section_map_private).
+ */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    wchar_t *w;
+    HANDLE h, m;
+    mg_section *s;
+    if (!path || mg_path_is_foreign(path)) return NULL;
+    w = wide_path(path);
+    h = CreateFile2(w, GENERIC_READ | (exec ? GENERIC_EXECUTE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(h, NULL, exec ? PAGE_EXECUTE_READ : PAGE_READONLY, 0, NULL);
+#else
+    m = CreateFileMappingW(h, NULL, exec ? PAGE_EXECUTE_READ : PAGE_READONLY, 0, 0, NULL);
+#endif
+    if (!m || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        if (m) CloseHandle(m);
+        CloseHandle(h);
+        return NULL;
+    }
+    s->handle = m;
+    s->file = h;
+    s->readonly = !exec;
+    return s;
 }
 
 mg_file *mg_file_open(const char *path, int flags, int *err)
@@ -8880,6 +9293,7 @@ void mg_host_threads_after_fork(void)
             o->h = NULL;
         }
     InitializeSRWLock(&g_list_lock);
+    InitializeSRWLock(&g_place_lock);
     g_list = NULL;
     g_live_threads = 1;
     if (!t) return;

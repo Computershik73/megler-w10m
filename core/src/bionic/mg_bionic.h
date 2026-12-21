@@ -105,6 +105,9 @@ bool mg_bionic_art_runtime(void);
  * of its name, as it was. `other` (or NULL): whether the APK has a library of that name that the file is known not to be.
  */
 char *mg_dl_own_library(const char *path, bool *other);
+/* A stored entry of a ZIP file named by a path into it, "<zip>!/<entry>", written out to a file of the app's own to be loaded,
+   as Android's linker loads it from the archive: that file's host path, malloc'd; NULL, `why` said when it is a reason (mg_libdl.c). */
+char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size);
 
 /* The tables, one per file; each ends with MG_END. */
 extern const mg_sym mg_tab_mem[], mg_tab_str[], mg_tab_wchar[], mg_tab_stdio[], mg_tab_io[], mg_tab_misc[], mg_tab_time[], mg_tab_math[],
@@ -187,7 +190,15 @@ int mg_errno_of(int host_err);
 
 /* ----------------------------------------------------------- guest threads */
 
-#define MG_PTHREAD_KEYS 160
+/*
+ * pthread keys: one table for every process of the app (they all live in this one), and each process -- a linker scope,
+ * mg_ld_scope -- may hold MG_PTHREAD_KEYS_PROCESS of them at once, as each of Android's processes has bionic's table of its own
+ * (BIONIC_PTHREAD_KEY_COUNT, 142 on Android 9). With 160 for the whole app, Firefox's fourth copy of libxul (its main
+ * process, the GPU process and two tabs) found none left: "js::jit::InitializeJit() failed" in a tab and "fatal runtime
+ * error: out of TLS keys" in its Rust code, and the app ended (report #267).
+ */
+#define MG_PTHREAD_KEYS 512
+#define MG_PTHREAD_KEYS_PROCESS 160
 
 typedef struct mg_gthread {
     /*
@@ -277,6 +288,8 @@ typedef struct mg_gthread {
     void *volatile region;
     /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
     u32 stack_asked_kb;
+    /* Its stack to be committed as it grows, from its top this many KB (mg_pthread.c, stack_lazy_kb: ART's threads), 0 whole. */
+    u32 stack_lazy_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
@@ -294,6 +307,12 @@ MG_NORETURN void mg_gthread_exit(mg_gthread *t);
  */
 void mg_pthread_set_stack_cap(u32 kb);
 u32 mg_pthread_stack_cap(void);
+/*
+ * ART's threads' stacks committed as they grow, their top `kb` KB at first (mg_thread_stack_lazy; the flags
+ * stack-commit-kb-<N>, stack-commit-whole), 0 whole as every other thread's; 256 on Windows.
+ */
+void mg_pthread_set_stack_lazy(u32 kb);
+u32 mg_pthread_stack_lazy(void);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
@@ -617,8 +636,16 @@ u32 mg_mmap_code_change_lookups(void);
 void mg_mmap_usage(u64 *anon, u64 *files);
 /* The app's mappings by file (a copy or a view) and anonymous ones by the library that made them, the largest first, into `out` (mg_libc_mem.c). */
 void mg_mmap_census(char *out, size_t cap);
+/* The addresses and the app's largest mappings in one line of the log, at a moment `when` names ("as process X starts"; mg_libc_mem.c). */
+void mg_mmap_census_line(const char *when);
 /* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
 void mg_mmap_set_cow_any(int on);
+/* How many private mappings of a file were given the copy-on-write view of its bytes there was (mg_libc_mem.c, cow_again). */
+u32 mg_mmap_cow_again(void);
+/* This thread maps what it will write (dex2oat, artvm/mg_artvm.c): no view of the same bytes is shared with its mappings while on. */
+void mg_mmap_cow_writer(bool on);
+/* The tests': 1, a view of its own for each such mapping, as the flag mmap-cow-own-views; 0, one shared; -1, as the flag says. */
+void mg_mmap_set_cow_own(int on);
 /*
  * The tests': a writable shared mapping of a regular file opened for reading and writing, by any code, a view of the file
  * (mg_libc_mem.c, mmap: the runtime's alone otherwise); and how many such views were made so far.
@@ -634,6 +661,14 @@ void mg_mmap_set_zero_lazy(int on);
 void mg_mmap_zero_lazy(u64 *mapped, u64 *touched);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
+/*
+ * ART's compiled code mapped as views of its files, not copies (mg_libc_mem.c, "oat views"): how many such views there are
+ * now and their bytes, and how many were made so far. The tests' switches: the views on or off (-1: as the flag oat-copies
+ * says), and made for any code's mappings, not the runtime's alone.
+ */
+void mg_mmap_oat_views(u32 *count, u64 *bytes, u32 *made);
+void mg_mmap_set_oat_views(int on);
+void mg_mmap_set_oat_any(int on);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
 u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */

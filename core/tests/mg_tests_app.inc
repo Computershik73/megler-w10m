@@ -392,6 +392,9 @@ struct t_unity_state {
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;
     int wm_display;
+    int touch_flags;
+    int trust;
+    int locales;
 };
 
 /*
@@ -415,6 +418,15 @@ int mg_tests_unity_run(const char *apk)
     g_checks = g_failed = 0;
     g_sink = NULL;
     say("a Unity game through the Unity driver, and Firebase's System.load through its JNI");
+    /* An Android root with one certificate authority, where the package's is (no android_root given): the driver's
+       TrustManagerFactory gives it (TLS verifies against these), with no /system mounted for a native engine. */
+    {
+        char *dir = mg_sprintf("%s/android/etc/security/cacerts", megler_package_dir()), *file = mg_sprintf("%s/7a7c655d.0", dir);
+        mg_path_mkdirs(dir);
+        CHECK(mg_file_write_all(file, k_ca_pem, sizeof(k_ca_pem) - 1));
+        free(file);
+        free(dir);
+    }
     report = megler_apk_report(apk);
     CHECK(report && strstr(report, "\"engine\":\"unity\"") && strstr(report, "\"runnable\":true"));
     megler_free(report);
@@ -450,6 +462,13 @@ int mg_tests_unity_run(const char *apk)
         CHECK_INT(s->current_activity, 1);
         /* The activity's window manager has the default display (Unity 6's frame pacing asks it for the refresh rate). */
         CHECK_INT(s->wm_display, 1);
+        /* MotionEvent's flags and KeyEvent's key codes as Android numbers them (Unity 2021.3 drops a touch whose flags have
+           FLAG_WINDOW_IS_OBSCURED, which it reads at the first touch: read as zero, QB took no tap, report #282). */
+        CHECK_INT(s->touch_flags, 1);
+        /* TrustManagerFactory's system certificate authorities, as Unity's TLS asks for them, and the configuration's locales
+           (report #298: Our Empire Remake's HTTPS requests all failed, "Curl error 60", and it showed no text). */
+        CHECK_INT(s->trust, 1);
+        CHECK_INT(s->locales, 1);
         /* Firebase's: found, loaded, its JNI_OnLoad run once with the driver's JavaVM, which gives the engine's thread its JNIEnv. */
         CHECK_INT(s->steps_done, 1);
         CHECK_INT(s->found_path, 1);

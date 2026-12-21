@@ -39,6 +39,11 @@
 # the stand-in for the Play Store (playstore) adds to that app (playclient)
 # as the Play Store adds an app's on-demand feature module.
 #
+# An app with a file named `dex-stored` has its classes.dex stored, not
+# deflated, its data on a 4 KB boundary, as an app from Google Play has its
+# DEX files: ART maps them straight from the APK, for each class loader over
+# it (procs, whose processes are class scopes over one APK: issue #296).
+#
 # An app with a stubs/ folder is compiled against those classes before
 # android.jar's, and they are not in its DEX file: the platform's classes as a
 # later Android has them, for code that calls what android.jar has not (the data
@@ -214,15 +219,28 @@ build_app() {
     CARRIED="$(m "$W/carried.apk")"
     CARRIEDDEX="$(m "$W/carried-dex/classes.dex")"
   fi
-  python - "$(m "$W/base.apk")" "$(m "$W/dex/classes.dex")" "$(m "$apk")" "$(m "$W/lib")" "$MODULE" "$LOADER" "$CARRIED" "$CARRIEDDEX" <<'EOF'
+  STORED=0
+  [ -f "$app/dex-stored" ] && STORED=1
+  python - "$(m "$W/base.apk")" "$(m "$W/dex/classes.dex")" "$(m "$apk")" "$(m "$W/lib")" "$MODULE" "$LOADER" "$CARRIED" "$CARRIEDDEX" "$STORED" <<'EOF'
 import os, shutil, sys, zipfile
-base, dex, out, libs, module, loader, carried, carried_dex = sys.argv[1:9]
+base, dex, out, libs, module, loader, carried, carried_dex, stored = sys.argv[1:10]
 shutil.copyfile(base, out)
 if carried != '-':
     with zipfile.ZipFile(carried, 'a', zipfile.ZIP_DEFLATED) as z:
         z.write(carried_dex, 'classes.dex')
 with zipfile.ZipFile(out, 'a', zipfile.ZIP_DEFLATED) as z:
-    z.write(dex, 'classes.dex')
+    if stored == '1':
+        # Stored, its data on a 4 KB boundary (padding in the local header's extra field), as zipalign -p leaves the DEX of
+        # an app from Google Play: ART maps it straight from the APK (ZipEntry::MapDirectlyFromFile), every class loader
+        # over the APK again.
+        info = zipfile.ZipInfo('classes.dex', (2008, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_STORED
+        at = z.start_dir + 30 + len(info.filename)
+        info.extra = bytes(-at % 4096)
+        with open(dex, 'rb') as f:
+            z.writestr(info, f.read())
+    else:
+        z.write(dex, 'classes.dex')
     if loader != '-':
         z.write(loader, 'assets/loader.apk', zipfile.ZIP_STORED)
     if carried != '-':

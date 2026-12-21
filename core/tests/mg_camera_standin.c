@@ -73,6 +73,7 @@ static MEGLER_CB void *open_camera(void *user, int index, megler_camera_caps *ca
         return NULL;
     }
     mg_lock_acquire(&g_lock);
+    g_counts.asked++;
     if (g_refuse || g_open[index]) {
         *error = g_refuse ? MEGLER_CAMERA_DENIED : MEGLER_CAMERA_BUSY;
         mg_strlcpy(caps->why, g_refuse ? "the stand-in refuses, as Windows does when the user has said no" : "the stand-in's camera is open already",

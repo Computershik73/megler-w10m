@@ -17,9 +17,24 @@
  * header goes under a name its server does not know, and the videos come as H.264, which Megler's MediaCodec decodes on
  * the graphics processor (DXVA). Its first start after the model changed is slow for some minutes: the app registers the
  * device anew. Its native code is told API 28 all the same under ART (mg_java.c, native_level).
+ *
+ * An app built with Flutter (libflutter.so of its ABI), where ANGLE draws at Direct3D feature level 9_x (a Lumia 640's,
+ * 650's or 930's Adreno 3xx: mg_egl_angle_level_ahead), is told API 28, Android 9, the Android of Megler's runtime itself.
+ * Flutter's engine (flutter_main.cc, SelectedRenderingAPI, since 2025) draws with Impeller from API 29 up -- Vulkan, else
+ * OpenGL ES -- and with Skia below it, the API level being Java's Build.VERSION.SDK_INT. Impeller's OpenGL ES 2 shaders ask
+ * more than OpenGL ES 2's minimum, which is all a pixel shader of 9_x has (ps_4_0_level_9_3: 32 constants, no loops or
+ * indexing but by constants): its gradients hold their colours in arrays of 256 (vec4 colors[256]) indexed by a loop whose
+ * bound is a uniform, its blurs, morphology filters and downsampling likewise -- 11 of its pipelines, which ANGLE refuses
+ * there ("'for' : Invalid init declaration", "Index expression can only contain const or loop symbols", "FRAGMENT shader
+ * uniforms count exceeds MAX_FRAGMENT_UNIFORM_VECTORS(28)"), and the app drew nothing of them: Чтения
+ * (com.alekoleg.reading), AO3 reader and Privat24 black or half drawn (reports #229 #232 #254 #230, #178). Skia writes
+ * its shaders for the context it finds, within OpenGL ES 2's minimum where that is all there is (WebGL 1's rules: gradients
+ * of few stops unrolled, of more from a texture), and draws there. Not where the app names a minSdkVersion above 28 (it
+ * cannot run on 28: it is told what every app is, and said so), nor under the user's flag sdk-<N>.
  */
 #include "../dvm/mg_dvm.h"
 #include "../mg_core.h"
+#include "../ndk/mg_egl.h"
 #include "mg_java.h"
 
 #include <stdio.h>
@@ -62,15 +77,33 @@ static const compat_profile k_profiles[] = {
       "this phone decodes no H.265 on its graphics processor: its videos come as H.264 then, which Megler's MediaCodec decodes there" },
 };
 
+/* (Any app's: by what it is built with, not by its package.) */
+static const compat_profile k_flutter_9_x = {
+    NULL, "Flutter", 0, 28, NULL, NULL, "of API 28, Android 9 (Megler's runtime's own), where Flutter's engine draws with Skia",
+    "ANGLE draws at Direct3D feature level 9_x here, whose shaders hold none of Impeller's gradients, blurs and filters"
+};
+
 static const compat_profile *g_applied;
 
-void mg_java_compat_decide(const char *package)
+void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
 {
     const compat_profile *p = NULL;
     size_t i;
     g_applied = NULL;
     for (i = 0; i < MG_COUNT(k_profiles) && !p; i++)
         if (package && !strcmp(package, k_profiles[i].package)) p = &k_profiles[i];
+    if (!p && flutter) {
+        const int level = mg_egl_angle_level_ahead();
+        if (level && level < 0xa000) {
+            if (min_sdk > 28) {
+                mg_info("compat: the app is built with Flutter and ANGLE draws at Direct3D feature level %d_%d here, but its "
+                        "minSdkVersion is %d: it is told what every app is, and Impeller's gradients, blurs and filters draw "
+                        "nothing here", level >> 12, (level >> 8) & 15, min_sdk);
+                return;
+            }
+            p = &k_flutter_9_x;
+        }
+    }
     if (!p) return;
     if (mg_flag("no-compat-profile")) {
         mg_info("compat: %s's compatibility profile is off (the flag no-compat-profile): it is told what every app is", p->name);

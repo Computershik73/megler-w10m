@@ -272,6 +272,16 @@ static int g_ilogb(gdouble x) { return ilogb(mg_gd(x)); }
 static int g_ilogbf(gfloat x) { return ilogbf(mg_gf(x)); }
 /* nexttoward: a double toward a long double. */
 static gdouble g_nexttoward(gdouble x, gldouble y) { return mg_gdb(nextafter(mg_gd(x), mg_gld(y))); }
+/* nexttowardf: the float next to x toward a long double, one that may lie between two floats (so not nextafterf toward y made
+   a float). It was not there; many apps' libraries import it (an unbound import of libm's, in the logs of 2026-12). */
+static gfloat g_nexttowardf(gfloat x, gldouble y)
+{
+    float f = mg_gf(x);
+    double t = mg_gld(y);
+    if (isnan(f) || isnan(t)) return mg_gfb((float)((double)f + t));
+    if ((double)f == t) return mg_gfb((float)t);
+    return mg_gfb(nextafterf(f, (double)f < t ? INFINITY : -INFINITY));
+}
 static void g_sincos(gdouble x, double *s, double *c) { *s = sin(mg_gd(x)); *c = cos(mg_gd(x)); }
 static void g_sincosf(gfloat x, float *s, float *c) { *s = sinf(mg_gf(x)); *c = cosf(mg_gf(x)); }
 static gdouble g_lgamma_r(gdouble x, int *sign)
@@ -402,7 +412,7 @@ const mg_sym mg_tab_math[] = {
     DM(exp10), DM(exp10f), DM(fma), DM(fmaf), DM(ldexp), DM(ldexpf), DM(scalbln), DM(scalblnf), DM(frexp), DM(frexpf),
     DM(modf), DM(modff), DM(remquo), DM(remquof), DM(nan), DM(nanf), DM(lround), DM(lroundf), DM(llround), DM(llroundf),
     DM(lrint), DM(lrintf), DM(llrint), DM(llrintf), DM(ilogb), DM(ilogbf), DM(sincos), DM(sincosf), DM(lgamma_r), DM(lgammaf_r),
-    DM(significand), DM(finite), DM(finitef), DM(j0), DM(j1), DM(j0f), DM(j1f), DM(nexttoward),
+    DM(significand), DM(finite), DM(finitef), DM(j0), DM(j1), DM(j0f), DM(j1f), DM(nexttoward), DM(nexttowardf),
     MG_WRAP("scalbn", g_ldexp), MG_WRAP("scalbnf", g_ldexpf), MG_WRAP("drem", g_remainder), MG_WRAP("dremf", g_remainderf),
     MG_WRAP("gamma", g_lgamma), MG_WRAP("gammaf", g_lgammaf), MG_WRAP("pow10", g_exp10), MG_WRAP("pow10f", g_exp10f),
     /* long double (gldouble): a double on 32-bit ARM and x86, a quad on the 64-bit ABIs; computed in double. */

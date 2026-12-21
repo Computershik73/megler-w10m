@@ -55,6 +55,9 @@ void mg_artvm_set_root(const char *root);
 bool mg_artvm_routed(void);
 bool mg_artvm_add_path(const char *host_path);
 void mg_artvm_app_follows(void);
+/* An app of the platform's own (drivers/mg_java.c, add_platform_framework), told before ART starts: Megler's generated
+ * stand-ins give their names to Android 9's definitions on the class path after them, as mg_dvm_fill_empty_interfaces. */
+void mg_artvm_fill_standins(void);
 /* An APK of the driver's: the framework's on the system class path; the app's left to the app's loader (set_app_loader). */
 bool mg_artvm_add_apk(const char *host_path);
 /*
@@ -137,6 +140,14 @@ const char *mg_artvm_app_libraries(void);
 /* A scope loader (megler.ServiceClassLoader under ART) and its scope: native methods of its classes run in that scope. */
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
+/*
+ * The main thread's sampler under ART (tools/android9-art/patch-art.py, "hotsampler"): mg_artvm_hot_start, on the main thread
+ * as the app starts on it (megler.Native.mainStarted), false where it does not run (the flag no-hot-art); mg_artvm_hot_say,
+ * the ten seconds' lines (drivers/mg_java.c, hot_main), false where it does not run; mg_artvm_hot_rest, it rests or goes on.
+ */
+bool mg_artvm_hot_start(void);
+bool mg_artvm_hot_say(void);
+void mg_artvm_hot_rest(bool rest);
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer);
 void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 /* ART's collector asked for what Megler's natives want (dvm/mg_dvm_gc.c routes here): a collection, finalization, native memory made. */

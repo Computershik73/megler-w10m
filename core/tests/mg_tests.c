@@ -50,6 +50,7 @@
 #include "../include/megler.h"
 #include "../src/jni/mg_jni.h"
 #include "../src/jni/mg_jni_loop.h"
+#include "../src/jni/mg_jni_android.h"
 #include "../src/ld/mg_ld.h"
 #include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_egl.h"
@@ -4329,6 +4330,353 @@ out:
 }
 
 /*
+ * The same bytes of a file mapped privately by the runtime again, as ART maps each stored DEX file of an APK for every class
+ * loader over it (bionic/mg_libc_mem.c, cow_again; issue #296: Instagram's ":fbns" process mapped its 196 MB of DEX again):
+ * while the view there is has none of its pages written and no mapping of it may be written, the new mapping is that view
+ * -- its address, the file's bytes, the views' addresses counted once -- and the view stays while any of them has it. Not
+ * shared: other bytes of the file; a view some mapping may still write (read-write, not yet made read-only); a view with a
+ * page written; and none under mg_mmap_set_cow_own (the flag mmap-cow-own-views).
+ */
+static void test_mmap_cow_shared(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef int (*open_fn)(const char *, int, ...);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, LEN = 40 * 4096 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *dir = mg_sprintf("%s/cow-shared", scratch), *path = mg_sprintf("%s/cow-shared/base.apk", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *a, *b, *c, *d, *e, *f2;
+#define MAPPED(x) ((x) && (x) != (u8 *)(mg_addr)-1)
+    mg_file *f;
+    u64 files0 = 0, files1 = 0, files2 = 0;
+    u32 again0;
+    int err = 0, fd = -1, fd2 = -1, i;
+    bool same = true;
+    say("mmap: the same bytes of a file mapped privately by the runtime again share its copy-on-write view while none of it is written");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 7 + (i >> 10));
+    CHECK(mg_path_mkdirs(dir));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
+    mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
+    if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    if (open_) fd2 = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    CHECK(open_ && mmap_ && munmap_ && mprotect_ && close_ && fd >= 0 && fd2 >= 0);
+    if (!open_ || !mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0 || fd2 < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    mg_mmap_set_cow_own(0);
+    mg_mmap_view_usage(NULL, &files0);
+    again0 = mg_mmap_cow_again();
+    /* The first, as ART's DexFile: read-write, then read-only once opened. */
+    a = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(a) && mprotect_(a, 16 * PAGE, READ) == 0);
+    mg_mmap_view_usage(NULL, &files1);
+    /* The same bytes through another descriptor of the file, as another class loader's: the same view. */
+    b = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd2, 4 * PAGE);
+    CHECK(MAPPED(a) && b == a && mg_mmap_cow_again() == again0 + 1);
+    for (i = 0; MAPPED(b) && i < 16 * PAGE; i++)
+        if (b[i] != data[4 * PAGE + i]) same = false;
+    CHECK(same);
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files1);
+    say("  the second mapping %s the first's view; its bytes the file's: %s; views of files %u KB with one, %u KB with both (%u KB before)",
+        b == a ? "is" : "is NOT", same ? "yes" : "NO", (unsigned)(files1 >> 10), (unsigned)(files2 >> 10), (unsigned)(files0 >> 10));
+    /* Other bytes of the file: a view of their own. */
+    c = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 8 * PAGE);
+    CHECK(MAPPED(c) && c != a && c[0] == data[8 * PAGE]);
+    /* A view one of its mappings may still write (b read-write till it is made read-only): not shared. */
+    d = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(d) && d != a);
+    if (MAPPED(b)) CHECK(mprotect_(b, 16 * PAGE, READ) == 0);
+    /* The first unmapped: the second keeps the view, the file's bytes in it. */
+    if (MAPPED(a)) CHECK(munmap_(a, 16 * PAGE) == 0);
+    CHECK(MAPPED(b) && b[0] == data[4 * PAGE] && b[16 * PAGE - 1] == data[20 * PAGE - 1]);
+    /* d written (a page a copy of its own): a mapping of its bytes again, once d is read-only, is not given d's view. */
+    if (MAPPED(d)) {
+        d[5 * PAGE + 3] = 0xEE;
+        CHECK(d[5 * PAGE + 3] == 0xEE && mprotect_(d, 16 * PAGE, READ) == 0);
+    }
+    if (MAPPED(b)) CHECK(munmap_(b, 16 * PAGE) == 0);
+    e = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(e) && e != d && e[5 * PAGE + 3] == data[9 * PAGE + 3]);
+    /* And under the flag mmap-cow-own-views: a view of its own, the one there is read-only and not written. */
+    if (MAPPED(e)) CHECK(mprotect_(e, 16 * PAGE, READ) == 0);
+    mg_mmap_set_cow_own(1);
+    f2 = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    mg_mmap_set_cow_own(-1);
+    CHECK(MAPPED(f2) && f2 != e);
+    /* And not on a thread that runs dex2oat (mg_mmap_cow_writer), which writes what it maps: its own view. */
+    {
+        u8 *g;
+        mg_mmap_cow_writer(true);
+        g = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+        mg_mmap_cow_writer(false);
+        CHECK(MAPPED(g) && g != e);
+        say("  not shared: other bytes %s, a view still writable %s, a view written %s, under the flag %s, dex2oat's %s", c != a ? "yes" : "NO",
+            d != a ? "yes" : "NO", e != d ? "yes" : "NO", f2 != e ? "yes" : "NO", g != e ? "yes" : "NO");
+        if (MAPPED(g)) CHECK(munmap_(g, 16 * PAGE) == 0);
+    }
+    mg_mmap_set_cow_any(0);
+    if (MAPPED(c)) CHECK(munmap_(c, 16 * PAGE) == 0);
+    if (MAPPED(d)) CHECK(munmap_(d, 16 * PAGE) == 0);
+    if (MAPPED(e)) CHECK(munmap_(e, 16 * PAGE) == 0);
+    if (MAPPED(f2)) CHECK(munmap_(f2, 16 * PAGE) == 0);
+    /* All of them gone: the views' addresses as before. */
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files0);
+#undef MAPPED
+out:
+    if (fd >= 0 && close_) close_(fd);
+    if (fd2 >= 0 && close_) close_(fd2);
+    free(data);
+    free(path);
+    free(dir);
+}
+
+/*
+ * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
+ * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
+ * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
+ * (bionic/mg_libc_mem.c, "oat views"; the tests' mg_mmap_set_oat_any for any code's): its bytes are the file's, none of it a
+ * copy among the app's mappings nor, where the host says it, the process's commit; .rodata read-only and .text read and
+ * run where the host can say a page's access; /proc/self/maps says the two by their access and the census the view by the
+ * file's name; mprotect over the view's end and past it; a page made writable and written is a copy of its own, the file
+ * and another load of it as they were; unmapped whole and loaded again at the same place, the file's bytes again; another
+ * mapping over the view makes it a copy first, what was written kept. With the views off (the flag oat-copies) a copy, and
+ * the commit grows by the file's size, as before.
+ */
+enum {
+    OT_RODATA = 0x101000, OT_TEXT = 0x300123, OT_BSS_AT = 0x402000, OT_BSS = 0x3000, OT_DYN_AT = 0x408000, OT_DYN_OFF = 0x402000, OT_DYN = 0x200,
+    OT_FILE = OT_DYN_OFF + OT_DYN, OT_LOADED = OT_DYN_AT + OT_DYN
+};
+typedef void *(*oat_mmap_fn)(void *, size_t, int, int, int, goff);
+typedef int (*oat_close_fn)(int);
+
+static void oat_put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void oat_put32(u8 *p, u32 v) { oat_put16(p, v); oat_put16(p + 2, v >> 16); }
+
+/* The oat file's loadable segments loaded as ElfFileImpl::Load loads them, from `fd`, at `at` if it is free: its base, NULL where a step failed. */
+static u8 *oat_test_load(oat_mmap_fn mmap_, oat_close_fn close_, int fd, void *at)
+{
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20 };
+    const int shm = mg_fd_shm_create("dalvik-ElfFile reservation for oat-test.odex", OT_LOADED);
+    u8 *res;
+    if (shm < 0) return NULL;
+    res = (u8 *)mmap_(at, OT_LOADED, 0, PRIVATE, shm, 0);
+    close_(shm);
+    if (!res || res == (u8 *)(mg_addr)-1) return NULL;
+    if (mmap_(res, OT_RODATA, READ, PRIVATE | FIXED, fd, 0) != res ||
+        mmap_(res + OT_RODATA, OT_TEXT, READ | EXEC, PRIVATE | FIXED, fd, OT_RODATA) != res + OT_RODATA ||
+        mmap_(res + OT_BSS_AT, OT_BSS, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) != res + OT_BSS_AT ||
+        mmap_(res + OT_DYN_AT, OT_DYN, READ, PRIVATE | FIXED, fd, OT_DYN_OFF) != res + OT_DYN_AT)
+        return NULL;
+    return res;
+}
+
+static bool oat_test_bytes(const u8 *res, const u8 *data)
+{
+    u32 i;
+    for (i = 0; i < OT_RODATA + OT_TEXT; i++)
+        if (res[i] != data[i]) return false;
+    for (i = 0; i < OT_DYN; i++)
+        if (res[OT_DYN_AT + i] != data[OT_DYN_OFF + i]) return false;
+    return res[OT_RODATA + OT_TEXT] == 0 && res[OT_BSS_AT] == 0 && res[OT_BSS_AT + OT_BSS - 1] == 0;
+}
+
+static void test_mmap_oat_views(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20, PAGE = 4096, MB = 1 << 20 };
+    oat_mmap_fn mmap_ = (oat_mmap_fn)mg_bionic_find("mmap");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    oat_close_fn close_ = (oat_close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/oat-test.odex", scratch);
+    u8 *data = (u8 *)mg_alloc(OT_FILE), *res = NULL, *again, *other;
+    u64 files0 = 0, files1 = 0, bytes0 = 0, bytes1 = 0, private0 = 0, private1 = 0, shared = 0, views0 = 0, views1 = 0;
+    u32 count0 = 0, count1 = 0, made0 = 0, made1 = 0, i, n = 0;
+    bool charge, committed, rodata_said = false, text_said = false;
+    int fd = -1, err = 0, prot = 0;
+    mg_mmap_file *maps;
+    mg_file *f;
+    char line[4096];
+    u8 back = 0;
+    say("mmap: an oat file loaded as ART loads one is a view of the file, not a copy");
+    /* An ELF file of ART's layout: .rodata from the start, .text after it, a .bss, the dynamic sections at an address of their own. */
+    for (i = 0; i < OT_FILE; i++) data[i] = (u8)(i * 29 + (i >> 11) + 1);
+    memset(data, 0, 52 + 4 * 32);
+    memcpy(data, "\177ELF\1\1\1", 7);
+    oat_put16(data + 16, 3);
+    oat_put16(data + 18, 40);
+    oat_put32(data + 20, 1);
+    oat_put32(data + 28, 52);
+    oat_put16(data + 40, 52);
+    oat_put16(data + 42, 32);
+    oat_put16(data + 44, 4);
+    {
+        static const u32 ph[4][8] = {
+            { 1, 0, 0, 0, OT_RODATA, OT_RODATA, 4, PAGE },
+            { 1, OT_RODATA, OT_RODATA, OT_RODATA, OT_TEXT, OT_TEXT, 5, PAGE },
+            { 1, 0, OT_BSS_AT, OT_BSS_AT, 0, OT_BSS, 6, PAGE },
+            { 1, OT_DYN_OFF, OT_DYN_AT, OT_DYN_AT, OT_DYN, OT_DYN, 4, PAGE },
+        };
+        int k, j;
+        for (k = 0; k < 4; k++)
+            for (j = 0; j < 8; j++) oat_put32(data + 52 + k * 32 + j * 4, ph[k][j]);
+    }
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
+    if (f) mg_file_close(f);
+    mg_fs_mount("/oat-files", scratch);
+    CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
+    if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
+    fd = open_("/oat-files/oat-test.odex", 0, 0);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_view_usage(NULL, &views0);
+    mg_mmap_oat_views(&count0, &bytes0, &made0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(res != NULL);
+    if (!res) goto out;
+    mg_mmap_oat_views(&count1, &bytes1, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(count1 == count0 + 1 && made1 == made0 + 1 && bytes1 - bytes0 >= OT_RODATA + OT_TEXT - 0x10000);
+    CHECK(oat_test_bytes(res, data));
+    /* None of it the app's copy but a segment's last part past the view, the .bss and the dynamic sections. */
+    CHECK(files1 - files0 < 256 * 1024);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 < private0 + MB);
+    say("  %u KB of the file a view, the app's copies of files %+lld KB, its commit %+lld KB (the host says: %s)", (unsigned)((bytes1 - bytes0) >> 10),
+        ((long long)files1 - (long long)files0) / 1024, charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL, charge ? "yes" : "no");
+    /* Each segment's access, where the host says a page's. */
+    if (mg_mem_page_state(res, &committed, &prot)) {
+        CHECK(prot == MG_PROT_R && !mg_mmap_writable(res + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot) && prot == MG_PROT_RX && !mg_mmap_writable(res + OT_RODATA + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + OT_TEXT - 1, &committed, &prot) && prot == MG_PROT_RX);
+    }
+    CHECK(mg_mmap_writable(res + OT_BSS_AT, 1));
+    res[OT_BSS_AT + 5] = 9;
+    /* /proc/self/maps: .rodata read-only, .text read and run; the census: the view by its file's name. */
+    maps = mg_mmap_files(&n);
+    for (i = 0; i < n; i++) {
+        if (maps[i].lo == (mg_addr)res) rodata_said = maps[i].hi == (mg_addr)(res + OT_RODATA) && maps[i].prot == READ && maps[i].offset == 0;
+        if (maps[i].lo == (mg_addr)(res + OT_RODATA))
+            text_said = maps[i].hi > maps[i].lo && maps[i].hi <= (mg_addr)(res + OT_BSS_AT) && maps[i].prot == (READ | EXEC) && maps[i].offset == OT_RODATA;
+    }
+    mg_mmap_files_free(maps, n);
+    CHECK(rodata_said && text_said);
+    mg_mmap_census(line, sizeof(line));
+    CHECK(!strstr(line, "oat-test.odex") || strstr(line, "oat-test.odex 4 MB (a view"));
+    mg_mmap_view_usage(NULL, &views1);
+    CHECK(views1 >= views0 + OT_RODATA + OT_TEXT - 0x10000);
+    /* mprotect over the view's end and past it, into the rest of the reservation. */
+    CHECK(mprotect_(res + 0x3F0000, 0x12000, READ | EXEC) == 0);
+    CHECK(res[0x3F0000] == data[0x3F0000] && res[0x401000] == data[0x401000]);
+    /* A page made writable and written: a copy of its own. */
+    CHECK(mprotect_(res + 0x10000, PAGE, READ | WRITE) == 0);
+    res[0x10005] = (u8)(data[0x10005] + 1);
+    CHECK(res[0x10005] == (u8)(data[0x10005] + 1) && res[0x10006] == data[0x10006] && res[0x11000] == data[0x11000]);
+    CHECK(mprotect_(res + 0x10000, PAGE, READ) == 0 && res[0x10005] == (u8)(data[0x10005] + 1));
+    /* Another load of the file meanwhile: the file's bytes, not the first's write. */
+    mg_mmap_set_oat_any(1);
+    other = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(other && other != res && other[0x10005] == data[0x10005] && oat_test_bytes(other, data));
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0 + 2);
+    if (other) CHECK(munmap_(other, OT_LOADED) == 0);
+    /* The file as it was. */
+    f = mg_file_open(path, MG_O_READ, &err);
+    CHECK(f && mg_file_pread(f, &back, 1, 0x10005, &err) == 1 && back == data[0x10005]);
+    if (f) mg_file_close(f);
+    /* Unmapped whole: no view left; loaded again at the same place, the file's bytes again. */
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    mg_mmap_set_oat_any(1);
+    again = oat_test_load(mmap_, close_, fd, res);
+    mg_mmap_set_oat_any(0);
+    CHECK(again == res);
+    res = again;
+    if (!res) goto out;
+    CHECK(res[0x10005] == data[0x10005] && oat_test_bytes(res, data));
+    /* Another mapping over the view: all of it a copy again first, what was written kept, the rest the file's. */
+    CHECK(mprotect_(res + 0x11000, PAGE, READ | WRITE) == 0);
+    res[0x11003] = (u8)(data[0x11003] + 2);
+    CHECK(mmap_(res + 0x20000, PAGE, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) == res + 0x20000);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    CHECK(res[0x20000] == 0 && res[0x20FFF] == 0 && res[0x21000] == data[0x21000] && res[0x11003] == (u8)(data[0x11003] + 2));
+    CHECK(res[0x11004] == data[0x11004] && res[OT_RODATA + 10] == data[OT_RODATA + 10] && res[OT_RODATA + OT_TEXT - 1] == data[OT_RODATA + OT_TEXT - 1]);
+    if (mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot)) CHECK(prot == MG_PROT_RX);
+    if (mg_mem_page_state(res + 0x30000, &committed, &prot)) CHECK(prot == MG_PROT_R);
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /* The views off (the flag oat-copies): a copy, as before, the commit grown by the file's size where the host says it. */
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_oat_views(0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    mg_mmap_set_oat_views(-1);
+    mg_mmap_oat_views(&count1, NULL, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(res && count1 == count0 && made1 == made0 + 3 && oat_test_bytes(res, data));
+    CHECK(files1 - files0 >= OT_RODATA + OT_TEXT);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 >= private0 + 4 * MB);
+    say("  the views off: the app's copies of files %+lld KB, its commit %+lld KB", ((long long)files1 - (long long)files0) / 1024,
+        charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL);
+    if (res) CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /*
+     * The host's own: on Windows a view that cannot be had there (past the file's end) leaves the reservation whole again;
+     * a view put over a reservation, the rest of it still reserved, one allocation of its own; the view unmapped and its
+     * place reserved again.
+     */
+    {
+        enum { G = MG_VIEW_GRANULE, WHOLE = 0x500000 };
+        mg_section *sec = mg_section_of_file(path, true);
+        u8 *at = (u8 *)mg_mem_reserve(WHOLE);
+        bool head = false, tail = false;
+        CHECK(sec && at);
+        if (sec && at) {
+            if (MG_VIEW_GRANULE == 65536u) {
+                CHECK(mg_section_map_over(sec, 0, 0x410000, at, WHOLE, &head, &tail) == 0 && head && tail);
+                CHECK(!mg_mem_reserve_at(at + 0x480000, G) && mg_mem_commit(at + 0x480000, G, MG_PROT_RW));
+                at[0x480000] = 6;
+            }
+            CHECK(mg_section_map_over(sec, 0, 0x400000, at, WHOLE, &head, &tail) == 1 && head && tail);
+            CHECK(mg_mem_protect(at, 0x400000, MG_PROT_R) && at[0x10005] == data[0x10005] && at[0x3FFFFF] == data[0x3FFFFF]);
+            /* (The rest still the app's, one reservation: committed, written, given back.) */
+            CHECK(mg_mem_commit(at + 0x400000, G, MG_PROT_RW));
+            at[0x400000] = 5;
+            mg_mem_release(at + 0x400000, WHOLE - 0x400000);
+            CHECK(mg_section_unmap_reserve(at, 0x400000) == at && mg_mem_commit(at, 0x20000, MG_PROT_RW) && at[0x10005] == 0);
+            mg_mem_release(at, 0x400000);
+        }
+        mg_section_close(sec);
+    }
+out:
+    if (fd >= 0 && close_) close_(fd);
+    free(data);
+    free(path);
+}
+
+/*
  * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
  * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
  * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
@@ -6233,6 +6581,67 @@ static void test_libc_gaps(const char *scratch)
             CHECK(tmpnam_(own) == own && !strncmp(own, "/data/local/tmp/tmp.", 20) && strcmp(own, first) != 0);
         }
     }
+    say("sbrk and brk, ftime, wcslcat, nexttowardf: bionic's, which apps call (Amap's crash reporter, iVMS-4500, ibisPaint)");
+    {
+        typedef void *(*sbrk_fn)(gssize);
+        typedef int (*brk_fn)(void *);
+        typedef int (*ftime_fn)(void *);
+        typedef size_t (*wcslcat_fn)(u32 *, const u32 *, size_t);
+        typedef gfloat (*fl_fn)(gfloat, gldouble);
+        typedef int *(*errno_fn)(void);
+        sbrk_fn sbrk_ = (sbrk_fn)mg_bionic_find("sbrk");
+        brk_fn brk_ = (brk_fn)mg_bionic_find("brk");
+        ftime_fn ftime_ = (ftime_fn)mg_bionic_find("ftime");
+        wcslcat_fn wcslcat_ = (wcslcat_fn)mg_bionic_find("wcslcat");
+        fl_fn nexttowardf_ = (fl_fn)mg_bionic_find("nexttowardf");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        CHECK(sbrk_ && brk_ && ftime_ && wcslcat_ && nexttowardf_ && errno_);
+        if (sbrk_ && brk_ && errno_) {
+            /* The break where it is, moved up by a block that can be written and is zero, moved back, and up again: zero again
+               where it was written; past its span, ENOMEM and (void *)-1, the break where it was. */
+            u8 *start = (u8 *)sbrk_(0), *block, *again;
+            CHECK(start != (u8 *)(mg_addr)-1 && start != NULL);
+            block = (u8 *)sbrk_(10000);
+            CHECK(block == start && (u8 *)sbrk_(0) == start + 10000);
+            if (block == start) {
+                CHECK(block[0] == 0 && block[9999] == 0);
+                memset(block, 0x5a, 10000);
+                CHECK((u8 *)sbrk_(-6000) == start + 10000 && (u8 *)sbrk_(0) == start + 4000);
+                again = (u8 *)sbrk_(6000);
+                CHECK(again == start + 4000 && block[3999] == 0x5a && block[4000] == 0 && block[9999] == 0);
+                *errno_() = 0;
+                CHECK(sbrk_((gssize)1 << 30) == (void *)(mg_addr)-1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 10000);
+                CHECK(brk_(start + 20000) == 0 && (u8 *)sbrk_(0) == start + 20000 && start[19999] == 0);
+                *errno_() = 0;
+                CHECK(brk_(start - 1) == -1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 20000);
+                CHECK(brk_(start) == 0 && (u8 *)sbrk_(0) == start);
+            }
+        }
+        if (ftime_) {
+            /* struct timeb: time_t, then the milliseconds, the zone and daylight saving, as bionic's. */
+            struct { gtime time; u16 millitm; i16 zone, dst; } tb;
+            u64 now = mg_time_realtime_ns() / 1000000000ull;
+            memset(&tb, 0xff, sizeof(tb));
+            CHECK(ftime_(&tb) == 0 && tb.millitm < 1000 && tb.zone == 0 && tb.dst == 0);
+            CHECK((u64)tb.time + 2 >= now && (u64)tb.time <= now + 2);
+        }
+        if (wcslcat_) {
+            u32 buf[8] = { 'a', 'b', 0 };
+            static const u32 cde[] = { 'c', 'd', 'e', 0 }, long_one[] = { '1', '2', '3', '4', '5', '6', '7', '8', '9', 0 };
+            CHECK(wcslcat_(buf, cde, 8) == 5 && buf[4] == 'e' && buf[5] == 0);
+            CHECK(wcslcat_(buf, long_one, 8) == 14 && buf[6] == '2' && buf[7] == 0);
+            CHECK(wcslcat_(buf, cde, 3) == 3 + 3);      /* (no end within the size: the size and the source's length) */
+        }
+        if (nexttowardf_) {
+            /* Toward a value between two floats: the next float that way, not the float nearest it. */
+            CHECK(mg_gf(nexttowardf_(mg_gfb(1.0f), mg_gldb(1.0000000001))) == nextafterf(1.0f, 2.0f));
+            CHECK(mg_gf(nexttowardf_(mg_gfb(1.0f), mg_gldb(0.9999999999))) == nextafterf(1.0f, 0.0f));
+            CHECK(mg_gf(nexttowardf_(mg_gfb(2.0f), mg_gldb(2.0))) == 2.0f);
+        }
+        /* And the NDK's historical motion values (Artflow's libmain.so imports them): bound. */
+        CHECK(mg_bionic_find("AMotionEvent_getHistoricalPressure") && mg_bionic_find("AMotionEvent_getHistoricalSize") &&
+              mg_bionic_find("AMotionEvent_getHistoricalAxisValue") && mg_bionic_find("AMotionEvent_getHistoricalRawX"));
+    }
 }
 
 /*
@@ -7677,6 +8086,41 @@ static void check_tone(uint32_t seed, int palette, int tone, uint32_t want)
     for (shift = 0; shift < 32; shift += 8) near = near && abs((int)((got >> shift) & 0xFF) - (int)((want >> shift) & 0xFF)) <= 1;
     if (!near) say("  palette %d at tone %d of #%08X is #%08X, not #%08X", palette, tone, (unsigned)seed, (unsigned)got, (unsigned)want);
     CHECK(near);
+}
+
+/*
+ * A certificate authority of Android's /system/etc/security/cacerts as native code's TrustManagerFactory gives it
+ * (X509TrustManager.getAcceptedIssuers, getEncoded): the DER of the file's PEM, its text around it left out. Unity's TLS
+ * verifies servers against these alone (report #298: none were given, and every HTTPS request failed).
+ */
+/* Android's cacerts file of Amazon Root CA 3 (7a7c655d.0), cut short: its text, the PEM, a line after. */
+static const char k_ca_pem[] =
+    "Certificate:\n    Subject: C=US, O=Amazon, CN=Amazon Root CA 3\n"
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n"
+    "MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n"
+    "Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n"
+    "A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n"
+    "Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n"
+    "ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n"
+    "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n"
+    "ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n"
+    "BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n"
+    "YyRIHN8wfdVoOw==\n"
+    "-----END CERTIFICATE-----\n"
+    "SHA1-Fingerprint: 0D:44:DD:8C\n";
+
+static void test_pem(void)
+{
+    u32 len = 0;
+    u8 *der;
+    say("a certificate authority's PEM file as DER, for native code's TrustManagerFactory");
+    der = mg_jni_pem_certificate(k_ca_pem, sizeof(k_ca_pem) - 1, &len);
+    CHECK(der && len == 442);
+    CHECK(der && der[0] == 0x30 && der[1] == 0x82 && der[2] == 0x01 && der[3] == 0xb6);
+    CHECK(der && der[len - 4] == 0x7d && der[len - 3] == 0xd5 && der[len - 2] == 0x68 && der[len - 1] == 0x3b);
+    free(der);
+    CHECK(mg_jni_pem_certificate("no certificate here", 19, &len) == NULL && len == 0);
 }
 
 static void test_palette(void)
@@ -9213,7 +9657,7 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(&host);
     g_compat_hevc_gpu = false;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
@@ -9222,18 +9666,18 @@ static void test_compat_profiles(void)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
     CHECK(swapped);
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
-    mg_java_compat_decide("com.zhiliaoapp.musically");
+    mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
     g_compat_hevc_gpu = true;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name() && !model[0]);
     host.limits = NULL;
     mg_java_media_set_host(&host);
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == -1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     CHECK(mg_java_compat_sdk() == 0);
     /* The flag no-compat-profile keeps it off where it would be on. */
     host.limits = compat_limits;
@@ -9247,17 +9691,63 @@ static void test_compat_profiles(void)
         mg_path_mkdirs(flags);
         f = fopen(flag, "w");
         if (f) fclose(f);
-        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         mg_path_remove(flag, NULL);
-        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
         CHECK(mg_java_compat_sdk() == 31);
     } else {
         say("  (no data folder for the flag no-compat-profile: not tried)");
     }
-    mg_java_compat_decide(NULL);
+    mg_java_compat_decide(NULL, false, 0);
     CHECK(mg_java_compat_sdk() == 0);
     mg_java_media_set_host(NULL);
+    /*
+     * An app built with Flutter where ANGLE draws at feature level 9_x (the flag egl-level-9_3 holds it there) is told API 28,
+     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses; not one whose minSdkVersion is
+     * above 28, not an app without Flutter, not where ANGLE draws at this machine's own level (no flag: under qemu no
+     * Direct3D at all, on a PC its graphics processor's 10_0 or above), not with the flag no-compat-profile.
+     */
+    say("compatibility profiles: an app built with Flutter is told API 28 where ANGLE draws at feature level 9_x");
+    if (mg_egl_angle_level_ahead() >= 0x9300 && mg_egl_angle_level_ahead() < 0xa000) {
+        say("  (this machine's graphics processor is of feature level 9_x: the case without the flag is not tried)");
+    } else {
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    }
+    if (data && *data) {
+        char flags[600], flag[600], off[600];
+        FILE *f;
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_3", data);
+        snprintf(off, sizeof(off), "%s/flags/no-compat-profile", data);
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        CHECK(mg_egl_angle_level_ahead() == 0x9300);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        model[0] = 0;
+        mg_java_compat_props_each(compat_prop, model);
+        CHECK(!model[0]);
+        mg_java_compat_decide("megler.test.flutter", true, 0);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 28);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 29);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_java_compat_decide("megler.test.other", false, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        f = fopen(off, "w");
+        if (f) fclose(f);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_path_remove(off, NULL);
+        mg_path_remove(flag, NULL);
+        mg_java_compat_decide(NULL, false, 0);
+    } else {
+        say("  (no data folder for the flag egl-level-9_3: not tried)");
+    }
 }
 
 /* ---------------------------------------------------------------- cameras */
@@ -9495,6 +9985,19 @@ static void test_camera(void)
     mg_camera_standin_refuse(true);
     CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED);
     mg_camera_standin_refuse(false);
+    /*
+     * And refused again at once, Windows not asked, as Android refuses an app without the permission: a web page's
+     * enumeration of the cameras asked Windows at each page (0.1.0.957). Asked again once the app has the focus again (the
+     * user back from Settings, Privacy, Camera).
+     */
+    mg_camera_standin_counts_get(&k0);
+    err = MEGLER_CAMERA_OK;
+    CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED && mg_jcamera_refused(0) && !mg_jcamera_refused(1));
+    mg_camera_standin_counts_get(&k1);
+    CHECK_INT(k1.asked, k0.asked);
+    mg_run_set_focused(false);
+    mg_run_set_focused(true);
+    CHECK(!mg_jcamera_refused(0));
     /* What the app leaves open is closed when it ends. */
     mg_camera_standin_counts_get(&k0);
     c = mg_jcamera_open(0, &err);
@@ -11038,6 +11541,21 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
     /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
     CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
+    /* (Each process its own keys, as each of Android's has bionic's table: two of the app's processes -- linker scopes 18 and
+       19 -- take all they are given, 160 each, where the one table of 160 ran out at Firefox's fourth libxul, report #267) */
+    {
+        static int first[200], second[200];
+        int (*fill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_fill"), (*unfill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_free");
+        int previous = mg_ld_set_scope(18), n1 = fill(first, 200), n2;
+        mg_ld_set_scope(19);
+        n2 = fill(second, 200);
+        CHECK_INT(n1, 160);
+        CHECK_INT(n2, 160);
+        CHECK_INT(unfill(second, n2 > 0 ? n2 : 0), 160);
+        mg_ld_set_scope(18);
+        CHECK_INT(unfill(first, n1 > 0 ? n1 : 0), 160);
+        mg_ld_set_scope(previous);
+    }
     /* (fdsan, Android 10's: QQ Music's libfd_scan_setter.so calls android_fdsan_set_error_level from dlsym unchecked) */
     CHECK_INT(FN(lib, int (*)(void), "t_fdsan")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_initstate")(), 0);
@@ -12882,6 +13400,130 @@ out:
     free(path);
 }
 
+static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size);
+
+/*
+ * A library by its path into an archive, "<apk>!/<entry>", an entry outside lib/<abi>/, as LSPatch's loader in a patched app
+ * loads its own (System.load("<base.apk>!/assets/lspatch/so/armeabi-v7a/liblspatch.so"); report #297, Spotify on 957: "not
+ * found"): a stored entry loads and runs, as Android's linker maps it from the archive; a deflated one, or none of that name,
+ * is not found, as there.
+ */
+static void test_dlopen_zip_entry(const char *libdir, const char *scratch)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    const char *(*dl_error)(void) = (const char *(*)(void))mg_bionic_find("dlerror");
+    static const char *const names[] = { "assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so" };
+    const char *guest = "/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so";
+    char *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/zipentry", scratch), *apk = mg_sprintf("%s/zipentry/base.apk", scratch);
+    char *home = mg_fs_host_path(mg_fs_internal_dir()), *cache = home ? mg_sprintf("%s/code_cache/megler-zip-libs", home) : NULL;
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    mg_lib *lib, *libs[4];
+    int previous, n;
+    const char *e;
+    say("dlopen: a library by its path into an archive (<apk>!/<entry>), stored there, as LSPatch loads its own");
+    CHECK(dl_open != NULL && dl_error != NULL);
+    if (!file || !home || !dl_open || !dl_error) {
+        say("  (left out: %s)", !file ? "no libt_text.so -- tools/build-guest.sh makes it" : !home ? "the app's data folder has no place here" : "no dlopen");
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(mg_path_mkdirs(dir) && stored_apk(apk, names, data, sizes, 1));
+    mg_fs_mount("/data/app/megler.zipentry.test-1", dir);
+    previous = mg_ld_set_scope(69);
+    lib = (mg_lib *)dl_open(guest, 0);
+    e = lib ? NULL : dl_error();
+    say("  stored: %s%s", lib ? "loaded" : "not loaded: ", e ? e : "");
+    CHECK(lib != NULL);
+    if (lib) {
+        CHECK_INT(text_calls(lib), 0);
+        CHECK(!strcmp(mg_ld_lib_name(lib), "libt_zipentry.so"));
+    }
+    /* None of that name in it: not found, as before. */
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_none.so", 0) == NULL);
+    e = dl_error();
+    CHECK(e != NULL && strstr(e, "not found") != NULL);
+    /*
+     * A library that needs one the app has nowhere (libt_dep.so with its DT_NEEDED libt_basic.so renamed libt_bxsic.so): not
+     * loaded, as Android's linker loads none such -- React Native's loader tries libjscexecutor.so so and goes on to Hermes
+     * when it does not load; loaded with its imports unbound, Discord 233 called a null pointer (report #260).
+     */
+    {
+        char *dep_path = mg_sprintf("%s/libt_dep.so", libdir), *apk2 = mg_sprintf("%s/zipentry/absent.apk", scratch);
+        static const char *const names2[] = { "assets/x/libt_dep_absent.so" };
+        size_t dep_size = 0, k;
+        u8 *dep = mg_file_read_all(dep_path, &dep_size);
+        bool renamed = false;
+        for (k = 0; dep && k + 14 <= dep_size && !renamed; k++)
+            if (!memcmp(dep + k, "libt_basic.so", 14)) {
+                memcpy(dep + k, "libt_bxsic.so", 14);
+                renamed = true;
+            }
+        CHECK(renamed);
+        if (renamed) {
+            const u8 *data2[1];
+            u32 sizes2[1];
+            data2[0] = dep;
+            sizes2[0] = (u32)dep_size;
+            CHECK(stored_apk(apk2, names2, data2, sizes2, 1));
+            mg_fs_mount("/data/app/megler.zipentry.test-2", dir);
+            CHECK(dl_open("/data/app/megler.zipentry.test-2/absent.apk!/assets/x/libt_dep_absent.so", 0) == NULL);
+            e = dl_error();
+            say("  needing a library the app has nowhere: %s", e ? e : "(loaded)");
+            CHECK(e != NULL && strstr(e, "\"libt_bxsic.so\" not found") != NULL);
+            mg_path_remove(apk2, NULL);
+        }
+        if (dep) {
+            /* (What was written out of it, gone.) */
+            char *one = mg_sprintf("%s/%08x/libt_dep_absent.so", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            mg_path_remove(one, NULL);
+            mg_path_rmdir(onedir, NULL);
+            free(one);
+            free(onedir);
+        }
+        free(dep);
+        free(dep_path);
+        free(apk2);
+    }
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    /* (It, and the one refused for what it needs: loaded, not handed out.) */
+    CHECK(n >= (lib ? 1 : 0) && n <= 2);
+    mg_ld_release_unloaded(libs, n);
+    /* Deflated in its archive: refused, as Android's linker refuses it, and why said. */
+    CHECK(deflated_apk(apk, names[0], file, (u32)size));
+    previous = mg_ld_set_scope(69);
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so", 0) == NULL);
+    e = dl_error();
+    say("  deflated: %s", e ? e : "(no error)");
+    CHECK(e != NULL && strstr(e, "compressed") != NULL);
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    mg_ld_release_unloaded(libs, n);
+    mg_path_remove(apk, NULL);
+    mg_path_rmdir(dir, NULL);
+out:
+    /* (What was written out, gone: the folder of this test's own entries.) */
+    if (cache) {
+        char *one = mg_sprintf("%s/%08x/libt_zipentry.so", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        mg_path_remove(one, NULL);
+        mg_path_rmdir(onedir, NULL);
+        free(one);
+        free(onedir);
+    }
+    free(cache);
+    free(home);
+    free(file);
+    free(apk);
+    free(dir);
+    free(path);
+}
+
 /* An APK of one entry deflated, as an app's carries a library it has compressed (extractNativeLibs). False when it cannot be written. */
 static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size)
 {
@@ -14002,6 +14644,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_unresolved_imports();
     test_weak_imports();
     test_dlopen_system_libs();
+    test_dlopen_zip_entry(libdir, scratch);
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif
@@ -15583,6 +16226,31 @@ static void test_kuser(void)
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
     }
     /*
+     * The CP15 barriers ARMv6 code makes, which Windows refuses (mg_kuser_cp15_barrier; Opera Mini, reports #245 #250):
+     * mcr p15, 0, r0, c7, c10, 5 (DMB, as libmini.so has it), c7, c10, 4 (DSB) with r3, c7, c5, 4 (ISB) taken, the registers
+     * untouched; one whose condition fails taken too (gone past); c7, c10, 1 (a cache clean, no barrier), mrc (a read) and
+     * the bits with no condition not taken.
+     */
+    {
+        u32 before[16];
+        memset(r, 0x5a, sizeof(r));
+        memcpy(before, r, sizeof(r));
+        code[0] = 0xba; code[1] = 0x0f; code[2] = 0x07; code[3] = 0xee;
+        CHECK(mg_kuser_cp15_barrier(code, 0) && !memcmp(r, before, sizeof(r)));
+        code[0] = 0x9a; code[1] = 0x3f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0x95; code[1] = 0x0f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[3] = 0x1e;                /* mcrne with Z set */
+        CHECK(mg_kuser_cp15_barrier(code, 0x40000000u));
+        code[0] = 0x3a; code[3] = 0xee;                /* c7, c10, 1 */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[2] = 0x17;                /* mrc */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[2] = 0x07; code[3] = 0xfe;
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+    }
+    /*
      * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
      * refuses them (mg_kuser_align; monobank, issue #107): Thumb's LDRD, STRD with its base written back, PUSH and POP with
      * pc (where the thread goes on), LDMIA.W written back; ARM's LDRD with a negative offset, STMDB written back, and one
@@ -16130,6 +16798,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());
     GROUP("palette", test_palette());
+    GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());
@@ -16142,6 +16811,8 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
+    GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());

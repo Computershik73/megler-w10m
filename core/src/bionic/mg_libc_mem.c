@@ -615,9 +615,26 @@ static void asker_said(mg_addr caller, char *out, size_t n)
  * for once more there (the smallest reserve that holds it; none when it is bigger than every reserve), and the first few
  * such blocks are said, with who asked and how the addresses stood. True: a reserve was given, ask again.
  */
+/*
+ * The addresses out (mg_mmap_census_line), said twice at most for each `what`: the first time, and the first time with no
+ * reserve of addresses left to give (mg_host.h) -- on Instagram's phone the first came 17 s before the end, a reserve
+ * still kept, and that was not where the end was.
+ */
+static void out_census(volatile i32 *said, const char *what)
+{
+    char when[120];
+    const bool none_left = !mg_host_reserve_held(NULL);
+    const i32 was = *said;
+    if (was >= 2 || (was == 1 && !none_left)) return;
+    if (mg_atomic_cas(said, was, none_left ? 2 : 1) != was) return;
+    snprintf(when, sizeof(when), "as %s%s found no room", what, none_left ? ", no reserve of addresses left," : " first");
+    mg_mmap_census_line(when);
+}
+
 static bool no_room(size_t bytes, mg_addr caller)
 {
-    static volatile i32 said;
+    static volatile i32 said, census_said;
+    out_census(&census_said, "a block of malloc");
     if (mg_atomic_add(&said, 1) < 8) {
         u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
         char who[128];
@@ -1148,7 +1165,8 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
  * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
  * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap).
- * Any other mapping of a file is a copy of what it holds.
+ * So are the segments of ART's compiled code, mapped privately over the reservation ART makes for an oat file (one view of
+ * the file at its first segment: "oat views", below). Any other mapping of a file is a copy of what it holds.
  *
  * Anonymous memory an allocator is done with and gives back with madvise (MADV_DONTNEED, MADV_FREE) is the system's
  * again: its readable and writable pages are decommitted, and stay the app's -- touched again, a page is committed again,
@@ -1250,6 +1268,16 @@ typedef struct region {
      * page a copy of its own (fix_fault_kind).
      */
     bool cow, cow_write;
+    /* Some page of that view was made a copy of its own (a write's fault): it is no longer the file's bytes alone (cow_again). */
+    bool cow_written;
+    /*
+     * A view of an ELF file's loadable segments, made over the reservation its loader made for them (oat views: ART's
+     * compiled code): what of it a segment was mapped over has that segment's access, the rest none. `prots`, a byte a page:
+     * the access the app gave it (G_PROT_*), which /proc/self/maps says, and OAT_WRITABLE once it was ever writable (a copy
+     * of its own, perhaps).
+     */
+    bool oat;
+    u8 *prots;
     /* Some page of it was mapped or made accessible (mmap's or mprotect's protection not PROT_NONE): see hint_followed. */
     bool opened;
     /* Which pages madvise gave back and nothing has touched since, a bit each (gone_mark); NULL until the first. */
@@ -2356,7 +2384,7 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next)
-        if (r->view && !r->cow && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
+        if (r->view && !r->cow && !r->oat && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
             (size_t)r->live_pages * MG_PAGE == size && !strcmp(r->path, path))
             break;
     if (r) {
@@ -2380,6 +2408,94 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
         again->path_shared = (flags & G_MAP_SHARED) != 0;
         region_link(again);
         mg_atomic_add(&g_views_again, 1);
+    }
+    mg_lock_release(&g_region_lock);
+    free((void *)users);
+    if (r) return again->base;
+    free(path);
+    free(again);
+    return NULL;
+}
+
+/*
+ * One copy-on-write view for the same bytes of a file the runtime maps privately again (region.cow). ART maps each DEX file
+ * stored in an APK straight from it (ZipEntry::MapDirectlyFromFile: PROT_READ | PROT_WRITE, MAP_PRIVATE, made read-only once
+ * the DexFile is open, never written) for every oat file it opens over the APK (OatFileBase::Setup, where the vdex holds no
+ * DEX), and every class loader over the APK opens one: each of the app's other processes is a class scope over its APK in
+ * the same 2 GB (megler.Processes), and each mapped all of it again. Instagram's 32 stored DEX files, 196 MB, were 392 MB of
+ * views once its ":fbns" process had started, and the process ran out of addresses 20 s later (issue #296, 0.1.0.957);
+ * Facebook's and the Play Store's scopes the same. On Android each process maps them into an address space of its own.
+ *
+ * So such a mapping whose bytes -- the file, its offset and length -- a copy-on-write view of the app's has already, all its
+ * pages mapped and none of them made a copy of its own (cow_written), while no mapping that has it may be written
+ * (cow_write: each DexFile made read-only), gets that view's address; the view goes when the last mapping that has it does
+ * (region_release), as view_again's. What the new mapping reads is the file's bytes, as its own view's would be. Both are the
+ * same addresses, so what is said of one is said of both: should a write the new mapping's access allows come before it is
+ * made read-only -- ART writes none -- its page becomes a copy that every mapping of the view sees (said once in the log;
+ * fix_fault_kind), and an mprotect with no access to one of them takes none from the others (mprotect). The flag
+ * mmap-cow-own-views: a view of its own for each, as before. NULL where there is none: a view of its own is made.
+ */
+static volatile i32 g_cow_again, g_cow_own = -1;
+/*
+ * This thread runs dex2oat (artvm/mg_artvm.c, dex2oat_one): what it maps it writes. Where an app's DEX stays in its APK
+ * dex2oat maps it so as well (OatWriter::OpenDexFiles, MapDirectlyOrExtract), makes it writable and quickens its code in
+ * place: given the view an open DexFile of the app has, that DexFile would see the quickened code. Never shared then.
+ */
+static MG_THREAD_LOCAL i32 t_cow_writer;
+
+void mg_mmap_cow_writer(bool on) { t_cow_writer += on ? 1 : -1; }
+
+u32 mg_mmap_cow_again(void) { return (u32)g_cow_again; }
+
+void mg_mmap_set_cow_own(int on) { g_cow_own = on < 0 ? -1 : on ? 1 : 0; }
+
+static bool cow_shared(const region *r) { return r->cow && r->view_users && *r->view_users > 1; }
+
+static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
+{
+    region *r, *s, *again;
+    u32 ino = 0;
+    char *path;
+    volatile i32 *users;
+    if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
+    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC)) return NULL;
+    path = mg_fd_file_path(fd, &ino);
+    if (!path) return NULL;
+    again = (region *)mg_alloc(sizeof(*again));
+    users = (volatile i32 *)mg_alloc(sizeof(*users));
+    region_maker(again, caller);
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->path_ino != ino || r->path_offset != offset ||
+            r->size != size || (size_t)r->live_pages * MG_PAGE != size || strcmp(r->path, path))
+            continue;
+        /* (Every mapping that has the view read-only, none of it written: see the top.) */
+        for (s = g_regions; s && !(s->view == r->view && (s->cow_write || s->cow_written || s->noaccess)); s = s->next) {}
+        if (!s) break;
+    }
+    if (r) {
+        if (!r->view_users) {
+            *users = 1;
+            r->view_users = users;
+            users = NULL;
+        }
+        mg_atomic_add(r->view_users, 1);
+        again->base = r->base;
+        again->size = r->size;
+        again->view = r->view;
+        again->view_size = r->view_size;
+        again->view_users = r->view_users;
+        again->cow = true;
+        again->cow_write = (prot & G_PROT_WRITE) != 0;
+        again->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+        region_mark(again, 0, size, true);
+        again->path = path;
+        again->path_ino = ino;
+        again->path_offset = offset;
+        again->path_prot = (u8)(prot & 7);
+        again->path_shared = false;
+        region_link(again);
+        mg_atomic_add(&g_cow_again, 1);
     }
     mg_lock_release(&g_region_lock);
     free((void *)users);
@@ -2758,6 +2874,425 @@ static void lazy_forget(const void *p, size_t size)
 }
 
 /*
+ * Oat views: ART's compiled code mapped as views of its files, not as copies. ART loads an oat file -- the boot image's,
+ * the framework's odex, the WebView's, each app's -- as its ElfFile does (ElfFileImpl::Load): a reservation of no access
+ * for all its loadable segments (an ashmem region, "dalvik-ElfFile reservation for <file>"), then each segment mapped over
+ * it at its place, MAP_PRIVATE | MAP_FIXED from its offset in the file -- .rodata read-only, .text read and run --, the
+ * .bss anonymous, the vdex shared into the .dex section, the dynamic sections last. Each was a copy here, read in whole at
+ * every start and the process's own whether ART ran it or not: the Play Store's oat, loaded three times (37 MB each), the
+ * boot image's (20 MB of code and data), the framework's (6 MB) -- 186 MB of copies of files in all as it signed in to
+ * Google on the HP Elite x3 (0.1.0.957), when Windows ended it out of sight at 1045 MB. On Android those pages are the
+ * file's, clean and shared, charged to no one.
+ *
+ * So at the first segment (offset 0, at the base of a reservation nothing has been mapped over yet) the segments that lie
+ * in the file as they lie in memory -- from the first, each where its offset says and right after the one before, wholly
+ * in the file (no .bss of its own), none writable -- become one view of the file (oat_extent), to the last granule
+ * boundary they reach (64 KB on Windows, where a view's last 64 KB can hold nothing else). Windows 10 Mobile has no
+ * placeholders: the reservation is given back, the view mapped in its place at once (mg_section_map_private), and what
+ * follows the view reserved again at once, a region of its own (oat_swap); a part another thread took meanwhile is said,
+ * not lost unseen. The view may be read and run (the file opened to be run, mg_section_of_file) or, where the file may not
+ * be run, read alone, and then only up to its first segment to be run; Windows charges nothing for either. Its pages have
+ * no access until a segment is mapped over them: the later segments of the same file at their offsets only give them their
+ * access (oat_fixed), and what of a segment lies past the view is a copy as before, in the rest of the reservation. A page
+ * made writable is the file's until written, then a copy of its own (the host's copy views, PAGE_WRITECOPY); anything else
+ * mapped over the view makes all of it a copy again first (oat_demote). munmap, madvise and msync leave the file as they
+ * leave any view; mprotect over the view and what lies next to it is done a region at a time; /proc/self/maps says each
+ * run of the pages a segment was mapped over by its access (region.prots), and the census the view by its file's name.
+ *
+ * Left copies: the vdex, which ART maps (MAP_SHARED | MAP_FIXED, read-only) over the oat's .dex section, whose place is a
+ * page's boundary (0x66c000 in the framework's odex, 0x51548000 in the boot image's), where a view shows a file's offset 0
+ * only at a granule's: 10 MB for the boot image's, 7 for the framework's, little for an app whose DEX stays in its APK. And
+ * a segment's part past the view's last granule, under 64 KB a file. ART writes none of these pages (-Xnorelocate; its .bss
+ * is anonymous). The flag oat-copies: copies, as before.
+ */
+#define OAT_MIN ((size_t)256 << 10)
+#define OAT_WRITABLE 0x80
+
+static volatile i32 g_oat_on = -1, g_oat_any, g_oat_count, g_oat_said, g_oat_demoted;
+static u64 g_oat_bytes;              /* the views' bytes now, under g_region_lock */
+static u32 g_oat_made;               /* views made so far, under g_region_lock */
+
+void mg_mmap_set_oat_views(int on) { g_oat_on = on < 0 ? -1 : on ? 1 : 0; }
+void mg_mmap_set_oat_any(int on) { g_oat_any = on ? 1 : 0; }
+
+void mg_mmap_oat_views(u32 *count, u64 *bytes, u32 *made)
+{
+    mg_lock_acquire(&g_region_lock);
+    if (count) *count = (u32)g_oat_count;
+    if (bytes) *bytes = g_oat_bytes;
+    if (made) *made = g_oat_made;
+    mg_lock_release(&g_region_lock);
+}
+
+static bool oat_on(void)
+{
+    if (g_oat_on < 0) g_oat_on = mg_flag("oat-copies") ? 0 : 1;
+    return g_oat_on > 0;
+}
+
+static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller);
+static u8 *bits_from(const u8 *bits, size_t from, size_t count, u32 *set);
+
+static u32 oat_le16(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
+static u32 oat_le32(const u8 *p) { return oat_le16(p) | oat_le16(p + 2) << 16; }
+static u64 oat_le64(const u8 *p) { return (u64)oat_le32(p) | (u64)oat_le32(p + 4) << 32; }
+
+/*
+ * How much of the ELF file `fd` (`file_size` bytes) one view from its start shows as its loader maps it: its loadable
+ * segments from the first (at offset 0), as long as each lies where its offset says -- its address less the first's equal
+ * to its offset, right after the one before --, all of it in the file (no .bss of its own) and none of it writable. In
+ * bytes, down to the views' granule; 0 where the file is no such ELF file. *exec: some of that is to be run; *plain: where
+ * the first such segment begins (all of it where none is).
+ */
+static size_t oat_extent(int fd, u64 file_size, bool *exec, size_t *plain)
+{
+    u8 head[64], ph[64 * 56];
+    u64 phoff, first = 0, end = 0;
+    u32 entsize, count, i;
+    bool elf64, any = false;
+    *exec = false;
+    *plain = 0;
+    if (file_size < sizeof(head) || mg_fd_pread(fd, head, sizeof(head), 0) != (i32)sizeof(head) || memcmp(head, "\177ELF", 4) || head[5] != 1 ||
+        (head[4] != 1 && head[4] != 2))
+        return 0;
+    elf64 = head[4] == 2;
+    phoff = elf64 ? oat_le64(head + 32) : oat_le32(head + 28);
+    entsize = oat_le16(head + (elf64 ? 54 : 42));
+    count = oat_le16(head + (elf64 ? 56 : 44));
+    if (entsize != (elf64 ? 56u : 32u) || !count || count > 64 || phoff + (u64)entsize * count > file_size ||
+        mg_fd_pread(fd, ph, entsize * count, phoff) != (i32)(entsize * count))
+        return 0;
+    for (i = 0; i < count; i++) {
+        const u8 *h = ph + (size_t)i * entsize;
+        const u32 flags = oat_le32(h + (elf64 ? 4 : 24));
+        const u64 offset = elf64 ? oat_le64(h + 8) : oat_le32(h + 4), vaddr = elf64 ? oat_le64(h + 16) : oat_le32(h + 8);
+        const u64 filesz = elf64 ? oat_le64(h + 32) : oat_le32(h + 16), memsz = elf64 ? oat_le64(h + 40) : oat_le32(h + 20);
+        if (oat_le32(h) != 1) continue;          /* PT_LOAD */
+        if (!any) {
+            if (offset || (vaddr & (MG_PAGE - 1))) return 0;
+            first = vaddr;
+            any = true;
+        }
+        /* (PF_X 1, PF_W 2, PF_R 4.) */
+        if (vaddr < first || vaddr - first != MG_ALIGN_UP(end, (u64)MG_PAGE) || offset != vaddr - first || filesz != memsz || !filesz ||
+            (flags & 2) || !(flags & 4) || offset + filesz > file_size)
+            break;
+        if ((flags & 1) && !*exec) {
+            *exec = true;
+            *plain = (size_t)offset;
+        }
+        end = offset + filesz;
+    }
+    if (!*exec) *plain = (size_t)end;
+    return (size_t)MG_ALIGN_DOWN(end, (u64)MG_VIEW_GRANULE);
+}
+
+/* The access the app gave pages [offset, offset + size) of an oat view, for /proc/self/maps (OAT_WRITABLE kept once given). */
+static void oat_prots(region *r, size_t offset, size_t size, int prot)
+{
+    size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    if (end > r->size / MG_PAGE) end = r->size / MG_PAGE;
+    for (; page < end; page++)
+        r->prots[page] = (u8)((prot & 7) | (r->prots[page] & OAT_WRITABLE) | ((prot & G_PROT_WRITE) ? OAT_WRITABLE : 0));
+}
+
+/* Whether region `r` is a reservation of the app's that nothing was mapped over yet, all of it no-access: an oat file's to be. */
+static bool oat_fresh(const region *r)
+{
+    size_t page, pages = r->size / MG_PAGE;
+    if (r->view || r->file || r->cow || r->wx || r->pieced || r->oat || r->gone_pages || r->zero || !r->noaccess) return false;
+    for (page = 0; page < pages; page++)
+        if (live_has(r, page) && !noaccess_has(r, page)) return false;
+    return true;
+}
+
+/* A region's record let go of, the addresses left as they are (region_drop) or already given back. */
+static void region_free(region *r)
+{
+    free(r->live);
+    free(r->gone);
+    free(r->noaccess);
+    free(r->zero);
+    free(r->prots);
+    free(r->path);
+    free(r->shm_name);
+    free(r);
+}
+
+/* Region `r` out of the list and let go of, its addresses not the app's any more. Under the lock. */
+static void region_drop(region *r)
+{
+    region **link;
+    for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
+    if (*link) *link = r->next;
+    region_free(r);
+}
+
+/*
+ * Region `r` (one reservation of the host's, not pieced, no view, no file) split at `at` bytes from its base, a multiple of
+ * the views' granule: what follows is a region of its own, linked and returned, and `r` ends there. Under the lock.
+ */
+static region *region_split(region *r, size_t at)
+{
+    const size_t pages = (r->size - at) / MG_PAGE, from = at / MG_PAGE;
+    region *t = (region *)mg_alloc(sizeof(*t));
+    u32 count = 0;
+    *t = *r;
+    t->base = r->base + at;
+    t->size = r->size - at;
+    t->live = bits_from(r->live, from, pages, &t->live_pages);
+    t->gone = bits_from(r->gone, from, pages, &count);
+    t->gone_pages = count;
+    t->noaccess = bits_from(r->noaccess, from, pages, NULL);
+    t->zero = bits_from(r->zero, from, pages, &count);
+    t->zero_pages = count;
+    t->prots = NULL;
+    t->path = r->path ? mg_strdup(r->path) : NULL;
+    t->shm_name = r->shm_name ? mg_strdup(r->shm_name) : NULL;
+    t->path_offset = r->path_offset + at;
+    r->live_pages -= t->live_pages;
+    r->gone_pages -= t->gone_pages;
+    r->zero_pages -= t->zero_pages;
+    r->size = at;
+    region_link(t);
+    return t;
+}
+
+/*
+ * The reservation of region `r` (oat_fresh) made the view of `s`'s first `view` bytes at its base, and the rest of it a
+ * reservation still, a region of its own: 1 when so (mg_section_map_over: on Windows the reservation given back and the two
+ * made at once in its place, Windows 10 Mobile having no placeholders). 0 where the view could not be made there, the
+ * reservation as it was (the mapping a copy, as before); -1 where some of the addresses could not be had again: what could
+ * stays the app's (no-access, as it was), and *lost says what could not, which is not the app's any more. Under the lock.
+ */
+static int oat_swap(region *r, mg_section *s, size_t view, size_t *lost)
+{
+    const size_t size = r->size;
+    bool head = true, tail = true;
+    const int made = mg_section_map_over(s, 0, view, r->base, size, &head, &tail);
+    region *t;
+    *lost = 0;
+    if (made >= 0) {
+        if (made > 0 && view < size) region_split(r, view);
+        return made;
+    }
+    t = view < size ? region_split(r, view) : NULL;
+    *lost = (head ? 0 : view) + (tail ? 0 : size - view);
+    if (t && !tail) region_drop(t);
+    if (!head) region_drop(r);
+    return -1;
+}
+
+/*
+ * An oat view made a copy again in place (oat_fixed: something else mapped over it): its bytes -- the file's, and the pages
+ * written since -- copied aside, the view unmapped, its addresses reserved again at once and committed, the bytes put back
+ * with each page's access. True when done or not needed; false (errno set) where no memory was had for the copy (the view
+ * stays) or another thread took the addresses meanwhile (they are not the app's any more, and said).
+ */
+static bool oat_demote(region *r, u32 serial)
+{
+    u8 *copy, *base;
+    size_t size, pages, page, next;
+    char was[160];
+    mg_lock_acquire(&g_region_lock);
+    r = region_still(r, serial);
+    if (!r || !r->oat) {
+        mg_lock_release(&g_region_lock);
+        return true;
+    }
+    base = r->base;
+    size = r->size;
+    pages = size / MG_PAGE;
+    snprintf(was, sizeof(was), "%s", r->path ? r->path : "?");
+    copy = (u8 *)mg_mem_alloc(size);
+    if (!copy) {
+        mg_lock_release(&g_region_lock);
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    /* (Every page read, the no-access ones too: what the app wrote there is its own when it gives them access again.) */
+    mg_mem_protect(base, size, MG_PROT_R);
+    memcpy(copy, base, size);
+    r->view = NULL;
+    r->view_size = 0;
+    r->oat = false;
+    mg_atomic_add(&g_oat_count, -1);
+    g_oat_bytes -= size;
+    if (mg_section_unmap_reserve(base, size) != base || !mg_mem_commit(base, size, MG_PROT_RW)) {
+        region_drop(r);
+        mg_lock_release(&g_region_lock);
+        mg_mem_release(copy, size);
+        mg_warn("mmap: the view of %s at %p (%u KB), made a copy again for another mapping over it, lost its addresses to another allocation "
+                "meanwhile", was, (void *)base, (unsigned)(size >> 10));
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    memcpy(base, copy, size);
+    for (page = 0; page < pages; page = next) {
+        const int p = !live_has(r, page) || noaccess_has(r, page) ? 0 : r->prots[page] & 7;
+        for (next = page + 1; next < pages && (!live_has(r, next) || noaccess_has(r, next) ? 0 : r->prots[next] & 7) == p; next++) {}
+        if (host_prot(p) != MG_PROT_RW) mg_mem_protect(base + page * MG_PAGE, (next - page) * MG_PAGE, host_prot(p));
+        if (p & G_PROT_EXEC) mg_icache_flush(base + page * MG_PAGE, (next - page) * MG_PAGE);
+    }
+    free(r->prots);
+    r->prots = NULL;
+    mg_lock_release(&g_region_lock);
+    mg_mem_release(copy, size);
+    if (mg_atomic_add(&g_oat_demoted, 1) <= 4)
+        mg_info("mmap: the view of %s at %p (%u KB) made a copy again: something else was mapped over it", was, (void *)base, (unsigned)(size >> 10));
+    return true;
+}
+
+/*
+ * A mapping with MAP_FIXED, which may be the oat views' (above): a private one of a file (`file`: not shared memory) may be
+ * a view's first segment or a later one; anything else over a view makes it a copy first. Its address when it was mapped
+ * here, G_MAP_FAILED (errno set) when it failed, NULL where it goes on as before.
+ */
+static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, int fd, u64 offset, bool file, mg_addr caller)
+{
+    region *r;
+    char *path = NULL, *host;
+    u32 ino = 0, serial;
+    size_t off, n = 0, view, plain = 0, i, lost = 0;
+    bool first, same, exec = false, refused = false;
+    mg_section *s = NULL;
+    mg_stat st;
+    int made;
+    /* (Whether it may be a first segment: asked before the mappings' lock, as the flag may be read for it.) */
+    const bool may_start = file && !offset && !((mg_addr)addr & (MG_VIEW_GRANULE - 1)) && (prot & G_PROT_READ) && !(prot & G_PROT_WRITE) && oat_on();
+    /* (Nothing to look for: no view yet, and not a first segment.) */
+    if (!g_oat_count && !may_start) return NULL;
+    /* (The file's name and number before the mappings' lock: the descriptors' lock is never taken under it.) */
+    if (file && !(path = mg_fd_file_path(fd, &ino)) && !g_oat_count) return NULL;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(addr);
+    if (r && r->oat) {
+        off = (size_t)(addr - r->base);
+        n = size < r->size - off ? size : r->size - off;
+        same = path && !(prot & G_PROT_WRITE) && r->path_ino == ino && !strcmp(r->path, path) && r->path_offset + off == offset;
+        for (i = off / MG_PAGE; same && i < (off + n) / MG_PAGE; i++)
+            if (r->prots[i] & OAT_WRITABLE) same = false;
+        /* (Its access had for the view's pages: not to be run where the file could not be opened to be run.) */
+        if (same && mg_mem_protect(addr, n, host_prot(prot))) {
+            /* A later segment of the view's file at its offset: its pages given its access, nothing read. */
+            region_mark(r, off, n, true);
+            noaccess_mark(r, off, n, !(prot & 7));
+            oat_prots(r, off, n, prot);
+            mem_note('A', addr, n);
+            if (prot & G_PROT_EXEC) mg_icache_flush(addr, n);
+            mg_lock_release(&g_region_lock);
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, %u KB of it its file's view", (void *)addr, (unsigned)len, prot, (unsigned)flags,
+                     fd, (void *)addr, (unsigned)(n >> 10));
+            free(path);
+            /* (What of it lies past the view: a copy, in the rest of the reservation.) */
+            if (n < size && g_mmap_common(addr + n, len - n, prot, flags, fd, offset + n, caller) == G_MAP_FAILED) return G_MAP_FAILED;
+            return addr;
+        }
+        /* Anything else over the view: all of it a copy again first, then mapped over as any copy. */
+        serial = r->serial;
+        mg_lock_release(&g_region_lock);
+        free(path);
+        return oat_demote(r, serial) ? NULL : G_MAP_FAILED;
+    }
+    first = may_start && path && r && addr == r->base && (g_oat_any || (r->maker && mg_ld_lib_is_runtime(r->maker))) && oat_fresh(r);
+    serial = r ? r->serial : 0;
+    mg_lock_release(&g_region_lock);
+    if (!first) {
+        free(path);
+        return NULL;
+    }
+    /* The first segment: the file's view, as far as its segments lie in it as in memory (oat_extent), made before the lock. */
+    host = mg_fs_host_path(path);
+    st.size = 0;
+    view = host && mg_path_stat(host, &st, NULL) && !st.is_dir ? oat_extent(fd, st.size, &exec, &plain) : 0;
+    if (view >= OAT_MIN && exec && !(s = mg_section_of_file(host, true))) {
+        /* (Not to be run from the file here: a view of what is only read.) */
+        static volatile i32 said;
+        if (!mg_atomic_xchg(&said, 1))
+            mg_warn("mmap: ART's oat file %s could not be opened to be run here: its views are read-only, its .text a copy", path);
+        view = MG_ALIGN_DOWN(plain, (size_t)MG_VIEW_GRANULE);
+        exec = false;
+    }
+    if (view >= OAT_MIN && !s) s = mg_section_of_file(host, false);
+    free(host);
+    if (!s || view < OAT_MIN) {
+        /* (A big file of the runtime's that is no view after all: why, the first time.) */
+        static volatile i32 said;
+        if (st.size >= 2 * OAT_MIN && !mg_atomic_xchg(&said, 1))
+            mg_warn("mmap: ART's file %s (%u KB) mapped as its ElfFile maps an oat file is a copy, not a view: %s (%u KB)", path,
+                    (unsigned)(st.size >> 10), view < OAT_MIN ? "too little of it lies in it as in memory" : "the host could not open it for a view",
+                    (unsigned)(view >> 10));
+        mg_section_close(s);
+        free(path);
+        return NULL;
+    }
+    mg_lock_acquire(&g_region_lock);
+    r = region_still(r, serial);
+    made = r && oat_fresh(r) && view <= (size_t)r->live_pages * MG_PAGE ? oat_swap(r, s, view, &lost) : 0;
+    if (made > 0) {
+        n = size < view ? size : view;
+        r->view = r->base;
+        r->view_size = view;
+        r->oat = true;
+        r->prots = (u8 *)mg_alloc(view / MG_PAGE);
+        r->anon = false;
+        r->opened = true;
+        free(r->path);
+        r->path = path;
+        path = NULL;
+        r->path_ino = ino;
+        r->path_offset = 0;
+        r->path_prot = (u8)(prot & 7);
+        r->path_shared = false;
+        noaccess_mark(r, 0, n, false);
+        oat_prots(r, 0, n, prot);
+        mem_note('A', addr, n);
+        refused = !mg_mem_protect(addr, n, host_prot(prot));
+        if (prot & G_PROT_EXEC) mg_icache_flush(addr, n);
+        mg_atomic_add(&g_oat_count, 1);
+        g_oat_bytes += view;
+        g_oat_made++;
+    }
+    mg_lock_release(&g_region_lock);
+    mg_section_close(s);
+    if (refused) mg_warn("mmap: an oat view at %p refused its first segment the access %d", (void *)addr, prot);
+    if (made > 0 && !mg_atomic_xchg(&g_oat_said, 1))
+        mg_info("mmap: ART's compiled code is mapped as views of its files, not copies, the first %u KB of %s at %p (%s; the flag oat-copies: copies)",
+                (unsigned)(view >> 10), path ? path : "its file", (void *)addr, exec ? "read and run" : "read alone");
+    free(path);
+    if (made < 0) {
+        mg_warn("mmap: another allocation took some of the addresses of ART's reservation at %p while its oat file's view was being made there: "
+                "%u KB of them lost to the app, the oat file not loaded", (void *)addr, (unsigned)(lost >> 10));
+        mg_set_errno(GE_NOMEM);
+        return G_MAP_FAILED;
+    }
+    if (!made) return NULL;
+    mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, its file's view of %u KB", (void *)addr, (unsigned)len, prot, (unsigned)flags, fd,
+             (void *)addr, (unsigned)(view >> 10));
+    /* (What of the first segment lies past the view, where the file's segments are small: a copy, in the rest of the reservation.) */
+    if (n < size && g_mmap_common(addr + n, len - n, prot, flags, fd, offset + n, caller) == G_MAP_FAILED) return G_MAP_FAILED;
+    return addr;
+}
+
+/* The first boundary inside [p, p + size) between an oat view and what lies next to it, or NULL: mprotect does each side in turn. */
+static u8 *oat_cut(u8 *p, size_t size)
+{
+    region *r;
+    u8 *cut = NULL, *const end = p + size;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        u8 *b;
+        if (!r->oat) continue;
+        b = r->base;
+        if (b > p && b < end && (!cut || b < cut)) cut = b;
+        b = r->base + r->size;
+        if (b > p && b < end && (!cut || b < cut)) cut = b;
+    }
+    mg_lock_release(&g_region_lock);
+    return cut;
+}
+
+/*
  * Shared memory never written (mg_fd_shm_zero) mapped privately, readable and writable, of ZERO_LAZY_MIN or more: its pages
  * left uncommitted and marked as madvise leaves the pages it gives back (gone_mark), committed zero as they are touched
  * (fix_fault, before_system_write), as Linux gives them. ART maps every space of its so -- an ashmem region mapped
@@ -2928,6 +3463,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             void *base = NULL;
             size_t mapped = 0;
             const int was = *mg_errno_ptr();
+            /* (The view of the same bytes there is, read-only and not written: cow_again.) */
+            if ((p = cow_again(fd, offset, size, prot, flags, caller)) != NULL) {
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the copy-on-write view of the file there was", addr, (unsigned)len, prot,
+                         (unsigned)flags, fd, (void *)p);
+                return p;
+            }
             p = (u8 *)mg_fd_file_map_cow(fd, offset, len, &base, &mapped);
             if (!p) mg_set_errno(was);
             if (p) {
@@ -2977,6 +3518,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a view of the host's file", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
             return p;
         }
+    }
+    if (flags & G_MAP_FIXED) {
+        /* (ART's compiled code: a view of its file, see "oat views".) */
+        void *q = oat_fixed((u8 *)addr, size, len, prot, flags, fd, offset, !(flags & (G_MAP_SHARED | G_MAP_ANONYMOUS)) && !private_shm && fd >= 0,
+                            caller);
+        if (q) return q;
     }
     lazy_path = lazy_wanted(fd, len, prot, flags, offset);
     if (flags & G_MAP_FIXED) {
@@ -3084,7 +3631,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
            need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
-        if (!p && reserve <= ((size_t)64 << 20)) mg_artvm_heap_short("an app's mapping found no room");
+        if (!p && reserve <= ((size_t)64 << 20)) {
+            static volatile i32 census_said;
+            mg_artvm_heap_short("an app's mapping found no room");
+            /* (Who holds the addresses: out_census.) */
+            out_census(&census_said, "an app's mapping");
+        }
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
             p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
@@ -3393,17 +3945,15 @@ static int g_munmap(void *addr, size_t len)
             }
             *link = r->next;
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
+            if (r->oat) {
+                mg_atomic_add(&g_oat_count, -1);
+                g_oat_bytes -= r->view_size;
+            }
             mg_lock_release(&g_region_lock);
             if (r->file) mg_atomic_add(&g_file_copies, -1);
             mg_fd_let_go(r->file);
             region_release(r);
-            free(r->live);
-            free(r->gone);
-            free(r->noaccess);
-            free(r->zero);
-            free(r->path);
-            free(r->shm_name);
-            free(r);
+            region_free(r);
             continue;
         }
         /*
@@ -3413,6 +3963,8 @@ static int g_munmap(void *addr, size_t len)
          * someone else's the moment after.)
          */
         if (!r->view) mg_mem_decommit(r->base + offset, n);
+        /* (An oat view's pages unmapped: no access, as the reservation's that no segment was mapped over.) */
+        else if (r->oat && mg_mem_protect(r->base + offset, n, MG_PROT_NONE)) oat_prots(r, offset, n, 0);
         mem_note('U', r->base + offset, n);
         {
             /* (Said, the first times, where it is much: Chrome's linker's range, of which its library took half.) */
@@ -3849,6 +4401,14 @@ static int g_mprotect(void *addr, size_t len, int prot)
         return -1;
     }
     lazy_settle(p, size);
+    /* (Over an oat view and what lies next to it -- the rest of ART's reservation, a region of its own: each in turn.) */
+    if (g_oat_count && size) {
+        u8 *const cut = oat_cut(p, size);
+        if (cut) {
+            const int a = g_mprotect(p, (size_t)(cut - p), prot), b = g_mprotect(cut, (size_t)(p + size - cut), prot);
+            return a ? a : b;
+        }
+    }
     mg_lock_acquire(&g_region_lock);
     owned = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
@@ -3911,7 +4471,8 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * copy at the write's fault (fix_fault_kind) where the access the app last gave allows it.
          */
         if (r && r->cow) {
-            const int host = (prot & 7) ? MG_PROT_R : MG_PROT_NONE;
+            /* (A view other mappings share, cow_again: none of their access taken by this one's.) */
+            const int host = (prot & 7) || cow_shared(r) ? MG_PROT_R : MG_PROT_NONE;
             const size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             r->cow_write = (prot & G_PROT_WRITE) != 0;
             noaccess_mark(r, off, n, !(prot & 7));
@@ -3927,6 +4488,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             if (r->gone_pages) gone_mark(r, off, n, false);
             noaccess_mark(r, off, n, !(prot & 7));
+            if (r->oat) oat_prots(r, off, n, prot);
             if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
             mem_note((prot & 7) ? 'A' : 'P', p, n);
@@ -4146,12 +4708,34 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
          * it may not (then cow_write is off) -- and a host that cannot tell a write from a read (Linux on ARM) says read.
          */
         bool cow;
+        u32 sharers = 0;
         mg_lock_acquire(&g_region_lock);
         r = region_of((const void *)address);
         cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
+        /*
+         * (A view other mappings share, cow_again: the mappings at one address, whichever of them may write it. Each of them
+         * has its pages no longer the file's alone from now on, and no mapping shares it any more.)
+         */
+        if (r && cow_shared(r)) {
+            region *s;
+            for (s = g_regions; s && !cow; s = s->next)
+                cow = s->view == r->view && s->cow_write && live_has(s, (size_t)(page - s->base) / MG_PAGE) &&
+                      !noaccess_has(s, (size_t)(page - s->base) / MG_PAGE);
+            sharers = (u32)*r->view_users;
+        }
+        if (cow) {
+            region *s;
+            for (s = g_regions; s; s = s->next)
+                if (s == r || (r->view_users && s->view == r->view)) s->cow_written = true;
+        }
         mg_lock_release(&g_region_lock);
         if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            static volatile i32 said;
             mg_atomic_add(&g_fixed_cow, 1);
+            if (sharers > 1 && !mg_atomic_xchg(&said, 1))
+                mg_warn("mmap: a page of a copy-on-write view %u mappings share (the same bytes of a file, mapped privately again) "
+                        "was written at %p: the copy is every one of theirs (the flag mmap-cow-own-views gives each a view of its own)",
+                        (unsigned)sharers, (void *)page);
             return true;
         }
     }
@@ -4351,14 +4935,20 @@ mg_mmap_file *mg_mmap_files(u32 *count)
         /* (A view shared with mappings listed already is said once: view_again.) */
         for (before = g_regions; before != r && !(r->view_users && before->view == r->view); before = before->next) {}
         if (before != r) continue;
-        /* (Each run of the pages it still has is a mapping of its own, as munmap splits one in two on Linux.) */
+        /*
+         * (Each run of the pages it still has is a mapping of its own, as munmap splits one in two on Linux; of an oat view,
+         * each run of the pages a segment was mapped over, by their access -- the rest is the reservation's, said nowhere, as
+         * the region was before the view.)
+         */
         while (page < pages) {
             size_t first;
-            if (!live_has(r, page)) {
+            if (!live_has(r, page) || (r->oat && noaccess_has(r, page))) {
                 page++;
                 continue;
             }
-            for (first = page; page < pages && live_has(r, page); page++) {}
+            for (first = page; page < pages && live_has(r, page) &&
+                               !(r->oat && (noaccess_has(r, page) || (r->prots[page] & 7) != (r->prots[first] & 7)));
+                 page++) {}
             if (n == cap) {
                 cap = cap ? cap * 2 : 32;
                 out = (mg_mmap_file *)mg_realloc(out, cap * sizeof(*out));
@@ -4367,7 +4957,7 @@ mg_mmap_file *mg_mmap_files(u32 *count)
             out[n].hi = (mg_addr)(r->base + page * MG_PAGE);
             out[n].offset = r->path_offset + (u64)first * MG_PAGE;
             out[n].ino = r->path_ino;
-            out[n].prot = r->path_prot;
+            out[n].prot = r->oat ? r->prots[first] & 7 : r->path_prot;
             out[n].shared = r->path_shared;
             out[n].path = mg_strdup(r->path);
             n++;
@@ -4540,6 +5130,30 @@ void mg_mmap_census(char *out, size_t cap)
 }
 
 /*
+ * The addresses in one line at a moment that tells (`when`, "as process X starts"): free, the largest free stretch, the views,
+ * and the app's largest mappings (mg_mmap_census). Said as each of the app's other processes starts (mg_java.c,
+ * Native_processScope), at the app's first frame (run/mg_cpu.c) and the first time the addresses run out (no_room, an app's
+ * mapping that found no room): the census once a minute came too late -- Instagram's 392 MB of base.apk views were said only
+ * after its ":fbns" process had started, its end 15 s later said nothing more (issue #296, 0.1.0.957). Not where the
+ * mappings' lock is this thread's (it takes it).
+ */
+void mg_mmap_census_line(const char *when)
+{
+    char maps[1000], head[200];
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    u64 shm = 0, files = 0;
+    if (mg_holder_mine(&g_region_hold)) return;
+    mg_mmap_census(maps, sizeof(maps));
+    mg_mmap_view_usage(&shm, &files);
+    head[0] = 0;
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed))
+        snprintf(head, sizeof(head), "%u MB free (the largest stretch %u), %u reserved, %u committed; ", (unsigned)free_mb, (unsigned)largest,
+                 (unsigned)reserved, (unsigned)committed);
+    mg_info("memory: the addresses %s: %sviews of files %u MB, of shared memory %u MB; the app's mappings, the largest: %s", when, head,
+            (unsigned)(files >> 20), (unsigned)(shm >> 20), maps[0] ? maps : "none");
+}
+
+/*
  * The addresses of the app's views: of shared memory, and of files mapped read-only (a font of Windows's, a resource file),
  * each view once however many mappings share it (view_again: each of them counts its part). The memory census's views by kind.
  */
@@ -4677,6 +5291,81 @@ static int g_mincore(void *addr, size_t len, u8 *vec)
     return 0;
 }
 
+/*
+ * The program break, bionic's brk and sbrk: a span of address space of its own, reserved at the first call (mmap with no
+ * access, as for any reservation here) and committed as the break moves up, zero where it moves over memory it held
+ * before (as Linux gives fresh pages there); a break past the span, or below where it began, is refused with ENOMEM, as
+ * Linux's brk stops at the next mapping. Neither was there: Amap's crash reporter (libdumpcrash.so) takes its memory with
+ * sbrk, got nothing ("guest code called sbrk, which nothing provides"), and its start ended on a write at address 4
+ * (report #211). (The system call brk itself stays as it was, the break of none: mg_libc_misc.c, for Go's runtime.)
+ */
+#define BRK_SPAN ((mg_addr)32 << 20)
+static mg_lock g_brk_lock = MG_LOCK_INIT;
+static mg_addr g_brk_base, g_brk_cur, g_brk_top;
+
+/* Under g_brk_lock: the span reserved, once; false (ENOMEM) where it cannot be. */
+static bool brk_reserve(mg_addr caller)
+{
+    void *p;
+    if (g_brk_base) return true;
+    p = g_mmap_common(NULL, (size_t)BRK_SPAN, 0, 0x02 | G_MAP_ANONYMOUS, -1, 0, caller);
+    if (p == G_MAP_FAILED) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    g_brk_base = g_brk_cur = g_brk_top = (mg_addr)p;
+    mg_info("brk: the program break begins at %p, with %u MB of address space to grow into", p, (unsigned)(BRK_SPAN >> 20));
+    return true;
+}
+
+/* Under g_brk_lock, the span reserved: the break moved to `to`; false (ENOMEM) where it cannot be. */
+static bool brk_move(mg_addr to)
+{
+    if (to < g_brk_base || to > g_brk_base + BRK_SPAN) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    if (to > g_brk_top) {
+        mg_addr top = MG_ALIGN_UP(to, MG_PAGE);
+        if (g_mprotect((void *)g_brk_top, (size_t)(top - g_brk_top), G_PROT_READ | G_PROT_WRITE) != 0) {
+            mg_set_errno(GE_NOMEM);
+            return false;
+        }
+        if (g_brk_cur < g_brk_top) memset((void *)g_brk_cur, 0, (size_t)(g_brk_top - g_brk_cur));
+        g_brk_top = top;
+    } else if (to > g_brk_cur) {
+        memset((void *)g_brk_cur, 0, (size_t)(to - g_brk_cur));
+    }
+    g_brk_cur = to;
+    return true;
+}
+
+static int g_brk(void *end)
+{
+    bool ok;
+    mg_lock_acquire(&g_brk_lock);
+    ok = brk_reserve((mg_addr)CALLER()) && brk_move((mg_addr)end);
+    mg_lock_release(&g_brk_lock);
+    return ok ? 0 : -1;
+}
+
+/* The break before the move; (void *)-1 and ENOMEM where it cannot move. sbrk(0) says where it is. */
+static void *g_sbrk(gssize increment)
+{
+    mg_addr was;
+    bool ok;
+    mg_lock_acquire(&g_brk_lock);
+    ok = brk_reserve((mg_addr)CALLER());
+    was = g_brk_cur;
+    if (ok && increment) {
+        mg_addr to = was + (mg_addr)increment;
+        ok = increment > 0 ? to > was && brk_move(to) : to < was && brk_move(to);
+        if (!ok) mg_set_errno(GE_NOMEM);
+    }
+    mg_lock_release(&g_brk_lock);
+    return ok ? (void *)was : G_MAP_FAILED;
+}
+
 const mg_sym mg_tab_mem[] = {
     MG_WRAP("malloc", mg_g_malloc),
     MG_WRAP("calloc", mg_g_calloc),
@@ -4712,6 +5401,7 @@ const mg_sym mg_tab_mem[] = {
     MG_WRAP("munlock", g_mlock),
     MG_WRAP("msync", g_msync),
     MG_WRAP("mincore", g_mincore),
+    MG_WRAP("brk", g_brk), MG_WRAP("sbrk", g_sbrk),
     MG_END
 };
 

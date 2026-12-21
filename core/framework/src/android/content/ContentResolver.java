@@ -27,6 +27,8 @@ public class ContentResolver {
     private static ContentProvider provider(Uri u) { if (u == null || !SCHEME_CONTENT.equals(u.getScheme())) return null; return byAuthority(u.getAuthority()); }
     private static ContentProvider byAuthority(String a) {
         ContentProvider p; synchronized (sProviders) { p = sProviders.get(a); }
+        /* (One of another of the app's processes, that process started for it now: megler.Processes.providerElsewhere.) */
+        if (p == null) p = megler.Processes.providerElsewhere(a);
         /* A provider of the app's: as it is, or for Google Play services' hosted code one that names them as the caller (megler.Callers). */
         if (p != null) return megler.Callers.through(p);
         if ("settings".equals(a)) return megler.SettingsProvider.INSTANCE;
@@ -98,8 +100,13 @@ public class ContentResolver {
         @Override public int delete(Uri u, String sel, String[] args) { return 0; }
         @Override public int update(Uri u, ContentValues v, String sel, String[] args) { return 0; }
     };
-    public final Bundle call(Uri u, String method, String arg, Bundle extras) { ContentProvider p = provider(u); return p == null ? null : p.call(method, arg, extras); }
-    public final Bundle call(String authority, String method, String arg, Bundle extras) { ContentProvider p; synchronized (sProviders) { p = sProviders.get(authority); } p = megler.Callers.through(p); return p == null ? null : p.call(method, arg, extras); }
+    public final Bundle call(Uri u, String method, String arg, Bundle extras) { ContentProvider p = provider(u); return p == null ? null : megler.Processes.answerFor(p.call(method, arg, extras), p); }
+    public final Bundle call(String authority, String method, String arg, Bundle extras) {
+        ContentProvider p; synchronized (sProviders) { p = sProviders.get(authority); }
+        if (p == null) p = megler.Processes.providerElsewhere(authority);
+        p = megler.Callers.through(p);
+        return p == null ? null : megler.Processes.answerFor(p.call(method, arg, extras), p);
+    }
     public final java.io.InputStream openInputStream(Uri u) throws java.io.FileNotFoundException {
         if (u == null) throw new java.io.FileNotFoundException("null uri");
         String s = u.getScheme();
