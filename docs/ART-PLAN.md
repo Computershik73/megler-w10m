@@ -711,8 +711,22 @@ is a class scope (`megler.ServiceClassLoader`, accepted with the odex: patch `sv
   .bss is the OatFile's own and its code addresses it PC-relative, so two loaders cannot share one. For an app whose DEX is
   deflated in its APK (APKPure's Instagram 453: 23 DEX files, 174 MB) the DEX lives in the vdex, which ART maps
   MAP_SHARED | MAP_FIXED into the odex's reservation (the `oatdex` room every P odex has): each scope maps it again, and
-  `cow_again` cannot help. An ART patch could map a vdex another OatFile has already mapped standalone (`vdex_begin_`
-  null: `view_again` then shares it), its `oatdex` room given back -- a libart rebuild, not done.
+  `cow_again` could not help. Now (next item) an app's odex has no such room.
+
+**An app's vdex a view of its file (2026-12-21, branch igmem-1221).** Every odex Android 9's dex2oat writes keeps a room
+for its vdex after .bss (the .dex section, symbols `oatdex`/`oatdexlastword`), and ART maps the vdex over it
+(`OatFileBase::LoadVdex`, MAP_SHARED | MAP_FIXED, read-only) -- at a page's boundary, where Windows can put no view of the
+file's offset 0: a copy, read in whole and committed, in every class scope. For a DEX the APK keeps deflated the vdex holds
+all of it: Facebook 583's 156-164 MB, Instagram 453's (APKPure) 174 MB, microG's 46 MB. Patch `novdexroom` (with
+`vdexinoatflag`, `vdexinoatset`): dex2oat gives an app's odex no room (the boot image's keeps its own: its oat file sits at
+a fixed address), ART maps the vdex on its own, read-only and shared, anywhere, and the layer makes that a view of the file
+(no commit), one view however many class scopes open the odex (`view_again`). The odex's reservation is smaller by as
+much, so one process takes the same addresses as before, and each scope more takes none for its vdex. Under qemu (hello
+and procs compiled at start, `art-aot-at-start`, trace-live): "mmap((nil), 28672, prot 1, flags 0x1, fd 14) -> ..., a view
+of the file", and in procs' other scopes "the view of the file there was"; with the flag `art-vdex-in-oat`
+(`MeglerDex2oatVdexInOat`, artvm/mg_artvm.c `vdex_room`) the old `mmap(<room>, ..., flags 0x11)`. Needs libdex2oat.so
+rebuilt (tools/android9-art.sh); an odex made before keeps its room until it is compiled again (its stamp is unchanged,
+so an installed app gets the view at its next compile: an update of the app or of the boot image).
 
 ## How to tell it worked
 
