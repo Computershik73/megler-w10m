@@ -87,6 +87,9 @@ MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   " 2>&1 | tee "$A9/art-image.log"
 [ -f "$A9/image/arm/boot.oat" ] && echo "$BOOT_INPUTS" > "$A9/image/arm/.inputs"
 fi
+# Which libcore overlay the image holds (its first DEX file), for tools/dvm-android-root.sh to tell an image made before
+# the overlay changed: ART takes no image whose boot class path's checksums differ from the files it is given.
+[ -f "$A9/image/arm/boot.oat" ] && sha256sum < "$A9/root/framework/megler-libcore.dex" | cut -c1-64 > "$A9/image/arm/.libcore"
 if [ "$BOOT_SAME" = 1 ] && [ "$(cat "$A9/image/oat/arm/.inputs" 2>/dev/null)" = "$FRAMEWORK_INPUTS" ]; then
   echo "=== the framework's odex are up to date: kept ==="
   FRAMEWORK=""

@@ -241,6 +241,11 @@ if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-
   if [ -f "$A9/image/arm/boot.oat" ]; then
     mkdir -p "$OUT/framework/arm"
     for f in "$A9/image/arm/"boot.*; do cmp -s "$f" "$OUT/framework/arm/$(basename "$f")" || cp "$f" "$OUT/framework/arm/"; done
+    # One made from another libcore overlay (tools/android9-art-image.sh notes which in image/arm/.libcore) is not this
+    # root's: its boot class path's checksums are not the files', and ART takes no such image.
+    if [ -f "$A9/image/arm/.libcore" ] && [ -f "$OUT/framework/megler-libcore.dex" ] && [ "$(cat "$A9/image/arm/.libcore")" != "$(sha256sum < "$OUT/framework/megler-libcore.dex" | cut -c1-64)" ]; then
+      echo "WARNING: ART's boot image (build/android9/image/arm) was made from another megler-libcore.dex than this root's: tools/android9-art-image.sh makes this one's" >&2
+    fi
   fi
   # And Megler's framework compiled against it, beside its DEX files: framework/oat/arm/<name>.{odex,vdex}, which ART takes
   # with each (mg_artvm_add_path). One made for another build of the framework ART does not take: the vdex holds the
