@@ -607,6 +607,13 @@ void mg_mmap_usage(u64 *anon, u64 *files);
 void mg_mmap_census(char *out, size_t cap);
 /* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
 void mg_mmap_set_cow_any(int on);
+/*
+ * Private mappings of shared memory never written (ART's spaces), 1 MB or more: committed as touched (mg_libc_mem.c,
+ * zero_lazy_wanted). The tests' switch (-1: as the flag mmap-zero-committed says, 0: committed at once, 1: as touched);
+ * the bytes mapped so far, and of them those touched (committed) since.
+ */
+void mg_mmap_set_zero_lazy(int on);
+void mg_mmap_zero_lazy(u64 *mapped, u64 *touched);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */

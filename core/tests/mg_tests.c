@@ -4368,6 +4368,103 @@ static void test_shm_lazy(void)
 }
 
 /*
+ * A private mapping of shared memory never written, readable and writable -- each of ART's spaces -- is committed as it is
+ * touched (bionic/mg_libc_mem.c, zero_lazy_wanted): mapped, none of it among the app's mappings (mg_mmap_usage) or the
+ * process's own memory, where the host says it; a page touched and the rest of its 64 KB are, zero, and counted as touched
+ * first, not "touched again" (mg_mmap_given_back); read() into an untouched part (the system's write commits it first)
+ * gives the file's bytes; no access and back, and madvise, as for any anonymous memory. With the tests' switch off (the
+ * flag mmap-zero-committed), committed whole as it is mapped, as before.
+ */
+static void test_mmap_zero_lazy(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*read_fn)(int, void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, DONTNEED = 4, KB64 = 65536, MB = 1 << 20, SIZE = 16 * MB, LEN = 10000 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    read_fn read_ = (read_fn)mg_bionic_find("read");
+    char *path = mg_sprintf("%s/zero-lazy.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    u64 anon0 = 0, anon1 = 0, anon2 = 0, mapped0 = 0, mapped1 = 0, touched0 = 0, touched1 = 0, given0 = 0, again0 = 0, given1 = 0, again1 = 0;
+    mg_file *f;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c0, c1;
+    say("mmap: a private mapping of shared memory never written is committed as it is touched");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_ && read_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_ || !read_) goto out;
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 3 + 1);
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_zero_lazy(&mapped0, &touched0);
+    mg_mmap_given_back(&given0, &again0);
+    fd = mg_fd_shm_create("dalvik-lazy space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_set_zero_lazy(1);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) goto out;
+    mg_mmap_usage(&anon1, NULL);
+    mg_mmap_zero_lazy(&mapped1, NULL);
+    c0 = mg_mem_committed(p, SIZE);
+    CHECK(anon1 < anon0 + KB64 && mapped1 == mapped0 + SIZE);
+    CHECK(c0 == -1 || c0 == 0);
+    /* Touched: that page and the rest of its 64 KB, zero. */
+    p[3 * MB + 5] = 7;
+    CHECK(p[3 * MB + 5] == 7 && p[3 * MB + 6] == 0 && p[3 * MB + KB64 - 1] == 0 && p[MB] == 0);
+    mg_mmap_usage(&anon2, NULL);
+    mg_mmap_zero_lazy(NULL, &touched1);
+    mg_mmap_given_back(&given1, &again1);
+    c1 = mg_mem_committed(p, SIZE);
+    CHECK(anon2 == anon1 + 2 * KB64 && touched1 == touched0 + 2 * KB64 && again1 == again0);
+    CHECK(c1 == -1 || c1 == 2 * KB64);
+    say("  16 MB mapped: %+lld KB of the app's mappings, %lld bytes committed (-1: the host does not say); two pages touched: %+lld KB, %lld bytes",
+        (long long)(anon1 - anon0) / 1024, (long long)c0, (long long)(anon2 - anon0) / 1024, (long long)c1);
+    /* read() into a part never touched: the system's write commits it first. */
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(fd >= 0 && read_(fd, p + 8 * MB + 100, LEN) == LEN);
+    if (fd >= 0) close_(fd);
+    for (i = 0; i < LEN; i++)
+        if (p[8 * MB + 100 + i] != data[i]) same = false;
+    CHECK(same && p[8 * MB + 99] == 0);
+    /* No access and back: zero; madvise: given back, zero when touched again. */
+    CHECK(mprotect_(p + 12 * MB, 4 * MB, NONE) == 0 && mprotect_(p + 12 * MB, 4 * MB, RW) == 0 && p[15 * MB] == 0);
+    p[15 * MB] = 9;
+    CHECK(madvise_(p + 3 * MB, KB64, DONTNEED) == 0 && p[3 * MB + 5] == 0 && p[15 * MB] == 9);
+    CHECK(munmap_(p, SIZE) == 0);
+    /* The switch off: committed whole as it is mapped. */
+    fd = mg_fd_shm_create("dalvik-committed space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_set_zero_lazy(0);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(&anon1, NULL);
+        CHECK(anon1 >= anon0 + SIZE);
+        CHECK(munmap_(p, SIZE) == 0);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+/*
  * The host's own fonts in Android's font list (bionic/mg_libc_io.c, mg_fs_host_fonts; megler_run_config.host_fonts,
  * issue #7): the list the app reads is the root's with a family for each font whose file is there, before its end, the
  * root's own left as it was; a font's file is read where the host has it under a name of the guest's, is not opened for
@@ -15538,6 +15635,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
