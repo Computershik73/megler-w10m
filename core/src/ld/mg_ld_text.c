@@ -949,9 +949,32 @@ void mg_ld_text_test_spans_free(void)
     g_test_take = 0;
 }
 
-static void test_take_span(u8 *span, size_t size)
+/*
+ * And on a device, to see it there: under the flag ld-span-taken, the span of a library named by a flag
+ * ld-span-taken-<its file's name> (ld-span-taken-libreact_codegen_RNCSlider.so) is taken so once, its first time; the
+ * reservation is kept, as another thread's allocation would be.
+ */
+static volatile i32 g_span_flags = -1;
+static volatile i32 g_span_flag_used;
+
+static bool span_flag(const mg_lib *lib)
 {
-    if (g_test_take <= 0 || g_test_ntaken == TEST_TAKEN || mg_mem_reserve_at(span, size) != span) return;
+    char name[160];
+    if (g_span_flags < 0) g_span_flags = mg_flag("ld-span-taken") ? 1 : 0;
+    if (g_span_flags <= 0 || mg_atomic_add(&g_span_flag_used, 0)) return false;
+    snprintf(name, sizeof(name), "ld-span-taken-%s", lib->name);
+    return mg_flag(name) && !mg_atomic_xchg(&g_span_flag_used, 1);
+}
+
+static void test_take_span(const mg_lib *lib, u8 *span, size_t size)
+{
+    if (g_test_take <= 0) {
+        if (span_flag(lib) && mg_mem_reserve_at(span, size) == span)
+            mg_warn("ld: %s: its span (%u KB at %p) taken in the moment it is given back for its text's views, as the flag "
+                    "ld-span-taken-%s asks", lib->name, (unsigned)(size >> 10), (void *)span, lib->name);
+        return;
+    }
+    if (g_test_ntaken == TEST_TAKEN || mg_mem_reserve_at(span, size) != span) return;
     g_test_take--;
     g_test_taken[g_test_ntaken].at = span;
     g_test_taken[g_test_ntaken].size = size;
@@ -1192,7 +1215,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     lib->text = t;
     mg_mem_release(span, size);
     lib->parts[i] = lib->parts[--lib->nparts];
-    test_take_span(span, size);
+    test_take_span(lib, span, size);
     if (!map_span(lib, t, span)) {
         /*
          * Taken meanwhile: its span again as its own, the patched bytes from the file and the edits, if it can still be had.
