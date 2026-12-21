@@ -162,6 +162,7 @@ static char *g_app_libraries, *g_app_library_hosts;
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    bool fill_standins;                /* an app of the platform's own: Megler's stand-ins give their names to Android 9's */
     char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
     char **paths;                  /* guest paths of the class path, in order */
@@ -3166,6 +3167,30 @@ bool mg_artvm_add_path(const char *host_path)
 
 void mg_artvm_app_follows(void) { P.app = true; }
 
+void mg_artvm_fill_standins(void) { P.fill_standins = true; }
+
+/*
+ * For an app of the platform's own (mg_artvm_fill_standins): ART's class path lookups give the name of one of Megler's
+ * generated stand-ins -- an interface with no method, an abstract class with no instance field (core/framework/gen-src) --
+ * to Android 9's whole definition in a later file of the class path (platform-framework*.dex), as Megler's own runtime does
+ * (mg_dvm_fill_empty_interfaces). libart's MeglerFillStandIns (tools/android9-art/patch-art.py, "fillstandinsfind").
+ */
+static void fill_standins_to_art(mg_lib *art)
+{
+    int *fill;
+    if (!P.fill_standins) return;
+    fill = (int *)mg_ld_sym(art, "MeglerFillStandIns");
+    if (fill) {
+        *fill = 1;
+        mg_info("art: an app of the platform's own: Megler's empty stand-ins of the platform's interfaces and classes give their "
+                "names to Android 9's own (IOverlayManager, IConnectivityManager...)");
+    } else {
+        mg_warn("art: an app of the platform's own, and this ART takes Megler's empty stand-ins of the platform's interfaces for "
+                "Android 9's (no MeglerFillStandIns: tools/android9-art/patch-art.py, \"fillstandinsfind\"): its calls through "
+                "them end in NoSuchMethodError");
+    }
+}
+
 /*
  * A shared library of the app's (org.apache.http.legacy, android.test.base): on the app's own class loader, ahead of its
  * APK, as Android's package manager puts it (the framework's megler.AppRunner asks for them: Native.appLibraryPaths), not
@@ -3307,6 +3332,7 @@ static bool create_vm(void)
         return false;
     }
     string_swaps_to_art(art);
+    fill_standins_to_art(art);
     /* The boot class path: Megler's libcore overlay first (its classes win), then libcore's own -- as a jar with its
        resources where the root has one (framework/art/<name>.jar, ICU's and Xalan's resources are read out of it). */
     boot_path = mg_strdup("-Xbootclasspath:");
@@ -3489,6 +3515,7 @@ bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs onl
 /* The rest of the layer: never reached where nothing is routed to ART (MG_ART_ROUTE), there for the linker. */
 bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_app_follows(void) { }
+void mg_artvm_fill_standins(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }

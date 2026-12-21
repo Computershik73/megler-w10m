@@ -1726,3 +1726,87 @@ patch('runtime/oat_file_manager.cc', [
         !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', '''    bool accept_oat_file = MeglerThroughServiceLoader(class_loader) ||  // MEGLER: svcaccept
         !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', 'replace'),
 ])
+
+# An app of the platform's own (Android's Settings: sharedUserId android.uid.system) has Android 9's framework on its class
+# path after Megler's (drivers/mg_java.c, add_platform_framework), and Megler's framework has many of the platform's hidden
+# interfaces and classes only as generated stand-ins (core/framework/gen-src): an interface with no method
+# (android.content.om.IOverlayManager, android.net.IConnectivityManager...), an abstract class with no instance field
+# (android.app.admin.PasswordMetrics...). Megler's own runtime gives such a name to the platform's definition
+# (mg_dvm_fill_empty_interfaces); ART took the first file's, and the platform's own Stub and Proxy were called through the
+# empty interface: Settings 9 on 0.1.0.957 ended at Display ("No interface method getOverlayInfosForTarget ... in class
+# Landroid/content/om/IOverlayManager;", report #293) and its VPN summary threw on ConnectivityThread (getVpnConfig).
+#   - "fillhelpers", "fillstandinsfind", "fillstandinsend": with MeglerFillStandIns set (artvm/mg_artvm.c, for such an
+#     app alone), a class path's lookup that finds such a stand-in first looks on in the files after it, and takes the
+#     first definition there of the same kind that is whole -- an interface that declares methods, a class that is not
+#     abstract --, else the stand-in, as before.
+FILL_STANDINS = r'''// MEGLER: fillhelpers (tools/android9-art/patch-art.py)
+// Set by Megler before the runtime starts, for an app of the platform's own (artvm/mg_artvm.c): a generated stand-in of
+// Megler's framework gives its name to the platform's whole definition in a later file of the same class path.
+extern "C" {
+__attribute__((visibility("default"))) int MeglerFillStandIns = 0;
+}
+
+// 1: an interface that declares no method; 2: an abstract class (not an interface) with no instance field -- Megler's
+// generated stand-ins. -1: an interface that declares some; -2: a class that is not abstract. 0: anything else.
+static int MeglerStandInKind(const DexFile& dex_file, const DexFile::ClassDef& def) {
+  const uint32_t flags = def.GetJavaAccessFlags();
+  const uint8_t* class_data = dex_file.GetClassData(def);
+  uint32_t methods = 0, instance_fields = 0;
+  if (class_data != nullptr) {
+    ClassDataItemIterator it(dex_file, class_data);
+    methods = it.NumDirectMethods() + it.NumVirtualMethods();
+    instance_fields = it.NumInstanceFields();
+  }
+  if ((flags & kAccInterface) != 0) {
+    return methods == 0 ? 1 : -1;
+  }
+  if ((flags & kAccAbstract) != 0) {
+    return instance_fields == 0 ? 2 : 0;
+  }
+  return -2;
+}
+
+'''
+
+patch('runtime/class_linker.cc', [
+    ('fillhelpers', 'ObjPtr<mirror::Class> ClassLinker::FindClassInBaseDexClassLoaderClassPath(', FILL_STANDINS, 'before'),
+    ('fillstandinsfind', '''  ObjPtr<mirror::Class> ret;
+  auto define_class = [&](const DexFile* cp_dex_file) REQUIRES_SHARED(Locks::mutator_lock_) {
+    const DexFile::ClassDef* dex_class_def =
+        OatDexFile::FindClassDef(*cp_dex_file, descriptor, hash);
+    if (dex_class_def != nullptr) {''', '''  ObjPtr<mirror::Class> ret;
+  // MEGLER: fillstandinsfind -- a stand-in found first waits for a whole definition in a later file (FILL_STANDINS).
+  const DexFile* standin_dex = nullptr;
+  const DexFile::ClassDef* standin_def = nullptr;
+  int standin_kind = 0;
+  bool defined = false;
+  auto define_class = [&](const DexFile* cp_dex_file) REQUIRES_SHARED(Locks::mutator_lock_) {
+    const DexFile::ClassDef* dex_class_def =
+        OatDexFile::FindClassDef(*cp_dex_file, descriptor, hash);
+    if (dex_class_def != nullptr && MeglerFillStandIns != 0) {
+      const int kind = MeglerStandInKind(*cp_dex_file, *dex_class_def);
+      if (standin_def == nullptr && kind > 0) {
+        standin_dex = cp_dex_file;
+        standin_def = dex_class_def;
+        standin_kind = kind;
+        return true;  // Look on for the platform's whole definition.
+      }
+      if (standin_def != nullptr && kind != -standin_kind) {
+        return true;  // Not one that fills it: look on.
+      }
+    }
+    if (dex_class_def != nullptr) {
+      defined = true;''', 'replace'),
+    ('fillstandinsend', '''  VisitClassLoaderDexFiles(soa, class_loader, define_class);
+  return ret;
+}''', '''  VisitClassLoaderDexFiles(soa, class_loader, define_class);
+  if (!defined && standin_def != nullptr) {  // MEGLER: fillstandinsend -- none fills it: the stand-in, as before.
+    ret = DefineClass(soa.Self(), descriptor, hash, class_loader, *standin_dex, *standin_def);
+    if (ret == nullptr) {
+      CHECK(soa.Self()->IsExceptionPending()) << descriptor;
+      soa.Self()->ClearException();
+    }
+  }
+  return ret;
+}''', 'replace'),
+])

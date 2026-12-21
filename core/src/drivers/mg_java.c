@@ -4519,8 +4519,10 @@ static void add_platform_framework(void)
                                          "platform-telephony-common.dex", "platform-ims-common.dex" };
     int i, added = 0;
     if (!J.platform_app) return;
-    /* (Its interfaces and classes in place of Megler's generated empty ones: mg_dvm_fill_empty_interfaces.) */
+    /* (Its interfaces and classes in place of Megler's generated empty ones: mg_dvm_fill_empty_interfaces, and under ART its
+       class linker's lookups, mg_artvm_fill_standins.) */
     mg_dvm_fill_empty_interfaces(true);
+    if (mg_artvm_routed()) mg_artvm_fill_standins();
     for (i = 0; i < (int)MG_COUNT(parts); i++) {
         char *path = mg_sprintf("%s/framework/%s", J.root, parts[i]);
         added += mg_dvm_add_dex_file(path) ? 1 : 0;

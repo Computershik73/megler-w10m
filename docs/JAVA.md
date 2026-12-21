@@ -5755,7 +5755,12 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   (`core/framework/gen-src`: `INotificationManager`, `IBackupManager`,
   `IConnectivityManager`...) gives its place to the platform's
   (`mg_dvm_fill_empty_interfaces`, 102 of them), or the platform's own Stub and Proxy
-  were called through the empty one. And a hidden class Megler's has only as such a
+  were called through the empty one. Under ART the class linker does the same for such an
+  app (`mg_artvm_fill_standins`; libart's `MeglerFillStandIns`,
+  tools/android9-art/patch-art.py "fillstandinsfind"): a class path lookup that finds a
+  stand-in first takes the first whole definition of its kind in a later file. Without it
+  Settings on 0.1.0.957 ended at Display (`IOverlayManager.getOverlayInfosForTarget`,
+  report #293) and its VPN summary threw (`IConnectivityManager.getVpnConfig`). And a hidden class Megler's has only as such a
   stand-in -- abstract, with no instance field, which nothing can make -- gives its place
   to the platform's where that is a class that is not abstract (`PasswordMetrics`,
   `RecurrenceRule`, `RemoteCallback`, `NetworkTemplate`, `Fingerprint`...: ten of those

@@ -55,6 +55,9 @@ void mg_artvm_set_root(const char *root);
 bool mg_artvm_routed(void);
 bool mg_artvm_add_path(const char *host_path);
 void mg_artvm_app_follows(void);
+/* An app of the platform's own (drivers/mg_java.c, add_platform_framework), told before ART starts: Megler's generated
+ * stand-ins give their names to Android 9's definitions on the class path after them, as mg_dvm_fill_empty_interfaces. */
+void mg_artvm_fill_standins(void);
 /* An APK of the driver's: the framework's on the system class path; the app's left to the app's loader (set_app_loader). */
 bool mg_artvm_add_apk(const char *host_path);
 /*
