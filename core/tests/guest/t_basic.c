@@ -5626,6 +5626,36 @@ int t_jni_hook(void **env)
     return result;
 }
 
+/*
+ * A system call stub the library writes over its own code and runs, as Clash of Clans' protection deciphers stubs into its
+ * text: the page made writable and executable, a Thumb stub for getpid as bionic's are made (mov ip, r7; movs r7, #20;
+ * svc 0; mov r7, ip; bx lr) written over t_svc_room, the page made executable again, the stub called. Its answer is the
+ * process's pid as getpid says it: the call reached the layer, not the host (under qemu Linux's own pid). 1, or the negated
+ * step; 1 where the ABI has no such stub to write.
+ */
+#if defined(__arm__)
+__asm__(".text\n.balign 64\n.syntax unified\n.thumb\n.globl t_svc_room\n.type t_svc_room, %function\n.thumb_func\nt_svc_room:\n"
+        ".rept 16\n  nop\n.endr\n  bx lr\n.size t_svc_room, .-t_svc_room\n");
+void t_svc_room(void);
+#endif
+int t_lib_svc_written(void)
+{
+#if defined(__arm__)
+    static const unsigned short stub[] = { 0x46bc, 0x2714, 0xdf00, 0x4667, 0x4770 };
+    unsigned char *code = (unsigned char *)((size_t)t_svc_room & ~(size_t)1);
+    void *page = (void *)((size_t)code & ~(size_t)4095);
+    int r;
+    if (mprotect(page, 8192, 7) != 0) return -1;
+    memcpy(code, stub, sizeof(stub));
+    jni_flush(code, code + sizeof(stub));
+    if (mprotect(page, 8192, 5) != 0) return -2;
+    r = ((int (*)(void))((size_t)code | 1))();
+    return r == getpid() ? 1 : -3;
+#else
+    return 1;
+#endif
+}
+
 /* GetVersion through the table `times` times, for its cost: how many answered JNI 1.6. */
 int t_jni_calls(void **env, int times)
 {

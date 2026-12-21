@@ -3783,6 +3783,41 @@ static void wx_code_traps(u8 *lo, const u8 *before, size_t n, const u8 *p, size_
 }
 
 /* Pages of g_wx_code made not writable: what the app changed in them is said, its traps found, and what they held let go. */
+/*
+ * System calls by number in what the app wrote over its own library's code, as it makes the pages executable again: each
+ * span it changed (with 32 bytes on either side, where a stub's r7 is set), within [p, p + size), walked as code the app
+ * writes into anonymous memory is (mg_patch_code_written: a site with a system call stub's shape made the trap the core
+ * answers, as the kernel answers the svc on Android). The loader walked the library's file as it loaded it, but what is
+ * deciphered later was not there then: Clash of Clans' protection deciphers stubs into libsupercell_clashofclans.so's
+ * text (mov ip, r7; mov r7, #NR; svc 0; mov r7, ip) and calls them in its fork's child, where they went to the host --
+ * under qemu to Linux itself, whose kill took the whole process group; on Windows to its own dispatcher.
+ */
+static void wx_code_svc(u8 *lo, const u8 *before, size_t n, u8 *p, size_t size)
+{
+    size_t i = 0, from, to;
+    u8 *a = lo > p ? lo : p, *b = lo + n < p + size ? lo + n : p + size;
+    if (a >= b) return;
+    from = (size_t)(a - lo);
+    to = (size_t)(b - lo);
+    i = from;
+    while (i < to) {
+        size_t start, end, k;
+        if (lo[i] == before[i]) {
+            i++;
+            continue;
+        }
+        start = i;
+        end = i + 1;
+        for (k = end; k < to && k < end + 64; k++)
+            if (lo[k] != before[k]) end = k + 1;
+        start = start >= from + 32 ? start - 32 : from;
+        end = end + 32 <= to ? end + 32 : to;
+        start &= ~(size_t)3;                         /* (an ARM word's place: lo is a page's) */
+        mg_patch_code_written(lo + start, end - start);
+        i = end;
+    }
+}
+
 static void wx_code_written(u8 *p, size_t size)
 {
     u32 i;
@@ -3803,6 +3838,7 @@ static void wx_code_written(u8 *p, size_t size)
         if (before) {
             wx_code_say(lo, before, n);
             wx_code_traps(lo, before, n, p, size);
+            wx_code_svc(lo, before, n, p, size);
             free(before);
         }
     }
