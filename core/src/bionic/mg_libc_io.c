@@ -3565,6 +3565,19 @@ static bool shm_resize(gobj *o, size_t size)
 }
 
 /*
+ * The bytes of a regular file of `st` that a view of [offset, offset + len) maps: `len`, or what the file has from `offset`
+ * where `len` goes past its end within its last page, the view holding that page whole, zero past the end, as Linux's
+ * mapping does. ART's MemMap asks for whole pages, and a file ends where it ends: dex2oat's class loader context maps
+ * megler-framework.dex (7.7 MB) so, and it was a copy for that alone (Spotify's compile under qemu, 0.1.0.953). 0 where the
+ * range goes further.
+ */
+static size_t view_bytes(const mg_stat *st, u64 offset, size_t len)
+{
+    if (offset >= st->size || offset + len > MG_ALIGN_UP(st->size, (u64)MG_PAGE)) return 0;
+    return offset + len > st->size ? (size_t)(st->size - offset) : len;
+}
+
+/*
  * A view of a descriptor's shared memory for mmap(MAP_SHARED) (bionic/mg_libc_mem.c): the same pages as every other
  * mapping of it, writable when the region still allows writing. NULL, with errno, when the descriptor is no shared memory
  * (ENODEV: the caller makes a private copy as before) or the range is past its end.
@@ -3573,11 +3586,12 @@ void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map(o->file, offset, len, base, mapped);
+        p = mg_file_map(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);
@@ -3588,32 +3602,29 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map_cow(o->file, offset, len, base, mapped);
+        p = mg_file_map_cow(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);
     return p;
 }
 
-/*
- * (A length past the file's end within its last page is the file's to its end: ART's MemMap asks for whole pages, and the
- * DEX files dex2oat has copied into the vdex end where they end. The view, on Windows no longer than the file, still holds
- * that page whole, zero past the end, as Linux's does.)
- */
+/* (To the file's end where the length goes past it within its last page, view_bytes: the DEX dex2oat copied into the vdex.) */
 void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped)
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 2 || !mg_file_stat(o->file, &st) || offset >= st.size ||
-        offset + len > MG_ALIGN_UP(st.size, (u64)MG_PAGE)) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 2 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map_shared(o->file, offset, offset + len > st.size ? (size_t)(st.size - offset) : len, base, mapped);
+        p = mg_file_map_shared(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);

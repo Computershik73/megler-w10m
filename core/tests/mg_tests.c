@@ -4214,6 +4214,18 @@ static void test_mmap_file(const char *scratch)
             CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[CHUNK - 1] == 0);
             CHECK(munmap_(q, CHUNK) == 0);
         }
+        /* Its end in whole pages, as ART's MemMap asks for a file (mg_libc_io.c, view_bytes): a view still, zero past the end. */
+        {
+            u64 files0 = 0, files1 = 0;
+            mg_mmap_usage(NULL, &files0);
+            q = (u8 *)mmap_(NULL, 4096, READ, SHARED, fd, 3 * CHUNK);
+            mg_mmap_usage(NULL, &files1);
+            CHECK(q && q != (u8 *)(mg_addr)-1 && files1 == files0);
+            if (q && q != (u8 *)(mg_addr)-1) {
+                CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[4095] == 0);
+                CHECK(munmap_(q, 4096) == 0);
+            }
+        }
         close_(fd);
     }
     free(data);
@@ -4285,6 +4297,20 @@ static void test_mmap_cow(const char *scratch)
             q[PAGE + 10] == data[2 * PAGE + 10] ? "yes" : "NO");
         CHECK(munmap_(p, 4 * PAGE) == 0);
         CHECK(munmap_(q, 4 * PAGE) == 0);
+    }
+    /* The whole file in whole pages, as ART's MemMap maps a DEX file (mg_libc_io.c, view_bytes): a view still, zero past its end. */
+    {
+        u64 files0 = 0, files1 = 0;
+        mg_mmap_usage(NULL, &files0);
+        mg_mmap_set_cow_any(1);
+        p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN, PAGE), READ | WRITE, PRIVATE, fd, 0);
+        mg_mmap_set_cow_any(0);
+        mg_mmap_usage(NULL, &files1);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && files1 == files0);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            CHECK(p[0] == data[0] && p[LEN - 1] == data[LEN - 1] && p[LEN] == 0 && p[MG_ALIGN_UP(LEN, PAGE) - 1] == 0);
+            CHECK(munmap_(p, MG_ALIGN_UP(LEN, PAGE)) == 0);
+        }
     }
     close_(fd);
     /* The file as it was. */
