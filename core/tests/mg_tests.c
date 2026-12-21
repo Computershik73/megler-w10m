@@ -11241,6 +11241,21 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
     /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
     CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
+    /* (Each process its own keys, as each of Android's has bionic's table: two of the app's processes -- linker scopes 18 and
+       19 -- take all they are given, 160 each, where the one table of 160 ran out at Firefox's fourth libxul, report #267) */
+    {
+        static int first[200], second[200];
+        int (*fill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_fill"), (*unfill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_free");
+        int previous = mg_ld_set_scope(18), n1 = fill(first, 200), n2;
+        mg_ld_set_scope(19);
+        n2 = fill(second, 200);
+        CHECK_INT(n1, 160);
+        CHECK_INT(n2, 160);
+        CHECK_INT(unfill(second, n2 > 0 ? n2 : 0), 160);
+        mg_ld_set_scope(18);
+        CHECK_INT(unfill(first, n1 > 0 ? n1 : 0), 160);
+        mg_ld_set_scope(previous);
+    }
     /* (fdsan, Android 10's: QQ Music's libfd_scan_setter.so calls android_fdsan_set_error_level from dlsym unchecked) */
     CHECK_INT(FN(lib, int (*)(void), "t_fdsan")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_initstate")(), 0);

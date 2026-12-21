@@ -392,6 +392,32 @@ int t_key_flag(void)
 }
 
 /*
+ * As many keys as pthread_key_create gives, up to `max`, into `keys`: how many it gave before it said EAGAIN (11). Each
+ * keeps a value of its own, checked after all are made. -1 when a value was lost, -2 for another error.
+ */
+int t_keys_fill(pthread_key_t *keys, int max)
+{
+    int n, i, r;
+    for (n = 0; n < max; n++) {
+        r = pthread_key_create(&keys[n], 0);
+        if (r == 11) break;
+        if (r != 0) return -2;
+        pthread_setspecific(keys[n], &keys[n]);
+    }
+    for (i = 0; i < n; i++)
+        if (pthread_getspecific(keys[i]) != &keys[i]) return -1;
+    return n;
+}
+
+/* The keys t_keys_fill made, deleted: how many were. */
+int t_keys_free(pthread_key_t *keys, int n)
+{
+    int i, freed = 0;
+    for (i = 0; i < n; i++) freed += pthread_key_delete(keys[i]) == 0;
+    return freed;
+}
+
+/*
  * TLS_SLOT_APP, slot 2 of the thread pointer's block: the app's own from Android 10 on. Go's runtime keeps its g there,
  * through `mrc p15, 0, rX, c13, c0, 3` as below, when the device says API 29 or later (WhatsApp's libgojni.so). Empty on
  * a thread that has not set it, this one and a new one alike, kept as set, and left alone by what sets errno. 0 when so;

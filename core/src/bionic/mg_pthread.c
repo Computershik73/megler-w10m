@@ -504,14 +504,32 @@ static int key_slot_of(int key)
     return (key & KEY_VALID_FLAG) && i < MG_PTHREAD_KEYS ? i : -1;
 }
 
+/* The keys process `scope` holds now (a slot taken and not yet given its scope counts for no one). */
+static int keys_held(int scope)
+{
+    int i, n = 0;
+    for (i = 0; i < MG_PTHREAD_KEYS; i++)
+        if (g_keys[i].used && g_keys[i].scope == scope) n++;
+    return n;
+}
+
+/* A free slot of the app's table, as long as the calling thread's process holds fewer than its own MG_PTHREAD_KEYS_PROCESS
+   (mg_bionic.h): else EAGAIN, as bionic says when a process's table is full. The slot is taken first and counted with the
+   rest, so two threads of one process cannot both take the last. */
 static int g_key_create(int *key, mg_addr dtor)
 {
-    int i;
+    int i, scope = mg_ld_scope();
     for (i = 0; i < MG_PTHREAD_KEYS; i++) {
         if (mg_atomic_cas(&g_keys[i].used, 0, 1) == 0) {
+            g_keys[i].dtor = 0;
+            g_keys[i].scope = scope;
+            if (keys_held(scope) > MG_PTHREAD_KEYS_PROCESS) {
+                g_keys[i].scope = 0;
+                mg_atomic_xchg(&g_keys[i].used, 0);
+                return G_EAGAIN;
+            }
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
-            g_keys[i].scope = mg_ld_scope();
             *key = i | KEY_VALID_FLAG;
             return 0;
         }
