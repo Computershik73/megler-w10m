@@ -137,6 +137,51 @@ public final class AppRunner {
     private static final java.util.Set<String> LOCK_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.app.action.SET_NEW_PASSWORD", "android.settings.SECURITY_SETTINGS", "android.settings.BIOMETRIC_ENROLL",
         "android.settings.FINGERPRINT_ENROLL", "android.settings.FACE_ENROLL"));
+    /*
+     * What PackageManager answers for one of LOCK_SCREENS, as on a phone, where Android's Settings has every one of them: its
+     * activity, a system app's (and starting it opens Windows' sign-in options, as the action does). Google Play services'
+     * Password Manager checks resolveActivity(SET_NEW_PASSWORD) as it opens and, with no answer, sent the user to
+     * passwords.google.com in the browser and finished ("Need to start password manager in browser", 0.1.0.957: its entry in
+     * the Credential Manager's chooser closed at once).
+     */
+    public static android.content.pm.ResolveInfo lockScreenResolveInfo(Intent i) {
+        if (!isLockScreen(i)) return null;
+        String action = i.getAction();
+        String cls = "android.app.action.SET_NEW_PASSWORD".equals(action) ? "com.android.settings.password.SetNewPasswordActivity"
+            : "android.settings.SECURITY_SETTINGS".equals(action) ? "com.android.settings.Settings$SecurityDashboardActivity"
+            : "android.settings.BIOMETRIC_ENROLL".equals(action) ? "com.android.settings.biometrics.BiometricEnrollActivity"
+            : "android.settings.FINGERPRINT_ENROLL".equals(action) ? "com.android.settings.biometrics.fingerprint.FingerprintEnrollIntroduction"
+            : "com.android.settings.biometrics.face.FaceEnrollIntroduction";
+        android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.packageName = SETTINGS;
+        app.processName = SETTINGS;
+        app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_INSTALLED
+            | android.content.pm.ApplicationInfo.FLAG_HAS_CODE;
+        app.enabled = true;
+        app.nonLocalizedLabel = "Settings";
+        android.content.pm.ActivityInfo a = new android.content.pm.ActivityInfo();
+        a.packageName = SETTINGS;
+        a.name = cls;
+        a.processName = SETTINGS;
+        a.exported = true;
+        a.enabled = true;
+        a.nonLocalizedLabel = "Settings";
+        a.applicationInfo = app;
+        android.content.pm.ResolveInfo r = new android.content.pm.ResolveInfo();
+        r.activityInfo = a;
+        r.nonLocalizedLabel = "Settings";
+        r.system = true;
+        r.isDefault = true;
+        r.match = 0x00108000;   /* IntentFilter.MATCH_CATEGORY_EMPTY | MATCH_ADJUSTMENT_NORMAL */
+        return r;
+    }
+    private static final String SETTINGS = "com.android.settings";
+    /** One of LOCK_SCREENS, for no component or Android's Settings' (what PackageManager answered for it). */
+    static boolean isLockScreen(Intent i) {
+        if (i == null || !LOCK_SCREENS.contains(i.getAction())) return false;
+        String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        return pkg == null || SETTINGS.equals(pkg);
+    }
     private static Application sApp;
     private static Handler sHandler;
     private static final int[] ids = new int[16];
@@ -899,7 +944,9 @@ public final class AppRunner {
         // An activity of another app the phone has (a launcher's tap, an app opening another): the shell starts that app
         // (megler.PhoneApps), as Android starts another app's activity in its own process. Asked for a result, the caller
         // has it when it is in front again (megler.AppResults).
-        String[] other = megler.PhoneApps.target(i);
+        // (Android's screens of the phone's lock, also as the component PackageManager answered for them, Android's Settings':
+        // Windows' sign-in options below, not Android's Settings app where the phone has it, whose lock is not Windows'.)
+        String[] other = isLockScreen(i) ? null : megler.PhoneApps.target(i);
         if (other != null) {
             if (request >= 0) AppResults.await(from instanceof Activity ? (Activity) from : top(), request, other[0], other[1]);
             megler.PhoneApps.start(i);
@@ -981,7 +1028,7 @@ public final class AppRunner {
         }
         // Android's screens of the phone's lock (LOCK_SCREENS): Windows' sign-in options; a caller that asked for a result hears
         // RESULT_CANCELED once it is in front again, as from Android's Settings' Back, and asks KeyguardManager again.
-        if (LOCK_SCREENS.contains(action)) {
+        if (isLockScreen(i)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Windows' sign-in options (ms-settings:signinoptions)");
             Native.openUrl("ms-settings:signinoptions");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
