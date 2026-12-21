@@ -541,6 +541,32 @@ bool mg_section_code_views(void)
 #endif
 }
 
+/*
+ * A file's section for views at exact addresses (mg_host.h): the file opened to be read, whose private mappings
+ * (mg_section_map_private) are the file's pages, copies of their own where written, and may be run where the file's file
+ * system allows it (`exec` asks nothing more here).
+ */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    struct stat st;
+    mg_section *s;
+    int fd;
+    (void)exec;
+    if (!path || mg_path_is_foreign(path)) return NULL;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        close(fd);
+        return NULL;
+    }
+    s->fd = fd;
+#if defined(__QNXNTO__)
+    s->size = (u64)st.st_size;
+    s->on_file = true;
+#endif
+    return s;
+}
+
 /* A view of a file holds its file here: an unlinked or replaced file stays for whoever has it mapped. */
 bool mg_view_holds_file(const void *base) { return base != NULL; }
 

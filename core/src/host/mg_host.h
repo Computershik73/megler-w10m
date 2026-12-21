@@ -192,6 +192,16 @@ MG_HOSTAPI void *mg_section_map_code(mg_section *s, u64 offset, size_t size, voi
  * Unmapped by mg_section_unmap(at, size). A library's code that its copies share (ld/mg_ld_text.c).
  */
 MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at);
+/*
+ * A section of a file, for private views of it at exact addresses (mg_section_map_private): the file at `path` (a host
+ * path), whose views may be read and run where `exec` (Windows: the file opened to be run, its section PAGE_EXECUTE_READ),
+ * read only otherwise. Such a view is the file's pages until a page of it is written -- which Windows charges to no
+ * process's commit, where a copy of the bytes is the process's own -- and holds the file while it is mapped
+ * (mg_view_holds_file). Views go no further than the file's end. NULL where the file cannot be had so (Windows: one the
+ * app may not run, or another package's) or the host makes none (Darwin). Closed by mg_section_close; its views stay.
+ * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
+ */
+MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
 /* Whether such views run code here: probed once (Windows: an app container may refuse executable views), and said. */
 MG_HOSTAPI bool mg_section_code_views(void);
 /* What a view's address, offset and size are multiples of: Windows' allocation granularity, a page elsewhere. */

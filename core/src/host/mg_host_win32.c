@@ -319,6 +319,10 @@ void *mg_mem_reserve_largest(size_t size, size_t keep)
  */
 struct mg_section {
     HANDLE handle;
+    /* A file's section (mg_section_of_file): the file, which each view of it holds (view_hold_dup), and whether its views
+       may only be read (a file not opened to be run: PAGE_READONLY). NULL and false for one of the pagefile's. */
+    HANDLE file;
+    bool readonly;
 };
 
 static volatile i32 g_views_kb;
@@ -469,8 +473,11 @@ static void copy_view_note(void *base, bool on)
  * as it is mapped (a 200 MB one, +200 MB at once on Windows 11), where read-execute is charged nothing -- its pages are the
  * section's, whose commit was charged once, to whoever made it. A page asked writable later (an app's hook) is made
  * copy-on-write then, a page at a time (copy_view): Windows takes PAGE_WRITECOPY on such a view's page, and a page so
- * written is a copy of its own, the section's left as it was.
+ * written is a copy of its own, the section's left as it was. A file's section's view is read-only where the file was not
+ * opened to be run, and holds the file (mg_section_of_file).
  */
+static void view_hold_dup(void *base, HANDLE file);
+
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     PVOID base = at;
@@ -479,12 +486,14 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     if (!s || !size || !at || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF) || !nt_map_view()) return NULL;
     off.QuadPart = (LONGLONG)offset;
     /* (2: ViewUnmap, the view not handed to a child process.) */
-    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, PAGE_EXECUTE_READ) < 0) return NULL;
+    if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 2, 0, s->readonly ? PAGE_READONLY : PAGE_EXECUTE_READ) < 0)
+        return NULL;
     if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
         UnmapViewOfFile(base);
         return NULL;
     }
     copy_view_note(at, true);
+    if (s->file) view_hold_dup(at, s->file);
     views_count(size, 1);
     return at;
 }
@@ -648,6 +657,7 @@ void mg_section_close(mg_section *s)
 {
     if (!s) return;
     CloseHandle(s->handle);
+    if (s->file) CloseHandle(s->file);
     free(s);
 }
 
@@ -4878,6 +4888,37 @@ void *mg_file_map_code(const char *path, size_t *size)
     views_count((size_t)sz.QuadPart, 1);
     *size = (size_t)sz.QuadPart;
     return v;
+}
+
+/*
+ * A file's section for views at exact addresses (mg_host.h): opened to be read (and run, `exec`) as mg_file_map_code opens
+ * one, its section PAGE_EXECUTE_READ (PAGE_READONLY), which lets its views be copies where written (PAGE_WRITECOPY). The
+ * handle stays with the section, and a duplicate with each view (mg_section_map_private).
+ */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    wchar_t *w;
+    HANDLE h, m;
+    mg_section *s;
+    if (!path || mg_path_is_foreign(path)) return NULL;
+    w = wide_path(path);
+    h = CreateFile2(w, GENERIC_READ | (exec ? GENERIC_EXECUTE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(h, NULL, exec ? PAGE_EXECUTE_READ : PAGE_READONLY, 0, NULL);
+#else
+    m = CreateFileMappingW(h, NULL, exec ? PAGE_EXECUTE_READ : PAGE_READONLY, 0, 0, NULL);
+#endif
+    if (!m || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        if (m) CloseHandle(m);
+        CloseHandle(h);
+        return NULL;
+    }
+    s->handle = m;
+    s->file = h;
+    s->readonly = !exec;
+    return s;
 }
 
 mg_file *mg_file_open(const char *path, int flags, int *err)
