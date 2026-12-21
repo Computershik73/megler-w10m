@@ -4524,8 +4524,10 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
 #endif
     if (!m) return NULL;
     at.QuadPart = (LONGLONG)aligned;
-    /* (2: ViewUnmap; at the top of what is free on a 32-bit host, as the app's other views: view_high.) */
-    if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 2, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
+    /* (1: ViewShare, handed down to a fork's copy as Linux's fork hands down a MAP_PRIVATE mapping -- the pages the process
+       wrote its copy's, the others the file's -- mg_host_fork_win32.c; at the top of what is free on a 32-bit host, as the
+       app's other views: view_high.) */
+    if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 1, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -4605,9 +4607,10 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
         b1 = at + tail_at;
         o0.QuadPart = (LONGLONG)aligned;
         o1.QuadPart = (LONGLONG)(aligned + tail_at);
-        /* (2: ViewUnmap, the view not handed to a child process. A base given, the view is there or not at all.) */
-        if (g_nt_map_view(m, GetCurrentProcess(), &b0, 0, 0, &o0, &s0, 2, 0, PAGE_READONLY) < 0) continue;
-        if (g_nt_map_view(m, GetCurrentProcess(), &b1, 0, 0, &o1, &s1, 2, 0, PAGE_READONLY) < 0) {
+        /* (1: ViewShare, the views handed down to a fork's copy, as the process's others are. A base given, the view is there
+           or not at all.) */
+        if (g_nt_map_view(m, GetCurrentProcess(), &b0, 0, 0, &o0, &s0, 1, 0, PAGE_READONLY) < 0) continue;
+        if (g_nt_map_view(m, GetCurrentProcess(), &b1, 0, 0, &o1, &s1, 1, 0, PAGE_READONLY) < 0) {
             UnmapViewOfFile(b0);
             continue;
         }
