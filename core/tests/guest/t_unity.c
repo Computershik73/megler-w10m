@@ -93,6 +93,7 @@ struct t_unity_state {
     int missing_threw, relative_threw, player_false, player_clean, bad_threw, system_lib, steps_done;
     int current_activity;              /* UnityPlayer.currentActivity: the Context initJni was given (1), null (0), another (-1) */
     int wm_display;                    /* the activity's getWindowManager().getDefaultDisplay(): a display that says its rate (1), null (0) */
+    int touch_flags;                   /* MotionEvent.FLAG_WINDOW_IS_OBSCURED 1, _PARTIALLY_OBSCURED 2, KeyEvent.KEYCODE_VOLUME_DOWN 25 (1) */
 };
 struct t_unity_state t_unity_state;
 
@@ -178,6 +179,21 @@ static void firebase_steps(JNIEnv *env)
         jobject disp = wm ? JNI(env, 36, jobject (*)(JNIEnv *, jobject, void *, const jvalue *))(env, wm, get_disp, 0) : 0;
         float rate = disp ? JNI(env, 57, float (*)(JNIEnv *, jobject, void *, const jvalue *))(env, disp, get_rate, 0) : 0;   /* CallFloatMethodA */
         s->wm_display = !wm ? -1 : !disp ? 0 : rate > 0 ? 1 : -2;
+    }
+    /*
+     * Unity 2021.3's touch filter: a touch is dropped when its flags have MotionEvent.FLAG_WINDOW_IS_OBSCURED, a constant
+     * the engine reads through JNI at its first touch. Read as zero, QB (de.goebel.QBpaid) took none of the finger's taps.
+     */
+    {
+        jobject motion = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/MotionEvent");
+        jobject key = JNI(env, 6, jobject (*)(JNIEnv *, const char *))(env, "android/view/KeyEvent");
+        void *f1 = motion ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, motion, "FLAG_WINDOW_IS_OBSCURED", "I") : 0;
+        void *f2 = motion ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, motion, "FLAG_WINDOW_IS_PARTIALLY_OBSCURED", "I") : 0;
+        void *f3 = key ? JNI(env, 144, void *(*)(JNIEnv *, jobject, const char *, const char *))(env, key, "KEYCODE_VOLUME_DOWN", "I") : 0;
+        int obscured = f1 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, motion, f1) : -1;          /* GetStaticIntField */
+        int partly = f2 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, motion, f2) : -1;
+        int volume = f3 ? JNI(env, 150, int (*)(JNIEnv *, jobject, void *))(env, key, f3) : -1;
+        s->touch_flags = obscured == 1 && partly == 2 && volume == 25 ? 1 : obscured == 0 ? 0 : -1;
     }
     a[0].j = 0;
     a[0].l = string(env, "t_unity_fb");

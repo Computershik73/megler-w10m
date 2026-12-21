@@ -753,6 +753,32 @@ static void android_constants(void)
         { "android/view/InputDevice", "SOURCE_CLASS_JOYSTICK", 16 },
         { "android/view/InputDevice", "SOURCE_CLASS_BUTTON", 1 },
         { "android/view/InputDevice", "SOURCE_CLASS_POINTER", 2 },
+        /*
+         * A touch's flags (getFlags, which says none of them here): Unity 2021.3's engine reads FLAG_WINDOW_IS_OBSCURED at a
+         * game's first touch to drop the touches of a window something covers ("Filter Touches When Obscured"). Read as zero,
+         * no touch reached QB (de.goebel.QBpaid, Unity 2021.3.39f1, the Unity driver): the game was drawn and every tap went
+         * nowhere (report #282).
+         */
+        { "android/view/MotionEvent", "FLAG_WINDOW_IS_OBSCURED", 1 },
+        { "android/view/MotionEvent", "FLAG_WINDOW_IS_PARTIALLY_OBSCURED", 2 },
+        { "android/view/MotionEvent", "FLAG_CANCELED", 32 },
+        { "android/view/MotionEvent", "EDGE_TOP", 1 },
+        { "android/view/MotionEvent", "EDGE_BOTTOM", 2 },
+        { "android/view/MotionEvent", "EDGE_LEFT", 4 },
+        { "android/view/MotionEvent", "EDGE_RIGHT", 8 },
+        /* And the keys a game asks for by name (QB reads these five once it has started; zero is KEYCODE_UNKNOWN). */
+        { "android/view/KeyEvent", "KEYCODE_BACK", 4 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_UP", 24 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_DOWN", 25 },
+        { "android/view/KeyEvent", "KEYCODE_CAMERA", 27 },
+        { "android/view/KeyEvent", "KEYCODE_ENTER", 66 },
+        { "android/view/KeyEvent", "KEYCODE_DEL", 67 },
+        { "android/view/KeyEvent", "KEYCODE_MENU", 82 },
+        { "android/view/KeyEvent", "KEYCODE_SEARCH", 84 },
+        { "android/view/KeyEvent", "KEYCODE_ESCAPE", 111 },
+        { "android/view/KeyEvent", "KEYCODE_VOLUME_MUTE", 164 },
+        { "android/view/KeyEvent", "KEYCODE_ZOOM_IN", 168 },
+        { "android/view/KeyEvent", "KEYCODE_ZOOM_OUT", 169 },
     };
     mg_jvalue v;
     size_t i;
