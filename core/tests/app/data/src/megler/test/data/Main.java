@@ -11684,6 +11684,38 @@ public class Main extends Activity {
             return called && Boolean.TRUE.equals(got[0]) && got[1] == null && Boolean.TRUE.equals(got[2]) && Boolean.TRUE.equals(got[3])
                 && Boolean.TRUE.equals(got[4]) && Boolean.TRUE.equals(got[5]);
         });
+        // The last frame's time in Choreographer's field of Android's name, mLastFrameTimeNanos: Sentry's frame metrics read
+        // it by reflection, and found no such field in Discord (0.1.0.957). After a frame it holds that frame's time.
+        step("choreographer-last-frame-field", () -> {
+            final android.os.HandlerThread ht = new android.os.HandlerThread("last-frame");
+            ht.start();
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final long[] frame = new long[1];
+            final Object[] got = new Object[2];
+            new android.os.Handler(ht.getLooper()).post(() -> {
+                final android.view.Choreographer c = android.view.Choreographer.getInstance();
+                c.postFrameCallback(t -> {
+                    frame[0] = t;
+                    // (Read once the frame's callbacks are over, as Sentry reads it when the frame's metrics come.)
+                    new android.os.Handler(ht.getLooper()).post(() -> {
+                        try {
+                            java.lang.reflect.Field f = android.view.Choreographer.class.getDeclaredField("mLastFrameTimeNanos");
+                            f.setAccessible(true);
+                            got[0] = f.getType() == long.class;
+                            got[1] = f.getLong(c);
+                        } catch (Throwable e) {
+                            got[0] = e.toString();
+                        }
+                        done.countDown();
+                    });
+                });
+            });
+            boolean called = done.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            ht.quitSafely();
+            detail = "called=" + called + " field=" + got[0] + " value=" + got[1] + " frame=" + frame[0];
+            Log.i("DataTest", "choreographer-last-frame-field " + detail);
+            return called && Boolean.TRUE.equals(got[0]) && got[1] instanceof Long && (Long) got[1] == frame[0] && frame[0] > 0;
+        });
         // A Looper told quitSafely() handles the messages that were due when it was told, those at the front first, and ends
         // without those of a later time; quit() handles none of them; neither takes another. WebRTC's EglRenderer.release
         // (Viber's registration screen, each time it opens) posts its clean-up at the front of its render thread's queue,
