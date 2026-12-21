@@ -80,10 +80,10 @@ public class Main extends Activity {
             load.add(t);
             t.start();
         }
-        step("under load: a child that ends", 20, Lib::plain);
-        step("under load: a child that works", 20, Lib::works);
-        step("under load: a pipe", 10, Lib::pipe);
-        step("under load: a trace", 5, Lib::trace);
+        step("under load: a child that ends", 60, Lib::plain);
+        step("under load: a child that works", 40, Lib::works);
+        step("under load: a pipe", 20, Lib::pipe);
+        step("under load: a trace", 20, Lib::trace);
         loading = false;
         for (Thread t : load) {
             try { t.join(); } catch (InterruptedException e) { return; }
