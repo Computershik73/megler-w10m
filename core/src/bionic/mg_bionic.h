@@ -630,6 +630,8 @@ void mg_mmap_census_line(const char *when);
 void mg_mmap_set_cow_any(int on);
 /* How many private mappings of a file were given the copy-on-write view of its bytes there was (mg_libc_mem.c, cow_again). */
 u32 mg_mmap_cow_again(void);
+/* This thread maps what it will write (dex2oat, artvm/mg_artvm.c): no view of the same bytes is shared with its mappings while on. */
+void mg_mmap_cow_writer(bool on);
 /* The tests': 1, a view of its own for each such mapping, as the flag mmap-cow-own-views; 0, one shared; -1, as the flag says. */
 void mg_mmap_set_cow_own(int on);
 /*

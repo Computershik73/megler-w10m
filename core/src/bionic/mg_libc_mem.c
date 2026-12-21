@@ -2436,6 +2436,14 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
  * mmap-cow-own-views: a view of its own for each, as before. NULL where there is none: a view of its own is made.
  */
 static volatile i32 g_cow_again, g_cow_own = -1;
+/*
+ * This thread runs dex2oat (artvm/mg_artvm.c, dex2oat_one): what it maps it writes. Where an app's DEX stays in its APK
+ * dex2oat maps it so as well (OatWriter::OpenDexFiles, MapDirectlyOrExtract), makes it writable and quickens its code in
+ * place: given the view an open DexFile of the app has, that DexFile would see the quickened code. Never shared then.
+ */
+static MG_THREAD_LOCAL i32 t_cow_writer;
+
+void mg_mmap_cow_writer(bool on) { t_cow_writer += on ? 1 : -1; }
 
 u32 mg_mmap_cow_again(void) { return (u32)g_cow_again; }
 
@@ -2450,7 +2458,7 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
     char *path;
     volatile i32 *users;
     if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
-    if (g_cow_own || (prot & G_PROT_EXEC)) return NULL;
+    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC)) return NULL;
     path = mg_fd_file_path(fd, &ino);
     if (!path) return NULL;
     again = (region *)mg_alloc(sizeof(*again));

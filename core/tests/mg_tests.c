@@ -4410,8 +4410,17 @@ static void test_mmap_cow_shared(const char *scratch)
     f2 = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
     mg_mmap_set_cow_own(-1);
     CHECK(MAPPED(f2) && f2 != e);
-    say("  not shared: other bytes %s, a view still writable %s, a view written %s, under the flag %s", c != a ? "yes" : "NO", d != a ? "yes" : "NO",
-        e != d ? "yes" : "NO", f2 != e ? "yes" : "NO");
+    /* And not on a thread that runs dex2oat (mg_mmap_cow_writer), which writes what it maps: its own view. */
+    {
+        u8 *g;
+        mg_mmap_cow_writer(true);
+        g = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+        mg_mmap_cow_writer(false);
+        CHECK(MAPPED(g) && g != e);
+        say("  not shared: other bytes %s, a view still writable %s, a view written %s, under the flag %s, dex2oat's %s", c != a ? "yes" : "NO",
+            d != a ? "yes" : "NO", e != d ? "yes" : "NO", f2 != e ? "yes" : "NO", g != e ? "yes" : "NO");
+        if (MAPPED(g)) CHECK(munmap_(g, 16 * PAGE) == 0);
+    }
     mg_mmap_set_cow_any(0);
     if (MAPPED(c)) CHECK(munmap_(c, 16 * PAGE) == 0);
     if (MAPPED(d)) CHECK(munmap_(d, 16 * PAGE) == 0);

@@ -2272,7 +2272,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     argv[argc] = NULL;
+    /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
+    mg_mmap_cow_writer(true);
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
     return rc;
