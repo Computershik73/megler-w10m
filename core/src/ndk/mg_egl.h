@@ -93,6 +93,13 @@ bool mg_egl_gpu_is_adreno(const char *name, u32 vendor);
 /* Whether the process's OpenGL ES is Mesa's freedreno rather than ANGLE: a NativeActivity's frames are read back, not shared. */
 bool mg_egl_is_mesa(void);
 /*
+ * The Direct3D feature level ANGLE is to draw at in this process (D3D_FEATURE_LEVEL's numbers: 0x9300 for 9_3), known before
+ * OpenGL ES loads: 0x9300 where the flag egl-level-9_3 holds the display there, else the graphics processor's own level.
+ * 0 where it is not ANGLE on a graphics processor -- Mesa's freedreno asked for (the app's setting Graphics), another OpenGL
+ * ES given (the tests' stand-in), no Direct3D -- and below 9_3, which ANGLE draws on WARP at WARP's level.
+ */
+int mg_egl_angle_level_ahead(void);
+/*
  * Mesa's shader cache in `dir` (the data folder's mesa-cache) kept under `limit` bytes: its files, and its folders' one
  * level down, all removed where they add up to more. LV's kind of cache (Mesa patch 0037) never evicts an entry.
  */

@@ -244,7 +244,10 @@ processor decodes no H.265 (`mg_mcodec_gpu_decodes`: the shell's codec limits, o
 as `x-tt-lite-enable-h26x` -- the flag `string-swap-<old>=<new>`'s way, a string constant of the app's own DEX files
 given to its code as another, in Megler's runtime and in ART's class linker (`tools/android9-art/patch-art.py`,
 "swaphelpers", "stringbss"), the APK untouched: its server then sends H.264, which Megler's MediaCodec decodes on the
-graphics processor.
+graphics processor. Any app built with Flutter (`libflutter.so` of its ABI) where ANGLE draws at Direct3D feature level
+9_x (`mg_egl_angle_level_ahead`; the flag `egl-level-9_3`) and whose `minSdkVersion` is 28 or less is told API 28:
+Flutter's engine draws with Skia there, whose shaders a 9_x graphics processor runs, not with Impeller, 11 of whose
+pipelines it refuses (docs/JAVA.md, "A Flutter app").
 
 ## Building
 

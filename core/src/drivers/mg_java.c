@@ -90,6 +90,7 @@ static struct {
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
     int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
+    bool flutter;                      /* its native code has Flutter's engine (mg_apk_info.flutter): mg_java_compat_decide */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
      * ("config.armeabi_v7a"), their paths as the app sees them (Native.splitPaths), and whether they have code.
@@ -4671,7 +4672,7 @@ static MG_HOSTCB void main_thread(void *arg)
     /* The app's compatibility profile, if it has one and the phone needs it (mg_java_compat.c); not where the process only
        compiles the app's code (its string swaps would not reach dex2oat in any case). */
     mg_java_media_set_host(&J.config->codec);
-    if (!mg_compile_only()) mg_java_compat_decide(J.package);
+    if (!mg_compile_only()) mg_java_compat_decide(J.package, J.flutter, J.min_sdk);
     why[0] = 0;
     if (!mg_dvm_start_android(J.root)) snprintf(why, sizeof(why), "the Java runtime did not start on the Android root %s", J.root);
     else if (mg_cpu_mark(MG_CPU_RUNTIME), stubs_load(), !mg_dvm_add_dex_file(framework)) snprintf(why, sizeof(why), "the Java framework is not in the Android root (%s)", framework);
@@ -4894,6 +4895,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.test_base = test_base_wanted(info);
     J.platform_app = !strcmp(info->shared_user_id, "android.uid.system");
     J.min_sdk = info->min_sdk;
+    J.flutter = info->flutter;
     /* The splits, in megler_run's order, which is info->splits' (run/mg_run.c): as many as the framework reads. */
     J.nsplits = config->split_count < info->nsplits ? config->split_count : info->nsplits;
     if (J.nsplits > MAX_SPLITS) {

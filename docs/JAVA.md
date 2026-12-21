@@ -3609,6 +3609,46 @@ on port 53317, joins its multicast group and hears its own announcement.
 The stand-in runs no shaders, so a picture taken there is the frame's clear
 colour alone: what a Flutter app draws is still a phone's to show.
 
+**Impeller or Skia, by the API level.** Flutter's engine (`flutter_main.cc`,
+`SelectedRenderingAPI`, since 2025) draws with Impeller from API 29 up --
+Vulkan where there is one, else OpenGL ES -- and with Skia below API 29 and on
+Vivante's drivers; the level is Java's `Build.VERSION.SDK_INT`, handed to the
+engine at its start. Megler says 34, so every recent Flutter app took
+Impeller's OpenGL ES backend, and on a phone where ANGLE draws at Direct3D
+feature level 9_3 (a Lumia 640, 650 or 930: Adreno 3xx) 11 of Impeller's
+pipelines did not compile: its gradients (linear, radial, sweep and three
+conical ones: `vec4 colors[256]` or stop pairs indexed by a loop whose bound is
+a uniform), its Gaussian blur (`sample_data[50]`, the same loop), its
+morphology filter and its three downsampling shaders. A pixel shader of 9_x
+(`ps_4_0_level_9_3`) has 32 constant registers -- ANGLE gives 28 of them as
+`GL_MAX_FRAGMENT_UNIFORM_VECTORS` -- and no loops but by constants, and
+ANGLE's translator holds an OpenGL ES 2 shader there to ESSL 1.00's Appendix A:
+"'for' : Invalid init declaration", "Index expression can only contain const
+or loop symbols", "Loop index cannot be initialized with non-constant
+expression", "FRAGMENT shader uniforms count exceeds
+MAX_FRAGMENT_UNIFORM_VECTORS(28)". Impeller then refuses each draw of them
+("Attempted to add an invalid command to the render pass"): Чтения
+(`com.alekoleg.reading`) and AO3 reader stayed black, Privat24 half drawn
+(reports #229, #232, #254, #230, #178). No translation fits those shaders into
+a 9_x pixel shader. Skia writes its shaders for the context it finds, within
+OpenGL ES 2's minimum where that is all there is (WebGL 1's rules: a gradient
+of few stops unrolled, of more read from a texture). So where ANGLE is to draw
+at feature level 9_x (`mg_egl_angle_level_ahead`: the graphics processor's own
+level, or the flag `egl-level-9_3`), an app whose native code has
+`libflutter.so` is told API 28, Android 9 -- the Android of Megler's runtime
+itself -- by a compatibility profile (`drivers/mg_java_compat.c`, "compat:
+Flutter gets the profile of API 28 ..."), and its engine draws with Skia. Not
+where the app's `minSdkVersion` is above 28 (said in the log), not under the
+user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere (feature
+level 10_0 and up, Mesa's freedreno) it is told 34 and draws with Impeller as
+before. On this PC, `mg_tests --java app` with ANGLE itself
+(`MG_JAVA_ANGLE`) and Чтения 8.3.2's x86_64 code showed the same 11 failures
+with the flags `egl-level-9_3` and `no-compat-profile`; with `egl-level-9_3`
+alone it was told API 28, its engine took Skia (its log's "Impeller opt-out
+deprecated", no "Using the Impeller rendering backend") and no shader was
+refused. (That runner shows no picture of this app's `SurfaceView`: the app's
+frames are a phone's to show.)
+
 ### A SurfaceView drawn by native code
 
 A game whose activity is Java and whose engine is native hands the engine the

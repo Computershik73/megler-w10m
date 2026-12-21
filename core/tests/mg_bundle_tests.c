@@ -540,6 +540,16 @@ static void test_engine_app_as(const char *java_dir, const char *scratch, const 
         CHECK(report && strstr(report, want) && strstr(report, "\"runnable\":true") && strstr(report, note) && (!note2 || strstr(report, note2)));
     }
     megler_free(report);
+    /* And whether the native code of the app's ABI has Flutter's engine (mg_apk_info.flutter: drivers/mg_java_compat.c). */
+    {
+        static mg_apk_info info;
+        bool flutter = false;
+        for (i = 0; i < nlibs; i++)
+            if (!strcmp(libs[i], "libflutter.so")) flutter = true;
+        memset(&info, 0, sizeof(info));
+        CHECK(mg_apk_read_info(apk, &info));
+        CHECK(info.flutter == (flutter && !strcmp(info.abi, "armeabi-v7a")));
+    }
 done:
     free(apk);
     free(dir);

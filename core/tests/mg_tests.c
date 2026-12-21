@@ -9516,7 +9516,7 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(&host);
     g_compat_hevc_gpu = false;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
@@ -9525,18 +9525,18 @@ static void test_compat_profiles(void)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
     CHECK(swapped);
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
-    mg_java_compat_decide("com.zhiliaoapp.musically");
+    mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
     g_compat_hevc_gpu = true;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name() && !model[0]);
     host.limits = NULL;
     mg_java_media_set_host(&host);
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == -1);
-    mg_java_compat_decide("com.zhiliaoapp.musically.go");
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     CHECK(mg_java_compat_sdk() == 0);
     /* The flag no-compat-profile keeps it off where it would be on. */
     host.limits = compat_limits;
@@ -9550,17 +9550,63 @@ static void test_compat_profiles(void)
         mg_path_mkdirs(flags);
         f = fopen(flag, "w");
         if (f) fclose(f);
-        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         mg_path_remove(flag, NULL);
-        mg_java_compat_decide("com.zhiliaoapp.musically.go");
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
         CHECK(mg_java_compat_sdk() == 31);
     } else {
         say("  (no data folder for the flag no-compat-profile: not tried)");
     }
-    mg_java_compat_decide(NULL);
+    mg_java_compat_decide(NULL, false, 0);
     CHECK(mg_java_compat_sdk() == 0);
     mg_java_media_set_host(NULL);
+    /*
+     * An app built with Flutter where ANGLE draws at feature level 9_x (the flag egl-level-9_3 holds it there) is told API 28,
+     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses; not one whose minSdkVersion is
+     * above 28, not an app without Flutter, not where ANGLE draws at this machine's own level (no flag: under qemu no
+     * Direct3D at all, on a PC its graphics processor's 10_0 or above), not with the flag no-compat-profile.
+     */
+    say("compatibility profiles: an app built with Flutter is told API 28 where ANGLE draws at feature level 9_x");
+    if (mg_egl_angle_level_ahead() >= 0x9300 && mg_egl_angle_level_ahead() < 0xa000) {
+        say("  (this machine's graphics processor is of feature level 9_x: the case without the flag is not tried)");
+    } else {
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    }
+    if (data && *data) {
+        char flags[600], flag[600], off[600];
+        FILE *f;
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_3", data);
+        snprintf(off, sizeof(off), "%s/flags/no-compat-profile", data);
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        CHECK(mg_egl_angle_level_ahead() == 0x9300);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        model[0] = 0;
+        mg_java_compat_props_each(compat_prop, model);
+        CHECK(!model[0]);
+        mg_java_compat_decide("megler.test.flutter", true, 0);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 28);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 29);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_java_compat_decide("megler.test.other", false, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        f = fopen(off, "w");
+        if (f) fclose(f);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_path_remove(off, NULL);
+        mg_path_remove(flag, NULL);
+        mg_java_compat_decide(NULL, false, 0);
+    } else {
+        say("  (no data folder for the flag egl-level-9_3: not tried)");
+    }
 }
 
 /* ---------------------------------------------------------------- cameras */
