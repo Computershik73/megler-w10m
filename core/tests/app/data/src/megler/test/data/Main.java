@@ -1005,6 +1005,24 @@ public class Main extends Activity {
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
         });
+        // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
+        // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
+        // HeyTap Health ended in a static initialiser on "bad base-64" where Android decodes (report #275).
+        step("base64-android", () -> {
+            String a = new String(android.util.Base64.decode("\"aGVs.bG8=\"", 0), "US-ASCII");
+            String b = new String(android.util.Base64.decode("aGVsbG8", android.util.Base64.NO_WRAP), "US-ASCII");
+            byte[] c = android.util.Base64.decode("-_8", android.util.Base64.URL_SAFE);
+            byte[] e = android.util.Base64.decode("+/8=", 0);
+            byte[] f = android.util.Base64.decode("-+_/8", 0);            /* '-' and '_' skipped without URL_SAFE */
+            boolean lone = false, after = false;
+            try { android.util.Base64.decode("aGVsb", 0); } catch (IllegalArgumentException x) { lone = "bad base-64".equals(x.getMessage()); }
+            try { android.util.Base64.decode("aGU=x", 0); } catch (IllegalArgumentException x) { after = true; }
+            detail = "a=" + a + " b=" + b + " c=" + java.util.Arrays.toString(c) + " e=" + java.util.Arrays.toString(e)
+                     + " f=" + java.util.Arrays.toString(f) + " lone=" + lone + " after=" + after;
+            byte[] fbff = { (byte) 0xfb, (byte) 0xff };
+            return "hello".equals(a) && "hello".equals(b) && java.util.Arrays.equals(c, fbff) && java.util.Arrays.equals(e, fbff)
+                && java.util.Arrays.equals(f, fbff) && lone && after;
+        });
         // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE), as Android's Settings' Storage sends the user there:
         // Windows' storage settings open (the test sees the core say so), no ActivityNotFoundException (report #278).
         step("manage-storage", () -> {
