@@ -1352,7 +1352,11 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
 
 static MG_THREAD_LOCAL u64 t_map_steps[6];
 
-static mg_lib *map_library(const char *name, const lib_source *src)
+/*
+ * The library mapped, its segments read and its code patched; NULL where it cannot be. `*again` set where it may be
+ * mapped again: its code's addresses were taken by another allocation as it was being mapped (mg_ld_text_make).
+ */
+static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
 {
     ElfW(Ehdr) ehdr;
     const ElfW(Ehdr) *eh = &ehdr;
@@ -1571,7 +1575,10 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         committed += mg_ld_text_span_committed(lib);
     } else if (lib->parts && lib->thi) {
         /* The first copy: patched here, in the reservation of its span; the patch recorded and the span swapped for a text's views. */
-        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) goto bad;
+        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) {
+            *again = true;
+            goto bad;
+        }
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
     }
     t_map_steps[4] = mg_time_monotonic_ns();
@@ -1780,7 +1787,22 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         return NULL;
     }
     steps[2] = mg_time_monotonic_ns();
-    lib = map_library(name, &src);
+    /*
+     * Mapped again, at other addresses, where its code's were taken by another allocation as it was mapped (a few times:
+     * another thread's mappings land where a library's span was given back for a moment, mg_ld_text_make). Failed, the load
+     * left a library that needs it linked without it, its imports of it bound to 0: Discord on a Lumia 950 XL, 0.1.0.957.
+     */
+    for (i = 0;; i++) {
+        bool again = false;
+        lib = map_library(name, &src, &again);
+        if (lib || !again || i == 3) {
+            if (lib && i) mg_info("ld: %s: mapped again at other addresses (%d time%s): its code's had been taken by another allocation as it was loaded",
+                                  name, i, i == 1 ? "" : "s");
+            else if (!lib && again) mg_err("ld: %s: its code's addresses were taken by another allocation each of the %d times it was mapped: not loaded",
+                                           name, i + 1);
+            break;
+        }
+    }
     steps[3] = mg_time_monotonic_ns();
     if (owned) free((void *)src.file);
     close_lib_source(&src);
