@@ -269,6 +269,79 @@ static void test_region_threads(void)
         "%u MB the most in use", taken, overlaps, (unsigned)r.pieces, (unsigned)(r.most >> 20));
 }
 
+#if defined(_WIN32)
+/*
+ * A stack committed as it grows (mg_thread_stack_lazy, ART's threads'): a thread of 1 MB laid out so has its top 256 KB
+ * committed, StackLimit there, its bottom 64 KB committed and the rest between them reserved; a read 100 KB below the
+ * top's guard, sp far above it, is committed by the exception handler (stack_grow), StackLimit moved down to it; 600 KB of
+ * frames of 4 KB each then go down the rest a page at a time past Windows' guard; and a stack too small for the layout (64
+ * KB) is left as it was.
+ */
+typedef struct lazy_run {
+    int laid, hole, bottom, read, moved, deep, small_left;
+    u32 grown_before, grown_after;
+} lazy_run;
+
+static MG_NOINLINE int lazy_frames(int n)
+{
+    volatile u8 frame[4096];
+    frame[0] = (u8)n;
+    frame[sizeof(frame) - 1] = (u8)n;
+    return n ? lazy_frames(n - 1) + frame[0] - frame[sizeof(frame) - 1] + 1 : 0;
+}
+
+static MG_HOSTCB void lazy_main(void *p)
+{
+    lazy_run *r = (lazy_run *)p;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    ULONG_PTR low = 0, high = 0;
+    MEMORY_BASIC_INFORMATION m;
+    volatile u8 *below;
+    u32 laid = 0;
+    mg_thread_stacks_lazy(&laid, &r->grown_before);
+    mg_thread_stack_lazy(256 * KB);
+    GetCurrentThreadStackLimits(&low, &high);
+    r->laid = (ULONG_PTR)tib->StackLimit == high - 256 * KB;
+    r->hole = VirtualQuery((void *)(high - 256 * KB - 3 * 4096), &m, sizeof(m)) && m.State == MEM_RESERVE;
+    r->bottom = VirtualQuery((void *)(low + 32 * KB), &m, sizeof(m)) && m.State == MEM_COMMIT;
+    below = (volatile u8 *)(high - 256 * KB - 100 * KB);
+    r->read = *below == 0;
+    r->moved = (ULONG_PTR)tib->StackLimit <= (ULONG_PTR)below;
+    r->deep = lazy_frames(150);
+    mg_thread_stacks_lazy(&laid, &r->grown_after);
+}
+
+static MG_HOSTCB void lazy_small_main(void *p)
+{
+    lazy_run *r = (lazy_run *)p;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    void *was = tib->StackLimit;
+    mg_thread_stack_lazy(256 * KB);
+    r->small_left = tib->StackLimit == was;
+}
+
+static void test_lazy_stack(void)
+{
+    lazy_run r;
+    mg_thread *t;
+    memset(&r, 0, sizeof(r));
+    t = mg_thread_start(lazy_main, &r, MB, "lazy stack");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    t = mg_thread_start(lazy_small_main, &r, 64 * KB, "lazy stack, small");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    CHECK(r.laid && r.hole && r.bottom);
+    CHECK(r.read && r.moved);
+    CHECK_INT(r.deep, 150);
+    CHECK(r.grown_after > r.grown_before);
+    CHECK(r.small_left);
+    say("  a stack committed as it grows: its top 256 KB and bottom 64 KB committed, the hole reserved %s, a read 100 KB below the "
+        "guard taken by the handler %s, 600 KB of frames %s, %u grows",
+        r.hole ? "yes" : "NO", r.read && r.moved ? "yes" : "NO", r.deep == 150 ? "yes" : "NO", (unsigned)(r.grown_after - r.grown_before));
+}
+#endif
+
 #if defined(_WIN32) && defined(_M_X64)
 #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 #define STACK_TESTS_X64 1
@@ -432,6 +505,9 @@ int mg_stack_tests_run(mg_test_sink sink, void *user, int *checks)
     test_region_pieces();
     test_region_keep();
     test_region_threads();
+#if defined(_WIN32)
+    test_lazy_stack();
+#endif
 #if defined(STACK_TESTS_X64)
     test_told_x64();
 #endif

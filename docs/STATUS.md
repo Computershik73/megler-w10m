@@ -749,7 +749,14 @@ threads run below normal otherwise, and a busy thread in a service's library, of
 faster than others (`mg_host_has_fast_cores`: CPU sets of several classes, or cores of several highest clocks), so the
 flag only starts it where they are not, and `no-fast-cores` keeps it off; `fast-cores-hard` keeps those threads on
 the fastest cores alone with an affinity mask, where CPU sets are only Windows' wish (the Lumia 950 XL's arm64 port ran
-them on its Cortex-A53s); and `no-starved-watch` (the watch of starved
+them on its Cortex-A53s). Since 0.1.0.958 not while Windows has every fastest core parked or limits their clock to the
+others' or below (`mg_host_fast_cores_now`, checked every two seconds, two checks agreeing; "cores: Windows has the fastest
+cores (2, 3) parked now: the busiest threads are left where Windows puts them"): at 15-17 % of its battery the HP Elite x3
+had its Kryo cores parked all morning, and the threads wished onto them ran at 20-67 % of a core where they had 76-98 % at
+56 % (Spotify's compile 111 s wall and 131 s of processor time on 957, 56 s and 97 s on 952; the Lumia 950 XL's A57s were
+parked and held at 959 of 1958 MHz while its A53s were allowed 1555); `fast-cores-always` chooses them whatever Windows
+says. The 20 s processor line is followed by "cpu: Windows' power: battery 16 %, ..., battery saver on; parked now: 2, 3;
+the cores busy in the window (every process): core 0 71 %, ..." (`mg_host_power_state`, `mg_host_core_busy`); and `no-starved-watch` (the watch of starved
 threads left off: every 25 ms an app's thread at normal priority or below that has not run for 100 ms, though in none of
 the layer's waits, is lifted above normal until it has run -- Windows runs only the highest ready threads and lifts a starved
 one after about four seconds, where Linux gives each a share; `host/mg_host_win32.c`, `mg_thread_watch_starved`, Windows

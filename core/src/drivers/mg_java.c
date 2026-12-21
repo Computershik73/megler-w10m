@@ -2818,8 +2818,9 @@ static void meter_census(void)
         u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
         u32 caches = 0, compactions = 0, dex_out_files = 0;
         u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
-        u32 bitmaps = 0, bigs;
-        char code[160], commit[120], compacted[64], dex_out[120], fitted[80];
+        u32 bitmaps = 0, bigs, oat_views = 0;
+        u64 oat_bytes = 0;
+        char code[160], commit[120], compacted[64], dex_out[120], fitted[80], oat[96];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
@@ -2834,6 +2835,11 @@ static void meter_census(void)
         bigs = mg_big_count(&big_bytes);
         mg_mmap_given_back(&given, &again);
         mg_mmap_usage(&anon, &files);
+        /* (And ART's compiled code mapped as views of its files, not copies: bionic/mg_libc_mem.c, "oat views".) */
+        mg_mmap_oat_views(&oat_views, &oat_bytes, NULL);
+        oat[0] = 0;
+        if (oat_views)
+            snprintf(oat, sizeof(oat), " (and ART's compiled code %u MB in %u views of its files)", (unsigned)(oat_bytes >> 20), (unsigned)oat_views);
         /* (And what the threads that allocate fast keep of the blocks they freed, for their next: mg_libc_mem.c, "each thread's cache".) */
         mg_g_malloc_caches(&caches, &cached);
         /*
@@ -2864,12 +2870,12 @@ static void meter_census(void)
         if (hi.fitted) snprintf(fitted, sizeof(fitted), " (%u of them in free stretches smaller than the largest)", (unsigned)hi.fitted);
         snprintf(mem, sizeof(mem), "the process %u MB (%sthe heap's blocks %u MB in %u arenas of 1 MB%s, %u given back so far%s, and large objects "
                  "%u MB; DEX files %u MB in memory, %u MB viewed in their APKs%s; native libraries %u MB%s; the app's malloc %u MB, and %u KB of "
-                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files; %u MB given back with madvise, %u MB "
+                 "freed blocks in %u threads' caches; the app's mappings %u MB anonymous and %u MB of files%s; %u MB given back with madvise, %u MB "
                  "of it touched again; the bitmaps' pixels %u MB in %u, %u MB of the core's in %u big blocks at the top of the addresses)",
                  (unsigned)(process >> 20), commit,
                  (unsigned)(hi.reserved >> 20), (unsigned)hi.arenas, fitted, (unsigned)hi.released, compacted,
                  (unsigned)(hi.large_bytes >> 20), (unsigned)(dex_read >> 20), (unsigned)(dex_viewed >> 20), dex_out, (unsigned)(mg_ld_image_bytes() >> 20), code,
-                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20),
+                 (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20), oat,
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
                  (unsigned)bigs);
         /*
@@ -3754,6 +3760,12 @@ static MG_HOSTCB void hot_main(void *arg)
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
+    /*
+     * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
+     * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
+     * every 100 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
+     */
+    const bool art = mg_artvm_routed();
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -3773,11 +3785,11 @@ static MG_HOSTCB void hot_main(void *arg)
          * within 20 ms, every 5 from then on.
          */
         const u32 weight = idle_before ? 4 : 1;
-        mg_sleep_ns(idle_before ? 20000000ull : 5000000ull);
+        mg_sleep_ns(art ? 100000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
-        t = g_hot_main;
+        t = art ? NULL : g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
         samples += weight;
@@ -3859,9 +3871,10 @@ static MG_HOSTCB void hot_main(void *arg)
             memory_look(now);
         }
         if (now - since >= 10000000000ull) {
-            hot_say(samples, outside, collecting);
+            if (art) mg_artvm_hot_say();
+            else hot_say(samples, outside, collecting);
             /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
-            {
+            if (!art) {
                 static int force = -1, forced;
                 if (force < 0) force = mg_flag("stuck-force") ? 1 : 0;
                 if (force && forced < 40 && mg_dvm_stuck_say((mg_dvm_thread *)g_hot_main, 0.0, NULL)) forced++;
@@ -3885,6 +3898,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 u32 seconds = 0;
                 mg_info("hot: the app is not on the screen and nothing of it is heard: the main thread is not sampled meanwhile, "
                         "and the memory's lines come once a minute");
+                mg_artvm_hot_rest(true);
                 mg_dvm_jit_cache_save_new("as the app went to the background");
                 while (hot_rests() && !mg_run_over()) {
                     mg_sleep_ns(1000000000ull);
@@ -3897,6 +3911,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     }
                 }
                 if (mg_run_over()) return;
+                mg_artvm_hot_rest(false);
                 mg_info("hot: the main thread is sampled again, after %.0f s", (double)(mg_time_monotonic_ns() - now) / 1e9);
                 /* (A wait seen before the rest is counted from here: nobody saw the thread stand in it meanwhile.) */
                 wait_since = 0;
@@ -3935,6 +3950,8 @@ static void hot_watch(const mg_dvm_thread *t)
 N(Native_mainStarted)
 {
     mg_cpu_mark(MG_CPU_MAIN);
+    /* Under ART its Java frames are ART's to read: ART's sampler of this thread (artvm/mg_artvm.c), whose lines hot_main says. */
+    if (mg_artvm_routed()) mg_artvm_hot_start();
     hot_watch(mg_dvm_self());
 }
 

@@ -882,6 +882,66 @@ void mg_artvm_detach(void)
     t_env = NULL;
 }
 
+/*
+ * Where the app's main thread is under ART (tools/android9-art/patch-art.py, "hotsampler"): Megler's own sampler of it
+ * (drivers/mg_java.c, hot_main) reads the method its runtime's interpreter writes, which ART never writes -- under ART it
+ * said "outside Java 100%" every ten seconds, while the Play Store's main thread left frames undrawn for 12 s (0.1.0.957).
+ * A thread of ART's own takes the main thread's state and the top frames of its Java stack every HOT_MS ms (at its next
+ * suspend point while it runs Java, at once while it does not); hot_main says the ten seconds' lines (mg_artvm_hot_say) and
+ * rests it while the app rests (mg_artvm_hot_rest). The flag no-hot-art leaves it off, hot-art-ms-<N> samples every N ms.
+ */
+#define HOT_MS 10
+static struct {
+    mg_addr start, report, interval;   /* libart's MeglerHotStart, MeglerHotReport, MeglerHotInterval, or 0 */
+    u32 ms;                            /* its interval once started, 0 before */
+} HS;
+
+static void hot_ms_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 1 && n <= 1000) *(u32 *)user = (u32)n;
+}
+
+bool mg_artvm_hot_start(void)
+{
+    u32 ms = HOT_MS;
+    if (!A.on || !HS.start || HS.ms) return false;
+    if (mg_flag("no-hot-art")) {
+        mg_info("hot: the main thread is not sampled (the flag no-hot-art)");
+        return false;
+    }
+    mg_flags_each("hot-art-ms-", hot_ms_flag, &ms);
+    if (!MG_GFN(u32 (*)(u32), HS.start)(ms)) return false;
+    HS.ms = ms;
+    mg_info("hot: the main thread is sampled by ART every %u ms: its state and the top 8 frames of its Java stack, taken at its "
+            "next suspend point while it runs Java and at once while it does not; while it waits for a message, every %u ms, "
+            "each sample counting 4; a line every 10 s (the flags no-hot-art, hot-art-ms-<N>)", (unsigned)ms, (unsigned)(ms * 4));
+    return true;
+}
+
+bool mg_artvm_hot_say(void)
+{
+    static char text[3200];            /* (hot_main's alone) */
+    u32 n;
+    char *p, *next;
+    if (!HS.ms || !HS.report || mg_run_over()) return false;
+    n = MG_GFN(u32 (*)(void *, u32), HS.report)(text, (u32)sizeof(text));
+    if (n >= sizeof(text)) n = sizeof(text) - 1;
+    text[n] = 0;
+    for (p = text; p && *p; p = next) {
+        next = strchr(p, '\n');
+        if (next) *next++ = 0;
+        if (*p) mg_info("%s", p);
+    }
+    return true;
+}
+
+void mg_artvm_hot_rest(bool rest)
+{
+    if (!HS.ms || !HS.interval) return;
+    MG_GFN(void (*)(u32), HS.interval)(rest ? 0 : HS.ms);
+}
+
 /* ART's own counts of its collections and the time they took (VMDebug.getRuntimeStat, milliseconds there). */
 /*
  * Around ART's opening of a class loader's native library (OpenNativeLibrary, tools/android9-art/stubs.cc): the linker's
@@ -3385,6 +3445,10 @@ static bool create_vm(void)
         return false;
     }
     mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
+    HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
+    HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
+    HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
     /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
     if (mg_flag("trace-stacks")) {
         mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
@@ -3465,6 +3529,9 @@ void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
 bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+bool mg_artvm_hot_start(void) { return false; }
+bool mg_artvm_hot_say(void) { return false; }
+void mg_artvm_hot_rest(bool rest) { (void)rest; }
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)

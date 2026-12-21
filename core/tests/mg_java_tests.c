@@ -113,6 +113,7 @@
 #include "../include/megler.h"
 #include "../src/apk/mg_apk.h"
 #include "../src/appx/mg_appx.h"
+#include "../src/artvm/mg_artvm.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/drivers/mg_driver.h"
 #include "../src/drivers/mg_java.h"
@@ -6877,7 +6878,7 @@ static int run_jit(void)
 {
     static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
                                          "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
-                                         "speed", "swap", "bench" };
+                                         "speed", "swap", "hot", "bench" };
     int at = -1, i, tries;
     char text[240];
     expect_line("I/JitTest: onCreate", &at, 120);
@@ -6908,6 +6909,44 @@ static int run_jit(void)
         snprintf(text, sizeof(text), "I/JitTest: build: %s %d ", model, sdk >= 16 ? sdk : 34);
         CHECK(find_line(text, 0) >= 0);
         if (find_line(text, 0) < 0) say("  (expected \"%s\")", text);
+    }
+    if (mg_artvm_routed()) {
+        /*
+         * The step hot: the main thread about 3 s each running in Hot.spin, blocked entering the monitor of a Hot$Gate the
+         * thread hot-holder holds, in Hot.blocked, and waiting on a Hot$Bell in Hot.waits -- each found by ART's sampler of the
+         * main thread (patch-art.py "hotsampler"; artvm/mg_artvm.c, mg_artvm_hot_start) in its lines' places for a share of
+         * their samples that comes, over all the lines, to half a second's worth or more of the 300 its 10 ms make in 3 s; and
+         * Megler's own sampler's line, which under ART said "outside Java 100%", not said.
+         */
+        static const char *const places[] = {
+            "% runnable in megler.test.jit.Hot.spin from megler.test.jit.Hot.run",
+            "% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate from megler.test.jit.Hot.run, held by thread ",
+            "% waiting in java.lang.Object.wait on a megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits",
+        };
+        double seen[MG_COUNT(places)] = { 0 };
+        bool holder = false;
+        int k, lines = 0;
+        CHECK(find_line("hot: the main thread is sampled by ART every ", 0) >= 0);
+        CHECK(find_line("hot: the main thread, ", 0) < 0);
+        for (i = 0; i < g_nlines; i++) {
+            const char *l = g_lines[i], *p = strstr(l, "hot: the main thread (ART), ");
+            unsigned n;
+            if (!p || !strstr(p, ", where it was:") || sscanf(p, "hot: the main thread (ART), %u samples", &n) != 1) continue;
+            lines++;
+            for (k = 0; k < (int)MG_COUNT(places); k++) {
+                const char *q = strstr(p, places[k]), *d;
+                unsigned share = 0, mul = 1;
+                if (!q) continue;
+                for (d = q; d > p && d[-1] >= '0' && d[-1] <= '9'; d--, mul *= 10) share += (unsigned)(d[-1] - '0') * mul;
+                seen[k] += (double)n * share / 100.0;
+                if (k == 1 && strstr(q, "\"hot-holder\"")) holder = true;
+            }
+        }
+        say("  ART's sampler of the main thread: %d lines of places; about %.0f samples running in Hot.spin, %.0f blocked in "
+            "Hot.blocked%s, %.0f waiting in Hot.waits", lines, seen[0], seen[1], holder ? " (held by hot-holder)" : "", seen[2]);
+        for (k = 0; k < (int)MG_COUNT(places); k++) CHECK(seen[k] >= 50.0);
+        CHECK(holder);
+        if (g_failed) for (i = 0; i < g_nlines; i++) if (strstr(g_lines[i], "hot: the main thread")) say("  %s", g_lines[i]);
     }
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/JitTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
@@ -7339,7 +7378,13 @@ static int run_camera(void)
         expect_line("I/CameraTest: denied ok", &at, 120);
         CHECK(find_line("camera: camera 0 could not be opened: the user or the system refused Megler the camera: the stand-in refuses", 0) >= 0);
         CHECK(find_line("I/CameraTest: open refused java.lang.RuntimeException: Fail to connect to camera service cameras=2", 0) >= 0);
-        expect_line("I/CameraTest: done ok=1 failed=0", &at, 60);
+        /* Enumerated again and again (as a page's navigator.mediaDevices through Chromium): refused at once, Windows asked once a camera. */
+        expect_line("I/CameraTest: denied-again ok", &at, 120);
+        CHECK(find_line("camera: camera 0 refused at once, as Android refuses an app without the camera permission", 0) >= 0);
+        mg_camera_standin_counts_get(&k);
+        CHECK(k.asked == 2);
+        if (k.asked != 2) mg_info("test: the stand-in was asked to open a camera %d times, not 2", k.asked);
+        expect_line("I/CameraTest: done ok=2 failed=0", &at, 60);
         back_and_end("I/CameraTest: onDestroy", &at);
         say_app_lines("/CameraTest: ");
         return g_failed;
@@ -7813,6 +7858,22 @@ static int run_procs(void)
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
     CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
+    /*
+     * Under ART, the loader of the app's other process (megler.ServiceClassLoader, as Google Play services' is where an app
+     * hosts them) is one ART walks itself, a PathClassLoader's way (tools/android9-art/patch-art.py, "svcloader"): a class of
+     * the APK nothing named yet is there through findLoadedClass, and the APK's 100 classes looked up by name are found -- none
+     * through a call of the loader's loadClass in Java past the framework's ClassNotFoundException, the Play Store's verifier
+     * waiting seconds on them (0.1.0.957). (And ART never says "Unsupported class loader" for such a loader: at the end.)
+     */
+    {
+        const int k = wait_line("I/ProcsTest: far-service lookups loader=", 0, 120);
+        CHECK(k >= 0);
+        if (k >= 0) say("  FarService's %s", strstr(line_at(k), "lookups "));
+        if (k >= 0 && mg_artvm_routed()) {
+            snprintf(line, sizeof(line), "I/ProcsTest: far-service lookups loader=%s walk=found found=100 us=", far ? "PathClassLoader" : "ServiceClassLoader");
+            CHECK(strstr(line_at(k), line) != NULL);
+        }
+    }
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
     procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
@@ -7926,6 +7987,9 @@ static int run_procs(void)
     CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
     CHECK(count_lines("I/ProcsTest: application made in ") == 5);
+    /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
+       context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
+    if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
     if (far) CHECK(find_line("D/Megler: launch megler.test.procs.Far", 0) >= 0 && find_line("D/Megler: launch megler.test.procs.Far", 0) < find_line("D/Megler: launch megler.test.procs.Main", 0));
     else CHECK(find_line("the app runs as the process", 0) < 0);
     CHECK(find_line(" FAILED", 0) < 0);
