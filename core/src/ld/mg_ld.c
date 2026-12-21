@@ -2774,3 +2774,17 @@ int mg_ld_after_call(mg_addr lr)
     }
     return 0;
 }
+
+/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's. */
+int mg_ld_fork_locks(mg_lock **out, int max)
+{
+    mg_lock *mine[4];
+    int n = 0, i;
+    mine[0] = &g_load_lock;
+    mine[1] = &g_lock;
+    mine[2] = &g_code_range_lock;
+    mine[3] = mg_tls_fork_lock();
+    for (i = 0; i < 4 && n < max; i++) out[n++] = mine[i];
+    /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
+    return n + mg_ld_text_fork_locks(out + n, max - n);
+}

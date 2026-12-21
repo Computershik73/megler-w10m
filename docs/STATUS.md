@@ -1365,15 +1365,34 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   does; Megler names `lib/arm/libpairipcore.so`, which is Android's name only where the libraries are extracted, as
   Knowunity's are.)
 
-  The fork itself cannot be had on a phone: Megler runs an app in one Windows process, Windows has neither fork nor
-  ptrace, and a phone's app can start no process and reach no other process's memory. On desktop Windows a real child
-  might be had (ntdll's `RtlCloneUserProcess` clones a process copy-on-write; the clone could be handed a handle to its
-  parent with which to read and write its memory, and the parent wait for the clone's handle), if a packaged app may
-  clone itself at all -- not known -- and if Megler's runtime can go on in a clone that has one thread, every other
-  thread's locks held for good. Inside one process it could only be imitated (the child run first on the parent's
-  thread, the memory it writes put back afterwards), which is fork in name only unless every page the child writes is
-  tracked. Neither is done; the child's work is never done for it. The app's page says it is PairIP's
-  (`core/src/apk/mg_apk.c`).
+  Since fork-1129 (2026-11-30) the fork and the ptrace are real (docs/ARCHITECTURE.md, "The app's processes"): the
+  process is copied -- ntdll's `RtlCloneUserProcess` on Windows, `fork(2)` under qemu -- the child attaches to its parent,
+  reads and writes its memory through the handle it was handed (`NtReadVirtualMemory`; under qemu its agent does it), and
+  the parent's `wait4(__WCLONE)` sees it exit with 0: the tests' `t_fork_ptrace` does PairIP's steps. What Windows lets
+  an app's process do about a copy of itself was probed first (flag `fork-probe`, build/fork-probe-results.md): on this
+  PC a plain process, a desktop app container and Megler's own package may clone themselves, x64 and WOW64 x86 alike, in
+  a few ms; the copy has the parent's thread's TEB and TLS, copy-on-write private memory, the shared views, threads,
+  files and the parent's memory through a handle, but no thread pool and no Winsock (their handles are not the copy's),
+  and none of the views the system maps `ViewUnmap` -- the CSR's shared section, without which `GetLocalTime` faults in
+  any copy, which the copy now makes again from the parent's bytes. On the HP Elite x3 (15254, ARM, 2026-12-22) Megler's process may
+  clone itself too, in 9 to 11 ms; its copies hung on two locks ntdll leaves held in them until the copy released those
+  (0.1.0.964: 20 of 20 under load ended, the probe's every step ran; Winsock and the thread pool raise 0xC0000008 there).
+  A copy could still hang under load, one in 79: on the vectored handlers' lock, on the adb log's ring. With both mended
+  (0.1.0.966) the test app `forks` made 492 copies in three runs there and none hung; Subway Surfers' own two (an advertiser's
+  probe, Google Play services' crash report) ran and ended. PairIP's apps have not been tried on a phone since. The app's page
+  still says it is PairIP's (`core/src/apk/mg_apk.c`).
+- **Clash of Clans** (Promon SHIELD: Java `xjsxw.*`, `libsupercell_clashofclans.so`; seen on 0.1.0.957 and under qemu
+  with 19.32.21, 2026-12-21). The library deciphers part of its own text at run time (+0x3fbdf0, 108 KB, with 37
+  Linux system call stubs: `mov ip, r7; mov r7, #NR; svc 0; mov r7, ip`) and checks what it deciphered. It forks; the
+  parent sets `PR_SET_DUMPABLE` and `PR_SET_PTRACER` to the child's pid; the child renames itself over `__progname`,
+  sets handlers for every signal, and `PTRACE_ATTACH`es its parent through those stubs. When the attach fails it writes a
+  report into a pipe whose other end the Java thread `xjsxw.d` reads (`Report: Exiting`), kills its parent and itself;
+  with no fork at all (0.1.0.957: ENOSYS) the parent faults on purpose and the Java thread ends the app 10 s later with
+  `xjsxw.aE: !`. Fork is real now, and `__progname` is writable; but the stubs' system calls go to the host, never to
+  the layer: on Windows to NT's dispatcher (STATUS_INVALID_SYSTEM_SERVICE), under qemu to Linux. Making them traps in
+  the deciphered code (as for code an app writes into anonymous memory) trips the library's check of its own bytes --
+  the app ended at once -- and is the protection's code besides, which is left as the app wrote it. Taking a raw `svc`
+  without changing the app's bytes needs more than the phones' six hardware breakpoints; open.
 - C++ exceptions: on x86_64, arm64-v8a and x86 libc has the unwinder Android 11's exports
   (`_Unwind_RaiseException`, `_Unwind_Resume`, `_Unwind_Backtrace`...: `core/src/bionic/mg_unwind.c`, over
   the libraries' DWARF tables, its frames LLVM cursors to an app's own copy of LLVM's unwinder), which

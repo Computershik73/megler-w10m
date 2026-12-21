@@ -582,6 +582,13 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-isoproc"
         java_run isoproc isoproc - 0 480x800@160
       fi
+      # Copies of an app's process made by its native code while its Java side runs (mg_java_tests.c: run_forks).
+      if [ -f "$ROOT/build/guest/java/forks.apk" ]; then
+        job forks "java" "an app that forks"
+        note "the Java test app forks (build/guest/java/forks.apk), through megler_run: copies of its process, made by its native code"
+        step "rm -rf $WB/java-data-forks"
+        java_run forks forks - 0 480x800@160
+      fi
       # Optional real microG integration, including a conflicting client GMS class.
       # Fetch the pinned upstream APK with tools/microg-fetch.sh first.
       if [ -f "$ROOT/build/microg/GmsCore.apk" ] && [ -f "$ROOT/build/guest/java/microg.apk" ]; then

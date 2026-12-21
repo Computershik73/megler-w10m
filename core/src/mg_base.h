@@ -255,6 +255,12 @@ typedef void (*mg_log_sink)(int level, const char *line, void *user);
 void mg_log_set_sink(mg_log_sink sink, void *user);
 /* The sink now (the tests', which put one of their own in its place for a while). */
 void mg_log_get_sink(mg_log_sink *sink, void **user);
+/* Whether lines go to the host's own output too (a debugger's, standard error): not in a fork's child on Windows. */
+void mg_log_set_host_print(bool on);
+/* This file's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
+struct mg_lock;
+int mg_base_fork_locks(struct mg_lock **out, int max);
+int mg_api_fork_locks(struct mg_lock **out, int max);      /* the flags' (mg_api.c) */
 void mg_log_set_level(int min_level);
 /*
  * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the

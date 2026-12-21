@@ -2795,6 +2795,19 @@ static bool lazy_retry_once(mg_addr page)
     return true;
 }
 
+/*
+ * Around a fork (bionic/mg_proc.c): each such mapping's file handed down to the copy (`on`) or no longer, so that a page of
+ * it not in yet is filled there from its file as here.
+ */
+void mg_mmap_fork_inherit(bool on)
+{
+    lazy_map *m;
+    mg_lock_acquire(&g_lazy_lock);
+    for (m = g_lazy; m; m = m->next)
+        if (m->file) mg_file_set_inherit(m->file, on);
+    mg_lock_release(&g_lazy_lock);
+}
+
 /* A fault at a page of such a mapping not in yet: it and the pages around it filled (fix_fault). */
 static bool lazy_fill(mg_addr address, bool write)
 {
@@ -5391,3 +5404,21 @@ const mg_sym mg_tab_mem[] = {
     MG_WRAP("brk", g_brk), MG_WRAP("sbrk", g_sbrk),
     MG_END
 };
+
+/* The locks of this file a fork's child must not find held (mg_proc.c): the mappings', the allocator's. */
+int mg_libc_mem_fork_locks(mg_lock **out, int max)
+{
+    mg_lock *mine[8];
+    int n = 0, i;
+    mine[0] = &g_region_lock;
+    mine[1] = &g_write_back_lock;
+    mine[2] = &g_go_lock;
+    mine[3] = &g_caches_lock;
+    mine[4] = &g_live_lock;
+    mine[5] = &g_quarantine_lock;
+    /* (The lazy mappings', which a fault in the child fills under; malloc's sample of who asked.) */
+    mine[6] = &g_lazy_lock;
+    mine[7] = &g_made_lock;
+    for (i = 0; i < 8 && n < max; i++) out[n++] = mine[i];
+    return n;
+}

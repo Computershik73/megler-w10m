@@ -2352,23 +2352,114 @@ N(VMRuntime_registerNativeAllocation) { mg_dvm_gc_native(c->args[0].i); }
 N(VMRuntime_registerNativeFree) { mg_dvm_gc_native(-(i64)c->args[0].i); }
 
 /*
- * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. An app's process cannot start another here,
- * and there is no /system/bin to start anything from: no sh, no getprop, no su. The answer is the one Android gives for a
- * program that is not on the phone, ENOENT, which libcore turns into "IOException: Cannot run program "getprop": error=2,
- * No such file or directory" -- what an app that probes for su already expects and catches. (libcore's own native would try
- * to fork, and say "error=38, Function not implemented", which no Android phone ever says.)
+ * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. There is no /system/bin to start anything
+ * from -- no sh, no getprop, no su -- but fork and exec are real (bionic/mg_proc.c), and a program exec can run, an ELF
+ * executable of the app's own, is run as libcore's own native runs it: pipes for the standard streams the Java side asked
+ * for (fds[i] -1), a fork whose child takes them as 0, 1 and 2 (2 as 1 with redirectErrorStream, and then no pipe for it),
+ * goes to `dir` and execs the program with argv and the environment given (or the process's); the parent keeps the other
+ * ends in fds and returns the child's pid, which libcore's waitForProcessExit and destroyProcess then wait for and kill
+ * through bionic's waitpid and kill. Anything else gets the answer exec would give, said before any fork, as Android says
+ * it for a program that is not on the phone: "Cannot run program "getprop": error=2, No such file or directory" (8 for
+ * no program of this processor, 13 for no permission) -- what an app that probes for su already expects and catches.
  */
+static char *forkexec_bytes(mg_jobj *a)
+{
+    i32 n = a ? mg_dvm_array_length(a) : 0;
+    char *s = (char *)malloc((size_t)n + 1);
+    if (n) memcpy(s, a->u.arr.data, (size_t)n);
+    s[n] = 0;
+    return s;
+}
+
+/* A block of `count` NUL-ended strings (libcore's argBlock and envBlock) made an array, `first` put before them. */
+static char **forkexec_list(mg_jobj *block, int count, char *first)
+{
+    char **v = (char **)calloc((size_t)count + 2, sizeof(char *));
+    i32 n = block ? mg_dvm_array_length(block) : 0, at = 0;
+    int k = 0;
+    if (first) v[k++] = first;
+    while (block && k < count + (first ? 1 : 0) && at < n) {
+        const char *s = (const char *)block->u.arr.data + at;
+        size_t len = 0;
+        while (len < (size_t)(n - at) && s[len]) len++;
+        v[k] = (char *)malloc(len + 1);
+        memcpy(v[k], s, len);
+        v[k][len] = 0;
+        k++;
+        at += (i32)len + 1;
+    }
+    v[k] = NULL;
+    return v;
+}
+
 N(UNIXProcess_forkAndExec)
 {
-    mg_dvm_throw("java/io/IOException", "error=2, No such file or directory");
-    c->ret.i = -1;
+    typedef int (*pipe2_fn)(int *, int);
+    typedef int (*fd2_fn)(int, int);
+    typedef int (*fd_fn)(int);
+    typedef int (*chdir_fn)(const char *);
+    mg_jobj *fds = c->args[6].l;
+    char *prog = forkexec_bytes(c->args[0].l), *dir = c->args[5].l ? forkexec_bytes(c->args[5].l) : NULL;
+    char **argv, **envp;
+    int e = mg_proc_exec_check(prog, "Runtime.exec"), pipes[3][2], i, pid;
+    i32 *want = fds && mg_dvm_array_length(fds) >= 3 ? (i32 *)fds->u.arr.data : NULL;
+    if (e || !want) {
+        mg_dvm_throw("java/io/IOException", "error=%d, %s", e ? e : 22,
+                     e == 2 ? "No such file or directory" : e == 8 ? "Exec format error" : e == 13 ? "Permission denied" : "Invalid argument");
+        free(prog);
+        free(dir);
+        c->ret.i = -1;
+        return;
+    }
+    argv = forkexec_list(c->args[1].l, c->args[2].i, prog);
+    envp = c->args[3].l ? forkexec_list(c->args[3].l, c->args[4].i, NULL) : NULL;
+    for (i = 0; i < 3; i++) {
+        pipes[i][0] = pipes[i][1] = -1;
+        if (want[i] == -1 && !(i == 2 && c->args[7].z) &&
+            ((pipe2_fn)mg_bionic_find("pipe2"))(pipes[i], 02000000 /* O_CLOEXEC */) != 0)
+            pipes[i][0] = pipes[i][1] = -1;
+    }
+    pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "Runtime.exec");
+    if (pid == 0) {
+        /* The child: its ends of the pipes as 0, 1 and 2 (dup2 drops close-on-exec), the program in its place. */
+        int child_end[3];
+        child_end[0] = pipes[0][0] >= 0 ? pipes[0][0] : want[0];
+        child_end[1] = pipes[1][1] >= 0 ? pipes[1][1] : want[1];
+        child_end[2] = c->args[7].z ? child_end[1] : pipes[2][1] >= 0 ? pipes[2][1] : want[2];
+        for (i = 0; i < 3; i++)
+            if (child_end[i] >= 0) ((fd2_fn)mg_bionic_find("dup2"))(child_end[i], i);
+        if (dir) ((chdir_fn)mg_bionic_find("chdir"))(dir);
+        mg_proc_exec(prog, argv, envp ? envp : (char **)mg_bionic_find("environ") ? *(char ***)mg_bionic_find("environ") : NULL, "Runtime.exec");
+        ((void (*)(int))mg_bionic_find("_exit"))(127);
+    }
+    for (i = 0; i < 3; i++) {
+        /* The parent: the child's ends closed, its own handed to Java (stdin's writing end, the others' reading ends). */
+        int mine = i == 0 ? pipes[i][1] : pipes[i][0], theirs = i == 0 ? pipes[i][0] : pipes[i][1];
+        if (theirs >= 0) ((fd_fn)mg_bionic_find("close"))(theirs);
+        want[i] = pid > 0 ? mine : -1;
+        if (pid < 0 && mine >= 0) ((fd_fn)mg_bionic_find("close"))(mine);
+    }
+    for (i = 0; argv[i]; i++)
+        if (argv[i] != prog) free(argv[i]);
+    free(argv);
+    for (i = 0; envp && envp[i]; i++) free(envp[i]);
+    free(envp);
+    free(prog);
+    free(dir);
+    if (pid < 0) {
+        mg_dvm_throw("java/io/IOException", "error=%d, %s", *mg_errno_ptr(), "Resource temporarily unavailable");
+        c->ret.i = -1;
+        return;
+    }
+    c->ret.i = pid;
 }
 /*
  * And UNIXProcess.initIDs, which its class's initialiser calls before the first exec: libcore's sets SIGCHLD to its default
  * with sigaction and throws InternalError ("Can't set SIGCHLD handler") when that fails. Facebook's sigmux hooks sigaction,
  * and through the hook the call failed: the class could not be initialised, and the Error, which nobody catches where an
- * IOException is expected, ended the app at its first Runtime.exec. No child is ever started here, so there is no SIGCHLD
- * to be ready for, nor a PATH to search: nothing to do, and the exec then fails as above.
+ * IOException is expected, ended the app at its first Runtime.exec. Megler's waits never depend on SIGCHLD's disposition
+ * (a child is a zombie until it is waited for whatever SIGCHLD is set to), and forkAndExec above searches no PATH: nothing
+ * to do.
  */
 N(UNIXProcess_initIDs) { (void)c; }
 N(Package_getSystemPackages0) { c->ret.l = mg_dvm_new_array("[Ljava/lang/String;", 0); }

@@ -59,6 +59,8 @@ typedef struct fstate {
     bool is_memstream;
     volatile i32 lock;             /* flockfile: owner thread id, recursion below */
     i32 lock_depth;
+    /* popen: the shell's pid, -1 for one that never ran (its status 127), 0 for a stream popen did not make */
+    int popen_pid;
 } fstate;
 
 #define BUF_SIZE 4096
@@ -397,13 +399,75 @@ static void *g_tmpfile(void)
     return g_fopen(path, "w+");
 }
 
+/*
+ * popen and pclose as bionic's: a pipe, a child that takes its end as stdout ("r") or stdin ("w") and execs
+ * "/system/bin/sh -c cmd", the other end the stream; pclose closes it and waits for the child, its status pclose's
+ * result. The Android root here has no /system/bin, so the shell is no program (mg_proc_exec_check): as on an Android
+ * without sh, where the vfork's child fails its exec and ends with 127, the stream is there, reads nothing (or its writes
+ * meet a pipe no one reads), and pclose says 127 << 8 -- without a fork for a child that could only end at once. A
+ * stream popen did not make: pclose -1, ECHILD.
+ */
 static void *g_popen(const char *cmd, const char *mode)
 {
-    (void)cmd; (void)mode;
-    mg_set_errno(GE_NOSYS);
-    return NULL;
+    typedef int (*pipe2_fn)(int *, int);
+    typedef int (*fd2_fn)(int, int);
+    bool r = mode && mode[0] == 'r', w = mode && mode[0] == 'w', cloexec = mode && strchr(mode, 'e');
+    int fds[2], mine, theirs, pid = -1;
+    void *fp;
+    if (!cmd || (!r && !w) || (mode[1] && strcmp(mode + 1, "e"))) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    if (((pipe2_fn)mg_bionic_find("pipe2"))(fds, 02000000 /* O_CLOEXEC */) != 0) return NULL;
+    mine = r ? fds[0] : fds[1];
+    theirs = r ? fds[1] : fds[0];
+    if (mg_proc_exec_check("/system/bin/sh", "popen") == 0) {
+        pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "popen");
+        if (pid == 0) {
+            char *argv[4];
+            argv[0] = (char *)"sh";
+            argv[1] = (char *)"-c";
+            argv[2] = (char *)cmd;
+            argv[3] = NULL;
+            ((fd2_fn)mg_bionic_find("dup2"))(theirs, r ? 1 : 0);
+            mg_proc_exec("/system/bin/sh", argv, *(char ***)mg_bionic_find("environ"), "popen");
+            ((void (*)(int))mg_bionic_find("_exit"))(127);
+        }
+        if (pid < 0) {
+            mg_fd_close(mine);
+            mg_fd_close(theirs);
+            return NULL;
+        }
+    } else {
+        mg_note_once("popen: there is no /system/bin/sh to run a command: its stream reads nothing, and pclose says 127 as "
+                     "Android's does when the shell cannot be run");
+    }
+    mg_fd_close(theirs);
+    if (!cloexec) ((int (*)(int, int, uintptr_t))mg_bionic_find("fcntl"))(mine, 2 /* F_SETFD */, 0);
+    fp = file_new(mine, r, w);
+    if (!fp) {
+        mg_fd_close(mine);
+        return NULL;
+    }
+    mg_info("popen(\"%s\", \"%s\"): %s", cmd, mode, pid > 0 ? "the shell started" : "no shell here");
+    fs_of(fp)->popen_pid = pid > 0 ? pid : -1;
+    return fp;
 }
-static int g_pclose(void *fp) { (void)fp; return -1; }
+static int g_pclose(void *fp)
+{
+    typedef int (*waitpid_fn)(int, int *, int);
+    int pid, status = 0;
+    if (!fp || !fs_of(fp)->popen_pid) {
+        mg_set_errno(GE_CHILD);
+        return -1;
+    }
+    pid = fs_of(fp)->popen_pid;
+    g_fclose(fp);
+    if (pid < 0) return 127 << 8;
+    while (((waitpid_fn)mg_bionic_find("waitpid"))(pid, &status, 0) < 0)
+        if (*mg_errno_ptr() != GE_INTR) return -1;
+    return status;
+}
 
 /* ---------------------------------------------------------- reading, writing */
 

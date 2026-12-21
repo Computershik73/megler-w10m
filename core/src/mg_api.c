@@ -64,6 +64,14 @@ bool mg_arm64_translation_available(void)
 static mg_lock g_flags_lock = MG_LOCK_INIT;
 static char g_flags_made_for[700];
 
+/* The lock of this file a fork's child must not find held (bionic/mg_proc.c). */
+int mg_api_fork_locks(mg_lock **out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = &g_flags_lock;
+    return 1;
+}
+
 bool mg_flag(const char *name)
 {
     char path[700];
@@ -233,6 +241,57 @@ static void copy_dir(char *out, size_t cap, const char *in)
 
 void megler_set_gl_provider(void *(*resolve)(const char *name)) { mg_egl_set_provider(resolve); }
 
+/*
+ * The flag fork-probe: what the system lets this process do about a copy of itself (mg_host_probe_fork), at the core's
+ * start, in the log line by line and in fork-probe.txt in the data folder.
+ */
+static void probe_fork(void)
+{
+    enum { CAP = 96 * 1024 };
+    char *out = (char *)malloc(CAP), *line, *next, path[700];
+    bool made;
+    if (!out) return;
+    made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+    snprintf(path, sizeof(path), "%s/fork-probe.txt", g_data_dir);
+    mg_file_write_all(path, out, strlen(out));
+    for (line = out; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        mg_warn("fork-probe: %s", line);
+    }
+    mg_warn("fork-probe: %s", made ? "a copy of the process was made" : "no copy of the process was made");
+    /*
+     * The flag fork-probe-big: the same with 256 MB more of private memory, committed and written, as a big app has it:
+     * what a copy of such a process costs in time and in commit, against the app's limit (fork-probe-big.txt).
+     */
+    if (mg_flag("fork-probe-big")) {
+        const size_t big = 256u << 20;
+        u8 *ballast = (u8 *)mg_mem_reserve(big);
+        size_t i;
+        if (ballast && mg_mem_commit(ballast, big, MG_PROT_RW)) {
+            for (i = 0; i < big; i += MG_PAGE) ballast[i] = (u8)i;
+            made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+            snprintf(path, sizeof(path), "%s/fork-probe-big.txt", g_data_dir);
+            mg_file_write_all(path, out, strlen(out));
+            for (line = out; line && *line; line = next) {
+                next = strchr(line, '\n');
+                if (next) *next++ = 0;
+                mg_warn("fork-probe (256 MB more): %s", line);
+            }
+        } else {
+            mg_warn("fork-probe (256 MB more): the 256 MB were not to be had");
+        }
+        if (ballast) mg_mem_release(ballast, big);
+    }
+    free(out);
+}
+
+static void MG_HOSTCB probe_fork_thread(void *arg)
+{
+    (void)arg;
+    probe_fork();
+}
+
 bool megler_init(const megler_config *config)
 {
     copy_dir(g_data_dir, sizeof(g_data_dir), config->data_dir);
@@ -267,6 +326,15 @@ bool megler_init(const megler_config *config)
                         (mg_flag("mesa-sysmem") ? (unsigned)MG_KMT_PROBE_SYSMEM : 0u) |
                         (mg_flag("mesa-gmem") ? (unsigned)MG_KMT_PROBE_GMEM : 0u);
         if (!mg_host_kmt_probe(g_package_dir, g_data_dir, what)) mg_warn("mesa-probe: not started");
+    }
+    /*
+     * The flag fork-probe, on a thread of its own: in Megler's packaged process the probe's copies took the core's start past
+     * the time Windows gives an app's first window, and Windows ended the app as hung (0.1.0.828 on this PC). Its report
+     * comes when it is done.
+     */
+    if (mg_flag("fork-probe")) {
+        mg_thread *t = mg_thread_start(probe_fork_thread, NULL, 256 * 1024, "fork probe");
+        if (t) mg_thread_detach(t);
     }
     return true;
 }
