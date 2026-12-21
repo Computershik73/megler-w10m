@@ -5402,8 +5402,13 @@ public class Main extends Activity {
     }
 
     /** The harness's F12 (mg_java_tests.c, run_data): the main thread made to stand in Object.wait (stuckMain); F11: a translucent
-        activity over this one (Clear); F10: an activity started under an Instrumentation of the app's own (replacedInstrumentation). */
+        activity over this one (Clear); F10: an activity started under an Instrumentation of the app's own (replacedInstrumentation);
+        F9: the Credential Manager asking credential providers (credentialProviders). */
     @Override public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        if (keyCode == android.view.KeyEvent.KEYCODE_F9) {
+            credentialProviders();
+            return true;
+        }
         if (keyCode == android.view.KeyEvent.KEYCODE_F12) {
             stuckMain();
             return true;
@@ -5420,6 +5425,173 @@ public class Main extends Activity {
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    /*
+     * Android 14's Credential Manager asking the credential providers for a passkey, as Megler's asks those of Google Play
+     * services hosted here (megler.Credentials): this app's own given to it in their place (its field sTestProviders, by
+     * reflection), bound as it binds theirs -- onBind with its category gives the service, any other binding nothing -- and
+     * asked as Android asks, by the capabilities their meta-data declare: Passkeys takes passkeys and passwords, Ids Google's
+     * ID tokens alone and is never asked here, as Play services' GoogleIdService is not. Google's sign-in page in Play Store
+     * asked for the account's passkey so, and the manager, with no provider, said "no credential" (0.1.0.953). In turn, each
+     * answer the next request: one passkey, its entry opened at once over this activity (Main$PasskeyScreen), which reads the
+     * request the manager filled in -- the option, the app that asks -- and answers the passkey's assertion; Back on that
+     * screen, which is the user's cancel; two passkeys, a list to choose from, the second chosen; a password alone, which the
+     * providers are not asked ("no credential" as before). One line says it all.
+     */
+    private void credentialProviders() {
+        final java.util.List<String> heard = new java.util.ArrayList<>();
+        try {
+            java.lang.reflect.Field providers = Class.forName("megler.Credentials").getDeclaredField("sTestProviders");
+            providers.setAccessible(true);
+            Passkeys one = new Passkeys(this, 1);
+            Ids ids = new Ids(this);
+            sIds = ids;
+            providers.set(null, new android.service.credentials.CredentialProviderService[] { one, ids });
+            String category = (String) field("megler.Credentials", "CATEGORY");
+            android.content.Intent bind = new android.content.Intent(android.service.credentials.CredentialProviderService.SERVICE_INTERFACE).setClassName(this, Passkeys.class.getName());
+            heard.add("bound=" + (one.onBind(new android.content.Intent(bind).addCategory(category)) != null) + "/" + (one.onBind(bind) == null)
+                      + "/" + (one.onBind(new android.content.Intent("megler.test.OTHER").addCategory(category)) == null));
+            credentialAsked(heard, providers, one, 0);
+        } catch (Throwable t) {
+            Log.i("DataTest", "credential-providers FAILED " + t + " heard=" + heard);
+        }
+    }
+    private static Object field(String cls, String name) throws ReflectiveOperationException {
+        java.lang.reflect.Field f = Class.forName(cls).getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(null);
+    }
+    /** The request `n` of credentialProviders, then the next from its answer; after the last the line. */
+    private void credentialAsked(final java.util.List<String> heard, final java.lang.reflect.Field providers, final Passkeys one, final int n) throws Exception {
+        if (n == 4) {
+            providers.set(null, null);
+            boolean held = heard.equals(java.util.Arrays.asList("bound=true/true/true", "result {\"rpId\":\"example.com\"} from megler.test.data entry 1",
+                    "error android.credentials.GetCredentialException.TYPE_USER_CANCELED", "list 2: someone1@example.com / someone2@example.com",
+                    "result {\"rpId\":\"example.com\"} from megler.test.data entry 2", "error android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL"))
+                    && one.asked.equals("megler.test.data origin=null options=1 androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL") && sIds.asked.isEmpty();
+            Log.i("DataTest", "credential-providers " + (held ? "ok" : "FAILED") + " heard=" + heard + " asked=" + one.asked + " ids=" + sIds.asked);
+            return;
+        }
+        one.passkeys = n == 2 ? 2 : 1;
+        PasskeyScreen.sCancel = n == 1;
+        Bundle retrieval = new Bundle();
+        retrieval.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON", "{\"rpId\":\"example.com\"}");
+        android.credentials.CredentialOption option = n == 3
+                ? new android.credentials.CredentialOption.Builder("android.credentials.TYPE_PASSWORD_CREDENTIAL", new Bundle(), new Bundle()).build()
+                : new android.credentials.CredentialOption.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", retrieval, retrieval).build();
+        android.credentials.GetCredentialRequest request = new android.credentials.GetCredentialRequest.Builder(new Bundle()).addCredentialOption(option).build();
+        Class<?> cm = Class.forName("android.credentials.CredentialManager"), receiver = Class.forName("android.os.OutcomeReceiver");
+        java.lang.reflect.InvocationHandler h = (proxy, m, a) -> {
+            if ("onResult".equals(m.getName())) {
+                android.credentials.Credential c = ((android.credentials.GetCredentialResponse) a[0]).getCredential();
+                heard.add("result " + c.getData().getString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON"));
+            } else if ("onError".equals(m.getName())) {
+                heard.add("error " + ((android.credentials.GetCredentialException) a[0]).getType());
+            } else {
+                return null;
+            }
+            try {
+                credentialAsked(heard, providers, one, n + 1);
+            } catch (Throwable t) {
+                Log.i("DataTest", "credential-providers FAILED " + t + " heard=" + heard);
+            }
+            return null;
+        };
+        Object callback = java.lang.reflect.Proxy.newProxyInstance(receiver.getClassLoader(), new Class<?>[] { receiver }, h);
+        cm.getMethod("getCredential", Context.class, android.credentials.GetCredentialRequest.class, android.os.CancellationSignal.class, java.util.concurrent.Executor.class, receiver)
+                .invoke(getSystemService(cm), this, request, null, (java.util.concurrent.Executor) Runnable::run, callback);
+        // (Two entries: the list over this activity, once the providers have answered; its second chosen.)
+        if (n == 2) chooseSecond(heard, 0);
+    }
+    private void chooseSecond(final java.util.List<String> heard, final int tries) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                android.app.AlertDialog d = (android.app.AlertDialog) field("megler.Credentials", "sShown");
+                if (d == null || !d.isShowing()) {
+                    if (tries < 100) chooseSecond(heard, tries + 1);
+                    else heard.add("no list shown");
+                    return;
+                }
+                android.widget.ListView list = d.getListView();
+                heard.add("list " + list.getAdapter().getCount() + ": " + list.getAdapter().getItem(0) + " / " + list.getAdapter().getItem(1));
+                list.performItemClick(list.getChildAt(1), 1, list.getItemIdAtPosition(1));
+            } catch (Throwable t) {
+                heard.add("list: " + t);
+            }
+        }, 100);
+    }
+
+    /**
+     * The step credential-providers' provider: `passkeys` entries of a passkey for each public-key option it is asked, each
+     * opening Main$PasskeyScreen (its intent's "entry" says which); `asked` the last request it had. Made, not started, as
+     * Google Play services' own are (their ChimeraService's implementation); declared in the manifest for its capabilities
+     * (xml/passkeys_provider).
+     */
+    public static class Passkeys extends android.service.credentials.CredentialProviderService {
+        final Context context;
+        final int holds;
+        volatile int passkeys;
+        volatile String asked = "";
+        Passkeys(Context context, int holds) { this.context = context; this.holds = holds; }
+        @Override public void onBeginGetCredential(android.service.credentials.BeginGetCredentialRequest request, android.os.CancellationSignal signal,
+                                                   android.os.OutcomeReceiver<android.service.credentials.BeginGetCredentialResponse, android.credentials.GetCredentialException> callback) {
+            android.service.credentials.BeginGetCredentialResponse.Builder b = new android.service.credentials.BeginGetCredentialResponse.Builder();
+            StringBuilder types = new StringBuilder();
+            for (android.service.credentials.BeginGetCredentialOption o : request.getBeginGetCredentialOptions()) {
+                types.append(' ').append(o.getType());
+                if (holds == 0 || !"androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(o.getType())) continue;
+                for (int k = 1; k <= passkeys; k++) {
+                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(context, k, new android.content.Intent(context, PasskeyScreen.class).putExtra("entry", k),
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+                    android.app.slice.Slice.Builder s = new android.app.slice.Slice.Builder(android.net.Uri.EMPTY, new android.app.slice.SliceSpec(o.getType(), 1));
+                    s.addText("someone" + k + "@example.com", null, java.util.Collections.singletonList("androidx.credentials.provider.credentialEntry.SLICE_HINT_USER_NAME"));
+                    s.addAction(pi, new android.app.slice.Slice.Builder(s).addHints(java.util.Collections.singletonList("androidx.credentials.provider.credentialEntry.SLICE_HINT_PENDING_INTENT")).build(), null);
+                    b.addCredentialEntry(new android.service.credentials.CredentialEntry(o, s.build()));
+                }
+            }
+            android.service.credentials.CallingAppInfo app = request.getCallingAppInfo();
+            asked = app.getPackageName() + " origin=" + app.getOrigin() + " options=" + request.getBeginGetCredentialOptions().size() + types;
+            callback.onResult(b.build());
+        }
+        @Override public void onBeginCreateCredential(android.service.credentials.BeginCreateCredentialRequest request, android.os.CancellationSignal signal,
+                                                      android.os.OutcomeReceiver<android.service.credentials.BeginCreateCredentialResponse, android.credentials.CreateCredentialException> callback) {
+            callback.onError(new android.credentials.CreateCredentialException("android.credentials.CreateCredentialException.TYPE_NO_CREATE_OPTIONS", null));
+        }
+        @Override public void onClearCredentialState(android.service.credentials.ClearCredentialStateRequest request, android.os.CancellationSignal signal,
+                                                     android.os.OutcomeReceiver<Void, android.credentials.ClearCredentialStateException> callback) {
+            callback.onResult(null);
+        }
+    }
+
+    /** The step credential-providers' provider of Google's ID tokens alone (its manifest's capabilities): never asked for a passkey. */
+    public static class Ids extends Passkeys {
+        Ids(Context context) { super(context, 0); }
+    }
+    static volatile Ids sIds;
+
+    /**
+     * The screen of an entry of Passkeys, as a provider's own is: the request the manager filled in (the one option of the
+     * entry, the app asking) read, and the passkey's assertion set as the result -- its JSON the option's request, the app's
+     * package and which entry this was --, or, for the cancel asked of it, Back's RESULT_CANCELED.
+     */
+    public static class PasskeyScreen extends Activity {
+        static volatile boolean sCancel;
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            android.service.credentials.GetCredentialRequest request = getIntent().getParcelableExtra(android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_REQUEST);
+            if (sCancel || request == null) {
+                setResult(RESULT_CANCELED);
+            } else {
+                Bundle data = new Bundle();
+                data.putString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON",
+                        request.getCredentialOptions().get(0).getCredentialRetrievalData().getString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON") + " from "
+                        + request.getCallingAppInfo().getPackageName() + " entry " + getIntent().getIntExtra("entry", 0) + (request.getCredentialOptions().size() == 1 ? "" : " options"));
+                setResult(RESULT_OK, new android.content.Intent().putExtra(android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_RESPONSE,
+                        new android.credentials.GetCredentialResponse(new android.credentials.Credential("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", data))));
+            }
+            finish();
+        }
     }
 
     /*
@@ -9481,6 +9653,46 @@ public class Main extends Activity {
             detail = "option=" + o.getId() + "/" + o.getType() + " app=" + got.getCallingAppInfo().getPackageName() + " entries=" + back.getCredentialEntries().size()
                     + " spec=" + s.getSpec() + " items=" + items;
             return asked && answered;
+        });
+        step("credential-request-values", () -> {
+            // What an app hands Android 14's Credential Manager and what it gets back, through a Parcel as a binder call's
+            // argument: the WebView's passkey request for a page (an option of a public-key credential, the request's data,
+            // the page's origin), the credential a provider answers with, and a request to make a passkey and its answer. The
+            // platform's classes had been signatures that dropped what they were given: Google's sign-in page in Play Store
+            // asked for a passkey with a request that asked for nothing (0.1.0.953).
+            android.os.Bundle retrieval = new android.os.Bundle(), query = new android.os.Bundle(), data = new android.os.Bundle();
+            retrieval.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON", "{\"rpId\":\"example.com\"}");
+            query.putBoolean("androidx.credentials.BUNDLE_KEY_IS_AUTO_SELECT_ALLOWED", true);
+            data.putBoolean("androidx.credentials.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS", false);
+            android.credentials.CredentialOption option = new android.credentials.CredentialOption.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", retrieval, query).build();
+            android.credentials.GetCredentialRequest request = new android.credentials.GetCredentialRequest.Builder(data).addCredentialOption(option)
+                    .setOrigin("https://example.com").build();
+            android.os.Bundle sent = new android.os.Bundle();
+            sent.putParcelable("request", request);
+            android.credentials.GetCredentialRequest got = (android.credentials.GetCredentialRequest) throughParcel(sent).getParcelable("request");
+            android.credentials.CredentialOption o = got.getCredentialOptions().get(0);
+            boolean asked = got.getCredentialOptions().size() == 1 && "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(o.getType())
+                    && "{\"rpId\":\"example.com\"}".equals(o.getCredentialRetrievalData().getString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON"))
+                    && o.getCandidateQueryData().getBoolean("androidx.credentials.BUNDLE_KEY_IS_AUTO_SELECT_ALLOWED") && !o.isSystemProviderRequired()
+                    && "https://example.com".equals(got.getOrigin()) && got.getData().containsKey("androidx.credentials.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS");
+            android.os.Bundle assertion = new android.os.Bundle();
+            assertion.putString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON", "{\"id\":\"k\"}");
+            sent = new android.os.Bundle();
+            sent.putParcelable("response", new android.credentials.GetCredentialResponse(new android.credentials.Credential("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", assertion)));
+            android.credentials.GetCredentialResponse response = (android.credentials.GetCredentialResponse) throughParcel(sent).getParcelable("response");
+            boolean answered = response.getCredential() != null && "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(response.getCredential().getType())
+                    && "{\"id\":\"k\"}".equals(response.getCredential().getData().getString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON"));
+            android.os.Bundle create = new android.os.Bundle();
+            create.putString("androidx.credentials.BUNDLE_KEY_REQUEST_JSON", "{\"rp\":{\"id\":\"example.com\"}}");
+            android.credentials.CreateCredentialRequest made = new android.credentials.CreateCredentialRequest.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", create, new android.os.Bundle())
+                    .setOrigin("https://example.com").build();
+            android.os.Bundle registration = new android.os.Bundle();
+            registration.putString("androidx.credentials.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON", "{\"id\":\"n\"}");
+            boolean created = "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL".equals(made.getType()) && "https://example.com".equals(made.getOrigin())
+                    && made.getCredentialData().containsKey("androidx.credentials.BUNDLE_KEY_REQUEST_JSON") && made.getCandidateQueryData() != null
+                    && "{\"id\":\"n\"}".equals(new android.credentials.CreateCredentialResponse(registration).getData().getString("androidx.credentials.BUNDLE_KEY_REGISTRATION_RESPONSE_JSON"));
+            detail = "asked=" + asked + " answered=" + answered + " created=" + created + " option=" + o;
+            return asked && answered && created;
         });
     }
 

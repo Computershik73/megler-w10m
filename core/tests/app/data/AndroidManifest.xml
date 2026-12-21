@@ -84,6 +84,21 @@
         <activity android:name=".Main$Answer" android:exported="true" />
         <!-- A translucent activity over Main, as TikTok Lite's consent dialog is (Main's "translucent-over", F11). -->
         <activity android:name=".Main$Clear" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+        <!-- Credential providers as Google Play services declare theirs, each with the types it takes (Main's "credential-providers",
+             F9, which gives the Credential Manager these two in their place), and the screen an entry's PendingIntent opens. -->
+        <service android:name=".Main$Passkeys" android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE" android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/passkeys_provider" />
+        </service>
+        <service android:name=".Main$Ids" android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE" android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/ids_provider" />
+        </service>
+        <activity android:name=".Main$PasskeyScreen" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
         <!-- An activity of no class, as those of a feature module that is not installed are: an Instrumentation of the app's own
              makes Main$Stand for its name (Main's "instrumentation-replaced", F10), as TikTok Lite's "mini" app does. Its parent
              is Main, for a TaskStackBuilder's back stack made from the manifest (Main's "task-stack-builder"). -->
