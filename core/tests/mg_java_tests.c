@@ -6703,6 +6703,17 @@ static int run_data(void)
     megler_key(141, true);
     megler_key(141, false);
     expect_line("I/DataTest: translucent-over ok", &at, 30);
+    /* Android 14's Credential Manager asking credential providers for a passkey (F9, Main.credentialProviders), as Megler's
+       asks Google Play services' hosted in the app (megler.Credentials): the app's own provider bound by the manager's
+       binding alone, and asked only by the capabilities its manifest declares (the other, of Google's ID tokens, not at
+       all); its one entry opened at once and its screen's assertion the app's answer, Back there the user's cancel, two
+       entries a list whose second is chosen, a password alone "no credential". Google's sign-in in Play Store asked for the
+       account's passkey and heard "no credential" from a manager with no provider (0.1.0.953). */
+    megler_key(139, true);
+    megler_key(139, false);
+    expect_line("I/DataTest: credential-providers ok", &at, 60);
+    CHECK(find_line("I/Credentials: a passkey request for example.com of megler.test.data: asks .Main$Passkeys", 0) >= 0);
+    CHECK(find_line("I/Credentials: a passkey request for example.com of megler.test.data: 2 entries from 1 providers: someone1@example.com (", 0) >= 0);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/DataTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
     settle();
