@@ -623,8 +623,11 @@ file's. Now (bionic/mg_libc_mem.c, "oat views"):
   each right after the one before, wholly in the file, none writable: .rodata and .text -- are one view of the file, to
   the last 64 KB boundary they reach. The reservation is given back and the view mapped in its place at once
   (NtMapViewOfSection with a base: Windows 10 Mobile 15254 has no placeholders), the rest reserved again at once as a
-  region of its own (where another thread took some of the addresses meanwhile, what was taken is said lost and the oat
-  file fails to load: "another allocation took some of the addresses of ART's reservation"). The file is opened to be
+  region of its own (host `mg_section_map_over`), while the host's own allocations at the top of what is free -- the app's
+  next mappings and views, which would take the place first -- wait on a lock of the host's; POSIX maps the view over the
+  reservation at once (MAP_FIXED). Where something else took some of the addresses meanwhile (only what the system
+  allocates from the bottom up, where nothing below has room), what was taken is said lost and the oat file fails to load:
+  "another allocation took some of the addresses of ART's reservation". The file is opened to be
   run and its section is PAGE_EXECUTE_READ (host `mg_section_of_file`); where it may not be run, the view is read-only and
   ends before .text. Windows charges nothing for such views.
 - The view's pages have no access until a segment is mapped over them; .text, the same file at its offset, only gives its
