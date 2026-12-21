@@ -12,6 +12,35 @@
 extern "C" {
 #endif
 
+/* ------------------------------------------------------------------------------------------------ the plan */
+
+/*
+ * What dex2oat is given (mg_aot_plan_for): its threads (-j), its heap's start and most (-Xms, -Xmx, MB), and a swap file for
+ * the code it compiles (--swap-fd), which it takes for an app of 2 DEX files and 20 MB of DEX or more, or for any where
+ * `swap_always` (the flag art-aot-swap-always: a test app's small compile tries it). `weak`: a phone of WEAK_PHONE_MB or
+ * less. `physical`: the memory it went by, bytes (0: not known); `said`: where that came from ("the phone's", "the flag
+ * art-aot-memory-<MB>'s").
+ */
+typedef struct mg_aot_plan {
+    u32 threads;
+    u32 heap_start_mb, heap_max_mb;
+    bool swap, swap_always;
+    bool weak;
+    u64 physical;
+    const char *said;
+} mg_aot_plan;
+
+/* A weak phone: 1.5 GB or less, as Windows counts it (the Lumia 650's 1 GB is 927 MB; the Lumia 930's 2 GB, 1.88 GB). */
+#define MG_AOT_WEAK_PHONE_MB 1536u
+
+/* The plan for a phone of `physical` bytes (0: not known, as a phone of more) with `cores` processors (0: not known). */
+void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
+/*
+ * The plan here: by the machine's memory (mg_mem_physical; the flag art-aot-memory-<MB> to try another's), then the flags
+ * art-aot-threads-<n> (1 to 8) and art-aot-no-swap. Said in `said` (one clause, for the log).
+ */
+void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 /* The compile process's memory at a moment (mg_aot_census_take). */

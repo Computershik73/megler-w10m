@@ -14,6 +14,81 @@
 
 #define MB(x) ((unsigned)((x) >> 20))
 
+/* ------------------------------------------------------------------------------------------------ the plan */
+
+/*
+ * dex2oat as Android's installd runs it -- -Xms64m -Xmx512m (dalvik.vm.dex2oat-Xms, -Xmx), as many threads as there are
+ * cores, here at most 4, and a swap file for the code it compiles (installd gives one always, kDefaultProvideSwapFile) --
+ * but with 2 threads on a weak phone (MG_AOT_WEAK_PHONE_MB or less). Measured under qemu (Megler's own count of the
+ * compile process's memory, the census's lines; 0.1.0.953 and this branch):
+ *   - each thread compiling holds arenas of its own for the method it compiles, which go back to a pool that keeps them to
+ *     the compile's end, and a stack committed whole (1 MB and Megler's 768 KB more, a Java thread's): Telegram 13.0.1
+ *     (26 MB of DEX, filter speed) peaked at 159 MB with 4 threads and 141 with 2 (its arenas 53 MB and 37), in 57 s and
+ *     95 s; on the HP Elite x3 Spotify's compile used 1.7 of the 4 cores on average (97 s of processor time in 56 s), its
+ *     profile's layout of its DEX one thread's alone. One thread would save some 10 MB more and take twice as long again,
+ *     past the shell's ten minutes on a Lumia 650 for a large app;
+ *   - the heap stays as Android's: its start (-Xms) changed nothing -- Komi (16 MB of DEX) and Via (5 MB) the same to the
+ *     megabyte with 32 MB and 64, their heaps 9 and 6 MB, Spotify's and Telegram's 66 and 52 MB of classes and strings
+ *     past both -- and its most (-Xmx) is addresses alone now (ART's spaces are committed as touched, bionic/mg_libc_mem.c,
+ *     zero_lazy_wanted), where a smaller one would fail a big app's compile that Android's does not.
+ * The swap file is a view of a file (mg_libc_mem.c, mmap: the runtime's writable shared mappings), so the compiled code
+ * dex2oat keeps to the end -- Telegram's 96 MB, Play Store 53.7's whole compile 187 MB of code -- is the file's pages, not
+ * the process's commit: Telegram's compile at most 276 MB before (its DEX a copy, no swap file, ART's spaces committed
+ * whole), 159 after. dex2oat takes it for 2 DEX files and 20 MB of DEX or more (UseSwap), as on Android, said so by
+ * compile_app (artvm/mg_artvm.c, SWAP_DEX).
+ */
+void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out)
+{
+    const u32 most = cores && cores < 4 ? cores : 4;
+    memset(out, 0, sizeof(*out));
+    out->physical = physical;
+    out->weak = physical && physical <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
+    out->threads = out->weak && most > 2 ? 2 : most;
+    out->heap_start_mb = 64;
+    out->heap_max_mb = 512;
+    out->swap = true;
+    out->said = "the phone's";
+}
+
+static void mb_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n > 0 && n <= 65536) *(u64 *)user = (u64)n << 20;
+}
+
+static void threads_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 1 && n <= 8) *(u32 *)user = (u32)n;
+}
+
+void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap)
+{
+    u64 physical = mg_mem_physical(), flagged = 0;
+    u32 threads = 0;
+    const char *from = "the phone's";
+    char memory[64];
+    mg_flags_each("art-aot-memory-", mb_flag, &flagged);
+    if (flagged) {
+        physical = flagged;
+        from = "the flag art-aot-memory-<MB>'s";
+    }
+    mg_aot_plan_for(physical, (u32)mg_cpu_count(), out);
+    out->said = from;
+    mg_flags_each("art-aot-threads-", threads_flag, &threads);
+    if (threads) out->threads = threads;
+    if (mg_flag("art-aot-no-swap")) out->swap = false;
+    else if (mg_flag("art-aot-swap-always")) out->swap_always = true;
+    if (physical) snprintf(memory, sizeof(memory), "%s %u MB of memory%s", from, MB(physical), out->weak ? ", a weak phone's" : "");
+    else snprintf(memory, sizeof(memory), "the phone's memory not known");
+    snprintf(said, cap, "%s: %u thread%s%s, its heap %u MB to start and %u at most, %s", memory, (unsigned)out->threads, out->threads == 1 ? "" : "s",
+             threads ? " (the flag art-aot-threads-<n>)" : "", (unsigned)out->heap_start_mb, (unsigned)out->heap_max_mb,
+             !out->swap ? "no swap file (the flag art-aot-no-swap)" : out->swap_always ? "a swap file for its code whatever its size (the flag art-aot-swap-always)"
+                        : "a swap file for its code");
+}
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 void mg_aot_census_take(mg_aot_census *c, bool largest)

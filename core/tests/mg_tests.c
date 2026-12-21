@@ -4649,6 +4649,40 @@ static void test_aot_census(void)
 }
 
 /*
+ * dex2oat's plan by the phone's memory (artvm/mg_aot.c): the HP Elite x3's 3.20 GB, the Lumia 950 XL's 2.86, the Lumia
+ * 930's 1.88, the Lumia 650's 927 MB, 1.5 GB on either side, one not known; one, two and eight cores.
+ */
+static void test_aot_plan(void)
+{
+    const u64 mb = (u64)1 << 20;
+    mg_aot_plan p;
+    say("aot: dex2oat's plan by the phone's memory");
+    /* The plan: four threads at most, two on a weak phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
+    mg_aot_plan_for(3277 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak);
+    mg_aot_plan_for(2929 * mb, 8, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(1925 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(927 * mb, 4, &p);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
+        (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
+    mg_aot_plan_for(1536 * mb, 4, &p);
+    CHECK(p.weak && p.threads == 2);
+    mg_aot_plan_for(1536 * mb + 1, 4, &p);
+    CHECK(!p.weak && p.threads == 4);
+    mg_aot_plan_for(0, 4, &p);
+    CHECK(!p.weak && p.threads == 4 && p.heap_start_mb == 64);
+    mg_aot_plan_for(927 * mb, 1, &p);
+    CHECK(p.threads == 1);
+    mg_aot_plan_for(3277 * mb, 2, &p);
+    CHECK(p.threads == 2);
+    mg_aot_plan_for(3277 * mb, 0, &p);
+    CHECK(p.threads == 4);
+}
+
+/*
  * The host's own fonts in Android's font list (bionic/mg_libc_io.c, mg_fs_host_fonts; megler_run_config.host_fonts,
  * issue #7): the list the app reads is the root's with a family for each font whose file is there, before its end, the
  * root's own left as it was; a font's file is read where the host has it under a name of the guest's, is not opened for
@@ -15822,6 +15856,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
+    GROUP("aot_plan", test_aot_plan());
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));

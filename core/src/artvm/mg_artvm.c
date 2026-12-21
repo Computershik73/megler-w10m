@@ -2015,6 +2015,8 @@ static void dex_crc_one(const mg_zip_entry *e, void *user)
     }
 }
 
+/* An app whose code dex2oat keeps in a swap file: 20 MB of DEX and more, as dex2oat's own threshold has it (compile_app). */
+#define SWAP_DEX (20u << 20)
 /* A very large app's DEX, as Android's dalvik.vm.dex2oat-very-large has it: 64 MB and more of it (dex2oat_one). */
 #define VERY_LARGE_DEX 64000000u
 /*
@@ -2144,15 +2146,19 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
- * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps). Its status.
+ * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps); with the threads and the heap
+ * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none). Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
-                       const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact)
+                       const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
+                       const mg_aot_plan *plan, int swap_fd)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
     char *profile_arg = profile ? mg_sprintf("--profile-file=%s", profile) : NULL;
     char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
+    char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
+    char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
     char *argv[40];
     int argc = 0;
     i32 rc;
@@ -2166,7 +2172,13 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--instruction-set-variant=cortex-a7";
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
-    argv[argc++] = (char *)"-j4";
+    argv[argc++] = threads_arg;
+    /* (The code it compiles kept in the swap file's view to the end, not in its memory: mg_aot.c, mg_aot_plan_for.) */
+    if (swap_arg) argv[argc++] = swap_arg;
+    if (swap_arg && plan->swap_always) {
+        argv[argc++] = (char *)"--swap-dex-count-threshold=0";
+        argv[argc++] = (char *)"--swap-dex-size-threshold=0";
+    }
     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard, Ark ReCode's
        protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (By a profile dex2oat makes a DEX it
        copies into the vdex -- one stored packed in the APK -- CompactDex all the same: OatWriter's constructor raises
@@ -2194,13 +2206,14 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--runtime-arg";
     argv[argc++] = (char *)"-Xnorelocate";
     argv[argc++] = (char *)"--runtime-arg";
-    argv[argc++] = (char *)"-Xms64m";
+    argv[argc++] = xms_arg;
     argv[argc++] = (char *)"--runtime-arg";
-    argv[argc++] = (char *)"-Xmx512m";
+    argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     argv[argc] = NULL;
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
+    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
     return rc;
 }
 
@@ -2286,6 +2299,10 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     int result = MEGLER_COMPILE_NONE;
     static const char speed[] = "--compiler-filter=speed", speed_profile[] = "--compiler-filter=speed-profile";
     const char *filter = speed;
+    char *swap_guest = NULL, *swap_host = NULL;
+    mg_aot_plan plan;
+    char plan_said[320];
+    int swap_fd = -1;
     const char *pkg = mg_fs_package();
     u8 *profile = NULL;
     size_t profile_size = 0;
@@ -2560,11 +2577,39 @@ stamped:
                     !profile_guest && dex_bytes >= VERY_LARGE_DEX ? ", very large: only verified" : "");
         }
         mg_info("art: the app's code is compiled ahead of time now, once (%s, %llu KB): dex2oat", loc, (unsigned long long)(apk_st.size >> 10));
+        /* dex2oat's threads, heap and swap file by the phone's memory (mg_aot.c, mg_aot_plan_for). */
+        mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        mg_info("art: dex2oat by %s", plan_said);
+        /*
+         * (The swap file for an app of 20 MB of DEX or more, as installd's dex2oat takes it, said by Megler: dex2oat's own
+         * check, UseSwap, found Spotify's 17 files and 88 MB too few once its profile had them laid out, and kept its
+         * code in its memory -- 74 MB of malloc at the compile's end against 56 with the swap file, under qemu.)
+         */
+        if (plan.swap && !plan.swap_always) {
+            if (!dex_bytes) dex_bytes = apk_dex_bytes(host_apk);
+            plan.swap_always = dex_bytes >= SWAP_DEX;
+        }
+        if (plan.swap) {
+            /* The swap file beside the code, as the vdex: opened here, handed over open (--swap-fd), as installd does; one a
+               compile cut off left goes first. O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, guest values. */
+            swap_guest = mg_sprintf("%.*s.swap", (int)(strlen(oat) - 4), oat);
+            swap_host = mg_sprintf("%.*s.swap", (int)(strlen(host_oat) - 4), host_oat);
+            mg_path_remove(swap_host, NULL);
+            swap_fd = mg_guest_open(swap_guest, 02 | 0100 | 01000 | 02000000, 0600);
+            if (swap_fd < 0) mg_warn("art: dex2oat's swap file %s could not be made: it keeps the code it compiles in its memory", swap_guest);
+        }
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd);
         if (profile_host) mg_path_remove(profile_host, NULL);
+        if (swap_fd >= 0) {
+            /* (dex2oat closes it as it ends, or as it takes no swap -- a small app; closed here where it did not.) */
+            char *still = mg_fd_file_path(swap_fd, NULL);
+            if (still && !strcmp(still, swap_guest)) mg_guest_close(swap_fd);
+            free(still);
+        }
+        if (swap_host) mg_path_remove(swap_host, NULL);
     }
     {
         mg_stat oat_st;
@@ -2623,7 +2668,7 @@ stamped:
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
                                    compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed, boot_option,
-                                   locations_option, compact);
+                                   locations_option, compact, &plan, -1);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
             {
@@ -2653,6 +2698,7 @@ stamped:
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
+    free(swap_guest); free(swap_host);
     return result;
 }
 
@@ -2799,6 +2845,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     size_t tries_size = 0, n_said;
     int tries = 0, n = 0, i, made = 0, tried = 0;
     mg_stat st;
+    mg_aot_plan plan;
+    char plan_said[320];
     u64 t0 = mg_time_monotonic_ns();
     if (!dir) return;
     done = mg_sprintf("%s/done", dir);
@@ -2833,10 +2881,14 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
+    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened, it compiles no code.) */
+    mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+    plan.swap = false;
+    mg_info("art: dex2oat by %s", plan_said);
     mg_aot_watch_begin("Google Play services");
     tried++;
     if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
-                    NULL, NULL, filter, boot_option, locations_option, false) == 0)
+                    NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0)
         made++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -2848,7 +2900,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
         tried++;
-        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false) == 0) made++;
+        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0) made++;
         free(guest);
         free(location);
         free(oat);
@@ -2861,7 +2913,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
             tried++;
             if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false) == 0)
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false,
+                            &plan, -1) == 0)
                 made++;
         }
         free(gsf);
