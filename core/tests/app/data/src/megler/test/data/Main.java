@@ -1018,6 +1018,30 @@ public class Main extends Activity {
             return !before && !Faraway.sCreated && (getPackageName() + ":faraway").equals(process) && r.getBoolean("created")
                 && note instanceof Note && ("from " + process).equals(((Note) note).text);
         });
+        // Android 13's android.system.SystemCleaner and Java 9's java.lang.ref.Cleaner (libcore's overlay), as UniFFI's bindings
+        // take them on Android 13 and later (Proton Mail, report #276): an action run once by clean(), and one run by the
+        // cleaner's thread once its object is unreachable. By reflection: the SDK this app compiles against has neither.
+        step("system-cleaner", () -> {
+            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
+            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
+            final java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+            Object kept = new Object();
+            Object cleanable = register.invoke(cleaner, kept, (Runnable) ran::incrementAndGet);
+            clean.invoke(cleanable);
+            clean.invoke(cleanable);
+            int byClean = ran.get();
+            final java.util.concurrent.CountDownLatch collected = new java.util.concurrent.CountDownLatch(1);
+            register.invoke(cleaner, new Object(), (Runnable) collected::countDown);
+            boolean byGc = false;
+            for (int i = 0; i < 50 && !byGc; i++) {
+                Runtime.getRuntime().gc();
+                byGc = collected.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+            detail = "byClean=" + byClean + " byGc=" + byGc + " same=" + (cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null))
+                     + " kept=" + (kept != null);
+            return byClean == 1 && byGc && cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+        });
         // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
         // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
         // HeyTap Health ended in a static initialiser on "bad base-64" where Android decodes (report #275).
