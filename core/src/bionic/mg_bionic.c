@@ -248,6 +248,14 @@ void mg_stacks_census(char *out, size_t cap)
         char capped[300];
         if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += (size_t)snprintf(out + at, cap - at, "; %s", capped);
     }
+    /* (And ART's threads' stacks committed as they grow: mg_pthread.c, stack_lazy_kb.) */
+    if (at + 3 < cap) {
+        u32 laid = 0, grown = 0;
+        mg_thread_stacks_lazy(&laid, &grown);
+        if (laid)
+            at += (size_t)snprintf(out + at, cap - at, "; ART's threads' stacks committed as they grow, %u so far, their top %u KB first (grown past a guard %u "
+                                   "times; the flags stack-commit-kb-<N>, stack-commit-whole)", (unsigned)laid, (unsigned)mg_pthread_stack_lazy(), (unsigned)grown);
+    }
     (void)deepest_kb;
     free(s.v);
     free(used);

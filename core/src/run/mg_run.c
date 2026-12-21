@@ -1213,6 +1213,16 @@ bool mg_run_start(const megler_run_config *config)
         if (mg_flag("no-stack-cap")) kb = 0;
         mg_pthread_set_stack_cap((u32)kb);
     }
+    /*
+     * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
+     * KB committed at first (64 to 1024; 256 on Windows), stack-commit-whole every stack committed whole as before.
+     */
+    {
+        int kb = (int)mg_pthread_stack_lazy();
+        mg_flags_each("stack-commit-kb-", stack_cap_flag, &kb);
+        if (mg_flag("stack-commit-whole")) kb = 0;
+        mg_pthread_set_stack_lazy((u32)kb);
+    }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);

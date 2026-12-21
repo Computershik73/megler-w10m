@@ -693,3 +693,21 @@ file's. Now (bionic/mg_libc_mem.c, "oat views"):
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
 lengths and how often they come, and whether the feed still plays after ten minutes.
+
+**ART's threads' stacks committed as they grow (2026-12-21, branch psslow-1221).** Every thread that runs Android code had
+its whole stack committed on Windows (`mg_thread_whole_stack`, host/mg_host_win32.c), so that a frame bigger than a page,
+which Android code makes without probing, never lands beyond the guard page where Windows cannot even deliver the fault.
+ART's threads' stacks are 832 KB (ART's 768 KB for native code beside the thread's own), and the Play Store had some 230 of
+them as it signed in to Google (0.1.0.957): about 190 MB of its 1045 MB in Windows' count, while "by the most each has
+used: 32 KB or less 153, 64 38, 128 2". Now a thread ART makes (its start in libart.so, bionic/mg_pthread.c
+`stack_lazy_kb`) lays its stack out before any Android code runs on it (`mg_thread_stack_lazy`): its top 256 KB committed
+with Windows' own guard page below (a thread that grows a page at a time is given the next by the kernel, as any is), its
+bottom 64 KB committed as a whole stack's is (ART's page at its end lies there, `mg_mem_stack_end` now commits it as a
+guard), and the rest reserved. An access below the top's guard -- ART's compiled code's probe 16 KB below sp, a frame of
+a few pages -- comes to the exception handler, which commits down to it and 64 KB more and puts the guard under that
+(`stack_grow`). A frame that moves sp itself past the guard and that slack still ends the process with no word, as before
+the stacks were committed whole: why engines' threads (Unity's graphics thread had a 300 KB frame), the main thread and
+every other thread keep their stacks whole. Flags `stack-commit-kb-<N>` (64 to 1024 KB at first), `stack-commit-whole`.
+The stacks' census line says how many were laid out so and how often one grew past its guard. Under the Windows suite
+(`mg_stack_tests.c`, `test_lazy_stack`): the layout, a read 100 KB below the guard taken by the handler, 600 KB of 4 KB
+frames down the rest. Not tried on a phone.

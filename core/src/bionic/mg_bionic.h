@@ -273,6 +273,8 @@ typedef struct mg_gthread {
     void *volatile region;
     /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
     u32 stack_asked_kb;
+    /* Its stack to be committed as it grows, from its top this many KB (mg_pthread.c, stack_lazy_kb: ART's threads), 0 whole. */
+    u32 stack_lazy_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
@@ -290,6 +292,12 @@ MG_NORETURN void mg_gthread_exit(mg_gthread *t);
  */
 void mg_pthread_set_stack_cap(u32 kb);
 u32 mg_pthread_stack_cap(void);
+/*
+ * ART's threads' stacks committed as they grow, their top `kb` KB at first (mg_thread_stack_lazy; the flags
+ * stack-commit-kb-<N>, stack-commit-whole), 0 whole as every other thread's; 256 on Windows.
+ */
+void mg_pthread_set_stack_lazy(u32 kb);
+u32 mg_pthread_stack_lazy(void);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);

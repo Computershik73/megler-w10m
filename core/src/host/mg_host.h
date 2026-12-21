@@ -677,6 +677,16 @@ MG_HOSTAPI void mg_thread_stack_untell(const mg_stack_told *was);
  * decoder on the graphics thread, 0.7 s into the first scene.)
  */
 MG_HOSTAPI void mg_thread_whole_stack(void);
+/*
+ * The calling thread's stack laid out to be committed as it grows, before any Android code runs on it (Windows: its top
+ * `top` bytes committed and its bottom 64 KB, a guard page under each, the rest reserved; an access below the top's guard
+ * is committed down to there and 64 KB more by the exception handler), and mg_thread_whole_stack leaves it so. Where the
+ * stack is too small for that, or on a host that commits as touched anyway, nothing. ART's own threads, which run Java
+ * code: their stacks of 832 KB held some 190 MB of the Play Store's commit while each used 32 KB or so (0.1.0.957).
+ */
+MG_HOSTAPI void mg_thread_stack_lazy(size_t top);
+/* How many stacks were laid out so, and how many times one grew past its guard by more than a page. */
+MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
 
 /* Thread-local slots of the host's own. */
 MG_HOSTAPI u32 mg_tls_alloc(void);

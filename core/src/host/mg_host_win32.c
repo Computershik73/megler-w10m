@@ -824,7 +824,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
 
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
-bool mg_mem_stack_end(void *p, size_t size) { return vprotect(p, size, PAGE_READWRITE | PAGE_GUARD) != 0; }
+/* (Committed as a guard: in a stack committed as it grows the pages may be reserved alone, mg_thread_stack_lazy.) */
+bool mg_mem_stack_end(void *p, size_t size) { return valloc(p, size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) != NULL; }
 
 /* Each run of pages of one state in [p, p + size), in turn: `fn` with the run, whether it is committed, and whether it is the process's own (not a view of a file or a section). */
 static bool mem_runs(const void *p, size_t size, bool (*fn)(u8 *at, size_t n, bool committed, bool own, void *user), void *user)
@@ -3742,12 +3743,106 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     tib->StackBase = hi;
 }
 
+/*
+ * Stacks committed as they grow (mg_thread_stack_lazy): a thread whose stack was laid out so, its top committed, and how
+ * many of them there have been and how often one grew past its guard by more than a page (stack_grow).
+ */
+static MG_THREAD_LOCAL bool t_stack_lazy;
+static volatile LONG g_stacks_lazy, g_stacks_grown;
+/* The bottom part of a lazy stack committed as the whole stack is (ART's page at its end lies there, mg_mem_stack_end). */
+#define STACK_LAZY_BOTTOM ((size_t)64 << 10)
+/* What a grow past the guard commits below the address it was touched at, for the frames and the exception that follow. */
+#define STACK_LAZY_SLACK ((size_t)64 << 10)
+
+void mg_thread_stack_lazy(size_t top)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    ULONG_PTR low = 0, high = 0;
+    const size_t page = 4096;
+    u8 *bottom, *limit, *lowest, *want, *floor_top;
+    GetCurrentThreadStackLimits(&low, &high);
+    bottom = (u8 *)low;
+    limit = (u8 *)tib->StackLimit;
+    lowest = bottom + 2 * page;
+    top = (top + page - 1) & ~(page - 1);
+    want = (u8 *)high - top;
+    floor_top = bottom + STACK_LAZY_BOTTOM;
+    /* (Too small a stack for a hole between its bottom and its top: whole, as any other thread's, mg_thread_whole_stack.) */
+    if (!bottom || !top || limit <= lowest || limit > (u8 *)high || (size_t)((u8 *)high - bottom) < top + STACK_LAZY_BOTTOM + 4 * page || want <= floor_top + page ||
+        want >= limit)
+        return;
+    /*
+     * Its top committed, a guard page below that (Windows' own: a thread that grows a page at a time is given the next by the
+     * kernel, as any thread is), its bottom 64 KB committed as a whole stack's is with the guard page that ends it, and the
+     * rest between them left reserved: a commit charge of the top and the bottom, not of the whole. An access below the
+     * guard -- a frame bigger than a page, ART's compiled code's probe 16 KB below sp -- comes to the exception handler,
+     * which commits down to it and 64 KB more (stack_grow). A frame that moves sp itself more than the guard and the slack
+     * below what is committed leaves Windows no stack to say so on, and the process ends: Unity's graphics thread did with a
+     * 300 KB frame (mg_thread_whole_stack), which is why only ART's threads, Java code's, are laid out so.
+     */
+    if (!valloc(want, (size_t)(limit - want), MEM_COMMIT, PAGE_READWRITE)) return;
+    vprotect(want, (size_t)(limit - want), PAGE_READWRITE);
+    if (!valloc(want - page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) ||
+        !valloc(lowest, (size_t)(floor_top - lowest), MEM_COMMIT, PAGE_READWRITE) || !vprotect(lowest, (size_t)(floor_top - lowest), PAGE_READWRITE) ||
+        !valloc(bottom + page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)) {
+        mg_warn("host: thread %lu's stack could not be laid out to be committed as it grows (error %lu): whole", (unsigned long)GetCurrentThreadId(),
+                (unsigned long)GetLastError());
+        return;
+    }
+    tib->StackLimit = want;
+    t_stack_lazy = true;
+    InterlockedIncrement(&g_stacks_lazy);
+}
+
+void mg_thread_stacks_lazy(u32 *laid, u32 *grown)
+{
+    *laid = (u32)g_stacks_lazy;
+    *grown = (u32)g_stacks_grown;
+}
+
+/*
+ * An access fault in the reserved part of the calling thread's lazy stack (mg_thread_stack_lazy): the part from it up to
+ * what is committed is committed, and STACK_LAZY_SLACK below it, Windows' guard page under that; StackLimit says the new
+ * end. Only a run of reserved pages that reaches up to the committed part, and above the bottom part: what lies below the
+ * bottom part's guard, or ART's page in it, is a stack's end as before.
+ */
+static bool stack_grow(DWORD_PTR address)
+{
+    NT_TIB *tib;
+    ULONG_PTR low = 0, high = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+    const size_t page = 4096;
+    u8 *at, *limit, *from, *run_lo, *run_hi;
+    if (!t_stack_lazy) return false;
+    tib = (NT_TIB *)NtCurrentTeb();
+    GetCurrentThreadStackLimits(&low, &high);
+    limit = (u8 *)tib->StackLimit;
+    if (address < low + STACK_LAZY_BOTTOM || address >= (DWORD_PTR)limit) return false;
+    at = (u8 *)(address & ~(DWORD_PTR)(page - 1));
+    /*
+     * (VirtualQuery's region starts at the page asked of and goes up: reserved from there up to the committed part, or up to
+     * Windows' guard page just under it. Its low end is the bottom part's top, which nothing commits below the hole's.)
+     */
+    if (!VirtualQuery(at, &mbi, sizeof(mbi)) || mbi.State != MEM_RESERVE) return false;
+    run_lo = (u8 *)low + STACK_LAZY_BOTTOM;
+    run_hi = (u8 *)mbi.BaseAddress + mbi.RegionSize;
+    if (run_hi != limit && run_hi != limit - page) return false;
+    from = at >= run_lo + STACK_LAZY_SLACK ? at - STACK_LAZY_SLACK : run_lo;
+    if (!valloc(from, (size_t)(limit - from), MEM_COMMIT, PAGE_READWRITE) || !vprotect(from, (size_t)(limit - from), PAGE_READWRITE)) return false;
+    if (from >= run_lo + page) valloc(from - page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+    tib->StackLimit = from;
+    InterlockedIncrement(&g_stacks_grown);
+    return true;
+}
+
 void mg_thread_whole_stack(void)
 {
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     ULONG_PTR low = 0, high = 0;
     const size_t page = 4096;
     u8 *bottom, *limit, *lowest;
+    /* (Laid out to be committed as it grows, mg_thread_stack_lazy: left so.) */
+    if (t_stack_lazy) return;
     GetCurrentThreadStackLimits(&low, &high);
     bottom = (u8 *)low;
     limit = (u8 *)tib->StackLimit;
@@ -4454,6 +4549,9 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         f.kind = MG_FAULT_ILLEGAL;
         break;
     case EXCEPTION_ACCESS_VIOLATION:
+        /* (Below the guard of a stack committed as it grows: committed down to there, mg_thread_stack_lazy.) */
+        if (er->NumberParameters >= 2 && stack_grow((DWORD_PTR)er->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+        /* fall through */
     case EXCEPTION_IN_PAGE_ERROR:
         f.kind = MG_FAULT_ACCESS;
         if (er->NumberParameters >= 2) {

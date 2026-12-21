@@ -617,7 +617,10 @@ static void thread_finish(mg_gthread *t)
 static MG_HOSTCB void thread_main(void *p)
 {
     mg_gthread *t = (mg_gthread *)p;
-    void **tp = mg_tls_thread_pointer();
+    void **tp;
+    /* (Before any Android code runs on it: its stack committed as it grows, ART's threads', see stack_lazy_kb.) */
+    if (t->stack_lazy_kb) mg_thread_stack_lazy((size_t)t->stack_lazy_kb << 10);
+    tp = mg_tls_thread_pointer();
     t->tp = tp;
     tp[1] = t;                                 /* (slot 2 is the app's: mg_gthread_self) */
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
@@ -749,6 +752,25 @@ static struct { char name[40]; u32 n; } g_cap_by[CAP_LIBS];     /* (by name: a l
 void mg_pthread_set_stack_cap(u32 kb) { g_stack_cap_kb = kb; }
 u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
 
+/*
+ * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
+ * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
+ * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
+ * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
+ * page or the exception handler brings more. Other threads keep their stacks whole: an engine's (Unity's graphics thread
+ * had a frame of 300 KB) may move sp further than any guard.
+ */
+static volatile u32 g_stack_lazy_kb = MG_HOST_WINDOWS ? 256 : 0;
+void mg_pthread_set_stack_lazy(u32 kb) { g_stack_lazy_kb = kb; }
+u32 mg_pthread_stack_lazy(void) { return g_stack_lazy_kb; }
+
+static u32 stack_lazy_kb(const mg_lib *in)
+{
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    return name && !strcmp(name, "libart.so") ? g_stack_lazy_kb : 0;
+}
+
 /* ART's own libraries, which size their threads themselves, and the engines whose threads keep what they asked for. */
 static bool no_cap(const mg_lib *in)
 {
@@ -816,6 +838,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
         stack = stack_capped(stack, in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
+        t->stack_lazy_kb = stack_lazy_kb(in);
     }
     mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
