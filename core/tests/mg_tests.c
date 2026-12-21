@@ -13066,9 +13066,53 @@ static void test_dlopen_zip_entry(const char *libdir, const char *scratch)
     CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_none.so", 0) == NULL);
     e = dl_error();
     CHECK(e != NULL && strstr(e, "not found") != NULL);
+    /*
+     * A library that needs one the app has nowhere (libt_dep.so with its DT_NEEDED libt_basic.so renamed libt_bxsic.so): not
+     * loaded, as Android's linker loads none such -- React Native's loader tries libjscexecutor.so so and goes on to Hermes
+     * when it does not load; loaded with its imports unbound, Discord 233 called a null pointer (report #260).
+     */
+    {
+        char *dep_path = mg_sprintf("%s/libt_dep.so", libdir), *apk2 = mg_sprintf("%s/zipentry/absent.apk", scratch);
+        static const char *const names2[] = { "assets/x/libt_dep_absent.so" };
+        size_t dep_size = 0, k;
+        u8 *dep = mg_file_read_all(dep_path, &dep_size);
+        bool renamed = false;
+        for (k = 0; dep && k + 14 <= dep_size && !renamed; k++)
+            if (!memcmp(dep + k, "libt_basic.so", 14)) {
+                memcpy(dep + k, "libt_bxsic.so", 14);
+                renamed = true;
+            }
+        CHECK(renamed);
+        if (renamed) {
+            const u8 *data2[1];
+            u32 sizes2[1];
+            data2[0] = dep;
+            sizes2[0] = (u32)dep_size;
+            CHECK(stored_apk(apk2, names2, data2, sizes2, 1));
+            mg_fs_mount("/data/app/megler.zipentry.test-2", dir);
+            CHECK(dl_open("/data/app/megler.zipentry.test-2/absent.apk!/assets/x/libt_dep_absent.so", 0) == NULL);
+            e = dl_error();
+            say("  needing a library the app has nowhere: %s", e ? e : "(loaded)");
+            CHECK(e != NULL && strstr(e, "\"libt_bxsic.so\" not found") != NULL);
+            mg_path_remove(apk2, NULL);
+        }
+        if (dep) {
+            /* (What was written out of it, gone.) */
+            char *one = mg_sprintf("%s/%08x/libt_dep_absent.so", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            mg_path_remove(one, NULL);
+            mg_path_rmdir(onedir, NULL);
+            free(one);
+            free(onedir);
+        }
+        free(dep);
+        free(dep_path);
+        free(apk2);
+    }
     mg_ld_set_scope(previous);
     n = mg_ld_unload_scope(69, libs, 4);
-    CHECK_INT(n, lib ? 1 : 0);
+    /* (It, and the one refused for what it needs: loaded, not handed out.) */
+    CHECK(n >= (lib ? 1 : 0) && n <= 2);
     mg_ld_release_unloaded(libs, n);
     /* Deflated in its archive: refused, as Android's linker refuses it, and why said. */
     CHECK(deflated_apk(apk, names[0], file, (u32)size));

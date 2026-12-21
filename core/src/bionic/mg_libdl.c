@@ -268,6 +268,16 @@ static void *open_from(const char *name, int flags, const void *caller)
         set_error("dlopen failed: \"%s\" could not be loaded", name);
         return NULL;
     }
+    /* A library of the app's it needs that the app has nowhere: not loaded, as Android's linker says (mg_ld_absent_needed). */
+    {
+        const char *absent = mg_ld_absent_needed(lib);
+        if (absent) {
+            char why[400];
+            snprintf(why, sizeof(why), "dlopen failed: library \"%s\" not found: needed by %s", absent, name);
+            set_error("%s", why);
+            return NULL;
+        }
+    }
     if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);
     return lib;

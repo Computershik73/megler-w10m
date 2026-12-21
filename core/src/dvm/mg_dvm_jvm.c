@@ -351,6 +351,14 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
         free(host);
     }
     linked = mg_time_monotonic_ns();
+    /* A library of the app's it needs that the app has nowhere: not loaded, as on Android (mg_ld_absent_needed). */
+    if (lib && !runtime) {
+        const char *absent = mg_ld_absent_needed(lib);
+        if (absent) {
+            snprintf(why, why_size, "dlopen failed: library \"%s\" not found: needed by %s", absent, name_or_path);
+            return false;
+        }
+    }
     if (!lib || !mg_ld_init(lib)) {
         snprintf(why, why_size, "dlopen failed: \"%s\" could not be loaded (the layer's log says what its linker made of it)", name_or_path);
         return false;
