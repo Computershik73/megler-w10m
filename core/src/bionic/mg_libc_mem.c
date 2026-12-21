@@ -1268,6 +1268,8 @@ typedef struct region {
      * page a copy of its own (fix_fault_kind).
      */
     bool cow, cow_write;
+    /* Some page of that view was made a copy of its own (a write's fault): it is no longer the file's bytes alone (cow_again). */
+    bool cow_written;
     /*
      * A view of an ELF file's loadable segments, made over the reservation its loader made for them (oat views: ART's
      * compiled code): what of it a segment was mapped over has that segment's access, the rest none. `prots`, a byte a page:
@@ -2415,6 +2417,86 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     return NULL;
 }
 
+/*
+ * One copy-on-write view for the same bytes of a file the runtime maps privately again (region.cow). ART maps each DEX file
+ * stored in an APK straight from it (ZipEntry::MapDirectlyFromFile: PROT_READ | PROT_WRITE, MAP_PRIVATE, made read-only once
+ * the DexFile is open, never written) for every oat file it opens over the APK (OatFileBase::Setup, where the vdex holds no
+ * DEX), and every class loader over the APK opens one: each of the app's other processes is a class scope over its APK in
+ * the same 2 GB (megler.Processes), and each mapped all of it again. Instagram's 32 stored DEX files, 196 MB, were 392 MB of
+ * views once its ":fbns" process had started, and the process ran out of addresses 20 s later (issue #296, 0.1.0.957);
+ * Facebook's and the Play Store's scopes the same. On Android each process maps them into an address space of its own.
+ *
+ * So such a mapping whose bytes -- the file, its offset and length -- a copy-on-write view of the app's has already, all its
+ * pages mapped and none of them made a copy of its own (cow_written), while no mapping that has it may be written
+ * (cow_write: each DexFile made read-only), gets that view's address; the view goes when the last mapping that has it does
+ * (region_release), as view_again's. What the new mapping reads is the file's bytes, as its own view's would be. Both are the
+ * same addresses, so what is said of one is said of both: should a write the new mapping's access allows come before it is
+ * made read-only -- ART writes none -- its page becomes a copy that every mapping of the view sees (said once in the log;
+ * fix_fault_kind), and an mprotect with no access to one of them takes none from the others (mprotect). The flag
+ * mmap-cow-own-views: a view of its own for each, as before. NULL where there is none: a view of its own is made.
+ */
+static volatile i32 g_cow_again, g_cow_own = -1;
+
+u32 mg_mmap_cow_again(void) { return (u32)g_cow_again; }
+
+void mg_mmap_set_cow_own(int on) { g_cow_own = on < 0 ? -1 : on ? 1 : 0; }
+
+static bool cow_shared(const region *r) { return r->cow && r->view_users && *r->view_users > 1; }
+
+static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
+{
+    region *r, *s, *again;
+    u32 ino = 0;
+    char *path;
+    volatile i32 *users;
+    if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
+    if (g_cow_own || (prot & G_PROT_EXEC)) return NULL;
+    path = mg_fd_file_path(fd, &ino);
+    if (!path) return NULL;
+    again = (region *)mg_alloc(sizeof(*again));
+    users = (volatile i32 *)mg_alloc(sizeof(*users));
+    region_maker(again, caller);
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->path_ino != ino || r->path_offset != offset ||
+            r->size != size || (size_t)r->live_pages * MG_PAGE != size || strcmp(r->path, path))
+            continue;
+        /* (Every mapping that has the view read-only, none of it written: see the top.) */
+        for (s = g_regions; s && !(s->view == r->view && (s->cow_write || s->cow_written || s->noaccess)); s = s->next) {}
+        if (!s) break;
+    }
+    if (r) {
+        if (!r->view_users) {
+            *users = 1;
+            r->view_users = users;
+            users = NULL;
+        }
+        mg_atomic_add(r->view_users, 1);
+        again->base = r->base;
+        again->size = r->size;
+        again->view = r->view;
+        again->view_size = r->view_size;
+        again->view_users = r->view_users;
+        again->cow = true;
+        again->cow_write = (prot & G_PROT_WRITE) != 0;
+        again->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+        region_mark(again, 0, size, true);
+        again->path = path;
+        again->path_ino = ino;
+        again->path_offset = offset;
+        again->path_prot = (u8)(prot & 7);
+        again->path_shared = false;
+        region_link(again);
+        mg_atomic_add(&g_cow_again, 1);
+    }
+    mg_lock_release(&g_region_lock);
+    free((void *)users);
+    if (r) return again->base;
+    free(path);
+    free(again);
+    return NULL;
+}
+
 static volatile i32 g_mmap_refusals;
 
 u32 mg_mmap_refused(void) { return (u32)g_mmap_refusals; }
@@ -3360,6 +3442,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             void *base = NULL;
             size_t mapped = 0;
             const int was = *mg_errno_ptr();
+            /* (The view of the same bytes there is, read-only and not written: cow_again.) */
+            if ((p = cow_again(fd, offset, size, prot, flags, caller)) != NULL) {
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the copy-on-write view of the file there was", addr, (unsigned)len, prot,
+                         (unsigned)flags, fd, (void *)p);
+                return p;
+            }
             p = (u8 *)mg_fd_file_map_cow(fd, offset, len, &base, &mapped);
             if (!p) mg_set_errno(was);
             if (p) {
@@ -4362,7 +4450,8 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * copy at the write's fault (fix_fault_kind) where the access the app last gave allows it.
          */
         if (r && r->cow) {
-            const int host = (prot & 7) ? MG_PROT_R : MG_PROT_NONE;
+            /* (A view other mappings share, cow_again: none of their access taken by this one's.) */
+            const int host = (prot & 7) || cow_shared(r) ? MG_PROT_R : MG_PROT_NONE;
             const size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             r->cow_write = (prot & G_PROT_WRITE) != 0;
             noaccess_mark(r, off, n, !(prot & 7));
@@ -4598,12 +4687,34 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
          * it may not (then cow_write is off) -- and a host that cannot tell a write from a read (Linux on ARM) says read.
          */
         bool cow;
+        u32 sharers = 0;
         mg_lock_acquire(&g_region_lock);
         r = region_of((const void *)address);
         cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
+        /*
+         * (A view other mappings share, cow_again: the mappings at one address, whichever of them may write it. Each of them
+         * has its pages no longer the file's alone from now on, and no mapping shares it any more.)
+         */
+        if (r && cow_shared(r)) {
+            region *s;
+            for (s = g_regions; s && !cow; s = s->next)
+                cow = s->view == r->view && s->cow_write && live_has(s, (size_t)(page - s->base) / MG_PAGE) &&
+                      !noaccess_has(s, (size_t)(page - s->base) / MG_PAGE);
+            sharers = (u32)*r->view_users;
+        }
+        if (cow) {
+            region *s;
+            for (s = g_regions; s; s = s->next)
+                if (s == r || (r->view_users && s->view == r->view)) s->cow_written = true;
+        }
         mg_lock_release(&g_region_lock);
         if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            static volatile i32 said;
             mg_atomic_add(&g_fixed_cow, 1);
+            if (sharers > 1 && !mg_atomic_xchg(&said, 1))
+                mg_warn("mmap: a page of a copy-on-write view %u mappings share (the same bytes of a file, mapped privately again) "
+                        "was written at %p: the copy is every one of theirs (the flag mmap-cow-own-views gives each a view of its own)",
+                        (unsigned)sharers, (void *)page);
             return true;
         }
     }

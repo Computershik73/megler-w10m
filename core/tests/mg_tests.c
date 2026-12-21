@@ -4328,6 +4328,108 @@ out:
 }
 
 /*
+ * The same bytes of a file mapped privately by the runtime again, as ART maps each stored DEX file of an APK for every class
+ * loader over it (bionic/mg_libc_mem.c, cow_again; issue #296: Instagram's ":fbns" process mapped its 196 MB of DEX again):
+ * while the view there is has none of its pages written and no mapping of it may be written, the new mapping is that view
+ * -- its address, the file's bytes, the views' addresses counted once -- and the view stays while any of them has it. Not
+ * shared: other bytes of the file; a view some mapping may still write (read-write, not yet made read-only); a view with a
+ * page written; and none under mg_mmap_set_cow_own (the flag mmap-cow-own-views).
+ */
+static void test_mmap_cow_shared(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef int (*open_fn)(const char *, int, ...);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, LEN = 40 * 4096 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *dir = mg_sprintf("%s/cow-shared", scratch), *path = mg_sprintf("%s/cow-shared/base.apk", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *a, *b, *c, *d, *e, *f2;
+#define MAPPED(x) ((x) && (x) != (u8 *)(mg_addr)-1)
+    mg_file *f;
+    u64 files0 = 0, files1 = 0, files2 = 0;
+    u32 again0;
+    int err = 0, fd = -1, fd2 = -1, i;
+    bool same = true;
+    say("mmap: the same bytes of a file mapped privately by the runtime again share its copy-on-write view while none of it is written");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 7 + (i >> 10));
+    CHECK(mg_path_mkdirs(dir));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
+    mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
+    if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    if (open_) fd2 = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    CHECK(open_ && mmap_ && munmap_ && mprotect_ && close_ && fd >= 0 && fd2 >= 0);
+    if (!open_ || !mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0 || fd2 < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    mg_mmap_set_cow_own(0);
+    mg_mmap_view_usage(NULL, &files0);
+    again0 = mg_mmap_cow_again();
+    /* The first, as ART's DexFile: read-write, then read-only once opened. */
+    a = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(a) && mprotect_(a, 16 * PAGE, READ) == 0);
+    mg_mmap_view_usage(NULL, &files1);
+    /* The same bytes through another descriptor of the file, as another class loader's: the same view. */
+    b = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd2, 4 * PAGE);
+    CHECK(MAPPED(a) && b == a && mg_mmap_cow_again() == again0 + 1);
+    for (i = 0; MAPPED(b) && i < 16 * PAGE; i++)
+        if (b[i] != data[4 * PAGE + i]) same = false;
+    CHECK(same);
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files1);
+    say("  the second mapping %s the first's view; its bytes the file's: %s; views of files %u KB with one, %u KB with both (%u KB before)",
+        b == a ? "is" : "is NOT", same ? "yes" : "NO", (unsigned)(files1 >> 10), (unsigned)(files2 >> 10), (unsigned)(files0 >> 10));
+    /* Other bytes of the file: a view of their own. */
+    c = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 8 * PAGE);
+    CHECK(MAPPED(c) && c != a && c[0] == data[8 * PAGE]);
+    /* A view one of its mappings may still write (b read-write till it is made read-only): not shared. */
+    d = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(d) && d != a);
+    if (MAPPED(b)) CHECK(mprotect_(b, 16 * PAGE, READ) == 0);
+    /* The first unmapped: the second keeps the view, the file's bytes in it. */
+    if (MAPPED(a)) CHECK(munmap_(a, 16 * PAGE) == 0);
+    CHECK(MAPPED(b) && b[0] == data[4 * PAGE] && b[16 * PAGE - 1] == data[20 * PAGE - 1]);
+    /* d written (a page a copy of its own): a mapping of its bytes again, once d is read-only, is not given d's view. */
+    if (MAPPED(d)) {
+        d[5 * PAGE + 3] = 0xEE;
+        CHECK(d[5 * PAGE + 3] == 0xEE && mprotect_(d, 16 * PAGE, READ) == 0);
+    }
+    if (MAPPED(b)) CHECK(munmap_(b, 16 * PAGE) == 0);
+    e = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(e) && e != d && e[5 * PAGE + 3] == data[9 * PAGE + 3]);
+    /* And under the flag mmap-cow-own-views: a view of its own, the one there is read-only and not written. */
+    if (MAPPED(e)) CHECK(mprotect_(e, 16 * PAGE, READ) == 0);
+    mg_mmap_set_cow_own(1);
+    f2 = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    mg_mmap_set_cow_own(-1);
+    CHECK(MAPPED(f2) && f2 != e);
+    say("  not shared: other bytes %s, a view still writable %s, a view written %s, under the flag %s", c != a ? "yes" : "NO", d != a ? "yes" : "NO",
+        e != d ? "yes" : "NO", f2 != e ? "yes" : "NO");
+    mg_mmap_set_cow_any(0);
+    if (MAPPED(c)) CHECK(munmap_(c, 16 * PAGE) == 0);
+    if (MAPPED(d)) CHECK(munmap_(d, 16 * PAGE) == 0);
+    if (MAPPED(e)) CHECK(munmap_(e, 16 * PAGE) == 0);
+    if (MAPPED(f2)) CHECK(munmap_(f2, 16 * PAGE) == 0);
+    /* All of them gone: the views' addresses as before. */
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files0);
+#undef MAPPED
+out:
+    if (fd >= 0 && close_) close_(fd);
+    if (fd2 >= 0 && close_) close_(fd2);
+    free(data);
+    free(path);
+    free(dir);
+}
+
+/*
  * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
  * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
  * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
@@ -16491,6 +16593,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));

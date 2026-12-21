@@ -628,6 +628,10 @@ void mg_mmap_census(char *out, size_t cap);
 void mg_mmap_census_line(const char *when);
 /* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
 void mg_mmap_set_cow_any(int on);
+/* How many private mappings of a file were given the copy-on-write view of its bytes there was (mg_libc_mem.c, cow_again). */
+u32 mg_mmap_cow_again(void);
+/* The tests': 1, a view of its own for each such mapping, as the flag mmap-cow-own-views; 0, one shared; -1, as the flag says. */
+void mg_mmap_set_cow_own(int on);
 /*
  * The tests': a writable shared mapping of a regular file opened for reading and writing, by any code, a view of the file
  * (mg_libc_mem.c, mmap: the runtime's alone otherwise); and how many such views were made so far.
