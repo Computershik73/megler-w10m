@@ -306,7 +306,37 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
         mFragmentRequests.put(request, f);
     }
+    /*
+     * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
+     * own: Android 14's Credential Manager starts a credential provider's screen, the PendingIntent of the entry the user
+     * picked, from its selector (megler.Credentials, over the app's activity here). The result goes to the callback, never
+     * to the app's onActivityResult, under a request code of Megler's (MEGLER_REQUESTS and on) that the app's own -- 16 bits
+     * where AndroidX's FragmentActivity starts them -- are not. The activity started from the PendingIntent's intent with
+     * the fill-in's extras, as startIntentSenderForResult does it, but not through the app's overrides of that: the request
+     * is not the app's. Not an activity's PendingIntent: SendIntentException, and the callback is not kept. (Kept for the
+     * process, by its code, not by this object: the activity made again meanwhile -- the screen turned -- is handed the
+     * result, as Android hands a relaunched activity its pending results, and passes it on the same.)
+     */
+    public interface MeglerResult { void onResult(int resultCode, Intent data); }
+    private static final int MEGLER_REQUESTS = 0x6d670000;
+    private static int sMeglerNextRequest;
+    private static final android.util.SparseArray<MeglerResult> sMeglerRequests = new android.util.SparseArray<>();
+    public final void meglerStartIntentSenderForResult(IntentSender s, Intent fill, MeglerResult callback) throws IntentSender.SendIntentException {
+        PendingIntent p = s == null ? null : s.meglerPending();
+        if (p == null || !p.isActivity()) throw new IntentSender.SendIntentException("not an activity's PendingIntent: " + p);
+        int request = MEGLER_REQUESTS + (sMeglerNextRequest++ & 0xffff);
+        sMeglerRequests.put(request, callback);
+        Intent i = new Intent(p.meglerIntent());
+        if (fill != null) i.fillIn(fill, 0);
+        megler.AppRunner.startActivity(this, i, request, null);
+    }
     public final void meglerActivityResult(int request, int result, Intent data) {
+        MeglerResult own = sMeglerRequests.get(request);
+        if (own != null) {
+            sMeglerRequests.remove(request);
+            own.onResult(result, data);
+            return;
+        }
         Fragment f = mFragmentRequests != null ? mFragmentRequests.get(request) : null;
         if (f != null) {
             mFragmentRequests.remove(request);
