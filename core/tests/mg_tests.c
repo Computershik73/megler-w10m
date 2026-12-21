@@ -4300,6 +4300,74 @@ out:
 }
 
 /*
+ * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
+ * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
+ * where the host says it -- and reads as zero; written through the descriptor, what was written is there; mapped shared,
+ * the mapping has it and the descriptor sees what the mapping writes; a region mapped shared twice before anything was
+ * written is one memory.
+ */
+static void test_shm_lazy(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*ftruncate_fn)(int, goff);
+    enum { MB = 1 << 20, SIZE = 64 * MB, RW = 3, SHARED = 1 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    u64 private0 = 0, shared0 = (u64)-1, private1 = 0, shared1 = (u64)-1;
+    bool charge;
+    char back[4] = { 1, 1, 1, 1 };
+    u8 *p, *q;
+    int fd;
+    say("shared memory: its section made only once its pages are needed");
+    CHECK(mmap_ && munmap_ && close_ && pread_ && pwrite_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !close_ || !pread_ || !pwrite_ || !ftruncate_) return;
+    charge = mg_mem_commit_charge(&private0, &shared0);
+    fd = mg_fd_shm_create("lazy", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(pread_(fd, back, 4, SIZE - 4) == 4 && !memcmp(back, "\0\0\0\0", 4));
+    CHECK(ftruncate_(fd, SIZE + MB) == 0 && mg_fd_shm_zero(fd));
+    if (charge && mg_mem_commit_charge(&private1, &shared1) && shared0 != (u64)-1 && shared1 != (u64)-1) {
+        CHECK(shared1 < shared0 + 8 * MB);
+        say("  65 MB of it made, read and grown: the sections' commit %+lld MB", ((long long)shared1 - (long long)shared0) >> 20);
+    }
+    CHECK(pwrite_(fd, "xyz", 3, 5) == 3 && !mg_fd_shm_zero(fd));
+    memset(back, 0, sizeof(back));
+    CHECK(pread_(fd, back, 3, 5) == 3 && !memcmp(back, "xyz", 3));
+    p = (u8 *)mmap_(NULL, SIZE + MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[5] == 'x' && p[7] == 'z' && p[SIZE] == 0);
+        p[SIZE + 9] = 7;
+        CHECK(pread_(fd, back, 1, SIZE + 9) == 1 && back[0] == 7);
+        CHECK(munmap_(p, SIZE + MB) == 0);
+    }
+    close_(fd);
+    /* Mapped shared twice before anything was written: one section, one memory. */
+    fd = mg_fd_shm_create("lazy-twice", MB);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    p = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    q = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && p != q);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        p[100] = 42;
+        CHECK(q[100] == 42 && q[101] == 0);
+    }
+    if (p && p != (u8 *)(mg_addr)-1) munmap_(p, MB);
+    if (q && q != (u8 *)(mg_addr)-1) munmap_(q, MB);
+    close_(fd);
+}
+
+/*
  * The host's own fonts in Android's font list (bionic/mg_libc_io.c, mg_fs_host_fonts; megler_run_config.host_fonts,
  * issue #7): the list the app reads is the root's with a family for each font whose file is there, before its end, the
  * root's own left as it was; a font's file is read where the host has it under a name of the guest's, is not opened for
@@ -15489,6 +15557,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
     GROUP("chromium_oom_report", test_chromium_oom_report());
     GROUP("shm_views", test_shm_views());
+    GROUP("shm_lazy", test_shm_lazy());
     GROUP("free_stretches", test_free_stretches());
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());
