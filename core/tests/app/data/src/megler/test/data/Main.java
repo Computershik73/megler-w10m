@@ -74,6 +74,12 @@ public class Main extends Activity {
         }
     }
 
+    /** The step "system-cleaner": `action` registered with `cleaner` for an object made here, so that no register or local of
+     *  the step's frame keeps it. */
+    private static void registerGarbage(Object cleaner, java.lang.reflect.Method register, Runnable action) throws Exception {
+        register.invoke(cleaner, new Object(), action);
+    }
+
     /** The step "drawable-class": a drawable of the app's own that res/drawable/class_layers.xml names by its class. */
     public static class XmlDot extends android.graphics.drawable.Drawable {
         int color, inflated;
@@ -1028,30 +1034,6 @@ public class Main extends Activity {
                      + " note=" + (note == null ? null : note.getClass().getClassLoader() == Main.class.getClassLoader() ? ((Note) note).text : "foreign");
             return !before && !Faraway.sCreated && (getPackageName() + ":faraway").equals(process) && r.getBoolean("created")
                 && note instanceof Note && ("from " + process).equals(((Note) note).text);
-        });
-        // Android 13's android.system.SystemCleaner and Java 9's java.lang.ref.Cleaner (libcore's overlay), as UniFFI's bindings
-        // take them on Android 13 and later (Proton Mail, report #276): an action run once by clean(), and one run by the
-        // cleaner's thread once its object is unreachable. By reflection: the SDK this app compiles against has neither.
-        step("system-cleaner", () -> {
-            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
-            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
-            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
-            final java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
-            Object kept = new Object();
-            Object cleanable = register.invoke(cleaner, kept, (Runnable) ran::incrementAndGet);
-            clean.invoke(cleanable);
-            clean.invoke(cleanable);
-            int byClean = ran.get();
-            final java.util.concurrent.CountDownLatch collected = new java.util.concurrent.CountDownLatch(1);
-            register.invoke(cleaner, new Object(), (Runnable) collected::countDown);
-            boolean byGc = false;
-            for (int i = 0; i < 50 && !byGc; i++) {
-                Runtime.getRuntime().gc();
-                byGc = collected.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
-            }
-            detail = "byClean=" + byClean + " byGc=" + byGc + " same=" + (cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null))
-                     + " kept=" + (kept != null);
-            return byClean == 1 && byGc && cleaner == Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
         });
         // android.util.Base64 decodes as Android's does: bytes not of the flags' alphabet skipped wherever they are (quotes, a
         // dot, the other alphabet's '-'), padding optional, "bad base-64" for a lone last character or data after the padding.
@@ -11698,6 +11680,75 @@ public class Main extends Activity {
             detail = "the layer " + (dot == null ? "none" : dot.getClass().getName()) + ", inflated=" + inflated + " (drawn "
                 + Integer.toHexString(pixel) + "), " + layers + " layers";
             return inflated && pixel == 0xff0080ff && layers == 2;
+        });
+        // A telephone account made as apps make theirs: PhoneAccount.builder() was null, and Teams ended at its first activity
+        // (builder(handle, label).setCapabilities(...)). The builder keeps the handle and label, the capabilities and schemes
+        // set, and the account answers from them; toBuilder copies it.
+        step("phone-account", () -> {
+            android.telecom.PhoneAccountHandle handle = new android.telecom.PhoneAccountHandle(new android.content.ComponentName(this, Main.class), "teams");
+            android.telecom.PhoneAccount.Builder b = android.telecom.PhoneAccount.builder(handle, "Calls");
+            android.telecom.PhoneAccount a = b == null ? null : b.setCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED
+                | android.telecom.PhoneAccount.CAPABILITY_VIDEO_CALLING).addSupportedUriScheme("sip").build();
+            android.telecom.PhoneAccount copy = a == null ? null : a.toBuilder().setShortDescription("copy").build();
+            boolean made = a != null && a.getAccountHandle() == handle && "Calls".equals(String.valueOf(a.getLabel()))
+                && a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED) && !a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_RTT)
+                && a.supportsUriScheme("sip") && !a.supportsUriScheme("tel");
+            boolean copied = copy != null && copy.getAccountHandle() == handle && copy.getCapabilities() == a.getCapabilities() && "copy".equals(String.valueOf(copy.getShortDescription()));
+            detail = "builder " + (b != null) + ", made " + made + ", copied " + copied;
+            return made && copied;
+        });
+        // Android 11's Os.memfd_create, which Android 9's libcore has not (the libcore overlay): Chrome Canary ended on its
+        // NoSuchMethodError. The memory grows by ftruncate and reads back what was written; an unknown flag is EINVAL. (By
+        // reflection: the app is built against API 29.)
+        step("memfd", () -> {
+            java.lang.reflect.Method create = android.system.Os.class.getMethod("memfd_create", String.class, int.class);
+            java.io.FileDescriptor fd = (java.io.FileDescriptor) create.invoke(null, "megler-test", 1 /* MFD_CLOEXEC */);
+            android.system.Os.ftruncate(fd, 4096);
+            byte[] data = "shared".getBytes("UTF-8"), back = new byte[data.length];
+            android.system.Os.pwrite(fd, data, 0, data.length, 100);
+            android.system.Os.pread(fd, back, 0, back.length, 100);
+            long size = android.system.Os.fstat(fd).st_size;
+            android.system.Os.close(fd);
+            int badFlag = 0;
+            try {
+                create.invoke(null, "bad", 0x100);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                if (e.getCause() instanceof android.system.ErrnoException) badFlag = ((android.system.ErrnoException) e.getCause()).errno;
+            }
+            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
+            return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
+        });
+        // Android 13's SystemCleaner and Java 9's java.lang.ref.Cleaner, which Android 9's libcore has not (the libcore
+        // overlay): OpenBubbles ended on SystemCleaner's NoClassDefFoundError. A cleaner's action runs once, at clean() or
+        // once its object is unreachable. (By reflection: the app is built against API 29.)
+        step("system-cleaner", () -> {
+            Object cleaner = Class.forName("android.system.SystemCleaner").getMethod("cleaner").invoke(null);
+            java.lang.reflect.Method register = cleaner.getClass().getMethod("register", Object.class, Runnable.class);
+            final int[] ran = new int[2];
+            Object cleanable = register.invoke(cleaner, new Object(), (Runnable) () -> ran[0]++);
+            java.lang.reflect.Method clean = Class.forName("java.lang.ref.Cleaner$Cleanable").getMethod("clean");
+            clean.invoke(cleanable);
+            clean.invoke(cleanable);
+            // (Eight objects made on a thread that has ended, so that no word of a stack the collector scans keeps one; one is enough.)
+            final Runnable collected = () -> { synchronized (ran) { ran[1]++; ran.notifyAll(); } };
+            Thread maker = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 8; i++) registerGarbage(cleaner, register, collected);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }, "cleaner-test");
+            maker.start();
+            maker.join();
+            for (int i = 0; i < 50; i++) {
+                Runtime.getRuntime().gc();
+                synchronized (ran) {
+                    if (ran[1] > 0) break;
+                    ran.wait(100);
+                }
+            }
+            detail = "cleaned " + ran[0] + ", collected " + ran[1] + " of 8";
+            return ran[0] == 1 && ran[1] >= 1;
         });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and

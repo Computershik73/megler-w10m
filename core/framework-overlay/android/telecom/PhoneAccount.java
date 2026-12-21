@@ -1,0 +1,105 @@
+// Overlay of core/framework/gen-src/android/telecom/PhoneAccount.java (tools/build-framework.sh): the generated class but
+// for its builders and the getters they feed. PhoneAccount.builder() and toBuilder() were null, and Teams made its
+// account with builder(handle, label).setCapabilities(...) at its first activity: a NullPointerException ended it at
+// its start (reports #238 #239). Now, as Android's: builder() and toBuilder() give a Builder; a Builder keeps the handle
+// and label it is made with (or the account's it copies), the URI schemes added and the enabled flag under the names
+// the getters read; hasCapabilities and supportsUriScheme answer from what was set. (Megler has no telecom service: the
+// account goes nowhere, as TelecomManager's calls are stubs.)
+package android.telecom;
+
+@SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
+public final class PhoneAccount implements android.os.Parcelable {
+    private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public static final int CAPABILITY_ADHOC_CONFERENCE_CALLING = 16384;
+    public static final int CAPABILITY_CALL_COMPOSER = 32768;
+    public static final int CAPABILITY_CALL_PROVIDER = 2;
+    public static final int CAPABILITY_CALL_SUBJECT = 64;
+    public static final int CAPABILITY_CONNECTION_MANAGER = 1;
+    public static final int CAPABILITY_EMERGENCY_CALLS_ONLY = 128;
+    public static final int CAPABILITY_EMERGENCY_PREFERRED = 8192;
+    public static final int CAPABILITY_EMERGENCY_VIDEO_CALLING = 512;
+    public static final int CAPABILITY_MULTI_USER = 32;
+    public static final int CAPABILITY_PLACE_EMERGENCY_CALLS = 16;
+    public static final int CAPABILITY_RTT = 4096;
+    public static final int CAPABILITY_SELF_MANAGED = 2048;
+    public static final int CAPABILITY_SIM_SUBSCRIPTION = 4;
+    public static final int CAPABILITY_SUPPORTS_CALL_STREAMING = 524288;
+    public static final int CAPABILITY_SUPPORTS_TRANSACTIONAL_OPERATIONS = 262144;
+    public static final int CAPABILITY_SUPPORTS_VIDEO_CALLING = 1024;
+    public static final int CAPABILITY_SUPPORTS_VOICE_CALLING_INDICATIONS = 65536;
+    public static final int CAPABILITY_VIDEO_CALLING = 8;
+    public static final int CAPABILITY_VIDEO_CALLING_RELIES_ON_PRESENCE = 256;
+    public static final int CAPABILITY_VOICE_CALLING_AVAILABLE = 131072;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telecom.PhoneAccount.class);
+    public static final java.lang.String EXTRA_ADD_SELF_MANAGED_CALLS_TO_INCALLSERVICE = "android.telecom.extra.ADD_SELF_MANAGED_CALLS_TO_INCALLSERVICE";
+    public static final java.lang.String EXTRA_ALWAYS_USE_VOIP_AUDIO_MODE = "android.telecom.extra.ALWAYS_USE_VOIP_AUDIO_MODE";
+    public static final java.lang.String EXTRA_CALL_SUBJECT_CHARACTER_ENCODING = "android.telecom.extra.CALL_SUBJECT_CHARACTER_ENCODING";
+    public static final java.lang.String EXTRA_CALL_SUBJECT_MAX_LENGTH = "android.telecom.extra.CALL_SUBJECT_MAX_LENGTH";
+    public static final java.lang.String EXTRA_LOG_SELF_MANAGED_CALLS = "android.telecom.extra.LOG_SELF_MANAGED_CALLS";
+    public static final java.lang.String EXTRA_PLAY_CALL_RECORDING_TONE = "android.telecom.extra.PLAY_CALL_RECORDING_TONE";
+    public static final java.lang.String EXTRA_SKIP_CALL_FILTERING = "android.telecom.extra.SKIP_CALL_FILTERING";
+    public static final java.lang.String EXTRA_SORT_ORDER = "android.telecom.extra.SORT_ORDER";
+    public static final java.lang.String EXTRA_SUPPORTS_HANDOVER_FROM = "android.telecom.extra.SUPPORTS_HANDOVER_FROM";
+    public static final java.lang.String EXTRA_SUPPORTS_HANDOVER_TO = "android.telecom.extra.SUPPORTS_HANDOVER_TO";
+    public static final java.lang.String EXTRA_SUPPORTS_VIDEO_CALLING_FALLBACK = "android.telecom.extra.SUPPORTS_VIDEO_CALLING_FALLBACK";
+    public static final int NO_HIGHLIGHT_COLOR = 0;
+    public static final int NO_ICON_TINT = 0;
+    public static final int NO_RESOURCE_ID = -1;
+    public static final java.lang.String SCHEME_SIP = "sip";
+    public static final java.lang.String SCHEME_TEL = "tel";
+    public static final java.lang.String SCHEME_VOICEMAIL = "voicemail";
+    public static android.telecom.PhoneAccount.Builder builder(android.telecom.PhoneAccountHandle p0, java.lang.CharSequence p1) { return new Builder(p0, p1); }
+    public java.lang.String capabilitiesToString() { return null; }
+    public int describeContents() { return 0; }
+    public android.telecom.PhoneAccountHandle getAccountHandle() { return (android.telecom.PhoneAccountHandle) meglerProps.get("AccountHandle"); }
+    public android.net.Uri getAddress() { return (android.net.Uri) meglerProps.get("Address"); }
+    public int getCapabilities() { return (meglerProps.get("Capabilities") instanceof Integer ? (Integer) meglerProps.get("Capabilities") : 0); }
+    public android.os.Bundle getExtras() { return (android.os.Bundle) meglerProps.get("Extras"); }
+    public java.lang.String getGroupId() { return (java.lang.String) meglerProps.get("GroupId"); }
+    public int getHighlightColor() { return (meglerProps.get("HighlightColor") instanceof Integer ? (Integer) meglerProps.get("HighlightColor") : 0); }
+    public android.graphics.drawable.Icon getIcon() { return (android.graphics.drawable.Icon) meglerProps.get("Icon"); }
+    public java.lang.CharSequence getLabel() { return (java.lang.CharSequence) meglerProps.get("Label"); }
+    public java.lang.CharSequence getShortDescription() { return (java.lang.CharSequence) meglerProps.get("ShortDescription"); }
+    public java.util.Set getSimultaneousCallingRestriction() { return (meglerProps.get("SimultaneousCallingRestriction") != null ? (java.util.Set) meglerProps.get("SimultaneousCallingRestriction") : new java.util.HashSet()); }
+    public android.net.Uri getSubscriptionAddress() { return (android.net.Uri) meglerProps.get("SubscriptionAddress"); }
+    public int getSupportedAudioRoutes() { return (meglerProps.get("SupportedAudioRoutes") instanceof Integer ? (Integer) meglerProps.get("SupportedAudioRoutes") : 0); }
+    public java.util.List getSupportedUriSchemes() { return (meglerProps.get("SupportedUriSchemes") != null ? (java.util.List) meglerProps.get("SupportedUriSchemes") : new java.util.ArrayList()); }
+    public boolean hasAudioRoutes(int p0) { return false; }
+    public boolean hasCapabilities(int p0) { return (getCapabilities() & p0) == p0; }
+    public boolean hasSimultaneousCallingRestriction() { return false; }
+    public boolean isEnabled() { return (meglerProps.get("IsEnabled") instanceof Boolean ? (Boolean) meglerProps.get("IsEnabled") : false); }
+    public boolean isSelfManaged() { return (meglerProps.get("SelfManaged") instanceof Boolean ? (Boolean) meglerProps.get("SelfManaged") : false); }
+    public void setIsEnabled(boolean p0) { meglerProps.put("IsEnabled", Boolean.valueOf(p0)); }
+    public boolean supportsUriScheme(java.lang.String p0) { return p0 != null && getSupportedUriSchemes().contains(p0); }
+    public android.telecom.PhoneAccount.Builder toBuilder() { return new Builder(this); }
+    public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
+    protected PhoneAccount() {}
+    public static class Builder {
+        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+        public Builder(android.telecom.PhoneAccount p0) { if (p0 != null) meglerProps.putAll(p0.meglerProps); }
+        public Builder(android.telecom.PhoneAccountHandle p0, java.lang.CharSequence p1) { meglerProps.put("AccountHandle", p0); meglerProps.put("Label", p1); }
+        public android.telecom.PhoneAccount.Builder addSupportedUriScheme(java.lang.String p0) {
+            java.util.ArrayList<Object> schemes = new java.util.ArrayList<>();
+            if (meglerProps.get("SupportedUriSchemes") instanceof java.util.List) schemes.addAll((java.util.List) meglerProps.get("SupportedUriSchemes"));
+            if (p0 != null && !p0.isEmpty() && !schemes.contains(p0)) schemes.add(p0);
+            meglerProps.put("SupportedUriSchemes", schemes);
+            return this;
+        }
+        public android.telecom.PhoneAccount build() { android.telecom.PhoneAccount x = new android.telecom.PhoneAccount(); x.meglerProps.putAll(meglerProps); return x; }
+        public android.telecom.PhoneAccount.Builder clearSimultaneousCallingRestriction() { return this; }
+        public android.telecom.PhoneAccount.Builder setAddress(android.net.Uri p0) { meglerProps.put("Address", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setCapabilities(int p0) { meglerProps.put("Capabilities", Integer.valueOf(p0)); return this; }
+        public android.telecom.PhoneAccount.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setGroupId(java.lang.String p0) { meglerProps.put("GroupId", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setHighlightColor(int p0) { meglerProps.put("HighlightColor", Integer.valueOf(p0)); return this; }
+        public android.telecom.PhoneAccount.Builder setIcon(android.graphics.drawable.Icon p0) { meglerProps.put("Icon", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setIsEnabled(boolean p0) { meglerProps.put("IsEnabled", Boolean.valueOf(p0)); return this; }
+        public android.telecom.PhoneAccount.Builder setLabel(java.lang.CharSequence p0) { meglerProps.put("Label", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setShortDescription(java.lang.CharSequence p0) { meglerProps.put("ShortDescription", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setSimultaneousCallingRestriction(java.util.Set p0) { meglerProps.put("SimultaneousCallingRestriction", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setSubscriptionAddress(android.net.Uri p0) { meglerProps.put("SubscriptionAddress", p0); return this; }
+        public android.telecom.PhoneAccount.Builder setSupportedAudioRoutes(int p0) { meglerProps.put("SupportedAudioRoutes", Integer.valueOf(p0)); return this; }
+        public android.telecom.PhoneAccount.Builder setSupportedUriSchemes(java.util.List p0) { meglerProps.remove("SupportedUriSchemes"); if (p0 != null) for (Object s : p0) addSupportedUriScheme((String) s); return this; }
+        Builder() { this((android.telecom.PhoneAccount) null); }
+    }
+}

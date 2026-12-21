@@ -190,7 +190,15 @@ int mg_errno_of(int host_err);
 
 /* ----------------------------------------------------------- guest threads */
 
-#define MG_PTHREAD_KEYS 160
+/*
+ * pthread keys: one table for every process of the app (they all live in this one), and each process -- a linker scope,
+ * mg_ld_scope -- may hold MG_PTHREAD_KEYS_PROCESS of them at once, as each of Android's processes has bionic's table of its own
+ * (BIONIC_PTHREAD_KEY_COUNT, 142 on Android 9). With 160 for the whole app, Firefox's fourth copy of libxul (its main
+ * process, the GPU process and two tabs) found none left: "js::jit::InitializeJit() failed" in a tab and "fatal runtime
+ * error: out of TLS keys" in its Rust code, and the app ended (report #267).
+ */
+#define MG_PTHREAD_KEYS 512
+#define MG_PTHREAD_KEYS_PROCESS 160
 
 typedef struct mg_gthread {
     /*

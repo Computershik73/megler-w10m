@@ -3999,6 +3999,12 @@ static void natives_windows(const int tap_at[2])
         snprintf(text, sizeof(text), "I/NativesWindow: child-window %dx%d %dx%d valid=true", lock[2], lock[3], lock[2], lock[3]);
         snprintf(other, sizeof(other), "I/NativesWindow: child-window %dx%d 32x16 valid=true", lock[2], lock[3]);
         CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
+        /* The view's Surface, the child's and the view's control read back from a parcel (an AIDL call's, as Firefox hands its
+           GPU process its surface, reports #196 #267): windows of the same view's surface. */
+        snprintf(text, sizeof(text), "I/NativesWindow: parcel-window %dx%d own=%dx%d child=%dx%d control=%dx%d valid=true", lock[2], lock[3], lock[2], lock[3],
+                 lock[2], lock[3], lock[2], lock[3]);
+        snprintf(other, sizeof(other), "I/NativesWindow: parcel-window %dx%d own=32x16 child=32x16 control=32x16 valid=true", lock[2], lock[3]);
+        CHECK(find_line(text, 0) >= 0 || find_line(other, 0) >= 0);
         /* The window's dataspace, set and read back through the functions Facebook's AV1 decoder looks up. */
         CHECK(find_line("I/NativesWindow: dataspace set=0 got=0x10c10000", 0) >= 0);
         /* A Surface on a control of no parent that is put under the view's afterwards (Facebook's full-screen video): the
@@ -4458,7 +4464,7 @@ static int run_splits(void)
 static int run_isolated(void)
 {
     static const char *const steps[] = { "base-loader", "split-loader", "base-class", "activity-context", "split-context", "uses-split",
-                                         "no-such-split", "package-info", "replace-loader" };
+                                         "no-such-split", "package-info", "split-drawable", "replace-loader" };
     int at = -1, i;
     char want[160];
     expect_line("I/IsolatedTest: onCreate", &at, 120);
@@ -5736,7 +5742,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "pfd-pipe",
-                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "system-cleaner", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -5856,6 +5862,13 @@ static int run_data(void)
                                          /* And a <drawable class="..."> is the class's drawable inflated by its own inflate with
                                             the element's attributes, as Android's DrawableInflater makes it. */
                                          "drawable-class",
+                                         /* And PhoneAccount.builder() and toBuilder() give builders that keep what is set (Teams'
+                                            start, reports #238 #239). */
+                                         "phone-account",
+                                         /* And libcore has Android 11's Os.memfd_create (Chrome Canary, report #214). */
+                                         "memfd",
+                                         /* And Android 13's SystemCleaner and java.lang.ref.Cleaner (OpenBubbles, report #218). */
+                                         "system-cleaner",
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",
@@ -8198,6 +8211,11 @@ static int run_isoproc(void)
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: thrower disconnected", 0, 60) >= 0);
+    /* The next one's message on the main thread throws: that process ends alone, as on Android its own main thread's would
+       end it (exteraGram's ":widgets", report #240), its client hears so, and the app goes on. */
+    CHECK(wait_line("code on the main thread ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", 0, 60) >= 0);
+    CHECK(wait_line("ends: its thread main ended with an uncaught exception", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-thrower disconnected", 0, 60) >= 0);
     /*
      * A thread of the next one's native code runs an undefined instruction, as Chromium's IMMEDIATE_CRASH ends a WebView
      * renderer out of memory, and one of the next's calls abort(): each process ends alone, as the kernel's signal ends it on
@@ -8226,7 +8244,7 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-six end: "1" and "0", which held all that, "0" again, the chain's, the thrower and the two crashers, which held nothing.) */
+        /* (Twenty-seven end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the two crashers, which held nothing.) */
         for (k = 0; k < 32 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;

@@ -18,9 +18,11 @@ from pathlib import Path
 import sys
 src, overlay, out = map(Path, sys.argv[1:])
 files = []
+# A class of libcore's own (luni: android.system.Os, libcore.io) where OpenJDK's tree (ojluni) has none of the name.
+luni = src.parents[3] / 'luni' / 'src' / 'main' / 'java'
 for members in sorted(overlay.rglob('*.java.members')):
     rel = members.relative_to(overlay).with_suffix('')
-    text = (src / rel).read_text(encoding='utf-8')
+    text = ((src / rel) if (src / rel).exists() else (luni / rel)).read_text(encoding='utf-8')
     # <Class>.java.replace: blocks of <<< old === new >>>, each old text found exactly once in the AOSP source (what
     # uses an API the SDK's android.jar does not have, made of public ones).
     edits = overlay / rel.with_name(rel.name + '.replace')

@@ -51,6 +51,9 @@ public final class Looper {
                 // (Code of the app's own that called into an ended process's native code, which the call refused: the work of
                 // that process, dropped as above; mg_dvm_interp.c, invoke_native.)
                 if (main && megler.Processes.endedCodeRefused(t)) continue;
+                // (Code of another of the app's processes, one of services alone: that process ends, the rest go on, as on Android
+                // its own main thread's exception ends it alone; megler.Processes.endForMainThread.)
+                if (main && megler.Processes.endForMainThread(t)) continue;
                 android.util.Log.e("Looper", "uncaught exception on " + Thread.currentThread().getName(), t);
                 if (main) throw t;
             }

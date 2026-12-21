@@ -11338,6 +11338,21 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
     /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
     CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
+    /* (Each process its own keys, as each of Android's has bionic's table: two of the app's processes -- linker scopes 18 and
+       19 -- take all they are given, 160 each, where the one table of 160 ran out at Firefox's fourth libxul, report #267) */
+    {
+        static int first[200], second[200];
+        int (*fill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_fill"), (*unfill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_free");
+        int previous = mg_ld_set_scope(18), n1 = fill(first, 200), n2;
+        mg_ld_set_scope(19);
+        n2 = fill(second, 200);
+        CHECK_INT(n1, 160);
+        CHECK_INT(n2, 160);
+        CHECK_INT(unfill(second, n2 > 0 ? n2 : 0), 160);
+        mg_ld_set_scope(18);
+        CHECK_INT(unfill(first, n1 > 0 ? n1 : 0), 160);
+        mg_ld_set_scope(previous);
+    }
     /* (fdsan, Android 10's: QQ Music's libfd_scan_setter.so calls android_fdsan_set_error_level from dlsym unchecked) */
     CHECK_INT(FN(lib, int (*)(void), "t_fdsan")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_initstate")(), 0);
@@ -15941,6 +15956,31 @@ static void test_kuser(void)
         r[4] = 0x1ffu; r[5] = (u32)(mg_addr)&cells[1];
         code[0] = 0x94; code[1] = 0x30; code[2] = 0x45; code[3] = 0xe1;
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
+    }
+    /*
+     * The CP15 barriers ARMv6 code makes, which Windows refuses (mg_kuser_cp15_barrier; Opera Mini, reports #245 #250):
+     * mcr p15, 0, r0, c7, c10, 5 (DMB, as libmini.so has it), c7, c10, 4 (DSB) with r3, c7, c5, 4 (ISB) taken, the registers
+     * untouched; one whose condition fails taken too (gone past); c7, c10, 1 (a cache clean, no barrier), mrc (a read) and
+     * the bits with no condition not taken.
+     */
+    {
+        u32 before[16];
+        memset(r, 0x5a, sizeof(r));
+        memcpy(before, r, sizeof(r));
+        code[0] = 0xba; code[1] = 0x0f; code[2] = 0x07; code[3] = 0xee;
+        CHECK(mg_kuser_cp15_barrier(code, 0) && !memcmp(r, before, sizeof(r)));
+        code[0] = 0x9a; code[1] = 0x3f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0x95; code[1] = 0x0f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[3] = 0x1e;                /* mcrne with Z set */
+        CHECK(mg_kuser_cp15_barrier(code, 0x40000000u));
+        code[0] = 0x3a; code[3] = 0xee;                /* c7, c10, 1 */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[2] = 0x17;                /* mrc */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[2] = 0x07; code[3] = 0xfe;
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
     }
     /*
      * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
