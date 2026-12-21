@@ -608,6 +608,12 @@ void mg_mmap_census(char *out, size_t cap);
 /* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
 void mg_mmap_set_cow_any(int on);
 /*
+ * The tests': a writable shared mapping of a regular file opened for reading and writing, by any code, a view of the file
+ * (mg_libc_mem.c, mmap: the runtime's alone otherwise); and how many such views were made so far.
+ */
+void mg_mmap_set_shared_views_any(int on);
+u32 mg_mmap_shared_views(void);
+/*
  * Private mappings of shared memory never written (ART's spaces), 1 MB or more: committed as touched (mg_libc_mem.c,
  * zero_lazy_wanted). The tests' switch (-1: as the flag mmap-zero-committed says, 0: committed at once, 1: as touched);
  * the bytes mapped so far, and of them those touched (committed) since.

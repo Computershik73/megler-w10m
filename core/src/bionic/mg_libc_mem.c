@@ -1146,7 +1146,9 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * 55 MB of them, each read into memory of the app's before. So is a private read-only mapping of a file of the host's
  * own that nobody here writes (mg_fd_host_file_map: Windows's fonts, which Skia and FreeType map so, 13 to 21 MB each for
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
- * (EACCES), which nothing that maps a font does. Any other mapping of a file is a copy of what it holds.
+ * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
+ * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap).
+ * Any other mapping of a file is a copy of what it holds.
  *
  * Anonymous memory an allocator is done with and gives back with madvise (MADV_DONTNEED, MADV_FREE) is the system's
  * again: its readable and writable pages are decommitted, and stay the app's -- touched again, a page is committed again,
@@ -1181,6 +1183,28 @@ static volatile i32 g_cow_views;
 static volatile i32 g_cow_any;
 
 void mg_mmap_set_cow_any(int on) { g_cow_any = on ? 1 : 0; }
+
+/*
+ * Writable shared views of files (mmap, "Writable, by the Java runtime's own code"): how many were made, and the tests'
+ * switch that makes one for any code's writable shared mapping of a regular file, not the runtime's alone. The flag
+ * mmap-shared-copies: none, the runtime's such mappings copies as before.
+ */
+static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -1;
+
+void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
+u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
+
+static bool shared_view_wanted(mg_addr caller)
+{
+    mg_addr site;
+    const mg_lib *maker;
+    if (g_shared_views_any) return true;
+    if (g_shared_copies_flag < 0) g_shared_copies_flag = mg_flag("mmap-shared-copies") ? 1 : 0;
+    if (g_shared_copies_flag) return false;
+    site = mg_bionic_syscall_site();
+    maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+    return maker && mg_ld_lib_is_runtime(maker);
+}
 
 typedef struct region {
     u8 *base;
@@ -2836,6 +2860,38 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 region_link(r);
                 mg_lock_release(&g_region_lock);
                 mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a view of the file", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+                return p;
+            }
+        }
+        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller)) {
+            /*
+             * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
+             * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's
+             * commit. dex2oat maps so the app's DEX it has copied into the vdex, for the whole compile (OatWriter::OpenDexFiles:
+             * PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks (SwapSpace, the compiled code): as copies, read
+             * in whole and committed, Spotify's 88 MB of DEX were the compile process's own for its 57 s on the HP Elite x3
+             * (0.1.0.952), in a process Windows gives 70 MB out of sight, and written back whole as they were unmapped. An
+             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before.
+             */
+            const int was = *mg_errno_ptr();
+            p = (u8 *)mg_fd_file_map_shared(fd, offset, len, &base, &mapped);
+            if (!p) mg_set_errno(was);
+            if (p) {
+                r = (region *)mg_alloc(sizeof(*r));
+                r->base = p;
+                r->size = size;
+                r->view = base;
+                r->view_size = mapped;
+                region_maker(r, caller);
+                r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+                region_mark(r, 0, size, true);
+                region_name(r, fd, offset, prot, flags);
+                mg_lock_acquire(&g_region_lock);
+                region_link(r);
+                mg_lock_release(&g_region_lock);
+                mg_atomic_add(&g_shared_views, 1);
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a writable view of the file", addr, (unsigned)len, prot, (unsigned)flags,
+                         fd, (void *)p);
                 return p;
             }
         }

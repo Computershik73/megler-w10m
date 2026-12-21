@@ -1622,6 +1622,20 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     return (u8 *)v + delta;
 }
 
+void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)(MG_PAGE - 1);
+    size_t delta = (size_t)(offset - aligned);
+    void *v;
+    if (!f || !size) return NULL;
+    v = mm(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, aligned);
+    if (v == MAP_FAILED) return NULL;
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
 /* (The whole range reserved, the two views put in it, and the stretch between them given back: nothing else can come between.) */
 void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
 {

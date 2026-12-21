@@ -4490,6 +4490,39 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
 }
 
 /*
+ * A writable shared view of a file (mg_host.h): the file's section made PAGE_READWRITE, a view of it read-write -- at the
+ * top of what is free on a 32-bit host, as the app's other views (view_high). The file handle is kept with the view, as a
+ * read-only one's is (view_hold_dup).
+ */
+void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)0xFFFF;
+    size_t delta = (size_t)(offset - aligned);
+    HANDLE m;
+    void *v;
+    if (!f || !size) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_READWRITE, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_READWRITE, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    v = view_high(m, true, aligned, size + delta);
+#if MG_UWP
+    if (!v) v = MapViewOfFileFromApp(m, FILE_MAP_WRITE, aligned, size + delta);
+#else
+    if (!v) v = MapViewOfFile(m, FILE_MAP_WRITE, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
+#endif
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!v) return NULL;
+    view_hold_dup(v, f->h);
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+/*
  * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
  * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
  * once by the system call under MapViewOfFile, which takes a base. Another thread may take some of it in between: then again.)

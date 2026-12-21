@@ -4300,6 +4300,110 @@ out:
 }
 
 /*
+ * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
+ * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
+ * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
+ * it is in the file at once, read through the descriptor and after the descriptor is closed; what is written through the
+ * descriptor is in it; mprotect read-only and back; unmapped like any other. Any code's otherwise is a copy, as before.
+ */
+static bool file_has(const char *path, u64 at, const char *text);
+
+static void test_mmap_shared_view(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    enum { READ = 1, WRITE = 2, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, LEN = 3 * 65536 + 300 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    char *path = mg_sprintf("%s/shared-view.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    char back[8];
+    mg_file *f;
+    u32 views = mg_mmap_shared_views();
+    u64 files0 = 0, files1 = 0;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c;
+    say("mmap: a writable shared mapping of a file the runtime makes is a view of the file, not a copy");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 13 + (i >> 10));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && pread_ && pwrite_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || !pread_ || !pwrite_ || fd < 0) goto out;
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, 2 * CHUNK, READ | WRITE, SHARED, fd, CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(NULL, &files1);
+        CHECK(mg_mmap_shared_views() == views + 1);
+        CHECK(files1 == files0);
+        for (i = 0; i < 2 * CHUNK; i++)
+            if (p[i] != data[CHUNK + i]) same = false;
+        CHECK(same);
+        c = mg_mem_committed(p, 2 * CHUNK);
+        CHECK(c == -1 || c == 0);
+        /* Written into: the file's at once, through the descriptor. */
+        memcpy(p + 10, "viewed", 6);
+        CHECK(pread_(fd, back, 6, CHUNK + 10) == 6 && !memcmp(back, "viewed", 6));
+        /* Written through the descriptor: in the view. */
+        CHECK(pwrite_(fd, "fd-way", 6, CHUNK + PAGE + 3) == 6 && !memcmp(p + PAGE + 3, "fd-way", 6));
+        /* Read-only and writable again, as dex2oat makes its DEX's view. */
+        CHECK(mprotect_(p, 2 * CHUNK, READ) == 0 && p[10] == 'v');
+        CHECK(mprotect_(p, 2 * CHUNK, READ | WRITE) == 0);
+        p[2 * CHUNK - 1] = 0x5C;
+        say("  128 KB of it from 64 KB on: %s; %lld bytes of the process's own (-1: the host does not say); the app's copies of files %+lld KB",
+            same ? "its bytes" : "NOT its bytes", (long long)c, (long long)(files1 - files0) / 1024);
+        CHECK(munmap_(p, 2 * CHUNK) == 0);
+    }
+    /* Its end in whole pages, as ART's MemMap asks: a view still, the file's bytes to its end and zero past it. */
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE), READ | WRITE, SHARED, fd, 2 * CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[0] == data[2 * CHUNK] && p[LEN - 2 * CHUNK - 1] == data[LEN - 1] && p[LEN - 2 * CHUNK] == 0);
+        p[CHUNK + 5] = 0x3E;
+        CHECK(munmap_(p, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE)) == 0);
+    }
+    close_(fd);
+    CHECK(file_has(path, CHUNK + 10, "viewed") && file_has(path, CHUNK + PAGE + 3, "fd-way") && file_has(path, 3 * CHUNK + 5, ">"));
+    {
+        u8 last = 0;
+        f = mg_file_open(path, MG_O_READ, &err);
+        CHECK(f && mg_file_pread(f, &last, 1, 3 * CHUNK - 1, &err) == 1 && last == 0x5C);
+        if (f) mg_file_close(f);
+    }
+    /* Any code's, without the switch: a copy, as before (the tests' code is no runtime library). */
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        p = (u8 *)mmap_(NULL, CHUNK, READ | WRITE, SHARED, fd, 0);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            mg_mmap_usage(NULL, &files1);
+            CHECK(files1 >= files0 + CHUNK && p[5] == data[5]);
+            CHECK(munmap_(p, CHUNK) == 0);
+        }
+        close_(fd);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+/*
  * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
  * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
  * where the host says it -- and reads as zero; written through the descriptor, what was written is there; mapped shared,
@@ -15635,6 +15739,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));

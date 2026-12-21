@@ -921,6 +921,14 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  */
 MG_HOSTAPI void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * A view of [offset, offset + size) of a file opened for reading and writing, readable and writable and shared, backed by
+ * the file: what is written into it is the file's, and what is written to the file through the file is in it (Windows'
+ * views and its cached reads and writes are one memory), as MAP_SHARED has it on Linux. Not memory of the process's own:
+ * Windows pages it out to the file, and charges none of it to the process's commit. The range must be inside the file.
+ * Given back by mg_section_unmap. NULL where the host cannot.
+ */
+MG_HOSTAPI void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+/*
  * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
  * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have
  * it, and the addresses between them free -- not reserved: what is made next may go there. The stretch asked for,
