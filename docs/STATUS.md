@@ -1377,7 +1377,9 @@ an Xbox's Megler, its ZIP read by zipfile). **Not tried on a phone yet.**
   any copy, which the copy now makes again from the parent's bytes. On the HP Elite x3 (15254, ARM, 2026-12-22) Megler's process may
   clone itself too, in 9 to 11 ms; its copies hung on two locks ntdll leaves held in them until the copy released those
   (0.1.0.964: 20 of 20 under load ended, the probe's every step ran; Winsock and the thread pool raise 0xC0000008 there).
-  No app has forked on a phone yet. The app's page
+  A copy could still hang under load, one in 79: on the vectored handlers' lock, on the adb log's ring. With both mended
+  (0.1.0.966) the test app `forks` made 492 copies in three runs there and none hung; Subway Surfers' own two (an advertiser's
+  probe, Google Play services' crash report) ran and ended. PairIP's apps have not been tried on a phone since. The app's page
   still says it is PairIP's (`core/src/apk/mg_apk.c`).
 - **Clash of Clans** (Promon SHIELD: Java `xjsxw.*`, `libsupercell_clashofclans.so`; seen on 0.1.0.957 and under qemu
   with 19.32.21, 2026-12-21). The library deciphers part of its own text at run time (+0x3fbdf0, 108 KB, with 37

@@ -791,9 +791,14 @@ the vectored handlers, the function tables and the loader take, and the
 protected policies'), and a copy waited for ever at the first of those: the
 parent keeps ntdll's `.data` before the clone and the copy releases what was 0
 there and is 1 in it (`clone_locks_mend`; only where ntdll has no
-`RtlPrepareForProcessCloning`). The layer holds its own --
-the log's, the threads', the descriptors', the mappings', the linker's, the
-exit handlers' -- taken by trying, all or none, so that no order among them
+`RtlPrepareForProcessCloning`). No ntdll's clone covers the lock of the
+vectored handlers' list, which every exception of every thread takes for a
+moment: a copy made in such a moment hung at its own first exception (on the HP
+the lock was held in 5 of 60 copies made while two threads raised them), so the
+copy, whose only thread cannot hold it, sets it free (`handler_locks_mend`,
+found from a handler's own node). The layer holds its own --
+the log's, the threads', the descriptors', the sockets', the flags', the
+mappings', the linker's, the exit handlers' -- taken by trying, all or none, so that no order among them
 need be known, and let go of in both. The descriptors' files and shared
 memory's sections are made inheritable for the moment of the clone, so the
 child has the parent's open files, as Linux's fork gives it the open file
@@ -834,6 +839,20 @@ own before any copy is made: an app's `su` or `getprop` probe costs no clone.
 `argv[0]` (zygote names it with the app's process): a child may write a name of
 its own there, as Clash of Clans' does, and `/proc/self/cmdline` says it.
 
+**What a copy costs.** Windows charges a copy its parent's whole private commit
+at once, written to or not, and ends an app that goes over its limit. A fork
+that would is refused with ENOMEM, as Linux refuses one with no memory left
+(`mg_proc_copy_fits`: what the app uses, its private commit once more and 64 MB,
+against its limit; a limit under 1 GB is a soft one, and the machine's memory
+the bound).
+
+**A copy that hangs** is not to happen, and is said if it does: one that is
+killed before it has said it runs is written to the log with its registers and
+its stack ("it hung"). The test app `megler.test.forks`
+(`core/tests/app/forks`) makes 164 copies, 140 of them while other threads
+allocate, start threads and raise exceptions: on the HP Elite x3 0.1.0.966 made
+492 in three runs and none hung.
+
 **What a copy has not.** What lives in another process or in the shell: the
 window, the graphics device, audio, the XAML and WinRT objects; and what is
 made of handles the clone does not inherit. An app container checks handles
@@ -857,7 +876,8 @@ a snapshot would only pretend to share it, and the copy has no use for it. Threa
 and `malloc` work. So in a copy the layer forgets the parent's other threads
 (their records stay, ended, with no host thread: nothing stops, signals or waits
 for one) and its log goes into the processes' table, which the app's first
-process writes to the app's log, each line marked `[pid N]`; a copy ends with
+process writes to the app's log, each line marked `[pid N]` (on POSIX too when
+the shell has a sink: it may take a lock another thread held); a copy ends with
 `NtTerminateProcess` (no DLL's end, which in a process without the shell's
 threads would wait for them).
 
