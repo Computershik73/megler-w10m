@@ -5852,6 +5852,9 @@ static int run_data(void)
                                          /* And Choreographer's vsync callbacks are called at the next frame with its data, and one removed
                                             is not (YouTube's watch page waited for one for ever). */
                                          "vsync-callback",
+                                         /* And the last frame's time is in Choreographer's field of Android's name, mLastFrameTimeNanos,
+                                            which Sentry reads by reflection (Discord's log said there was no such field). */
+                                         "choreographer-last-frame-field",
                                          /* And a Looper's quitSafely handles what was due before it ends, the front of the queue first, and
                                             quit nothing (Viber's main thread waited for good for WebRTC's EglRenderer.release). */
                                          "looper-quit-safely",
