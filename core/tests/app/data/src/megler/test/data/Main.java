@@ -11565,6 +11565,22 @@ public class Main extends Activity {
                 + Integer.toHexString(pixel) + "), " + layers + " layers";
             return inflated && pixel == 0xff0080ff && layers == 2;
         });
+        // A telephone account made as apps make theirs: PhoneAccount.builder() was null, and Teams ended at its first activity
+        // (builder(handle, label).setCapabilities(...)). The builder keeps the handle and label, the capabilities and schemes
+        // set, and the account answers from them; toBuilder copies it.
+        step("phone-account", () -> {
+            android.telecom.PhoneAccountHandle handle = new android.telecom.PhoneAccountHandle(new android.content.ComponentName(this, Main.class), "teams");
+            android.telecom.PhoneAccount.Builder b = android.telecom.PhoneAccount.builder(handle, "Calls");
+            android.telecom.PhoneAccount a = b == null ? null : b.setCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED
+                | android.telecom.PhoneAccount.CAPABILITY_VIDEO_CALLING).addSupportedUriScheme("sip").build();
+            android.telecom.PhoneAccount copy = a == null ? null : a.toBuilder().setShortDescription("copy").build();
+            boolean made = a != null && a.getAccountHandle() == handle && "Calls".equals(String.valueOf(a.getLabel()))
+                && a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_SELF_MANAGED) && !a.hasCapabilities(android.telecom.PhoneAccount.CAPABILITY_RTT)
+                && a.supportsUriScheme("sip") && !a.supportsUriScheme("tel");
+            boolean copied = copy != null && copy.getAccountHandle() == handle && copy.getCapabilities() == a.getCapabilities() && "copy".equals(String.valueOf(copy.getShortDescription()));
+            detail = "builder " + (b != null) + ", made " + made + ", copied " + copied;
+            return made && copied;
+        });
         // A reference that comes to @null is no value in a styled attribute array: WhatsApp tints an image of its settings
         // with a colour that is @null by day and a colour by night (app:tint="@color/..."), and AppCompat asks hasValue and
         // getResourceId before it reads a colour list. Android's ApplyStyle turns a reference resolved to @null back into
