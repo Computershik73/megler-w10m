@@ -245,6 +245,12 @@ MG_HOSTAPI u64 mg_mem_page_faults(void);
  * (POSIX, which overcommits). Windows 10 Mobile has no pagefile: what the app may commit is what it may use.
  */
 MG_HOSTAPI bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes);
+/*
+ * The most the process's private commit has been since it began, as Windows keeps it (PeakPagefileUsage): what a
+ * sampler a tenth of a second apart misses -- ART's 512 MB main space in dex2oat was committed and given back within
+ * 0.1 s (Spotify's compile, 0.1.0.952). False where there is none to say (POSIX).
+ */
+MG_HOSTAPI bool mg_mem_commit_peak(u64 *peak_bytes);
 
 /* Copy a bottom-up, packed RGBA8 or BGRA8 frame to disjoint top-down BGRA8 storage with opaque alpha. */
 MG_HOSTAPI void mg_host_frame_bgra(u8 *out, const u8 *source, int width, int height, bool source_bgra);
@@ -920,6 +926,14 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  * copy of its own, as MAP_PRIVATE has it. Given back by mg_section_unmap. NULL where the host cannot.
  */
 MG_HOSTAPI void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
+/*
+ * A view of [offset, offset + size) of a file opened for reading and writing, readable and writable and shared, backed by
+ * the file: what is written into it is the file's, and what is written to the file through the file is in it (Windows'
+ * views and its cached reads and writes are one memory), as MAP_SHARED has it on Linux. Not memory of the process's own:
+ * Windows pages it out to the file, and charges none of it to the process's commit. The range must be inside the file.
+ * Given back by mg_section_unmap. NULL where the host cannot.
+ */
+MG_HOSTAPI void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
  * A view of [offset, offset + size) of a file as mg_file_map makes it, less a stretch inside it: two views at one place, the
  * first from `offset` up to the stretch, the second from its end to `offset + size`, each byte where a whole view would have

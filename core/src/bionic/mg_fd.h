@@ -76,6 +76,12 @@ void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped
 /* A private copy-on-write view of a regular file's bytes (mg_file_map_cow), opened for reading; NULL with errno ENODEV for any other. */
 void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *mapped);
 /*
+ * A readable and writable shared view of a regular file opened for reading and writing (mg_file_map_shared): what is
+ * written into it is the file's at once. NULL with errno ENODEV for any other descriptor, or where the range is past the
+ * file's end.
+ */
+void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped);
+/*
  * The same view for a mapping that is private and read-only, where the descriptor is of a file of the host's own
  * (mg_fs_mount_host_file) opened read-only and the range is within it; NULL for anything else, errno left as it was.
  */

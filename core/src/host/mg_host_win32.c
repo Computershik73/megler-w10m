@@ -1159,6 +1159,23 @@ bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
     return false;
 }
 
+bool mg_mem_commit_peak(u64 *peak_bytes)
+{
+    struct {
+        SIZE_T peak_virtual, virtual_size;
+        ULONG page_faults;
+        SIZE_T peak_working_set, working_set, quota_peak_paged, quota_paged, quota_peak_nonpaged, quota_nonpaged, pagefile, peak_pagefile;
+    } vm;
+    if (!g_query_process_tried) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        g_query_process = ntdll ? (query_process_fn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess") : NULL;
+        g_query_process_tried = 1;
+    }
+    if (!g_query_process || g_query_process(GetCurrentProcess(), 3, &vm, (ULONG)sizeof(vm), NULL) < 0) return false;
+    *peak_bytes = vm.peak_pagefile;
+    return true;
+}
+
 /* --------------------------------------------------------------- threads */
 
 struct mg_thread {
@@ -4483,6 +4500,39 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     if (!v) return NULL;
     view_hold_dup(v, f->h);
     copy_view_note(v, true);
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+/*
+ * A writable shared view of a file (mg_host.h): the file's section made PAGE_READWRITE, a view of it read-write -- at the
+ * top of what is free on a 32-bit host, as the app's other views (view_high). The file handle is kept with the view, as a
+ * read-only one's is (view_hold_dup).
+ */
+void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)0xFFFF;
+    size_t delta = (size_t)(offset - aligned);
+    HANDLE m;
+    void *v;
+    if (!f || !size) return NULL;
+#if MG_UWP
+    m = CreateFileMappingFromApp(f->h, NULL, PAGE_READWRITE, 0, NULL);
+#else
+    m = CreateFileMappingW(f->h, NULL, PAGE_READWRITE, 0, 0, NULL);
+#endif
+    if (!m) return NULL;
+    v = view_high(m, true, aligned, size + delta);
+#if MG_UWP
+    if (!v) v = MapViewOfFileFromApp(m, FILE_MAP_WRITE, aligned, size + delta);
+#else
+    if (!v) v = MapViewOfFile(m, FILE_MAP_WRITE, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
+#endif
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!v) return NULL;
+    view_hold_dup(v, f->h);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
