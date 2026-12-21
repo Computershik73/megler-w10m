@@ -712,7 +712,19 @@ N(Native_setProcessName)
  * is the linker's scope of that number: getpid there answers `pid`, and exit and _exit there end that process alone
  * (mg_bionic_set_process); pid 0 forgets it. Such an end is told to megler.Processes.exited (process_exited).
  */
-N(Native_processScope) { mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i); }
+N(Native_processScope)
+{
+    mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i);
+    /*
+     * And the addresses as it starts, its loader's DEX files opened (bionic/mg_libc_mem.c, mg_mmap_census_line): each such
+     * process is the same 2 GB's, and its class scope maps its APK's DEX again where it is not shared (issue #296).
+     */
+    if (c->args[1].i) {
+        char when[64];
+        snprintf(when, sizeof(when), "as process %d (class scope %d) starts", (int)c->args[1].i, (int)c->args[0].i);
+        mg_mmap_census_line(when);
+    }
+}
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
 /* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */

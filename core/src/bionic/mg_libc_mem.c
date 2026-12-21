@@ -615,9 +615,26 @@ static void asker_said(mg_addr caller, char *out, size_t n)
  * for once more there (the smallest reserve that holds it; none when it is bigger than every reserve), and the first few
  * such blocks are said, with who asked and how the addresses stood. True: a reserve was given, ask again.
  */
+/*
+ * The addresses out (mg_mmap_census_line), said twice at most for each `what`: the first time, and the first time with no
+ * reserve of addresses left to give (mg_host.h) -- on Instagram's phone the first came 17 s before the end, a reserve
+ * still kept, and that was not where the end was.
+ */
+static void out_census(volatile i32 *said, const char *what)
+{
+    char when[120];
+    const bool none_left = !mg_host_reserve_held(NULL);
+    const i32 was = *said;
+    if (was >= 2 || (was == 1 && !none_left)) return;
+    if (mg_atomic_cas(said, was, none_left ? 2 : 1) != was) return;
+    snprintf(when, sizeof(when), "as %s%s found no room", what, none_left ? ", no reserve of addresses left," : " first");
+    mg_mmap_census_line(when);
+}
+
 static bool no_room(size_t bytes, mg_addr caller)
 {
-    static volatile i32 said;
+    static volatile i32 said, census_said;
+    out_census(&census_said, "a block of malloc");
     if (mg_atomic_add(&said, 1) < 8) {
         u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
         char who[128];
@@ -3505,7 +3522,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
            need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
-        if (!p && reserve <= ((size_t)64 << 20)) mg_artvm_heap_short("an app's mapping found no room");
+        if (!p && reserve <= ((size_t)64 << 20)) {
+            static volatile i32 census_said;
+            mg_artvm_heap_short("an app's mapping found no room");
+            /* (Who holds the addresses: out_census.) */
+            out_census(&census_said, "an app's mapping");
+        }
         if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
             p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
@@ -4973,6 +4995,30 @@ void mg_mmap_census(char *out, size_t cap)
         if (used >= cap) break;
     }
     mg_lock_release(&g_region_lock);
+}
+
+/*
+ * The addresses in one line at a moment that tells (`when`, "as process X starts"): free, the largest free stretch, the views,
+ * and the app's largest mappings (mg_mmap_census). Said as each of the app's other processes starts (mg_java.c,
+ * Native_processScope), at the app's first frame (run/mg_cpu.c) and the first time the addresses run out (no_room, an app's
+ * mapping that found no room): the census once a minute came too late -- Instagram's 392 MB of base.apk views were said only
+ * after its ":fbns" process had started, its end 15 s later said nothing more (issue #296, 0.1.0.957). Not where the
+ * mappings' lock is this thread's (it takes it).
+ */
+void mg_mmap_census_line(const char *when)
+{
+    char maps[1000], head[200];
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    u64 shm = 0, files = 0;
+    if (mg_holder_mine(&g_region_hold)) return;
+    mg_mmap_census(maps, sizeof(maps));
+    mg_mmap_view_usage(&shm, &files);
+    head[0] = 0;
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed))
+        snprintf(head, sizeof(head), "%u MB free (the largest stretch %u), %u reserved, %u committed; ", (unsigned)free_mb, (unsigned)largest,
+                 (unsigned)reserved, (unsigned)committed);
+    mg_info("memory: the addresses %s: %sviews of files %u MB, of shared memory %u MB; the app's mappings, the largest: %s", when, head,
+            (unsigned)(files >> 20), (unsigned)(shm >> 20), maps[0] ? maps : "none");
 }
 
 /*
