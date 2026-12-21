@@ -805,6 +805,29 @@ it or ended, its waits wait as before. An epoll
 set or a socket is the child's copy, shared with nobody. On POSIX (qemu-user under Linux, the tests) it is the host's
 `fork(2)`.
 
+What the child runs is the parent's code as it is: a library's text filled as
+touched (`ld/mg_ld_text.c`) goes on being filled there, from the same file into
+the same section, so each text's file and section, and each lazy mapping's file
+(`mg_libc_mem.c`), is made inheritable for the moment of the clone too, and in
+the child each text's fill lock is made anew (a fill is the same bytes again;
+the lists of the texts and of the lazy mappings are among the locks held across
+the clone). A file's private (`MAP_PRIVATE`) view and a DEX file's view with its
+code left out are `ViewShare` as well: ART's oat, vdex and art files are such
+views, and Linux's fork hands them down, the pages the parent wrote its copy's.
+
+**An ART process.** Only the forking thread goes on in the child, as in any
+fork on Linux: ART's other threads -- the collector's, the JIT's, the signal
+catcher, the daemons -- are gone there, and the child must not call into Java
+(an app's protection does not: its child is native code that traces its
+parent). Android's own model is zygote's fork, which stops its daemons first;
+an app's native fork has no such step on Android either. Runtime.exec under ART
+goes through Megler's `UNIXProcess.forkAndExec` (the natives ART binds from
+`dvm/mg_dvm_art.c`'s ART table), which answers a program that is not the app's
+own before any copy is made: an app's `su` or `getprop` probe costs no clone.
+`__progname` points into a writable argument area, as bionic's points into
+`argv[0]` (zygote names it with the app's process): a child may write a name of
+its own there, as Clash of Clans' does, and `/proc/self/cmdline` says it.
+
 **What a copy has not.** What lives in another process or in the shell: the
 window, the graphics device, audio, the XAML and WinRT objects; and what is
 made of handles the clone does not inherit. An app container checks handles
