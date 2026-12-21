@@ -1240,6 +1240,12 @@ bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
     return false;
 }
 
+bool mg_mem_commit_peak(u64 *peak_bytes)
+{
+    (void)peak_bytes;
+    return false;
+}
+
 u64 mg_mem_page_faults(void)
 {
     struct rusage u;
@@ -2816,6 +2822,20 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     void *v;
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE, f->fd, (off_t)aligned);
+    if (v == MAP_FAILED) return NULL;
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);
+    size_t delta = (size_t)(offset - aligned);
+    void *v;
+    if (!f || !size) return NULL;
+    v = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     views_count(size + delta, 1);
     *base = v;
