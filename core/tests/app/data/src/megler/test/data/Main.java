@@ -18033,6 +18033,24 @@ public class Main extends Activity {
             detail = "told " + told[0] + " ltr " + told[1] + " rtl " + told[2];
             return once && told[0] == 2 && told[2] == 1;
         });
+        /*
+         * A permission's info names the package that defines it, and its group's info is there: "android" for the camera and
+         * its group; the app's own for its own; one no package here defines, NameNotFoundException, as on Android. Aurora
+         * Store's permission screen ended on the null package name (report #266). The line "permission-definers".
+         */
+        step("permission-definers", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.PermissionInfo camera = pm.getPermissionInfo(android.Manifest.permission.CAMERA, 0);
+            android.content.pm.PermissionInfo own = pm.getPermissionInfo(getPackageName() + ".permission.C2D_MESSAGE", 0);
+            android.content.pm.PermissionGroupInfo group = pm.getPermissionGroupInfo(camera.group, 0);
+            boolean unknown = false, noGroup = false;
+            try { pm.getPermissionInfo("com.example.nowhere.permission.READ", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown = true; }
+            try { pm.getPermissionGroupInfo("com.example.nowhere.permission-group.X", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { noGroup = true; }
+            detail = "camera " + camera.packageName + "/" + camera.group + " own " + own.packageName + " group " + (group == null ? null : group.name + "/" + group.packageName)
+                    + " unknown " + unknown + " noGroup " + noGroup;
+            return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
+                    && "android".equals(group.packageName) && unknown && noGroup;
+        });
     }
 
     /* Two colours within a JPEG's error of each other, channel by channel. */

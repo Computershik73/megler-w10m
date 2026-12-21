@@ -6199,7 +6199,9 @@ static int run_data(void)
                                          /* And YuvImage's JPEG of a part of an NV21 picture (Rostelecom's face check, report #234). */
                                          "yuv-jpeg",
                                          /* And a view told onRtlPropertiesChanged before its first measure (Compose's focus owner, report #199). */
-                                         "rtl-properties" };
+                                         "rtl-properties",
+                                         /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
+                                         "permission-definers" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

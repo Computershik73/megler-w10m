@@ -77,6 +77,9 @@ public final class Permissions {
         group("activity_recognition", "ACTIVITY_RECOGNITION");
     }
 
+    /** Whether `group` (in small letters, as groupOf says it) is one of Android's groups of dangerous permissions. */
+    public static boolean isGroup(String group) { return group != null && GROUPS.containsValue(group); }
+
     /** The dangerous group a permission of Android's is in, or null for one that is not dangerous. ACCESS_MEDIA_LOCATION goes
      *  with the storage where the app asks for that (an app of Android 10 to 12), as it did there. */
     public static String groupOf(String permission) {
