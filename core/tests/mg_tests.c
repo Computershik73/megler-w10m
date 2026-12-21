@@ -11452,6 +11452,10 @@ static volatile i32 g_fork_watch;
 /* The guest test libraries' folder, for the program exec's test runs (mg_tests_run). */
 static const char *g_tests_libdir = "";
 
+/* An app at 1.99 GB of the 2 it may use. */
+static MG_HOSTCB u64 fork_limit(void) { return 2048ull << 20; }
+static MG_HOSTCB u64 fork_usage(void) { return 2040ull << 20; }
+
 static MG_HOSTCB void fork_watchdog(void *arg)
 {
     int pid;
@@ -11814,6 +11818,18 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             /* (A child that never ends would hold the suite for good: after 120 s every child is killed, and the waits end.) */
             g_fork_watch = 0;
             dog = mg_thread_start(fork_watchdog, NULL, 64 * 1024, "fork watchdog");
+            /* A copy that would not fit into what the app may use is refused with ENOMEM (12), and one that does is made. */
+            CHECK(mg_proc_copy_fits(0, 0, 0, 900ull << 20));
+            CHECK(mg_proc_copy_fits(2048ull << 20, 4096ull << 20, 900ull << 20, 900ull << 20));
+            CHECK(!mg_proc_copy_fits(2048ull << 20, 4096ull << 20, 1100ull << 20, 900ull << 20));
+            CHECK(!mg_proc_copy_fits(1024ull << 20, 4096ull << 20, 600ull << 20, 500ull << 20));
+            CHECK(mg_proc_copy_fits(390ull << 20, 927ull << 20, 400ull << 20, 380ull << 20));
+            CHECK(!mg_proc_copy_fits(390ull << 20, 927ull << 20, 500ull << 20, 480ull << 20));
+            mg_mem_set_probe(fork_limit, fork_usage);
+            r = FN(lib, int (*)(void), "t_fork_refused")();
+            mg_mem_set_probe(NULL, NULL);
+            say("  a fork the app's memory has no room for: errno %d", r);
+            CHECK_INT(r, 12);
             r = FN(lib, int (*)(void), "t_fork")();
             say("  fork, the waits, kill, exit_group, clone(0), pthread_atfork: %d", r);
             CHECK_INT(r, 0);

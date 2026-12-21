@@ -806,6 +806,7 @@ void mg_stacks_census(char *out, size_t cap);
  * ptrace. Each returns -1 with errno where libc's call would.
  */
 int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
+bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit);   /* in what the app may use (mg_proc.c) */
 int mg_proc_wait(int sel, int options, int *status, int *si_code);
 /* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
 int mg_proc_kill(int pid, int sig);

@@ -6008,6 +6008,16 @@ static void atfork_parent2(void) { atfork_note(4); }
 static void atfork_child1(void) { atfork_note(5); }
 static void atfork_child2(void) { atfork_note(6); }
 
+/* The errno of a fork that is refused; 0 when a copy is made (which ends at once). */
+int t_fork_refused(void)
+{
+    int pid = fork(), status;
+    if (pid < 0) return *__errno();
+    if (pid == 0) _exit(0);
+    waitpid(pid, &status, 0);
+    return 0;
+}
+
 int t_fork(void)
 {
     int self = getpid(), status = -1, pid, r;

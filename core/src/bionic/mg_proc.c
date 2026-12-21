@@ -437,6 +437,20 @@ static void proc_stop_self(int sig, int event);
  * ends (SIGCHLD; 0 or another for a __WCLONE child). Returns the child's pid in the parent and 0 in the child, or -1 with
  * errno. `ptid` and `ctid`, where CLONE_PARENT_SETTID and CLONE_CHILD_SETTID ask, get the child's pid.
  */
+/*
+ * Whether a copy of the process fits into what the app may use. Windows charges a copy its parent's whole private commit at
+ * once, written to or not, and an app that goes over its limit is ended by the system (the HP Elite x3: 2 GB in front, 1 GB in
+ * the background; Subway Surfers with a copy stood at 1.88): a fork refused is what Linux says with no memory left, and an
+ * app has a way for it. A limit below 1 GB is a soft one (host/mg_host.h, mg_mem_available: a Lumia 650 says 390 MB and lets
+ * an app use 877 of its 927): there the machine's memory is the bound.
+ */
+bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit)
+{
+    if (!limit || !usage) return true;
+    if (limit < (1ull << 30) && physical > limit) limit = physical;
+    return usage + commit + (64ull << 20) <= limit;
+}
+
 int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
 {
     int exit_signal = (int)(flags & 0xff), slot = -1, pid = 0, held, r, i;
@@ -453,6 +467,16 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         mg_info("%s: refused (ENOSYS): the flag no-fork is set", how);
         mg_set_errno(GE_NOSYS);
         return -1;
+    }
+    {
+        u64 commit = 0, shared = 0, limit = mg_mem_limit(), usage = mg_mem_usage();
+        if (!mg_mem_commit_charge(&commit, &shared)) commit = 0;
+        if (!mg_proc_copy_fits(limit, mg_mem_physical(), usage, commit)) {
+            mg_warn("%s: refused (ENOMEM): the app uses %llu MB of the %llu it may, and a copy would be charged %llu MB more", how,
+                    (unsigned long long)(usage >> 20), (unsigned long long)(limit >> 20), (unsigned long long)(commit >> 20));
+            mg_set_errno(GE_NOMEM);
+            return -1;
+        }
     }
     if (!table_ready()) {
         mg_set_errno(GE_AGAIN);
