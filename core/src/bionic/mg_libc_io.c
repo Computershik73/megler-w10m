@@ -350,6 +350,7 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
     char *p, *h;
     size_t i;
     mg_strlcpy(g_package, package, sizeof(g_package));
+    mg_bionic_set_argv0(g_process[0] ? g_process : g_package);
     snprintf(g_internal, sizeof(g_internal), "/data/data/%s", package);
     mg_path_mkdirs(internal_dir);
     mg_fs_mount(g_internal, internal_dir);
@@ -585,9 +586,17 @@ const char *mg_fs_package(void) { return g_package; }
 void mg_fs_set_process(const char *process)
 {
     mg_strlcpy(g_process, process && strcmp(process, g_package) ? process : "", sizeof(g_process));
+    mg_bionic_set_argv0(g_process[0] ? g_process : g_package);
 }
 
 static const char *process_name(void) { return g_process[0] ? g_process : g_package; }
+
+/* /proc/self/cmdline's text: what the process wrote over its argument area itself, else its name. */
+static const char *cmdline_text(void)
+{
+    const char *own = mg_bionic_argv0_written();
+    return own ? own : process_name();
+}
 
 /*
  * The main thread's name, the kernel's comm of the process, as Android's runtime sets it from the process's name
@@ -1612,7 +1621,7 @@ static char *synthetic(const char *g, size_t *size)
         memcpy(t.s, words, n * sizeof(gulong));
         t.n = n * sizeof(gulong);
     } else if (!strcmp(g, "/proc/self/cmdline")) {
-        tb_add(&t, "%s", process_name());
+        tb_add(&t, "%s", cmdline_text());
         t.n++;                 /* the terminating NUL is part of the file */
     } else if (!strcmp(g, "/proc/self/status")) {
         /* The memory lines as the kernel writes them: what the process uses (Windows' count of it) is its resident and

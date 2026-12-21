@@ -578,6 +578,10 @@ void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name
 void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
+/* The process's argument area, which __progname points into (mg_libc_misc.c): named as zygote names an app's process; what
+   the process wrote there itself, NULL while it has not. */
+void mg_bionic_set_argv0(const char *name);
+const char *mg_bionic_argv0_written(void);
 
 /* Writes what an app wrote into shared file mappings back to their files (mg_libc_mem.c); at the app's end. */
 void mg_mem_write_back(void);

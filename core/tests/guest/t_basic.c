@@ -5676,6 +5676,32 @@ int t_dirfd(const char *dir)
     return r;
 }
 
+/*
+ * __progname written over, as a process names itself anew (Clash of Clans' protection in its fork's child): the area it
+ * points into takes 11 bytes, getprogname says them, and /proc/self/cmdline says them as the kernel says the argument area
+ * a process wrote. The name put back after. 3, or the negated step that failed.
+ */
+extern const char *__progname;
+const char *getprogname(void);
+int t_progname(void)
+{
+    char was[64], buf[64];
+    int fd, n, r = 3;
+    char *area = (char *)__progname;
+    snprintf(was, sizeof(was), "%s", area);
+    if (getprogname() != __progname) return -1;
+    memcpy(area, "kworker/0:1", 11);
+    area[11] = 0;
+    if (strcmp(getprogname(), "kworker/0:1")) r = -2;
+    fd = open("/proc/self/cmdline", 0);
+    n = fd >= 0 ? (int)read(fd, buf, sizeof(buf) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n > 0) buf[n] = 0;
+    if (r > 0 && (n < 12 || strcmp(buf, "kworker/0:1"))) r = -3;
+    memcpy(area, was, strlen(was) + 1);
+    return r;
+}
+
 /* /proc as a folder, listed: the process's own by getpid's number, and self. 1 when both are there. */
 int t_proc_dir(void)
 {

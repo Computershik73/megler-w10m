@@ -3691,8 +3691,30 @@ static int g_getpwnam_r(const char *name, g_passwd *pw, char *buf, size_t n, g_p
     (void)name;
     return g_getpwuid_r(10100, pw, buf, n, result);
 }
-static const char *g_progname = "app_process";
+/*
+ * The process's argument area, which __progname points into, as bionic's points into argv[0]: writable, as the kernel's
+ * copy of the arguments on the main thread's stack is, and named by zygote's setArgv0 as the app's process is (Android's
+ * Process.setArgV0: the process's name written over the area). A program may name itself anew by writing there: Clash of
+ * Clans' protection writes 11 bytes over __progname in its fork's child, which faulted when __progname was a string of the
+ * layer's read-only data. Its size is room for zygote's own command line, as Android's area has. /proc/self/cmdline says
+ * what the area holds once the process wrote it itself (mg_bionic_argv0_written).
+ */
+static char g_argv_area[256] = "app_process";
+static char g_argv_said[256] = "app_process";
+static const char *g_progname = g_argv_area;
 static const char *g_getprogname(void) { return g_progname; }
+
+void mg_bionic_set_argv0(const char *name)
+{
+    memset(g_argv_area, 0, sizeof(g_argv_area));
+    mg_strlcpy(g_argv_area, name, sizeof(g_argv_area));
+    memcpy(g_argv_said, g_argv_area, sizeof(g_argv_said));
+}
+
+const char *mg_bionic_argv0_written(void)
+{
+    return memcmp(g_argv_area, g_argv_said, sizeof(g_argv_area)) ? g_argv_area : NULL;
+}
 
 /* One group as there is one user, the app's own, under the same name. Any other is not found, which is an answer and not an error. */
 typedef struct g_group {
