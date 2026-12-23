@@ -3817,7 +3817,7 @@ static void memory_look(u64 now)
             P.addr.largest = largest;
             P.addr.reserved = reserved;
             P.addr.committed = committed;
-            P.addr_short = addresses && (free_mb < 512 || (free_mb < 384 && largest < 24));
+            P.addr_short = addresses && free_mb < 512;
         } else {
             addresses = P.addr.valid;
             free_mb = P.addr.free_mb;
