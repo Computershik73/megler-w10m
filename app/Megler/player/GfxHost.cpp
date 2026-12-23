@@ -1168,12 +1168,6 @@ void giveBitmap(Ref<ID2D1Bitmap1>&& bitmap, bool readable, const GpuDevice* d) {
     }
 }
 
-/// What a canvas draws with on the graphics processor: a device context of
-/// its own, with two brushes. One surface of the canvas -- its picture, a
-/// layer -- is the context's target at a time, the `owner`; the context
-/// stays between BeginDraw and EndDraw while drawing goes from one to
-/// another, and ends it (handing what was drawn to the processor) before
-/// memory is uploaded or read back.
 // Shared pin between a source Surface's GPU bitmap and any GpuContext holding an unflushed drawCanvas reading from it.
 // Low 31 bits: active unflushed readers; bit 31: the owning Surface detached or gave back the bitmap, so the last reader
 // returns it to the bitmap pool in GpuContext::handedOver().
@@ -1182,6 +1176,12 @@ struct ReadPin {
     std::atomic<uint32_t> state{0};
 };
 
+/// What a canvas draws with on the graphics processor: a device context of
+/// its own, with two brushes. One surface of the canvas -- its picture, a
+/// layer -- is the context's target at a time, the `owner`; the context
+/// stays between BeginDraw and EndDraw while drawing goes from one to
+/// another, and ends it (handing what was drawn to the processor) before
+/// memory is uploaded or read back.
 struct GpuContext {
     const GpuDevice* dev = nullptr; // the device it is of, and everything drawn through it
     Ref<ID2D1DeviceContext> dc;
@@ -6952,6 +6952,9 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
             from->base.memAhead = Box();
         }
         from->base.unbind();
+        // (All its context has drawn handed over, whichever of its surfaces it ended on: the picture is pinned below as it is
+        // then, and a change to it goes to a copy, which would lack what was still waiting.)
+        if (from->gc->inDraw) from->gc->finish(State::endOther);
         GpuContext& g = *cv->gc;
         const unsigned alpha = paint.color >> 24;
         if (paint.filter_mode < 0 && paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
@@ -7007,9 +7010,25 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
                 if (!colours || !put(*colours) || !gpuPut(*cv, *target, box, colours->gpu.get(), cover ? cover->gpu.get() : nullptr, paint.blend)) return;
             }
         }
+        // Pinned until what this context draws now is handed over, once however often it is laid. Pictures their canvases have
+        // drawn over or let go of since are there for this batch alone: past what the pool keeps of them (an app that makes a
+        // picture, lays it and makes the next in the same memory), the batch is handed over here.
         if (!from->base.readPin) from->base.readPin = std::make_shared<ReadPin>();
-        from->base.readPin->state.fetch_add(1, std::memory_order_acq_rel);
-        g.heldReads.push_back({from->base.gpu, from->base.readPin});
+        bool held = false;
+        uint64_t left = 0;
+        for (const GpuContext::HeldRead& h : g.heldReads) {
+            if (h.pin == from->base.readPin) {
+                held = true;
+            } else if (h.pin->state.load(std::memory_order_acquire) & ReadPin::retired) {
+                const D2D1_SIZE_U size = h.bitmap->GetPixelSize();
+                left += uint64_t(size.width) * size.height * 4;
+            }
+        }
+        if (!held) {
+            from->base.readPin->state.fetch_add(1, std::memory_order_acq_rel);
+            g.heldReads.push_back({from->base.gpu, from->base.readPin});
+        }
+        if (left > freeBitmapBytes) g.finish(State::endOther);
         drawn = true;
     });
     return drawn;
