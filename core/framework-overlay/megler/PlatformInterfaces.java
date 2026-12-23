@@ -652,7 +652,7 @@ public final class PlatformInterfaces {
 
     /**
      * IProcessStats ("procstats"): the processes' use of memory over time as the service hands it over, a parcel of Android 9's
-     * ProcessStats -- one made now, as the service's own is at the start of a period, with nothing counted yet (Megler keeps
+     * ProcessStats -- one made now, as the service's own is at the start of a period, with no process counted yet (Megler keeps
      * no such statistics). The service always gives one: Android's Settings reads the descriptor of getStatsOverTime without
      * looking for null, and Developer options ended there (ProcStatsData.load, for its Memory item).
      */
@@ -668,6 +668,15 @@ public final class PlatformInterfaces {
                 // As ProcessStatsService.getStatsOverTime: the period ends now.
                 c.getField("mTimePeriodEndRealtime").setLong(stats, android.os.SystemClock.elapsedRealtime());
                 c.getField("mTimePeriodEndUptime").setLong(stats, now);
+                // The phone's memory as it is now, for all the time since its start (in KB; ADJ_SCREEN_ON, ADJ_MEM_FACTOR_NORMAL):
+                // free, and in use. Without a use of the system's own counted, Settings' "Memory used by apps" divides by the
+                // number of them (ProcStatsPackageEntry.updateMetrics) and ended.
+                android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+                ((android.app.ActivityManager) ContextImpl.app().getSystemService(android.content.Context.ACTIVITY_SERVICE)).getMemoryInfo(m);
+                c.getField("mMemFactor").setInt(stats, 4);
+                c.getField("mStartTime").setLong(stats, 0);
+                c.getMethod("addSysMemUsage", long.class, long.class, long.class, long.class, long.class)
+                        .invoke(stats, 0L, m.availMem >> 10, 0L, 0L, Math.max(1, (m.totalMem - m.availMem) >> 10));
                 android.os.Parcel p = android.os.Parcel.obtain();
                 c.getMethod("writeToParcel", android.os.Parcel.class, long.class, int.class).invoke(stats, p, now, 0);
                 byte[] bytes = p.marshall();
