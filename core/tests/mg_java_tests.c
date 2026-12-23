@@ -1206,6 +1206,30 @@ static void system_heard(const char *what)
 
 static const char *phone_apps_fixture(void);
 
+/* What becomes of an app handed over, as its session learns it: the user says no to com.example.store; com.example.split is
+   installed, the app in the phone's apps. */
+static void install_told(const char *name)
+{
+    if (!strcmp(name, "com.example.store.apk")) {
+        char *dir = mg_sprintf("%s/installs", phone_apps_fixture()), *path = mg_sprintf("%s/%s.txt", dir, name);
+        static unsigned times;
+        char told[96];
+        int n = snprintf(told, sizeof(told), "%u%u\tdeclined\tNot installed: Megler was told no.\n", (unsigned)time(NULL), ++times);
+        mg_path_mkdirs(dir);
+        mg_file_write_all(path, told, (size_t)n);
+        free(path);
+        free(dir);
+    } else if (!strcmp(name, "com.example.split.apks")) {
+        char *path = mg_sprintf("%s/apps.txt", phone_apps_fixture());
+        FILE *f = fopen(path, "ab");
+        if (f) {
+            fputs("com.example.split\tcom.example.split.Main\tSplit\t1.0\t1\n", f);
+            fclose(f);
+        }
+        free(path);
+    }
+}
+
 static MEGLER_CB bool system_install(void *user, const char *host_path, const char *name)
 {
     char t[160], inside[32] = "";
@@ -1225,26 +1249,8 @@ static MEGLER_CB bool system_install(void *user, const char *host_path, const ch
     }
     snprintf(t, sizeof(t), "install=%s%s%s;", name, inside, mg_path_stat(host_path, &st, NULL) ? "" : "(no file)");
     system_heard(t);
-    /* What Megler does with them, as the session learns it: the user says no to the one APK of com.example.store; the
-       bundle of com.example.split is installed, the app in the phone's apps. */
-    if (!strcmp(name, "com.example.store.apk")) {
-        char *dir = mg_sprintf("%s/installs", phone_apps_fixture()), *path = mg_sprintf("%s/%s.txt", dir, name);
-        static unsigned times;
-        char told[96];
-        int n = snprintf(told, sizeof(told), "%u%u\tdeclined\tNot installed: Megler was told no.\n", (unsigned)time(NULL), ++times);
-        mg_path_mkdirs(dir);
-        mg_file_write_all(path, told, (size_t)n);
-        free(path);
-        free(dir);
-    } else if (!strcmp(name, "com.example.split.apks")) {
-        char *path = mg_sprintf("%s/apps.txt", phone_apps_fixture());
-        FILE *f = fopen(path, "ab");
-        if (f) {
-            fputs("com.example.split\tcom.example.split.Main\tSplit\t1.0\t1\n", f);
-            fclose(f);
-        }
-        free(path);
-    } else if (!strncmp(name, "adbtest-", 8)) {
+    install_told(name);
+    if (!strncmp(name, "adbtest-", 8)) {
         /* An APK `adb install` sent a test app's daemon (docs/ADB.md, pm install; named so by whoever runs adb against it):
            installed, among the phone's apps at its version, as Megler's installer puts it. */
         mg_apk_info *info = (mg_apk_info *)mg_alloc(sizeof(*info));
@@ -1262,6 +1268,51 @@ static MEGLER_CB bool system_install(void *user, const char *host_path, const ch
         free(info);
     }
     return true;
+}
+
+/*
+ * A session's folder, for a shell that takes one (megler_system_host.install_folder): in the app's part of the shared storage;
+ * its APKs named, and the folder moved away and removed, as Megler moves it -- the session has no files after it. Then what
+ * becomes of the app is told as for the APK or the bundle install_apk gets.
+ */
+static MG_HOSTCB void folder_apk(const char *name, bool is_dir, void *user)
+{
+    char *list = (char *)user;
+    size_t n = strlen(name);
+    if (is_dir || n < 5 || strcmp(name + n - 4, ".apk")) return;
+    /* (Sorted by hand: a listing is in no order, and there are two.) */
+    if (list[0] && strcmp(name, list) < 0) {
+        char was[100];
+        mg_strlcpy(was, list, sizeof(was));
+        snprintf(list, 200, "%s+%s", name, was);
+    } else {
+        snprintf(list + strlen(list), 200 - strlen(list), "%s%s", list[0] ? "+" : "", name);
+    }
+}
+
+static MG_HOSTCB void folder_remove_one(const char *name, bool is_dir, void *user)
+{
+    char *path = mg_sprintf("%s/%s", (const char *)user, name);
+    if (!is_dir) mg_path_remove(path, NULL);
+    free(path);
+}
+
+static MEGLER_CB bool system_install_folder(void *user, const char *host_path, const char *name)
+{
+    char t[300], apks[200] = "", *own = mg_sprintf("%s/apps/megler.test.data/sdcard/Android/data/megler.test.data/.megler-sessions/megler-", megler_storage_dir());
+    char *taken = mg_sprintf("%s/%s.taken", phone_apps_fixture(), name);
+    bool ours = !strncmp(host_path, own, strlen(own)), moved;
+    (void)user;
+    mg_path_list(host_path, folder_apk, apks, NULL);
+    moved = mg_path_rename(host_path, taken, NULL);
+    snprintf(t, sizeof(t), "folder=%s(%s)%s%s;", name, apks, ours ? "" : "(not in the shared storage)", moved ? "" : "(not moved)");
+    system_heard(t);
+    mg_path_list(taken, folder_remove_one, taken, NULL);
+    mg_path_rmdir(taken, NULL);
+    if (moved) install_told(name);
+    free(taken);
+    free(own);
+    return moved;
 }
 
 /* What Megler does with the apps the app asks to uninstall, as the app learns it: com.example.split goes from the phone's
@@ -2183,6 +2234,8 @@ static bool start(const char *apk, const char *android_root)
     cfg.media_session.metadata = media_metadata;
     g_media_heard[0] = 0;
     cfg.system.install_apk = system_install;
+    /* (The data app's second run has a shell that takes no folder, as Megler's was up to 0.1.0.971 and other shells are.) */
+    cfg.system.install_folder = g_data_app && !(g_script_count && !strcmp(g_script[0], "run:2")) ? system_install_folder : NULL;
     cfg.system.launch_app = system_launch;
     cfg.system.uninstall_app = system_uninstall;
     cfg.system.permission = system_permission;
@@ -5610,14 +5663,20 @@ static void links_requests(void)
 /*
  * What the data app asked of the phone (megler_system_host), in order: to start the other app the apps folder has, by its
  * launch intent; to install the APK it opened with ACTION_VIEW; to install its PackageInstaller sessions' files, by their
- * apps' names. Their status comes back to the app once Megler has told it: STATUS_FAILURE_ABORTED (3) for the one the user
- * said no to, STATUS_SUCCESS (0) for the one the phone's apps then have.
+ * apps' names -- their folders, in the first run, whose shell takes them; the one's APK and a bundle of the other's two in the
+ * second, whose shell takes none -- and the copy of an APK it opened by a provider's URI. The sessions' status comes back to the
+ * app once Megler has told it: STATUS_FAILURE_ABORTED (3) for the one the user said no to, STATUS_SUCCESS (0) for the one the
+ * phone's apps then have.
  */
 static void system_requests(void)
 {
     /* (Then, of its activities, Settings by its class, and Second, an alias, as what it stands for.) */
-    static const char want[] = "launch=com.example.other/com.example.other.Main;launch=com.example.other/com.example.other.Settings;"
-                               "launch=com.example.other/com.example.other.Main;install=Viewed.apk;install=com.example.store.apk;install=com.example.split.apks(2);";
+#define SYSTEM_WANT "launch=com.example.other/com.example.other.Main;launch=com.example.other/com.example.other.Settings;" \
+                    "launch=com.example.other/com.example.other.Main;install=Viewed.apk;"
+    const char *want = g_script_count && !strcmp(g_script[0], "run:2")
+                           ? SYSTEM_WANT "install=com.example.store.apk;install=com.example.split.apks(2);install=Handed.apk;"
+                           : SYSTEM_WANT "folder=com.example.store.apk(base.apk);folder=com.example.split.apks(base.apk+split_config.xxhdpi.apk);folder=Handed.apk(Handed.apk);";
+#undef SYSTEM_WANT
     char heard[sizeof(g_system_heard)];
     int tries;
     for (tries = 0; tries < 150; tries++) {
@@ -5755,7 +5814,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "pfd-pipe",
-                                         "theme-selfref", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -6445,6 +6504,7 @@ static int run_data(void)
     if (g_script_count && !strcmp(g_script[0], "run:2")) {
         CHECK(find_line("I/DataTest: install-kept found session ", 0) >= 0);
         CHECK(find_line("I/Megler: install: open sessions of an earlier run found again, as Android keeps them: ", 0) >= 0 && find_line(" for com.example.kept", 0) >= 0);
+        CHECK(find_line("900 for com.example.before", 0) >= 0);
     } else {
         CHECK(find_line("I/DataTest: install-kept made session ", 0) >= 0);
     }

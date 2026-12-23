@@ -987,6 +987,13 @@ if [ -n "$BITGAPPS" ]; then
     if [ "$PACK" = 1 ]; then echo "--bitgapps: refusing to pack Google's apps without a WebView to sign in with" >&2; exit 1; fi
   fi
 fi
+# The code of the apps above, compiled with the package: the first start of Megler installs Google Play services, Google Play
+# Store and Android's Settings, and a phone compiled them for some two and a half minutes, and again after each Megler
+# (tools/android9-art-ready.sh; kept in build/android9/ready while nothing it is made of changes). MEGLER_READY=0: without.
+if [ "$JAVA" = 1 ] && [ "$ABI" = armeabi-v7a ] && [ "${MEGLER_READY:-1}" = 1 ] && [ -f "$STAGE/android/framework/arm/boot.id" ]; then
+  bash "$ROOT/tools/android9-art-ready.sh" "$STAGE" | sed 's/^/    /' ||
+    echo "    WARNING: not all of the code of the package's own apps was made (above): each phone compiles what is not there" >&2
+fi
 
 # MARK: ANGLE
 #

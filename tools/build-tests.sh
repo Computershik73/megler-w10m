@@ -1002,7 +1002,8 @@ elif [ "$MODE" = win ]; then
   for obj in StorageHost Strings mg_storage_windows CodecHost mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
     [ -f "$OUT/storageobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
-  # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), the
+  # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), its
+  # library of APKs (library/Library.cpp) and the files it is given (shell/PickedFile.cpp), the
   # Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp: no Windows Hello key without its flag), the
   # package volume Megler installs onto (shell/Placement.cpp), the apps' APKs in the shared folder (shell/SharedApks.cpp),
   # the phone's picker and camera for an app without a user (player/PickerHost.cpp: its filters, its flags, its copies), and
@@ -1017,14 +1018,15 @@ elif [ "$MODE" = win ]; then
              "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")" "$(w "$ROOT/app/Megler/shell/FreeSpace.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
              "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/app/Megler/shell/HttpRange.cpp")" "$(w "$ROOT/app/Megler/shell/OwnDelta.cpp")"
-             "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
+             "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/app/Megler/library/Library.cpp")" "$(w "$ROOT/app/Megler/shell/PickedFile.cpp")"
+             "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj" "$OUT/shelltext"
   # (Megler's texts, which these files say theirs through: tools/strings-gen.py, docs/I18N.md. It writes the header only
   # when its contents change, so that what includes it is not compiled again for nothing.)
   python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/shellobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" -- "${SHELL_SRC[@]}"
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume Library PickedFile mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   echo "compiled $COMPILED files (the others' objects were up to date)"

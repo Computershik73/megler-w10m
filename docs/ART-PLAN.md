@@ -826,6 +826,18 @@ taken; `art-aot-check-taken`, everything is compiled and the log says of which m
 1080 classes changed in what Play Store, Instagram or TikTok Lite use of them (methods, fields, superclasses, interfaces, bodies),
 no method that would have been taken was another; up to 2897 of the app's were, all among those said to be affected.
 
+*Ready with the package.* The first thing a phone compiled was what Megler's package itself brings: Google Play services 43 s,
+their code for every app 47, the Play Store 55 and Android's Settings 8 on the HP Elite x3 with 0.1.0.967, two and a half of the
+three and a half minutes until the Play Store could be used; and again after an update of Megler's. The APKs, the boot image and
+the framework are known where the package is made, and so is what comes of them: `tools/android9-art-ready.sh`, which
+`tools/build-appx.sh` calls, has Megler's own compile do it under qemu-arm and puts it into the Android root's folder `ready`,
+15 MB, 6 of the package: Google Play services' own code and their code for every app, whole; of Settings, what the verifier
+found. (The Play Store's DEX files are deflated in its APK and so come into its vdex as well: 49 MB of the package. It is
+compiled on the phone.) Nothing is trusted by its name alone: an app's stamp says APK, DEX files, splits, libraries, boot image
+and framework, and only where the package's has the very same is the code copied to the app's own (`ready_code`,
+"the app's code, N KB, is Megler's package's own"), and that for every app is in a folder named by all of these
+(`gms_done_dir`). Another APK -- once Google Play services has updated itself -- is compiled on the phone as ever.
+
 *An app need not wait for it.* Update All installs all apps first; they are compiled after, one by one, below the priority of
 the app in front, and the Library and an app's page say how far it is (`gMeglerDex2oatProgress`, `megler_compile_progress`).
 An app opened during its compile starts at once and runs by the JIT; its compile is left and done later, and not counted as

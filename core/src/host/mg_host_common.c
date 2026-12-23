@@ -206,6 +206,22 @@ u8 *mg_file_read_all(const char *path, size_t *size)
     return buf;
 }
 
+bool mg_file_copy(const char *from, const char *to)
+{
+    enum { chunk = 256 << 10 };
+    mg_file *in = mg_file_open(from, MG_O_READ, NULL), *out = in ? mg_file_open(to, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL) : NULL;
+    u8 *buf = (u8 *)mg_alloc(chunk);
+    bool ok = in && out;
+    i64 n = 0;
+    while (ok && (n = mg_file_read(in, buf, chunk, NULL)) > 0) ok = mg_file_write(out, buf, (size_t)n, NULL) == n;
+    if (n < 0) ok = false;
+    if (out) mg_file_close(out);
+    if (in) mg_file_close(in);
+    free(buf);
+    if (!ok && out) mg_path_remove(to, NULL);
+    return ok;
+}
+
 bool mg_file_write_all(const char *path, const void *data, size_t size)
 {
     mg_file *f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);

@@ -163,14 +163,19 @@ void setStep(const std::string& package, const std::string& step) {
     gGeneration++;
 }
 
-/// A picked APK kept after all: copied into the library, which reads it. Empty, or why not.
+/// A picked APK kept after all: copied for the library, which reads it, into the shared folder (sharedApks::receive), where
+/// another try makes its package with it. Empty, or why not.
 std::string keepCopy(const Job& job, const std::string& package) {
     setStep(package, t("separate.keeping", {{"name", job.picked->name()}}));
-    const std::string error = job.picked->copyTo(Library::instance().directory() + L"\\" + widen(job.id));
-    if (error.empty())
+    const std::wstring shared = appPackage::sharedFolder(), folder = sharedApks::receive(shared);
+    std::string error = job.picked->copyTo(folder.empty() ? Library::instance().directory() + L"\\" + widen(job.id) : shared + L"\\" + folder + L"\\app.apk");
+    if (error.empty() && folder.empty())
         Library::instance().added(job.id);
-    else
-        shellLog::write("separate apps: " + job.id + " not kept: " + error);
+    else if (error.empty() && !Library::instance().addFromShared(job.id, folder))
+        error = "the library could not write down where it is";
+    if (error.empty()) return error;
+    if (!folder.empty()) files::removeTree(shared + L"\\" + folder);
+    shellLog::write("separate apps: " + job.id + " not kept: " + error);
     return error;
 }
 
@@ -247,7 +252,7 @@ bool sameApk(const ApkEntry& entry, const std::wstring& apk) {
  * An installed package whose folder of the shared folder is known for sure (appPackage::settleSharedApks: the one folder whose
  * made.txt names its full name), installed by another than Megler -- Windows's own installer (Open the Package), a file
  * manager, Windows after Megler had given up on it -- taken as Megler's own install is (run): the library's entry of its app
- * reads that APK (Library::adopt), so that Update All makes the next package from it, Uninstall copies it back first, and
+ * reads that APK (Library::adopt), so that Update All makes the next package from it, Uninstall leaves it to the library, and
  * Google Play services' is registered for the apps (registerInstalledServices, after this); and the package made that waited
  * for Windows's installer, which settleSharedApks removed, is no longer offered on the app's page. An entry that is Megler's
  * copy of another APK (one picked since, to be installed) is left as it is, and none is made where the library has none (the
@@ -799,9 +804,11 @@ void run(Job& job, int number, int total) {
         // The library's entry is that APK now, and Megler's own copy, if it had one, goes: one copy of it on the phone. (In the
         // package, as before 645, Megler could not read it once Windows installed it as the Store installs an app.)
         // Unless the library has another APK of the app by now, added while this package was made: that one is kept, for its
-        // own job (enqueue), and not removed as the APK just installed.
+        // own job (enqueue), and not removed as the APK just installed. (Its entry reads the package's folder already where that
+        // is what came in, renamed: appPackage::make.)
         const std::optional<ApkEntry> now = job.picked ? std::optional<ApkEntry>() : Library::instance().find(job.id);
-        const bool replaced = now && now->installedPackage.empty() && _wcsicmp(now->path.c_str(), entry.path.c_str()) != 0;
+        const bool replaced = now && now->installedPackage.empty() && _wcsicmp(now->path.c_str(), entry.path.c_str()) != 0 &&
+                              _wcsicmp(now->path.c_str(), inShared.path.c_str()) != 0;
         if (!replacement.path.empty() && !replaced)
             files::write(Library::instance().directory() + L"\\" + widen(job.id) + L".json", replacement.report);
         appPackage::sharedApkInstalled(made);
@@ -826,12 +833,13 @@ void run(Job& job, int number, int total) {
             setStep(job.package, t("separate.notInstalled"));
             return;
         }
-        // An app whose APK is the installed package's: copied back first, so that the library keeps it -- as the library has
-        // it now: one removed from the library meanwhile (an app's uninstall removes it at once, AppShell::uninstallApp) is
-        // not, and was then never uninstalled, restore having no entry to copy into.
+        // An app whose APK is the installed package's: the library's own first, so that it keeps the app (Library::restore: the
+        // APK stays where it is, in the shared folder) -- as the library has it now: one removed from the library meanwhile
+        // (an app's uninstall removes it at once, AppShell::uninstallApp) is not, and was then never uninstalled, restore
+        // having no entry to put it into.
         const std::optional<ApkEntry> now = job.id.empty() ? std::optional<ApkEntry>() : Library::instance().find(job.id);
         if (now && !now->installedPackage.empty()) {
-            setStep(job.package, stepOf(t("separate.copyingBack")));
+            if (!appPackage::inSharedApks(now->path)) setStep(job.package, stepOf(t("separate.copyingBack")));
             const std::string error = Library::instance().restore(now->id);
             if (!error.empty()) {
                 setStep(job.package, t("separate.notUninstalled", {{"why", error}}));

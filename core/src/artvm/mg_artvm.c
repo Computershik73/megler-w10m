@@ -2207,6 +2207,8 @@ static void fill_standins_to_art(mg_lib *lib);
 static u64 gms_work(void);
 static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules);
 static bool gms_own_package(const char *pkg);
+static char *gms_verified_had(const char *host_apk, const char *rules);
+static char *ready_verified(const char *host_apk, const char *rules);
 
 /*
  * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
@@ -2551,6 +2553,57 @@ static u64 app_libraries_id(void)
     return h;
 }
 
+/*
+ * The code of an app Megler's package brings, made with the package (tools/android9-art-ready.sh): <root>/ready/<package> has
+ * what a compile of it leaves in the dalvik cache -- its code, vdex and notes -- and the stamp of that compile. Where that is
+ * of this APK, its splits and libraries, this boot image and framework (`stamp` up to the filter: a phone that would compile
+ * the app light, or not at all any more, has it whole), they are copied to the app's own, and it is as if compiled here, from
+ * the app's first start on. How large the code is; 0: there is none, or it could not be copied.
+ */
+static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, const char *stamp_path)
+{
+    static const struct { const char *from, *to; } files[] = { { "code.vdex", "vdex" }, { "code.notes", "notes" }, { "code.dex", NULL } };
+    char *dir = mg_sprintf("%s/ready/%s", P.root, pkg), *path = mg_sprintf("%s/stamp", dir), *text, *made = NULL, *end = NULL;
+    const char *filter = strstr(stamp, " filter ");
+    const size_t head = filter ? (size_t)(filter - stamp) + 8 : 0;
+    size_t size = 0, i;
+    u64 bytes = 0;
+    bool ok;
+    text = (char *)mg_file_read_all(path, &size);
+    free(path);
+    /* (Its own words of the compile, "compiled in 26.1 s", are that of the machine that made the package.) */
+    ok = text && head && size > head && !memcmp(text, stamp, head) && (made = strstr(text, ": compiled in ")) != NULL && (end = strstr(made, " s")) != NULL;
+    if (ok) {
+        mg_path_remove(stamp_path, NULL);
+        remove_swap(host_oat);
+        verified_done(host_oat);
+        code_done(host_oat);
+        remove_split_oats(pkg);
+    }
+    for (i = 0; ok && i < MG_COUNT(files); i++) {
+        /* (Beside its name until it is whole: another of the app's processes may be doing the same.) */
+        char *from = mg_sprintf("%s/%s", dir, files[i].from), *to = files[i].to ? beside_oat(host_oat, files[i].to) : mg_strdup(host_oat);
+        char *part = mg_sprintf("%s.%u", to, (unsigned)mg_host_pid());
+        mg_stat st;
+        ok = mg_file_copy(from, part) && mg_path_rename(part, to, NULL) && mg_path_stat(to, &st, NULL) && st.size;
+        if (!ok) {
+            mg_path_remove(part, NULL);
+            mg_warn("art: the app's code brought with Megler's package could not be copied (%s)", from);
+        } else if (!files[i].to) bytes = st.size;
+        free(from);
+        free(to);
+        free(part);
+    }
+    if (ok) {
+        char *line = mg_sprintf("%.*s: compiled with Megler's package%s", (int)(made - text), text, end + 2);
+        ok = mg_file_write_all(stamp_path, line, strlen(line));
+        free(line);
+    }
+    free(text);
+    free(dir);
+    return ok ? bytes : 0;
+}
+
 /* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
 static void aot_wanted(const char *pkg)
 {
@@ -2810,6 +2863,20 @@ stamped:
         /* (Begun and cut off, counted above: compiled again now, light where it was cut off too often.) */
         retry = true;
     }
+    /* An app Megler's package brings, with its code (ready_code): nothing to compile. */
+    if (!mg_flag("art-aot-anew")) {
+        const u64 bytes = ready_code(pkg, stamp, host_oat, stamp_path);
+        if (bytes) {
+            facts = mg_sprintf("%s/framework/arm/framework.facts", P.root);
+            aot = aot_folder();
+            if (aot && !mg_aot_facts_keep(facts, aot, pkg)) mg_aot_facts_drop(aot, pkg);
+            if (cutoffs) mg_aot_cutoffs_write(cut_path, 0, NULL);
+            mg_info("art: the app's code, %llu KB, is Megler's package's own, compiled with it", (unsigned long long)(bytes >> 10));
+            snprintf(said, said_size, "compiled with Megler's package, %llu KB", (unsigned long long)(bytes >> 10));
+            result = MEGLER_COMPILED;
+            goto out;
+        }
+    }
     /*
      * Not compiled at all any more: its compiles were cut off too often (mg_aot_level_for). Said so in the stamp, which the
      * next look finds as it is (above); the app runs interpreted and by the JIT.
@@ -2921,6 +2988,17 @@ stamped:
             free(split);
         }
         if (files.verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
+        /* (Or what was found of these very DEX files elsewhere: with Megler's package, which brings the app; or, of Google Play
+           services', at the compile of their code for every app, compile_gms.) */
+        else {
+            char *kept = gms_own_package(pkg) && (!cut || left) ? gms_verified_had(host_apk, rules) : ready_verified(host_apk, rules);
+            if (kept) {
+                files.verified = mg_strdup("/data/megler-aot/verified.vdex");
+                mg_fs_mount(files.verified, kept);
+                mg_info("art: what the verifier found of these classes before is taken (%s)", kept);
+            }
+            free(kept);
+        }
         verifier_said = verifier_words(rules, base, splits);
         /*
          * And the code that compile made, by its notes, for the methods that what changed in the framework does not come to
@@ -3060,7 +3138,8 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
-        if (made && gms_own_package(pkg)) {
+        /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
+        if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
             char *vdex = beside_oat(host_oat, "vdex");
             keep_gms_verified(vdex, host_apk, rules);
             free(vdex);
@@ -3207,26 +3286,31 @@ static void gms_split_name(const char *path, char *name, size_t cap)
     if (len > 4 && !strcmp(name + len - 4, ".apk")) name[len - 4] = 0;
 }
 
+/* The root's boot image and framework, by content (framework/arm/boot.id, tools/android9-art-image.sh); 0: it does not say. */
+static u64 image_id(void)
+{
+    char *path = mg_sprintf("%s/framework/arm/boot.id", P.root);
+    size_t size = 0;
+    u8 *id = mg_file_read_all(path, &size);
+    const u64 h = id ? fnv64(0xcbf29ce484222325ull, id, size) : 0;
+    free(id);
+    free(path);
+    return h;
+}
+
 /* The folder of Google Play services' compiled code for these APKs, boot image and framework; NULL where none is had. */
 static char *gms_oat_dir(void)
 {
-    char *aot, *id_path, **paths = NULL, *dir;
-    u8 *id;
-    size_t id_size = 0;
+    char *aot, **paths = NULL, *dir;
     u64 h, one;
     int n, i;
     if (!g_gms_apk || !P.root || !(aot = aot_folder())) return NULL;
-    id_path = mg_sprintf("%s/framework/arm/boot.id", P.root);
-    id = mg_file_read_all(id_path, &id_size);
-    free(id_path);
-    one = id ? apk_dex_id(g_gms_apk) : 0;
-    if (!id || !one) {
-        free(id);
+    h = image_id();
+    one = h ? apk_dex_id(g_gms_apk) : 0;
+    if (!one) {
         free(aot);
         return NULL;
     }
-    h = fnv64(0xcbf29ce484222325ull, id, id_size);
-    free(id);
     h = fnv64(h, &one, sizeof(one));
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -3247,28 +3331,57 @@ static char *gms_oat_dir(void)
     return dir;
 }
 
+/*
+ * Made with Megler's package already for the APKs it brings itself (tools/android9-art-ready.sh): the same files by the same
+ * names -- each names what it is of, by content -- in the Android root's folder ready. An app has the code from its first
+ * start on, and the phone compiles it only for other APKs: once Google Play services has updated itself.
+ */
+static char *ready_path(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    return mg_sprintf("%s/ready/%s", P.root, slash ? slash + 1 : path);
+}
+
+/* The folder that has the code whole: the root's, or `dir` (gms_oat_dir); NULL: neither. */
+static char *gms_done_dir(const char *dir)
+{
+    char *found = ready_path(dir);
+    int i;
+    for (i = 0; i < 2; i++) {
+        char *done = mg_sprintf("%s/done", found);
+        mg_stat st;
+        const bool whole = mg_path_stat(done, &st, NULL);
+        free(done);
+        if (whole) return found;
+        free(found);
+        found = i ? NULL : mg_strdup(dir);
+    }
+    return NULL;
+}
+
 void mg_artvm_gms_mount(void)
 {
-    char *dir = gms_oat_dir(), *done, *oat;
-    mg_stat st;
-    if (!dir) return;
-    done = mg_sprintf("%s/done", dir);
-    oat = mg_sprintf("%s/oat", dir);
-    if (mg_path_stat(done, &st, NULL)) {
-        char *gsf = mg_sprintf("%s/gsf/oat", dir);
+    char *dir = gms_oat_dir(), *done = dir ? gms_done_dir(dir) : NULL;
+    if (done) {
+        char *oat = mg_sprintf("%s/oat", done), *gsf = mg_sprintf("%s/gsf/oat", done);
+        mg_stat st;
         mg_fs_mount("/system/priv-app/GmsCore/oat", oat);
         if (g_gsf_apk && mg_path_stat(gsf, &st, NULL)) mg_fs_mount("/system/priv-app/GoogleServicesFramework/oat", gsf);
         mg_info("art: Google Play services' code compiled ahead of time is taken from %s", oat);
         free(gsf);
+        free(oat);
     }
     free(done);
-    free(oat);
     free(dir);
 }
 
-/* The other ids' folders, once one is compiled: older Google Play services, or another boot image or framework. */
+/*
+ * The other ids' folders, once one is compiled: older Google Play services, or another boot image or framework. With `image`
+ * (where an app's is the root's, and nothing was compiled) those of another boot image or framework alone, as `done` says: one
+ * of this image may be the code of other apps', which run with other services (Google's or microG's).
+ */
 struct gms_old {
-    const char *aot, *keep;
+    const char *aot, *keep, *image;
 };
 
 /* A folder's files and folders taken away, and then the folder (the depth of a gms-<id> folder's: two). */
@@ -3294,6 +3407,18 @@ static MG_HOSTCB void gms_old_one(const char *name, bool is_dir, void *user)
     char *path;
     if (!is_dir || strncmp(name, "gms-", 4) || !strcmp(name, o->keep)) return;
     path = mg_sprintf("%s/%s", o->aot, name);
+    if (o->image) {
+        char *done = mg_sprintf("%s/done", path);
+        size_t size = 0;
+        u8 *text = mg_file_read_all(done, &size);
+        const bool other = !text || !has_text((const char *)text, size, o->image);
+        free(text);
+        free(done);
+        if (!other) {
+            free(path);
+            return;
+        }
+    }
     remove_tree(path);
     mg_info("art: Google Play services' compiled code for other APKs, or another boot image or framework, removed (%s)", name);
     free(path);
@@ -3307,13 +3432,12 @@ static u64 gms_work(void)
     u8 *text;
     size_t size = 0;
     u64 work = 0;
-    mg_stat st;
     int n, i;
     if (!dir) return 0;
-    done = mg_sprintf("%s/done", dir);
+    done = gms_done_dir(dir);
     tries = mg_sprintf("%s/tries", dir);
     text = mg_file_read_all(tries, &size);
-    if (!mg_path_stat(done, &st, NULL) && !(text && size && atoi((const char *)text) >= 2)) {
+    if (!done && !(text && size && atoi((const char *)text) >= 2)) {
         work = mg_aot_work(apk_dex_bytes(g_gms_apk), quicken);
         n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
         for (i = 0; i < n; i++) work += mg_aot_work(apk_dex_bytes(paths[i]), quicken);
@@ -3341,19 +3465,64 @@ static char *gms_verified_path(const char *host_apk, const char *rules)
     return path;
 }
 
+/* The file of any APK's brought with Megler's package (ready_path), whole; NULL: none. */
+static char *ready_verified(const char *host_apk, const char *rules)
+{
+    char *kept = gms_verified_path(host_apk, rules), *ready = kept ? ready_path(kept) : NULL;
+    free(kept);
+    if (ready && !mg_aot_vdex_kept(ready)) {
+        free(ready);
+        ready = NULL;
+    }
+    return ready;
+}
+
+/* That, or the one kept here; NULL: neither. */
+static char *gms_verified_had(const char *host_apk, const char *rules)
+{
+    char *had = ready_verified(host_apk, rules);
+    if (!had && (had = gms_verified_path(host_apk, rules)) != NULL && !mg_aot_vdex_kept(had)) {
+        free(had);
+        had = NULL;
+    }
+    return had;
+}
+
 /* An app of Google Play services', whose code every app has. */
 static bool gms_own_package(const char *pkg)
 {
     return pkg && (!strcmp(pkg, "com.google.android.gms") || !strcmp(pkg, "com.google.android.gsf"));
 }
 
+/* Files kept by an earlier Megler's rules, which nothing takes any more. */
+struct gms_rules {
+    const char *aot, *rules;
+};
+
+static MG_HOSTCB void gms_other_rules_one(const char *name, bool is_dir, void *user)
+{
+    const struct gms_rules *r = (const struct gms_rules *)user;
+    const size_t n = strlen(r->rules);
+    char *path;
+    if (is_dir || strncmp(name, "verified-", 9) || (!strncmp(name + 9, r->rules, n) && name[9 + n] == '-')) return;
+    path = mg_sprintf("%s/%s", r->aot, name);
+    mg_path_remove(path, NULL);
+    free(path);
+}
+
 /* The vdex at `host_vdex`, just written for `host_apk`, kept so. (The folder is the shell's to make before it asks for a
    compile, player/PlayService.cpp; a run with no shell, by the flag art-compile-only, may be the first to need it.) */
 static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules)
 {
-    char *path = gms_verified_path(host_apk, rules), *aot = path ? aot_folder() : NULL;
-    if (aot && !(mg_path_mkdirs(aot) && mg_aot_vdex_keep(host_vdex, path)))
-        mg_warn("art: what the verifier found of Google Play services' classes could not be kept for their code in every app (%s)", path);
+    char *path = gms_verified_path(host_apk, rules), *aot = path ? aot_folder() : NULL, *ready = path ? ready_verified(host_apk, rules) : NULL;
+    if (aot) {
+        struct gms_rules r = { aot, rules };
+        /* (Not beside the root's own.) */
+        if (!ready && !(mg_path_mkdirs(aot) && mg_aot_vdex_keep(host_vdex, path)))
+            mg_warn("art: what the verifier found of Google Play services' classes could not be kept for their code in every app (%s)", path);
+        mg_path_list(aot, gms_other_rules_one, &r, NULL);
+    }
+    free(ready);
     free(aot);
     free(path);
 }
@@ -3386,10 +3555,10 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
 {
     static int number;
     const char *rules = verifier_rules(lib);
-    char *kept = take ? gms_verified_path(host_apk, rules) : NULL, *host_oat;
+    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat;
     aot_files files = { 0 };
     i32 rc;
-    if (kept && mg_aot_vdex_kept(kept)) {
+    if (kept) {
         files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
         mg_fs_mount(files.verified, kept);
     }
@@ -3422,19 +3591,28 @@ void mg_artvm_compile_left(void)
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
-    char *dir = gms_oat_dir(), *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
+    char *dir = gms_oat_dir(), *had = dir ? gms_done_dir(dir) : NULL, *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
     mg_lib *lib;
     mg_addr entry;
     u8 *tries_text = NULL;
     size_t tries_size = 0, n_said;
     int tries = 0, n = 0, i, made = 0, tried = 0, nkeep = 0;
-    mg_stat st;
     mg_aot_plan plan;
     char plan_said[320];
     u64 t0 = mg_time_monotonic_ns();
     if (!dir) return;
+    if (had) {
+        /* (The root's own: what an earlier Megler compiled for its image has no use any more.) */
+        if (strcmp(had, dir)) {
+            char *aot = aot_folder(), image[24];
+            struct gms_old o = { aot, "", image };
+            snprintf(image, sizeof(image), "image %016llx", (unsigned long long)image_id());
+            if (aot) mg_path_list(aot, gms_old_one, &o, NULL);
+            free(aot);
+        }
+        goto out;
+    }
     done = mg_sprintf("%s/done", dir);
-    if (mg_path_stat(done, &st, NULL)) goto out;
     tries_path = mg_sprintf("%s/tries", dir);
     tries_text = mg_file_read_all(tries_path, &tries_size);
     if (tries_text && tries_size) tries = atoi((const char *)tries_text);
@@ -3517,11 +3695,13 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             const char *slash = strrchr(dir, '/');
             struct gms_old o;
             struct gms_verified v;
-            char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir);
+            char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir), *text = mg_sprintf("%simage %016llx\n", line, (unsigned long long)image_id());
             g_gms_tries = NULL;
-            mg_file_write_all(done, line, strlen(line));
+            mg_file_write_all(done, text, strlen(text));
+            free(text);
             o.aot = aot;
             o.keep = slash + 1;
+            o.image = NULL;
             mg_path_list(aot, gms_old_one, &o, NULL);
             v.aot = aot;
             v.keep = keep;
@@ -3539,6 +3719,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
 out:
     g_gms_tries = NULL;
     while (nkeep) free(keep[--nkeep]);
+    free(had);
     free(dir);
     free(done);
     free(tries_path);
