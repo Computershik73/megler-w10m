@@ -24,6 +24,8 @@ constexpr uint32_t kPage = 4096;
 std::mutex gProgressMutex;
 Progress gProgress;
 std::atomic<bool> gCopying{false};
+/// The library's entries whose copies start() has yet to make (gProgressMutex).
+std::vector<std::string> gToCopy;
 
 /// The copies copy() made whole in this run, which the check (check) need not read again.
 std::mutex gMadeMutex;
@@ -501,12 +503,22 @@ Progress progress() {
 
 bool copying() { return gCopying.load(); }
 
+bool copying(const std::string& id) {
+    std::lock_guard<std::mutex> lock(gProgressMutex);
+    return std::find(gToCopy.begin(), gToCopy.end(), id) != gToCopy.end();
+}
+
 void start(std::vector<Task> tasks, std::function<void(const Task& task, bool copied)> done) {
     if (tasks.empty()) {
         checkLater();
         return;
     }
     gCopying = true;
+    {
+        std::lock_guard<std::mutex> lock(gProgressMutex);
+        for (const Task& task : tasks)
+            if (!task.id.empty()) gToCopy.push_back(task.id);
+    }
     std::string list;
     uint64_t bytes = 0;
     for (const Task& task : tasks) {
@@ -543,6 +555,9 @@ void start(std::vector<Task> tasks, std::function<void(const Task& task, bool co
             } catch (...) {
                 shellLog::write("bundled apks: what follows the copy of " + task.what + " failed");
             }
+            // (Once the library has the entry as it is now: done, above.)
+            std::lock_guard<std::mutex> lock(gProgressMutex);
+            gToCopy.erase(std::remove(gToCopy.begin(), gToCopy.end(), task.id), gToCopy.end());
         }
         {
             std::lock_guard<std::mutex> lock(gProgressMutex);

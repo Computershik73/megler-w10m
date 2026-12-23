@@ -51,8 +51,11 @@ struct Progress {
     uint64_t done = 0, total = 0;
 };
 Progress progress();
-/// Whether start()'s copies are being made: Google Play's install waits for them (ui/GooglePlay.cpp).
+/// Whether start()'s copies are being made.
 bool copying();
+/// Whether the library's entry `id` (bitgapps-*.apk) is among those that are still to be made, or is being made: an install of
+/// it waits for that one alone (ui/GooglePlay.cpp).
+bool copying(const std::string& id);
 
 /// `tasks` made in turn on a thread of their own at background priority, each with copy() (said in the log before it
 /// begins, with its times after); `done` told of each on that thread, with whether it was made. Then checkLater().

@@ -124,14 +124,16 @@ void restore(AppShell& shell, Bundled& b) {
 void ensureInstalled(AppShell& shell) {
     const bool listed = separateApps::list() == separateApps::List::ready && separateApps::listProblem().empty();
     if ((installed(gmsPackage) && installed(storePackage)) || !listed) return;
-    // (Nor while the library's copies of the package's APKs are being made after the start: they are its entries to be.)
-    if (!separateApps::working().empty() || gCopying || bundledApks::copying()) return;
+    if (!separateApps::working().empty() || gCopying) return;
     // Nor once the question where Megler's apps are kept (separateApps::requirePlace, which this install asks first where
     // Windows has more than one package volume) was put off: asked every minute, it would come back every minute. An
     // install by hand, or Settings' Apps' Storage, answers it, and this goes on.
     if (separateApps::placePutOff()) return;
     for (Bundled& b : gBundled) {
         if (installed(b.package)) continue;
+        // (Not while the library's copy of its APK is being made after the start, or is to be: that is its entry to be. The
+        // others' are not waited for: on an HP Elite x3 Google Play services' was there 11 s before the last of them.)
+        if (bundledApks::copying("bitgapps-" + narrow(b.file))) return;
         const auto entry = entryOf(b.package);
         if (!entry) {
             restore(shell, b);

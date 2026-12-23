@@ -689,7 +689,9 @@ with a bit wrong in a DEX file (0.1.0.625 and 632).
   goes, and with its times after (to copy, to put on the disk, to compare);
   refused where the disk lacks the room; each library entry listed and read as
   its copy is made, the Library showing a card while they go, and Google Play's
-  install at the first start waiting for them. A copy of 8 MB or more is made
+  installs at the first start waiting each for its own APK's copy
+  (`bundledApks::copying(id)`; for all of them before, 11 s more on an HP Elite
+  x3 before the first began). A copy of 8 MB or more is made
   past Windows's cache, and compared with its source as the disk holds both,
   so that hundreds of megabytes do not push out of a phone's memory what
   everything else had in it. They were made in `Library::load` before, on the

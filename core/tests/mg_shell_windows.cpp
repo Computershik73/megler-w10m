@@ -1146,9 +1146,12 @@ void testBundled() {
     // Made on their own thread, each said before it begins and after it ends.
     std::vector<std::pair<std::string, bool>> done;
     std::mutex doneMutex;
+    const std::string gms = "bitgapps-PrebuiltGmsCore.apk", store = "bitgapps-Phonesky.apk";
+    std::string waiting; // as each copy is told, which of the library's two are still to come: "gs", "g-", "-s" or "--"
     bundledApks::start(tasks, [&](const bundledApks::Task& task, bool copied) {
         std::lock_guard<std::mutex> lock(doneMutex);
         done.emplace_back(task.what, copied);
+        waiting += std::string(waiting.empty() ? "" : " ") + (bundledApks::copying(gms) ? "g" : "-") + (bundledApks::copying(store) ? "s" : "-");
     });
     check(bundledApks::copying(), "start: the copies are being made when it returns");
     bool sawProgress = false;
@@ -1163,6 +1166,9 @@ void testBundled() {
         for (const auto& d : done) all = all && d.second;
         check(all && done.front().first == "Google Services Framework" && done.back().first == "microG's Google Play services",
               format("start: each copy told, in order, made (%u told)", unsigned(done.size())));
+        // (Google Play services can be installed once its own copy is there: while Google Play Store's and microG's are made.)
+        check(waiting == "gs gs -s --" && !bundledApks::copying(gms) && !bundledApks::copying(store),
+              "start: an entry's copy is to come until it is told, whatever the others' are: " + waiting);
     }
     bool alike = true;
     for (const auto& task : tasks) alike = alike && files::same(task.source, task.target) && !files::exists(task.target + L".part");
