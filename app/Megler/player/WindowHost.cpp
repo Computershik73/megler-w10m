@@ -202,6 +202,13 @@ void WindowHost::setOwnTrimDevice(com_ptr<IDXGIDevice3> device) {
 }
 
 void WindowHost::trimOwnDevice() {
+    // A render thread holding this lock can be waiting for a panel callback on the UI thread.
+    std::unique_lock<std::mutex> pixels(pixelsMutex_, std::try_to_lock);
+    if (!pixels.owns_lock()) {
+        shellLog::write("window: skipped trimming the shell's Direct3D device while presentation was busy");
+        return;
+    }
+    if (!presentationPaused_.load() || FAILED(deviceRemoved_)) return;
     com_ptr<IDXGIDevice3> device;
     {
         std::lock_guard<std::mutex> lock(trimDeviceMutex_);
@@ -987,7 +994,7 @@ bool WindowHost::noteDeviceLoss(HRESULT hr, const char* operation) {
     targetReadyForReplay_ = false;
     shellLog::write(format("window: presentation device lost at %s (0x%08X, device reason 0x%08X)", operation,
                            unsigned(hr), unsigned(deviceRemoved_)));
-    if (sharedDevice_) GfxHost::shared().reportDeviceLoss(deviceRemoved_);
+    if (sharedDevice_) GfxHost::shared().deviceFailed(operation, long(deviceRemoved_), device_.get());
     return true;
 }
 
@@ -1014,6 +1021,9 @@ void WindowHost::checkGpu() {
 // context until something flushed it -- often the next Present, after the look at it -- and the line said the processor had
 // not finished the picture before at 101 of 121 pictures while Facebook's feed was flung on the HP Elite x3, behind or not.)
 void WindowHost::markShown() {
+#if !MG_MOBILE_GRAPHICS
+    if (FAILED(deviceRemoved_)) return;
+#endif
     if (queryFailed_ || !device_ || !context_) return;
     if (!doneQuery_) {
         D3D11_QUERY_DESC desc = {};

@@ -19,7 +19,7 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 | Component | Responsibility |
 | --- | --- |
 | `app/Megler/shell/Arm64Runtime.cpp` | Checks whether the translation components are available, determines whether an app can launch, and connects the translator to the player's window, controls, audio, and keyboard. |
-| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 8. |
+| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 15. Rebuild the DLL with the core when the layout of megler_run_config changes. |
 | `tools/arm64-translation/runtime_api.cpp` and `core_runtime.cpp` | Receive the player configuration, load the ARM64 core, and forward session events. |
 | `guest_elf.cpp`, `guest_cpu.h`, and `guest_scheduler.h` | Map ELF images, resolve relocations, run A64 code through Dynarmic, and schedule guest threads. |
 | `core_bridge.cpp` | Bridges host services, arguments, and buffers between the Android guest and Windows. |
@@ -28,7 +28,7 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 
 The guest uses its own virtual addresses and import thunks to call host functions. The translator checks buffer bounds and permissions before forwarding calls. Worker stacks occupy a separate address range from the guest heap. The current configuration limits total mapped guest memory to 640 MiB, individual heap blocks to 128 MiB, and guest worker contexts to 192. Worker stacks count toward the same memory limit. The scheduler shares execution time between guest threads and exposes suspended thread registers to Java's garbage collector.
 
-The graphics bridge forwards supported EGL and OpenGL ES operations to x64 ANGLE and delivers pixels to the player. Java drawing uses the Windows renderer, with Direct2D and DirectWrite exercised by the text tests. Tests also exercised touch, focus, pause, resize, text entry, Backspace, and `System.exit`. The graphics bridge covers a subset of OpenGL ES operations. The translated network bridge uses Megler’s Winsock backend for sockets, DNS and interface queries. DNS lookups run off the guest scheduler. The Windows player supplies its network profile at launch. Translated apps verified name resolution, TCP transfer and shutdown, and an HTTPS GET using the Android TLS stack on the Windows desktop.
+The graphics bridge forwards supported EGL and OpenGL ES operations to x64 ANGLE and delivers pixels to the player. Java drawing uses the Windows renderer, with Direct2D and DirectWrite exercised by the text tests. Tests also exercised touch, focus, pause, resize, text entry, Backspace, and `System.exit`. The graphics bridge covers a subset of OpenGL ES operations. The translated network bridge uses Meglerâ€™s Winsock backend for sockets, DNS and interface queries. DNS lookups run off the guest scheduler. The Windows player supplies its network profile at launch. Translated apps verified name resolution, TCP transfer and shutdown, and an HTTPS GET using the Android TLS stack on the Windows desktop.
 
 ## Building and packaging
 
@@ -44,7 +44,7 @@ See [the translation probe README](../tools/arm64-translation/README.md) for the
 
 - The local ARM64 suite passed all 11 tests, covering CPU execution, memory access and page protection, ELF loading, core initialization, NativeActivity, ANGLE, audio, and player events.
 - Java tests confirmed a round trip from Java through ARM64 JNI and back, text rendering, keyboard input, and exit through `System.exit(0)`.
-- OpenTTD 14.1.rev128 executed `JNI_OnLoad` and `SDL_main` in ARM64. In the interactive Windows x64 test, the menu opened, touch input activated **New Game**, the game generated a 256×256 map, and the zoom control responded during gameplay. Frame-rate samples after entering the map were about 6–8 FPS at 960×540.
+- OpenTTD 14.1.rev128 executed `JNI_OnLoad` and `SDL_main` in ARM64. In the interactive Windows x64 test, the menu opened, touch input activated **New Game**, the game generated a 256Ã—256 map, and the zoom control responded during gameplay. Frame-rate samples after entering the map were about 6â€“8 FPS at 960Ã—540.
 - Caching guest memory region lookups reduced the median from 273 ms to 89 ms in an isolated benchmark of 20 million accesses. OpenTTD startup still took more than a minute in the measured runs.
 - A texture upload failure after releasing the current EGL context was reproduced and fixed. The isolated graphics test passed with the fix. Stopping OpenTTD through the probe still exceeded the shutdown deadline.
 
@@ -54,3 +54,12 @@ The desktop test established that an offline OpenTTD session is playable through
 
 Use `megler-arm64-probe.exe --java <ARM64 core> <APK> <ARM64 Android root> [log marker]` to isolate Java and JNI startup. To test the graphics path of a real APK, configure `MEGLER_ARM64_TEST_NATIVE_GFX=ON` and use `--android-app <ARM64 core> <APK> <ARM64 Android root> <x64 ANGLE directory> [log marker]`. The probe reports missing imports, memory faults, presented frames, and guest thread state on timeout. In the Megler player, translator messages carry the `arm64:` prefix.
 
+
+
+## Translated CPU exits and memory
+
+The x64 translator runs Android code in Dynarmic. The CPU stops on raw Linux AArch64 `svc #0` and resumes inside the ARM64 core at `mg_arm64_translated_syscall`. The bridge passes x0–x5, the syscall number from x8 and the address of the calling instruction. The core uses its existing Bionic dispatcher, including its Android file paths and negative errno results. A saved guest context follows the scheduled thread through a yield or fork. On return, only x0 carries the result. An older core without this export rejects the call. Host import thunks and the guest return sentinel use separate SVC numbers.
+
+Jadyx's `src/core/arm/dynarmic/arm_dynarmic_64.cpp` illustrates separating supervisor calls from CPU faults and specializing instruction reads. Megler uses its own Android syscall table and memory model. Aligned instruction reads reuse a segment index and check current execute permissions. They never retain a host pointer across an unmap. The translator treats YIELD, WFI and WFE as cooperative scheduling points. SEV and SEVL are hints. This does not model hardware event latches.
+
+Run `megler-arm64-probe.exe` without arguments for CPU, fault, mapping, write-watch and fork checks. Run it with `--init <megler-core-arm64.so>` to verify the actual core. For a split APK, place its selected splits in a sibling directory named after the base file with `.splits` appended, for example `base.apk.splits/`. Both the Java and Android graphics probes discover it automatically.

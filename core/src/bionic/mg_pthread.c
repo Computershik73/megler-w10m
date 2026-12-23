@@ -632,6 +632,27 @@ static void thread_finish(mg_gthread *t)
     }
 }
 
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+/* A translated pthread entry can be a generated thunk which returns with
+ * its argument pair still on the stack. Recover the caller's SP from the
+ * callee-saved frame pointer before restoring FP/LR, as for a dynamic frame. */
+extern void *mg_translated_pthread_call(void *(*entry)(void *), void *arg);
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".hidden mg_translated_pthread_call\n"
+        ".type mg_translated_pthread_call, %function\n"
+        "mg_translated_pthread_call:\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x29, sp\n"
+        "mov x16, x0\n"
+        "mov x0, x1\n"
+        "blr x16\n"
+        "mov sp, x29\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ret\n"
+        ".size mg_translated_pthread_call, .-mg_translated_pthread_call\n");
+#endif
+
 static MG_HOSTCB void thread_main(void *p)
 {
     mg_gthread *t = (mg_gthread *)p;
@@ -655,7 +676,12 @@ static MG_HOSTCB void thread_main(void *p)
         t->park = 1;
         mg_signals_check();
     }
-    t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        t->retval = mg_translated_pthread_call(MG_GFN(void *(*)(void *), t->start), t->arg);
+    else
+#endif
+        t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
 }
 

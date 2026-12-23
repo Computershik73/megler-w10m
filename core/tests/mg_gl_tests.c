@@ -892,6 +892,11 @@ static void test_angle_device_removed(void)
     before = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
     (void)EGL("error", "()I", 0);
     mg_egl_set_device_removed(0x887A0006u);
+#if !MG_MOBILE_GRAPHICS
+    mg_egl_readback_surface saved;
+    CHECK_HEX((u32)mg_egl_readback_surface_begin(NULL, NULL, &saved), 0x300E);
+    CHECK_HEX((u32)mg_egl_readback_surface_end(NULL, NULL, &saved), 0x300E);
+#endif
     lost = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
     e_lost = EGL("error", "()I", 0).i;
     mg_egl_set_device_removed(0);

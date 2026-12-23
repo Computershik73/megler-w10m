@@ -252,6 +252,24 @@ const std::byte* GuestMemory::view(Address address, std::uint64_t size, unsigned
     return segment.bytes.data() + offset;
 }
 
+std::optional<int> GuestMemory::pageAccess(Address address) const {
+    const auto* segment = findSegment(address, 1);
+    if (!segment) return std::nullopt;
+    int access = segment->pages.empty() ? int(segment->permissions) :
+                 int(segment->pages[(address - segment->start) / page_size]);
+    if (access >= 0 && address < read_only_end)
+        for (const auto& range : read_only)
+            if (overlaps(range.start, range.size, address, 1)) access &= ~PF_W;
+    return access;
+}
+
+void GuestMemory::openWriteWatch(Address start, std::uint64_t size) {
+    auto* segment = pageSegment(start, size);
+    if (!segment || segment->dirty.empty()) return;
+    const auto first = (start - segment->start) / page_size;
+    std::fill_n(segment->dirty.begin() + first, size / page_size, 1);
+}
+
 bool GuestMemory::watchWrites(Address start, std::uint64_t size) {
     auto* segment = pageSegment(start, size);
     if (!segment || start != segment->start || size != segment->bytes.size() || !segment->dirty.empty())

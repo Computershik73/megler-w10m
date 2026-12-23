@@ -1,4 +1,5 @@
 #include "core_bridge.h"
+#include <sstream>
 #include "host/mg_host.h"
 #include "host/mg_host_names.h"
 
@@ -200,8 +201,12 @@ std::string CoreBridge::readString(Address address, std::size_t limit) const {
 
 const std::byte* CoreBridge::readable(Address address, std::uint64_t size) const {
     const auto* view = memory.view(address, size);
-    if (!view)
-        throw std::runtime_error("guest range is not readable");
+    if (!view) {
+        std::ostringstream message;
+        message << "guest range is not readable: address=0x" << std::hex << address
+                << " size=0x" << size << " readable prefix=0x" << memory.readablePrefix(address, size).size();
+        throw std::runtime_error(message.str());
+    }
     return view;
 }
 
@@ -215,10 +220,40 @@ std::byte* CoreBridge::writable(Address address, std::uint64_t size) {
 Address CoreBridge::allocate(std::uint64_t size, bool pages, bool commit) {
     if (size > (pages ? page_range_limit : heap_block_limit))
         return 0;
-    const auto align = pages ? page : 16;
+    // The core's Windows mmap allocator assumes VirtualAlloc granularity
+    // for each reservation. Commits and protection changes are still 4 KiB.
+    const auto align = pages ? 65536ull : 16ull;
     const auto base = (state.next + align - 1) & ~(align - 1);
     const auto bytes = pages ? (std::max<std::uint64_t>(size, 1) + page - 1) & ~(page - 1)
                              : std::max<std::uint64_t>(size, 1);
+    // Guest malloc blocks share ordinary RW pages. Keep allocator metadata
+    // outside the guest and copy it with each virtual process snapshot.
+    if (!pages && bytes <= 2 * page) {
+        constexpr Address span = 65536;
+        std::size_t slot = 16;
+        while (slot < bytes) slot *= 2;
+        auto& available = state.available[slot];
+        if (available.empty()) {
+            const Address start = (state.next + span - 1) & ~(span - 1);
+            if (span > GuestMemory::max_mapped_bytes - memory.mappedBytes() ||
+                start > guest_worker_stacks_start - span) return 0;
+            memory.map(start, span, PF_R | PF_W);
+            state.next = start + span;
+            auto& slab = state.slabs[start];
+            slab.slot = slot;
+            for (Address off = 0; off < span; off += slot) slab.free.push_back(start + off);
+            available.push_back(start);
+        }
+        const Address start = available.back();
+        auto& slab = state.slabs.at(start);
+        const Address ptr = slab.free.front();
+        slab.free.pop_front();
+        if (slab.free.empty()) available.pop_back();
+        ++slab.live;
+        std::memset(writable(ptr, slot), 0, slot);
+        state.allocations.emplace(ptr, Allocation{bytes, false, start});
+        return ptr;
+    }
     if (bytes > GuestMemory::max_mapped_bytes - memory.mappedBytes() ||
         base >= guest_worker_stacks_start || bytes > guest_worker_stacks_start - base)
         return 0;
@@ -239,8 +274,29 @@ void CoreBridge::release(Address address, bool pages) {
     if (!address)
         return;
     auto entry = state.allocations.find(address);
-    if (entry == state.allocations.end() || entry->second.pages != pages || !memory.unmap(address, entry->second.size))
-        throw std::runtime_error("invalid guest allocation");
+    if (entry == state.allocations.end() || entry->second.pages != pages) {
+        std::ostringstream message;
+        message << (entry == state.allocations.end() ? "unknown allocation" : "wrong allocation kind")
+                << " at 0x" << std::hex << address;
+        throw std::runtime_error(message.str());
+    }
+    if (const auto start = entry->second.slab) {
+        auto& slab = state.slabs.at(start);
+        auto& available = state.available.at(slab.slot);
+        if (slab.free.empty()) available.push_back(start);
+        slab.free.push_back(address);
+        // Return empty slabs when the translated process approaches its memory budget.
+        if (!--slab.live && memory.mappedBytes() > GuestMemory::max_mapped_bytes * 3 / 4) {
+            std::erase(available, start);
+            state.slabs.erase(start);
+            if (!memory.unmap(start, 65536)) throw std::runtime_error("invalid guest heap slab");
+        }
+    } else if (!memory.unmap(address, entry->second.size)) {
+        std::ostringstream message;
+        message << "cannot unmap allocation at 0x" << std::hex << address
+                << " of size 0x" << entry->second.size;
+        throw std::runtime_error(message.str());
+    }
     state.allocations.erase(entry);
 }
 
@@ -969,8 +1025,14 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       "mg_machine_cpu_ns", "mg_thread_ran_by_priority", "mg_thread_lock_lifts",
                       "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
                       "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
-                      "mg_cpu_current", "mg_thread_set_app"})
+                      "mg_cpu_current", "mg_thread_set_app",
+                      // No separate host reservation or file-view counters for guest mappings.
+                      "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
+    // Guest threads are scheduled cooperatively. No Windows priority was changed.
+    imports.bind("mg_thread_lift_begin", [](const auto&) { return intResult(-1); });
+    imports.bind("mg_thread_lift_end", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_mem_touched_from", [](const auto&) -> Address { return ~Address{0}; });
     imports.bind("mg_mem_flush_writes", [](const auto&) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return true;
@@ -991,6 +1053,10 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_mem_alloc", [this](const auto& a) { return allocate(a[0], true); });
     // Use the core's write-then-execute path for translated Dalvik JIT pages.
     imports.bind("mg_mem_rwx", [](const auto&) { return false; });
+    imports.bind("mg_mem_watch_open", [this](const auto& a) {
+        memory.openWriteWatch(a[0], a[1]);
+        return 0;
+    });
     imports.bind("mg_mem_alloc_watched", [this](const auto& a) -> Address {
         const auto address = allocate(a[0], true);
         const auto size = (std::max<Address>(a[0], 1) + page - 1) & ~(page - 1);
@@ -1016,11 +1082,42 @@ void CoreBridge::bindHost(GuestImports& imports) {
         return pages->size();
     });
     imports.bind("mg_mem_reserve", [this](const auto& a) { return allocate(a[0], true, false); });
+    imports.bind("mg_mem_reserve_at", [this](const auto& a) -> Address {
+        const Address base = a[0], bytes = a[1];
+        if (base < guest_heap_start || base % 65536 || !bytes || bytes > page_range_limit ||
+            base >= guest_worker_stacks_start || bytes > guest_worker_stacks_start - base ||
+            !memory.reserve(base, bytes))
+            return 0;
+        state.allocations.emplace(base, Allocation{bytes, true});
+        state.next = std::max(state.next, base + bytes);
+        return base;
+    });
     imports.bind("mg_mem_reserve_high", [this](const auto& a) { return allocate(a[0], true, false); });
     imports.bind("mg_mem_commit", [this](const auto& a) {
         if (!a[1] || a[1] > page_range_limit)
             return false;
         return memory.commit(a[0], (a[1] + page - 1) & ~(page - 1), elfPermissions(a[2]));
+    });
+    // Anonymous MADV_DONTNEED: there is no host page-fault handler for
+    // translated loads. Zero writable pages in place, reporting no decommit.
+    imports.bind("mg_mem_discard", [this](const auto& a) -> Address {
+        if (a[0] % page || a[1] % page || a[1] > page_range_limit || a[0] + a[1] < a[0])
+            return 0;
+        for (Address offset = 0; offset < a[1]; offset += page)
+            if (auto* bytes = memory.writable(a[0] + offset, page))
+                std::memset(bytes, 0, page);
+        return 0;
+    });
+    imports.bind("mg_mem_page_state", [this](const auto& a) {
+        const auto access = memory.pageAccess(a[0]);
+        if (!access) return false;
+        const int prot = *access < 0 ? -1 : ((*access & PF_X) ? MG_PROT_RX :
+                         (*access & PF_W) ? MG_PROT_RW : (*access & PF_R) ? MG_PROT_R : MG_PROT_NONE);
+        return memory.write(a[1], std::uint8_t(*access >= 0)) && memory.write(a[2], prot);
+    });
+    imports.bind("mg_mem_writable", [this](const auto& a) {
+        const auto access = memory.pageAccess(a[0]);
+        return access && *access >= 0 && (*access & PF_W);
     });
     imports.bind("mg_mem_decommit", [this](const auto& a) {
         if (!a[1] || a[1] > page_range_limit)
@@ -1120,6 +1217,17 @@ void CoreBridge::bindHost(GuestImports& imports) {
         log(readString(a[0]));
         return 0;
     });
+    imports.bind("mg_process_self_id", [](const auto&) { return GetCurrentProcessId(); });
+    const auto cpuTime = [](bool process) -> Address {
+        FILETIME created{}, ended{}, kernel{}, user{};
+        if (!(process ? GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)
+                      : GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user))) return 0;
+        const auto ticks = [](FILETIME t) { return (Address(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+        return (ticks(kernel) + ticks(user)) * 100;
+    };
+    imports.bind("mg_process_cpu_ns", [cpuTime](const auto&) { return cpuTime(true); });
+    // Only the current worker has a directly accessible Windows thread handle.
+    imports.bind("mg_thread_cpu_ns", [cpuTime](const auto& a) { return a[0] ? Address{0} : cpuTime(false); });
     imports.bind("mg_thread_self_id", [](const auto&) { return GetCurrentThreadId(); });
     imports.bind("mg_atomic_xchg", [this](const auto& a) {
         const auto old = memory.read<std::uint32_t>(a[0]);
@@ -1347,7 +1455,8 @@ void CoreBridge::bindFiles(GuestImports& imports) {
             throw std::runtime_error("invalid guest file read buffer");
         return bytes;
     });
-    imports.bind("mg_file_map", [this, handle, transfer](const auto& a) -> Address {
+    // Read views have the same mapping and unmapping contract on Windows.
+    const auto mapFile = [this, handle, transfer](const auto& a) -> Address {
         LARGE_INTEGER size{};
         if (!a[2] || !GetFileSizeEx(handle(a[0]), &size) || a[1] >= static_cast<Address>(size.QuadPart) ||
             a[2] > static_cast<Address>(size.QuadPart) - a[1])
@@ -1363,9 +1472,12 @@ void CoreBridge::bindFiles(GuestImports& imports) {
         if (!memory.protect(bytes, mapped, PF_R) || !memory.write(a[3], bytes) || !memory.write(a[4], mapped))
             throw std::runtime_error("invalid guest file view");
         return bytes;
-    });
+    };
+    imports.bind("mg_file_map", mapFile);
+    imports.bind("mg_file_read_view", mapFile);
     // Contiguous, read-only copies are used for DEX. The core falls back to them when holed views are unavailable.
-    imports.bind("mg_file_map_holed", [](const auto&) { return 0; });
+    for (auto name : {"mg_file_map_holed", "mg_file_read_view_holed"})
+        imports.bind(name, [](const auto&) { return 0; });
     // The guest loader can copy ELF text into private memory instead of using shared code sections.
     imports.bind("mg_section_code_views", [](const auto&) { return false; });
     imports.bind("mg_file_map_code", [this](const auto& a) -> Address {
