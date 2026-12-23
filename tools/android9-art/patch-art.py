@@ -3726,3 +3726,50 @@ ValueSet* GlobalValueNumberer::MeglerTakeFreeSet(const ValueSet& reference_set) 
 }
 ''', 'replace'),
 ])
+
+# The compiler's own hash sets, made anew for a method or for a block -- the scheduler's nodes, the fences' targets, the
+# places of a method's registers -- began with a thousand buckets each, to be emptied, for a handful of entries. They
+# begin with sixteen, and hold a power of two of them, so that where an entry goes takes no division. Those that last
+# (the classes', the strings') stay as they are, for an image holds them so; and so do those of a graph's own arena, for
+# the one that clones loops goes over its set in the order it lies in.
+patch('libartbase/base/hash_set.h', [
+    ('hashsetmin', '''  static constexpr size_t kMinBuckets = 1000;
+''', '''  static constexpr size_t kMinBuckets = HashSetSizes<Alloc>::kMinBuckets;  // MEGLER: hashsetmin
+''', 'replace'),
+    ('hashsetsizes', '''// Low memory version of a hash set, uses less memory than std::unordered_set since elements aren't
+// boxed. Uses linear probing to resolve collisions.
+''', '''// MEGLER: hashsetsizes -- the least number of buckets of a set, and whether it is always a power of two: by its allocator.
+template <class Alloc>
+struct HashSetSizes {
+  static constexpr size_t kMinBuckets = 1000;
+  static constexpr bool kPowerOfTwo = false;
+};
+
+''', 'before'),
+    ('hashsetindex', '''    return hash % num_buckets_;
+''', '''    if (HashSetSizes<Alloc>::kPowerOfTwo) {  // MEGLER: hashsetindex
+      return hash & (num_buckets_ - 1u);
+    }
+''', 'before'),
+    ('hashsetresize', '''    if (new_size < kMinBuckets) {
+      new_size = kMinBuckets;
+    }
+''', '''    if (HashSetSizes<Alloc>::kPowerOfTwo) {  // MEGLER: hashsetresize
+      new_size = RoundUpToPowerOfTwo(new_size);
+    }
+''', 'after'),
+])
+patch('runtime/base/scoped_arena_containers.h', [
+    ('scopedhashsetsizes', '''template <typename T,
+          typename EmptyFn = DefaultEmptyFn<T>,
+          typename HashFn = std::hash<T>,
+          typename Pred = std::equal_to<T>>
+using ScopedArenaHashSet = HashSet<T, EmptyFn, HashFn, Pred, ScopedArenaAllocatorAdapter<T>>;
+''', '''template <typename T>  // MEGLER: scopedhashsetsizes
+struct HashSetSizes<ScopedArenaAllocatorAdapter<T>> {
+  static constexpr size_t kMinBuckets = 16;
+  static constexpr bool kPowerOfTwo = true;
+};
+
+''', 'before'),
+])
