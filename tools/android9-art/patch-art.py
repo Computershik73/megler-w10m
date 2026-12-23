@@ -3526,3 +3526,203 @@ patch('compiler/optimizing/optimization.cc', [
 ''', '''        most_recent_lsa->MeglerForElimination();  // MEGLER: lsaofthepasses
 ''', 'after'),
 ])
+
+# Value numbering: for every instruction it went over the half of the set that holds what may be killed, though most
+# instructions write nothing and most sets hold nothing that what is written touches: it keeps what the set's values
+# depend on, together. And for a block that needs a set of its own it went over every block visited to find one whose set
+# can be used again: such sets are put by as the last block that needs them is done. (Which of them is taken does not show
+# in what is compiled: a set gives the one value equal to the one asked for, however many buckets it has.)
+patch('compiler/optimizing/gvn.cc', [
+    ('gvndependsadd', '''    buckets_[index] = new (allocator_) Node(instruction, hash_code, buckets_[index]);
+    ++num_entries_;
+''', '''    if ((hash_code & 1u) == 0u) {  // MEGLER: gvndependsadd
+      megler_depends_ = megler_depends_.Union(instruction->GetSideEffects());
+    }
+''', 'after'),
+    ('gvndependskill', '''    DeleteAllImpureWhich([side_effects](Node* node) {
+      return node->GetInstruction()->GetSideEffects().MayDependOn(side_effects);
+    });
+''', '''    // MEGLER: gvndependskill
+    if (!megler_depends_.MayDependOn(side_effects)) {
+      return;
+    }
+    SideEffects left = SideEffects::None();
+    DeleteAllImpureWhich([side_effects, &left](Node* node) {
+      const SideEffects effects = node->GetInstruction()->GetSideEffects();
+      if (effects.MayDependOn(side_effects)) {
+        return true;
+      }
+      left = left.Union(effects);
+      return false;
+    });
+    megler_depends_ = left;
+''', 'replace'),
+    ('gvndependsclear', '''  void Clear() {
+    num_entries_ = 0;
+''', '''    megler_depends_ = SideEffects::None();  // MEGLER: gvndependsclear
+''', 'after'),
+    ('gvndependscopy', '''    num_entries_ = other.num_entries_;
+''', '''    megler_depends_ = other.megler_depends_;  // MEGLER: gvndependscopy
+''', 'after'),
+    ('gvndependsfield', '''  // The number of entries in the set.
+  size_t num_entries_;
+''', '''
+  // MEGLER: gvndependsfield -- of the instructions in the buckets that can be killed (the even ones), the side effects
+  // together, and perhaps of some no longer there: a value that writes to none of what they depend on kills nothing.
+  SideEffects megler_depends_ = SideEffects::None();
+''', 'after'),
+    ('gvnfreeinit', '''        sets_(graph->GetBlocks().size(), nullptr, allocator_.Adapter(kArenaAllocGvn)),
+''', '''        megler_awaited_(graph->GetBlocks().size(), 0u, allocator_.Adapter(kArenaAllocGvn)),  // MEGLER: gvnfreeinit
+        megler_free_(allocator_.Adapter(kArenaAllocGvn)),
+''', 'after'),
+    ('gvnfreedecl', '''  // Returns false if the GlobalValueNumberer has already visited all blocks
+  // which may reference `block`.
+  bool WillBeReferencedAgain(HBasicBlock* block) const;
+
+  // Iterates over visited blocks and finds one which has a ValueSet such that:
+  // (a) it will not be referenced in the future, and
+  // (b) it can hold a copy of `reference_set` with a reasonable load factor.
+  HBasicBlock* FindVisitedBlockWithRecyclableSet(HBasicBlock* block,
+                                                 const ValueSet& reference_set) const;
+''', '''  // MEGLER: gvnfreedecl
+  // Counts, for `block` just visited, the blocks yet to be visited which may reference it, and takes it off the counts of
+  // those it references: a block whose count is down to nothing will not be referenced again.
+  void MeglerVisited(HBasicBlock* block);
+  void MeglerNoLongerAwaits(HBasicBlock* block);
+
+  // Finds a ValueSet of a block which will not be referenced again that can hold a copy of `reference_set` with a
+  // reasonable load factor, and takes it: null when there is none.
+  ValueSet* MeglerTakeFreeSet(const ValueSet& reference_set);
+''', 'replace'),
+    ('gvnfreefields', '''  ScopedArenaVector<ValueSet*> sets_;
+''', '''
+  // MEGLER: gvnfreefields -- for a visited block, how many blocks not yet visited may reference it; and the sets of those
+  // that none will.
+  ScopedArenaVector<uint32_t> megler_awaited_;
+  ScopedArenaVector<ValueSet*> megler_free_;
+''', 'after'),
+    ('gvnfreetake', '''      HBasicBlock* recyclable = FindVisitedBlockWithRecyclableSet(block, *dominator_set);
+      if (recyclable == nullptr) {
+''', '''      set = MeglerTakeFreeSet(*dominator_set);  // MEGLER: gvnfreetake
+      if (set == nullptr) {
+''', 'replace'),
+    ('gvnfreeuse', '''        set = FindSetFor(recyclable);
+        AbandonSetFor(recyclable);
+        set->PopulateFrom(*dominator_set);
+''', '''        set->PopulateFrom(*dominator_set);  // MEGLER: gvnfreeuse
+''', 'replace'),
+    ('gvnfreevisited', '''  visited_blocks_.SetBit(block->GetBlockId());
+}
+
+bool GlobalValueNumberer::WillBeReferencedAgain(HBasicBlock* block) const {
+  DCHECK(visited_blocks_.IsBitSet(block->GetBlockId()));
+
+  for (const HBasicBlock* dominated_block : block->GetDominatedBlocks()) {
+    if (!visited_blocks_.IsBitSet(dominated_block->GetBlockId())) {
+      return true;
+    }
+  }
+
+  for (const HBasicBlock* successor : block->GetSuccessors()) {
+    if (!visited_blocks_.IsBitSet(successor->GetBlockId())) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+HBasicBlock* GlobalValueNumberer::FindVisitedBlockWithRecyclableSet(
+    HBasicBlock* block, const ValueSet& reference_set) const {
+  HBasicBlock* secondary_match = nullptr;
+
+  for (size_t block_id : visited_blocks_.Indexes()) {
+    ValueSet* current_set = sets_[block_id];
+    if (current_set == nullptr) {
+      // Set was already recycled.
+      continue;
+    }
+
+    HBasicBlock* current_block = block->GetGraph()->GetBlocks()[block_id];
+
+    // We test if `current_set` has enough buckets to store a copy of
+    // `reference_set` with a reasonable load factor. If we find a set whose
+    // number of buckets matches perfectly, we return right away. If we find one
+    // that is larger, we return it if no perfectly-matching set is found.
+    // Note that we defer testing WillBeReferencedAgain until all other criteria
+    // have been satisfied because it might be expensive.
+    if (current_set->CanHoldCopyOf(reference_set, /* exact_match */ true)) {
+      if (!WillBeReferencedAgain(current_block)) {
+        return current_block;
+      }
+    } else if (secondary_match == nullptr &&
+               current_set->CanHoldCopyOf(reference_set, /* exact_match */ false)) {
+      if (!WillBeReferencedAgain(current_block)) {
+        secondary_match = current_block;
+      }
+    }
+  }
+
+  return secondary_match;
+}
+''', '''  visited_blocks_.SetBit(block->GetBlockId());
+  MeglerVisited(block);  // MEGLER: gvnfreevisited
+}
+
+void GlobalValueNumberer::MeglerNoLongerAwaits(HBasicBlock* block) {
+  const size_t id = block->GetBlockId();
+  if (visited_blocks_.IsBitSet(id)) {
+    DCHECK_NE(megler_awaited_[id], 0u);
+    if (--megler_awaited_[id] == 0u && sets_[id] != nullptr) {
+      megler_free_.push_back(sets_[id]);
+      sets_[id] = nullptr;
+    }
+  }
+}
+
+void GlobalValueNumberer::MeglerVisited(HBasicBlock* block) {
+  const size_t id = block->GetBlockId();
+  uint32_t awaited = 0u;
+  for (const HBasicBlock* dominated_block : block->GetDominatedBlocks()) {
+    awaited += visited_blocks_.IsBitSet(dominated_block->GetBlockId()) ? 0u : 1u;
+  }
+  for (const HBasicBlock* successor : block->GetSuccessors()) {
+    awaited += visited_blocks_.IsBitSet(successor->GetBlockId()) ? 0u : 1u;
+  }
+  megler_awaited_[id] = awaited;
+  if (awaited == 0u && sets_[id] != nullptr) {
+    megler_free_.push_back(sets_[id]);
+    sets_[id] = nullptr;
+  }
+  if (block->GetDominator() != nullptr) {
+    MeglerNoLongerAwaits(block->GetDominator());
+  }
+  for (HBasicBlock* predecessor : block->GetPredecessors()) {
+    if (predecessor != block) {
+      MeglerNoLongerAwaits(predecessor);
+    }
+  }
+}
+
+ValueSet* GlobalValueNumberer::MeglerTakeFreeSet(const ValueSet& reference_set) {
+  size_t found = megler_free_.size();
+  for (size_t i = 0u; i != megler_free_.size(); ++i) {
+    if (megler_free_[i]->CanHoldCopyOf(reference_set, /* exact_match */ true)) {
+      found = i;
+      break;
+    }
+    if (found == megler_free_.size() &&
+        megler_free_[i]->CanHoldCopyOf(reference_set, /* exact_match */ false)) {
+      found = i;
+    }
+  }
+  if (found == megler_free_.size()) {
+    return nullptr;
+  }
+  ValueSet* set = megler_free_[found];
+  megler_free_[found] = megler_free_.back();
+  megler_free_.pop_back();
+  return set;
+}
+''', 'replace'),
+])
