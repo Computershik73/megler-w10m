@@ -2330,3 +2330,78 @@ patch('dex2oat/dex2oat.cc', [
       oat_writers_.back()->MeglerSetThreads(thread_count_);  // MEGLER: setupthreadcount
 ''', 'replace'),
 ])
+
+# The layout looks an app's DEX files up in its profile too, and before "profilekeys" above gives them their names there:
+# it found none of them, and wrote every file in the order it had. The names are given ahead of it, by the checksum of
+# the file in the APK, which the profile has; the number of methods, the other half of "profilekeys"' check, is looked
+# at when the file is open. What runs and what is looked up as the app starts lies together in the vdex then.
+patch('runtime/jit/profile_compilation_info.h', [
+    ('earlykeys', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+''', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+
+  // MEGLER: earlykeys -- the same for one DEX file not opened yet, by its checksum alone, and what is left to check once
+  // it is open: whether what the profile has of it, if anything, is of as many methods.
+  void MeglerNameDexFile(const std::string& dex_location, uint32_t checksum);
+  bool MeglerFits(const DexFile& dex_file) const;
+''', 'replace'),
+])
+patch('runtime/jit/profile_compilation_info.cc', [
+    ('earlykeysbody', '''bool ProfileCompilationInfo::UpdateProfileKeys(
+      const std::vector<std::unique_ptr<const DexFile>>& dex_files) {
+''', '''// MEGLER: earlykeysbody
+void ProfileCompilationInfo::MeglerNameDexFile(const std::string& dex_location, uint32_t checksum) {
+  const std::string new_profile_key = GetProfileDexFileKey(dex_location);
+  if (profile_key_map_.find(new_profile_key) != profile_key_map_.end()) {
+    return;
+  }
+  for (DexFileData* dex_data : info_) {
+    if (dex_data->checksum == checksum) {
+      profile_key_map_.erase(dex_data->profile_key);
+      profile_key_map_.Put(new_profile_key, dex_data->profile_index);
+      dex_data->profile_key = new_profile_key;
+      return;
+    }
+  }
+}
+
+bool ProfileCompilationInfo::MeglerFits(const DexFile& dex_file) const {
+  const DexFileData* dex_data = FindDexData(&dex_file);
+  return dex_data == nullptr || dex_data->num_method_ids == dex_file.NumMethodIds();
+}
+
+bool ProfileCompilationInfo::UpdateProfileKeys(
+      const std::vector<std::unique_ptr<const DexFile>>& dex_files) {
+  for (const std::unique_ptr<const DexFile>& dex_file : dex_files) {
+    if (!MeglerFits(*dex_file)) {  // (named by its checksum alone)
+      profile_key_map_.erase(GetProfileDexFileKey(dex_file->GetLocation()));
+    }
+  }
+''', 'replace'),
+])
+patch('dex2oat/linker/oat_writer.cc', [
+    ('earlykeysuse', '''  const size_t count = oat_dex_files_.size();
+  std::vector<MeglerDexFile> files(count);
+''', '''  const size_t count = oat_dex_files_.size();
+  if (profile_compilation_info_ != nullptr) {  // MEGLER: earlykeysuse
+    for (const OatDexFile& oat_dex_file : oat_dex_files_) {
+      profile_compilation_info_->MeglerNameDexFile(oat_dex_file.GetLocation(), oat_dex_file.dex_file_location_checksum_);
+    }
+  }
+  std::vector<MeglerDexFile> files(count);
+''', 'replace'),
+    ('earlykeysfit', '''  DexLayoutSections sections;
+  megler::FastDexLayout layout(*result->dex_file, *profile_compilation_info_);
+''', '''  DexLayoutSections sections;
+  ProfileCompilationInfo no_profile;  // MEGLER: earlykeysfit
+  ProfileCompilationInfo* const profile =
+      profile_compilation_info_->MeglerFits(*result->dex_file) ? profile_compilation_info_ : &no_profile;
+  megler::FastDexLayout layout(*result->dex_file, *profile);
+''', 'replace'),
+    ('earlykeysslow', '''    DexLayout dex_layout(options, profile_compilation_info_, /*file*/ nullptr, /*header*/ nullptr);
+    if (!dex_layout.ProcessDexFile(
+            location.c_str(), result->dex_file.get(), 0, &result->container, &error_msg)) {
+''', '''    DexLayout dex_layout(options, profile, /*file*/ nullptr, /*header*/ nullptr);  // MEGLER: earlykeysslow
+    if (!dex_layout.ProcessDexFile(
+            location.c_str(), result->dex_file.get(), 0, &result->container, &error_msg)) {
+''', 'replace'),
+])
