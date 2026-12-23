@@ -738,6 +738,61 @@ such classes, of which one is left: Android 9's `RecordingCanvas`, which nothing
 is now compiled with the class path it runs with, Megler's empty stand-ins giving their names to Android 9's classes
 (`fill_standins_to_art`, before only at its start).
 
+**How long an app's compile ahead of time takes (2026-12-23, branch aotfast-1223).** On the HP Elite x3 0.1.0.967 compiled
+Facebook in 252 s, Instagram in 117, the Play Store in 37 to 52, Google Play services in 45 and their part for every app in
+47 more; after an update of Megler with another framework 17 apps took 36 minutes. Nothing of a compile is left out to
+shorten it: the measure of each change was that the oat file is the same by SHA-256 and the vdex by its content (Telegram
+13.0.1, Play Store 54, Instagram 453, TikTok Lite 37), and the count of instructions under qemu, which does not depend on
+what else the PC does. In thousands of millions:
+
+| app (its DEX as Google Play delivers it, but Telegram's) | before | now | compiled again over another framework |
+|---|---|---|---|
+| Telegram (DEX compressed in the APK) | 2140 | 1364 | as now |
+| Play Store | 1594 | 1042 | 800 |
+| Instagram | 4190 | 2006 | 1186 |
+| TikTok Lite | 214 | 154 | 75 |
+| Google Play services' part for every app | 1847 | 658 | 198, and after their own compile |
+
+What it is made of, each in its commit and beside its edits in `tools/android9-art/patch-art.py`:
+
+* *The DEX files side by side.* An app's DEX files were read, laid out by the profile, verified and written one after the
+  other on one core; each stage waited at each file's end for its last class. They are read and laid out as many at once as
+  there are threads, the layout made from the file's bytes (`include/megler/dex_layout.h`; `--megler-check-dex-layout` has
+  DexLayout do it as well and fails where they differ), and a stage goes over the classes of all files in one walk. DEX files
+  that stay in the APK, stored and aligned as Google Play delivers them, are not quickened any more: it was lost as dex2oat
+  ended. One in the vdex is a plain DEX file, not a CompactDex, 5 to 10% larger. Where the DEX is only verified dex2oat goes
+  over all files at once too on a phone of 2.5 GB or more (`--megler-dex-files-together`, by `mg_aot_plan_for`).
+* *Things looked for once.* Whole DEX caches in the compiler, a table of a DEX file's class definitions, the .bss entries by
+  index, which class a name stands for (`include/megler/verifier_memory.h`), heap locations and live ranges by number, small
+  hash sets, stack maps by words, the clock without a division.
+* *The verifier goes by address*, so that a loop of many arms is not looked at anew for each.
+* *The inliner* leaves a callee it cannot inline as soon as it knows, and remembers what fails for the callee's sake
+  (`include/megler/inline_memo.h`).
+* *ART compiled by a profile of its own compiles* (`tools/android9-art-profile.sh` makes `tools/android9-art/art.profdata`,
+  which `tools/android9-art.sh` takes; `MEGLER_ART_PROFILE=none` to compare a change of the sources without it: any change
+  makes some of the profile stale, and all of ART is compiled again with a new one).
+* *Megler's side.* Pages of a copy-on-write view given in growing runs, `strlen` and `strcmp` by sixteen bytes, the memory
+  watch's census only as the figure grows, the sampler five times a second. A thread for each core, eight at most, on a phone
+  of 2.5 GB or more.
+
+*An app compiled again takes what the verifier found before.* The vdex of the last compile says what the verifier asked about
+the classes ahead of the app's on the class path. dex2oat, given it (`--megler-verified-before`), asks it all again and
+verifies only the classes that name something that is not as it was (`include/megler/verified_before.h`: what counts as such,
+and what makes it verify a DEX file whole). Megler gives it where the app's stamp says the vdex is of the same APK, by the
+same rules of the verifier's (`gMeglerVerifierRules`, a hash of its sources) and has the sum written there: `...; verifier
+<rules> <base> <splits>`. Google Play services', which are compiled twice, are kept beside their shared code
+(`<shared>/aot/verified-<rules>-<dex>.vdex`). Only for DEX files that stay in the APK. The log says "what the verifier found
+of the app's classes at its last compile is taken where it still holds" and "Verified by the earlier compile: N of M classes".
+
+*An app need not wait for it.* Update All installs all apps first; they are compiled after, one by one, below the priority of
+the app in front, and the Library and an app's page say how far it is (`gMeglerDex2oatProgress`, `megler_compile_progress`).
+An app opened during its compile starts at once and runs by the JIT; its compile is left and done later, and not counted as
+one cut off.
+
+*To compare a change:* the same oat file by SHA-256 for these apps (the vdex: the strings that are in no DEX file have their
+numbers by which thread came first); per-stage times are in the log, "dex2oat's stages, in seconds: ...", under qemu and on
+the phone. A change that makes the verifier note other things must be asked itself with an altered framework.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
