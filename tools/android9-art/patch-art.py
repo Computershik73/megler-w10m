@@ -3329,3 +3329,48 @@ patch('runtime/thread.cc', [
   }
 ''', 'after'),
 ])
+
+# DEX files an APK keeps stored and aligned -- as Google Play delivers them: the Play Store, Google Play services,
+# Instagram -- stay in the APK, and nothing of the quickening is written for them, neither the instructions made quicker nor
+# the record of what they were (OatWriter::WriteQuickeningInfo). Android 9 quickens them all the same, in the pages it
+# mapped of the APK, which go as it ends: GetDexToDexCompilationLevel means to leave them ("dex2oat will map the dex file
+# read-only, and we only need to check that") and OatWriter::OpenDexFiles opens them with nothing that says so. Here each
+# page so written was a copy of its own: a tenth of the threads' time in faults, 60 MB more memory for the Play Store and
+# 170 MB for Instagram, and 3 to 8 s to give it all back at the end, on the HP Elite x3. Left out: what is written is the
+# same.
+patch('compiler/driver/compiler_driver.h', [
+    ('dexstays', '''  // Set dex files associated with the oat file being compiled.
+  void SetDexFilesForOatFile(const std::vector<const DexFile*>& dex_files);
+''', '''  // MEGLER: dexstays -- whether the DEX files stay as they are in the APK, no copy of them written.
+  void MeglerSetDexStays(bool stays) { megler_dex_stays_ = stays; }
+  bool MeglerDexStays() const { return megler_dex_stays_; }
+
+''', 'before'),
+    ('memberdexstays', '''  size_t max_arena_alloc_;
+''', '''  bool megler_dex_stays_ = false;  // MEGLER: memberdexstays
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('leavedexthatstays', '''  if (dex_file.GetContainer() != nullptr && dex_file.GetContainer()->IsReadOnly()) {
+''', '''  if (driver.MeglerDexStays() ||  // MEGLER: leavedexthatstays
+      (dex_file.GetContainer() != nullptr && dex_file.GetContainer()->IsReadOnly())) {
+''', 'replace'),
+])
+patch('dex2oat/linker/oat_writer.h', [
+    ('writerdexstays', '''  ~OatWriter();
+''', '''
+  // MEGLER: writerdexstays
+  bool MeglerDexStays() const { return !extract_dex_files_into_vdex_; }
+''', 'after'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('sayingdexstays', '''    driver_->SetDexFilesForOatFile(dex_files_);
+''', '''    if (!IsBootImage() && !update_input_vdex_) {  // MEGLER: sayingdexstays
+      bool stays = true;
+      for (const std::unique_ptr<linker::OatWriter>& oat_writer : oat_writers_) {
+        stays = stays && oat_writer->MeglerDexStays();
+      }
+      driver_->MeglerSetDexStays(stays);
+    }
+''', 'after'),
+])
