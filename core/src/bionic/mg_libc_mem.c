@@ -2067,6 +2067,30 @@ static region *region_of(const void *p)
     return NULL;
 }
 
+/* Where [p, p + size) leaves the region `p` is in; NULL: nowhere, it lies in that one alone (or `p` in none). */
+static u8 *region_end(const u8 *p, size_t size)
+{
+    region *r;
+    u8 *end = NULL;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(p);
+    if (r && size > (size_t)(r->base + r->size - p)) end = r->base + r->size;
+    mg_lock_release(&g_region_lock);
+    return end;
+}
+
+/* Whether all of [p, p + size) is the app's, be it of several regions side by side. Under the lock. */
+static bool regions_cover(const u8 *p, size_t size)
+{
+    const u8 *const end = p + size;
+    while (p < end) {
+        const region *r = region_of(p);
+        if (!r) return false;
+        p = r->base + r->size;
+    }
+    return true;
+}
+
 static int host_prot(int prot)
 {
     if (prot & G_PROT_WRITE) return MG_PROT_RW;
@@ -3544,6 +3568,28 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         /* Only over memory this layer already owns: a fresh address cannot be demanded of the host. */
         mg_lock_acquire(&g_region_lock);
         r = region_of(addr);
+        if (r && !((mg_addr)addr & (MG_PAGE - 1)) && (u8 *)addr + size > r->base + r->size && regions_cover((u8 *)addr, size)) {
+            /*
+             * Over several of the app's mappings that lie side by side, one range to Linux: over each in turn. Boehm's garbage
+             * collector (Unity's, in libil2cpp.so) gives a free block of its heap back so -- PROT_NONE over it, and mprotect
+             * when it is wanted again --, and a block grows over mappings that happen to be neighbours: refused, it ended the
+             * app ("mmap(PROT_NONE) failed", Arknights on the HP Elite x3, 0.1.0.975, 38 MB over the two reserves of addresses
+             * given back for its heap).
+             */
+            u8 *at = (u8 *)addr, *const end = at + size;
+            mg_lock_release(&g_region_lock);
+            free(lazy_path);
+            while (at < end) {
+                u8 *cut = region_end(at, (size_t)(end - at));
+                const size_t done = (size_t)(at - (u8 *)addr);
+                const size_t part = (size_t)((cut ? cut : end) - at);
+                /* (The last part with the length asked for, not rounded up: what is read of a file ends there.) */
+                if (g_mmap_common(at, at + part == end ? len - done : part, prot, flags, fd, offset + done, caller) == G_MAP_FAILED)
+                    return G_MAP_FAILED;
+                at += part;
+            }
+            return addr;
+        }
         if (!r || (u8 *)addr + size > r->base + r->size || ((mg_addr)addr & (MG_PAGE - 1))) {
             static volatile i32 said;
             const mg_lib *in = mg_ld_lib_of(addr);
@@ -4399,7 +4445,8 @@ static bool own_stack_bottom(const u8 *p, size_t size)
 static int g_mprotect(void *addr, size_t len, int prot)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
-    u8 *p = (u8 *)addr;
+    u8 *p = (u8 *)addr, *past = NULL;
+    region *in;
     bool owned;
     /*
      * An address inside a page is refused, as Linux refuses it. Rounding it down protected a page the caller did not name:
@@ -4421,8 +4468,15 @@ static int g_mprotect(void *addr, size_t len, int prot)
         }
     }
     mg_lock_acquire(&g_region_lock);
-    owned = region_of(p) != NULL;
+    in = region_of(p);
+    owned = in != NULL;
+    if (in && size > (size_t)(in->base + in->size - p) && region_of(in->base + in->size)) past = in->base + in->size;
     mg_lock_release(&g_region_lock);
+    /* (Over mappings of the app's that lie side by side, one range to Linux: each in turn, as mmap(MAP_FIXED) has it.) */
+    if (past) {
+        const int first = g_mprotect(p, (size_t)(past - p), prot);
+        return first ? first : g_mprotect(past, (size_t)(p + size - past), prot);
+    }
     if (!owned) {
         /*
          * A library's own pages (an inline hook's, an unpacker's), once it is linked: one another thread is still linking

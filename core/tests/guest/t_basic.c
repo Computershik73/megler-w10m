@@ -884,6 +884,64 @@ int t_mmap_over_image(const char *dir)
     return page[2] == 9 ? 2 : -7;
 }
 
+/*
+ * Two mappings that lie side by side, one range to Linux: mapped over with MAP_FIXED across the place where they meet, with no
+ * access and then from a file, and mprotect over the two. Boehm's garbage collector gives a free block of its heap back so,
+ * whatever mappings it grew over: a Unity game ended on the refusal (Arknights, 0.1.0.975). Neighbours are looked for among
+ * mappings made one after another, which is how a hole of the addresses fills. 7, or the negated step that failed; 0: no
+ * two of them were neighbours.
+ */
+int mprotect(void *, size_t, int);
+int munmap(void *, size_t);
+#define T_TWO_SIZE (256 * 1024)
+
+int t_mmap_over_two(const char *dir)
+{
+    static unsigned char bytes[T_TWO_SIZE];
+    unsigned char *m[32], *a = 0, *mid, *meet;
+    const int part = T_TWO_SIZE - 100;                                           /* (of the file: its last page not whole) */
+    char path[256];
+    int i, j, fd, ok = 0;
+    for (i = 0; i < 32; i++) {
+        m[i] = mmap(0, T_TWO_SIZE, 3, 0x22, -1, 0);
+        if (m[i] == (unsigned char *)-1) return -1;
+    }
+    for (i = 0; i < 32 && !a; i++)
+        for (j = 0; j < 32; j++)
+            if (m[i] + T_TWO_SIZE == m[j]) a = m[i];
+    if (a) {
+        meet = a + T_TWO_SIZE;
+        mid = a + T_TWO_SIZE / 2 + 4096;
+        for (i = 0; i < 2 * T_TWO_SIZE; i++) a[i] = 5;
+        if (mmap(mid, T_TWO_SIZE, 0, 0x32, -1, 0) != mid) return -2;              /* PROT_NONE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */
+        if (a[0] != 5 || mid[-1] != 5 || mid[T_TWO_SIZE] != 5 || meet[T_TWO_SIZE - 1] != 5) return -3;
+        if (mprotect(mid, T_TWO_SIZE, 3) != 0) return -4;
+        for (i = 0; i < T_TWO_SIZE; i++)
+            if (mid[i]) return -5;
+        meet[-1] = 6;
+        meet[0] = 7;
+        if (mprotect(mid, T_TWO_SIZE, 1) != 0 || meet[-1] != 6 || meet[0] != 7) return -6;
+        for (i = 0; i < T_TWO_SIZE; i++) bytes[i] = (unsigned char)(i * 7 + (i >> 12));
+        snprintf(path, sizeof(path), "%s/t_two.bin", dir);
+        fd = open(path, 0x241, 0600);                                              /* O_WRONLY | O_CREAT | O_TRUNC */
+        if (fd < 0 || write(fd, bytes, part) != (long)part) return -7;
+        close(fd);
+        fd = open(path, 0);
+        if (fd < 0 || mmap(mid, part, 3, 0x12, fd, 0) != mid) return -8;           /* MAP_PRIVATE | MAP_FIXED, the file */
+        close(fd);
+        unlink(path);
+        if (memcmp(mid, bytes, part)) return -9;
+        for (i = part; i < T_TWO_SIZE; i++)
+            if (mid[i]) return -10;
+        if (mid[-1] != 5 || mid[T_TWO_SIZE] != 5) return -11;
+        meet[-1] = meet[0] = 8;                                                     /* a private copy: writable */
+        ok = 7;
+    }
+    for (i = 0; i < 32; i++)
+        if (munmap(m[i], T_TWO_SIZE) != 0) return -12;
+    return ok;
+}
+
 /* /proc/cpuinfo says what the processor has that the ABI's code looks for: NEON on ARM, ASIMD on ARM64, SSE4.2 and SSSE3
    on x86_64 and x86 (what their ABIs promise). 1 when it does. */
 #if defined(__aarch64__)
