@@ -1312,10 +1312,9 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
      * answered, whatever the answer: the library has taken it (or its base and splits) by then, and an app that
      * asks again hands it over again. None ever went, and they added up (499 MB on 2026-10-30).
      */
-    const std::wstring shared = appPackage::sharedFolder(), incoming = shared + L"\\incoming\\";
-    const bool handed = !shared.empty() && path.size() > incoming.size() && _wcsnicmp(path.c_str(), incoming.c_str(), incoming.size()) == 0;
+    const bool handed = sharedApks::isHanded(appPackage::sharedFolder(), path);
     const auto drop = [path, handed] {
-        if (handed) files::remove(path);
+        if (handed) sharedApks::dropHanded(path);
     };
     /*
      * Nothing is installed while Megler does not know which of its apps are installed. Megler started or woken by an app's

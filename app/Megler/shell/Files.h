@@ -35,6 +35,8 @@ bool read(const std::wstring& path, std::string& out);
 bool readRange(const std::wstring& path, uint64_t at, uint64_t n, std::string& out);
 /// When the file was last written, as a FILETIME's 100 ns since 1601 (UTC); 0 for none.
 uint64_t lastWrite(const std::wstring& path);
+/// `path`, a file or a folder, as one last written now.
+bool touch(const std::wstring& path);
 /// Creates or replaces the file.
 bool write(const std::wstring& path, std::string_view data);
 /// Opens, appends and closes: the Device Portal refuses to copy a file some

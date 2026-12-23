@@ -150,6 +150,25 @@ uint64_t lastWrite(const std::wstring& path) {
     return (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
 }
 
+bool touch(const std::wstring& path) {
+    if (!usable(path)) return false;
+    CREATEFILE2_EXTENDED_PARAMETERS params = {};
+    params.dwSize = sizeof(params);
+    params.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;  // (what opens a folder)
+    HANDLE h = CreateFile2(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &params);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    FILE_BASIC_INFO times = {};  // (Its other times and its attributes 0: left as they are.)
+    times.LastWriteTime.LowPart = now.dwLowDateTime;
+    times.LastWriteTime.HighPart = LONG(now.dwHighDateTime);
+    const DWORD error = SetFileInformationByHandle(h, FileBasicInfo, &times, sizeof(times)) ? 0 : GetLastError();
+    CloseHandle(h);
+    if (error) SetLastError(error);
+    return !error;
+}
+
 bool write(const std::wstring& path, std::string_view data) {
     HANDLE h = open(path, GENERIC_WRITE, CREATE_ALWAYS);
     if (h == INVALID_HANDLE_VALUE) return false;

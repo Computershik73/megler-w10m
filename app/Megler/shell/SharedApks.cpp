@@ -413,4 +413,43 @@ void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& 
     }
 }
 
+std::wstring handedName(const std::wstring& name) {
+    std::wstring out = name.empty() ? std::wstring(L"app.apk") : name;
+    for (size_t i = 0; i < out.size(); i++) {
+        if (out[i] < 32 || wcschr(L"\\/:*?\"<>|", out[i])) out[i] = L'_';
+        if (out[i] == L'.' && i + 1 < out.size() && out[i + 1] == L'.') out[i] = out[i + 1] = L'_';
+    }
+    return out;
+}
+
+bool handCopy(const std::wstring& shared, const std::wstring& path, const std::wstring& name) {
+    if (shared.empty() || !files::makeDirectories(shared + L"\\incoming")) return false;
+    const std::wstring to = shared + L"\\incoming\\" + name;
+    return files::copy(path, to) && files::touch(to);
+}
+
+bool isHanded(const std::wstring& shared, const std::wstring& path) {
+    const std::wstring all = shared + L"\\incoming\\";
+    return !shared.empty() && path.size() > all.size() && _wcsnicmp(path.c_str(), all.c_str(), all.size()) == 0 &&
+           path.find(L'\\', all.size()) == std::wstring::npos;
+}
+
+void dropHanded(const std::wstring& path) { files::remove(path); }
+
+void sweepHanded(const std::wstring& shared, uint64_t now) {
+    if (shared.empty()) return;
+    const std::wstring all = shared + L"\\incoming\\";
+    uint64_t freed = 0;
+    int removed = 0;
+    for (const auto& name : files::list(shared + L"\\incoming", L"*")) {
+        const uint64_t handed = files::lastWrite(all + name), size = files::size(all + name);
+        // (A fresh one may still wait for its request's answer.)
+        if (!handed || handed + kHour > now || !files::remove(all + name)) continue;
+        freed += size;
+        removed++;
+    }
+    if (removed)
+        shellLog::write(format("import: %d APKs apps had handed over removed from the shared folder's incoming (%s)", removed, formattedByteCount(freed).c_str()));
+}
+
 } // namespace megler::app::sharedApks

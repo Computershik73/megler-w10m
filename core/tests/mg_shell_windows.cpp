@@ -29,6 +29,8 @@
 //     Windows's installer, Megler's own installs, Update All, Google Play services from Megler's newer APK, packages made
 //     before Megler wrote down which folder a package reads; and on the disk, make's records, a listing read, decided and
 //     carried out, a folder whose APK an app has open left whole, each decision said once;
+//   - what an app of the phone's own hands Megler to install (shell/SharedApks.h, handCopy): there under a name the link to Megler
+//     takes, until its request is answered, and an hour from the hand-over at most, however long ago the APK was written;
 //   - what can be taken away to make room (shell/FreeSpace.h): old logs, the files of apps not installed, what those left in
 //     the shared storage; what is chosen at first; nothing of an app's while the list of packages is missing or a package is
 //     being installed; and the deletion, which looks again: an APK folder an installed package, the library, a package that
@@ -1704,6 +1706,63 @@ void testReceived() {
     check(listing(all) == "none", "nothing is left of what came in: " + listing(all));
     files::removeTree(gShared + L"\\apks");
     readAll();
+}
+
+/// What an app of the phone's own hands Megler to install (shell/SharedApks.h: handCopy): there until its request is answered,
+/// or for an hour from then.
+void testHanded() {
+    printf("what an app hands Megler to install\n");
+    const std::wstring incoming = gShared + L"\\incoming", app = gShared + L"\\apps\\org.example.store\\sdcard\\Download";
+    const auto now = [] {
+        FILETIME time;
+        GetSystemTimeAsFileTime(&time);
+        return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    const uint64_t hour = 36000000000ull;
+    const auto writtenAt = [](const std::wstring& path, uint64_t time) {
+        CREATEFILE2_EXTENDED_PARAMETERS params = {};
+        params.dwSize = sizeof(params);
+        params.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;  // (a folder too)
+        const HANDLE h = CreateFile2(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING, &params);
+        const FILETIME t = {DWORD(time), DWORD(time >> 32)};
+        const bool ok = h != INVALID_HANDLE_VALUE && SetFileTime(h, nullptr, nullptr, &t);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        return ok;
+    };
+    files::removeTree(incoming);
+    files::makeDirectories(app);
+
+    // An APK downloaded long before it is opened: its hour begins when it is handed over.
+    const std::wstring download = app + L"\\Downloaded.apk";
+    makeFile(download, 300 * 1024, 51);
+    const uint64_t begun = now(), old = begun - 30 * hour;
+    check(writtenAt(download, old) && sharedApks::handCopy(gShared, download, L"Downloaded.apk"), "handCopy: a file of the app's");
+    check(files::same(download, incoming + L"\\Downloaded.apk") && files::lastWrite(incoming + L"\\Downloaded.apk") + hour / 3600 >= begun && files::lastWrite(download) == old,
+          "handCopy: the whole of it, handed over now, and the app's own as it was");
+    sharedApks::sweepHanded(gShared, now());
+    check(files::exists(incoming + L"\\Downloaded.apk"), "sweepHanded: one written long ago stays until its request is answered");
+    makeFile(incoming + L"\\Left.apk", 5000, 53);
+    check(writtenAt(incoming + L"\\Left.apk", now() - hour - 1), "one handed over more than an hour ago");
+    sharedApks::sweepHanded(gShared, now());
+    check(listing(incoming) == "Downloaded.apk" && writtenLog().find("import: 1 APKs apps had handed over removed from the shared folder's incoming (") != std::string::npos,
+          "sweepHanded: that one goes: " + listing(incoming));
+    // Another under its name, before it is answered.
+    makeFile(download, 1000, 55);
+    check(sharedApks::handCopy(gShared, download, L"Downloaded.apk") && files::same(download, incoming + L"\\Downloaded.apk"), "handCopy: the same name again");
+    check(!sharedApks::handCopy(gShared, app + L"\\None.apk", L"None.apk") && !sharedApks::handCopy(L"", download, L"x.apk") && listing(incoming) == "Downloaded.apk",
+          "handCopy: no file, or no shared folder: refused, and nothing there");
+
+    check(sharedApks::isHanded(gShared, incoming + L"\\Downloaded.apk") && sharedApks::isHanded(gShared, gShared + L"\\Incoming\\x.apks") &&
+              !sharedApks::isHanded(gShared, download) && !sharedApks::isHanded(gShared, incoming) && !sharedApks::isHanded(gShared, incoming + L"\\") &&
+              !sharedApks::isHanded(gShared, incoming + L"\\a\\b.apk") && !sharedApks::isHanded(L"", L"\\incoming\\x.apk"),
+          "isHanded: a file or a folder of incoming\\, and no other");
+    check(sharedApks::handedName(L"com.example.app.apk") == L"com.example.app.apk" && sharedApks::handedName(L"").size() > 4 &&
+              sharedApks::handedName(L"A: \"b\"/c\\d?.apk") == L"A_ _b__c_d_.apk" && sharedApks::handedName(L"stream..x...y.apk") == L"stream__x__.y.apk",
+          "handedName: one the link to Megler takes: " + narrow(sharedApks::handedName(L"stream..x...y.apk")));
+    sharedApks::dropHanded(incoming + L"\\Downloaded.apk");
+    check(listing(incoming) == "none", "dropHanded: gone once its request is answered: " + listing(incoming));
+    files::removeTree(gShared + L"\\apps\\org.example.store");
 }
 
 /// The versions of an app's own packages (shell/PackageVersions.h): what made one, the next one a build makes, Windows' order.
@@ -3472,6 +3531,7 @@ int wmain(int argc, wchar_t** argv) {
     testBundled();
     testLibrary();
     testReceived();
+    testHanded();
     testSharedApks(root);
     testFreeSpace(root);
     testPackageVersions();

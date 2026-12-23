@@ -12,6 +12,7 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Relaunch.h"
+#include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
@@ -165,16 +166,14 @@ bool installApkThunk(void*, const char* hostPath, const char* name) {
         return true;
     }
     // An app's own package: the APK to the shared folder's incoming\, then Megler opened on it.
-    std::thread([path, file] {
+    std::thread([path, file = narrow(sharedApks::handedName(widen(file)))] {
         const std::wstring shared = appPackage::sharedFolder();
         if (shared.empty()) {
             shellLog::write("system: no shared folder to hand " + file + " to Megler through");
             return;
         }
-        const std::wstring incoming = shared + L"\\incoming";
-        files::makeDirectories(incoming);
-        if (!files::copy(path, incoming + L"\\" + widen(file))) {
-            shellLog::write("system: " + file + " could not be handed to Megler (the copy into the shared folder failed)");
+        if (!sharedApks::handCopy(shared, path, widen(file))) {
+            shellLog::write(format("system: %s could not be handed to Megler: the copy into the shared folder failed (error %lu)", file.c_str(), GetLastError()));
             phoneAppsList::installOutcome(file, "failed", "The APK could not be handed to Megler: the copy into the shared folder failed.");
             return;
         }

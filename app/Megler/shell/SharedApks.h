@@ -148,4 +148,23 @@ std::wstring keep(const std::wstring& shared, const std::wstring& received, cons
 /// install that never finished left. (A younger one may be coming in: to another Megler, the shared folder being its too.)
 void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now);
 
+/*
+ * What an app of the phone's own hands Megler to install (player/SystemHost.cpp): `shared`\incoming\<name>, until its request is
+ * answered (ui/AppShell.cpp: installApkPath, dropHanded) or, where Megler never came to it, for an hour (sweepHanded). The hour is
+ * the hand-over's: a copy keeps the time its file was written at, and up to 0.1.0.971 an APK written an hour before a file
+ * manager opened it was gone by the time the user had said yes -- the listing of the installed apps that a Megler just started
+ * waits for before it asks ends with this sweep.
+ */
+
+/// `name` as one a file there and the link to Megler can have (ui/AppShell.cpp, openLink): what Windows keeps out of a file's name
+/// is '_', and so is each of the dots of a "..".
+std::wstring handedName(const std::wstring& name);
+/// The file `path` copied there under `name` (handedName's); with GetLastError() when it could not be.
+bool handCopy(const std::wstring& shared, const std::wstring& path, const std::wstring& name);
+/// Whether `path` is one handed so, and its removal once its request is answered.
+bool isHanded(const std::wstring& shared, const std::wstring& path);
+void dropHanded(const std::wstring& path);
+/// What was handed over an hour or more before `now` (a FILETIME's 100 ns) removed.
+void sweepHanded(const std::wstring& shared, uint64_t now);
+
 }  // namespace megler::app::sharedApks
