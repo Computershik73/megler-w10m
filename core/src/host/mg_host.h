@@ -1110,6 +1110,8 @@ MG_HOSTAPI void mg_name_from_host(char *name);
 #endif
 /* The whole file, malloc'd (a NUL follows the bytes, not counted in *size); NULL when it cannot be read. */
 MG_HOSTAPI u8 *mg_file_read_all(const char *path, size_t *size);
+/* One file's bytes into a new file; false, and nothing kept, when either could not be opened or the writing stopped short. */
+MG_HOSTAPI bool mg_file_copy(const char *from, const char *to);
 MG_HOSTAPI bool mg_file_write_all(const char *path, const void *data, size_t size);
 
 /* A read-only view of a whole file (for APKs: nothing is copied until it is read). */

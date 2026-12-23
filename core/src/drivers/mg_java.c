@@ -2088,22 +2088,6 @@ static bool split_name_ok(const char *name)
     return true;
 }
 
-/* One file's bytes into a new file; false, and nothing kept, when either could not be opened or the writing stopped short. */
-static bool copy_file(const char *from, const char *to)
-{
-    mg_file *in = mg_file_open(from, MG_O_READ, NULL), *out = in ? mg_file_open(to, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL) : NULL;
-    u8 *buf = (u8 *)mg_alloc(65536);
-    bool ok = in && out;
-    i64 n = 0;
-    while (ok && (n = mg_file_read(in, buf, 65536, NULL)) > 0) ok = mg_file_write(out, buf, (size_t)n, NULL) == n;
-    if (n < 0) ok = false;
-    if (out) mg_file_close(out);
-    if (in) mg_file_close(in);
-    free(buf);
-    if (!ok) mg_path_remove(to, NULL);
-    return ok;
-}
-
 /*
  * addSplit(package, path, add): a split APK for an app the phone has -- this one, or another whose APK the shell told of
  * (other_apk_base) -- put among that app's splits, as Android's installer does with a session that inherits the installed
@@ -2141,7 +2125,7 @@ N(Native_addSplit)
         mg_apk_free_list(have, n);
         if (n >= MAX_SPLITS && !mg_path_stat(to, &st, NULL))
             mg_warn("java: %s has %d splits already, and a Java app is run with %d of them: the split %s may not be opened", package, n, MAX_SPLITS, part->split);
-        if (!copy_file(host, tmp)) why = "the file could not be copied to the app's splits";
+        if (!mg_file_copy(host, tmp)) why = "the file could not be copied to the app's splits";
         else if (!mg_path_rename(tmp, to, NULL)) {
             why = "the split the app has could not be replaced";
             mg_path_remove(tmp, NULL);
