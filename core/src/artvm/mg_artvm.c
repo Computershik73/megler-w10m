@@ -3838,8 +3838,12 @@ static bool create_vm(void)
     options[n++].option = boot_path;
     options[n++].option = boot_locations;
     options[n++].option = class_path;
-    const u64 phys_mem = mg_mem_physical();
-    const bool weak_phone = phys_mem && phys_mem <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
+    /* (A weak phone's code cache and heap, below: weak as the compiler's plan has it, so the flag art-aot-memory-<MB> tries
+       them on any phone.) */
+    mg_aot_plan plan;
+    char plan_said[256];
+    mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+    const bool weak_phone = plan.weak;
     /* The boot image, where the root has one (framework/arm/boot.art: tools/android9-art-image.sh): the boot class path's
        classes as the heap has them and their code compiled ahead of time, run as compiled code. The flag art-no-image:
        without it, from the boot class path's DEX alone; the flag art-int: with it, but interpreted. */
