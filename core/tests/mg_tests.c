@@ -9457,6 +9457,18 @@ static MG_HOSTCB void malloc_consumer(void *arg)
     }
 }
 
+/* A thread with no cache of its own that frees one block. */
+typedef struct malloc_freer {
+    const malloc_fns *fn;
+    void *p;
+} malloc_freer;
+
+static MG_HOSTCB void malloc_freer_main(void *arg)
+{
+    malloc_freer *fr = (malloc_freer *)arg;
+    fr->fn->f(fr->p);
+}
+
 /* A thread that allocates fast enough to keep a cache, leaves blocks in it, and says what it saw before it ends. */
 typedef struct malloc_leaver {
     const malloc_fns *fn;
@@ -9605,6 +9617,34 @@ static void test_malloc_threads(void)
         a = (u8 *)fn.m(316);
         CHECK(a == b && fn.usable(a) == share_usable(316));
         fn.f(a);
+    }
+    {
+        /* A block freed again while it lies in a cache, with another freed since, and by a thread that has no cache: left
+           undone each time. Two mallocs to come would have had it each, and the cache's list would have led round. */
+        u8 *a = (u8 *)fn.m(200), *b = (u8 *)fn.m(200), *got[4];
+        u32 n, i, k, same = 0;
+        u64 before = 0, after = 0;
+        CHECK(a && b && a != b);
+        mg_g_malloc_caches(&n, &before);
+        fn.f(a);
+        mg_g_malloc_caches(&n, &after);
+        CHECK(after > before);
+        fn.f(b);
+        if (after > before) {              /* (in the host's heap a second free would be the heap's damage) */
+            malloc_freer fr;
+            mg_thread *t;
+            fn.f(a);
+            fr.fn = &fn;
+            fr.p = b;
+            t = mg_thread_start(malloc_freer_main, &fr, 256u * 1024u, "malloc-freer");
+            CHECK(t != NULL);
+            if (t) mg_thread_join(t);
+            for (i = 0; i < 4; i++) got[i] = (u8 *)fn.m(200);
+            for (i = 0; i < 4; i++)
+                for (k = i + 1; k < 4; k++) same += got[i] == got[k];
+            CHECK(got[0] && got[1] && got[2] && got[3] && same == 0);
+            for (i = 0; i < 4 && !same; i++) fn.f(got[i]);
+        }
     }
     {
         malloc_leaver lv;
