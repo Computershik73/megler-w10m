@@ -771,6 +771,13 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
 * *The verifier goes by address*, so that a loop of many arms is not looked at anew for each.
 * *The inliner* leaves a callee it cannot inline as soon as it knows, and remembers what fails for the callee's sake
   (`include/megler/inline_memo.h`).
+* *An app's splits.* Each split with code is a compile of its own, whose class path is the base with all its DEX files and the
+  splits before it, and each took these out of their APKs, summed them and had the DEX files' verifier go over them anew:
+  1.3 s on the HP for every one of TikTok Lite's seven splits, of a few classes each; Google Play services come in eleven
+  APKs. A DEX file whose checksum, worked out each time, comes with the same head as one found good before in the process is
+  not gone over again, and what is taken out of an APK stays in memory till the last split is compiled
+  (`--megler-keep-context`; not in a MemMap, which does not outlive the runtime of its compile). Under qemu the seven splits
+  took 12.6 s and take 1.2.
 * *ART compiled by a profile of its own compiles* (`tools/android9-art-profile.sh` makes `tools/android9-art/art.profdata`,
   which `tools/android9-art.sh` takes; `MEGLER_ART_PROFILE=none` to compare a change of the sources without it: any change
   makes some of the profile stale, and all of ART is compiled again with a new one). It is optimized as it is linked too, as

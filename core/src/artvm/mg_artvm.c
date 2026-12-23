@@ -2238,6 +2238,7 @@ typedef struct aot_files {
     char *verified;                          /* what the last compile's verifier found, in its vdex */
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
+    bool more;                               /* another of the app's splits follows, with this one's context and this one */
 } aot_files;
 
 static void aot_files_free(aot_files *f)
@@ -2334,6 +2335,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     }
     if (notes_arg) argv[argc++] = notes_arg;
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
+    if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
     /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
     mg_mmap_cow_writer(true);
@@ -3095,6 +3097,7 @@ stamped:
             char *file, *guest, *location, *split_oat, *split_ctx, *split_host;
             aot_files split_files = { 0 };
             i32 split_rc;
+            int next;
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
@@ -3103,6 +3106,8 @@ stamped:
             split_host = mg_fs_host_path(split_oat);
             if (verified_splits & (1u << k)) split_files.verified = beside_oat(split_oat, "verified");
             if (keeps && split_host) code_files(split_oat, split_host, (code_splits & (1u << k)) != 0, &split_files);
+            for (next = k + 1; next < P.nsplits && !apk_has_dex(P.split_hosts[next]); next++) {}
+            split_files.more = next < P.nsplits;
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;

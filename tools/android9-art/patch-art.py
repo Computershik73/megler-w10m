@@ -5299,4 +5299,306 @@ patch('compiler/optimizing/load_store_elimination.cc', [
     intptr_t declaring_class_def_index''', 'replace'),
 ])
 
+# An app's splits are compiled after its base, each by a run of dex2oat of its own in the same process, with the DEX files
+# of the base, of the splits before it and of the framework as its context. All of those were gone over anew for every
+# split, and taken out of the APK again where they lie compressed there: more than a second of each split's compile on a
+# phone, whatever the split's own size. What this process has found good is good (its checksum is worked out anew all the
+# same), and what is taken out of an APK stays until the last split has seen it (--megler-keep-context).
+patch('libdexfile/dex/dex_file_verifier.h', [
+    ('goodheads', '''  const std::string& FailureReason() const {
+    return failure_reason_;
+  }
+''', '''
+  // MEGLER: goodheads -- the DEX files found good in this process, by the head of each: its version, checksum, signature
+  // (SHA-1) and size. One opened with such a head, and with the contents that checksum is of, need not be gone over again.
+  static constexpr size_t kMeglerHeadSize = offsetof(DexFile::Header, header_size_);
+  static void MeglerFoundGood(const uint8_t* head);
+  static bool MeglerIsFoundGood(const uint8_t* head);
+''', 'after'),
+    ('goodsummed', '''  // MEGLER: classdefoftype -- the file's first class definition of a type, null where it has none: by a table made when it
+''', '''  bool megler_summed_ = false;  // MEGLER: goodsummed -- the checksum in the header is that of the contents.
+
+''', 'before'),
+])
+patch('libdexfile/dex/dex_file_verifier.cc', [
+    ('goodincludes', '''#include <limits>
+#include <memory>
+''', '''#include <mutex>  // MEGLER: goodincludes
+#include <set>
+#include <string>
+''', 'after'),
+    ('goodlist', '''bool DexFileVerifier::Verify(const DexFile* dex_file,
+''', '''// MEGLER: goodlist
+struct MeglerGoodHeads {
+  std::mutex lock;
+  std::set<std::string> heads;
+
+  static MeglerGoodHeads& Get() {
+    static MeglerGoodHeads* const good = new MeglerGoodHeads;  // (Never taken down: threads may ask as the process ends.)
+    return *good;
+  }
+};
+
+void DexFileVerifier::MeglerFoundGood(const uint8_t* head) {
+  MeglerGoodHeads& good = MeglerGoodHeads::Get();
+  std::lock_guard<std::mutex> lock(good.lock);
+  good.heads.emplace(reinterpret_cast<const char*>(head), kMeglerHeadSize);
+}
+
+bool DexFileVerifier::MeglerIsFoundGood(const uint8_t* head) {
+  MeglerGoodHeads& good = MeglerGoodHeads::Get();
+  std::lock_guard<std::mutex> lock(good.lock);
+  return good.heads.count(std::string(reinterpret_cast<const char*>(head), kMeglerHeadSize)) != 0u;
+}
+
+''', 'before'),
+    ('goodsum', '''  uint32_t adler_checksum = dex_file_->CalculateChecksum();
+''', '''  megler_summed_ = adler_checksum == header_->checksum_;  // MEGLER: goodsum
+''', 'after'),
+    ('goodbefore', '''  // Check the map section.
+  if (!CheckMap()) {
+    return false;
+  }
+''', '''  if (megler_summed_ && MeglerIsFoundGood(begin_)) {  // MEGLER: goodbefore
+    return true;
+  }
+
+''', 'before'),
+    ('goodnow', '''  // Check references from one section to another.
+  if (!CheckInterSection()) {
+    return false;
+  }
+''', '''
+  if (megler_summed_) {  // MEGLER: goodnow
+    MeglerFoundGood(begin_);
+  }
+''', 'after'),
+])
+patch('runtime/zip_archive.h', [
+    ('entryinto', '''  MemMap* MapDirectlyOrExtract(const char* zip_filename,
+''', '''  // MEGLER: entryinto -- the entry's contents put into memory of the caller's, of GetUncompressedLength().
+  bool MeglerExtractInto(uint8_t* memory, std::string* error_msg);
+
+''', 'before'),
+])
+patch('runtime/zip_archive.cc', [
+    ('entryfilled', '''MemMap* ZipEntry::MapDirectlyFromFile(const char* zip_filename, std::string* error_msg) {
+''', '''bool ZipEntry::MeglerExtractInto(uint8_t* memory, std::string* error_msg) {  // MEGLER: entryfilled
+  const int32_t error = ExtractToMemory(handle_, zip_entry_, memory, GetUncompressedLength());
+  if (error) {
+    *error_msg = std::string(ErrorCodeString(error));
+  }
+  return error == 0;
+}
+
+''', 'before'),
+])
+patch('runtime/dex/art_dex_file_loader.h', [
+    ('extractedkeep', '''  virtual ~ArtDexFileLoader() { }
+''', '''
+  // MEGLER: extractedkeep -- whether the DEX files taken out of APKs from now on, on so many threads, stay in memory for
+  // whoever opens them next: this run of dex2oat or the next one in the process. Told not to, it lets go of those it has.
+  static void MeglerKeepExtracted(bool keep, size_t threads);
+''', 'after'),
+])
+patch('runtime/dex/art_dex_file_loader.cc', [
+    ('extractedincludes', '''#include "android-base/stringprintf.h"
+
+#include "base/file_magic.h"
+''', '''#include <algorithm>  // MEGLER: extractedincludes
+#include <mutex>
+#include <vector>
+
+#include "megler/parallel.h"
+
+''', 'before'),
+    ('extractedlist', '''static constexpr OatDexFile* kNoOatDexFile = nullptr;
+''', '''
+// MEGLER: extractedlist -- a DEX file taken out of an APK, by where it was opened from and what the APK says of it. In
+// memory of its own: no MemMap outlives the runtime it was made under.
+struct MeglerExtracted {
+  MeglerExtracted(const std::string& location, uint32_t crc, void* memory, size_t size)
+      : location(location), crc(crc), begin(static_cast<uint8_t*>(memory)), size(size) { }
+  ~MeglerExtracted() { munmap(begin, size); }
+
+  const std::string location;
+  const uint32_t crc;
+  uint8_t* const begin;
+  const size_t size;
+};
+
+class MeglerExtractedContainer : public DexFileContainer {
+ public:
+  explicit MeglerExtractedContainer(std::shared_ptr<MeglerExtracted> extracted) : extracted_(std::move(extracted)) { }
+  int GetPermissions() OVERRIDE { return PROT_READ; }
+  bool IsReadOnly() OVERRIDE { return true; }
+  bool EnableWrite() OVERRIDE { return false; }
+  bool DisableWrite() OVERRIDE { return true; }
+
+ private:
+  const std::shared_ptr<MeglerExtracted> extracted_;
+};
+
+static std::mutex g_megler_extracted_lock;
+static size_t g_megler_extract_threads = 0u;  // 0: nothing is kept.
+static std::vector<std::shared_ptr<MeglerExtracted>>* g_megler_extracted = nullptr;
+
+void ArtDexFileLoader::MeglerKeepExtracted(bool keep, size_t threads) {
+  std::lock_guard<std::mutex> lock(g_megler_extracted_lock);
+  g_megler_extract_threads = keep ? std::max<size_t>(threads, 1u) : 0u;
+  if (!keep) {
+    delete g_megler_extracted;
+    g_megler_extracted = nullptr;
+  } else if (g_megler_extracted == nullptr) {
+    g_megler_extracted = new std::vector<std::shared_ptr<MeglerExtracted>>;
+  }
+}
+
+// The entry's contents where such are kept, taken out now if nobody has yet. Null where they are not kept, where they lie
+// in the APK as they are, or where they cannot be had: whoever goes on without them says why.
+static std::shared_ptr<MeglerExtracted> MeglerExtract(const std::string& location, ZipEntry* entry) {
+  const size_t size = entry->GetUncompressedLength();
+  {
+    std::lock_guard<std::mutex> lock(g_megler_extracted_lock);
+    if (g_megler_extract_threads == 0u || size == 0u || entry->IsUncompressed()) {
+      return nullptr;
+    }
+    for (const std::shared_ptr<MeglerExtracted>& one : *g_megler_extracted) {
+      if (one->crc == entry->GetCrc32() && one->size == size && one->location == location) {
+        return one;
+      }
+    }
+  }
+  void* const memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (memory == MAP_FAILED) {
+    return nullptr;
+  }
+  std::shared_ptr<MeglerExtracted> extracted(new MeglerExtracted(location, entry->GetCrc32(), memory, size));
+  std::string error;
+  if (!entry->MeglerExtractInto(extracted->begin, &error) || mprotect(memory, size, PROT_READ) != 0) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(g_megler_extracted_lock);
+  if (g_megler_extracted != nullptr) {
+    g_megler_extracted->push_back(extracted);
+  }
+  return extracted;
+}
+
+// All of an APK's DEX files that are to be kept, taken out side by side.
+static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& location) {
+  size_t threads;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_extracted_lock);
+    threads = g_megler_extract_threads;
+  }
+  std::vector<std::unique_ptr<ZipEntry>> entries;
+  while (threads > 1u) {
+    std::string none;
+    std::unique_ptr<ZipEntry> entry(
+        zip_archive.Find(DexFileLoader::GetMultiDexClassesDexName(entries.size()).c_str(), &none));
+    if (entry == nullptr) {
+      break;
+    }
+    entries.push_back(std::move(entry));
+  }
+  megler::ParallelFor(entries.size(), threads, [&](size_t i) {
+    MeglerExtract(DexFileLoader::GetMultiDexLocation(i, location.c_str()), entries[i].get());
+  });
+}
+''', 'after'),
+    ('extractedhere', '''  std::unique_ptr<MemMap> map;
+  if (zip_entry->IsUncompressed()) {
+    if (!zip_entry->IsAlignedTo(alignof(DexFile::Header))) {
+''', '''  const std::shared_ptr<MeglerExtracted> megler_extracted = MeglerExtract(location, zip_entry.get());  // MEGLER: extractedhere
+''', 'before'),
+    ('extractedelse', '''  if (map == nullptr) {
+    // Default path for compressed ZIP entries,
+    // and fallback for stored ZIP entries.
+    map.reset(zip_entry->ExtractToMemMap(location.c_str(), entry_name, error_msg));
+  }
+
+  if (map == nullptr) {
+    *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
+''', '''  if (map == nullptr && megler_extracted == nullptr) {  // MEGLER: extractedelse
+    // Default path for compressed ZIP entries,
+    // and fallback for stored ZIP entries.
+    map.reset(zip_entry->ExtractToMemMap(location.c_str(), entry_name, error_msg));
+  }
+
+  if (map == nullptr && megler_extracted == nullptr) {
+    *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
+''', 'replace'),
+    ('extractedopened', '''  std::unique_ptr<DexFile> dex_file = OpenCommon(map->Begin(),
+                                                 map->Size(),
+                                                 /*data_base*/ nullptr,
+                                                 /*data_size*/ 0u,
+                                                 location,
+                                                 zip_entry->GetCrc32(),
+                                                 kNoOatDexFile,
+                                                 verify,
+                                                 verify_checksum,
+                                                 error_msg,
+                                                 std::make_unique<MemMapContainer>(std::move(map)),
+                                                 &verify_result);
+''', '''  // MEGLER: extractedopened
+  std::unique_ptr<DexFileContainer> megler_container;
+  const uint8_t* const megler_begin = megler_extracted != nullptr ? megler_extracted->begin : map->Begin();
+  const size_t megler_size = megler_extracted != nullptr ? megler_extracted->size : map->Size();
+  if (megler_extracted != nullptr) {
+    megler_container.reset(new MeglerExtractedContainer(megler_extracted));
+  } else {
+    megler_container.reset(new MemMapContainer(std::move(map)));
+  }
+  std::unique_ptr<DexFile> dex_file = OpenCommon(megler_begin,
+                                                 megler_size,
+                                                 /*data_base*/ nullptr,
+                                                 /*data_size*/ 0u,
+                                                 location,
+                                                 zip_entry->GetCrc32(),
+                                                 kNoOatDexFile,
+                                                 verify,
+                                                 verify_checksum,
+                                                 error_msg,
+                                                 std::move(megler_container),
+                                                 &verify_result);
+''', 'replace'),
+    ('extractedahead', '''  DCHECK(dex_files != nullptr) << "DexFile::OpenFromZip: out-param is nullptr";
+''', '''  MeglerExtractAll(zip_archive, location);  // MEGLER: extractedahead
+''', 'after'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('keptinclude', '''#include "dex/dex_file-inl.h"
+''', '''#include "dex/art_dex_file_loader.h"  // MEGLER: keptinclude
+''', 'before'),
+    ('keptflag', '''// MEGLER: togetherflag -- the DEX files gone over at once whatever the filter (--megler-dex-files-together).
+''', '''// MEGLER: keptflag -- more runs with this one's context, and maybe more to it, follow in this process (--megler-keep-context).
+static bool g_megler_keep_context = false;
+
+''', 'before'),
+    ('keptargument', '''  g_megler_dex_files_together = false;  // MEGLER: togetherargument
+''', '''  g_megler_keep_context = false;  // MEGLER: keptargument
+  argc = std::remove_if(argv, argv + argc, [](const char* argument) {
+    const bool keep = strcmp(argument, "--megler-keep-context") == 0;
+    g_megler_keep_context |= keep;
+    return keep;
+  }) - argv;
+
+''', 'before'),
+    ('keptcontext', '''      if (!class_loader_context_->OpenDexFiles(runtime_->GetInstructionSet(), classpath_dir_)) {
+        // Do not abort if we couldn't open files from the classpath. They might be
+        // apks without dex files and right now are opening flow will fail them.
+        LOG(WARNING) << "Failed to open classpath dex files";
+      }
+''', '''      ArtDexFileLoader::MeglerKeepExtracted(true, thread_count_);  // MEGLER: keptcontext
+      if (!class_loader_context_->OpenDexFiles(runtime_->GetInstructionSet(), classpath_dir_)) {
+        // Do not abort if we couldn't open files from the classpath. They might be
+        // apks without dex files and right now are opening flow will fail them.
+        LOG(WARNING) << "Failed to open classpath dex files";
+      }
+      ArtDexFileLoader::MeglerKeepExtracted(g_megler_keep_context, thread_count_);
+''', 'replace'),
+])
+
+
 write_rules()

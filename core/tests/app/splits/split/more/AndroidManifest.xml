@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The feature split "more" of megler.test.splits, which uses the split "extra". -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.splits" split="more" android:versionCode="1"
+          android:isFeatureSplit="true">
+    <uses-split android:name="extra" />
+    <application android:hasCode="true" />
+</manifest>
