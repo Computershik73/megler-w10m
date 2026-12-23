@@ -1269,10 +1269,12 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_dlopenAnswer(JNIEnv *env, jc
  *     by name; bit 7 libvulkan's, which is said not to be there
  *  1  a bit for each of them in which a function of its own was found
  *  2  an AAudio stream of stereo float at 44.1 kHz fed by its callback: its callbacks, ten waited for at most a second
- *  3  the step of an OpenSL ES float player's open, made as Oboe 1.9 makes it from API 28 on, that failed (0: none)
+ *  3  the step of an OpenSL ES float player's open, made as Oboe 1.9 makes it from API 28 on, that failed (0: none); from
+ *     17 on, of the same player told of its queue's end (SL_PLAYEVENT_HEADATEND), as SoLoud asks to be: once each time
+ *     what was given has been played and nothing followed, not at the end of the first buffer of two
  *  4  that player's callbacks, one buffer of 192 frames given from each, ten waited for at most a second
  */
-static volatile int g_sound_calls;
+static volatile int g_sound_calls, g_sound_played, g_sound_ends;
 static float g_sound_buf[2][192 * 2];
 
 static int32_t sound_aaudio_fill(void *stream, void *user, void *data, int32_t frames)
@@ -1293,6 +1295,19 @@ static void sound_sl_fill(SLAndroidSimpleBufferQueueItf queue, void *context)
     for (i = 0; i < 192 * 2; i++) b[i] = 0.1f;
     (*queue)->Enqueue(queue, b, sizeof(g_sound_buf[0]));
     g_sound_calls++;
+}
+
+/* A buffer played, with nothing given after it; and what was given at an end. */
+static void sound_sl_played(SLAndroidSimpleBufferQueueItf queue, void *context)
+{
+    (void)queue; (void)context;
+    g_sound_played++;
+}
+
+static void sound_sl_end(SLPlayItf play, void *context, SLuint32 event)
+{
+    (void)play; (void)context;
+    if (event & SL_PLAYEVENT_HEADATEND) g_sound_ends++;
 }
 
 /* Callbacks counted from 0 until there are ten or a second has gone. */
@@ -1388,6 +1403,26 @@ static int sound_opensl(void *lib, int *calls)
         g_sound_calls = 0;
         SOUND_STEP(16, (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS);
         if (!step) *calls = sound_wait();
+        (*play)->SetPlayState(play, SL_PLAYSTATE_STOPPED);
+        (*queue)->Clear(queue);
+    }
+    if (!step) {
+        int round, waited;
+        SOUND_STEP(17, (*queue)->RegisterCallback(queue, sound_sl_played, NULL) == SL_RESULT_SUCCESS
+                       && (*play)->RegisterCallback(play, sound_sl_end, NULL) == SL_RESULT_SUCCESS
+                       && (*play)->SetCallbackEventsMask(play, SL_PLAYEVENT_HEADATEND) == SL_RESULT_SUCCESS);
+        usleep(50000);                 /* (a callback of before would refill the queue) */
+        (*queue)->Clear(queue);
+        g_sound_played = g_sound_ends = 0;
+        for (round = 1; !step && round <= 2; round++) {
+            SOUND_STEP(18, (*play)->SetPlayState(play, SL_PLAYSTATE_PAUSED) == SL_RESULT_SUCCESS);
+            SOUND_STEP(19, (*queue)->Enqueue(queue, g_sound_buf[0], sizeof(g_sound_buf[0])) == SL_RESULT_SUCCESS
+                           && (*queue)->Enqueue(queue, g_sound_buf[1], sizeof(g_sound_buf[1])) == SL_RESULT_SUCCESS);
+            SOUND_STEP(20, (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING) == SL_RESULT_SUCCESS);
+            for (waited = 0; waited < 200 && g_sound_ends < round; waited++) usleep(10000);
+            usleep(50000);             /* (and no more of them for the same end) */
+            SOUND_STEP(20 + round, g_sound_played == 2 * round && g_sound_ends == round);
+        }
         (*play)->SetPlayState(play, SL_PLAYSTATE_STOPPED);
         (*queue)->Clear(queue);
     }
