@@ -34,7 +34,6 @@
 
 #include "megler.h"
 
-#include <winrt/Windows.System.UserProfile.h>
 
 #include <cmath>
 
@@ -1046,34 +1045,6 @@ void AppShell::confirm(std::string title, std::string message, std::string confi
 
 namespace {
 
-/// The languages whose splits a bundle's unpacking keeps: English, in which an
-/// app's default strings are as a rule, and the languages the phone's owner
-/// prefers (Windows' list, the first three), by their codes: "en,ru".
-std::string bundleLanguages() {
-    std::string list = "en";
-    int added = 0;
-    try {
-        for (auto const& tag : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
-            std::string code = narrow(tag);
-            const size_t dash = code.find('-');
-            if (dash != std::string::npos) code.resize(dash);
-            for (auto& ch : code) ch = char(tolower((unsigned char)ch));
-            if (code.empty() || ("," + list + ",").find("," + code + ",") != std::string::npos) continue;
-            list += "," + code;
-            if (++added == 3) break;
-        }
-    } catch (const hresult_error&) {
-    }
-    return list;
-}
-
-/// megler_bundle_unpack's progress: from the worker thread, read by the poll.
-void unpackProgress(void* user, uint64_t done, uint64_t total) {
-    auto* progress = static_cast<ImportProgress*>(user);
-    progress->total = total;
-    progress->copied = done;
-}
-
 /// The old way, where the picked file can't be read where it is: a copy into the library by streaming rather than
 /// StorageFile::CopyAsync (on the phone CopyAsync of a large file failed at once with E_FAIL; podium-w10m met it with an
 /// 850 MB IPSW), under a .part name until it is whole. Empty, or why not. Off the UI thread.
@@ -1127,15 +1098,7 @@ struct ApkSource {
 winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::shared_ptr<ImportProgress> progress, ApkSource source,
                                    std::function<void(std::string, std::string)> done) {
     std::string id, error;
-    // What a bundle is unpacked for, asked here on the UI thread: the density a Java app is told the screen has (160 for
-    // each of Windows' view pixels: player/PlayerScreen), and the phone's languages.
-    double scale = 1.0;
-    try {
-        scale = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
-    } catch (const hresult_error&) {
-    }
-    const int density = std::max(120, std::min(640, int(160.0 * (scale > 0 ? scale : 1.0) + 0.5)));
-    const std::string languages = bundleLanguages();
+    const BundleFor what = BundleFor::thisPhone(); // (asked here, on the UI thread)
     const std::wstring shared = appPackage::sharedFolder();
     std::wstring folder; // of the shared folder, where it is written: "received\<token>"
     winrt::apartment_context ui;
@@ -1185,33 +1148,12 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
             progress->unpacking = true;
             progress->copied = 0;
             progress->total = 0;
-            const std::wstring to = place();
-            const std::string apkPath = narrow(to), splitsPath = narrow(Library::splitsDirFor(to));
-            const bool asFolder = source.handed && files::isFolder(bundlePath);
-            shellLog::write(format("import: %s %s for %d dpi, languages %s", asFolder ? "what this phone needs taken out of the folder" : "unpacking",
-                                   name.c_str(), density, languages.c_str()));
-            std::string answer;
-            if (char* json = megler_bundle_unpack(narrow(bundlePath).c_str(), apkPath.c_str(), splitsPath.c_str(), density, languages.c_str(),
-                                                &unpackProgress, progress.get())) {
-                answer = json;
-                megler_free(json);
-            }
+            // (Its progress comes from this worker thread and is read by the poll.)
+            error = Library::unpackBundle(name, bundlePath, place(), what, [&progress](uint64_t done, uint64_t total) {
+                progress->total = total;
+                progress->copied = done;
+            });
             if (picked && !inPlace) files::remove(bundlePath);
-            winrt::Windows::Data::Json::JsonObject o{nullptr};
-            if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"ok")) {
-                error = "the bundle could not be unpacked";
-            } else if (!o.GetNamedBoolean(L"ok", false)) {
-                error = narrow(o.GetNamedString(L"error", L"the bundle could not be unpacked"));
-            } else {
-                const auto count = [&](const wchar_t* key) {
-                    return o.HasKey(key) && o.GetNamedValue(key).ValueType() == winrt::Windows::Data::Json::JsonValueType::Array
-                               ? unsigned(o.GetNamedArray(key).Size())
-                               : 0u;
-                };
-                shellLog::write(format("import: %s %s: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
-                                       asFolder ? "taken as it was written, nothing copied" : "unpacked", count(L"splits"), count(L"leftOut"),
-                                       count(L"expansions")));
-            }
         } else if (error.empty() && !inPlace && folder.empty()) {
             // An app in one APK has no splits: a folder of them left by a bundle of the same name is another app's.
             files::removeTree(Library::splitsDirFor(own));

@@ -297,7 +297,8 @@ from where it is into its base and splits, then installed from them.
 
 **What has to be written is written once** (since 0.1.0.972): a bundle's base and
 splits, an APK an app handed over (`incoming\`, below), one picked that the
-broker gives no handle of, one from `Pictures\Megler\apks`. It goes into a
+broker gives no handle of, one from `Pictures\Megler\apks` (a bundle put
+there is unpacked likewise: `Library::take`). It goes into a
 folder of its own in the shared folder, `received\<token>` (`app.apk`,
 `app.apk.splits`; `sharedApks::receive`), which the library's entry reads
 (`<id>.at` says `shared=received\<token>`: `Library::addFromShared`). When the
@@ -644,7 +645,7 @@ own, nothing else:
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `NEARBY_WIFI_DEVICES` | the device capability `wiFiControl` (the Wi-Fi networks a scan hears, `player/WifiHost.h`): Android gives an app a scan's results only with the location (or Android 13's `NEARBY_WIFI_DEVICES`), and Google Play services in the app finds the phone's location from them -- the app needs no Wi-Fi permission of its own for that (Transit names none). The Wi-Fi's own permissions and the background location alone give no scans |
 | `MODIFY_AUDIO_SETTINGS` | `voipCall`: where a call's sound goes (`player/AudioHost.cpp`). A phone's audio policy service answers `AudioRoutingManager.SetAudioEndpoint` with 0x80070005 to a package without it, the earpiece and the loudspeaker alike; Android lets an app say so (`setMode`, `setSpeakerphoneOn`) only with this permission |
 | `NFC`, `NFC_PREFERRED_PAYMENT_INFO` | the device capability `proximity`: Windows gives the NDEF messages of tags (`ProximityDevice`, `player/NfcHost.cpp`, docs/NFC.md) only to a package with it; the NFC smart card reader and the card emulator came to Mir Pay's package without it on the HP Elite x3 |
-| every package | `picturesLibrary` (Megler's diagnosis folder `Pictures\Megler\diag`, `shell/PicturesDiag.h`; the APKs a PC puts in `Pictures\Megler\apks` over USB, which Megler takes into its library at its start, `library/Library.cpp` takeUsbApks; and an app's own pictures, which Android 10 and later let it save without asking), `codeGeneration`, `packageQuery` (the shell checks the Google Play services package is still installed), `backgroundMediaPlayback` (no permission on Android) |
+| every package | `picturesLibrary` (Megler's diagnosis folder `Pictures\Megler\diag`, `shell/PicturesDiag.h`; the APKs and the bundles of them (`.apks`, `.xapk`, `.apkm`) a PC puts in `Pictures\Megler\apks` over USB, which Megler takes into its library at its start, `library/Library.cpp` takeUsbApks; and an app's own pictures, which Android 10 and later let it save without asking), `codeGeneration`, `packageQuery` (the shell checks the Google Play services package is still installed), `backgroundMediaPlayback` (no permission on Android) |
 | no package of an app's | `documentsLibrary` and `removableStorage`, reached only with file types declared, and an app's package declares none; `packageManagement`, Megler's alone |
 
 A capability Megler's manifest has that this does not know is kept. A report an
@@ -1008,7 +1009,7 @@ had no page of them, Update All and Uninstall none either.
 Since 0.1.0.738 the listing keeps those apps (`separateApps::strayCount`): the
 Library says how many there are, with **Add to Library**, and Settings › Apps'
 Storage has **Rescan the Library**, the flag `ui-rescan-library` the same. A
-rescan takes the APKs in `Pictures\Megler\apks`, lists the packages again, and
+rescan takes the APKs and bundles in `Pictures\Megler\apks`, lists the packages again, and
 gives each such app an entry that reads the APK its package reads, with the
 report and icon the package was made with (`addToLibrary`, `Library::adopt`), as
 Megler's own install leaves one; its id is its Android package's. The next

@@ -210,12 +210,43 @@ extern "C" bool megler_apk_icon_splits(const char* path, const char*, uint8_t** 
     *size = words[1].size();
     return *data != nullptr;
 }
+// The core's unpacking of a bundle, for the tests: a file (one given by its handle is read by it) that begins
+// "BUNDLE <package> <version code>" is that app's, its base and one split written; any other is refused with a sentence, and one
+// that begins "SILENT" is answered by nothing at all. What it was asked for last is kept: "<density> <languages>".
+namespace {
+std::string gUnpackedFor;
+std::function<HANDLE()> gPickedOpen; // the handle of the file the core was last given (megler_file_by_handle)
+}
+extern "C" char* megler_bundle_unpack(const char*, const char* apk, const char* splits, int density, const char* languages,
+                                      void(MEGLER_CB* progress)(void*, uint64_t, uint64_t), void* user) {
+    using namespace megler::app;
+    gUnpackedFor = std::to_string(density) + " " + languages;
+    char text[256] = {};
+    DWORD n = 0;
+    const HANDLE h = gPickedOpen ? gPickedOpen() : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
+        ReadFile(h, text, sizeof(text) - 1, &n, nullptr);
+        CloseHandle(h);
+    }
+    char package[128] = {};
+    int version = 0;
+    if (strncmp(text, "SILENT", 6) == 0) return nullptr;
+    if (sscanf_s(text, "BUNDLE %127s %d", package, unsigned(sizeof(package)), &version) != 2) return _strdup("{\"ok\":false,\"error\":\"it is no bundle\"}");
+    progress(user, 1, 2);
+    files::makeDirectories(widen(splits));
+    files::write(widen(apk), "APK " + std::string(package) + " " + std::to_string(version) + "\n");
+    files::write(widen(splits) + L"\\split_config.ru.apk", "split");
+    progress(user, 2, 2);
+    return _strdup("{\"ok\":true,\"splits\":[{\"name\":\"config.ru\"}],\"leftOut\":[],\"expansions\":[]}");
+}
 // The core's list of the files it is given by handles (shell/PickedFile.cpp): how many there are.
 namespace {
 std::atomic<int> gByHandle{0};
 }
-extern "C" bool megler_file_by_handle(const char*, megler_handle_opener open, void*) {
+extern "C" bool megler_file_by_handle(const char*, megler_handle_opener open, void* user) {
     gByHandle += open ? 1 : -1;
+    gPickedOpen = nullptr;
+    if (open) gPickedOpen = [open, user] { return HANDLE(open(user)); };
     return true;
 }
 extern "C" const char* megler_version(void) { return "tests"; }
@@ -1703,6 +1734,50 @@ void testReceived() {
     }).join();
     check(readEntry("Picked.apk") && readEntry("Picked.apk")->report.versionCode == 6, "and the library has it");
     library.remove("Picked.apk");
+
+    // What a PC put in Pictures\Megler\apks (Library::take): an APK copied, a bundle of APKs unpacked, each then gone from where it
+    // was; a bundle that cannot be unpacked stays there with nothing of it in the shared folder, and what is neither is not touched.
+    std::thread([&] {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        const std::wstring usb = gLocal + L"\\usb";
+        files::makeDirectories(usb);
+        BundleFor what;
+        what.density = 480;
+        what.languages = "en,ru";
+        makeApk(usb + L"\\Plain.apk", "org.example.plain", 7, 300 * 1024, 39);
+        files::write(usb + L"\\Whats App (1).apks", "BUNDLE org.example.whats 8\n");
+        files::write(usb + L"\\Fb.XAPK", "BUNDLE org.example.fb 9\n");
+        files::write(usb + L"\\Half.apkm", "PK half of one");
+        files::write(usb + L"\\None.apks", "SILENT");
+        files::write(usb + L"\\Notes.txt", "APK org.example.notes 1\n");
+        const auto take = [&](const wchar_t* name) {
+            try {
+                return library.take(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(usb + L"\\" + name).get(), what);
+            } catch (const winrt::hresult_error& e) {
+                check(false, "take " + narrow(name) + ": " + narrow(e.message()));
+                return false;
+            }
+        };
+        check(take(L"Plain.apk") && gUnpackedFor.empty(), "take: an APK");
+        check(take(L"Whats App (1).apks") && gUnpackedFor == "480 en,ru", "take: a bundle, unpacked for this phone: " + gUnpackedFor);
+        check(take(L"Fb.XAPK"), "take: a bundle by another extension");
+        const std::string before = listing(all);
+        check(!take(L"Half.apkm") && !take(L"None.apks") && !take(L"Notes.txt") && listing(all) == before &&
+                  writtenLog().find("Half.apkm in Pictures\\Megler\\apks could not be unpacked into the shared folder (it is no bundle): left where it is") != std::string::npos,
+              "take: refused, with nothing of them left in the shared folder: " + listing(all));
+        check(listing(usb) == "Half.apkm, None.apks, Notes.txt", "take: what was taken is gone from there, the rest stays: " + listing(usb));
+        check(gByHandle == 0, "take: each handle given back");
+        files::removeTree(usb);
+    }).join();
+    {
+        const std::optional<ApkEntry> plain = readEntry("Plain.apk"), whats = readEntry("Whats_App__1_.apk"), fb = readEntry("Fb.apk");
+        check(plain && plain->report.versionCode == 7 && plain->splitsDir.empty() && plain->at.rfind("shared=received\\", 0) == 0, "take: the APK's entry");
+        check(whats && whats->report.package == "org.example.whats" && whats->report.versionCode == 8 && files::exists(whats->splitsDir + L"\\split_config.ru.apk") &&
+                  whats->at.rfind("shared=received\\", 0) == 0,
+              "take: the bundle's entry, with its split");
+        check(fb && fb->report.versionCode == 9, "take: the other bundle's");
+    }
+    for (const char* id : {"Plain.apk", "Whats_App__1_.apk", "Fb.apk"}) library.remove(id);
     library.remove("Bundle.apk");
     check(listing(all) == "none", "nothing is left of what came in: " + listing(all));
     files::removeTree(gShared + L"\\apks");

@@ -14,6 +14,8 @@
 
 #include "megler.h"
 
+#include <winrt/Windows.System.UserProfile.h>
+
 #include <algorithm>
 
 namespace megler::app {
@@ -429,7 +431,7 @@ void Library::afterStart() {
         }).detach();
     }
     // APKs a PC put in Pictures\Megler\apks over USB, taken into the library on a thread of its own (takeUsbApks).
-    if (!appPackage::isSingleApp()) std::thread([this] { takeUsbApks(); }).detach();
+    takeUsbApksNow();
     // Each is made on bundledApks's thread; then Megler's other copies of the package's APKs are compared with them (once for
     // each build: bundledApks::checkLater).
     bundledApks::start(std::move(copies), [](const bundledApks::Task& task, bool copied) {
@@ -506,15 +508,16 @@ bool Library::isBundle(const std::string& pickedName) {
  * (written once: its package is made with it there) and read, and then removed from there; installing it is the user's, from its page,
  * as for one picked. The way left where the Device Portal writes a file into Megler's LocalState and cannot give Megler the
  * right to open it: an HP Elite x3's portal answered "Update file access failed" (Access is denied) to every upload on
- * 2026-11-16, and the library said "The file cannot be opened" of each file so written. Plain APKs alone (a bundle is unpacked
- * where it is picked in Megler). Once a start, after the window is shown.
+ * 2026-11-16, and the library said "The file cannot be opened" of each file so written. A bundle of APKs (.apks, .xapk, .apkm) is
+ * unpacked there as one picked is: it was passed over without a word before, WhatsApp's and Facebook's on the HP on 2026-12-23.
+ * Once a start, after the window is shown.
  */
 void Library::takeUsbApksNow() {
     if (appPackage::isSingleApp()) return;
-    std::thread([this] { takeUsbApks(); }).detach();
+    std::thread([this, what = BundleFor::thisPhone()] { takeUsbApks(what); }).detach();
 }
 
-void Library::takeUsbApks() {
+void Library::takeUsbApks(const BundleFor& what) {
     // (One at a time: the start's and a rescan's would take the same files.)
     static std::atomic<bool> taking{false};
     if (taking.exchange(true)) return;
@@ -532,58 +535,121 @@ void Library::takeUsbApks() {
         const auto apksItem = megler ? megler.TryGetItemAsync(L"apks").get() : nullptr;
         const StorageFolder from = apksItem ? apksItem.try_as<StorageFolder>() : nullptr;
         if (!from) return;
-        const StorageFolder to = StorageFolder::GetFolderFromPathAsync(directory_).get();
-        for (auto const& file : from.GetFilesAsync().get()) {
-            const std::string name = narrow(std::wstring(file.Name()));
-            if (name.size() < 5 || _stricmp(name.c_str() + name.size() - 4, ".apk") != 0) continue;
-            const std::string id = idFor(name);
-            const std::wstring target = directory_ + L"\\" + widen(id), part = target + L".usb-part";
-            try {
-                // (Through the broker's handle, written by Megler itself, so that its other packages may read what it wrote; where
-                // there is none, copied by Windows into the library, below.)
-                if (const std::wstring shared = appPackage::sharedFolder(), folder = sharedApks::receive(shared); !folder.empty()) {
-                    std::string error = "no handle of it";
-                    {
-                        const PickedFile there(file, target + L".picked");
-                        if (there.ok()) error = there.copyTo(shared + L"\\" + folder + L"\\app.apk");
-                    }
-                    if (error.empty() && addFromShared(id, folder)) {
-                        file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
-                        shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
-                        continue;
-                    }
-                    files::removeTree(shared + L"\\" + folder);
-                    shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be copied into the shared folder (" + error + "): into the library");
-                }
-                // Copied under a name of its own, and put in the place of a file of that name there only once that one is
-                // gone: a copy that replaced it kept its access rights, and a file the portal wrote there Megler cannot open
-                // (the Elite x3's copies of both APKs read "The file cannot be opened" so, 0.1.0.718).
-                files::remove(part);
-                file.CopyAsync(to, widen(id) + L".usb-part", NameCollisionOption::ReplaceExisting).get();
-                if (files::exists(target) && !files::remove(target)) {
-                    shellLog::write(format("library: %s could not be taken: the file of its name in the library could not be removed (error %lu)",
-                                           name.c_str(), GetLastError()));
-                    files::remove(part);
-                    continue;
-                }
-                if (!files::move(part, target)) {
-                    shellLog::write(format("library: %s could not be taken: its copy could not be named %s (error %lu)", name.c_str(), id.c_str(),
-                                           GetLastError()));
-                    files::remove(part);
-                    continue;
-                }
-                file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
-                shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
-                added(id);
-            } catch (const hresult_error& e) {
-                shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be taken: " + narrow(e.message()));
-            }
-        }
+        for (auto const& file : from.GetFilesAsync().get()) take(file, what);
     } catch (const hresult_error& e) {
         shellLog::write("library: Pictures\\Megler\\apks could not be looked at: " + narrow(e.message()));
     } catch (...) {
         shellLog::write("library: Pictures\\Megler\\apks could not be looked at");
     }
+}
+
+bool Library::take(winrt::Windows::Storage::StorageFile const& file, const BundleFor& what) {
+    using namespace winrt::Windows::Storage;
+    const std::string name = narrow(std::wstring(file.Name()));
+    const bool bundle = isBundle(name);
+    if (!bundle && (name.size() < 5 || _stricmp(name.c_str() + name.size() - 4, ".apk") != 0)) return false;
+    const std::string id = idFor(name);
+    const std::wstring target = directory_ + L"\\" + widen(id), part = target + L".usb-part";
+    try {
+        // (Through the broker's handle, written by Megler itself, so that its other packages may read what it wrote; where
+        // there is none, an APK is copied by Windows into the library, below.)
+        const std::wstring shared = appPackage::sharedFolder(), folder = sharedApks::receive(shared);
+        if (!folder.empty()) {
+            const std::wstring apk = shared + L"\\" + folder + L"\\app.apk";
+            std::string error = "no handle of it";
+            {
+                const PickedFile there(file, target + (bundle ? L".bundle.picked" : L".picked"));
+                if (there.ok()) error = bundle ? unpackBundle(name, there.path(), apk, what) : there.copyTo(apk);
+            }
+            if (error.empty() && addFromShared(id, folder)) {
+                file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+                shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
+                return true;
+            }
+            files::removeTree(shared + L"\\" + folder);
+            if (error.empty()) error = "where it was put could not be written down";
+            shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be " + (bundle ? "unpacked" : "copied") + " into the shared folder (" + error +
+                            (bundle ? "): left where it is" : "): into the library"));
+        }
+        // (A bundle is read again at the next start: one that a PC was still writing is whole then.)
+        if (bundle) return false;
+        // Copied under a name of its own, and put in the place of a file of that name there only once that one is
+        // gone: a copy that replaced it kept its access rights, and a file the portal wrote there Megler cannot open
+        // (the Elite x3's copies of both APKs read "The file cannot be opened" so, 0.1.0.718).
+        files::remove(part);
+        file.CopyAsync(StorageFolder::GetFolderFromPathAsync(directory_).get(), widen(id) + L".usb-part", NameCollisionOption::ReplaceExisting).get();
+        if (files::exists(target) && !files::remove(target)) {
+            shellLog::write(format("library: %s could not be taken: the file of its name in the library could not be removed (error %lu)", name.c_str(),
+                                   GetLastError()));
+            files::remove(part);
+            return false;
+        }
+        if (!files::move(part, target)) {
+            shellLog::write(format("library: %s could not be taken: its copy could not be named %s (error %lu)", name.c_str(), id.c_str(), GetLastError()));
+            files::remove(part);
+            return false;
+        }
+        file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+        shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
+        added(id);
+        return true;
+    } catch (const hresult_error& e) {
+        shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be taken: " + narrow(e.message()));
+    }
+    return false;
+}
+
+BundleFor BundleFor::thisPhone() {
+    BundleFor what;
+    double scale = 1.0;
+    try {
+        scale = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
+    } catch (const hresult_error&) {
+    }
+    what.density = std::max(120, std::min(640, int(160.0 * (scale > 0 ? scale : 1.0) + 0.5)));
+    int added = 0;
+    try {
+        for (auto const& tag : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
+            std::string code = narrow(tag);
+            const size_t dash = code.find('-');
+            if (dash != std::string::npos) code.resize(dash);
+            for (auto& ch : code) ch = char(tolower((unsigned char)ch));
+            if (code.empty() || ("," + what.languages + ",").find("," + code + ",") != std::string::npos) continue;
+            what.languages += "," + code;
+            if (++added == 3) break;
+        }
+    } catch (const hresult_error&) {
+    }
+    return what;
+}
+
+std::string Library::unpackBundle(const std::string& name, const std::wstring& bundle, const std::wstring& apk, const BundleFor& what,
+                                  std::function<void(uint64_t, uint64_t)> progress) {
+    const bool asFolder = files::isFolder(bundle);
+    shellLog::write(format("import: %s %s for %d dpi, languages %s", asFolder ? "what this phone needs taken out of the folder" : "unpacking", name.c_str(),
+                           what.density, what.languages.c_str()));
+    std::string answer;
+    if (char* json = megler_bundle_unpack(
+            narrow(bundle).c_str(), narrow(apk).c_str(), narrow(splitsDirFor(apk)).c_str(), what.density, what.languages.c_str(),
+            [](void* user, uint64_t done, uint64_t total) {
+                auto& tell = *static_cast<std::function<void(uint64_t, uint64_t)>*>(user);
+                if (tell) tell(done, total);
+            },
+            &progress)) {
+        answer = json;
+        megler_free(json);
+    }
+    JsonObject o{nullptr};
+    if (!JsonObject::TryParse(hs(answer), o) || !o || !boolOf(o, L"ok")) {
+        const std::string why = o ? stringOf(o, L"error") : std::string();
+        return why.empty() ? "the bundle could not be unpacked" : why;
+    }
+    const auto count = [&](const wchar_t* key) {
+        return o.HasKey(key) && o.GetNamedValue(key).ValueType() == JsonValueType::Array ? unsigned(o.GetNamedArray(key).Size()) : 0u;
+    };
+    shellLog::write(format("import: %s %s: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
+                           asFolder ? "taken as it was written, nothing copied" : "unpacked", count(L"splits"), count(L"leftOut"), count(L"expansions")));
+    return std::string();
 }
 
 std::string Library::idFor(const std::string& pickedName) {

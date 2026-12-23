@@ -60,6 +60,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -145,6 +146,15 @@ struct ApkEntry {
     bool ownCopy() const { return installedPackage.empty() && (at.empty() || at.rfind("shared=received\\", 0) == 0); }
 };
 
+/// What the splits a bundle's unpacking keeps are chosen for (megler_bundle_unpack).
+struct BundleFor {
+    int density = 320;              // the density a Java app is told the screen has (player/PlayerScreen)
+    std::string languages = "en";   // by their codes: "en,ru"
+    /// This phone's: 160 for each of Windows' view pixels, and English, in which an app's default strings are as a rule, with
+    /// the languages its owner prefers (Windows' list, the first three). On the UI thread, whose view the display is asked of.
+    static BundleFor thisPhone();
+};
+
 class Library {
 public:
     static Library& instance();
@@ -171,6 +181,12 @@ public:
     static std::string idFor(const std::string& pickedName);
     /// Whether a picked file is a bundle of split APKs, by its name.
     static bool isBundle(const std::string& pickedName);
+    /// The bundle `name` at `bundle`, a path the core reads (a picked file's among them), or a folder of its APKs (an installer
+    /// session's), unpacked: its base as `apk`, the splits this phone needs beside it (splitsDirFor), its expansion files where the
+    /// app looks for them. `progress` is told the bytes done and all of them. Empty, or why not, and then nothing of it is left.
+    /// Not on the UI thread.
+    static std::string unpackBundle(const std::string& name, const std::wstring& bundle, const std::wstring& apk, const BundleFor& what,
+                                    std::function<void(uint64_t, uint64_t)> progress = nullptr);
     /// The folder a copy's splits are in, whether or not it is there.
     static std::wstring splitsDirFor(const std::wstring& path) { return path + L".splits"; }
     /// A complete copy now lies at directory()\id: lists it and reads it; once
@@ -220,9 +236,12 @@ public:
     /// the package itself (made before 645) goes with it, and is copied back
     /// here with its splits. Empty, or why not.
     std::string restore(const std::string& id);
-    /// The APKs a PC put in Pictures\Megler\apks taken into the library now, on a
-    /// thread of their own, as at each start (takeUsbApks): the library rescanned.
+    /// The APKs and the bundles of them a PC put in Pictures\Megler\apks taken into the library now, on a thread of their own,
+    /// as at each start (takeUsbApks): the library rescanned. UI thread (BundleFor::thisPhone).
     void takeUsbApksNow();
+    /// One of them: copied into the shared folder's received\ (a bundle unpacked there), read, and then deleted where it was.
+    /// False when it could not be, and then it is still there. Not on the UI thread.
+    bool take(winrt::Windows::Storage::StorageFile const& file, const BundleFor& what);
     /// The APK `id`, waiting to be read, read next: a job that waits for it (Update All's, after a new build has every
     /// APK read again) is not kept waiting behind the whole library.
     void readNext(const std::string& id);
@@ -234,7 +253,7 @@ private:
     /// Under mutex_: the entry at `it` goes, its copy, splits and cache with it.
     void eraseLocked(std::vector<ApkEntry>::iterator it);
     /// APKs a PC put in Pictures\Megler\apks over USB taken into the library (Library.cpp). Off the UI thread.
-    void takeUsbApks();
+    void takeUsbApks(const BundleFor& what);
     void work();
     void analyse(const std::string& id);
     /// Under mutex_: an entry whose APK is an installed package's, from the cache: `marker` is its id.apk.installed, the
