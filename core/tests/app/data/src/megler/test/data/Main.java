@@ -3757,17 +3757,19 @@ public class Main extends Activity {
             long total = fs.getTotalBytes(), free = fs.getAvailableBytes();
             android.app.usage.StorageStatsManager stats = (android.app.usage.StorageStatsManager) getSystemService(Context.STORAGE_STATS_SERVICE);
             long sold = stats.getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT), left = stats.getFreeBytes(android.os.storage.StorageManager.UUID_DEFAULT);
+            long fileTotal = root.getTotalSpace(), usable = root.getUsableSpace(), dataTotal = data.getTotalBytes();
             detail = "total=" + total + " free=" + free + " blocks=" + fs.getBlockCountLong() + "x" + fs.getBlockSizeLong() + " int " + fs.getBlockCount() + "x" + fs.getBlockSize()
-                    + " sold=" + sold + " left=" + left + " file " + root.getTotalSpace() + "/" + root.getUsableSpace();
+                    + " of them " + fs.getAvailableBlocksLong() + ", int " + fs.getAvailableBlocks() + ", free with the reserved " + fs.getFreeBytes()
+                    + " sold=" + sold + " left=" + left + " file " + fileTotal + "/" + usable + " data " + dataTotal;
             /* Sane, and the same whichever way it is asked: the long calls, the old int ones multiplied as longs, java.io.File, the data partition.
                (java.io.File asks the disk again, and what is free moves while other processes write to it: near enough, not the same to the byte.) */
             return total >= (1L << 30) && free > 0 && free <= total && fs.getBlockSizeLong() > 0 && fs.getBlockCountLong() * fs.getBlockSizeLong() == total
                     && (long) fs.getBlockCount() * fs.getBlockSize() == total && fs.getAvailableBlocksLong() * fs.getBlockSizeLong() == free
-                    && (long) fs.getAvailableBlocks() * fs.getBlockSize() == free && fs.getFreeBytes() >= free && root.getTotalSpace() == total
-                    && Math.abs(root.getUsableSpace() - free) < (256L << 20)
-                    && data.getTotalBytes() >= (1L << 30)
+                    && (long) fs.getAvailableBlocks() * fs.getBlockSize() == free && fs.getFreeBytes() >= free && fileTotal == total
+                    && Math.abs(usable - free) < (256L << 20)
+                    && dataTotal >= (1L << 30)
                     /* What the phone is sold as: not less than what is there, less than twice it, and never nothing; and what is left of it. */
-                    && sold >= data.getTotalBytes() && sold < 2 * data.getTotalBytes() + 1000 && left > 0 && left <= sold;
+                    && sold >= dataTotal && sold < 2 * dataTotal + 1000 && left > 0 && left <= sold;
         });
         media(run);
         step("permissions", () -> {
