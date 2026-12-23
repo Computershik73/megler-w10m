@@ -2203,6 +2203,8 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
     return false;
 }
 
+static void fill_standins_to_art(mg_lib *lib);
+
 /*
  * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
  * Megler's ART): ART maps the vdex on its own, read-only and shared, which the layer makes a view of the file -- no memory
@@ -2651,6 +2653,8 @@ stamped:
         goto out;
     }
     vdex_room(lib);
+    /* (An app of the platform's own is compiled with the classes it runs with.) */
+    fill_standins_to_art(lib);
     /* The context the app's class loader gives its base at run time: its shared libraries ahead of it (absolute, as the
        loader names them: android.test.base, Apache's HTTP client), then Megler's framework, its parent's. Without the
        libraries ART took the code for another context's and ran the app's DEX without it (the test app splits). */
@@ -3191,13 +3195,14 @@ void mg_artvm_fill_standins(void) { P.fill_standins = true; }
  * For an app of the platform's own (mg_artvm_fill_standins): ART's class path lookups give the name of one of Megler's
  * generated stand-ins -- an interface with no method, an abstract class with no instance field (core/framework/gen-src) --
  * to Android 9's whole definition in a later file of the class path (platform-framework*.dex), as Megler's own runtime does
- * (mg_dvm_fill_empty_interfaces). libart's MeglerFillStandIns (tools/android9-art/patch-art.py, "fillstandinsfind").
+ * (mg_dvm_fill_empty_interfaces). libart's MeglerFillStandIns (tools/android9-art/patch-art.py, "fillstandinsfind"); `lib`
+ * is libart, or libdex2oat, which needs it, for such an app's compile (compile_app).
  */
-static void fill_standins_to_art(mg_lib *art)
+static void fill_standins_to_art(mg_lib *lib)
 {
     int *fill;
     if (!P.fill_standins) return;
-    fill = (int *)mg_ld_sym(art, "MeglerFillStandIns");
+    fill = (int *)mg_ld_sym_deep(lib, "MeglerFillStandIns", NULL);
     if (fill) {
         *fill = 1;
         mg_info("art: an app of the platform's own: Megler's empty stand-ins of the platform's interfaces and classes give their "

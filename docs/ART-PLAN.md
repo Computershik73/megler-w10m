@@ -728,6 +728,16 @@ of the file", and in procs' other scopes "the view of the file there was"; with 
 rebuilt (tools/android9-art.sh); an odex made before keeps its room until it is compiled again (its stamp is unchanged,
 so an installed app gets the view at its next compile: an update of the app or of the boot image).
 
+**Which classes a running app's ART would refuse (2026-12-23, branch aotfast-1223).** ART verifies a class twice where the
+compile could not settle it: a compile lets an object given as an interface it does not implement pass and marks the
+class, and the running app's verifier refuses the same class whole (`VerifyError`). So a compile that succeeds says
+nothing of it, and Settings' list of apps ended on the HP Elite x3 (docs/JAVA.md). `tools/android9-art-verify.sh` asks
+beforehand: dex2oat with `--megler-verify-as-running` (patches `asrunning...`) judges each class of Megler's framework, of
+Android 9's own under it (`platform`), or of an app over them, as the running app would, in seconds. 967's framework had six
+such classes, of which one is left: Android 9's `RecordingCanvas`, which nothing here reaches. An app of the platform's own
+is now compiled with the class path it runs with, Megler's empty stand-ins giving their names to Android 9's classes
+(`fill_standins_to_art`, before only at its start).
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause

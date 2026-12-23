@@ -1831,6 +1831,75 @@ patch('runtime/class_linker.cc', [
   return ret;
 }''', 'replace'),
 ])
+# And as such an app's code is compiled: its class path gives the names out as at run time (artvm/mg_artvm.c sets it for the
+# compile too; dex2oat's argument --megler-fill-standins is for one run by itself, tools/android9-art-verify.sh). Without,
+# the app's calls through those classes were compiled as calls to nothing known.
+patch('dex2oat/dex2oat.cc', [
+    ('standinsargument', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+''', '''extern "C" int MeglerFillStandIns;  // MEGLER: standinsargument -- libart's (class_linker.cc)
+extern "C" int MeglerVerifyAsRunning;  // And its verifier's (method_verifier.cc).
+
+static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+  argc = std::remove_if(argv, argv + argc, [](const char* argument) {  // No options of the parser's.
+    const bool fill = strcmp(argument, "--megler-fill-standins") == 0;
+    const bool as_running = strcmp(argument, "--megler-verify-as-running") == 0;
+    MeglerFillStandIns |= fill ? 1 : 0;
+    MeglerVerifyAsRunning |= as_running ? 1 : 0;
+    return fill || as_running;
+  }) - argv;
+
+''', 'replace'),
+])
+
+# Which classes a running app's ART would refuse (VerifyError). A compile lets what it cannot settle pass and leaves the
+# class to be verified again as the app runs, where the same complaint refuses it: an object given as an interface it does
+# not implement (Android's own INotificationManager$Stub writing Megler's StatusBarNotification[], which was no
+# Parcelable: Settings' list of apps ended on it). With --megler-verify-as-running dex2oat's verifier says at once what
+# the app's would, each refused class in the log -- to look a framework or an app through (tools/android9-art-verify.sh);
+# what it compiles then is for nothing else.
+patch('runtime/verifier/method_verifier.cc', [
+    ('asrunning', '''std::ostream& MethodVerifier::Fail(VerifyError error) {
+''', '''extern "C" __attribute__((visibility("default"))) int MeglerVerifyAsRunning = 0;  // MEGLER: asrunning
+
+std::ostream& MethodVerifier::Fail(VerifyError error) {
+''', 'replace'),
+    ('asrunningfail', '''      if (Runtime::Current()->IsAotCompiler() || !can_load_classes_) {
+        // If we're optimistically running verification at compile time, turn NO_xxx, ACCESS_xxx,
+''', '''      if ((Runtime::Current()->IsAotCompiler() && MeglerVerifyAsRunning == 0) ||  // MEGLER: asrunningfail
+          !can_load_classes_) {
+        // If we're optimistically running verification at compile time, turn NO_xxx, ACCESS_xxx,
+''', 'replace'),
+    ('asrunningpending', '''    if (Runtime::Current()->IsAotCompiler()) {
+      /* When AOT compiling, check that the last failure is a hard failure */
+''', '''    if (Runtime::Current()->IsAotCompiler() && MeglerVerifyAsRunning == 0) {  // MEGLER: asrunningpending
+      /* When AOT compiling, check that the last failure is a hard failure */
+''', 'replace'),
+])
+patch('runtime/class_linker.cc', [
+    ('asrunningclass', '''verifier::FailureKind ClassLinker::PerformClassVerification(Thread* self,
+                                                            Handle<mirror::Class> klass,
+                                                            verifier::HardFailLogMode log_level,
+                                                            std::string* error_msg) {
+  Runtime* const runtime = Runtime::Current();
+  return verifier::MethodVerifier::VerifyClass(self,
+                                               klass.Get(),
+                                               runtime->GetCompilerCallbacks(),
+                                               runtime->IsAotCompiler(),
+''', '''namespace verifier {
+extern "C" int MeglerVerifyAsRunning;  // MEGLER: asrunningclass
+}  // namespace verifier
+
+verifier::FailureKind ClassLinker::PerformClassVerification(Thread* self,
+                                                            Handle<mirror::Class> klass,
+                                                            verifier::HardFailLogMode log_level,
+                                                            std::string* error_msg) {
+  Runtime* const runtime = Runtime::Current();
+  return verifier::MethodVerifier::VerifyClass(self,
+                                               klass.Get(),
+                                               runtime->GetCompilerCallbacks(),
+                                               runtime->IsAotCompiler() && verifier::MeglerVerifyAsRunning == 0,
+''', 'replace'),
+])
 
 # ------------------------------------------------------------------ compiling an app sooner
 # What dex2oat makes of an app is what it made before, byte for byte (the DEX files and the OAT file): with less work.
