@@ -1831,3 +1831,120 @@ patch('runtime/class_linker.cc', [
   return ret;
 }''', 'replace'),
 ])
+
+# ------------------------------------------------------------------ compiling an app sooner
+# What dex2oat makes of an app is what it made before, byte for byte (the DEX files and the OAT file): with less work.
+#
+# The inliner builds a callee's graph, runs the simple optimizations on it, tries the callee's own calls (each a graph of
+# its own, and so on), and only then looks whether what it made may be inlined: it may not when it has an instruction that
+# needs an environment and the callee is in another DEX file than the caller (the stack maps name a method by the caller's
+# file's index). In an app of many DEX files that is most calls: 21 of the 131 s Telegram took on one core. Such a graph
+# is left as soon as it has an instruction of that kind that stays: after the simple optimizations, or when a call of its
+# own is found not to be inlined.
+patch('compiler/optimizing/inliner.h', [
+    ('inlinedoom', '''  // Run simple optimizations on `callee_graph`.
+  void RunOptimizations(HGraph* callee_graph,
+                        const DexFile::CodeItem* code_item,
+                        const DexCompilationUnit& dex_compilation_unit)
+''', '''  // Run simple optimizations on `callee_graph`. MEGLER: inlinedoom -- false where it is sure by then that the graph is not
+  // inlined: `no_environment` says that it is not with any instruction that needs an environment.
+  bool RunOptimizations(HGraph* callee_graph,
+                        const DexFile::CodeItem* code_item,
+                        const DexCompilationUnit& dex_compilation_unit,
+                        bool no_environment)
+''', 'replace'),
+    ('inlinedoomfields', '''  DISALLOW_COPY_AND_ASSIGN(HInliner);''', '''  // MEGLER: inlinedoomfields -- `graph_` is a callee's, inlined (or one it is inlined in is) only with no instruction that
+  // needs an environment; one was found that stays, so that nothing more of it is worth inlining.
+  bool megler_no_environment_ = false;
+  bool megler_doomed_ = false;
+
+  DISALLOW_COPY_AND_ASSIGN(HInliner);''', 'replace'),
+])
+patch('compiler/optimizing/inliner.cc', [
+    ('inlinedoomrun', '''          // Normal case: try to inline.
+          TryInline(call);
+''', '''          // Normal case: try to inline.
+          if (!TryInline(call) && megler_no_environment_) {  // MEGLER: inlinedoomrun
+            megler_doomed_ = true;  // The call stays, and needs an environment.
+            return;
+          }
+''', 'replace'),
+    ('inlinedoomcall', '''  RunOptimizations(callee_graph, code_item, dex_compilation_unit);
+''', '''  // MEGLER: inlinedoomcall
+  const bool no_environment = megler_no_environment_ ||
+      !CanEncodeInlinedMethodInStackMap(*caller_compilation_unit_.GetDexFile(), resolved_method);
+  if (!RunOptimizations(callee_graph, code_item, dex_compilation_unit, no_environment)) {
+    LOG_FAIL(stats_, MethodCompilationStat::kNotInlinedStackMaps)
+        << "Method " << callee_dex_file.PrettyMethod(method_index)
+        << " could not be inlined because it needs an environment, is in a different dex file"
+        << ", and cannot be encoded in the stack maps.";
+    return false;
+  }
+''', 'replace'),
+    ('inlinedoomcheck', '''void HInliner::RunOptimizations(HGraph* callee_graph,
+                                const DexFile::CodeItem* code_item,
+                                const DexCompilationUnit& dex_compilation_unit) {
+''', '''// MEGLER: inlinedoomcheck
+// Whether `graph`, a callee's after the inliner's simple optimizations and before its own calls are tried, has an
+// instruction that needs an environment and stays: any but a call, which alone inlining replaces, and a call that is not
+// tried (an intrinsic, an unresolved or polymorphic one).
+static bool MeglerHasLastingEnvironment(HGraph* graph) {
+  for (HBasicBlock* block : graph->GetReversePostOrderSkipEntryBlock()) {
+    for (HInstructionIterator it(block->GetInstructions()); !it.Done(); it.Advance()) {
+      HInstruction* current = it.Current();
+      if (!current->NeedsEnvironment()) continue;
+      HInvoke* call = current->AsInvoke();
+      if (call == nullptr || call->GetIntrinsic() != Intrinsics::kNone ||
+          call->IsInvokeUnresolved() || call->IsInvokePolymorphic()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool HInliner::RunOptimizations(HGraph* callee_graph,
+                                const DexFile::CodeItem* code_item,
+                                const DexCompilationUnit& dex_compilation_unit,
+                                bool no_environment) {
+''', 'replace'),
+    ('inlinedoomlook', '''  // Bail early for pathological cases on the environment (for example recursive calls,
+  // or too large environment).
+  if (total_number_of_dex_registers_ >= kMaximumNumberOfCumulatedDexRegisters) {
+    LOG_NOTE() << "Calls in " << callee_graph->GetArtMethod()->PrettyMethod()
+             << " will not be inlined because the outer method has reached"
+             << " its environment budget limit.";
+    return;
+  }
+''', '''  if (no_environment && MeglerHasLastingEnvironment(callee_graph)) {  // MEGLER: inlinedoomlook
+    return false;
+  }
+
+  // Bail early for pathological cases on the environment (for example recursive calls,
+  // or too large environment).
+  if (total_number_of_dex_registers_ >= kMaximumNumberOfCumulatedDexRegisters) {
+    LOG_NOTE() << "Calls in " << callee_graph->GetArtMethod()->PrettyMethod()
+             << " will not be inlined because the outer method has reached"
+             << " its environment budget limit.";
+    return true;
+  }
+''', 'replace'),
+    ('inlinedoomlimit', '''             << " its instruction budget limit. " << number_of_instructions;
+    return;
+  }
+''', '''             << " its instruction budget limit. " << number_of_instructions;
+    return true;  // MEGLER: inlinedoomlimit
+  }
+''', 'replace'),
+    ('inlinedoomend', '''                   this,
+                   depth_ + 1);
+  inliner.Run();
+}
+''', '''                   this,
+                   depth_ + 1);
+  inliner.megler_no_environment_ = no_environment;  // MEGLER: inlinedoomend
+  inliner.Run();
+  return !inliner.megler_doomed_;
+}
+''', 'replace'),
+])
