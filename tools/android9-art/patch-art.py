@@ -4801,6 +4801,38 @@ static std::string g_megler_verified_before;
 ])
 
 
+# Where nothing but the verification is done (the filters verify and quicken) dex2oat goes over an app's DEX files one by
+# one, each with a class loader that has that file alone, to have the classes of one file in memory at a time. So a class
+# that extends or names one of another file is not verified: of Google Play services' 192,662 classes in 15 files 56,237
+# were left for the running app to verify, against 817 -- and the framework's classes were loaded and linked 15 times.
+# Told to (--megler-dex-files-together, by the phone's memory: core/src/artvm/mg_aot.c) it goes over all at once, as it does
+# where it compiles: 658 G instructions instead of 1478, 422 MB at most instead of 396.
+patch('dex2oat/dex2oat.cc', [
+    ('togetherflag', '''class Dex2Oat FINAL {
+''', '''// MEGLER: togetherflag -- the DEX files gone over at once whatever the filter (--megler-dex-files-together).
+static bool g_megler_dex_files_together = false;
+
+''', 'before'),
+    ('togetherasked', '''    return !IsImage() &&
+        !update_input_vdex_ &&
+        dex_files_.size() > 1 &&
+''', '''    return !IsImage() &&
+        !g_megler_dex_files_together &&  // MEGLER: togetherasked
+        !update_input_vdex_ &&
+        dex_files_.size() > 1 &&
+''', 'replace'),
+    ('togetherargument', '''  g_megler_verified_before.clear();  // MEGLER: beforeargument -- one run may follow another in a process.
+''', '''  g_megler_dex_files_together = false;  // MEGLER: togetherargument
+  argc = std::remove_if(argv, argv + argc, [](const char* argument) {
+    const bool together = strcmp(argument, "--megler-dex-files-together") == 0;
+    g_megler_dex_files_together |= together;
+    return together;
+  }) - argv;
+
+''', 'before'),
+])
+
+
 def write_verifier_rules():
     '''The id of the verifier's rules: its sources as they are built, their line ends aside.'''
     h = hashlib.sha256()

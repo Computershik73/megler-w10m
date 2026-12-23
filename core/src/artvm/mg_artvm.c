@@ -2259,6 +2259,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
     argv[argc++] = threads_arg;
+    if (plan->together) argv[argc++] = (char *)"--megler-dex-files-together";
     /* (The code it compiles kept in the swap file's view to the end, not in its memory: mg_aot.c, mg_aot_plan_for.) */
     if (swap_arg) argv[argc++] = swap_arg;
     if (swap_arg && plan->swap_always) {
@@ -2739,6 +2740,7 @@ stamped:
                 level == MG_AOT_LIGHT ? ", light (quickened only): " : "", level == MG_AOT_LIGHT ? level_why : "");
         /* dex2oat's threads, heap and swap file by the phone's memory (mg_aot.c, mg_aot_plan_for). */
         mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        if (level != MG_AOT_FULL) plan.together = false; /* (light: with little memory) */
         mg_info("art: dex2oat by %s", plan_said);
         /*
          * (The swap file for an app of 20 MB of DEX or more, as installd's dex2oat takes it, said by Megler: dex2oat's own

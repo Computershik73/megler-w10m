@@ -5085,15 +5085,15 @@ static void test_aot_plan(void)
     /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
        phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
     mg_aot_plan_for(3277 * mb, 4, &p);
-    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 8, &p);
-    CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak);
+    CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 6, &p);
     CHECK(p.threads == 6);
     mg_aot_plan_for(6000 * mb, 12, &p);
     CHECK(p.threads == 8);
     mg_aot_plan_for(2560 * mb - 1, 8, &p);
-    CHECK(p.threads == 4);
+    CHECK(p.threads == 4 && !p.together);
     mg_aot_plan_for(1925 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
     mg_aot_plan_for(927 * mb, 4, &p);
@@ -5105,7 +5105,7 @@ static void test_aot_plan(void)
     mg_aot_plan_for(1536 * mb + 1, 4, &p);
     CHECK(!p.weak && p.threads == 4);
     mg_aot_plan_for(0, 4, &p);
-    CHECK(!p.weak && p.threads == 4 && p.heap_start_mb == 64);
+    CHECK(!p.weak && p.threads == 4 && p.heap_start_mb == 64 && !p.together);
     mg_aot_plan_for(927 * mb, 1, &p);
     CHECK(p.threads == 1);
     mg_aot_plan_for(3277 * mb, 2, &p);

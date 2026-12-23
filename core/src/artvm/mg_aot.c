@@ -18,7 +18,7 @@
 
 /*
  * dex2oat as Android's installd runs it -- -Xms64m -Xmx512m (dalvik.vm.dex2oat-Xms, -Xmx), as many threads as there are
- * cores, here at most 4 but on a phone of MG_AOT_ALL_CORES_MB or more, and a swap file for the code it compiles (installd
+ * cores, here at most 4 but on a phone of MG_AOT_ROOMY_PHONE_MB or more, and a swap file for the code it compiles (installd
  * gives one always, kDefaultProvideSwapFile) -- but with 2 threads on a weak phone (MG_AOT_WEAK_PHONE_MB or less). Four of a
  * Lumia 950's six cores and of a 950 XL's eight were all a compile had there. Measured under qemu (Megler's own count of the
  * compile process's memory, the census's lines; 0.1.0.953 and this branch):
@@ -38,13 +38,19 @@
  * the process's commit: Telegram's compile at most 276 MB before (its DEX a copy, no swap file, ART's spaces committed
  * whole), 159 after. dex2oat takes it for 2 DEX files and 20 MB of DEX or more (UseSwap), as on Android, said so by
  * compile_app (artvm/mg_artvm.c, SWAP_DEX).
+ * An app's DEX files that are only verified -- Google Play services' for every app, a very large app's without a profile --
+ * dex2oat goes over one by one, so that the classes of one are in memory at a time; but the classes that name another
+ * file's are then left for the running app to verify, more than a quarter of Google Play services'. Where there is room it
+ * goes over all at once: under half the work, and 26 MB more at most (tools/android9-art/patch-art.py, togetherasked).
  */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out)
 {
-    const u32 all = physical >= ((u64)MG_AOT_ALL_CORES_MB << 20) ? 8 : 4;
+    const bool roomy = physical >= ((u64)MG_AOT_ROOMY_PHONE_MB << 20);
+    const u32 all = roomy ? 8 : 4;
     const u32 most = !cores ? 4 : cores < all ? cores : all;
     memset(out, 0, sizeof(*out));
     out->physical = physical;
+    out->together = roomy;
     out->weak = physical && physical <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
     out->threads = out->weak && most > 2 ? 2 : most;
     out->heap_start_mb = 64;

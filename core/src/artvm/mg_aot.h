@@ -17,14 +17,15 @@ extern "C" {
 /*
  * What dex2oat is given (mg_aot_plan_for): its threads (-j), its heap's start and most (-Xms, -Xmx, MB), and a swap file for
  * the code it compiles (--swap-fd), which it takes for an app of 2 DEX files and 20 MB of DEX or more, or for any where
- * `swap_always` (the flag art-aot-swap-always: a test app's small compile tries it). `weak`: a phone of WEAK_PHONE_MB or
- * less. `physical`: the memory it went by, bytes (0: not known); `said`: where that came from ("the phone's", "the flag
+ * `swap_always` (the flag art-aot-swap-always: a test app's small compile tries it); and where the DEX is only verified,
+ * its files `together` rather than one by one (--megler-dex-files-together). `weak`: a phone of WEAK_PHONE_MB or less. `physical`: the memory it went by, bytes (0: not known); `said`: where that came from ("the phone's", "the flag
  * art-aot-memory-<MB>'s").
  */
 typedef struct mg_aot_plan {
     u32 threads;
     u32 heap_start_mb, heap_max_mb;
     bool swap, swap_always;
+    bool together;
     bool weak;
     u64 physical;
     const char *said;
@@ -32,9 +33,10 @@ typedef struct mg_aot_plan {
 
 /* A weak phone: 1.5 GB or less, as Windows counts it (the Lumia 650's 1 GB is 927 MB; the Lumia 930's 2 GB, 1.88 GB). */
 #define MG_AOT_WEAK_PHONE_MB 1536u
-/* A phone with room for a thread on each of its cores, up to 8, where one of less has 4 at most: 2.5 GB or more (the Lumia
-   950's six cores and 950 XL's eight, 3 GB each, 2.86 as Windows counts them). */
-#define MG_AOT_ALL_CORES_MB 2560u
+/* A phone with room: for a thread on each of its cores, up to 8, where one of less has 4 at most, and for all classes of an
+   app at once where they are only verified. 2.5 GB or more (the Lumia 950's six cores and 950 XL's eight, 3 GB each, 2.86
+   as Windows counts them). */
+#define MG_AOT_ROOMY_PHONE_MB 2560u
 
 /* The plan for a phone of `physical` bytes (0: not known, as a phone of more) with `cores` processors (0: not known). */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
