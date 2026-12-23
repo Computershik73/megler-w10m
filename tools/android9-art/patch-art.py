@@ -4955,3 +4955,72 @@ static std::string g_megler_compiled_before;
 
 ''', 'before'),
 ])
+
+# What tells the classes of two fields apart in the analysis of loads and stores: the fields themselves. Android goes by the
+# number of the declaring class in its DEX file, which two classes of two DEX files may share, and which for a class of the
+# framework is another one with each class added to the framework: the code of a method that reads fields of both went by it.
+patch('compiler/optimizing/nodes.h', [
+    ('whichfield', '''  uint16_t GetDeclaringClassDefIndex() const { return declaring_class_def_index_;}
+''', '''  // MEGLER: whichfield -- not the class's number, which another DEX file has as well: no two fields share a place.
+  intptr_t GetDeclaringClassDefIndex() const { return reinterpret_cast<intptr_t>(field_); }
+''', 'replace'),
+])
+patch('compiler/optimizing/load_store_analysis.h', [
+    ('whichforarrays', '''  static constexpr int16_t kDeclaringClassDefIndexForArrays = -1;
+''', '''  static constexpr intptr_t kDeclaringClassDefIndexForArrays = -1;  // MEGLER: whichforarrays
+''', 'replace'),
+    ('whichmade', '''               int16_t declaring_class_def_index)
+''', '''               intptr_t declaring_class_def_index)  // MEGLER: whichmade
+''', 'replace'),
+    ('whichgot', '''  int16_t GetDeclaringClassDefIndex() const {
+''', '''  intptr_t GetDeclaringClassDefIndex() const {  // MEGLER: whichgot
+''', 'replace'),
+    ('whichkept', '''  const int16_t declaring_class_def_index_;
+''', '''  const intptr_t declaring_class_def_index_;  // MEGLER: whichkept
+''', 'replace'),
+    ('whichfound', '''                               int16_t declaring_class_def_index) const {
+''', '''                               intptr_t declaring_class_def_index) const {  // MEGLER: whichfound
+''', 'replace'),
+    ('whichcreated', '''                                        int16_t declaring_class_def_index) {
+''', '''                                        intptr_t declaring_class_def_index) {  // MEGLER: whichcreated
+''', 'replace'),
+    ('whichvisited', '''    const uint16_t declaring_class_def_index = field_info.GetDeclaringClassDefIndex();
+''', '''    const intptr_t declaring_class_def_index = field_info.GetDeclaringClassDefIndex();  // MEGLER: whichvisited
+''', 'replace'),
+])
+patch('compiler/optimizing/load_store_elimination.cc', [
+    ('whichread', '''                        int16_t declaring_class_def_index) {
+''', '''                        intptr_t declaring_class_def_index) {  // MEGLER: whichread
+''', 'replace'),
+    ('whichwritten', '''                        int16_t declaring_class_def_index,
+''', '''                        intptr_t declaring_class_def_index,  // MEGLER: whichwritten
+''', 'replace'),
+    ('whichinstanceget', '''  void VisitInstanceFieldGet(HInstanceFieldGet* instruction) OVERRIDE {
+    HInstruction* obj = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    int16_t declaring_class_def_index''', '''  void VisitInstanceFieldGet(HInstanceFieldGet* instruction) OVERRIDE {  // MEGLER: whichinstanceget
+    HInstruction* obj = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    intptr_t declaring_class_def_index''', 'replace'),
+    ('whichinstanceset', '''  void VisitInstanceFieldSet(HInstanceFieldSet* instruction) OVERRIDE {
+    HInstruction* obj = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    int16_t declaring_class_def_index''', '''  void VisitInstanceFieldSet(HInstanceFieldSet* instruction) OVERRIDE {  // MEGLER: whichinstanceset
+    HInstruction* obj = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    intptr_t declaring_class_def_index''', 'replace'),
+    ('whichstaticget', '''  void VisitStaticFieldGet(HStaticFieldGet* instruction) OVERRIDE {
+    HInstruction* cls = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    int16_t declaring_class_def_index''', '''  void VisitStaticFieldGet(HStaticFieldGet* instruction) OVERRIDE {  // MEGLER: whichstaticget
+    HInstruction* cls = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    intptr_t declaring_class_def_index''', 'replace'),
+    ('whichstaticset', '''  void VisitStaticFieldSet(HStaticFieldSet* instruction) OVERRIDE {
+    HInstruction* cls = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    int16_t declaring_class_def_index''', '''  void VisitStaticFieldSet(HStaticFieldSet* instruction) OVERRIDE {  // MEGLER: whichstaticset
+    HInstruction* cls = instruction->InputAt(0);
+    size_t offset = instruction->GetFieldInfo().GetFieldOffset().SizeValue();
+    intptr_t declaring_class_def_index''', 'replace'),
+])
