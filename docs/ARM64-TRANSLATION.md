@@ -28,7 +28,7 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 
 The guest uses its own virtual addresses and import thunks to call host functions. The translator checks buffer bounds and permissions before forwarding calls. Worker stacks occupy a separate address range from the guest heap. The current configuration limits total mapped guest memory to 640 MiB, individual heap blocks to 128 MiB, and guest worker contexts to 192. Worker stacks count toward the same memory limit. The scheduler shares execution time between guest threads and exposes suspended thread registers to Java's garbage collector.
 
-The graphics bridge forwards supported EGL and OpenGL ES operations to x64 ANGLE and delivers pixels to the player. Java drawing uses the Windows renderer, with Direct2D and DirectWrite exercised by the text tests. Tests also exercised touch, focus, pause, resize, text entry, Backspace, and `System.exit`. The graphics bridge covers a subset of OpenGL ES operations. The translated network bridge uses Meglerâ€™s Winsock backend for sockets, DNS and interface queries. DNS lookups run off the guest scheduler. The Windows player supplies its network profile at launch. Translated apps verified name resolution, TCP transfer and shutdown, and an HTTPS GET using the Android TLS stack on the Windows desktop.
+The graphics bridge forwards supported EGL and OpenGL ES operations to x64 ANGLE and delivers pixels to the player. Java drawing uses the Windows renderer, with Direct2D and DirectWrite exercised by the text tests. Tests also exercised touch, focus, pause, resize, text entry, Backspace, and `System.exit`. The graphics bridge covers a subset of OpenGL ES operations. The translated network bridge uses Megler’s Winsock backend for sockets, DNS and interface queries. DNS lookups run off the guest scheduler. The Windows player supplies its network profile at launch. Translated apps verified name resolution, TCP transfer and shutdown, and an HTTPS GET using the Android TLS stack on the Windows desktop.
 
 ## Building and packaging
 
@@ -44,7 +44,7 @@ See [the translation probe README](../tools/arm64-translation/README.md) for the
 
 - The local ARM64 suite passed all 11 tests, covering CPU execution, memory access and page protection, ELF loading, core initialization, NativeActivity, ANGLE, audio, and player events.
 - Java tests confirmed a round trip from Java through ARM64 JNI and back, text rendering, keyboard input, and exit through `System.exit(0)`.
-- OpenTTD 14.1.rev128 executed `JNI_OnLoad` and `SDL_main` in ARM64. In the interactive Windows x64 test, the menu opened, touch input activated **New Game**, the game generated a 256Ã—256 map, and the zoom control responded during gameplay. Frame-rate samples after entering the map were about 6â€“8 FPS at 960Ã—540.
+- OpenTTD 14.1.rev128 executed `JNI_OnLoad` and `SDL_main` in ARM64. In the interactive Windows x64 test, the menu opened, touch input activated **New Game**, the game generated a 256×256 map, and the zoom control responded during gameplay. Frame-rate samples after entering the map were about 6–8 FPS at 960×540.
 - Caching guest memory region lookups reduced the median from 273 ms to 89 ms in an isolated benchmark of 20 million accesses. OpenTTD startup still took more than a minute in the measured runs.
 - A texture upload failure after releasing the current EGL context was reproduced and fixed. The isolated graphics test passed with the fix. Stopping OpenTTD through the probe still exceeded the shutdown deadline.
 

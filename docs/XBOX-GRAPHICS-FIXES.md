@@ -26,20 +26,20 @@ The Windows harness can exercise the Xbox-specific branches with the EGL stand-i
 
 ## Regression results on Windows
 
-The test executable used the Xbox graphics branches with `MG_TEST_XBOX_GRAPHICS=1`. The machine reported AMD Radeon Graphics for the compositor. These runs used the workspace's existing x64 ANGLE binaries. Logs are in `build/tests-win-xbox` and can be opened locally using the paths below.
+The test executable used the Xbox graphics branches with `MG_TEST_XBOX_GRAPHICS=1`. The machine reported AMD Radeon Graphics for the compositor. These runs used the workspace's existing x64 ANGLE binaries. The logs were kept on that machine; `MEGLER_TESTS_XBOX_GRAPHICS=1 tools/build-tests.sh win` makes the same runs.
 
 | Test | Checks | Failures | Coverage |
 |---|---:|---:|---|
-| [EGL with the stand-in provider](../build/tests-win-xbox/video-regression-final-egl.log) | 587 | 0 | EGL rendering and readback, ANGLE device-removal assertions and simulated Mesa device loss |
-| [Window](../build/tests-win-xbox/video-regression-final-window.log) | 35 | 0 | Swap chain and device recovery on the PC without a XAML panel |
-| [Direct2D compositor](../build/tests-win-xbox/video-regression-final-gfx.log) | 1,659 | 0 | GPU rendering, simulated device loss, recovery and software fallback |
-| [Media Foundation and DXVA](../build/tests-win-xbox/video-regression-final-codec.log) | 173 | 0 | Software decoding, hardware H.264 output and readback, and decoding after simulated device loss |
-| [ANGLE at the PC's feature level](../build/tests-win-xbox/video-regression-final-angle.log) | 256 | 0 | OpenGL ES rendering, shared pbuffers and surface composition with the local ANGLE DLLs |
-| [Missing Mesa DLLs](../build/tests-win-xbox/video-regression-final-mesa-missing.log) | 261 | 0 | Fallback to ANGLE and rendering after fallback |
-| [ANGLE with 9_3 requested](../build/tests-win-xbox/video-regression-final-angle-9_3.log) | 185 | 2 | The actual D3D feature level was 11_0. The 9_3 renderer and RGB565 pbuffer checks failed. |
+| EGL with the stand-in provider | 587 | 0 | EGL rendering and readback, ANGLE device-removal assertions and simulated Mesa device loss |
+| Window | 35 | 0 | Swap chain and device recovery on the PC without a XAML panel |
+| Direct2D compositor | 1,659 | 0 | GPU rendering, simulated device loss, recovery and software fallback |
+| Media Foundation and DXVA | 173 | 0 | Software decoding, hardware H.264 output and readback, and decoding after simulated device loss |
+| ANGLE at the PC's feature level | 256 | 0 | OpenGL ES rendering, shared pbuffers and surface composition with the local ANGLE DLLs |
+| Missing Mesa DLLs | 261 | 0 | Fallback to ANGLE and rendering after fallback |
+| ANGLE with 9_3 requested | 185 | 2 | The actual D3D feature level was 11_0. The 9_3 renderer and RGB565 pbuffer checks failed. |
 
-The [9_3 baseline](../build/tests-win-xbox/video-regression-baseline-angle-9_3.log) reproduced both failures with the same DLLs, machine and build profile. For this comparison, the ANGLE tests, EGL implementation, Java GL bridge and compositor were rebuilt from `c24e94e8` and linked with the same remaining test objects. The run used a separate scratch directory and did not compare saved images across feature levels.
+The 9_3 baseline reproduced both failures with the same DLLs, machine and build profile. For this comparison, the ANGLE tests, EGL implementation, Java GL bridge and compositor were rebuilt from `c24e94e8` and linked with the same remaining test objects. The run used a separate scratch directory and did not compare saved images across feature levels.
 
-The [initial missing-Mesa test](../build/tests-win-xbox/video-regression-angle-mesa-missing.log) and the [baseline test](../build/tests-win-xbox/video-regression-baseline-mesa-missing.log) both reached ANGLE but failed because the test's log capture only recognized older wording. The test now accepts both messages and still checks the fallback reason and the active backend. The production fallback code was unchanged. [mg_angle_windows.c](../core/tests/mg_angle_windows.c)
+The initial missing-Mesa test and the baseline test both reached ANGLE but failed because the test's log capture only recognized older wording. The test now accepts both messages and still checks the fallback reason and the active backend. The production fallback code was unchanged. [mg_angle_windows.c](../core/tests/mg_angle_windows.c)
 
 The runs found no new failure in the covered paths. They do not establish behavior on an Xbox during a real app switch or after a driver reset. Real Mesa D3D12 rendering on the console, the system compositor, and the reported persistent glitches and reboots still need hardware verification.
