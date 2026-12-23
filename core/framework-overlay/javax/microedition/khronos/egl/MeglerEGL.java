@@ -15,6 +15,10 @@
 //    phone has some. An app that asks for samples and is given no configuration often draws nothing at all: Telegram's first
 //    page (its EGL_SAMPLES at least 2) was without its picture. A surface made with one is of one sample underneath, as the
 //    window of native code's that asks for more is (core/src/ndk/mg_egl.c, surface_configs).
+//  - A frame of a surface on a TextureView's texture stays on the graphics processor (EGLNative.swapTexture): the view draws it
+//    from there, as it does the frames of native code's windows, where every one was read back and drawn again from memory.
+//    It is read back still for a texture the app samples itself, and where the shell keeps no frames. Such a surface follows
+//    the texture's default buffer size, which a TextureView keeps at its own, and its swaps are paced as a window's are.
 //  - eglSwapBuffers of no surface, or of one that was destroyed, is EGL_BAD_SURFACE, as on Android (it said true).
 //  - What the core refuses says why (EGLNative.error): EGL_CONTEXT_LOST for a context lost with the device under it, at
 //    eglSwapBuffers and eglMakeCurrent, as Android's EGL after a reset of the graphics processor; EGL_BAD_ALLOC for a
@@ -35,7 +39,7 @@ final class MeglerEGL implements EGL11 {
     }
     static final class Surface extends EGLSurface {
         long handle; int w, h; android.view.SurfaceView view; boolean render;
-        android.graphics.SurfaceTexture texture;           /* a TextureView's: each swap reads the frame back into it */
+        android.graphics.SurfaceTexture texture;           /* the frames are this texture's (a TextureView's): swapTexture */
         java.nio.ByteBuffer pixels; android.graphics.Bitmap frame;
     }
     static final class Context extends EGLContext {
@@ -211,7 +215,7 @@ final class MeglerEGL implements EGL11 {
         return ok;
     }
     public boolean eglSwapBuffers(EGLDisplay d, EGLSurface s) {
-        if (s instanceof Surface && ((Surface) s).texture != null && ((Surface) s).handle != 0) return readBack((Surface) s);
+        if (s instanceof Surface && ((Surface) s).texture != null && ((Surface) s).handle != 0) return swapTexture((Surface) s);
         if (!(s instanceof Surface) || ((Surface) s).handle == 0) return err(EGL_BAD_SURFACE);
         Surface su = (Surface) s;
         if (su.render) return true;
@@ -256,6 +260,22 @@ final class MeglerEGL implements EGL11 {
     public boolean eglWaitNative(int engine, Object bindTarget) { return true; }
     public boolean eglCopyBuffers(EGLDisplay d, EGLSurface s, Object target) { return true; }
     public EGLSurface eglCreatePixmapSurface(EGLDisplay d, EGLConfig c, Object pixmap, int[] attribs) { return EGL_NO_SURFACE; }
+    /*
+     * A frame for a texture: the shell's picture of the texture's id where a view shows it (SurfaceTexture.meglerGpuId), else
+     * read back into it. Then the surface made again where the texture's buffers are to be of another size, as a window
+     * surface's is where its view changed (eglSwapBuffers): the frame just drawn is shown at the size it was drawn at.
+     */
+    private static boolean swapTexture(Surface su) {
+        int id = su.texture.meglerGpuId();
+        if (id != 0 && megler.EGLNative.swapTexture(su.handle, id)) su.texture.meglerGpuFrame(id, su.w, su.h);
+        else { readBack(su); megler.EGLNative.pace(su.handle); }
+        Object[] cur = sCurrent.get();
+        long ch = cur != null && cur[1] == su && cur[0] instanceof Context ? ((Context) cur[0]).handle : 0;
+        int[] size = su.texture.meglerSize();
+        if (ch != 0 && size[0] > 0 && size[1] > 0 && (size[0] != su.w || size[1] != su.h)
+                && megler.EGLNative.resizeSurface(su.handle, ch, size[0], size[1])) { su.w = size[0]; su.h = size[1]; }
+        return true;
+    }
     /* a TextureView's frame: read back while its context is current, flipped (GL rows run bottom-up), and posted to the texture */
     private static boolean readBack(Surface su) {
         int w = su.w, h = su.h;

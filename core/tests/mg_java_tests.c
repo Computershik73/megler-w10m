@@ -628,13 +628,39 @@ static bool angle_read_shared(void *share_handle, int width, int height, u8 *rgb
     return ok;
 }
 
+/* With AT.lock held: a frame kept as the picture of `id`, its rows bottom first as OpenGL's; false where there is no room for one more. */
+static bool texture_keep(int id, int width, int height, const u8 *rgba)
+{
+    int slot = -1, i, r;
+    for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
+        if (AT.kept[i].id == id) slot = i;
+    for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
+        if (!AT.kept[i].id) slot = i;
+    if (slot < 0) return false;
+    if (AT.kept[slot].w != width || AT.kept[slot].h != height || !AT.kept[slot].bgra) {
+        free(AT.kept[slot].bgra);
+        AT.kept[slot].bgra = (u32 *)malloc((size_t)width * (size_t)height * 4);
+    }
+    AT.kept[slot].id = id;
+    AT.kept[slot].w = width;
+    AT.kept[slot].h = height;
+    AT.kept[slot].version++;
+    /* OpenGL's rows are bottom first; kept top first, as B, G, R, A. */
+    for (r = 0; r < height && AT.kept[slot].bgra; r++) {
+        const u8 *s = rgba + (size_t)(height - 1 - r) * (size_t)width * 4;
+        u32 *d = AT.kept[slot].bgra + (size_t)r * (size_t)width;
+        for (i = 0; i < width; i++, s += 4) d[i] = (u32)s[3] << 24 | (u32)s[0] << 16 | (u32)s[1] << 8 | s[2];
+    }
+    return true;
+}
+
 static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle, int width, int height)
 {
     typedef int (*fn_error)(void);
     fn_error egl_error = (fn_error)mg_egl_host("eglGetError");
     u8 *rgba;
     bool ok = false;
-    int slot = -1, i, r;
+    int i;
     (void)user;
     if (!share_handle) {
         mg_lock_acquire(&AT.lock);
@@ -649,35 +675,32 @@ static MEGLER_CB bool angle_texture_frame(void *user, int id, void *share_handle
     if (id <= 0 || width <= 0 || height <= 0 || !egl_error) return false;
     rgba = (u8 *)malloc((size_t)width * (size_t)height * 4);
     mg_lock_acquire(&AT.lock);
-    ok = rgba && angle_read_shared(share_handle, width, height, rgba);
-    if (ok) {
-        for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
-            if (AT.kept[i].id == id) slot = i;
-        for (i = 0; i < (int)MG_COUNT(AT.kept) && slot < 0; i++)
-            if (!AT.kept[i].id) slot = i;
-        if (slot >= 0) {
-            if (AT.kept[slot].w != width || AT.kept[slot].h != height || !AT.kept[slot].bgra) {
-                free(AT.kept[slot].bgra);
-                AT.kept[slot].bgra = (u32 *)malloc((size_t)width * (size_t)height * 4);
-            }
-            AT.kept[slot].id = id;
-            AT.kept[slot].w = width;
-            AT.kept[slot].h = height;
-            AT.kept[slot].version++;
-            /* OpenGL's rows are bottom first; kept top first, as B, G, R, A. */
-            for (r = 0; r < height && AT.kept[slot].bgra; r++) {
-                const u8 *s = rgba + (size_t)(height - 1 - r) * (size_t)width * 4;
-                u32 *d = AT.kept[slot].bgra + (size_t)r * (size_t)width;
-                for (i = 0; i < width; i++, s += 4) d[i] = (u32)s[3] << 24 | (u32)s[0] << 16 | (u32)s[1] << 8 | s[2];
-            }
-        }
-        ok = slot >= 0;
-    }
+    ok = rgba && angle_read_shared(share_handle, width, height, rgba) && texture_keep(id, width, height, rgba);
     mg_lock_release(&AT.lock);
     free(rgba);
     if (ok) mg_atomic_add(&AT.frames, 1);
     else if (mg_atomic_add(&AT.refused, 1) < 3)
         say("  (a picture by its shared handle could not be taken: EGL error 0x%x)", (unsigned)egl_error());
+    return ok;
+}
+
+/* megler_gfx_host.texture_frame with the stand-in: the surface behind the handle kept, under its keyed mutex (gl_frame). */
+static MEGLER_CB bool standin_texture_frame(void *user, int id, void *share_handle, int width, int height)
+{
+    const u8 *rgba;
+    int w, h;
+    bool ok;
+    if (!share_handle) return angle_texture_frame(user, id, NULL, 0, 0);
+    if (id <= 0 || !mg_gl_standin_shared(share_handle, &rgba, &w, &h) || w != width || h != height) return false;
+    if (!mg_gl_standin_keyed(share_handle, true)) {
+        mg_atomic_add(&GL.unlocked, 1);
+        return false;
+    }
+    mg_lock_acquire(&AT.lock);
+    ok = texture_keep(id, w, h, rgba);
+    mg_lock_release(&AT.lock);
+    mg_gl_standin_keyed(share_handle, false);
+    if (ok) mg_atomic_add(&AT.frames, 1);
     return ok;
 }
 
@@ -960,6 +983,7 @@ static bool g_crash_app;
 static bool g_microg_app;
 /* The camera app: it alone has cameras (the stand-in), so that the others still see a phone without one. */
 static bool g_camera_app;
+static bool g_gl_app;
 /*
  * The WebView app is given fonts of Windows' own (megler_run_config.host_fonts), as the shell gives an app those it
  * finds: the files of the Windows these tests run on, or beside (WSL has its disk at /mnt/c), by the names Windows 10
@@ -2213,6 +2237,10 @@ static bool start(const char *apk, const char *android_root)
     /* With ANGLE itself (MG_JAVA_ANGLE), pictures kept on the graphics processor, as a phone's shell keeps them. */
     if (AT.on) {
         cfg.gfx.texture_frame = angle_texture_frame;
+        cfg.gfx.draw_texture = angle_draw_texture;
+    } else if (g_gl_app && !GL.refuse) {
+        /* And in `gl`, with the stand-in; its second run's shell keeps none. */
+        cfg.gfx.texture_frame = standin_texture_frame;
         cfg.gfx.draw_texture = angle_draw_texture;
     }
     if (getenv("MG_GFX_RECORD") && *getenv("MG_GFX_RECORD")) g_recording = mg_gfx_record_wrap(&cfg.gfx, getenv("MG_GFX_RECORD"));
@@ -7333,6 +7361,9 @@ static int run_gl(void)
     CHECK(wait_line("I/GlTest: texture configs=1 samples=4/1 unasked=0/0", 0, 60) >= 0);
     line = wait_line("I/GlTest: texture round 1 made=true swapped=true size=48x32 then 48x32 error=12288", 0, 60);
     CHECK(line >= 0);
+    /* Its frames stay on the graphics processor where the shell keeps such pictures, as native code's do; else each is read back. */
+    if (GL.refuse) CHECK(AT.frames == 0 && AT.drawn == 0);
+    else CHECK(AT.frames >= 2 && find_line("java: the OpenGL ES frames Java draws for a TextureView stay on the graphics processor", 0) >= 0);
     settle();
     write_picture("gl-1");
     /*
@@ -7361,8 +7392,10 @@ static int run_gl(void)
     CHECK(pixel(gl[0] + 4, gl[1] + 4) == 0x0080FF);
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] * 7 / 12) == 0xFFFF00);
     CHECK(pixel(label[0] + 2, label[1] + 2) == 0xFF00FF);
-    /* (The TextureView is 64 wide by now, its right edge where it was, and drawn again.) */
-    CHECK(wait_line("I/GlTest: texture round 2 made=true swapped=true size=", 0, 60) >= 0);
+    /* (The TextureView is 64 wide by now, its right edge where it was, and drawn again: the texture's buffers are of that size
+       from then on, and so is the surface after the swap that found it so, as on Android.) */
+    CHECK(wait_line("I/GlTest: texture round 2 made=true swapped=true size=48x32 then 64x32 error=12288", 0, 60) >= 0);
+    if (!GL.refuse) CHECK(AT.frames >= 4 && AT.drawn > 0);
     CHECK(pixel(tex[0] + tex[2] - 60, tex[1] + 4) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
     /* Paused: no frames. Resumed: the context made again (it was not to be kept), onSurfaceCreated and onSurfaceChanged again, a frame. */
     megler_set_paused(true);
@@ -9116,6 +9149,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (g_any_app && getenv("MG_JAVA_SPLITS")) g_splits_dir = mg_strdup(getenv("MG_JAVA_SPLITS"));
     g_crash_app = !strcmp(which, "crash");
     g_camera_app = !strcmp(which, "camera");
+    g_gl_app = !strcmp(which, "gl");
     g_webview_app = !strcmp(which, "webview");
     g_bluetooth_app = !strcmp(which, "bluetooth");
     g_nfc_app = !strcmp(which, "nfc");

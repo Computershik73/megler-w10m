@@ -781,7 +781,10 @@ EGL14 pbuffer on a thread of the app's own.
   the first configuration of two samples a pixel or more, as Telegram asks
   for its first page's picture (there was none, and the page was without it);
   one that asks for no samples is still given one without first. Frames of
-  orange over violet, the right way up, and again once the view is wider.
+  orange over violet, the right way up, and again once the view is wider, its
+  surface as wide from the swap that found it so. They stay on the graphics
+  processor, the shell's picture of the texture; in the readback run, whose
+  shell keeps no pictures, each is read back.
 - The picture: the frame under the hole, the triangle the right way up, the
   label over the frame, the bottom view green (`build/java-pictures/gl-1.bmp`).
 - `getHolder().setFixedSize` to half the view's size: a new surface,
@@ -3796,15 +3799,20 @@ surface when it likes. Nothing of this waits for the main thread.
 **A `SurfaceTexture`'s `Surface`** (a `TextureView`'s, or one an app made on a
 texture of its own) has a window of the texture: its size the texture's default
 buffer size (a `TextureView` sets it to its own), `RGBA_8888`, valid until the
-texture is released. Its frames go to the texture through the framework's way
-in for a native producer's frame (`SurfaceTexture.meglerPostRgba`), as `MeglerEGL`'s
-read-back for a `TextureView` goes in through the texture's canvas: an EGL
-surface on it is a pbuffer on no view, whose frame is read back at each swap as
-R, G, B, A and handed over the right way up; a software buffer is handed over as R, G, B, A (565 and RGBX
-turned to it, opaque). The `TextureView` draws the texture's front buffer
-scaled to its size. Read back from the graphics processor at each frame and
-drawn again by the shell, this is the slow way, as it is for Java's EGL on a
-`TextureView`.
+texture is released. An EGL surface on it is a pbuffer on no view. Where a
+`TextureView` shows the texture, each frame swapped stays on the graphics
+processor: the shell copies it as its picture of the texture's id
+(`SurfaceTexture.meglerGpuId`, `megler_gfx_host.texture_frame`), and the view
+draws that picture (`Canvas.meglerDrawTexture`). So it is for native code's
+surfaces (`mg_java_gl_window_swap`) and for those of Java's EGL
+(`MeglerEGL.swapTexture`), whose size follows the texture's default buffer size
+from one swap to the next. A texture the app samples itself, and a shell that
+keeps no such pictures, gets the frame read back as R, G, B, A and handed over the
+right way up, native code's through the framework's way in for a native
+producer's frame (`SurfaceTexture.meglerPostRgba`), Java's through the texture's
+canvas: the slow way. A software buffer is handed over as R, G, B, A (565 and
+RGBX turned to it, opaque). The `TextureView` draws the texture's front buffer
+scaled to its size.
 
 **A `SurfaceTexture` consumed with OpenGL ES** (made with a texture's name, or
 `attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
@@ -9852,7 +9860,8 @@ on a looper thread of its own and takes it back with `next()`.
   OpenGL ES version is what a context can be made of here (3.0, or 2.0 at
   Direct3D's feature level 9_3), not 3.2.
 - `megler/EGLNative.java.members`: `createWindowSurface`, `place`, `forget`,
-  `glesVersion` (core/src/drivers/mg_java_gl.c).
+  `glesVersion`, `resizeSurface`, `error`, and for a `TextureView`'s frames
+  `swapTexture` and `pace` (core/src/drivers/mg_java_gl.c).
 - `android/os/Build.java` and `SystemProperties.java` (one fault, two files):
   the processor is 32-bit ARM's -- `CPU_ABI` armeabi-v7a, `CPU_ABI2`
   armeabi, `SUPPORTED_ABIS` and `SUPPORTED_32_BIT_ABIS` both, no 64-bit one,
