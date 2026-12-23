@@ -2888,7 +2888,13 @@ static MG_HOSTCB const char *map_whose(const void *base, size_t size)
  * the frame meter (Native.frameMark) 6% of Yandex Maps' main thread (package 530). Said every ten seconds by the sampler's
  * thread (hot_main), and once at the run's end.
  */
-static void meter_census(void)
+typedef struct addr_reading {
+    bool valid;
+    u64 at;
+    u32 free_mb, largest, reserved, committed;
+} addr_reading;
+
+static void meter_census(const addr_reading *addr_cached)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
@@ -2969,7 +2975,17 @@ static void meter_census(void)
         {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
-            if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
+            bool have_addr = false;
+            if (addr_cached && addr_cached->valid && mg_time_monotonic_ns() - addr_cached->at < 3000000000ull) {
+                free_mb = addr_cached->free_mb;
+                largest = addr_cached->largest;
+                reserved = addr_cached->reserved;
+                committed = addr_cached->committed;
+                have_addr = true;
+            } else {
+                have_addr = mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+            }
+            if (have_addr) {
                 u32 reserves = 0;
                 const u32 held = mg_host_reserve_held(&reserves);
                 snprintf(mem + used, sizeof(mem) - used, "; addresses %u MB free (the largest stretch %u), %u reserved, %u committed", (unsigned)free_mb,
@@ -3263,7 +3279,7 @@ static void meter_line(const char *what, const meter_window *w, u64 now)
             (unsigned)((live_bytes + bitmap_bytes) >> 20), (unsigned)(live_bytes >> 20), (unsigned)((s.object_bytes - w->object_bytes) >> 20),
             (double)elapsed / 1e9, (unsigned)(bitmap_bytes >> 20), (unsigned)(list_bytes >> 10), (unsigned)nodes, redrawn);
     /* The memory's lines, at the end of the run here; meanwhile the sampler's thread says them (hot_main), off the main thread. */
-    if (what[0]) meter_census();
+    if (what[0]) meter_census(NULL);
 }
 
 /*
@@ -3727,10 +3743,12 @@ static bool java_runs(void);
 static struct {
     int told;                  /* the level last told, 0 none */
     bool short_seen;           /* the last look found memory short: look again in two seconds */
+    bool addr_short;           /* the last address-space walk found fewer than 512 MB free: walk again in two seconds */
+    addr_reading addr;         /* the last address-space walk (reused between 10 s walks when only commit is short, and by meter_census) */
     u64 low_at;                /* when onLowMemory was last told */
     u32 refused;               /* mg_mmap_refused at the last look */
     volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
-} P = { 0, false, 0, 0, -1, -1, -1, -1 };
+} P = { 0, false, false, { false, 0, 0, 0, 0, 0 }, 0, 0, -1, -1, -1, -1 };
 
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
 {
@@ -3767,7 +3785,7 @@ static bool memory_look_soon(void) { return P.short_seen || mg_mmap_refused() !=
 static void memory_look(u64 now)
 {
     u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
-    bool addresses = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed), recovered = false, low = false;
+    bool addresses = false, recovered = false, low = false;
     u64 used = mg_mem_usage(), limit = mg_mem_limit();
     int level;
     bool no_room = false;
@@ -3776,17 +3794,42 @@ static void memory_look(u64 now)
         free_mb = (u32)P.test_free;
         largest = P.test_largest >= 0 ? (u32)P.test_largest : free_mb;
         addresses = true;
+    } else if (sizeof(void *) == 4) {
+        /*
+         * Walking the 2 GB address space with VirtualQuery costs ~100 ms of kernel CPU on a 1 GB phone (Lumia 830). An app
+         * that sits above 70% of its 390 MB commit limit keeps P.short_seen set even with >1 GB of address space free: keep
+         * checking the commit limit every 2 s, and walk the address space again every 2 s only while addresses themselves are
+         * short (<512 MB free) or a mapping was refused; otherwise once every 10 s.
+         */
+        const bool walk = !P.addr.valid || P.addr_short || refused != P.refused || now - P.addr.at >= 10000000000ull;
+        if (walk) {
+            addresses = mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+            /*
+             * The reserves of addresses (mg_host.h): given only to an allocation that found no room, never because the
+             * addresses run low -- one given back so went to whatever came next (Mesa's 4 MB blocks took the 64 MB in two
+             * seconds on 0.1.0.840) -- and taken again here once a free stretch three times one's size is there again. They
+             * are not counted as free.
+             */
+            if (addresses && mg_host_reserve_refill()) addresses = mg_host_address_space(&free_mb, &largest, &reserved, &committed);
+            P.addr.valid = addresses;
+            P.addr.at = now;
+            P.addr.free_mb = free_mb;
+            P.addr.largest = largest;
+            P.addr.reserved = reserved;
+            P.addr.committed = committed;
+            P.addr_short = addresses && (free_mb < 512 || (free_mb < 384 && largest < 24));
+        } else {
+            addresses = P.addr.valid;
+            free_mb = P.addr.free_mb;
+            largest = P.addr.largest;
+            reserved = P.addr.reserved;
+            committed = P.addr.committed;
+        }
     }
     if (P.test_limit >= 0) {
         used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
         limit = (u64)(u32)P.test_limit << 20;
     }
-    /*
-     * The reserves of addresses (mg_host.h): given only to an allocation that found no room, never because the addresses run
-     * low -- one given back so went to whatever came next (Mesa's 4 MB blocks took the 64 MB in two seconds on 0.1.0.840) --
-     * and taken again here once a free stretch three times one's size is there again. They are not counted as free.
-     */
-    if (addresses && P.test_free < 0 && mg_host_reserve_refill()) mg_host_address_space(&free_mb, &largest, &reserved, &committed);
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
@@ -3846,13 +3889,16 @@ static MG_HOSTCB void hot_main(void *arg)
     /*
      * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
      * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
-     * every 100 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
+     * every 500 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
      */
     const bool art = mg_artvm_routed();
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
     P.short_seen = false;
+    P.addr_short = false;
+    P.addr.valid = false;
+    P.addr.at = 0;
     P.low_at = 0;
     P.refused = mg_mmap_refused();
     /* (The address map, where an allocation finds no room, names owners as the memory lines do.) */
@@ -3865,10 +3911,11 @@ static MG_HOSTCB void hot_main(void *arg)
          * Every 5 ms; every 20 while the sample before found the main thread idle in its looper's wait for a message, each
          * such sample then counting four (`weight`): 200 wakes a second of an app on the screen with nothing to do were 50
          * of the process's -- each one a switch of a core, for nothing. A main thread that leaves its idle wait is sampled
-         * within 20 ms, every 5 from then on.
+         * within 20 ms, every 5 from then on. Under ART, whose sampler takes the samples (above), twice a second, for the
+         * memory's look and the ten seconds' lines alone.
          */
-        const u32 weight = idle_before ? 4 : 1;
-        mg_sleep_ns(art ? 100000000ull : idle_before ? 20000000ull : 5000000ull);
+        const u32 weight = art ? 100 : idle_before ? 4 : 1;
+        mg_sleep_ns(art ? 500000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
@@ -3967,7 +4014,7 @@ static MG_HOSTCB void hot_main(void *arg)
             slot = -1;
             mg_dvm_thread_starts_say();
             mg_dvm_made_say();
-            meter_census();
+            meter_census(&P.addr);
             /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */
             mg_dvm_jit_cache_tick();
             memset(g_hot, 0, sizeof(g_hot));
@@ -3990,7 +4037,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     if (seconds % (memory_look_soon() ? 2u : 10u) == 0) memory_look(mg_time_monotonic_ns());
                     if (seconds % 60 == 0) {
                         mg_dvm_made_say();
-                        meter_census();
+                        meter_census(&P.addr);
                     }
                 }
                 if (mg_run_over()) return;
