@@ -4073,3 +4073,60 @@ patch('dex2oat/dex2oat.cc', [
 
 ''', 'before'),
 ])
+
+# How far a compile is, for who waits for it (the core's mg_aot_progress, Megler's list of apps): a number in thousandths
+# that libdex2oat.so lets out, counted as the stages go over the app's classes, each stage a share of the whole by what it
+# takes.
+patch('compiler/driver/compiler_driver.cc', [
+    ('progressstages', '''// MEGLER: onewalkhelper -- ''', '''// MEGLER: progressstages -- how far this dex2oat is, in thousandths, and until where the stage under way goes.
+extern "C" __attribute__((visibility("default"))) volatile uint32_t gMeglerDex2oatProgress;
+volatile uint32_t gMeglerDex2oatProgress = 0u;
+static uint32_t g_megler_progress_until = 0u;
+
+enum MeglerStage { kMeglerResolves, kMeglerVerifies, kMeglerInitializes, kMeglerCompiles, kMeglerQuickens };
+
+static void MeglerProgressStage(CompilerDriver* driver, MeglerStage stage) {
+  // Where each stage ends: of an app compiled whole, by its profile, and only verified or quickened.
+  static constexpr uint32_t kEnds[3][5] = {
+      { 30u, 140u, 150u, 960u, 970u },
+      { 60u, 400u, 420u, 930u, 940u },
+      { 100u, 780u, 800u, 850u, 950u },
+  };
+  const CompilerFilter::Filter filter = driver->GetCompilerOptions().GetCompilerFilter();
+  const size_t kind = !CompilerFilter::IsAotCompilationEnabled(filter)
+      ? 2u : CompilerFilter::DependsOnProfile(filter) ? 1u : 0u;
+  g_megler_progress_until = kEnds[kind][stage];
+}
+
+''', 'before'),
+    ('progresscount', '''  all.ForAllLambda(0u, count, [&ends, &fn](size_t index) {
+    const size_t file = std::upper_bound(ends.begin(), ends.end(), index) - ends.begin();
+    fn(file, index - (file == 0u ? 0u : ends[file - 1u]));
+  }, thread_count);
+''', '''  const uint32_t from = gMeglerDex2oatProgress;  // MEGLER: progresscount
+  const uint32_t share = std::max(g_megler_progress_until, from) - from;
+  Atomic<size_t> gone_over(0u);
+  all.ForAllLambda(0u, count, [&](size_t index) {
+    const size_t file = std::upper_bound(ends.begin(), ends.end(), index) - ends.begin();
+    fn(file, index - (file == 0u ? 0u : ends[file - 1u]));
+    const size_t gone = gone_over.FetchAndAddRelaxed(1u) + 1u;
+    if (gone % 32u == 0u) {
+      gMeglerDex2oatProgress = from + static_cast<uint32_t>(static_cast<uint64_t>(share) * gone / count);
+    }
+  }, thread_count);
+  gMeglerDex2oatProgress = from + share;
+''', 'replace'),
+    ('progressresolve', '''  MeglerVisitAllClasses<ResolveClassFieldsAndMethodsVisitor>(
+''', '''  MeglerProgressStage(driver, kMeglerResolves);  // MEGLER: progressresolve
+''', 'before'),
+    ('progressverify', '''  MeglerVisitAllClasses<VerifyClassVisitor>(
+''', '''  MeglerProgressStage(driver, kMeglerVerifies);  // MEGLER: progressverify
+''', 'before'),
+    ('progressinitialize', '''  MeglerVisitAllClasses<InitializeClassVisitor>(
+''', '''  MeglerProgressStage(driver, kMeglerInitializes);  // MEGLER: progressinitialize
+''', 'before'),
+    ('progresscompile', '''  std::deque<Atomic<size_t>> left;  // MEGLER: onewalkcompile
+''', '''  // MEGLER: progresscompile
+  MeglerProgressStage(driver, strcmp(timing_name, "Compile Dex File Dex2Dex") == 0 ? kMeglerQuickens : kMeglerCompiles);
+''', 'before'),
+])
