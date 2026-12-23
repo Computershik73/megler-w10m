@@ -1819,6 +1819,58 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
     return synthetic(g, size);
 }
 
+/*
+ * The folders that hold what synthetic() makes up, by their normalized paths, with the mode Linux has for each and what
+ * opendir lists in it: the names, with "/" after a folder's and "@" after a link's (NULL: listed by code of its own there).
+ */
+static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
+    { "/proc", NULL, 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ maps smaps stat statm status", 0555 },
+    { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
+    { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
+    { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
+    { "/sys/devices/system/cpu", NULL, 0755 },
+};
+
+/*
+ * The mode of such a folder, 0 for any other path; its names in *names, where that is not NULL. A thread's folder and that
+ * of another of the app's processes are there while those are, a processor's for each there is.
+ *
+ * Code looks for a file's folder before it opens the file: the FileStream of C# (Mono's, IL2CPP's) asks Directory.Exists of
+ * it, a stat. That said of /proc and /proc/self that they were not there, though opendir listed /proc, and so no .NET code
+ * could read /proc/meminfo or /proc/self/status: "Exception getting used memory from status file: Could not find a part of
+ * the path "/proc/self/status"" was Subway Surfers', which then did not look at its memory again.
+ */
+static unsigned synthetic_dir(const char *g, const char **names)
+{
+    char with[96], comm[16], state;
+    const char *rest = NULL;
+    int i, ppid, tracer;
+    if (names) *names = NULL;
+    if ((strncmp(g, "/proc", 5) || (g[5] && g[5] != '/')) && (strncmp(g, "/sys", 4) || (g[4] && g[4] != '/'))) return 0;
+    for (i = 0; i < (int)MG_COUNT(k_made_dirs); i++)
+        if (!strcmp(g, k_made_dirs[i].dir)) {
+            if (names) *names = k_made_dirs[i].names;
+            return k_made_dirs[i].mode;
+        }
+    if (!strncmp(g, "/proc/self/task/", 16)) {
+        task_list *l = process_tasks();
+        const bool there = task_of(l, g, &rest) >= 0 && !*rest;
+        free(l);
+        return there ? 0555 : 0;
+    }
+    if (!strncmp(g, "/proc/", 6) && g[6] >= '1' && g[6] <= '9') {
+        for (rest = g + 6; *rest >= '0' && *rest <= '9'; rest++) {}
+        if (*rest || !mg_proc_describe(atoi(g + 6), &state, &ppid, &tracer, comm, sizeof(comm))) return 0;
+        if (names) *names = "auxv cmdline maps smaps stat statm status";
+        return 0555;
+    }
+    if (strlen(g) + 2 > sizeof(with)) return 0;
+    snprintf(with, sizeof(with), "%s/", g);
+    rest = cpu_file(with, &i);
+    return rest && i < mg_cpu_count() && (!*rest || !strcmp(rest, "cpufreq/") || !strcmp(rest, "topology/")) ? 0755 : 0;
+}
+
 /* ----------------------------------------------------- open descriptions */
 
 enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY,
@@ -2650,6 +2702,14 @@ static int g_open(const char *path, int flags, int mode)
         if (mf != 1 || acc) {
             obj_destroy(o);
             mg_set_errno(mf == 1 ? GE_ISDIR : mf == 2 ? GE_PERM : GE_NOENT);
+            return -1;
+        }
+        o->type = OBJ_DIRFD;
+    } else if (synthetic_dir(g, NULL)) {
+        /* A folder of what is made up: opened to be listed (getdents64) and for the paths in it (openat), never to be written. */
+        if (acc || (flags & G_O_CREAT)) {
+            obj_destroy(o);
+            mg_set_errno(GE_ISDIR);
             return -1;
         }
         o->type = OBJ_DIRFD;
@@ -4370,6 +4430,7 @@ static int g_stat_path_do(const char *path, g_stat *out)
     mg_stat st;
     int err = 0, mf;
     size_t n = 0;
+    unsigned made;
     char *text;
     if (!path || !*path) {
         mg_set_errno(GE_NOENT);
@@ -4391,6 +4452,12 @@ static int g_stat_path_do(const char *path, g_stat *out)
         }
         mg_set_errno(mf == 2 ? GE_PERM : GE_NOENT);
         return -1;
+    }
+    /* The other folders of what is made up. */
+    if ((made = synthetic_dir(g, NULL)) != 0) {
+        fill_special(out, G_S_IFDIR | made, 0, g);
+        free(g);
+        return 0;
     }
     if (!strncmp(g, "/dev/", 5) && (!strcmp(g, "/dev/null") || !strcmp(g, "/dev/zero") || !strcmp(g, "/dev/urandom") || !strcmp(g, "/dev/random"))) {
         fill_special(out, G_S_IFCHR | 0666, 0, g);
@@ -4476,6 +4543,11 @@ static int g_lstat_path(const char *path, g_stat *out)
         fill_special(out, G_S_IFLNK | 0777, 0, "/proc/self/exe");
         return 0;
     }
+    /* /proc/self and /proc/thread-self themselves: links to the process's folder by its number, and the thread's in it. */
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+        fill_special(out, G_S_IFLNK | 0777, 0, path);
+        return 0;
+    }
     if (fd >= 0) {
         /* (a descriptor's link, of a descriptor that is open: Linux's are lrwx------, 64 bytes) */
         gobj *o = fd_get(fd);
@@ -4505,6 +4577,7 @@ static int g_lstat_path(const char *path, g_stat *out)
 static int g_fstat(int fd, g_stat *out)
 {
     mg_stat st;
+    unsigned made;
     int r = 0;
     WITH_FD(fd, o, -1)
     switch (o->type) {
@@ -4520,7 +4593,10 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
-    case OBJ_DIRFD: fill_special(out, G_S_IFDIR | (map_files_what(o->path, NULL) == 1 ? 0500 : 0771), 4096, o->path); break;
+    case OBJ_DIRFD:
+        made = synthetic_dir(o->path, NULL);
+        fill_special(out, G_S_IFDIR | (made ? made : 0771), made ? 0 : 4096, o->path);
+        break;
     case OBJ_PIPE_R: case OBJ_PIPE_W: fill_special(out, G_S_IFIFO | 0600, 0, "pipe"); break;
     case OBJ_FIFO:
         /* (A named pipe's: its node's inode number, as stat of the name says it while the name is there.) */
@@ -4584,7 +4660,7 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
            is not, so the mode bits alone would call them writable; fs_write_denied is what keeps access(W_OK) in step with
            open and the rest -- EROFS for /system, EACCES for the APK. */
         int denied = fs_write_denied(g);
-        bool no = denied || in_read_only(g) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
+        bool no = denied || in_read_only(g) || synthetic_dir(g, NULL) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
         free(g);
         if (no) {
             mg_set_errno(denied ? denied : GE_ACCES);
@@ -4993,6 +5069,18 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         memcpy(buf, exe, len);
         return (gssize)len;
     }
+    /* /proc/self: the process's number, as getpid says it; /proc/thread-self: the thread's folder in the process's. */
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+        const i32 pid = process_of_scope(mg_ld_scope());
+        char to[48];
+        size_t len;
+        if (path[6] == 's') snprintf(to, sizeof(to), "%d", (int)pid);
+        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_self()->tid);
+        len = strlen(to);
+        if (len > n) len = n;
+        memcpy(buf, to, len);
+        return (gssize)len;
+    }
     /* A mapping's link in /proc/self/map_files: the file mapped there. */
     if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
     mg_set_errno(GE_INVAL);
@@ -5365,6 +5453,7 @@ static void map_files_dir_add(const char *name, void *user)
 static g_dir *g_opendir_listed(const char *path)
 {
     char *g, *h;
+    const char *names;
     g_dir *d;
     int err = 0, k;
     size_t glen, i;
@@ -5458,6 +5547,24 @@ static g_dir *g_opendir_listed(const char *path)
         d->types[d->count - 1] = 10;
         dir_add("sys", true, d);
         for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);
+        free(g);
+        return d;
+    }
+    /* The other folders of what is made up, by their names (k_made_dirs). */
+    if (synthetic_dir(g, &names) && names) {
+        d = (g_dir *)mg_alloc(sizeof(*d));
+        d->fd = -1;
+        dir_add(".", true, d);
+        dir_add("..", true, d);
+        while (*names) {
+            char name[24];
+            size_t len = strcspn(names, " ");
+            const char mark = names[len - 1];
+            snprintf(name, sizeof(name), "%.*s", (int)(mark == '/' || mark == '@' ? len - 1 : len), names);
+            dir_add(name, mark == '/', d);
+            if (mark == '@') d->types[d->count - 1] = 10;            /* DT_LNK */
+            names += names[len] ? len + 1 : len;
+        }
         free(g);
         return d;
     }

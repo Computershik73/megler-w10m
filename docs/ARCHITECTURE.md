@@ -2806,6 +2806,13 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   (a link for each descriptor open now); `status` and `stat` say the
   process's real number of threads. AppGuard (Ark ReCode's protection) lists
   both (`t_proc_tasks`);
+- the folders all of these lie in -- `/proc`, `/proc/self`, `/proc/sys`,
+  `/sys/devices/system/cpu` and each processor's -- by `stat`, `access` and
+  `open` as well as by `opendir` (`synthetic_dir`, `t_proc_folders`). C#'s
+  `FileStream`, Mono's and IL2CPP's, asks for a file's folder before it opens
+  the file: while `stat` said there was none, no .NET code could read
+  `/proc/self/status` or `/proc/meminfo` (Subway Surfers looked for its memory
+  there). `/proc/self` is a link to the process's number, as on Linux;
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes

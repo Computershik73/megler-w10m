@@ -5760,6 +5760,82 @@ int t_proc_dir(void)
 }
 
 /*
+ * The folders that hold the files made up under /proc and /sys, as stat, open and access say them, not opendir alone: the
+ * FileStream of C# asks stat for a file's folder before it opens the file, and found neither /proc nor /proc/self (Subway
+ * Surfers: "Could not find a part of the path "/proc/self/status""). /proc/self is a link to the process's own number, as
+ * on Linux. 1, or the negated step that failed.
+ */
+int openat(int, const char *, int, ...);
+int access(const char *, int);
+int t_proc_folders(void)
+{
+    static const char *const there[] = { "/proc", "/proc/", "/proc/self", "/proc/thread-self", "/proc/self/task", "/proc/sys/kernel/random",
+                                         "/sys", "/sys/devices/system", "/sys/devices/system/cpu", "/sys/devices/system/cpu/cpu0",
+                                         "/sys/devices/system/cpu/cpu0/cpufreq", "/sys/devices/system/cpu/cpu0/topology/" };
+    static const char *const not_there[] = { "/proc/999999", "/proc/selfie", "/proc/self/no_such", "/proc/self/task/999999", "/proc/sys/no_such",
+                                             "/sys/no_such", "/sys/devices/system/cpu/cpu9999", "/sys/devices/system/cpu/cpu0/no_such" };
+    unsigned st[ST_WORDS];
+    char own[40], link[40], path[80], text[16];
+    int i, fd, file, status = 0, task = 0, exe = 0, got;
+    long n;
+    void *d;
+    t_dirent *e;
+    for (i = 0; i < (int)(sizeof(there) / sizeof(there[0])); i++)
+        if (stat(there[i], st) != 0 || (st[ST_MODE] & 0170000) != 0040000 || (st[ST_MODE] & 0555) != 0555) return -(100 + i);
+    for (i = 0; i < (int)(sizeof(not_there) / sizeof(not_there[0])); i++) {
+        *__errno() = 0;
+        if (stat(not_there[i], st) != -1 || *__errno() != 2) return -(200 + i);          /* ENOENT */
+    }
+    /* A process's files are files still, and its descriptors' folder is its own alone. */
+    if (stat("/proc/self/status", st) != 0 || (st[ST_MODE] & 0170000) != 0100000) return -1;
+    if (stat("/proc/self/fd", st) != 0 || st[ST_MODE] != (0040000 | 0500)) return -2;
+    /* The links, and what they lead to by its number. */
+    if (lstat("/proc/self", st) != 0 || (st[ST_MODE] & 0170000) != 0120000) return -3;
+    n = readlink("/proc/self", link, sizeof(link) - 1);
+    snprintf(own, sizeof(own), "%d", getpid());
+    if (n != (long)strlen(own) || memcmp(link, own, (size_t)n)) return -4;
+    n = readlink("/proc/thread-self", link, sizeof(link) - 1);
+    snprintf(own, sizeof(own), "%d/task/%d", getpid(), gettid());
+    if (n != (long)strlen(own) || memcmp(link, own, (size_t)n)) return -5;
+    snprintf(path, sizeof(path), "/proc/%s", own);
+    if (lstat(path, st) != 0 || (st[ST_MODE] & 0170000) != 0040000) return -6;
+    /* Read and entered by the app, written by nobody. */
+    if (access("/proc/self", 4 | 1) != 0) return -7;
+    *__errno() = 0;
+    if (access("/proc/self", 2) != -1 || *__errno() != 13) return -8;                   /* EACCES */
+    *__errno() = 0;
+    if (open("/proc/self", 1) != -1 || *__errno() != 21) return -9;                     /* EISDIR */
+    /* A descriptor of one, and a file by its name in it. */
+    fd = open("/proc/self", O_DIRECTORY_ | 02000000);
+    if (fd < 0) return -10;
+    if (fstat(fd, st) != 0 || (st[ST_MODE] & 0170000) != 0040000) return -11;
+    file = openat(fd, "status", 0);
+    if (file < 0) return -12;
+    got = (int)read(file, text, 5);
+    close(file);
+    close(fd);
+    if (got != 5 || memcmp(text, "Name:", 5)) return -13;
+    d = opendir("/proc/self");
+    if (!d) return -14;
+    while ((e = readdir(d)) != 0) {
+        if (!strcmp(e->name, "status") && e->type == 8) status = 1;                     /* DT_REG */
+        if (!strcmp(e->name, "task") && e->type == 4) task = 1;                         /* DT_DIR */
+        if (!strcmp(e->name, "exe") && e->type == 10) exe = 1;                          /* DT_LNK */
+        if (strlen(e->name) == 0 || strchr(e->name, '/') || strchr(e->name, '@')) return -15;
+    }
+    closedir(d);
+    if (!status || !task || !exe) return -16;
+    /* And one listed can be opened from its listing, as Rust's fs::read_dir does. */
+    d = opendir("/proc/self/task");
+    if (!d) return -17;
+    fd = dirfd(d);
+    snprintf(own, sizeof(own), "%d", gettid());
+    got = fd >= 0 && fstatat(fd, own, st, 0) == 0 && (st[ST_MODE] & 0170000) == 0040000;
+    closedir(d);
+    return got ? 1 : -18;
+}
+
+/*
  * Threads' stacks as each thread finds its own (bionic/mg_pthread.c: on 32-bit ARM a stack of the threads' stacks' region,
  * region_main): `n` threads of `want` bytes of stack (0: the default), each reading its stack with pthread_getattr_np, as
  * ART and a collector read it, and finding its own locals in it and at least `expect` bytes (what it asked for, or the
