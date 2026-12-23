@@ -626,7 +626,8 @@ void AppShell::updateDisplayRequest() {
     // Update All's, and Megler's own update from Pictures\Megler or GitHub, its download too (ui/Ota.h). A phone that locks
     // meanwhile suspends Megler, and an install ends with no result (the owner asked for it, 2026-11-02, when the Device
     // Portal's upload took minutes), and the download stops.
-    const bool installing = !separateApps::working().empty() || appPackage::selfUpdating() || ota::busy();
+    // (And an app's code compiled ahead of time after its install, which the suspension would cut off.)
+    const bool installing = !separateApps::working().empty() || !separateApps::compiling().package.empty() || appPackage::selfUpdating() || ota::busy();
     // And always, while Megler is in front, under the flag keep-screen-on (LocalState\flags): a phone left waiting for the
     // next package, which is copied to it and installed from it, or for a test, is not to lock meanwhile.
     // An app runs: on until it says the screen may turn off (Android's Sleep timeout and Stay awake, decided by the

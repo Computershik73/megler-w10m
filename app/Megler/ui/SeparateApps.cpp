@@ -80,6 +80,16 @@ bool gSettling = false;              // the shared folder's APK folders are bein
  */
 std::vector<sharedApks::Known> gStray;
 /*
+ * The compiles ahead of time: a queue beside the worker's jobs, gone through by a thread of its own (compileQueued). An app can
+ * be opened as soon as its package is installed -- it runs by the JIT until its code is compiled, and one opened during its
+ * compile has it left for later (playService::compileAhead) -- so no package waits for another app's compile, which takes a
+ * minute or more on a phone: Update All's apps are all installed before the first of them is compiled, and an app asked for
+ * during a compile is made and installed beside it (or before it, where the phone has little memory: leaveForJob).
+ */
+std::deque<std::string> gToCompile;  // the Android packages, in turn
+Compiling gCompiling;                // the one under way
+bool gCompileThread = false;         // the thread is there
+/*
  * Where the apps' packages are kept (appPackage::AppsStorage), as the last listing found it: one package volume for them
  * all, which the user is asked for before the first install where Windows has more than one (requirePlace).
  */
@@ -129,6 +139,7 @@ Status statusLocked(const std::string& package) {
     s.version.clear();
     s.outdated = false;
     if (!gListed || !gProblem.empty()) return s;
+    s.compiling = gCompiling.package == package || std::find(gToCompile.begin(), gToCompile.end(), package) != gToCompile.end();
     const std::string identity = identityOf(package);
     s.installed = Installed::no;
     for (const auto& app : gInstalled) {
@@ -456,78 +467,152 @@ bool artHere() {
     return here;
 }
 
-/// `package`'s code compiled ahead of time in its own package's process, out of sight (playService::compileAhead), as Android
-/// compiles an app when it installs it: the app's first start then runs compiled code, not dex2oat's 30 s or the JIT's
-/// warm-up. Its .wanted file, which the app leaves when it started with none (artvm/mg_artvm.c), goes once it went. Off the
-/// UI thread; a step of the job, said.
-std::mutex gCompileMutex;            // one compile at a time: the worker's after an install, compileWanted's
 /*
- * A compile cut off by Megler's suspension, or while it was out of sight (playService::compileAhead, cutOff), is not the app's
- * failure: its .wanted file is left -- as an app that started uncompiled leaves one -- and compileWanted takes it up again
- * once Megler is shown (takeUpCutOff) or at the next start, where Megler was ended meanwhile.
+ * A compile cut off by Megler's suspension, or while it was out of sight, or left because its app's user opened the app
+ * (playService::compileAhead, cutOff), is not the app's failure: its .wanted file is left -- as an app that started uncompiled
+ * leaves one -- and compileWanted takes it up again once Megler is shown (takeUpCutOff) or at the next start, where Megler was
+ * ended meanwhile. Not before gCutOffRests (GetTickCount64), as the app may still run: one that does is asked for its compile
+ * once a minute.
  */
 std::atomic<bool> gCutOff{false};
-void compileAhead(const std::string& package, const std::function<void(const std::string&)>& step) {
-    if (!artHere() || package.empty()) return;
-    std::lock_guard<std::mutex> one(gCompileMutex);
-    step(t("separate.compiling"));
+std::atomic<ULONGLONG> gCutOffRests{0};
+constexpr ULONGLONG CUT_OFF_REST_MS = 60000;
+
+/// <shared>\aot\<package>.wanted: the app's code is still to be compiled ahead of time -- installed and not compiled yet, its
+/// compile cut off, or started with none (artvm/mg_artvm.c). (The folder is made first.)
+std::wstring aotWanted(const std::string& package) {
+    const std::wstring folder = appPackage::sharedFolder() + L"\\aot";
+    files::makeDirectories(folder);
+    return folder + L"\\" + widen(package) + L".wanted";
+}
+
+/// `package`'s code compiled ahead of time in its own package's process, out of sight (playService::compileAhead), as Android
+/// compiles an app when it installs it: the app's next start then runs compiled code, not the JIT's warm-up. Its .wanted file
+/// goes, but where it was cut off: a compile that failed is not tried again until the app starts with none. The compiles' thread.
+void compileAhead(const std::string& package) {
     bool cutOff = false;
-    const std::string why = playService::compileAhead(package, &cutOff);
-    const std::wstring wanted = appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L".wanted";
-    if (why.empty()) {
-        files::remove(wanted);
-    } else if (cutOff) {
-        files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
+    const std::string why = playService::compileAhead(package, &cutOff, [](int percent) {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gCompiling.percent = percent;
+    });
+    const std::wstring wanted = aotWanted(package);
+    if (!cutOff) files::remove(wanted);
+    if (cutOff) {
         if (!files::exists(wanted) && !files::write(wanted, "cut off by Megler's suspension\r\n"))
             shellLog::write(format("separate apps: %s.wanted could not be written (error %lu)", package.c_str(), GetLastError()));
+        gCutOffRests = GetTickCount64() + CUT_OFF_REST_MS;
         gCutOff = true;
         shellLog::write("separate apps: " + package + "'s compile ahead of time was cut off (" + why + "): it is compiled again once Megler is shown; it runs by the JIT until it is");
-    } else {
+    } else if (!why.empty()) {
         shellLog::write("separate apps: " + package + "'s code is not compiled ahead of time (" + why + "): it runs by the JIT until it is");
     }
 }
 
+bool installedLocked(const std::string& package) {
+    const std::string identity = identityOf(package);
+    return std::any_of(gInstalled.begin(), gInstalled.end(), [&](const appPackage::InstalledApp& a) { return a.identity == identity; });
+}
+
+/// The queue of compiles, one after another, each once the worker has no job (gToCompile). A thread of its own, which ends with
+/// the last. Megler's own work from its start (shell/ExtendedExecution.h): begun during the installs' own, while Megler is shown.
+void compileQueued() {
+    int done = 0;
+    extendedExecution::Work work("the compiles ahead of time", [] {
+        std::lock_guard<std::mutex> lock(gMutex);
+        return gCompiling.package.empty() ? std::string("none under way") : gCompiling.package + format(", %d%%", std::max(0, gCompiling.percent));
+    });
+    for (;;) {
+        std::string package;
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            if (!gWorking && gJobs.empty()) {
+                if (gToCompile.empty()) {
+                    gCompileThread = false;
+                    break;
+                }
+                package = gToCompile.front();
+                gToCompile.pop_front();
+                gGeneration++;
+                // (Uninstalled meanwhile: nothing to compile.)
+                if (gListed && gProblem.empty() && !installedLocked(package)) continue;
+                gCompiling = Compiling();
+                gCompiling.package = package;
+            }
+        }
+        if (package.empty()) {
+            Sleep(200);
+            continue;
+        }
+        std::string title = package;
+        for (const ApkEntry& entry : Library::instance().entries())
+            if (entry.report.package == package) title = entry.title();
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            gCompiling.title = title;
+        }
+        try {
+            compileAhead(package);
+        } catch (...) {
+            shellLog::write("separate apps: " + package + "'s compile ahead of time failed as it was asked for");
+        }
+        done++;
+        std::lock_guard<std::mutex> lock(gMutex);
+        gCompiling = Compiling();
+        gGeneration++;
+    }
+    work.end(format("the compiles ahead of time, %d %s", done, done == 1 ? "app" : "apps"));
+}
+
+/// `package`'s code to be compiled ahead of time, once the worker has no job. Its .wanted file says so to the next Megler, should
+/// this one end before its turn comes (compileWanted). Any thread but the UI's.
+void compileSoon(const std::string& package) {
+    if (!artHere() || package.empty()) return;
+    const std::wstring wanted = aotWanted(package);
+    if (!files::exists(wanted)) files::write(wanted, "installed, and its turn to be compiled has not come\r\n");
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (gCompiling.package == package || std::find(gToCompile.begin(), gToCompile.end(), package) != gToCompile.end()) return;
+    gToCompile.push_back(package);
+    gGeneration++;
+    if (gCompileThread) return;
+    gCompileThread = true;
+    std::thread(compileQueued).detach();
+}
+
+/// Before the worker's job with `package`: the compile under way left where it is of this app, whose package's process an
+/// update, a move or an uninstall ends, or where the phone has too little memory for it beside a package being made and
+/// installed; it is begun again once the worker has no job. Off the UI thread.
+void leaveForJob(const std::string& package) {
+    static const bool littleMemory = [] {
+        MEMORYSTATUSEX status{sizeof(status)};
+        return GlobalMemoryStatusEx(&status) && status.ullTotalPhys < 2500ull * 1024 * 1024;
+    }();
+    std::string compiling;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        compiling = gCompiling.package;
+    }
+    if (!compiling.empty() && (littleMemory || compiling == package)) playService::leaveCompileOf(compiling);
+}
+
 /// The apps that started with their code not compiled ahead of time -- installed by a Megler that did not compile, or whose
-/// compile out of sight was not over -- and left a .wanted file in the shared folder's aot (artvm/mg_artvm.c): compiled now,
-/// each that is installed and has no job waiting, one at a time. Off the UI thread: after the worker's jobs, and once
-/// after Megler's first list of its apps.
-std::atomic<bool> gWantedRunning{false};
+/// compile out of sight was not over -- and left a .wanted file in the shared folder's aot (artvm/mg_artvm.c): to be compiled
+/// now, each that is installed. Off the UI thread: after the worker's jobs, and once after Megler's first list of its apps.
 void compileWanted() {
     if (!artHere()) return;
-    // (One look at a time: another under way takes up what this one would; a compile cut off meanwhile is taken up after it.)
-    if (gWantedRunning.exchange(true)) return;
-    struct Done {
-        ~Done() { gWantedRunning = false; }
-    } done;
-    // Megler's own work while it compiles (shell/ExtendedExecution.h): begun with the first compile.
-    std::optional<extendedExecution::Work> work;
     const std::wstring folder = appPackage::sharedFolder() + L"\\aot";
     for (const std::wstring& name : files::list(folder, L"*.wanted")) {
         const std::string package = narrow(name.substr(0, name.size() - 7));
-        bool installed = false, queued = false, working;
+        bool installed;
         {
             std::lock_guard<std::mutex> lock(gMutex);
-            const std::string identity = identityOf(package);
-            for (const auto& a : gInstalled)
-                if (a.identity == identity) installed = true;
-            queued = std::any_of(gJobs.begin(), gJobs.end(), [&](const Job& j) { return j.package == package; });
-            working = gWorking && gRunningNow && gRunning.package == package;
+            installed = installedLocked(package);
         }
         if (!installed) {
             files::remove(folder + L"\\" + name);
             continue;
         }
-        if (queued || working) continue;
         shellLog::write("separate apps: " + package + " started with its code not compiled ahead of time, or its compile was cut off: compiled now, out of sight");
-        if (!work) work.emplace("the compiles ahead of time wanted");
-        compileAhead(package, [&](const std::string& said) {
-            std::lock_guard<std::mutex> lock(gMutex);
-            gStatus[package].step = said;
-            gGeneration++;
-        });
-        std::lock_guard<std::mutex> lock(gMutex);
-        gStatus[package].step.clear();
-        gGeneration++;
+        compileSoon(package);
     }
 }
 
@@ -655,6 +740,7 @@ void run(Job& job, int number, int total) {
         }
         // Windows's deployment engine reads the package where it lies; on an Xbox, the console's portal is sent it (shell/AppPackage.h).
         const auto step = [&](const std::string& said) { setStep(package, stepOf(said)); };
+        if (job.picked) leaveForJob(package); // (Whose APK it is was not known before it was read.)
         const appPackage::InstallResult result = appPackage::install(made, step);
         setRefused(package, !result.ok && result.accessDenied);
         if (!result.ok) {
@@ -723,10 +809,11 @@ void run(Job& job, int number, int total) {
             shellLog::write("separate apps: " + job.id + " is another APK in the library since its package was made: kept, to be installed");
         else
             Library::instance().adopt(job.id, made.fullName, made.apkFolder);
-        // Its code compiled ahead of time, as Android does at an install (and Update All after an update of Megler's).
-        compileAhead(package, [&](const std::string& said) { setStep(package, stepOf(said)); });
         // (And where it is, when Windows did not move it to where Megler's apps are kept: InstallResult::note.)
         setStep(package, t("separate.installed") + (result.note.empty() ? std::string() : " " + result.note));
+        // Its code compiled ahead of time, as Android does at an install (and Update All after an update of Megler's), once the
+        // worker has no job.
+        compileSoon(package);
     } else {
         appPackage::InstalledApp app;
         {
@@ -840,6 +927,7 @@ void startWorker(AppShell& shell) {
                     total = std::max(gTotal, gDone + int(gJobs.size()));
                     gTotal = total;
                 }
+                leaveForJob(job.package);
                 run(job, number, total);
                 std::lock_guard<std::mutex> lock(gMutex);
                 gRunningNow = false;
@@ -1344,6 +1432,22 @@ void updateAll(AppShell& shell) {
     for (const auto& id : ids) install(shell, id);
 }
 
+Compiling compiling() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    Compiling c = gCompiling;
+    c.waiting = unsigned(gToCompile.size());
+    return c;
+}
+
+std::string compilingLine() {
+    const Compiling c = compiling();
+    if (c.package.empty() || c.title.empty()) return std::string();
+    std::string line = c.percent < 0 ? t("library.compiling", {{"app", c.title}})
+                                     : t("library.compiling.percent", {{"app", c.title}, {"percent", std::to_string(c.percent)}});
+    if (c.waiting) line += " " + plural("library.compiling.waiting", (long long)c.waiting);
+    return line;
+}
+
 std::string working() {
     std::lock_guard<std::mutex> lock(gMutex);
     return gWorking || !gJobs.empty() ? gWorkingLine : std::string();
@@ -1355,8 +1459,8 @@ void takeUpCutOff(AppShell& shell) {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gWorking || !gJobs.empty() || gListing) return;
     }
-    if (gWantedRunning.load() || !gCutOff.exchange(false)) return;
-    shellLog::write("separate apps: Megler is shown again after a compile ahead of time was cut off: the compiles wanted are taken up");
+    if (GetTickCount64() < gCutOffRests.load() || !gCutOff.exchange(false)) return;
+    shellLog::write("separate apps: Megler is shown after a compile ahead of time was cut off: the compiles wanted are taken up");
     shell.runInBackground([] {
         try {
             compileWanted();

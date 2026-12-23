@@ -160,6 +160,7 @@
   "portal.signIn": "登录 Device Portal",
   "library.installApk": "安装 APK",
   "library.installed": "已安装",
+  "library.installed.compiling": "已安装，正在编译代码",
   "library.installed.otherMegler": "已安装，由 Megler {version} 生成：需要更新",
   "library.installed.graphicsChanged": "已安装，图形设置已更改：需要更新",
   "library.notInstalled": "未安装",
@@ -190,6 +191,11 @@
     "other": "添加此手机上已安装的 {n} 个应用"
   },
   "library.checking": "请稍候：正在检查手机上已安装的应用是否带有此版本的 Megler…",
+  "library.compiling": "正在预先编译 {app} 的代码，如同 Android 在安装时所做… 现在已可以打开该应用。",
+  "library.compiling.percent": "正在预先编译 {app} 的代码，如同 Android 在安装时所做：{percent}%。现在已可以打开该应用。",
+  "library.compiling.waiting": {
+    "other": "还有 {n} 个应用在等待。"
+  },
   "library.accessDenied.each": "每个应用的页面上都有「打开安装包」：由 Windows 自己的安装程序进行安装。",
   "library.outdated.graphics": {
     "other": "手机上有 {n} 个应用需要更新：它们由另一个 Megler 生成（安装包内带有生成它的 Megler），或者其图形设置与当前设置不同（只有当应用使用 Mesa 的 freedreno 绘图时，freedreno 才会包含在应用的安装包中）。「全部更新」会用当前的 Megler 重新生成并安装每个应用。"
@@ -303,6 +309,7 @@
   "app.state.dropMesa": "已安装。其图形设置为 ANGLE，但其安装包仍包含 Mesa 的 freedreno：「更新」会重新生成不含它的安装包，大约小 20 MB。在此期间它使用 ANGLE 绘图。",
   "app.state.otherMegler": "已安装，由 Megler {version} 生成。当前是 Megler {megler}：「更新」会用当前版本重新生成它。",
   "app.state.notInstalled": "未安装在此手机上。",
+  "app.state.toCompile": "现在已可以打开该应用。轮到它时，会预先编译其代码，如同 Android 在安装时所做。",
   "app.state.asking": "正在询问 Windows 是否已安装…",
   "app.state.unknown": "Megler 无法确定它是否已安装：{why}",
   "app.update": "更新",
@@ -747,7 +754,6 @@
   "separate.readingApk": "正在读取 APK…",
   "separate.notInLibrary": "它已不在 Megler 的应用库中。",
   "separate.making": "正在生成安装包…",
-  "separate.compiling": "正在预先编译应用的代码，如同 Android 在安装时所做…",
   "separate.accessDenied.below": "「打开安装包」（见下方）：由 Windows 自己的安装程序进行安装。",
   "separate.untrusted.phone": "Windows 不信任 Megler 用来签名应用安装包的证书：请打开证书（见下方），让 Windows 安装它，然后重新安装该应用。",
   "separate.untrusted.pc": "Windows 不信任 Megler 用来签名应用安装包的证书。请以管理员身份信任它一次：点击「复制命令」（见下方），在以管理员身份运行的 PowerShell 中运行它——{command}——或者点击「显示证书」，打开它，选择「安装证书」、「本地计算机」、「受信任人」。然后重新安装该应用。",

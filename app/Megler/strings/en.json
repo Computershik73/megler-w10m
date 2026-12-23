@@ -160,6 +160,7 @@
   "portal.signIn": "Sign In to the Device Portal",
   "library.installApk": "Install APK",
   "library.installed": "Installed",
+  "library.installed.compiling": "Installed, its code is being compiled",
   "library.installed.otherMegler": "Installed, made by Megler {version}: to update",
   "library.installed.graphicsChanged": "Installed, its Graphics changed: to update",
   "library.notInstalled": "Not installed",
@@ -191,6 +192,12 @@
     "other": "Add the {n} Apps Installed on This Phone"
   },
   "library.checking": "Please wait: checking whether the apps installed on the phone carry this Megler…",
+  "library.compiling": "Compiling {app}'s code ahead of time, as Android does at an install… The app can be opened meanwhile.",
+  "library.compiling.percent": "Compiling {app}'s code ahead of time, as Android does at an install: {percent}%. The app can be opened meanwhile.",
+  "library.compiling.waiting": {
+    "one": "{n} more app waits for its turn.",
+    "other": "{n} more apps wait for their turn."
+  },
   "library.accessDenied.each": "each app's page has Open the Package: Windows's own installer installs it.",
   "library.outdated.graphics": {
     "one": "{n} of the apps on the phone is to be updated: made by another Megler (a package carries the Megler that made it), or with other Graphics than it is set to now (Mesa's freedreno is in an app's package only while the app draws with it). Update All makes and installs it again with this one.",
@@ -317,6 +324,7 @@
   "app.state.dropMesa": "Installed. Its Graphics are ANGLE's, and its package still carries Mesa's freedreno: Update makes it again without it, some 20 MB smaller. It draws with ANGLE meanwhile.",
   "app.state.otherMegler": "Installed, made by Megler {version}. This is Megler {megler}: Update makes it again with this one.",
   "app.state.notInstalled": "Not installed on this phone.",
+  "app.state.toCompile": "The app can be opened already. Its code is compiled ahead of time, as Android does at an install, once its turn comes.",
   "app.state.asking": "Asking Windows whether it is installed…",
   "app.state.unknown": "Megler can't tell whether it is installed: {why}",
   "app.update": "Update",
@@ -770,7 +778,6 @@
   "separate.readingApk": "Reading the APK…",
   "separate.notInLibrary": "It is no longer in Megler's library.",
   "separate.making": "Making the package…",
-  "separate.compiling": "Compiling the app's code ahead of time, as Android does at an install…",
   "separate.accessDenied.below": "Open the Package (below): Windows's own installer installs it.",
   "separate.untrusted.phone": "Windows does not trust the certificate Megler signs apps' packages with: open the certificate (below), let Windows install it, and install the app again.",
   "separate.untrusted.pc": "Windows does not trust the certificate Megler signs apps' packages with. Trust it once, as administrator: Copy the Command (below) and run it in PowerShell run as administrator -- {command} -- or Show the Certificate, open it, Install Certificate, Local Machine, Trusted People. Then install the app again.",

@@ -160,6 +160,7 @@
   "portal.signIn": "Iniciar sesión en Device Portal",
   "library.installApk": "Instalar APK",
   "library.installed": "Instalada",
+  "library.installed.compiling": "Instalada, se está compilando su código",
   "library.installed.otherMegler": "Instalada, creada por Megler {version}: hay que actualizarla",
   "library.installed.graphicsChanged": "Instalada, sus gráficos cambiaron: hay que actualizarla",
   "library.notInstalled": "No instalada",
@@ -191,6 +192,12 @@
     "other": "Añadir las {n} aplicaciones instaladas en este teléfono"
   },
   "library.checking": "Espera: comprobando si las aplicaciones instaladas en el teléfono llevan este Megler…",
+  "library.compiling": "Compilando el código de {app} por adelantado, como hace Android al instalar… La aplicación ya se puede abrir.",
+  "library.compiling.percent": "Compilando el código de {app} por adelantado, como hace Android al instalar: {percent} %. La aplicación ya se puede abrir.",
+  "library.compiling.waiting": {
+    "one": "{n} aplicación más espera su turno.",
+    "other": "{n} aplicaciones más esperan su turno."
+  },
   "library.accessDenied.each": "la página de cada aplicación tiene «Abrir el paquete»: lo instala el propio instalador de Windows.",
   "library.outdated.graphics": {
     "one": "Hay que actualizar una de las aplicaciones del teléfono: la creó otro Megler (un paquete lleva el Megler que lo creó) o tiene otros gráficos de los que tiene configurados ahora (el freedreno de Mesa está en el paquete de una aplicación solo mientras la aplicación dibuja con él). «Actualizar todo» la vuelve a crear e instalar con este.",
@@ -317,6 +324,7 @@
   "app.state.dropMesa": "Instalada. Sus gráficos son los de ANGLE, y su paquete aún lleva el freedreno de Mesa: «Actualizar» lo vuelve a crear sin él, unos 20 MB más pequeño. Mientras tanto dibuja con ANGLE.",
   "app.state.otherMegler": "Instalada, creada por Megler {version}. Este es Megler {megler}: «Actualizar» la vuelve a crear con este.",
   "app.state.notInstalled": "No está instalada en este teléfono.",
+  "app.state.toCompile": "La aplicación ya se puede abrir. Su código se compilará por adelantado, como hace Android al instalar, cuando llegue su turno.",
   "app.state.asking": "Preguntando a Windows si está instalada…",
   "app.state.unknown": "Megler no puede saber si está instalada: {why}",
   "app.update": "Actualizar",
@@ -770,7 +778,6 @@
   "separate.readingApk": "Leyendo el APK…",
   "separate.notInLibrary": "Ya no está en la biblioteca de Megler.",
   "separate.making": "Creando el paquete…",
-  "separate.compiling": "Compilando el código de la aplicación por adelantado, como hace Android al instalar…",
   "separate.accessDenied.below": "«Abrir el paquete» (abajo): lo instala el propio instalador de Windows.",
   "separate.untrusted.phone": "Windows no confía en el certificado con el que Megler firma los paquetes de las aplicaciones: abre el certificado (abajo), deja que Windows lo instale y vuelve a instalar la aplicación.",
   "separate.untrusted.pc": "Windows no confía en el certificado con el que Megler firma los paquetes de las aplicaciones. Confía en él una vez, como administrador: «Copiar el comando» (abajo) y ejecútalo en PowerShell ejecutado como administrador -- {command} --, o «Mostrar el certificado», ábrelo, «Instalar certificado», «Equipo local», «Personas de confianza». Luego vuelve a instalar la aplicación.",

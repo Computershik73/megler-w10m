@@ -266,6 +266,17 @@ public:
     void appeared() override { separateApps::refresh(shell_); }
 
     void refresh() override {
+        // How far the compile of its code is: told where it stands, and moved on without the page being built again.
+        if (compileText_) {
+            const separateApps::Compiling now = separateApps::compiling();
+            const bool here = !now.package.empty() && now.package == compilePackage_;
+            const std::string line = here ? separateApps::compilingLine() : std::string();
+            if (here && !line.empty() && narrow(std::wstring(compileText_.Text())) != line) {
+                compileText_.Text(hs(line));
+                compileBar_.IsIndeterminate(now.percent < 0);
+                if (now.percent >= 0) compileBar_.Value(now.percent);
+            }
+        }
         // Rebuilt when the library changes (the report arriving) or what is known of the app on the phone does.
         const unsigned generation = Library::instance().generation(), phone = separateApps::generation();
         if (generation == generation_ && phone == phoneGeneration_) return;
@@ -447,6 +458,30 @@ private:
                 bar.Foreground(brush(p.primary));
                 bar.Background(brush(p.secondaryContainer));
                 add(progress, bar);
+            }
+            add(column, card(progress, 12, 16));
+        }
+        // Its code compiled ahead of time now, or once its turn comes (separateApps::compiling): the app can be opened meanwhile.
+        compileText_ = nullptr;
+        compileBar_ = nullptr;
+        if (installed && s.compiling && !s.queued) {
+            const separateApps::Compiling now = separateApps::compiling();
+            const bool here = now.package == package;
+            const std::string line = here ? separateApps::compilingLine() : std::string();
+            auto progress = vstack(8);
+            auto said = text(line.empty() ? t("app.state.toCompile") : line, font::bodyMedium, weightNormal(), p.onSurface);
+            said.TextWrapping(TextWrapping::Wrap);
+            add(progress, said);
+            if (here) {
+                ProgressBar bar;
+                bar.IsIndeterminate(now.percent < 0);
+                if (now.percent >= 0) bar.Value(now.percent);
+                bar.Foreground(brush(p.primary));
+                bar.Background(brush(p.secondaryContainer));
+                add(progress, bar);
+                compilePackage_ = package;
+                compileText_ = said;
+                compileBar_ = bar;
             }
             add(column, card(progress, 12, 16));
         }
@@ -654,6 +689,9 @@ private:
     ContentControl host_{nullptr};
     unsigned generation_ = 0, phoneGeneration_ = 0;
     std::string opened_; // what Windows did with a file handed to it
+    TextBlock compileText_{nullptr}; // how far the compile of its code is (phoneSection), of the app compilePackage_
+    ProgressBar compileBar_{nullptr};
+    std::string compilePackage_;
 };
 
 } // namespace

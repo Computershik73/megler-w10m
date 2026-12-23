@@ -160,6 +160,7 @@
   "portal.signIn": "Beim Device Portal anmelden",
   "library.installApk": "APK installieren",
   "library.installed": "Installiert",
+  "library.installed.compiling": "Installiert, der Code wird kompiliert",
   "library.installed.otherMegler": "Installiert, erstellt von Megler {version}: zu aktualisieren",
   "library.installed.graphicsChanged": "Installiert, Grafik geändert: zu aktualisieren",
   "library.notInstalled": "Nicht installiert",
@@ -191,6 +192,12 @@
     "other": "Die {n} auf diesem Telefon installierten Apps hinzufügen"
   },
   "library.checking": "Bitte warten: Es wird geprüft, ob die auf dem Telefon installierten Apps dieses Megler enthalten…",
+  "library.compiling": "Der Code von {app} wird vorab kompiliert, wie Android es bei der Installation tut… Die App lässt sich schon öffnen.",
+  "library.compiling.percent": "Der Code von {app} wird vorab kompiliert, wie Android es bei der Installation tut: {percent} %. Die App lässt sich schon öffnen.",
+  "library.compiling.waiting": {
+    "one": "{n} weitere App wartet, bis sie an der Reihe ist.",
+    "other": "{n} weitere Apps warten, bis sie an der Reihe sind."
+  },
   "library.accessDenied.each": "Die Seite jeder App hat „Paket öffnen“: Das Installationsprogramm von Windows installiert es.",
   "library.outdated.graphics": {
     "one": "Eine der Apps auf dem Telefon muss aktualisiert werden: von einem anderen Megler erstellt (ein Paket enthält das Megler, das es erstellt hat) oder mit einer anderen Grafik, als jetzt für sie eingestellt ist (freedreno von Mesa ist nur im Paket einer App, solange die App damit zeichnet). „Alle aktualisieren“ erstellt und installiert sie mit diesem neu.",
@@ -317,6 +324,7 @@
   "app.state.dropMesa": "Installiert. Ihre Grafik ist ANGLE, und ihr Paket enthält noch freedreno von Mesa: „Aktualisieren“ erstellt es ohne neu, etwa 20 MB kleiner. Bis dahin zeichnet sie mit ANGLE.",
   "app.state.otherMegler": "Installiert, erstellt von Megler {version}. Dies ist Megler {megler}: „Aktualisieren“ erstellt sie mit diesem neu.",
   "app.state.notInstalled": "Auf diesem Telefon nicht installiert.",
+  "app.state.toCompile": "Die App lässt sich schon öffnen. Ihr Code wird vorab kompiliert, wie Android es bei der Installation tut, sobald sie an der Reihe ist.",
   "app.state.asking": "Windows wird gefragt, ob sie installiert ist…",
   "app.state.unknown": "Megler kann nicht feststellen, ob sie installiert ist: {why}",
   "app.update": "Aktualisieren",
@@ -770,7 +778,6 @@
   "separate.readingApk": "APK wird gelesen…",
   "separate.notInLibrary": "Sie ist nicht mehr in der Bibliothek von Megler.",
   "separate.making": "Paket wird erstellt…",
-  "separate.compiling": "Der Code der App wird vorab kompiliert, wie Android es bei der Installation tut…",
   "separate.accessDenied.below": "„Paket öffnen“ (unten): Das Installationsprogramm von Windows installiert es.",
   "separate.untrusted.phone": "Windows vertraut dem Zertifikat nicht, mit dem Megler die Pakete der Apps signiert: Öffnen Sie das Zertifikat (unten), lassen Sie Windows es installieren und installieren Sie die App erneut.",
   "separate.untrusted.pc": "Windows vertraut dem Zertifikat nicht, mit dem Megler die Pakete der Apps signiert. Vertrauen Sie ihm einmal als Administrator: „Befehl kopieren“ (unten) und in einer als Administrator ausgeführten PowerShell ausführen -- {command} -- oder „Zertifikat zeigen“, es öffnen, „Zertifikat installieren“, „Lokaler Computer“, „Vertrauenswürdige Personen“. Installieren Sie die App dann erneut.",

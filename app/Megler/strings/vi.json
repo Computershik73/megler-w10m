@@ -160,6 +160,7 @@
   "portal.signIn": "Đăng nhập Device Portal",
   "library.installApk": "Cài đặt APK",
   "library.installed": "Đã cài đặt",
+  "library.installed.compiling": "Đã cài đặt, đang biên dịch mã",
   "library.installed.otherMegler": "Đã cài đặt, tạo bởi Megler {version}: cần cập nhật",
   "library.installed.graphicsChanged": "Đã cài đặt, “Đồ họa” đã thay đổi: cần cập nhật",
   "library.notInstalled": "Chưa cài đặt",
@@ -190,6 +191,11 @@
     "other": "Thêm {n} ứng dụng đã cài trên điện thoại này"
   },
   "library.checking": "Vui lòng chờ: đang kiểm tra xem các ứng dụng đã cài trên điện thoại có mang Megler này không…",
+  "library.compiling": "Đang biên dịch trước mã của {app}, như Android làm khi cài đặt… Bạn đã có thể mở ứng dụng.",
+  "library.compiling.percent": "Đang biên dịch trước mã của {app}, như Android làm khi cài đặt: {percent}%. Bạn đã có thể mở ứng dụng.",
+  "library.compiling.waiting": {
+    "other": "Còn {n} ứng dụng nữa đang chờ đến lượt."
+  },
   "library.accessDenied.each": "trang của mỗi ứng dụng có “Mở gói”: trình cài đặt của chính Windows sẽ cài nó.",
   "library.outdated.graphics": {
     "other": "{n} ứng dụng trên điện thoại cần được cập nhật: được tạo bởi một Megler khác (mỗi gói mang theo Megler đã tạo ra nó), hoặc với “Đồ họa” khác với cài đặt hiện tại (freedreno của Mesa chỉ có trong gói của ứng dụng khi ứng dụng vẽ bằng nó). “Cập nhật tất cả” sẽ tạo và cài đặt lại từng ứng dụng bằng Megler này."
@@ -303,6 +309,7 @@
   "app.state.dropMesa": "Đã cài đặt. “Đồ họa” của nó là ANGLE, nhưng gói của nó vẫn mang freedreno của Mesa: “Cập nhật” sẽ tạo lại gói không có nó, nhỏ hơn khoảng 20 MB. Trong lúc đó nó vẽ bằng ANGLE.",
   "app.state.otherMegler": "Đã cài đặt, tạo bởi Megler {version}. Đây là Megler {megler}: “Cập nhật” sẽ tạo lại nó bằng Megler này.",
   "app.state.notInstalled": "Chưa cài trên điện thoại này.",
+  "app.state.toCompile": "Bạn đã có thể mở ứng dụng. Khi đến lượt, mã của ứng dụng sẽ được biên dịch trước, như Android làm khi cài đặt.",
   "app.state.asking": "Đang hỏi Windows xem nó đã được cài chưa…",
   "app.state.unknown": "Megler không thể biết nó đã được cài chưa: {why}",
   "app.update": "Cập nhật",
@@ -747,7 +754,6 @@
   "separate.readingApk": "Đang đọc APK…",
   "separate.notInLibrary": "Nó không còn trong thư viện của Megler.",
   "separate.making": "Đang tạo gói…",
-  "separate.compiling": "Đang biên dịch trước mã của ứng dụng, như Android làm khi cài đặt…",
   "separate.accessDenied.below": "“Mở gói” (bên dưới): trình cài đặt của chính Windows sẽ cài nó.",
   "separate.untrusted.phone": "Windows không tin cậy chứng chỉ mà Megler dùng để ký gói ứng dụng: hãy mở chứng chỉ (bên dưới), để Windows cài đặt nó, rồi cài lại ứng dụng.",
   "separate.untrusted.pc": "Windows không tin cậy chứng chỉ mà Megler dùng để ký gói ứng dụng. Hãy tin cậy nó một lần, với quyền quản trị viên: “Sao chép lệnh” (bên dưới) và chạy nó trong PowerShell với quyền quản trị viên -- {command} -- hoặc “Hiện chứng chỉ”, mở nó, Install Certificate, Local Machine, Trusted People. Sau đó cài lại ứng dụng.",

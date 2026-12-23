@@ -45,6 +45,7 @@ struct Status {
     std::string step;                         // what is being done, or how the last action ended
     appPackage::Made made;                    // the last package made of it here
     bool accessDenied = false;                // its last install or uninstall was refused for access (InstallResult::accessDenied)
+    bool compiling = false;                   // its code is being compiled ahead of time (compiling()), or waits for its turn
 };
 
 /// Asks which are installed (appPackage::installedApps), on a worker thread (once at a time). UI thread.
@@ -71,10 +72,21 @@ std::vector<std::string> outdatedIds();
 /// (or the install since); nothing where it is not installed, the list has not come, or Mesa cannot be chosen here.
 std::optional<bool> packageHasMesa(const std::string& androidPackage);
 void updateAll(AppShell& shell);
-/// What is going on, "Updating Instagram (2 of 3): Packing…"; empty when nothing is.
+/// What is going on, "Updating Instagram (2 of 3): Packing…"; empty when nothing is. (A compile ahead of time is not it.)
 std::string working();
-/// Megler's window is shown (AppShell::poll): an app's compile ahead of time cut off by Megler's suspension, or while Megler
-/// was out of sight, is taken up again now, where nothing else is going on (playService::compileAhead, cutOff). UI thread.
+/// The compile ahead of time under way (playService::compileAhead), as Android compiles an app when it installs it: of which app,
+/// how far it is, in hundredths (-1: not said yet), and how many apps wait for theirs. Its app can be opened meanwhile.
+/// `package` is empty where nothing compiles.
+struct Compiling {
+    std::string package, title;
+    int percent = -1;
+    unsigned waiting = 0;
+};
+Compiling compiling();
+/// ... in words, for the Library's card and the app's page; empty where nothing compiles.
+std::string compilingLine();
+/// Megler's window is shown (AppShell::poll): an app's compile ahead of time cut off by Megler's suspension, while Megler was
+/// out of sight, or because its user opened the app, is taken up again (playService::compileAhead, cutOff). UI thread.
 void takeUpCutOff(AppShell& shell);
 /// Whether Windows refused an install or an uninstall for access since Megler started, and has done none since: Megler has
 /// not got packageManagement (appPackage::accessDeniedText), and the Library says so once for all its apps.
