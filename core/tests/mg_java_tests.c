@@ -6777,10 +6777,10 @@ static int run_data(void)
     {
         int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
         CHECK(head >= 0);
+        CHECK(wait_line("stacks: native round now", head, 30) >= 0); /* (After the last of them: each is a line of its own, and they take a while.) */
         for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
         CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
         CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
-        CHECK(wait_line("stacks: native round now", head, 30) >= 0);
     }
     /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
