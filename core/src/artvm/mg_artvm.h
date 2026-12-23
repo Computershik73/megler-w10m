@@ -77,6 +77,8 @@ void mg_artvm_note_gsf(const char *host_apk);
 /* Google Play services' compiled code, where it is there for these APKs, boot image and framework: mounted as
    /system/priv-app/GmsCore/oat, where ART looks for their odex files. After /system/priv-app/GmsCore is mounted. */
 void mg_artvm_gms_mount(void);
+/* The compile under way is ended with the process by who started it: its try at theirs is not counted (megler_compile_left). */
+void mg_artvm_compile_left(void);
 /* The app's class loader: classes C asks for by name and the system's loaders have not are looked for there. */
 void mg_artvm_set_app_loader(mg_jobj *loader);
 /* A slot C keeps an object in (mg_dvm_add_root): its handle keeps its object for good. */

@@ -29,6 +29,7 @@ static void log_sink(int level, const char *line, void *user)
 
 void mg_mmap_hold_for_art(void *base);
 bool mg_artvm_presumed(void);
+void mg_artvm_compile_left(void);
 const char *megler_data_dir(void) { return g_data_dir; }
 
 bool mg_arm64_translation_available(void)
@@ -439,6 +440,7 @@ void mg_compile_only_done(int result, const char *said)
     for (;;) mg_sleep_ns(1000000000ull);
 }
 int megler_compile_progress(void) { return mg_aot_progress(); }
+void megler_compile_left(void) { mg_artvm_compile_left(); }
 bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }

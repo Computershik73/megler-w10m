@@ -306,7 +306,10 @@ void endProcess(const std::string& why) {
         // connection went with it --: said for the next one, which counts a compile its own process's end cut off.)
         if (gCompiling.load()) {
             const std::string package = appPackage::single().package;
-            if (msSince(gCompileBegan) < LONGEST_MS - 60000) files::write(aotFile(package, L"suspended"), "cut off as its process was ended (" + why + ")\r\n");
+            if (msSince(gCompileBegan) < LONGEST_MS - 60000) {
+                files::write(aotFile(package, L"suspended"), "cut off as its process was ended (" + why + ")\r\n");
+                megler_compile_left();
+            }
             files::remove(aotFile(package, L"progress"));
         }
         if (app && (session::snapshot().state == session::State::running || session::snapshot().state == session::State::starting)) {
@@ -398,6 +401,7 @@ void leaveCompile(bool again) {
     if (gEnding.exchange(true)) return; // (The compile was over just now: its own end starts the app again.)
     const std::string package = appPackage::single().package;
     files::write(aotFile(package, L"suspended"), "cut off by the app's user, who opened the app\r\n");
+    megler_compile_left();
     files::write(aotFile(package, L"wanted"), "left when the app's user opened the app\r\n");
     files::write(aotFile(package, L"result"), format("%d\nthe app's user opened it, %d%% of the compile done\n", AOT_OPENED, std::max(0, megler_compile_progress()) / 10));
     files::remove(aotFile(package, L"progress"));

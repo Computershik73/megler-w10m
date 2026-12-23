@@ -3253,6 +3253,19 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
     return rc == 0;
 }
 
+/* compile_gms's count of tries as it was before the one under way: its file (NULL: none under way) and the number. */
+static char *volatile g_gms_tries;
+static int g_gms_tries_before;
+
+/* The compile here is ended by Megler or the app's user, not by itself (megler_compile_left): that try is not counted. */
+void mg_artvm_compile_left(void)
+{
+    char line[16];
+    if (!g_gms_tries) return;
+    snprintf(line, sizeof(line), "%d", g_gms_tries_before);
+    mg_file_write_all(g_gms_tries, line, strlen(line));
+}
+
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
@@ -3296,6 +3309,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         char line[16];
         snprintf(line, sizeof(line), "%d", tries + 1);
         mg_file_write_all(tries_path, line, strlen(line));
+        g_gms_tries_before = tries;
+        g_gms_tries = tries_path;
     }
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
@@ -3350,6 +3365,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             struct gms_old o;
             struct gms_verified v;
             char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir);
+            g_gms_tries = NULL;
             mg_file_write_all(done, line, strlen(line));
             o.aot = aot;
             o.keep = slash + 1;
@@ -3368,6 +3384,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
     mg_mmap_hold_for_art_again();
 out:
+    g_gms_tries = NULL;
     while (nkeep) free(keep[--nkeep]);
     free(dir);
     free(done);
@@ -3818,6 +3835,7 @@ void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_p
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }
 void mg_artvm_note_gsf(const char *host_apk) { (void)host_apk; }
 void mg_artvm_gms_mount(void) { }
+void mg_artvm_compile_left(void) { }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
 void *mg_artvm_env(void) { return NULL; }

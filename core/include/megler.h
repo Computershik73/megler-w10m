@@ -2759,6 +2759,11 @@ MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
  */
 MEGLER_API int megler_compile_progress(void);
 /*
+ * That compile is about to be ended with the process by who started it -- the app's user opened the app, Megler was closed --,
+ * and not by itself: said first, so that it is not counted among those that failed so. Any thread.
+ */
+MEGLER_API void megler_compile_left(void);
+/*
  * Whether the app that has ended asked to be started again: its own process ended (Runtime.exit, System.exit,
  * Process.killProcess of its pid) with activities still to come, or with one of another of its processes on the screen --
  * ProcessPhoenix's way of restarting an app, its activity of ":phoenix" started and the main process ended. On Android that
