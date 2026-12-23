@@ -1911,7 +1911,7 @@ static void other_apks(const char *dir, FILE *list)
         report_value(report, "versionCode", code, sizeof(code));
         if (package[0] && mg_path_stat(apk, &st, NULL)) {
             char *own = mg_sprintf("%s/%s", dir, package), *path = mg_sprintf("%s/source.txt", own);
-            char *source = mg_sprintf("description 4\n%s\n%llu\n%s\n", apk, (unsigned long long)st.size, code[0] ? code : "0");
+            char *source = mg_sprintf("description 5\n%s\n%llu\n%s\n", apk, (unsigned long long)st.size, code[0] ? code : "0");
             const bool described = megler_apk_describe_activities(apk, NULL, own);
             fprintf(list, "%s\t%s\t%s\t%s\t%s\n", package, activity, label[0] ? label : package, version, code[0] ? code : "0");
             mg_file_write_all(path, source, strlen(source));
@@ -2005,7 +2005,7 @@ static const char *phone_apps_fixture(void)
             0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
         };
         static const char activities[] =
-            "{\"package\":\"com.example.other\",\"label\":\"Other\",\"icon\":0,\"activities\":["
+            "{\"package\":\"com.example.other\",\"label\":\"Other\",\"icon\":0,\"category\":0,\"game\":true,\"activities\":["
             "{\"name\":\"com.example.other.Main\",\"label\":\"Other\",\"exported\":true,\"filters\":[{\"id\":1,"
             "\"actions\":[\"android.intent.action.MAIN\"],\"categories\":[\"android.intent.category.LAUNCHER\"],\"schemes\":[],\"hosts\":[],\"types\":[]}]},"
             "{\"name\":\"com.example.other.Settings\",\"label\":\"Other Settings\",\"icon\":2131230721,\"exported\":true,\"filters\":[{\"id\":1,"
@@ -2067,7 +2067,7 @@ static const char *phone_apps_fixture(void)
            app finds the other app's APK, /data/app/com.example.other-1/base.apk (phone-apps-source). */
         {
             static const char apk[] = "PK the other app's APK";
-            char *file = mg_sprintf("%s/other.apk", dir), *source = mg_sprintf("description 4\n%s\n%u\n3\n", file, (unsigned)(sizeof(apk) - 1));
+            char *file = mg_sprintf("%s/other.apk", dir), *source = mg_sprintf("description 5\n%s\n%u\n3\n", file, (unsigned)(sizeof(apk) - 1));
             mg_file_write_all(file, apk, sizeof(apk) - 1);
             path = mg_sprintf("%s/source.txt", own);
             mg_file_write_all(path, source, strlen(source));
@@ -2361,6 +2361,10 @@ static bool start(const char *apk, const char *android_root)
         CHECK(json && strstr(json, "\"activities\":[{\"name\":"));
         /* (The test apps are not signed: their certificates are none. A real app's are its own.) */
         if (!g_any_app) CHECK(json && strstr(json, "],\"certificates\":[]}"));
+        /* The kind of app it says it is: the crash app a game, both ways, the data app one for work; nothing where it says none. */
+        if (g_crash_app) CHECK(json && strstr(json, ",\"category\":0,\"game\":true,\"activities\":["));
+        else if (g_data_app) CHECK(json && strstr(json, ",\"category\":7,\"activities\":[") && !strstr(json, "\"game\":"));
+        else if (!g_any_app) CHECK(json && !strstr(json, "\"category\":") && !strstr(json, "\"game\":"));
         if (g_crash_app) {
             CHECK(json && strstr(json, "{\"name\":\"megler.test.crash.First\",\"label\":\"Megler Crash\",\"exported\":false,\"filters\":[]}"));
             CHECK(json && strstr(json, "{\"name\":\"megler.test.crash.IconDark\",\"enabled\":false,\"target\":\"megler.test.crash.Second\",\"exported\":true,"));

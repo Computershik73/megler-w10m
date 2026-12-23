@@ -2076,6 +2076,8 @@ bool megler_apk_icon(const char *apk_path, uint8_t **data, size_t *size) { retur
 #define ATTR_SSP_ADVANCED 0x01010621u
 #define ATTR_PRIORITY 0x0101001cu
 #define ATTR_AUTO_VERIFY 0x010104eeu
+#define ATTR_IS_GAME 0x010103f4u
+#define ATTR_APP_CATEGORY 0x01010545u
 
 /* A <data> path or scheme-specific part of a filter, as Android's PatternMatcher has it: its kind and its text. */
 typedef struct acts_part {
@@ -2168,15 +2170,29 @@ static void acts_start(void *user, const char *tag, const attr *attrs, int nattr
     } else if (!strcmp(tag, "application") && c->began && !c->listed) {
         char label[200] = "";
         u32 icon = 0;
+        int category = -1;
+        bool game = false;
         c->in_application = true;
         for (i = 0; i < nattrs; i++) {
             if (attrs[i].id == ATTR_LABEL) acts_label(c, &attrs[i], label, sizeof(label));
             if (attrs[i].id == ATTR_ICON && attrs[i].type == 0x01) icon = attrs[i].data;
+            if (attrs[i].id == ATTR_IS_GAME && attrs[i].type == 0x12) game = attrs[i].data != 0;
+            if (attrs[i].id == ATTR_APP_CATEGORY && (attrs[i].type == 0x10 || attrs[i].type == 0x11)) category = (int)attrs[i].data;
         }
         mg_jkey(&c->out, "label", false);
         mg_jstr(&c->out, label);
         mg_jkey(&c->out, "icon", false);
         mg_jint(&c->out, (long long)icon);
+        /* (The kind of app it says it is, where it does -- android:appCategory, and the older isGame, which Unity's games say:
+           Android's Settings has the games' storage on a line of its own by them.) */
+        if (category >= 0) {
+            mg_jkey(&c->out, "category", false);
+            mg_jint(&c->out, category);
+        }
+        if (game) {
+            mg_jkey(&c->out, "game", false);
+            mg_jraw(&c->out, "true");
+        }
         mg_jkey(&c->out, "activities", false);
         mg_jraw(&c->out, "[");
         acts_icon(c, icon);

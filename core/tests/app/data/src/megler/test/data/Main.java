@@ -6266,7 +6266,8 @@ public class Main extends Activity {
             Class<?> pkgClass = pkg.getClass();
             android.content.pm.ApplicationInfo app = (android.content.pm.ApplicationInfo) pkgClass.getField("applicationInfo").get(pkg);
             boolean application = "megler.test.data".equals(pkgClass.getField("packageName").get(pkg)) && "megler.test.data.DataApplication".equals(app.className)
-                    && app.minSdkVersion == 21 && app.targetSdkVersion == 28 && getPackageCodePath().equals(app.sourceDir)
+                    && app.minSdkVersion == 21 && app.targetSdkVersion == 28 && app.category == android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY
+                    && (app.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) == 0 && getPackageCodePath().equals(app.sourceDir)
                     && Integer.valueOf(1).equals(pkgClass.getField("mVersionCode").get(pkg)) && "1.0".equals(pkgClass.getField("mVersionName").get(pkg));
             Object main = parsedComponent(pkg, "activities", "megler.test.data.Main"), linked = parsedComponent(pkg, "activities", "megler.test.data.Main$Linked");
             Object answer = parsedComponent(pkg, "activities", "megler.test.data.Main$Answer"), clear = parsedComponent(pkg, "activities", "megler.test.data.Main$Clear");
@@ -8927,10 +8928,16 @@ public class Main extends Activity {
             boolean stored = android.os.storage.StorageManager.UUID_DEFAULT.equals(other.storageUuid)
                     && android.os.storage.StorageManager.UUID_DEFAULT.equals(getApplicationInfo().storageUuid)
                     && android.os.storage.StorageManager.UUID_DEFAULT.equals(new android.content.pm.ApplicationInfo(other).storageUuid);
-            detail = "stored=" + stored + " sourceDir=" + other.sourceDir + " publicSourceDir=" + other.publicSourceDir + " nativeLibraryDir=" + other.nativeLibraryDir
+            // (And the kind of app each says it is: a game, by which Android's Settings sums its storage, and one that says nothing.)
+            android.content.pm.ApplicationInfo maps = pm.getApplicationInfo("com.example.maps", 0);
+            boolean kinds = other.category == android.content.pm.ApplicationInfo.CATEGORY_GAME && (other.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+                    && maps.category == android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED && (maps.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) == 0
+                    && getApplicationInfo().category == android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY
+                    && new android.content.pm.ApplicationInfo(other).category == android.content.pm.ApplicationInfo.CATEGORY_GAME;
+            detail = "kinds=" + kinds + " stored=" + stored + " sourceDir=" + other.sourceDir + " publicSourceDir=" + other.publicSourceDir + " nativeLibraryDir=" + other.nativeLibraryDir
                     + " dataDir=" + other.dataDir + " length=" + file.length() + " head=" + head + " written=" + written + " folder=" + folder + " none=" + none
                     + " before-open: exists=" + exists + " listed=" + listed + " (" + (names == null ? null : Arrays.toString(names)) + ") stat=" + statted + " access=" + accessible;
-            return exists && listed && statted && accessible && stored
+            return exists && listed && statted && accessible && stored && kinds
                 && apk.equals(other.sourceDir) && apk.equals(other.publicSourceDir) && other.nativeLibraryDir != null
                 && other.nativeLibraryDir.startsWith("/data/app/com.example.other-1/lib/") && "/data/data/com.example.other".equals(other.dataDir)
                 && file.isFile() && file.length() == 24 && "PK the other app's APK".equals(head) && !written && folder && !none;

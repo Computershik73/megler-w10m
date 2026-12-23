@@ -37,7 +37,9 @@ public final class Manifest {
     }
     public static String packageName, applicationClass, versionName, appComponentFactory, appTaskAffinity;
     public static int versionCode, minSdk = 21, targetSdk = 34, appTheme, appLabel, appIcon, appFlags;
-    public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true;
+    public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true, isGame;
+    /** android:appCategory of <application>, ApplicationInfo's CATEGORY_*: -1 (undefined) when it has none. */
+    public static int appCategory = -1;
     /** Whether the manifest has <uses-sdk>: one without is an app of Android 1's, whose target is that (megler.Permissions). */
     public static boolean usesSdk;
     /** android:installLocation of <manifest>, PackageInfo's INSTALL_LOCATION_*: -1 (unspecified) when it has none. */
@@ -152,6 +154,8 @@ public final class Manifest {
                     appIcon = p.getAttributeResourceValue(NS, "icon", 0);
                     debuggable = p.getAttributeBooleanValue(NS, "debuggable", false);
                     largeHeap = p.getAttributeBooleanValue(NS, "largeHeap", false);
+                    isGame = p.getAttributeBooleanValue(NS, "isGame", false);
+                    appCategory = p.getAttributeIntValue(NS, "appCategory", -1);
                     extractNativeLibs = p.getAttributeBooleanValue(NS, "extractNativeLibs", true);
                     hardwareAccelerated = p.getAttributeBooleanValue(NS, "hardwareAccelerated", true);
                     appComponentFactory = full(p.getAttributeValue(NS, "appComponentFactory"));

@@ -349,6 +349,7 @@ public class PackageParser {
                 if (p.getAttributeBooleanValue(NS, "hardwareAccelerated", targetSdk >= 14)) f |= ApplicationInfo.FLAG_HARDWARE_ACCELERATED;
                 pkg.baseHardwareAccelerated = (f & ApplicationInfo.FLAG_HARDWARE_ACCELERATED) != 0;
                 if (p.getAttributeBooleanValue(NS, "isGame", false)) f |= ApplicationInfo.FLAG_IS_GAME;
+                app.category = p.getAttributeIntValue(NS, "appCategory", ApplicationInfo.CATEGORY_UNDEFINED);
                 app.flags |= f;
                 break;
             }
