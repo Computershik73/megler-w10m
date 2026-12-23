@@ -1538,10 +1538,7 @@ void mg_thread_let_go(mg_thread *t)
 
 static u64 qpc_ns(LONGLONG ticks)
 {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    if (ticks <= 0) return 0;
-    return (u64)(ticks / freq.QuadPart) * 1000000000ull + (u64)(ticks % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+    return ticks <= 0 ? 0 : mg_ticks_ns((u64)ticks);
 }
 
 void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns)

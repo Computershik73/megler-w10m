@@ -4855,6 +4855,53 @@ out:
     free(path);
 }
 
+static void test_time_monotonic_and_clocks(void)
+{
+    typedef int (*clock_gettime_fn)(int, void *);
+    typedef int (*gettimeofday_fn)(void *, void *);
+    typedef long (*time_fn)(long *);
+    clock_gettime_fn clock_gettime_ = (clock_gettime_fn)mg_bionic_find("clock_gettime");
+    gettimeofday_fn gettimeofday_ = (gettimeofday_fn)mg_bionic_find("gettimeofday");
+    time_fn time_ = (time_fn)mg_bionic_find("time");
+    u64 t0, t1, prev, ticks0, ticks1, dt_ns, dt_ticks;
+    int i;
+    bool mono = true;
+    say("host/time: monotonic clock, mg_ticks_ns and bionic time calls are monotonic and consistent");
+    prev = mg_time_monotonic_ns();
+    for (i = 0; i < 50000; i++) {
+        u64 cur = mg_time_monotonic_ns();
+        if (cur < prev) { mono = false; break; }
+        prev = cur;
+    }
+    CHECK(mono);
+    ticks0 = mg_time_ticks();
+    t0 = mg_time_monotonic_ns();
+    mg_sleep_ns(20000000ull);
+    t1 = mg_time_monotonic_ns();
+    ticks1 = mg_time_ticks();
+    dt_ns = t1 - t0;
+    dt_ticks = mg_ticks_ns(ticks1 - ticks0);
+    CHECK(dt_ns >= 15000000ull && dt_ns < 500000000ull);
+    CHECK(dt_ticks >= 15000000ull && dt_ticks < 500000000ull);
+    CHECK((dt_ticks > dt_ns ? dt_ticks - dt_ns : dt_ns - dt_ticks) < 5000000ull);
+    CHECK(clock_gettime_ && gettimeofday_ && time_);
+    if (clock_gettime_ && gettimeofday_ && time_) {
+        g_timespec ts_m, ts_r;
+        struct { long tv_sec; long tv_usec; } tv;
+        u64 rt0 = mg_time_realtime_ns();
+        long s = time_(NULL);
+        CHECK(clock_gettime_(1 /* CLOCK_MONOTONIC */, &ts_m) == 0);
+        CHECK(clock_gettime_(0 /* CLOCK_REALTIME */, &ts_r) == 0);
+        CHECK(gettimeofday_(&tv, NULL) == 0);
+        CHECK(ts_m.tv_nsec >= 0 && ts_m.tv_nsec < 1000000000L);
+        CHECK(ts_r.tv_nsec >= 0 && ts_r.tv_nsec < 1000000000L);
+        CHECK(tv.tv_usec >= 0 && tv.tv_usec < 1000000L);
+        CHECK((u64)ts_r.tv_sec >= rt0 / 1000000000ull && (u64)ts_r.tv_sec <= rt0 / 1000000000ull + 2);
+        CHECK(tv.tv_sec >= ts_r.tv_sec - 1 && tv.tv_sec <= ts_r.tv_sec + 1);
+        CHECK(s >= ts_r.tv_sec - 1 && s <= ts_r.tv_sec + 1);
+    }
+}
+
 /*
  * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
  * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
@@ -17179,6 +17226,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());
