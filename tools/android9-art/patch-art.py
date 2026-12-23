@@ -3884,3 +3884,108 @@ patch('compiler/optimizing/ssa_liveness_analysis.cc', [
           DCHECK_EQ(should_be_live, ShouldBeLiveForEnvironment(current, instruction));
 ''', 'replace'),
 ])
+
+# A method's stack maps: the masks of the stack put in and copied a bit at a time, and the memory for the maps and for the
+# code cleared a byte at a time, though the arena's is clear as it comes.
+patch('compiler/optimizing/stack_map_stream.cc', [
+    ('stackmaskbytes', '''    for (size_t i = 0; i < entry_size_in_bits; i++) {
+      stack_mask.StoreBit(i, stack_map.sp_mask != nullptr && stack_map.sp_mask->IsBitSet(i));
+    }
+''', '''    // MEGLER: stackmaskbytes -- a bit vector's words lie as the mask's bytes do, and no mask has a bit after the last one.
+    const size_t mask_bytes = stack_map.sp_mask == nullptr ? 0u :
+        std::min<size_t>(byte_entry_size, stack_map.sp_mask->GetStorageSize() * sizeof(uint32_t));
+    if (mask_bytes != 0u) {
+      memcpy(stack_mask.begin(), stack_map.sp_mask->GetRawStorage(), mask_bytes);
+    }
+    memset(stack_mask.begin() + mask_bytes, 0, byte_entry_size - mask_bytes);
+''', 'replace'),
+    ('stackmaskwords', '''      for (size_t bit_index = 0; bit_index < stack_mask_bits; ++bit_index) {
+        stack_mask.StoreBit(bit_index, source.LoadBit(bit_index));
+      }
+''', '''      for (size_t bit_index = 0; bit_index < stack_mask_bits; bit_index += 32u) {
+        const size_t bits = std::min<size_t>(32u, stack_mask_bits - bit_index);  // MEGLER: stackmaskwords
+        stack_mask.StoreBits(bit_index, source.LoadBits(bit_index, bits), bits);
+      }
+''', 'replace'),
+])
+patch('runtime/stack_map.h', [
+    ('livemaskwords', '''    for (uint16_t i = 0; i < number_of_dex_registers; ++i) {
+      region_.StoreBit(live_bit_mask_offset_in_bits + i, live_dex_registers_mask.IsBitSet(i));
+    }
+''', '''    for (size_t i = 0; i < number_of_dex_registers; i += 32u) {  // MEGLER: livemaskwords
+      const size_t bits = std::min<size_t>(32u, number_of_dex_registers - i);
+      uint32_t live = i / 32u < live_dex_registers_mask.GetStorageSize()
+          ? live_dex_registers_mask.GetRawStorageWord(i / 32u)
+          : 0u;
+      if (bits != 32u) {
+        live &= (1u << bits) - 1u;
+      }
+      region_.StoreBits(live_bit_mask_offset_in_bits + i, live, bits);
+    }
+''', 'replace'),
+])
+patch('compiler/optimizing/optimizing_compiler.cc', [
+    ('codeofarena', '''  explicit CodeVectorAllocator(ArenaAllocator* allocator)
+      : memory_(allocator->Adapter(kArenaAllocCodeBuffer)),
+        size_(0) {}
+
+  virtual uint8_t* Allocate(size_t size) {
+    size_ = size;
+    memory_.resize(size);
+    return &memory_[0];
+  }
+
+  size_t GetSize() const { return size_; }
+  const ArenaVector<uint8_t>& GetMemory() const { return memory_; }
+  uint8_t* GetData() { return memory_.data(); }
+
+ private:
+  ArenaVector<uint8_t> memory_;
+  size_t size_;
+''', '''  explicit CodeVectorAllocator(ArenaAllocator* allocator)  // MEGLER: codeofarena
+      : allocator_(allocator),
+        memory_(nullptr),
+        size_(0) {}
+
+  virtual uint8_t* Allocate(size_t size) {
+    size_ = size;
+    memory_ = allocator_->AllocArray<uint8_t>(size, kArenaAllocCodeBuffer);
+    return memory_;
+  }
+
+  size_t GetSize() const { return size_; }
+  ArrayRef<const uint8_t> GetMemory() const { return ArrayRef<const uint8_t>(memory_, size_); }
+  uint8_t* GetData() { return memory_; }
+
+ private:
+  ArenaAllocator* const allocator_;
+  uint8_t* memory_;
+  size_t size_;
+''', 'replace'),
+    ('mapsofarena', '''  ArenaVector<linker::LinkerPatch> linker_patches = EmitAndSortLinkerPatches(codegen);
+  ArenaVector<uint8_t> stack_map(allocator->Adapter(kArenaAllocStackMaps));
+  ArenaVector<uint8_t> method_info(allocator->Adapter(kArenaAllocStackMaps));
+  size_t stack_map_size = 0;
+  size_t method_info_size = 0;
+  codegen->ComputeStackMapAndMethodInfoSize(&stack_map_size, &method_info_size);
+  stack_map.resize(stack_map_size);
+  method_info.resize(method_info_size);
+''', '''  ArenaVector<linker::LinkerPatch> linker_patches = EmitAndSortLinkerPatches(codegen);
+  size_t stack_map_size = 0;
+  size_t method_info_size = 0;
+  codegen->ComputeStackMapAndMethodInfoSize(&stack_map_size, &method_info_size);
+  // MEGLER: mapsofarena
+  ArrayRef<uint8_t> stack_map(
+      allocator->AllocArray<uint8_t>(stack_map_size, kArenaAllocStackMaps), stack_map_size);
+  ArrayRef<uint8_t> method_info(
+      allocator->AllocArray<uint8_t>(method_info_size, kArenaAllocStackMaps), method_info_size);
+''', 'replace'),
+])
+patch('compiler/driver/compiled_method_storage.cc', [
+    ('copybytes', '''  std::copy(array.begin(), array.end(), array_copy->begin());
+''', '''  if (sizeof(T) == 1u) {  // MEGLER: copybytes
+    memcpy(static_cast<void*>(&array_copy->At(0u)), array.data(), array.size());
+    return array_copy;
+  }
+''', 'before'),
+])
