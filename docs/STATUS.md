@@ -704,7 +704,7 @@ and its eight busiest threads that ran guest code, by id and name, each as a
 share of one core: whether a slow app is held by one thread; at most 2000 lines;
 `bionic/mg_bionic.c`); and `trace-waits` (LV's: every ten seconds, for each thread that waited half a second at
 least, its sleeps and futex waits -- how many, how long asked for and how long taken, how many timed waits ran out and
-how late; `bionic/mg_libc_misc.c`); and `mem-crt` (an app's memcpy, memmove and memset all the C runtime's on the
+how late; `bionic/mg_libc_misc.c`); and `mem-crt` (an app's memcpy, memmove, memset, strlen and strcmp all the C runtime's on the
 phone, where LV's NEON copies take those of up to 128 bytes, a memset's up to 256; `bionic/mg_libc_str.c`); and
 `trace-profile` (every second the three busiest
 threads that ran guest code are chosen and each is sampled about sixty times a

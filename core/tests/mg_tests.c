@@ -8309,6 +8309,70 @@ static void key_freed(void *key)
     g_keys_freed++;
 }
 
+/*
+ * strlen and strcmp as the app's code has them (bionic/mg_libc_str.c: sixteen bytes at a time on 32-bit ARM): at every
+ * alignment, of lengths up to and past four times sixteen, with bytes above 127, and at the very end of a page whose next
+ * may not be read.
+ */
+static void test_guest_strings(void)
+{
+    typedef size_t (*len_fn)(const char *);
+    typedef int (*cmp_fn)(const char *, const char *);
+    len_fn len_ = (len_fn)mg_bionic_find("strlen");
+    cmp_fn cmp_ = (cmp_fn)mg_bionic_find("strcmp");
+    enum { PAGE = MG_PAGE, MOST = 70 };
+    u8 *pages, *a, *b;
+    int off, n, k, wrong = 0;
+    say("strings: strlen and strcmp at every alignment, to a page's end");
+    CHECK(len_ && cmp_);
+    pages = (u8 *)mg_mem_reserve(16 * PAGE);
+    CHECK(pages != NULL);
+    if (!len_ || !cmp_ || !pages) return;
+    /* Two pages to use, each with one after it that may not be read. */
+    CHECK(mg_mem_commit(pages, PAGE, MG_PROT_RW) && mg_mem_commit(pages + 8 * PAGE, PAGE, MG_PROT_RW));
+    a = pages;
+    b = pages + 8 * PAGE;
+    memset(a, 'x', PAGE);
+    memset(b, 'x', PAGE);
+    /* In the middle of a page, at each alignment; and ending with the page. */
+    for (off = 0; off < 33; off++) {
+        for (n = 0; n <= MOST; n++) {
+            char *s = (char *)a + 512 + off, *t = (char *)b + 512 + (off * 7) % 32, *e = (char *)a + PAGE - 1 - n, *g = (char *)b + PAGE - 1 - n;
+            for (k = 0; k < n; k++) s[k] = t[k] = (char)(1 + (k * 37 + off) % 255);
+            s[n] = t[n] = 0;
+            if (len_(s) != (size_t)n || cmp_(s, t) != 0) wrong++;
+            /* A byte of one other than the other's: the first such says which is the greater, as unsigned. */
+            for (k = 0; k < n; k += 1 + n / 9) {
+                const char was = t[k];
+                t[k] = (char)(was ^ 0x80);
+                if (!t[k]) t[k] = 1;
+                if (t[k] != was && ((cmp_(s, t) < 0) != ((u8)s[k] < (u8)t[k]) || (cmp_(t, s) < 0) != ((u8)t[k] < (u8)s[k]) || !cmp_(s, t))) wrong++;
+                t[k] = was;
+            }
+            /* One the beginning of the other. */
+            if (n) {
+                t[n - 1] = 0;
+                if (cmp_(s, t) <= 0 || cmp_(t, s) >= 0) wrong++;
+                t[n - 1] = s[n - 1];
+            }
+            memset(s, 'x', (size_t)n + 1);
+            memset(t, 'x', (size_t)n + 1);
+            /* The last byte of the page its end: nothing of the next page read. */
+            for (k = 0; k < n; k++) e[k] = g[k] = (char)('a' + k % 26);
+            e[n] = g[n] = 0;
+            if (len_(e) != (size_t)n || cmp_(e, g) != 0 || cmp_(g, e) != 0) wrong++;
+            memcpy(s, e, (size_t)n + 1);
+            if (cmp_(s, g) != 0 || cmp_(g, s) != 0) wrong++;
+            memset(s, 'x', (size_t)n + 1);
+            memset(e, 'x', (size_t)n + 1);
+            memset(g, 'x', (size_t)n + 1);
+        }
+    }
+    say("  33 alignments of 0 to %d bytes: %d wrong", (int)MOST, wrong);
+    CHECK(wrong == 0);
+    mg_mem_release(pages, 16 * PAGE);
+}
+
 static void test_libc_odds(void)
 {
     const u32 *size = (const u32 *)mg_bionic_find("__page_size"), *shift = (const u32 *)mg_bionic_find("__page_shift");
@@ -16879,6 +16943,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("camera_ndk", test_camera_ndk());
     GROUP("battery", test_battery());
     GROUP("network", test_network());
+    GROUP("guest_strings", test_guest_strings());
     GROUP("libc_odds", test_libc_odds());
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
