@@ -307,6 +307,66 @@ void mg_aot_watch_begin(const char *what)
     if (!W.thread) W.running = 0;
 }
 
+/* How far the compile is (mg_aot.h). Written by the compile's thread, read by any. */
+static mg_lock g_progress_lock = MG_LOCK_INIT;
+static struct {
+    bool on;
+    u64 whole, before, one;            /* the work of all runs, of those over, of the one under way */
+    const volatile u32 *permille;
+    int most;                          /* said so far */
+} A;
+
+u64 mg_aot_work(u64 dex_bytes, const char *filter)
+{
+    const char *f = filter ? strrchr(filter, '=') : NULL;
+    f = f ? f + 1 : "";
+    return (dex_bytes >> 10) * (!strcmp(f, "speed") ? 10u : !strcmp(f, "speed-profile") ? 4u : 2u) + 1u;
+}
+
+void mg_aot_progress_plan(u64 work)
+{
+    mg_lock_acquire(&g_progress_lock);
+    memset(&A, 0, sizeof(A));
+    A.on = true;
+    A.whole = work ? work : 1;
+    mg_lock_release(&g_progress_lock);
+}
+
+void mg_aot_progress_one(const volatile u32 *permille, u64 work)
+{
+    mg_lock_acquire(&g_progress_lock);
+    A.before += A.one;
+    A.one = work;
+    A.permille = permille;
+    mg_lock_release(&g_progress_lock);
+}
+
+void mg_aot_progress_one_done(void) { mg_aot_progress_one(NULL, 0); }
+
+void mg_aot_progress_end(void)
+{
+    mg_lock_acquire(&g_progress_lock);
+    A.on = false;
+    A.permille = NULL;
+    mg_lock_release(&g_progress_lock);
+}
+
+int mg_aot_progress(void)
+{
+    int said = -1;
+    mg_lock_acquire(&g_progress_lock);
+    if (A.on) {
+        const u32 one = A.permille ? *A.permille : 0;
+        const u64 done = A.before * 1000u + A.one * (one > 1000u ? 1000u : one);
+        /* (The whole is a guess -- a split's DEX counted, a run left out: never past the end, and never back.) */
+        const u64 now = done / A.whole;
+        if ((int)(now > 999u ? 999u : now) > A.most) A.most = (int)(now > 999u ? 999u : now);
+        said = A.most;
+    }
+    mg_lock_release(&g_progress_lock);
+    return said;
+}
+
 void mg_aot_watch_end(void)
 {
     mg_aot_census c, peak;

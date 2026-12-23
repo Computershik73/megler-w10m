@@ -101,6 +101,25 @@ void mg_aot_census_say(char *out, size_t cap, const char *when, const mg_aot_cen
 void mg_aot_watch_begin(const char *what);
 void mg_aot_watch_end(void);
 
+/* ---------------------------------------------------------------------------------------- how far it is */
+
+/*
+ * How far the process's compile is (megler_compile_progress): its runs of dex2oat one after another -- the app's base, its
+ * splits, Google Play services' APKs -- each a share of the whole by its work (mg_aot_work), and within one by dex2oat's own
+ * count (gMeglerDex2oatProgress, thousandths, which it writes as its threads go over the classes).
+ */
+void mg_aot_progress_plan(u64 work);
+/* A run of `work` begins, its count at `permille` (NULL: dex2oat says none); and is over, whatever came of it. */
+void mg_aot_progress_one(const volatile u32 *permille, u64 work);
+void mg_aot_progress_one_done(void);
+/* None any more: the compile is over. */
+void mg_aot_progress_end(void);
+/* Thousandths of the whole, never less than said before; -1 where nothing compiles. */
+int mg_aot_progress(void);
+/* The work of a run by its DEX's bytes and its filter ("--compiler-filter=..."): compiled whole takes some five times what
+   verified and quickened does, compiled by a profile some twice (under qemu: Telegram, the Play Store). */
+u64 mg_aot_work(u64 dex_bytes, const char *filter);
+
 #ifdef __cplusplus
 }
 #endif

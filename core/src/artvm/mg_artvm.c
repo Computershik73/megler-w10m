@@ -2204,6 +2204,7 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
 }
 
 static void fill_standins_to_art(mg_lib *lib);
+static u64 gms_work(void);
 
 /*
  * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
@@ -2217,6 +2218,14 @@ static void vdex_room(mg_lib *lib)
 {
     void *set = mg_ld_sym(lib, "MeglerDex2oatVdexInOat");
     if (set) MG_GFN(void (*)(i32), (mg_addr)set)(mg_flag("art-vdex-in-oat") ? 1 : 0);
+}
+
+/* A run of dex2oat of `work` begins (mg_aot.h, mg_aot_progress_one): how far it is, libdex2oat counts itself. */
+static void dex2oat_begins(mg_lib *lib, u64 work)
+{
+    volatile u32 *permille = (volatile u32 *)mg_ld_sym(lib, "gMeglerDex2oatProgress");
+    if (permille) *permille = 0;
+    mg_aot_progress_one(permille, work);
 }
 
 /*
@@ -2749,6 +2758,16 @@ stamped:
             swap_fd = mg_guest_open(swap_guest, 02 | 0100 | 01000 | 02000000, 0600);
             if (swap_fd < 0) mg_warn("art: dex2oat's swap file %s could not be made: it keeps the code it compiles in its memory", swap_guest);
         }
+        /* How far it all is, for who waits for it: the base, its splits and Google Play services' part, if that is to come. */
+        {
+            const u64 base_dex = dex_bytes ? dex_bytes : apk_dex_bytes(host_apk);
+            const u64 base = mg_aot_work(base_dex, !profile_guest && base_dex >= VERY_LARGE_DEX ? quicken : filter);
+            u64 whole = base + (only ? gms_work() : 0);
+            int k;
+            for (k = 0; k < P.nsplits; k++) whole += mg_aot_work(apk_dex_bytes(P.split_hosts[k]), level != MG_AOT_FULL ? quicken : speed);
+            mg_aot_progress_plan(whole);
+            dex2oat_begins(lib, base);
+        }
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
@@ -2822,6 +2841,7 @@ stamped:
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
+            dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(P.split_hosts[k]), level != MG_AOT_FULL ? quicken : speed));
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
                                    level != MG_AOT_FULL ? quicken : compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed,
@@ -2992,6 +3012,34 @@ static MG_HOSTCB void gms_old_one(const char *name, bool is_dir, void *user)
     free(path);
 }
 
+/* The work compile_gms has before it (mg_aot_work); 0 where it has none: compiled already, tried twice, or no such APKs. */
+static u64 gms_work(void)
+{
+    static const char quicken[] = "--compiler-filter=quicken";
+    char *dir = gms_oat_dir(), *done, *tries, **paths = NULL;
+    u8 *text;
+    size_t size = 0;
+    u64 work = 0;
+    mg_stat st;
+    int n, i;
+    if (!dir) return 0;
+    done = mg_sprintf("%s/done", dir);
+    tries = mg_sprintf("%s/tries", dir);
+    text = mg_file_read_all(tries, &size);
+    if (!mg_path_stat(done, &st, NULL) && !(text && size && atoi((const char *)text) >= 2)) {
+        work = mg_aot_work(apk_dex_bytes(g_gms_apk), quicken);
+        n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
+        for (i = 0; i < n; i++) work += mg_aot_work(apk_dex_bytes(paths[i]), quicken);
+        mg_apk_free_list(paths, n);
+        if (g_gsf_apk) work += mg_aot_work(apk_dex_bytes(g_gsf_apk), quicken);
+    }
+    free(text);
+    free(tries);
+    free(done);
+    free(dir);
+    return work;
+}
+
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
@@ -3043,7 +3091,10 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
     plan.swap = false;
     mg_info("art: dex2oat by %s", plan_said);
+    /* (The app itself was compiled already: this is all there is to do.) */
+    if (mg_aot_progress() < 0) mg_aot_progress_plan(gms_work());
     mg_aot_watch_begin("Google Play services");
+    dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(g_gms_apk), filter));
     tried++;
     if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
                     NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0)
@@ -3057,6 +3108,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         location = mg_sprintf("/system/priv-app/GmsCore/split_%s.apk", name);
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
+        dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(paths[i]), filter));
         tried++;
         if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0) made++;
         free(guest);
@@ -3069,6 +3121,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         char *gsf = mg_sprintf("%s/gsf/oat/arm", dir);
         if (mg_path_mkdirs(gsf)) {
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
+            dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(g_gsf_apk), filter));
             tried++;
             if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
                             "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false,
@@ -3481,8 +3534,10 @@ static bool create_vm(void)
         if (mg_compile_only()) {
             if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
                 compile_gms(boot_path, boot_locations, said, sizeof(said));
+            mg_aot_progress_end();
             mg_compile_only_done(compiled, said);
         }
+        mg_aot_progress_end();
     }
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);

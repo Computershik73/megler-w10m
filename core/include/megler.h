@@ -2753,6 +2753,12 @@ enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED =
 typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
 MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
 /*
+ * How far that compile is, in thousandths of its work, for who waits for it to be told: from 0 as it begins, as dex2oat's
+ * threads go over the app's classes; never less than said before. -1 where nothing compiles: before, after, or where there is
+ * nothing to compile. Any thread, as often as wanted.
+ */
+MEGLER_API int megler_compile_progress(void);
+/*
  * Whether the app that has ended asked to be started again: its own process ended (Runtime.exit, System.exit,
  * Process.killProcess of its pid) with activities still to come, or with one of another of its processes on the screen --
  * ProcessPhoenix's way of restarting an app, its activity of ":phoenix" started and the main process ended. On Android that

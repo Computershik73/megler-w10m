@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "artvm/mg_aot.h"
 #include "bionic/mg_bionic.h"
 #include "mg_core.h"
 #include "host/mg_host.h"
@@ -437,6 +438,7 @@ void mg_compile_only_done(int result, const char *said)
     g_compiled(g_compiled_user, result, said ? said : "");
     for (;;) mg_sleep_ns(1000000000ull);
 }
+int megler_compile_progress(void) { return mg_aot_progress(); }
 bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }

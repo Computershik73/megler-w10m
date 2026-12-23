@@ -5108,6 +5108,58 @@ static void test_aot_plan(void)
 }
 
 /*
+ * How far a compile is (artvm/mg_aot.c), as its runs of dex2oat go: nothing said before and after; each run its share of the
+ * whole by its work; never back, never past the end, whatever a run's count or the guess of the whole says.
+ */
+static void test_aot_progress(void)
+{
+    const u64 mb = (u64)1 << 20;
+    volatile u32 permille = 0;
+    u64 base, split;
+    say("aot: how far a compile is");
+    CHECK(mg_aot_progress() == -1);
+    /* A run's work: whole more than by a profile, by a profile more than verified and quickened; never none. */
+    base = mg_aot_work(40 * mb, "--compiler-filter=speed-profile");
+    split = mg_aot_work(8 * mb, "--compiler-filter=speed");
+    CHECK(mg_aot_work(40 * mb, "--compiler-filter=speed") > base && base > mg_aot_work(40 * mb, "--compiler-filter=quicken"));
+    CHECK(mg_aot_work(40 * mb, "--compiler-filter=verify") == mg_aot_work(40 * mb, "--compiler-filter=quicken"));
+    CHECK(mg_aot_work(0, NULL) > 0);
+    mg_aot_progress_plan(base + split);
+    CHECK(mg_aot_progress() == 0);
+    mg_aot_progress_one(&permille, base);
+    CHECK(mg_aot_progress() == 0);
+    permille = 500;
+    CHECK(mg_aot_progress() == (int)(base * 500 / (base + split)));
+    /* A count that went back is not told; one past its end is its end. */
+    permille = 100;
+    CHECK(mg_aot_progress() == (int)(base * 500 / (base + split)));
+    permille = 5000;
+    CHECK(mg_aot_progress() == (int)(base * 1000 / (base + split)));
+    /* The next run goes on from the end of the one before, whether or not that said it was over. */
+    permille = 0;
+    mg_aot_progress_one(&permille, split);
+    CHECK(mg_aot_progress() == (int)(base * 1000 / (base + split)));
+    permille = 1000;
+    CHECK(mg_aot_progress() == 999);
+    /* A run nobody had counted on: not past the end. */
+    permille = 0;
+    mg_aot_progress_one(&permille, base);
+    permille = 900;
+    CHECK(mg_aot_progress() == 999);
+    mg_aot_progress_one_done();
+    CHECK(mg_aot_progress() == 999);
+    mg_aot_progress_end();
+    CHECK(mg_aot_progress() == -1);
+    /* A dex2oat that lets no count out: the run's share comes at its end. */
+    mg_aot_progress_plan(2 * split);
+    mg_aot_progress_one(NULL, split);
+    CHECK(mg_aot_progress() == 0);
+    mg_aot_progress_one(NULL, split);
+    CHECK(mg_aot_progress() == 500);
+    mg_aot_progress_end();
+}
+
+/*
  * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
  * the flags, and the count kept in its file beside the app's code, with the APK it was for.
  */
@@ -16974,6 +17026,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());
+    GROUP("aot_progress", test_aot_progress());
     GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
