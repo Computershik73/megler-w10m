@@ -653,6 +653,7 @@
   "settings.files": "apks: thư viện · apps: tệp và dữ liệu lưu của từng ứng dụng · megler.log, megler-probe.log, megler-selftest.log: các nhật ký",
   "app.startFailed": "Megler không thể khởi động: {why}\n\nNhật ký của nó, megler.log trong thư mục LocalState của Megler, cho biết thêm.",
   "app.busyInBackground": "Ứng dụng này đang trả lời yêu cầu của một ứng dụng khác ở chế độ nền. Ứng dụng sẽ mở trong giây lát.",
+  "app.compiledInBackground": "Megler đang biên dịch mã của ứng dụng này. Ứng dụng sẽ mở trong giây lát.",
   "log.files": "LocalState\\megler.log · lần chạy trước: megler.prev.log",
   "log.saveAll": "Lưu tất cả nhật ký",
   "log.saveAll.detail": "Nhật ký của Megler và của mọi ứng dụng trong một tệp ZIP, để báo cáo sự cố.",

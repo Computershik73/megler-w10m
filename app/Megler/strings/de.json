@@ -675,6 +675,7 @@
   "settings.files": "apks: die Bibliothek · apps: Dateien und Spielstände jeder App · megler.log, megler-probe.log, megler-selftest.log: die Protokolle",
   "app.startFailed": "Megler konnte nicht starten: {why}\n\nSein Protokoll, megler.log im Ordner LocalState von Megler, sagt mehr.",
   "app.busyInBackground": "Diese App beantwortet im Hintergrund die Anfrage einer anderen App. Sie öffnet sich gleich.",
+  "app.compiledInBackground": "Megler hat den Code dieser App kompiliert. Sie öffnet sich gleich.",
   "log.files": "LocalState\\megler.log · der Lauf davor: megler.prev.log",
   "log.saveAll": "Alle Protokolle speichern",
   "log.saveAll.detail": "Die Protokolle von Megler und jeder App in einer ZIP-Datei, für eine Problemmeldung.",

@@ -675,6 +675,7 @@
   "settings.files": "apks: the library · apps: each app's files and saves · megler.log, megler-probe.log, megler-selftest.log: the logs",
   "app.startFailed": "Megler could not start: {why}\n\nIts log, megler.log in Megler's LocalState folder, says more.",
   "app.busyInBackground": "This app is answering another app's request in the background. It opens in a moment.",
+  "app.compiledInBackground": "Megler was compiling this app's code. It opens in a moment.",
   "log.files": "LocalState\\megler.log · the run before: megler.prev.log",
   "log.saveAll": "Save All Logs",
   "log.saveAll.detail": "Megler's logs and every app's in one ZIP file, for a problem report.",

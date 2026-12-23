@@ -697,6 +697,7 @@
   "settings.files": "apks: библиотека · apps: файлы и сохранения каждого приложения · megler.log, megler-probe.log, megler-selftest.log: журналы",
   "app.startFailed": "Megler не удалось запустить: {why}\n\nПодробнее — в его журнале, megler.log в папке LocalState Megler.",
   "app.busyInBackground": "Это приложение в фоне отвечает на запрос другого приложения. Оно откроется через несколько секунд.",
+  "app.compiledInBackground": "Megler компилировал код этого приложения. Оно откроется через несколько секунд.",
   "log.files": "LocalState\\megler.log · предыдущий запуск: megler.prev.log",
   "log.saveAll": "Сохранить все журналы",
   "log.saveAll.detail": "Журналы Megler и всех приложений в одном ZIP-файле — для сообщения о проблеме.",

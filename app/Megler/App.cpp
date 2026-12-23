@@ -294,13 +294,14 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     }
 
     /// Opened by its user while its app runs here with no window for another app's request (player/PlayService.h): a line says
-    /// so, and the app is started again, shown, once that is over (its run here has no screen to give). True then.
+    /// so, and the app is started again, shown, once that is over (its run here has no screen to give); at once where the app's
+    /// code is compiled here, which is left for later. True then.
     bool busyInBackground() {
         if (!playService::headless()) return false;
         try {
             using namespace winrt::Windows::UI::Xaml::Controls;
             TextBlock text;
-            text.Text(hs(i18n::t("app.busyInBackground")));
+            text.Text(hs(i18n::t(playService::compiling() ? "app.compiledInBackground" : "app.busyInBackground")));
             text.TextWrapping(TextWrapping::Wrap);
             text.Margin(ThicknessHelper::FromUniformLength(24));
             text.VerticalAlignment(VerticalAlignment::Center);
