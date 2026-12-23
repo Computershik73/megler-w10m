@@ -936,6 +936,11 @@ interrupted), those in the layer's waits stay as they are and stop where the
 wait ends, and the tracer's `waitpid` sees `WIFSTOPPED` with SIGSTOP; every
 signal sent to a traced process -- by another, or by itself (`raise`, `kill` of
 its own pid) -- stops it instead and is delivered only by the tracer's `CONT`.
+A process has one stop at a time (`stop_take`): what comes during it, a signal, a
+fault or a tracer's request, waits until it goes on and is a stop of its own
+then, the signals in the order of their numbers, `ATTACH`'s SIGSTOP among them.
+(Up to 0.1.0.971 a stop for a signal that was on its way as the tracer attached
+dropped the attach's, and the tracer waited for good.)
 **A fault** in the app's code of a traced process is such a stop too
 (`mg_proc_fault`, from the fault handler before it would end the app): the
 process stops with the fault's signal (SIGSEGV, SIGILL, SIGTRAP, SIGBUS,
@@ -1010,13 +1015,16 @@ for, one killed, `exit_group` by number, `clone(0)`'s `__WCLONE` child,
 maps, reads the parent's word with `PEEKDATA` and writes another with
 `POKEDATA`, detaches and exits 0 while the parent waits in `wait4(__WCLONE)`,
 and the attach refused (EPERM) once the parent is not dumpable;
+`t_fork_ptrace_signals` -- twelve attaches, each with two signals on their way to
+the parent, the SIGSTOP of each seen;
 `t_fork_stop` -- SIGSTOP and SIGCONT from the parent seen with `WUNTRACED` and
 `WCONTINUED`, the child's memory read with `process_vm_readv`;
 `t_fork_traceme` -- `PTRACE_TRACEME` and a raised SIGUSR1's stop, its siginfo
 and registers; `t_fork_pipe` -- pipes both ways across the fork, their end at
 the child's exit and at its kill; `t_fork_mend` -- the parent, traced, runs an undefined
 instruction, stops with SIGILL, and the child moves its pc past it with the
-register sets; `t_fork_eventfd` -- an eventfd made before the fork, the
+register sets, alone and with another signal sent at the same moment;
+`t_fork_eventfd` -- an eventfd made before the fork, the
 child's write waking the parent's poll and the parent's its read, and a poll on
 a shared pipe woken by the child's write; `t_fork_exec` -- `execve` of a missing file (ENOENT) and of one
 that is no program (ENOEXEC), the caller going on, then a child that execs `t_exec`
@@ -2145,6 +2153,13 @@ callback (where apps queue the next buffer, as from Android's audio thread), and
 hands the result to the shell's output, which paces it. With no output the queues
 are still consumed in real time, so an app that paces itself by its audio callbacks
 keeps running.
+
+A player whose queue has run out is told so once (`SL_PLAYEVENT_HEADATEND`), as
+Android tells it. SoLoud (Mindustry) gives its next buffer for that event, from a
+thread of its own: where the last end was followed within 20 ms, the mixer waits up
+to 4 ms for what follows this one, and plays it in the same ten milliseconds; before,
+the rest of them was silence after every buffer. For all the players together it
+waits no more than 4 ms in a chunk's time.
 
 *Proven:* a guest playing three buffers at 22050 Hz mono through the callback chain
 arrives as the right number of frames at the right level on both channels.
