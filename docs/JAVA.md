@@ -5421,9 +5421,13 @@ What a Java app asks of the phone beyond its window goes to the shell through
     Google Play showed "Uninstalling..." for ever.
   - Megler asks the user, then installs the APK as one picked in the Library.
     In an app's own package, the APK is copied into the shared folder's
-    `incoming\`, and Megler is opened with `megler:install?name=` (its package
-    family name as the target). The scheme of these links is the protocol the
-    package declares (`appPackage::linkScheme`, read from its manifest; an
+    `incoming\` (or a folder is moved there, below), and Megler is opened with
+    `megler:install?name=` (its package family name as the target). What waits
+    there goes when its request is answered, or an hour after it was handed
+    over (`sharedApks::sweepHanded`; up to 0.1.0.971 an hour after the APK was
+    *written*, so that one downloaded in the morning and opened in the evening
+    could be gone before the user had said yes). The scheme of these links is
+    the protocol the package declares (`appPackage::linkScheme`, read from its manifest; an
     app's package has its Megler's, `megler` for the release's), and Megler's
     family name is the one the app's package was made by (`megler=` in its
     `MeglerApp.ini`; the release's, `Megler_<publisher id>`, for a package
@@ -5432,10 +5436,24 @@ What a Java app asks of the phone beyond its window goes to the shell through
     identity's Play Store (MeglerTest, `meglertest:`) that sent `megler:` to
     `Megler_<publisher id>`, which was not there, had Windows ask which of the
     release Megler and its apps should open it.
-  - A session of several APKs (a base and its splits, as Google Play installs
-    an app built as a bundle) is handed over as one `.apks` of them, a ZIP of
-    the APKs stored as they are, which Megler's installer unpacks as it does a
-    bundle from the file manager.
+  - A session's files are handed over **as they were written** (since
+    0.1.0.972): its folder is in the app's part of the shared storage
+    (`Android/data/<package>/.megler-sessions/megler-session-<id>`), and Megler
+    takes the folder itself (`megler_system_host.install_folder`,
+    `sharedApks::handFolder`): a rename into `incoming\`, of its one APK or,
+    with several (a base and its splits, as Google Play installs an app built
+    as a bundle), of the folder, which `megler_bundle_unpack` takes in a
+    bundle's place and moves what this phone needs out of. The next rename
+    makes them the app's own package's (docs/PER-APP-PACKAGES.md, "What has to
+    be written is written once"). So an app from Google Play is on the disk
+    once, as Google Play wrote it. Before, a session was made one `.apks` file
+    of its APKs, that was copied into `incoming\`, unpacked into Megler's
+    library and copied into the shared folder: four times more, and 14 to 16 s
+    for 100 MB on an HP Elite x3. It is still done so for a shell that takes no
+    folder (`install_folder` not given, as on iOS and Android), for a session
+    left open by an earlier version (in the app's data folder, whose files only
+    that app may read, wherever they are moved), and where Windows will not
+    rename it (a file in it is open, tried for a second).
 - **Play Store's own updates.** Play Store asks Google's server for its own
   binary, downloads it, and installs it through a session of its own package,
   but only once none of its activities has been resumed for ten seconds while
@@ -5701,7 +5719,11 @@ The test app `data` checks the core's side. Its apps folder has one other app
 `LauncherApps` has it, and starting its launch intent reaches `launch_app`.
 It opens an APK by `ACTION_VIEW` (`install-intent`) and commits a session of
 one file (`install-session`) and one of a base and a split (`install-splits`).
-The harness hears them on `install_apk`, by their apps' names. It says no to
+The harness hears them on `install_folder`, by their apps' names, and moves
+the folders away as Megler does; in the app's second run it has none, and
+hears them on `install_apk`, the second session as an `.apks` of two. That run
+also finds the session the first left open (`install-kept`), and one of a
+Megler up to 0.1.0.971, in the app's data folder. The harness says no to
 the first in `installs\`, and the app hears `STATUS_FAILURE_ABORTED`. It adds
 the second to `apps.txt`; the app hears `ACTION_PACKAGE_ADDED`, then
 `STATUS_SUCCESS`. Then the app uninstalls it through `PackageInstaller.uninstall`; the

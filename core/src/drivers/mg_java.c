@@ -1720,7 +1720,7 @@ N(Native_openUrl)
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
 }
 
-/* installApk(path, name): an APK (or a folder of one app's APKs) the app wants installed, by its path in the app's files; true when the shell took it. */
+/* installApk(path, name): an APK or a bundle of APKs the app wants installed, by its path in the app's files; true when the shell took it. */
 N(Native_installApk)
 {
     const megler_system_host *s = &J.config->system;
@@ -1729,6 +1729,20 @@ N(Native_installApk)
     c->ret.z = false;
     mg_info("java: the app asks to install %s (%s)%s", name, host ? host : guest, s->install_apk ? "" : ": nothing here to install it with");
     if (host && s->install_apk) c->ret.z = s->install_apk(s->user, host, name);
+    free(host);
+}
+
+/*
+ * installFolder(path, name): an installer session's folder of APKs, for the shell to take as it is (megler_system_host.install_folder);
+ * true when it has. False, with nothing taken, where it takes none: installApk is asked then.
+ */
+N(Native_installFolder)
+{
+    const megler_system_host *s = &J.config->system;
+    const char *guest = text_of(c->args[0].l), *name = text_of(c->args[1].l);
+    char *host = s->install_folder ? mg_fs_host_path(guest) : NULL;
+    c->ret.z = host ? s->install_folder(s->user, host, name) : false;
+    if (host) mg_info("java: the app asks to install %s: %s %s", name, host, c->ret.z ? "is Megler's now, as it is" : "could not be taken as it is");
     free(host);
 }
 
@@ -2089,16 +2103,28 @@ static bool split_name_ok(const char *name)
 }
 
 /*
+ * Whether a file is in the shared storage, whose files every app of the shell's can read, as the shell's folders of APKs are: one
+ * moved from there into those is read by the app it is for, while a file keeps the rights it was made with, and one made in an
+ * app's own data folder (LocalState) is that app's alone wherever it is moved to.
+ */
+static bool in_shared_storage(const char *host)
+{
+    const char *storage = megler_storage_dir();
+    size_t n = strlen(storage);
+    return n && !strncmp(host, storage, n) && (host[n] == '/' || host[n] == '\\');
+}
+
+/*
  * addSplit(package, path, add): a split APK for an app the phone has -- this one, or another whose APK the shell told of
  * (other_apk_base) -- put among that app's splits, as Android's installer does with a session that inherits the installed
  * APKs (megler.Installs; Play Store adds an app's on-demand feature modules so: docs/PLAY-FEATURE-DELIVERY.md). The file,
- * by its path among this app's files, has to be a split of that package at the installed base's version. It is copied into
+ * by its path among this app's files, has to be a split of that package at the installed base's version. It is moved into
  * the folder the app's splits are read from at its start (megler_run_config.splits_dir, which the shell keeps beside the
- * base as <base>.splits) under Android's name for an installed split, split_<name>.apk, whole or not at all. The split's
- * name; "" when the file is a split of that app which could not be added; null when it is no split of that app at all (a
- * base APK, which is a session to install as a whole). Without `add` the file is looked at and nothing is copied: the
- * same answers, for a session to be decided on before any of it is added. The app has the split from its next start: one
- * that runs is not given it.
+ * base as <base>.splits) under Android's name for an installed split, split_<name>.apk, whole or not at all; copied where it
+ * is no file of the shared storage's (in_shared_storage) or cannot be moved. The split's name; "" when the file is a split
+ * of that app which could not be added; null when it is no split of that app at all (a base APK, which is a session to
+ * install as a whole). Without `add` the file is looked at and stays where it is: the same answers, for a session to be
+ * decided on before any of it is added. The app has the split from its next start: one that runs is not given it.
  */
 N(Native_addSplit)
 {
@@ -2125,7 +2151,7 @@ N(Native_addSplit)
         mg_apk_free_list(have, n);
         if (n >= MAX_SPLITS && !mg_path_stat(to, &st, NULL))
             mg_warn("java: %s has %d splits already, and a Java app is run with %d of them: the split %s may not be opened", package, n, MAX_SPLITS, part->split);
-        if (!mg_file_copy(host, tmp)) why = "the file could not be copied to the app's splits";
+        if (!(in_shared_storage(host) && mg_path_rename(host, tmp, NULL)) && !mg_file_copy(host, tmp)) why = "the file could not be put among the app's splits";
         else if (!mg_path_rename(tmp, to, NULL)) {
             why = "the split the app has could not be replaced";
             mg_path_remove(tmp, NULL);
@@ -2436,6 +2462,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "windowKeepsScreenOn", NULL, Native_windowKeepsScreenOn },
     { "megler/Native", "mediaSessionState", NULL, Native_mediaSessionState },
     { "megler/Native", "installApk", NULL, Native_installApk },
+    { "megler/Native", "installFolder", NULL, Native_installFolder },
     { "megler/Native", "launchApp", NULL, Native_launchApp },
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },

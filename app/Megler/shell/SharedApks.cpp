@@ -67,6 +67,22 @@ void sayOnce(const std::string& line) {
     shellLog::write(line);
 }
 
+/// `from` moved to `to`, tried again for a second where something in it is open (an antivirus reads what was just written); on
+/// failure GetLastError() says why.
+bool moveSoon(const std::wstring& from, const std::wstring& to) {
+    for (int i = 0;; i++) {
+        if (files::move(from, to)) return true;
+        const DWORD error = GetLastError();
+        if ((error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) || i == 10) return false;
+        Sleep(100);
+    }
+}
+
+bool endsWith(const std::wstring& name, const wchar_t* end) {
+    const size_t n = wcslen(end);
+    return name.size() > n && _wcsicmp(name.c_str() + name.size() - n, end) == 0;
+}
+
 /// Written beside and moved into place: whoever reads it finds the whole of it, or what was there before.
 bool writeWhole(const std::wstring& path, const std::string& text) {
     if (files::write(path + L".part", text) && files::move(path + L".part", path)) return true;
@@ -389,16 +405,9 @@ std::wstring keep(const std::wstring& shared, const std::wstring& received, cons
     bool onDisk = files::flush(apk);
     for (const auto& name : files::list(splits, L"*")) onDisk = files::flush(splits + L"\\" + name) && onDisk;
     if (!onDisk) sayOnce(format("app package: not all of %s could be put on the disk before its package is made (error %lu)", narrow(received).c_str(), GetLastError()));
-    for (int i = 0;; i++) {
-        if (files::move(shared + L"\\" + received, shared + L"\\" + folder)) return folder;
-        const DWORD error = GetLastError();
-        if ((error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) && i < 10) {
-            Sleep(100);
-            continue;
-        }
-        shellLog::write(format("app package: %s could not be made %s (error %lu)", narrow(received).c_str(), narrow(folder).c_str(), error));
-        return {};
-    }
+    if (moveSoon(shared + L"\\" + received, shared + L"\\" + folder)) return folder;
+    shellLog::write(format("app package: %s could not be made %s (error %lu)", narrow(received).c_str(), narrow(folder).c_str(), GetLastError()));
+    return {};
 }
 
 void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now) {
@@ -432,23 +441,57 @@ bool handCopy(const std::wstring& shared, const std::wstring& path, const std::w
     return files::copy(path, to) && files::touch(to);
 }
 
+bool handFolder(const std::wstring& shared, const std::wstring& folder, const std::wstring& name) {
+    std::wstring from = folder;
+    std::replace(from.begin(), from.end(), L'/', L'\\');
+    while (!from.empty() && from.back() == L'\\') from.pop_back();
+    if (shared.empty() || name != handedName(name) || from.size() < shared.size() + 2 || _wcsnicmp(from.c_str(), (shared + L"\\").c_str(), shared.size() + 1) != 0)
+        return false;
+    std::vector<std::wstring> apks;
+    for (const auto& file : files::list(from, L"*"))
+        if (endsWith(file, L".apk") || endsWith(file, L".apks") || endsWith(file, L".xapk") || endsWith(file, L".apkm")) apks.push_back(file);
+    if (apks.empty() || (apks.size() > 1 && !endsWith(name, L".apks"))) return false;
+    if (apks.size() == 1) from += L"\\" + apks[0];
+    const std::wstring to = shared + L"\\incoming\\" + name;
+    if (!files::makeDirectories(shared + L"\\incoming")) return false;
+    // (A folder is in the way of a rename whatever is in it, and so is anything of a folder's.)
+    if (files::exists(to)) dropHanded(to);
+    files::touch(from);
+    if (moveSoon(from, to)) return true;
+    shellLog::write(format("import: %s could not be handed over as it is (error %lu): copied", narrow(name).c_str(), GetLastError()));
+    return false;
+}
+
 bool isHanded(const std::wstring& shared, const std::wstring& path) {
     const std::wstring all = shared + L"\\incoming\\";
     return !shared.empty() && path.size() > all.size() && _wcsnicmp(path.c_str(), all.c_str(), all.size()) == 0 &&
            path.find(L'\\', all.size()) == std::wstring::npos;
 }
 
-void dropHanded(const std::wstring& path) { files::remove(path); }
+void dropHanded(const std::wstring& path) {
+    if (files::isFolder(path)) files::removeTree(path);
+    else files::remove(path);
+}
 
 void sweepHanded(const std::wstring& shared, uint64_t now) {
     if (shared.empty()) return;
     const std::wstring all = shared + L"\\incoming\\";
     uint64_t freed = 0;
     int removed = 0;
+    // (A fresh one may still wait for its request's answer.)
+    const auto old = [&](const std::wstring& name) {
+        const uint64_t handed = files::lastWrite(all + name);
+        return handed && handed + kHour <= now;
+    };
     for (const auto& name : files::list(shared + L"\\incoming", L"*")) {
-        const uint64_t handed = files::lastWrite(all + name), size = files::size(all + name);
-        // (A fresh one may still wait for its request's answer.)
-        if (!handed || handed + kHour > now || !files::remove(all + name)) continue;
+        const uint64_t size = files::size(all + name);
+        if (!old(name) || !files::remove(all + name)) continue;
+        freed += size;
+        removed++;
+    }
+    for (const auto& name : files::listFolders(shared + L"\\incoming", L"*")) {
+        const uint64_t size = files::treeSize(all + name);
+        if (!old(name) || !files::removeTree(all + name)) continue;
         freed += size;
         removed++;
     }

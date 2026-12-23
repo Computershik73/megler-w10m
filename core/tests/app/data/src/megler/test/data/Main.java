@@ -3042,9 +3042,14 @@ public class Main extends Activity {
         step("package-installer", () -> {
             android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
             if (installer == null || installer != getPackageManager().getPackageInstaller() || installer.getMySessions() == null) return false;
-            // none but the one the step install-kept leaves open for the next run, which finds it again
-            for (Object o : installer.getMySessions())
-                if (!"com.example.kept".equals(((android.content.pm.PackageInstaller.SessionInfo) o).getAppPackageName())) return false;
+            // none but those the step install-kept leaves open for the next run, which finds them again
+            for (Object o : installer.getMySessions()) {
+                String of = ((android.content.pm.PackageInstaller.SessionInfo) o).getAppPackageName();
+                if (!"com.example.kept".equals(of) && !"com.example.before".equals(of)) {
+                    detail = "a session of " + of;
+                    return false;
+                }
+            }
             return true;
         });
         batchOperations();
@@ -7453,10 +7458,11 @@ public class Main extends Activity {
         @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
         @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
-        /** "content://megler.test.sync/config": the file Main's step provider-client-file wrote, read-only (as Google Play services' Chimera configuration). */
+        /** "content://megler.test.sync/config": the file Main's step provider-client-file wrote, read-only (as Google Play services' Chimera configuration); "/Handed.apk", install-provider's. */
         @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
-            if (!"/config".equals(u.getPath())) throw new java.io.FileNotFoundException(String.valueOf(u));
-            return android.os.ParcelFileDescriptor.open(new java.io.File(getContext().getFilesDir(), "provider-config"), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+            String file = "/config".equals(u.getPath()) ? "provider-config" : "/Handed.apk".equals(u.getPath()) ? "Handed.apk" : null;
+            if (file == null) throw new java.io.FileNotFoundException(String.valueOf(u));
+            return android.os.ParcelFileDescriptor.open(new java.io.File(getContext().getFilesDir(), file), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
         }
     }
 
@@ -14180,8 +14186,9 @@ public class Main extends Activity {
             detail = "id=" + id + " names=" + java.util.Arrays.toString(names) + " read=" + read;
             return id > 0 && names.length == 1 && "base".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4;
         });
-        // A session of an app's base and a split, as Google Play installs an app built as a bundle: handed over as one .apks
-        // file of both (the test opens it and counts them).
+        // A session of an app's base and a split, as Google Play installs an app built as a bundle: handed over as the folder
+        // they were written into, or, where the shell takes none (the second run's), as one .apks file of both (the test opens
+        // it and counts them).
         step("install-splits", () -> {
             android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
             android.content.pm.PackageInstaller.SessionParams params =
@@ -14210,10 +14217,20 @@ public class Main extends Activity {
             detail = "id=" + id + " names=" + java.util.Arrays.toString(names);
             return id > 0 && names.length == 3;
         });
+        // An APK of a provider's, as a browser opens its download through androidx's FileProvider: copied out of the provider on
+        // a thread of its own, and the copy handed over (the last the test hears of).
+        step("install-provider", () -> {
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "Handed.apk"))) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
+            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(android.net.Uri.parse("content://megler.test.sync/Handed.apk"), "application/vnd.android.package-archive"));
+            return true;
+        });
         // A session left open when the process ends is the app's again at its next run, as Android keeps one: Google Play goes
         // on with its session when it starts anew (TikTok Lite's feature module failed when it found none, issue #6). The first
         // run makes one and writes into it; the second finds it -- listed, told of, its file there -- and abandons it. (The test
         // has the app's cache cleared between the two, as Megler's Clear cache does: Android keeps sessions apart from it.)
+        // And one a Megler up to 0.1.0.971 left open in the app's data folder, where it kept them (written here as it did): the
+        // app goes on with it after the update.
         step("install-kept", () -> {
             android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
             java.io.File marker = new java.io.File(getFilesDir(), "install-kept");
@@ -14226,6 +14243,12 @@ public class Main extends Activity {
                     try (java.io.OutputStream o = s.openWrite("config.xxhdpi", 0, 4)) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
                 }
                 try (java.io.FileOutputStream o = new java.io.FileOutputStream(marker)) { o.write(Integer.toString(id).getBytes()); }
+                java.io.File before = new java.io.File(getDataDir(), ".megler-sessions/megler-session-900");
+                before.mkdirs();
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(before, "base.apk"))) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(before, ".megler-session"))) {
+                    o.write(("{\"inherit\":false,\"made\":" + System.currentTimeMillis() + ",\"package\":\"com.example.before\",\"written\":[[\"base\",\"base.apk\"]]}").getBytes());
+                }
                 Log.i("DataTest", "install-kept made session " + id);
                 detail = "made " + id;
                 return id > 0;
@@ -14243,13 +14266,22 @@ public class Main extends Activity {
                 s.abandon();
             }
             boolean gone = pi.getSessionInfo(id) == null;
+            android.content.pm.PackageInstaller.SessionInfo earlier = pi.getSessionInfo(900);
+            boolean before = false;
+            if (earlier != null && "com.example.before".equals(earlier.getAppPackageName())) {
+                try (android.content.pm.PackageInstaller.Session s = pi.openSession(900)) {
+                    try (java.io.InputStream in = s.openRead("base")) { before = in != null && in.read() == 'P' && s.getNames().length == 1; }
+                    s.abandon();
+                }
+                before &= !new java.io.File(getDataDir(), ".megler-sessions/megler-session-900").exists();
+            }
             marker.delete();
             Log.i("DataTest", "install-kept found session " + id + " again");
             detail = "id=" + id + " listed=" + listed + " info=" + (info == null ? null : info.getAppPackageName() + " mode " + info.getMode() + " active " + info.isActive())
-                     + " names=" + java.util.Arrays.toString(names) + " read=" + read + " gone=" + gone;
+                     + " names=" + java.util.Arrays.toString(names) + " read=" + read + " gone=" + gone + " an earlier version's=" + before;
             // (Not active: nobody has it open, the first run having closed it, as Android says of such a session.)
             return listed && info != null && "com.example.kept".equals(info.getAppPackageName()) && info.getMode() == 2 && !info.isActive()
-                   && names.length == 1 && "config.xxhdpi".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4 && gone;
+                   && names.length == 1 && "config.xxhdpi".equals(names[0]) && read == 4 && back[0] == 'P' && back[3] == 4 && gone && before;
         });
         // Android 14's preapproval, as Uptodown asks for it before each download: the details with a label in a locale
         // (PreapprovalDetails.Builder.setLocale, which ended the app on a NoSuchMethodError), and the answer STATUS_SUCCESS

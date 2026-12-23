@@ -23,6 +23,7 @@ enum class Stage { copying, flushing, comparing };
 using Progress = std::function<void(Stage stage, uint64_t done, uint64_t total)>;
 
 bool exists(const std::wstring& path);
+bool isFolder(const std::wstring& path);
 uint64_t size(const std::wstring& path);
 bool makeDirectory(const std::wstring& path);
 /// The folder and those it is in that are not there yet.

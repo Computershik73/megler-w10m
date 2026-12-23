@@ -150,11 +150,12 @@ std::wstring keep(const std::wstring& shared, const std::wstring& received, cons
 void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now);
 
 /*
- * What an app of the phone's own hands Megler to install (player/SystemHost.cpp): `shared`\incoming\<name>, until its request is
- * answered (ui/AppShell.cpp: installApkPath, dropHanded) or, where Megler never came to it, for an hour (sweepHanded). The hour is
- * the hand-over's: a copy keeps the time its file was written at, and up to 0.1.0.971 an APK written an hour before a file
- * manager opened it was gone by the time the user had said yes -- the listing of the installed apps that a Megler just started
- * waits for before it asks ends with this sweep.
+ * What an app hands Megler to install (player/SystemHost.cpp): `shared`\incoming\<name>, a copy of its file, or a folder of the
+ * shared folder's itself -- an installer session's, whose APKs are then written once, by the store that downloads them. There until
+ * its request is answered (ui/AppShell.cpp: installApkPath, dropHanded) or, where Megler never came to it, for an hour (sweepHanded).
+ * The hour is the hand-over's: a copy keeps the time its file was written at, and up to 0.1.0.971 an APK written an hour before a
+ * file manager opened it was gone by the time the user had said yes -- the listing of the installed apps that a Megler just
+ * started waits for before it asks ends with this sweep.
  */
 
 /// `name` as one a file there and the link to Megler can have (ui/AppShell.cpp, openLink): what Windows keeps out of a file's name
@@ -162,6 +163,12 @@ void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& 
 std::wstring handedName(const std::wstring& name);
 /// The file `path` copied there under `name` (handedName's); with GetLastError() when it could not be.
 bool handCopy(const std::wstring& shared, const std::wstring& path, const std::wstring& name);
+/// The APKs in `folder`, one of the shared folder's: the only one of them as incoming\<name>, or, of an app in several, the folder
+/// as it is, in the place of a bundle of them (megler_bundle_unpack), `name` a bundle's (".apks"). Moved, nothing written again; what
+/// a request before left under the name goes. False, with everything where it was, where there is none, the folder is not one of
+/// the shared folder's (what is made elsewhere keeps, moved, the access rights it was made with, and an app's own data is for that app
+/// alone), or Windows refuses the move for a second (one of them is open).
+bool handFolder(const std::wstring& shared, const std::wstring& folder, const std::wstring& name);
 /// Whether `path` is one handed so, and its removal once its request is answered.
 bool isHanded(const std::wstring& shared, const std::wstring& path);
 void dropHanded(const std::wstring& path);

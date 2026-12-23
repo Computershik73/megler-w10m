@@ -1108,8 +1108,9 @@ std::string streamCopy(winrt::Windows::Storage::StorageFile const& file, const s
 /// The picker, then the app installed (ui/SeparateApps.h): an APK straight from where it is, read through the broker's
 /// handles (shell/PickedFile.h) with no copy unless Megler has to keep one; a bundle unpacked from where it is into its
 /// base and splits, then installed from them.
-/// Where an APK (or a bundle of split APKs) comes from: a file the picker or the phone's file manager gave, or a file of
-/// Megler's own at `path` (an APK an Android app asked to install, handed over in its data or the shared folder).
+/// Where an APK (or a bundle of split APKs) comes from: a file the picker or the phone's file manager gave, or one at `path`
+/// that an Android app asked to install, in its data or handed over in the shared folder (there a folder may stand for a
+/// bundle: an installer session's, sharedApks::handFolder).
 struct ApkSource {
     winrt::Windows::Storage::StorageFile file{nullptr};
     std::wstring path;
@@ -1184,7 +1185,9 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
             progress->total = 0;
             const std::wstring to = place();
             const std::string apkPath = narrow(to), splitsPath = narrow(Library::splitsDirFor(to));
-            shellLog::write(format("import: unpacking %s for %d dpi, languages %s", name.c_str(), density, languages.c_str()));
+            const bool asFolder = source.handed && files::isFolder(bundlePath);
+            shellLog::write(format("import: %s %s for %d dpi, languages %s", asFolder ? "what this phone needs taken out of the folder" : "unpacking",
+                                   name.c_str(), density, languages.c_str()));
             std::string answer;
             if (char* json = megler_bundle_unpack(narrow(bundlePath).c_str(), apkPath.c_str(), splitsPath.c_str(), density, languages.c_str(),
                                                 &unpackProgress, progress.get())) {
@@ -1203,8 +1206,9 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
                                ? unsigned(o.GetNamedArray(key).Size())
                                : 0u;
                 };
-                shellLog::write(format("import: %s unpacked: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
-                                       count(L"splits"), count(L"leftOut"), count(L"expansions")));
+                shellLog::write(format("import: %s %s: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
+                                       asFolder ? "taken as it was written, nothing copied" : "unpacked", count(L"splits"), count(L"leftOut"),
+                                       count(L"expansions")));
             }
         } else if (error.empty() && !inPlace && folder.empty()) {
             // An app in one APK has no splits: a folder of them left by a bundle of the same name is another app's.
@@ -1460,8 +1464,8 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
             return;
         }
         /*
-         * The app's own package put the APK in the shared folder's incoming\ (player/SystemHost.cpp, a copy), which is Megler's
-         * wherever either is installed (shell/Placement.h): one not there was not copied whole, or is gone since.
+         * The app's own package put the APK, or the folder of its APKs, in the shared folder's incoming\ (player/SystemHost.cpp),
+         * which is Megler's wherever either is installed (shell/Placement.h): one not there was not copied whole, or is gone since.
          */
         const std::wstring shared = appPackage::sharedFolder(), path = shared.empty() ? std::wstring() : shared + L"\\incoming\\" + widen(name);
         if (path.empty() || !files::exists(path)) {

@@ -14,6 +14,10 @@
  *
  * Everything in a bundle is untrusted: names are checked before they become paths, and nothing is written outside the
  * three places the caller and the layer name (the base's path, the folder of splits, the app's own storage).
+ *
+ * And a folder with the APKs of one app, an installer session's (megler_system_host.install_folder), is one more kind of
+ * bundle: its APKs stand for an archive's entries, each read where it is and moved to where it goes -- an app from Google
+ * Play is hundreds of megabytes, and is on the disk already, once.
  */
 #include "mg_bundle.h"
 
@@ -49,7 +53,8 @@ typedef struct item {
 } item;
 
 typedef struct ctx {
-    mg_zip zip;
+    mg_zip zip;                /* of a folder: its APKs as an archive's entries, with no file behind them (folder_open) */
+    char *folder;              /* the bundle, when it is a folder of APKs; else NULL */
     item *items;
     int nitems;
     mg_apk_info *base, *part;
@@ -205,17 +210,56 @@ static void piece_written(void *user, u64 written)
     if (c->progress) c->progress(c->user, c->piece_from + written, c->total);
 }
 
-/* An entry out to a file: progress told, the file remembered to take away again on failure. */
+/*
+ * An entry out to a file: progress told, the file remembered to take away again on failure. One of a folder's is moved there;
+ * copied only where Windows will not move it (another volume's, or someone has it open).
+ */
 static bool extract(ctx *c, const mg_zip_entry *e, const char *path)
 {
     char err[160];
     c->piece_from = c->done;
-    if (!mg_zip_extract(&c->zip, e, path, piece_written, c, err, sizeof(err))) {
+    if (c->folder) {
+        char *from = mg_sprintf("%s/%s", c->folder, e->name);
+        bool ok = mg_path_rename(from, path, NULL) || mg_file_copy(from, path);
+        free(from);
+        if (!ok) {
+            snprintf(c->error, sizeof(c->error), "%s could not be taken out of its folder", e->name);
+            return false;
+        }
+        piece_written(c, e->usize);
+    } else if (!mg_zip_extract(&c->zip, e, path, piece_written, c, err, sizeof(err))) {
         snprintf(c->error, sizeof(c->error), "%s could not be unpacked: %s", e->name, err);
         return false;
     }
     c->done += e->usize;
     if (c->nwritten < (int)MG_COUNT(c->written)) c->written[c->nwritten++] = mg_strdup(path);
+    return true;
+}
+
+/* An APK of a folder, as an archive's entry is told of. */
+static MG_HOSTCB void folder_entry(const char *name, const mg_stat *st, void *user)
+{
+    ctx *c = (ctx *)user;
+    mg_zip_entry *e;
+    if (st->is_dir || !ends_with_ci(name, ".apk") || c->zip.count >= MAX_ITEMS) return;
+    e = &c->zip.entries[c->zip.count++];
+    e->name = mg_strdup(name);
+    e->csize = e->usize = st->size;
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(((const mg_zip_entry *)a)->name, ((const mg_zip_entry *)b)->name); }
+
+/* A folder in an archive's place: its APKs are the entries, sorted by name as an archive's are. */
+static bool folder_open(ctx *c, const char *path)
+{
+    int err = 0;
+    c->folder = mg_strdup(path);
+    c->zip.entries = (mg_zip_entry *)mg_alloc(sizeof(mg_zip_entry) * MAX_ITEMS);
+    if (!mg_path_list_stat(path, folder_entry, c, &err)) {
+        snprintf(c->error, sizeof(c->error), "the folder of the app's APKs cannot be read (error %d)", err);
+        return false;
+    }
+    qsort(c->zip.entries, c->zip.count, sizeof(mg_zip_entry), by_name);
     return true;
 }
 
@@ -416,7 +460,8 @@ static int standalone_score(const item *it)
 /*
  * The base: unpacked to the base's path (under .part until all is done) and its manifest read. Those that are surely it by
  * their names are tried first, then the biggest of those that may be; a standalone APK (bundletool's standalones/, a
- * universal.apk) is the whole app in a bundle that has no base.
+ * universal.apk) is the whole app in a bundle that has no base. A folder's APKs are read where they are, and the base alone
+ * is taken out: one that is a split after all is still there for take_split.
  */
 static item *find_base(ctx *c, const char *part_path)
 {
@@ -425,6 +470,8 @@ static item *find_base(ctx *c, const char *part_path)
     for (pass = 0; pass < 3 && !found; pass++) {
         for (;;) {
             item *best = NULL;
+            char *here;
+            bool is;
             for (i = 0; i < c->nitems; i++) {
                 item *it = &c->items[i];
                 if (it->tried) continue;
@@ -433,13 +480,18 @@ static item *find_base(ctx *c, const char *part_path)
             }
             if (!best) break;
             best->tried = true;
-            if (!extract(c, best->e, part_path)) return NULL;
-            if (mg_apk_read_info(part_path, c->base) && !c->base->split[0] && c->base->package[0]) {
+            here = c->folder ? mg_sprintf("%s/%s", c->folder, best->e->name) : NULL;
+            if (!here && !extract(c, best->e, part_path)) return NULL;
+            is = mg_apk_read_info(here ? here : part_path, c->base) && !c->base->split[0] && c->base->package[0];
+            free(here);
+            if (is) {
+                if (c->folder && !extract(c, best->e, part_path)) return NULL;
                 best->is_base = true;
                 found = best;
                 break;
             }
             /* A split after all, or no APK: it is read again with the others. */
+            if (c->folder) continue;
             c->done -= best->e->usize;
             mg_path_remove(part_path, NULL);
             forget_written(c, part_path);
@@ -729,6 +781,7 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
     item *base = NULL;
     const mg_zip_entry *icon_entry = NULL;
     mg_jbuf x;
+    mg_stat st;
     bool ok = false, icon = false;
     memset(&x, 0, sizeof(x));
     c->progress = progress;
@@ -740,14 +793,16 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
         mg_strlcpy(c->error, "no bundle was given, or nowhere to unpack it", sizeof(c->error));
         goto end;
     }
-    if (!mg_zip_open(&c->zip, bundle_path, c->error, sizeof(c->error))) {
+    if (mg_path_stat(bundle_path, &st, NULL) && st.is_dir) {
+        if (!folder_open(c, bundle_path)) goto end;
+    } else if (!mg_zip_open(&c->zip, bundle_path, c->error, sizeof(c->error))) {
         char why[200];
         mg_strlcpy(why, c->error, sizeof(why));
         snprintf(c->error, sizeof(c->error), "the bundle cannot be read: %s", why);
         goto end;
     }
     {
-        const mg_zip_entry *m = mg_zip_find(&c->zip, "manifest.json");
+        const mg_zip_entry *m = mg_zip_find(&c->zip, "manifest.json"); /* (none in a folder: its APKs alone are entries) */
         if (m) c->mjson = (char *)mg_zip_read(&c->zip, m, 4u << 20, &c->mjson_size);
         if (c->mjson) {
             const char *v = mg_json_member(c->mjson, c->mjson + c->mjson_size, "package_name");
@@ -900,7 +955,8 @@ end:
         out = f.s;
     }
     for (i = 0; i < c->nwritten; i++) free(c->written[i]);
-    if (c->zip.file) mg_zip_close(&c->zip);
+    if (c->zip.file || c->folder) mg_zip_close(&c->zip);
+    free(c->folder);
     free(base_part);
     free(x.s);
     free(c->work);

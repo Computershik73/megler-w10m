@@ -240,7 +240,10 @@ MEGLER_API bool megler_apk_describe_activities(const char *apk_path, const char 
  * A bundle of split APKs as they go about outside Google Play: an .apks file (SAI's, bundletool's, APKPure's: the base
  * APK and its splits in a ZIP archive, perhaps with APKPure's manifest.json and an icon) or an .xapk (APKPure's:
  * manifest.json, the APK or the base and its splits, an icon, and perhaps expansion files under Android/obb/<package>/)
- * or an .apkm (APKMirror's: base.apk and split_*.apk, an info.json and an icon.png).
+ * or an .apkm (APKMirror's: base.apk and split_*.apk, an info.json and an icon.png). Or a folder with the APKs of one app
+ * (an installer session's: megler_system_host.install_folder): its .apk files are the bundle's, read where they are, and
+ * those kept are moved out of it into place, not written again (copied where they cannot be moved: another volume). The folder
+ * and what is left in it are the caller's to remove, and what was moved out of it is not put back should the rest fail.
  * It is unpacked into what this phone can use, as an installer picks what to install:
  *
  *   apk_path      where the base APK is written (replaced if it is there)
@@ -1792,11 +1795,13 @@ typedef struct megler_display_host {
  *   open_url     A link to open, UTF-8: what the app starts with Intent.ACTION_VIEW (or SENDTO, DIAL) when none of its own
  *                activities takes it -- an http(s) page, mailto:, tel:, a Play Store page (market:// made https://).
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
- *   install_apk  An APK the app wants installed, a host path the shell can read (in the app's data folder or the shared
- *                storage): what it opens with ACTION_VIEW or ACTION_INSTALL_PACKAGE (a file manager, a browser's download,
- *                an app store's), or the files of a PackageInstaller session it commits, then a folder with the APKs of
- *                one app (its base and its splits). `name` is the file's name, for showing. True: the shell took it, and
- *                the app is told its install goes on; false: the app is told it cannot be installed.
+ *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
+ *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
+ *                ACTION_INSTALL_PACKAGE (a file manager, a browser's download, an app store's), or, where install_folder does
+ *                not take them, the files of a PackageInstaller session it commits: its one APK, or a bundle (.apks) the
+ *                framework makes of several. The file stays the app's: the shell copies what it keeps. `name` is the
+ *                file's name, for showing. True: the shell took it, and the app is told its install goes on; false: the app
+ *                is told it cannot be installed.
  *   launch_app   Another app the phone has, to start: an Android package and the activity's class name, or NULL for its
  *                launcher activity (a launcher's tap, an app opening another). True: the shell starts it. The name may
  *                be more than a class ("<class>~<the file of the Intent>"): the shell hands it to that app's
@@ -1851,6 +1856,15 @@ typedef struct megler_display_host {
  *                it was closed: the app is not to be had now) or _NONE; MEGLER_BACKGROUND_END, the connection closed (the app's
  *                process ends then, if it was started for this), 0. Keyed by the package and the request. Any thread; returns
  *                at once. Left NULL: no app is started so (START answers 0).
+ *   install_folder  The files of a PackageInstaller session the app commits, in the folder they were written into: the APKs of
+ *                one app, its base and its splits or the one there is (and perhaps files that are none, a .dm); or one file,
+ *                an APK or a bundle, the framework copied out of an app's provider for this. The folder is in the app's part
+ *                of the shared storage (<storage_dir>/apps/<package>/sdcard/Android/data/<package>), and the shell's to take:
+ *                it moves the folder, or the file, to a place of its own before it returns, and nothing is written again -- an
+ *                app from Google Play was written five times on its way to its package. `name` as install_apk's, the session's
+ *                app's package: "<package>.apks" for several APKs, "<package>.apk" for one. True: the shell has it, as with
+ *                install_apk, and removes what it does not keep; false: it took nothing, all is where it was, and install_apk
+ *                is called as above. Left NULL: the same as false. The app's thread.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -1919,6 +1933,7 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *pick)(void *user, const megler_pick_request *request);
     int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
     int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
+    bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
 } megler_system_host;
 
 /*

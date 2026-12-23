@@ -306,9 +306,14 @@ app's package is made, that folder becomes the app's,
 `Library::moved`): its files are in the shared folder already, with the shared
 folder's rights, which is why they are written there and not into LocalState (a
 file moved keeps the rights it was made with, and the app's package could not
-read it). An APK in `incoming\` is moved, not copied. Up to 0.1.0.971 all of
-them were written into `LocalState\apks` first and copied from there, the copy
-read back and compared: 14 to 16 s for 100 MB on an HP Elite x3. Where Windows
+read it). An APK in `incoming\` is moved, not copied, and so are the APKs of
+an installer session, which Google Play writes into the shared storage itself:
+its folder is moved to `incoming\`, and what this phone needs of it from there
+to `received\<token>` (docs/JAVA.md, "Installing, and the phone's other
+apps"). They are put on the disk before the last rename, so that a phone which
+restarts then has the whole of them. Up to 0.1.0.971 all of them were written
+into `LocalState\apks` first and copied from there, the copy read back and
+compared: 14 to 16 s for 100 MB on an HP Elite x3. Where Windows
 will not rename the folder (a file in it is open, an antivirus's: tried for a
 second) it is copied as before, and goes once the package is installed. An entry
 taken out of the library before it is installed takes its folder along; one that
@@ -1252,7 +1257,9 @@ phone:
   is: what passes between Megler and an app goes through the shared folder
   by copies (an APK handed over in `incoming\`, an app's files handed over in
   `handover\`, the logs' mirror), and every rename of the shell's is within
-  one folder. An app's renames between its private files (the card) and the
+  the shared folder or LocalState (an installer session's folder, which is
+  moved to `incoming\`, is in the shared folder of any app). An app's renames
+  between its private files (the card) and the
   shared storage (the phone's memory) are told EXDEV, as Android tells them
   between `/data` and `/sdcard`.
 

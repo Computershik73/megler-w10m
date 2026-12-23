@@ -84,6 +84,11 @@ bool exists(const std::wstring& path) {
     return usable(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0;
 }
 
+bool isFolder(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data = {};
+    return usable(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0 && (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 uint64_t size(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data = {};
     if (!usable(path) || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;

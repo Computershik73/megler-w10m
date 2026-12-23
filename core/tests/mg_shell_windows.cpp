@@ -30,7 +30,8 @@
 //     before Megler wrote down which folder a package reads; and on the disk, make's records, a listing read, decided and
 //     carried out, a folder whose APK an app has open left whole, each decision said once;
 //   - what an app of the phone's own hands Megler to install (shell/SharedApks.h, handCopy): there under a name the link to Megler
-//     takes, until its request is answered, and an hour from the hand-over at most, however long ago the APK was written;
+//     takes, until its request is answered, and an hour from the hand-over at most, however long ago the APK was written; and an
+//     installer session's folder of APKs, moved there as it is (handFolder), with what is refused left where it was;
 //   - what can be taken away to make room (shell/FreeSpace.h): old logs, the files of apps not installed, what those left in
 //     the shared storage; what is chosen at first; nothing of an app's while the list of packages is missing or a package is
 //     being installed; and the deletion, which looks again: an APK folder an installed package, the library, a package that
@@ -1708,8 +1709,8 @@ void testReceived() {
     readAll();
 }
 
-/// What an app of the phone's own hands Megler to install (shell/SharedApks.h: handCopy): there until its request is answered,
-/// or for an hour from then.
+/// What an app hands Megler to install (shell/SharedApks.h: handCopy, handFolder): there until its request is answered, or for an
+/// hour from then.
 void testHanded() {
     printf("what an app hands Megler to install\n");
     const std::wstring incoming = gShared + L"\\incoming", app = gShared + L"\\apps\\org.example.store\\sdcard\\Download";
@@ -1762,6 +1763,76 @@ void testHanded() {
           "handedName: one the link to Megler takes: " + narrow(sharedApks::handedName(L"stream..x...y.apk")));
     sharedApks::dropHanded(incoming + L"\\Downloaded.apk");
     check(listing(incoming) == "none", "dropHanded: gone once its request is answered: " + listing(incoming));
+
+    // An installer session's folder, as Google Play fills it: Megler's as it is.
+    const std::wstring sessions = gShared + L"\\apps\\org.example.store\\sdcard\\Android\\data\\org.example.store\\.megler-sessions", session = sessions + L"\\megler-session-3";
+    const auto fill = [&](std::initializer_list<const wchar_t*> names) {
+        files::removeTree(session);
+        files::makeDirectories(session);
+        uint32_t seed = 60;
+        for (const wchar_t* name : names) {
+            makeFile(session + L"\\" + name, 4000, seed++);
+            writtenAt(session + L"\\" + name, old);
+        }
+        writtenAt(session, old);
+    };
+    std::wstring asCore = session;
+    std::replace(asCore.begin(), asCore.end(), L'\\', L'/');
+    fill({L"base.apk", L"config.en.apk", L"base.dm"});
+    const std::string base = files::identity(session + L"\\base.apk");
+    uint64_t before = now();
+    check(sharedApks::handFolder(gShared, asCore, L"org.example.game.apks") && !files::exists(session), "handFolder: a folder of an app's APKs, by the path the core has");
+    const std::wstring handed = incoming + L"\\org.example.game.apks";
+    check(listing(handed) == "base.apk, base.dm, config.en.apk" && !base.empty() && files::identity(handed + L"\\base.apk") == base && files::lastWrite(handed + L"\\base.apk") == old &&
+              files::lastWrite(handed) + hour / 3600 >= before,
+          "handFolder: the very files, moved, their folder handed over now: " + listing(handed));
+    sharedApks::sweepHanded(gShared, now());
+    check(files::exists(handed + L"\\base.apk") && files::isFolder(handed) && !files::isFolder(handed + L"\\base.apk") && !files::isFolder(incoming + L"\\none"),
+          "sweepHanded: a folder waits for its request's answer as a file does");
+    // Asked again, one split fewer: what the request before left goes.
+    fill({L"base.apk", L"config.ru.apk"});
+    check(sharedApks::handFolder(gShared, session + L"\\", L"org.example.game.apks") && listing(handed) == "base.apk, config.ru.apk", "handFolder: the same name again: " + listing(handed));
+    check(writtenAt(handed, now() - hour - 1), "a folder handed over more than an hour ago");
+    sharedApks::sweepHanded(gShared, now());
+    check(listing(incoming) == "none", "sweepHanded: that one goes, with all in it: " + listing(incoming));
+
+    // One APK is itself, with the session's name; what else there was is the session's to remove.
+    fill({L"stream..org.example.one.apk", L"base.dm"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.one.apk") && listing(incoming) == "org.example.one.apk" && !files::isFolder(incoming + L"\\org.example.one.apk") &&
+              listing(session) == "base.dm",
+          "handFolder: an app in one APK is that file: " + listing(incoming));
+    // (And over a folder of that name, and a folder over it.)
+    files::makeDirectories(incoming + L"\\org.example.two.apks\\sub");
+    fill({L"Some.xapk"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.two.apks") && files::size(incoming + L"\\org.example.two.apks") == 4000, "handFolder: a bundle's file, in the place of a folder");
+    fill({L"base.apk", L"config.en.apk"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.two.apks") && files::isFolder(incoming + L"\\org.example.two.apks"), "handFolder: a folder in the place of a file");
+    sharedApks::dropHanded(incoming + L"\\org.example.two.apks");
+    sharedApks::dropHanded(incoming + L"\\org.example.one.apk");
+    check(listing(incoming) == "none", "dropHanded: a folder with all in it: " + listing(incoming));
+
+    // None of these: all of it stays where it was, for install_apk.
+    fill({L"base.dm", L"notes.txt"});
+    check(!sharedApks::handFolder(gShared, session, L"x.apks") && listing(session) == "base.dm, notes.txt", "handFolder: no APK in it: refused");
+    fill({L"base.apk", L"config.en.apk"});
+    const std::wstring elsewhere = gLocal + L"\\session";
+    files::makeDirectories(elsewhere);
+    makeFile(elsewhere + L"\\base.apk", 100, 1);
+    makeFile(elsewhere + L"\\config.en.apk", 100, 2);
+    check(!sharedApks::handFolder(gShared, elsewhere, L"x.apks") && listing(elsewhere) == "base.apk, config.en.apk", "handFolder: a folder not of the shared folder: refused");
+    check(!sharedApks::handFolder(gShared, session, L"x.apk") && !sharedApks::handFolder(gShared, session, L"..\\x.apks") && !sharedApks::handFolder(gShared, session, L"") &&
+              !sharedApks::handFolder(L"", session, L"x.apks") && !sharedApks::handFolder(gShared, gShared, L"x.apks") && !sharedApks::handFolder(gShared, gShared + L"\\", L"x.apks") &&
+              !sharedApks::handFolder(gShared, gShared + L"2\\s", L"x.apks") && !sharedApks::handFolder(gShared, session + L"9", L"x.apks"),
+          "handFolder: several as one APK, a name that is a path, no shared folder, the shared folder itself, one beside it, one not there: refused");
+    CREATEFILE2_EXTENDED_PARAMETERS params = {};
+    params.dwSize = sizeof(params);
+    HANDLE held = CreateFile2((session + L"\\base.apk").c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &params);
+    const bool refused = !sharedApks::handFolder(gShared, session, L"x.apks");
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    check(held != INVALID_HANDLE_VALUE && refused && listing(session) == "base.apk, config.en.apk" && listing(incoming) == "none" &&
+              writtenLog().find("import: x.apks could not be handed over as it is (error ") != std::string::npos,
+          "handFolder: refused while one of them is open, and all of it where it was");
+    files::removeTree(elsewhere);
     files::removeTree(gShared + L"\\apps\\org.example.store");
 }
 
