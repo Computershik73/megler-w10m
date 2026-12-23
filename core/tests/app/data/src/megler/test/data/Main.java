@@ -6978,6 +6978,23 @@ public class Main extends Activity {
             detail = "app " + s.getAppBytes() + " data " + s.getDataBytes() + " cache " + s.getCacheBytes() + " apk " + apk;
             return apk > 0 && s.getAppBytes() == 1000 + apk && s.getDataBytes() == 20300 && s.getCacheBytes() == 300;
         });
+        // A package's sizes under its name, as Android's Settings makes them of queryStatsForPackage's and looks the app up again by
+        // them (ApplicationsState); a copy, and one through a parcel, the same.
+        step("storage-use-sizes", () -> {
+            android.content.pm.PackageStats s = android.content.pm.PackageStats.class.getConstructor(String.class, int.class).newInstance("com.example.other", 7);
+            s.codeSize = 3;
+            s.externalObbSize = 5;
+            android.content.pm.PackageStats own = new android.content.pm.PackageStats(getPackageName()), copy = new android.content.pm.PackageStats(s);
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeParcelable(s, 0);
+            p.setDataPosition(0);
+            android.content.pm.PackageStats back = p.readParcelable(getClassLoader());
+            p.recycle();
+            int user = android.content.pm.PackageStats.class.getField("userHandle").getInt(s);
+            detail = s + " own " + own.packageName + " user " + user;
+            return "com.example.other".equals(s.packageName) && user == 7 && getPackageName().equals(own.packageName) && s.equals(copy) && s.hashCode() == copy.hashCode()
+                    && s.equals(back) && back.codeSize == 3 && back.externalObbSize == 5 && !s.equals(own);
+        });
         // The files of the shared storage by their kind, the apps' own parts of it apart; and nothing more than is used.
         step("storage-use-external", () -> {
             android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
