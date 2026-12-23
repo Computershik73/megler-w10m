@@ -480,6 +480,10 @@ bool artHere() {
  * once a minute.
  */
 std::atomic<bool> gCutOff{false};
+/// Megler is shown again, its process having slept (shownAgain): an app opened meanwhile may have started with its code not
+/// compiled and left its .wanted file, which compileWanted looked for at Megler's own start and after its jobs alone. A Megler
+/// that Windows kept for days never saw it, and the app ran by the JIT all that time.
+std::atomic<bool> gShownAgain{false};
 std::atomic<ULONGLONG> gCutOffRests{0};
 constexpr ULONGLONG CUT_OFF_REST_MS = 60000;
 
@@ -1501,14 +1505,21 @@ std::string working() {
     return gWorking || !gJobs.empty() ? gWorkingLine : std::string();
 }
 
+void shownAgain() {
+    if (!appPackage::isSingleApp()) gShownAgain = true;
+}
+
 void takeUpCutOff(AppShell& shell) {
-    if (!gCutOff.load()) return;
+    if (!gCutOff.load() && !gShownAgain.load()) return;
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        if (gWorking || !gJobs.empty() || gListing) return;
+        // (Which apps are installed is known: compileWanted takes a .wanted file of no installed app away.)
+        if (gWorking || !gJobs.empty() || gListing || !gListed || !gProblem.empty()) return;
     }
-    if (GetTickCount64() < gCutOffRests.load() || !gCutOff.exchange(false)) return;
-    shellLog::write("separate apps: Megler is shown after a compile ahead of time was cut off: the compiles wanted are taken up");
+    if (gCutOff.load() && GetTickCount64() < gCutOffRests.load()) return;
+    const bool cutOff = gCutOff.exchange(false), again = gShownAgain.exchange(false);
+    if (!cutOff && !again) return;
+    if (cutOff) shellLog::write("separate apps: Megler is shown after a compile ahead of time was cut off: the compiles wanted are taken up");
     shell.runInBackground([] {
         try {
             compileWanted();

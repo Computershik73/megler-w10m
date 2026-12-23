@@ -682,6 +682,7 @@ void AppShell::watchInput() {
     }
     // Megler out of sight: no saver, nothing of it running; on a PC, another window in front: not Megler's idle time.
     Window::Current().VisibilityChanged([this](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
+        if (e.Visible() && !windowVisible_) separateApps::shownAgain();
         windowVisible_ = e.Visible();
         if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
         // (Seen again: its screens have been looked at only from now.)

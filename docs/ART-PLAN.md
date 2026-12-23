@@ -433,7 +433,8 @@ took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 
 - The compile is Megler's at install, as Android's installd does it: after each install and each of Update All's, the
   app's package is started out of sight with the request `megler.Aot` (player/PlayService.h, ui/SeparateApps.cpp), whose
   process only compiles (`megler_compile_ahead_only`) and ends. An app's own start never compiles: without compiled code
-  it runs by the JIT and leaves `<shared>/aot/<package>.wanted`, which Megler compiles once it has listed its apps. A
+  it runs by the JIT and leaves `<shared>/aot/<package>.wanted`, which Megler compiles once it has listed its apps, and
+  whenever its window is seen again (its process may have slept since for days: `separateApps::shownAgain`). A
   compile out of sight that Windows ended is counted and tried again, light after two (below, "The compile's memory"). The
   flag `art-aot-at-start` compiles at the start as before;
   `art-compile-only` runs the compile alone (the qemu test runs).

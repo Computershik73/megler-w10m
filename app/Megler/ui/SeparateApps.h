@@ -87,7 +87,10 @@ Compiling compiling();
 std::string compilingLine();
 /// Megler's window is shown (AppShell::poll): an app's compile ahead of time cut off by Megler's suspension, while Megler was
 /// out of sight, or because its user opened the app, is taken up again (playService::compileAhead, cutOff). UI thread.
+/// So are the compiles of apps that started with their code not compiled while Megler slept (shownAgain).
 void takeUpCutOff(AppShell& shell);
+/// Megler's window is seen again after it was not (AppShell): takeUpCutOff looks for such apps. UI thread.
+void shownAgain();
 /// Whether Windows refused an install or an uninstall for access since Megler started, and has done none since: Megler has
 /// not got packageManagement (appPackage::accessDeniedText), and the Library says so once for all its apps.
 bool installsRefused();
