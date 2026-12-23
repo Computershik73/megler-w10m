@@ -3342,11 +3342,14 @@ static bool gms_own_package(const char *pkg)
     return pkg && (!strcmp(pkg, "com.google.android.gms") || !strcmp(pkg, "com.google.android.gsf"));
 }
 
-/* The vdex at `host_vdex`, just written for `host_apk`, kept so. */
+/* The vdex at `host_vdex`, just written for `host_apk`, kept so. (The folder is the shell's to make before it asks for a
+   compile, player/PlayService.cpp; a run with no shell, by the flag art-compile-only, may be the first to need it.) */
 static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules)
 {
-    char *path = gms_verified_path(host_apk, rules);
-    if (path) mg_aot_vdex_keep(host_vdex, path);
+    char *path = gms_verified_path(host_apk, rules), *aot = path ? aot_folder() : NULL;
+    if (aot && !(mg_path_mkdirs(aot) && mg_aot_vdex_keep(host_vdex, path)))
+        mg_warn("art: what the verifier found of Google Play services' classes could not be kept for their code in every app (%s)", path);
+    free(aot);
     free(path);
 }
 
