@@ -5082,11 +5082,18 @@ static void test_aot_plan(void)
     const u64 mb = (u64)1 << 20;
     mg_aot_plan p;
     say("aot: dex2oat's plan by the phone's memory");
-    /* The plan: four threads at most, two on a weak phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
+    /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
+       phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
     mg_aot_plan_for(3277 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak);
     mg_aot_plan_for(2929 * mb, 8, &p);
-    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(2929 * mb, 6, &p);
+    CHECK(p.threads == 6);
+    mg_aot_plan_for(6000 * mb, 12, &p);
+    CHECK(p.threads == 8);
+    mg_aot_plan_for(2560 * mb - 1, 8, &p);
+    CHECK(p.threads == 4);
     mg_aot_plan_for(1925 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
     mg_aot_plan_for(927 * mb, 4, &p);

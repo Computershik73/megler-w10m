@@ -32,6 +32,9 @@ typedef struct mg_aot_plan {
 
 /* A weak phone: 1.5 GB or less, as Windows counts it (the Lumia 650's 1 GB is 927 MB; the Lumia 930's 2 GB, 1.88 GB). */
 #define MG_AOT_WEAK_PHONE_MB 1536u
+/* A phone with room for a thread on each of its cores, up to 8, where one of less has 4 at most: 2.5 GB or more (the Lumia
+   950's six cores and 950 XL's eight, 3 GB each, 2.86 as Windows counts them). */
+#define MG_AOT_ALL_CORES_MB 2560u
 
 /* The plan for a phone of `physical` bytes (0: not known, as a phone of more) with `cores` processors (0: not known). */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);

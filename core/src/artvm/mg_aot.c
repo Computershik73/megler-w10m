@@ -18,14 +18,16 @@
 
 /*
  * dex2oat as Android's installd runs it -- -Xms64m -Xmx512m (dalvik.vm.dex2oat-Xms, -Xmx), as many threads as there are
- * cores, here at most 4, and a swap file for the code it compiles (installd gives one always, kDefaultProvideSwapFile) --
- * but with 2 threads on a weak phone (MG_AOT_WEAK_PHONE_MB or less). Measured under qemu (Megler's own count of the
+ * cores, here at most 4 but on a phone of MG_AOT_ALL_CORES_MB or more, and a swap file for the code it compiles (installd
+ * gives one always, kDefaultProvideSwapFile) -- but with 2 threads on a weak phone (MG_AOT_WEAK_PHONE_MB or less). Four of a
+ * Lumia 950's six cores and of a 950 XL's eight were all a compile had there. Measured under qemu (Megler's own count of the
  * compile process's memory, the census's lines; 0.1.0.953 and this branch):
  *   - each thread compiling holds arenas of its own for the method it compiles, which go back to a pool that keeps them to
  *     the compile's end, and a stack committed whole (1 MB and Megler's 768 KB more, a Java thread's): Telegram 13.0.1
  *     (26 MB of DEX, filter speed) peaked at 159 MB with 4 threads and 141 with 2 (its arenas 53 MB and 37), in 57 s and
  *     95 s; on the HP Elite x3 Spotify's compile used 1.7 of the 4 cores on average (97 s of processor time in 56 s), its
- *     profile's layout of its DEX one thread's alone. One thread would save some 10 MB more and take twice as long again,
+ *     profile's layout of its DEX one thread's alone (no longer: dex2oat's stages are on all its threads since 2026-12-23,
+ *     docs/ART-PLAN.md). One thread would save some 10 MB more and take twice as long again,
  *     past the shell's ten minutes on a Lumia 650 for a large app;
  *   - the heap stays as Android's: its start (-Xms) changed nothing -- Komi (16 MB of DEX) and Via (5 MB) the same to the
  *     megabyte with 32 MB and 64, their heaps 9 and 6 MB, Spotify's and Telegram's 66 and 52 MB of classes and strings
@@ -39,7 +41,8 @@
  */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out)
 {
-    const u32 most = cores && cores < 4 ? cores : 4;
+    const u32 all = physical >= ((u64)MG_AOT_ALL_CORES_MB << 20) ? 8 : 4;
+    const u32 most = !cores ? 4 : cores < all ? cores : all;
     memset(out, 0, sizeof(*out));
     out->physical = physical;
     out->weak = physical && physical <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
