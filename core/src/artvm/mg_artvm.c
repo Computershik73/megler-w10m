@@ -3528,6 +3528,7 @@ static bool create_vm(void)
         char said[200];
         int compiled = MEGLER_COMPILE_NONE;
         snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
+        if (mg_compile_only()) mg_thread_runs_app_code(); /* (below normal: mg_app_threads_give_way) */
         if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compiled = compile_app(boot_path, boot_locations, said, sizeof(said));
         /* Started for that alone (megler_compile_ahead_only): Google Play services' code too where no app compiled it yet
            (compile_gms); the app's runtime is not made; the process ends. */

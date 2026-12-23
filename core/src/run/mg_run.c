@@ -1167,9 +1167,9 @@ bool mg_run_start(const megler_run_config *config)
     /*
      * An app's thread that waits 100 ms for a core, every one taken by threads above it, is lifted until it has run: Windows
      * runs only the highest ready threads, where Linux gives each a share (mg_host.h, mg_thread_watch_starved; Windows only;
-     * the flag no-starved-watch keeps it off).
+     * the flag no-starved-watch keeps it off). Not a compile's, which is to wait while another app is busy.
      */
-    if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
+    if (mg_app_threads_give_way() && !mg_compile_only() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
     if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();

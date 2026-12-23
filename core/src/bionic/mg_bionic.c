@@ -1480,6 +1480,8 @@ static MG_HOSTCB void place_observer(void *unused)
 {
     static u64 used[MG_COUNT(g_tid_thread)];
     static place_look look[PLACE_LOOKS];
+    /* (A compile's two busiest go to the fastest cores too, and stay under other apps' threads: mg_app_threads_give_way.) */
+    const int normal = mg_compile_only() ? -1 : 0;
     int said = 0;
     (void)unused;
     /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
@@ -1573,17 +1575,17 @@ static MG_HOSTCB void place_observer(void *unused)
             if (want && g_place[i].state != 1) {
                 /* (Where Windows has the fastest cores parked or held back now, at normal priority all the same, on any core.) */
                 bool on = g_fast_now ? mg_thread_prefer_fast_cores(g_place[i].h, true) : false;
-                const int level = look[k].asked > 0 ? look[k].asked : 0;
+                const int level = look[k].asked > 0 ? look[k].asked : normal;
                 mg_thread_set_priority(g_place[i].h, level);
                 g_place[i].state = 1;
                 g_place[i].fast = on;
                 if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i, look[k].name, (double)used[i] / 2e7,
                                          on ? "on the fastest cores" : !g_fast_now ? "on the cores Windows gives it (the fastest are parked or held back now)"
                                                                                : "the cores cannot be chosen here",
-                                         level > 0 ? "its own (above normal)" : "normal");
+                                         level > 0 ? "its own (above normal)" : level < 0 ? "a compile's (below normal)" : "normal");
             } else if (want) {
                 /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
-                if (look[k].asked < 0) mg_thread_set_priority(g_place[i].h, 0);
+                if (look[k].asked < normal) mg_thread_set_priority(g_place[i].h, normal);
                 /* (On the fastest cores or off them again, as Windows has them now.) */
                 if (g_place[i].fast != g_fast_now) {
                     bool on = mg_thread_prefer_fast_cores(g_place[i].h, g_fast_now);
@@ -1987,11 +1989,14 @@ void mg_bionic_cpu_trace_start(void)
  * normal-priority, the same build and phone, 63 ms (0.1.0.889, the HP Elite x3). The
  * shell's UI thread runs above normal for it, so that input still goes first (App.cpp). The flag normal-priority, which
  * turned this on before, is the default now.
+ * A process that only compiles its app's code (megler_compile_ahead_only) gives way to every other: another app may be opened,
+ * or one installed, meanwhile -- as Android compiles in the background once the phone has started (installd's dexopt, at
+ * ANDROID_PRIORITY_BACKGROUND). With nothing else to do the phone's cores are all its own.
  */
 bool mg_app_threads_give_way(void)
 {
     static int give_way = -1;
-    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") ? 1 : 0;
+    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") || mg_compile_only() ? 1 : 0;
     return give_way != 0;
 }
 
