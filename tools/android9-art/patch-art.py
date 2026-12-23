@@ -3989,3 +3989,87 @@ patch('compiler/driver/compiled_method_storage.cc', [
   }
 ''', 'before'),
 ])
+
+# What a DEX file's names have been found to stand for is kept in tables of 1024 entries, each for all the indices that
+# leave the same remainder: right for an app that runs, for a compile a loss, which asks for all that the file names, from
+# several places at once: a method not there any longer was found again by its name among those of its class and of all
+# that class's superclasses. dex2oat has them whole, an entry for every type, field and method of the file (8 bytes each:
+# half a megabyte for 65,536 methods). Not for a boot image, which holds these tables as a running app looks into them.
+patch('runtime/mirror/dex_cache.h', [
+    ('dexcachewhole', '''  // Size of type dex cache. Needs to be a power of 2 for entrypoint assumptions to hold.
+''', '''  // MEGLER: dexcachewhole -- whether the tables of DEX files opened from now on have an entry for every type, field and
+  // method the file has: for dex2oat, in whose process no code of theirs runs (the entrypoints know the usual size).
+  static void MeglerKeepWhole();
+  static bool MeglerWhole() { return megler_whole_; }
+  static bool megler_whole_;
+
+''', 'before'),
+])
+patch('runtime/mirror/dex_cache.cc', [
+    ('dexcachewholeset', '''void DexCache::InitializeDexCache(Thread* self,
+''', '''bool DexCache::megler_whole_ = false;  // MEGLER: dexcachewholeset
+
+void DexCache::MeglerKeepWhole() {
+  megler_whole_ = true;
+}
+
+''', 'before'),
+    ('dexcachetypes', '''  size_t num_types = kDexCacheTypeCacheSize;
+  if (dex_file->NumTypeIds() < num_types) {
+''', '''  size_t num_types = kDexCacheTypeCacheSize;
+  if (dex_file->NumTypeIds() < num_types || megler_whole_) {  // MEGLER: dexcachetypes
+''', 'replace'),
+    ('dexcachefields', '''  size_t num_fields = kDexCacheFieldCacheSize;
+  if (dex_file->NumFieldIds() < num_fields) {
+''', '''  size_t num_fields = kDexCacheFieldCacheSize;
+  if (dex_file->NumFieldIds() < num_fields || megler_whole_) {  // MEGLER: dexcachefields
+''', 'replace'),
+    ('dexcachemethods', '''  size_t num_methods = kDexCacheMethodCacheSize;
+  if (dex_file->NumMethodIds() < num_methods) {
+''', '''  size_t num_methods = kDexCacheMethodCacheSize;
+  if (dex_file->NumMethodIds() < num_methods || megler_whole_) {  // MEGLER: dexcachemethods
+''', 'replace'),
+])
+patch('runtime/utils/dex_cache_arrays_layout-inl.h', [
+    ('layouttypes', '''  size_t cache_size = mirror::DexCache::kDexCacheTypeCacheSize;
+  if (num_elements < cache_size) {
+''', '''  size_t cache_size = mirror::DexCache::kDexCacheTypeCacheSize;
+  if (num_elements < cache_size || mirror::DexCache::MeglerWhole()) {  // MEGLER: layouttypes
+''', 'replace'),
+    ('layoutfields', '''  size_t cache_size = mirror::DexCache::kDexCacheFieldCacheSize;
+  if (num_elements < cache_size) {
+''', '''  size_t cache_size = mirror::DexCache::kDexCacheFieldCacheSize;
+  if (num_elements < cache_size || mirror::DexCache::MeglerWhole()) {  // MEGLER: layoutfields
+''', 'replace'),
+    ('layoutmethods', '''  size_t cache_size = mirror::DexCache::kDexCacheMethodCacheSize;
+  if (num_elements < cache_size) {
+''', '''  size_t cache_size = mirror::DexCache::kDexCacheMethodCacheSize;
+  if (num_elements < cache_size || mirror::DexCache::MeglerWhole()) {  // MEGLER: layoutmethods
+''', 'replace'),
+])
+patch('runtime/mirror/dex_cache-inl.h', [
+    ('slottype', '''  const uint32_t slot_idx = type_idx.index_ % kDexCacheTypeCacheSize;
+''', '''  const uint32_t slot_idx = type_idx.index_ < NumResolvedTypes()  // MEGLER: slottype
+      ? type_idx.index_ : type_idx.index_ % kDexCacheTypeCacheSize;
+''', 'replace'),
+    ('slotfield', '''  const uint32_t slot_idx = field_idx % kDexCacheFieldCacheSize;
+''', '''  const uint32_t slot_idx = field_idx < NumResolvedFields()  // MEGLER: slotfield
+      ? field_idx : field_idx % kDexCacheFieldCacheSize;
+''', 'replace'),
+    ('slotmethod', '''  const uint32_t slot_idx = method_idx % kDexCacheMethodCacheSize;
+''', '''  const uint32_t slot_idx = method_idx < NumResolvedMethods()  // MEGLER: slotmethod
+      ? method_idx : method_idx % kDexCacheMethodCacheSize;
+''', 'replace'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('includedexcache', '''#include "mirror/class_loader.h"
+''', '''#include "mirror/dex_cache.h"  // MEGLER: includedexcache
+''', 'after'),
+    ('keepdexcacheswhole', '''    if (!IsBootImage()) {
+      // When compiling an app, create the runtime early to retrieve
+''', '''    if (!IsBootImage()) {
+      mirror::DexCache::MeglerKeepWhole();  // MEGLER: keepdexcacheswhole
+    }
+
+''', 'before'),
+])
