@@ -122,6 +122,9 @@ class AffectedMethods {
     Spread();
     ScopedObjectAccess soa(Thread::Current());
     FindAffected();
+    for (size_t number = 0u; !names_tell_ && number != compiled_; ++number) {
+      std::fill(files_[number].affected.begin(), files_[number].affected.end(), 1u);
+    }
   }
 
   // Of a DEX file compiled, by method index: not 0 for a method to be compiled.
@@ -277,7 +280,7 @@ class AffectedMethods {
         file->class_loader = klass->GetClassLoader();
         const Hash name = klass->IsInterface() && !interfaces.empty() ? NameOf(klass) : 0u;
         if (interfaces.count(name) != 0u) {
-          interfaces_.emplace(name, std::make_pair(klass, 1u << (interfaces_.size() % 32u)));
+          names_tell_ &= interfaces_.emplace(name, std::make_pair(klass, 1u << (interfaces_.size() % 32u))).second;
         }
       }
     }
@@ -488,7 +491,7 @@ class AffectedMethods {
           body.moved = about.kind == kFile && about.near && PlaceMoved(&method);
           if (body.small || body.other || body.moved || WasAsked(number, index)) {
             file.own[index] = static_cast<int32_t>(bodies_.size());
-            by_name_.emplace(KeyOf(klass, file.names[index]), static_cast<int32_t>(bodies_.size()));
+            names_tell_ &= by_name_.emplace(KeyOf(klass, file.names[index]), static_cast<int32_t>(bodies_.size())).second;
             bodies_.push_back(body);
           }
         }
@@ -778,7 +781,7 @@ class AffectedMethods {
     std::unordered_map<Hash, mirror::Class*> classes;
     for (const std::pair<mirror::Class* const, About>& about : about_) {
       if (about.second.kind == kFramework) {
-        classes.emplace(NameOf(about.first), about.first);
+        names_tell_ &= classes.emplace(NameOf(about.first), about.first).second;
       }
     }
     for (const std::pair<Hash, Hash>& name : earlier_.named) {
@@ -847,6 +850,7 @@ class AffectedMethods {
   std::vector<Body> bodies_;
   std::unordered_map<uint64_t, int32_t> by_name_;  // By class and name.
   std::vector<std::vector<int32_t>> calls_;        // By a kPiece of the bodies.
+  bool names_tell_ = true;  // Not where two names of one kind have one hash: then all methods are taken for affected.
   size_t passes_ = 0u;
 
   DISALLOW_COPY_AND_ASSIGN(AffectedMethods);

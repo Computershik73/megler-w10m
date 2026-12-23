@@ -46,7 +46,8 @@ namespace megler {
 
 using Hash = uint32_t;
 
-inline Hash Short(uint64_t sum) { return static_cast<Hash>(sum ^ (sum >> 32)); }
+// (Not the sum's halves put together: that takes back Mix's last step, and with it what differs in the upper half alone.)
+inline Hash Short(uint64_t sum) { return static_cast<Hash>((sum * UINT64_C(0xc4ceb9fe1a85ec53)) >> 32); }
 
 inline uint64_t OfString(const char* string) { return OfBytes(string, strlen(string)); }
 
@@ -184,16 +185,19 @@ class FrameworkFacts {
     StackHandleScope<1> hs(soa.Self());
     Handle<mirror::ClassLoader> loader(hs.NewHandle(soa.Decode<mirror::ClassLoader>(class_loader)->GetParent()));
     size_t missing = 0u;
-    for (const DexFile* dex_file : framework) {
-      for (uint32_t i = 0; i != dex_file->NumClassDefs(); ++i) {
-        const char* const descriptor = dex_file->GetClassDescriptor(dex_file->GetClassDef(i));
-        ObjPtr<mirror::Class> klass = Runtime::Current()->GetClassLinker()->FindClass(soa.Self(), descriptor, loader);
-        if (klass == nullptr) {
-          soa.Self()->ClearException();
-          ++missing;
-        } else if (&klass->GetDexFile() == dex_file) {  // (Or the boot class path has one of that name.)
-          classes.push_back(Described());
-          Describe(klass.Ptr(), &classes.back());
+    // (All are loaded first: what is said of a field by its name is then the same in whatever order they are described.)
+    for (bool describe : { false, true }) {
+      for (const DexFile* dex_file : framework) {
+        for (uint32_t i = 0; i != dex_file->NumClassDefs(); ++i) {
+          const char* const descriptor = dex_file->GetClassDescriptor(dex_file->GetClassDef(i));
+          ObjPtr<mirror::Class> klass = Runtime::Current()->GetClassLinker()->FindClass(soa.Self(), descriptor, loader);
+          if (klass == nullptr) {
+            soa.Self()->ClearException();
+            missing += describe ? 1u : 0u;
+          } else if (describe && &klass->GetDexFile() == dex_file) {  // (Or the boot class path has one of that name.)
+            classes.push_back(Described());
+            Describe(klass.Ptr(), &classes.back());
+          }
         }
       }
     }

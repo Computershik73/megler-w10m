@@ -50,8 +50,10 @@
 namespace art {
 namespace megler {
 
+// (Another result for each other `a`, and for each other `b`.)
 static inline uint64_t Mix(uint64_t a, uint64_t b) {
-  const uint64_t x = (a ^ (b + UINT64_C(0x9e3779b97f4a7c15) + (a << 6) + (a >> 2))) * UINT64_C(0xff51afd7ed558ccd);
+  uint64_t x = a * UINT64_C(0x9e3779b97f4a7c15) + b;
+  x = (x ^ (x >> 32)) * UINT64_C(0xff51afd7ed558ccd);
   return x ^ (x >> 32);
 }
 
