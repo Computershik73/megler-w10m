@@ -163,7 +163,7 @@ How it is built, where it is not as Soong builds it:
   `__android_log_error_write`, the event list (`create_android_logger` and the writes ART logs lock contention with),
   `__android_log_is_debuggable`.
 - **ART's ARM assembly goes through GNU as** (`-no-integrated-as`), as Android 9 has it (libart's `arch.arm`).
-- Flags are art.go's for a device, with `-O2` and without `-ggdb3`; read barriers on (Baker), boot image at 0x70000000.
+- Flags are art.go's for a device, with `-O2` and without `-ggdb3`; optimized as it is linked (ThinLTO), as Android has it; read barriers on (Baker), boot image at 0x70000000.
 
 Left of milestone 1: the boot image (part 3). It need not come first: ART 9 starts without one, from the boot class
 path's DEX alone (`-Xnoimage-dex2oat`; `Runtime::Init` then calls `ClassLinker::InitWithoutImage`), slower to start
@@ -747,13 +747,13 @@ what else the PC does. In thousands of millions:
 
 | app (its DEX as Google Play delivers it, but Telegram's) | before | now | compiled again over another framework |
 |---|---|---|---|
-| Telegram (DEX compressed in the APK) | 2140 | 1364 | 280 |
-| Play Store | 1594 | 1042 | 263 |
-| Instagram | 4190 | 2006 | 500 |
-| TikTok Lite (no profile of its own: all compiled) | 1554 | 1029 | 149 |
+| Telegram (DEX compressed in the APK) | 2140 | 1230 | 239 |
+| Play Store | 1594 | 923 | 249 |
+| Instagram | 4190 | 1756 | 479 |
+| TikTok Lite (no profile of its own: all compiled) | 1554 | 919 | 142 |
 | Google Play services' part for every app | 1847 | 658 | 198, and after their own compile |
 
-(The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile cost the "now" up to 1%.)
+(The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile, up to 1%, are in the "now".)
 
 What it is made of, each in its commit and beside its edits in `tools/android9-art/patch-art.py`:
 
@@ -772,7 +772,9 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   (`include/megler/inline_memo.h`).
 * *ART compiled by a profile of its own compiles* (`tools/android9-art-profile.sh` makes `tools/android9-art/art.profdata`,
   which `tools/android9-art.sh` takes; `MEGLER_ART_PROFILE=none` to compare a change of the sources without it: any change
-  makes some of the profile stale, and all of ART is compiled again with a new one).
+  makes some of the profile stale, and all of ART is compiled again with a new one). It is optimized as it is linked too, as
+  Android has these libraries (`lto: { thin: true }`; `MEGLER_ART_LTO=0` leaves it out): 11 to 13% less. `-O3` for `-O2` made
+  them larger and an app's compile 1% longer.
 * *Megler's side.* Pages of a copy-on-write view given in growing runs, `strlen` and `strcmp` by sixteen bytes, the memory
   watch's census only as the figure grows, the sampler five times a second. A thread for each core, eight at most, on a phone
   of 2.5 GB or more.
@@ -788,7 +790,7 @@ of the app's classes at its last compile is taken where it still holds" and "Ver
 
 *And the code that compile made.* Of an update of Megler's the compiler sees the framework alone: the APK, the boot image and
 the compiler are mostly the same, and few of an app's methods come to anything that changed in it (over the frameworks of
-0.1.0.967 and the one after, 166 classes of 7222: 556 of Telegram's 124,793 methods). The code of the others is taken from the
+0.1.0.967 and the one after, 152 classes of 7222: 307 of Telegram's 113,269 compiled methods). The code of the others is taken from the
 OAT file of the last compile, and the new file is the same to the byte as one compiled whole. What is needed for it:
 
 * *The framework's facts*, `framework/arm/framework.facts` in the Android root (1.5 MB): what the compiler can see of each of

@@ -63,6 +63,18 @@ case "${MEGLER_ART_PROFILE:-use}" in
   none) ;;
   *) echo "android9-art: MEGLER_ART_PROFILE is use, generate or none" >&2; exit 1 ;;
 esac
+# Link-time optimization (thin), as Android itself builds these libraries (lto: { thin: true } of art/runtime's, art/compiler's,
+# art/dexlayout's and art/dex2oat's Android.bp): what a function calls in another source file is laid inside it as well, and by
+# the profile. An app's compile takes 11 to 12% fewer instructions for it (docs/ART-PLAN.md). MEGLER_ART_LTO=0 leaves it out,
+# for a quicker build while something is tried.
+LTO=()
+LTO_LINK=()
+if [ "${MEGLER_ART_LTO:-1}" != 0 ]; then
+  LTO=(-flto=thin)
+  # (Machine code is made as the library is linked: with the flags that tell how, and out of a cache where nothing changed.)
+  LTO_LINK=(-O2 -flto=thin -ffunction-sections -fdata-sections "-Wl,--thinlto-jobs=$JOBS" -Wl,--lto-O2
+            "-Wl,--thinlto-cache-dir=$OBJ/thinlto-cache" -Wl,--thinlto-cache-policy=cache_size_bytes=200m)
+fi
 # profiled LIBRARY [FLAG...]: a library that counts writes its counts with profile.cc, compiled for it.
 profiled() {
   [ "${MEGLER_ART_PROFILE:-use}" = generate ] || return 0
@@ -96,7 +108,8 @@ bp() {
 # ------------------------------------------------------------------ flags
 
 GLOBAL=(-DANDROID -D_USING_LIBCXX -DNDEBUG -UDEBUG -O2 -fPIC -fno-exceptions -fno-strict-aliasing -ffunction-sections -fdata-sections
-        -fno-short-enums -funwind-tables -fstack-protector-strong -fomit-frame-pointer -D_FORTIFY_SOURCE=2 -Wa,--noexecstack)
+        -fno-short-enums -funwind-tables -fstack-protector-strong -fomit-frame-pointer -D_FORTIFY_SOURCE=2 -Wa,--noexecstack
+        "${LTO[@]}")
 GLOBAL_C=(-std=gnu99)
 GLOBAL_CXX=(-std=gnu++17 -fvisibility-inlines-hidden)
 MOD_AS_EXTRA=()
@@ -252,7 +265,7 @@ link_so() {
   local so="$1" module="$2" out="$UNSTRIPPED/$1"
   shift 2
   echo "=== linking $so ==="
-  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
+  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${LTO_LINK[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
       -lc++_static -lc++abi "${COMPILER_RT[@]}" -L"$STUBS" -L"$LIB" -L"$NATIVES" -llog -lz -lc -lm -ldl \
       > "$OBJ/link-$so.log" 2>&1 || {
     echo "android9-art: $so did not link (all of it: $OBJ/link-$so.log):" >&2
