@@ -2953,3 +2953,338 @@ patch('dex2oat/linker/oat_writer.cc', [
 ''', '''writer_->MeglerBssOffset(ref);  // MEGLER: bsspatchtype
 ''', 'replace'),
 ])
+
+# The verifier remembers, for the whole of a thread's compile, which class a name stands for, and within a method what a
+# class, an index of a class and an index of a method gave (tools/android9-art/include/megler/verifier_memory.h, which says
+# why that is safe). A dependency noted already is not looked up again: the sets it goes into would stay as they are.
+patch('runtime/verifier/verifier_deps.h', [
+    ('memoryinclude', '#include "handle.h"\n', '#include "megler/verifier_memory.h"  // MEGLER: memoryinclude\n', 'after'),
+    ('memoryof', ''' private:
+  static constexpr uint16_t kUnresolvedMarker = static_cast<uint16_t>(-1);
+''', '''  // MEGLER: memoryof -- what the thread this belongs to remembers (made when first asked for).
+  MeglerVerifierMemory* MeglerMemory() {
+    if (megler_memory_ == nullptr) {
+      megler_memory_.reset(new MeglerVerifierMemory());
+    }
+    return megler_memory_.get();
+  }
+  void MeglerVisitRoots(RootVisitor* visitor, const RootInfo& info)
+      REQUIRES_SHARED(Locks::mutator_lock_) {
+    if (megler_memory_ != nullptr) {
+      megler_memory_->VisitRoots(visitor, info);
+    }
+  }
+
+''', 'before'),
+    ('notedalready', '''    bool Equals(const DexFileDeps& rhs) const;
+  };
+''', '''    // MEGLER: notedalready -- true if the outcome for index `idx` of `ids` (resolved or not) was handled before.
+    enum MeglerKind { kMeglerClass, kMeglerField, kMeglerMethod, kMeglerKinds };
+    bool MeglerNoted(MeglerKind kind, uint32_t idx, size_t ids, bool resolved) {
+      std::vector<uint8_t>& noted = megler_noted_[kind];
+      if (noted.empty()) {
+        noted.resize(ids / 4u + 1u);
+      }
+      const uint8_t bit = static_cast<uint8_t>((resolved ? 1u : 2u) << ((idx % 4u) * 2u));
+      uint8_t& of = noted[idx / 4u];
+      if ((of & bit) != 0u) {
+        return true;
+      }
+      of |= bit;
+      return false;
+    }
+    std::vector<uint8_t> megler_noted_[kMeglerKinds];
+
+''', 'before'),
+    ('memorymember', '''  // Output only signifies if we are using the verifier deps to verify or just to generate them.
+  const bool output_only_;
+''', '''  // MEGLER: memorymember
+  std::unique_ptr<MeglerVerifierMemory> megler_memory_;
+  // The DEX file dependencies were last noted for, and where: by the thread this belongs to only.
+  const DexFile* megler_last_dex_file_ = nullptr;
+  DexFileDeps* megler_last_deps_ = nullptr;
+  DexFileDeps* MeglerDepsToNote(const DexFile& dex_file) {
+    if (megler_last_dex_file_ != &dex_file) {
+      megler_last_deps_ = GetDexFileDeps(dex_file);
+      megler_last_dex_file_ = &dex_file;
+    }
+    return megler_last_deps_;
+  }
+
+''', 'before'),
+])
+patch('runtime/verifier/verifier_deps.cc', [
+    ('stringremembered', '''      return type_id.descriptor_idx_;
+    }
+  }
+  std::string temp;
+  return GetIdFromString(dex_file, klass->GetDescriptor(&temp));
+''', '''      return type_id.descriptor_idx_;
+    }
+    // MEGLER: stringremembered (such a class's descriptor is its DEX file's own, where it stays)
+    std::string unused;
+    const char* name = klass->GetDescriptor(&unused);
+    MeglerVerifierMemory::Numbered* known = MeglerMemory()->OfString(&dex_file, name);
+    if (known->dex_file != &dex_file || known->name != name) {
+      known->string_idx = GetIdFromString(dex_file, name).index_;
+      known->dex_file = &dex_file;
+      known->name = name;
+    }
+    return dex::StringIndex(known->string_idx);
+  }
+  std::string temp;
+  return GetIdFromString(dex_file, klass->GetDescriptor(&temp));
+''', 'replace'),
+    ('classnoted', '''                                      mirror::Class* klass) {
+  DexFileDeps* dex_deps = GetDexFileDeps(dex_file);
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+''', '''                                      mirror::Class* klass) {
+  DexFileDeps* dex_deps = MeglerDepsToNote(dex_file);  // MEGLER: classnoted
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+  if (dex_deps->MeglerNoted(
+          DexFileDeps::kMeglerClass, type_idx.index_, dex_file.NumTypeIds(), klass != nullptr)) {
+    return;
+  }
+''', 'replace'),
+    ('fieldnoted', '''                                      ArtField* field) {
+  DexFileDeps* dex_deps = GetDexFileDeps(dex_file);
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+''', '''                                      ArtField* field) {
+  DexFileDeps* dex_deps = MeglerDepsToNote(dex_file);  // MEGLER: fieldnoted
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+  if (dex_deps->MeglerNoted(
+          DexFileDeps::kMeglerField, field_idx, dex_file.NumFieldIds(), field != nullptr)) {
+    return;
+  }
+''', 'replace'),
+    ('methodnoted', '''                                       ArtMethod* method) {
+  DexFileDeps* dex_deps = GetDexFileDeps(dex_file);
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+''', '''                                       ArtMethod* method) {
+  DexFileDeps* dex_deps = MeglerDepsToNote(dex_file);  // MEGLER: methodnoted
+  if (dex_deps == nullptr) {
+    // This invocation is from verification of a dex file which is not being compiled.
+    return;
+  }
+  if (dex_deps->MeglerNoted(
+          DexFileDeps::kMeglerMethod, method_idx, dex_file.NumMethodIds(), method != nullptr)) {
+    return;
+  }
+''', 'replace'),
+    ('assignabledeps', '''    DCHECK_EQ(is_assignable, destination->IsAssignableFrom(source));
+  }
+
+  DexFileDeps* dex_deps = GetDexFileDeps(dex_file);
+''', '''    DCHECK_EQ(is_assignable, destination->IsAssignableFrom(source));
+  }
+
+  DexFileDeps* dex_deps = MeglerDepsToNote(dex_file);  // MEGLER: assignabledeps
+''', 'replace'),
+])
+patch('runtime/verifier/reg_type_cache.h', [
+    ('typememory', '''  void VisitRoots(RootVisitor* visitor, const RootInfo& root_info)
+      REQUIRES_SHARED(Locks::mutator_lock_);
+  static void VisitStaticRoots(RootVisitor* visitor)
+''', '''  // MEGLER: typememory -- the memory of the thread that verifies ahead of time (null in a running app), and the number
+  // this method has in it.
+  MeglerVerifierMemory* MeglerMemory() const { return megler_memory_; }
+  uint32_t MeglerMethod() const { return megler_method_; }
+
+''', 'before'),
+    ('typefromdex', ''' private:
+  void FillPrimitiveAndSmallConstantTypes() REQUIRES_SHARED(Locks::mutator_lock_);
+''', ''' private:
+  // MEGLER: typefromdex -- FromDescriptor's answer for a descriptor of a DEX file (which stays at its address), and for
+  // one made for the call.
+  const RegType& MeglerFromDex(mirror::ClassLoader* loader, const char* descriptor)
+      REQUIRES_SHARED(Locks::mutator_lock_);
+  const RegType& MeglerFromPassing(mirror::ClassLoader* loader, const char* descriptor)
+      REQUIRES_SHARED(Locks::mutator_lock_);
+  MeglerVerifierMemory* megler_memory_ = nullptr;
+  uint32_t megler_method_ = 0u;
+
+  void FillPrimitiveAndSmallConstantTypes() REQUIRES_SHARED(Locks::mutator_lock_);
+''', 'replace'),
+    ('typememoryname', '''class MethodVerifier;
+''', '''class MeglerVerifierMemory;  // MEGLER: typememoryname
+''', 'before'),
+])
+patch('runtime/verifier/reg_type_cache.cc', [
+    ('typememoryinclude', '#include "reg_type-inl.h"\n', '#include "verifier_deps.h"  // MEGLER: typememoryinclude\n', 'after'),
+    ('typefromdexuse', '''  } else if (descriptor[0] == 'L' || descriptor[0] == '[') {
+    return From(loader, descriptor, precise);
+  } else {
+    return Conflict();
+  }
+}
+''', '''  } else if (descriptor[0] == 'L' || descriptor[0] == '[') {
+    // MEGLER: typefromdexuse
+    return (megler_memory_ != nullptr && !precise) ? MeglerFromDex(loader, descriptor)
+                                                   : From(loader, descriptor, precise);
+  } else {
+    return Conflict();
+  }
+}
+
+const RegType& RegTypeCache::MeglerFromPassing(mirror::ClassLoader* loader, const char* descriptor) {
+  MeglerVerifierMemory* const memory = megler_memory_;
+  megler_memory_ = nullptr;  // (FindClass, which From does not call, is all that would use it)
+  const RegType& type = FromDescriptor(loader, descriptor, false);
+  megler_memory_ = memory;
+  return type;
+}
+
+const RegType& RegTypeCache::MeglerFromDex(mirror::ClassLoader* loader, const char* descriptor) {
+  MeglerVerifierMemory::Named* const known = megler_memory_->OfName(loader, descriptor);
+  if (known->method == megler_method_) {
+    return *known->type;
+  }
+  // As From: first this method's types, by name.
+  const StringPiece name(descriptor);
+  for (size_t i = primitive_count_; i < entries_.size(); i++) {
+    if (MatchDescriptor(i, name, false)) {
+      known->method = megler_method_;
+      known->type = entries_[i];
+      return *entries_[i];
+    }
+  }
+  mirror::Class* const klass = known->klass.Read();
+  if (klass != nullptr) {
+    // The class From would find: a type of it is made as it makes one.
+    RegType* entry;
+    if (klass->CannotBeAssignedFromOtherTypes()) {
+      entry = new (&allocator_) PreciseReferenceType(klass, name, entries_.size());
+    } else {
+      entry = new (&allocator_) ReferenceType(klass, name, entries_.size());
+    }
+    known->method = megler_method_;
+    known->type = entry;
+    return AddEntry(entry);
+  }
+  const RegType& type = From(loader, descriptor, false);
+  if (type.HasClass() && known->name == descriptor) {
+    known->klass = GcRoot<mirror::Class>(type.GetClass());
+  }
+  return type;
+}
+''', 'replace'),
+    ('findclassknown', '''const RegType* RegTypeCache::FindClass(mirror::Class* klass, bool precise) const {
+  DCHECK(klass != nullptr);
+''', '''const RegType* RegTypeCache::FindClass(mirror::Class* klass, bool precise) const {
+  DCHECK(klass != nullptr);
+  // MEGLER: findclassknown (a class a collection has moved is not at the address its type now names)
+  MeglerVerifierMemory::Typed* known = nullptr;
+  if (megler_memory_ != nullptr) {
+    known = megler_memory_->OfClass(klass, precise);
+    if (known->method == megler_method_ && known->type->GetClass() == klass) {
+      return known->type;
+    }
+  }
+''', 'replace'),
+    ('findclasskeep', '''      const RegType* reg_type = pair.second;
+      if (MatchingPrecisionForClass(reg_type, precise)) {
+        return reg_type;
+''', '''      const RegType* reg_type = pair.second;
+      if (MatchingPrecisionForClass(reg_type, precise)) {
+        if (known != nullptr) {  // MEGLER: findclasskeep
+          known->type = reg_type;
+          known->method = megler_method_;
+        }
+        return reg_type;
+''', 'replace'),
+    ('typememoryset', '''  FillPrimitiveAndSmallConstantTypes();
+}
+
+RegTypeCache::~RegTypeCache() {
+''', '''  FillPrimitiveAndSmallConstantTypes();
+  if (can_load_classes && Runtime::Current()->IsAotCompiler()) {  // MEGLER: typememoryset
+    VerifierDeps* deps = Thread::Current()->GetVerifierDeps();
+    if (deps != nullptr) {
+      megler_memory_ = deps->MeglerMemory();
+      megler_method_ = megler_memory_->NewMethod();
+    }
+  }
+}
+
+RegTypeCache::~RegTypeCache() {
+''', 'replace'),
+    ('componentpassing', '''    return FromDescriptor(loader, descriptor.c_str() + 1, false);
+''', '''    return MeglerFromPassing(loader, descriptor.c_str() + 1);  // MEGLER: componentpassing
+''', 'replace'),
+    ('erroneouspassing', '''      return FromDescriptor(loader, descriptor, false);
+''', '''      return MeglerFromPassing(loader, descriptor);  // MEGLER: erroneouspassing
+''', 'replace'),
+])
+patch('runtime/verifier/method_verifier.cc', [
+    ('classindexknown', '''const RegType& MethodVerifier::ResolveClass(dex::TypeIndex class_idx) {
+''', '''const RegType& MethodVerifier::ResolveClass(dex::TypeIndex class_idx) {
+  // MEGLER: classindexknown -- what this method has asked before without a failure has the same answer.
+  const uint32_t megler_key = class_idx.index_ * 2u + (C == CheckAccess::kYes ? 1u : 0u);
+  const size_t megler_failures = failures_.size();
+  MeglerVerifierMemory::Typed* megler_known = nullptr;
+  if (reg_types_.MeglerMemory() != nullptr) {
+    megler_known = reg_types_.MeglerMemory()->OfClassIndex(megler_key);
+    if (megler_known->method == reg_types_.MeglerMethod() && megler_known->key == megler_key) {
+      return *megler_known->type;
+    }
+  }
+''', 'replace'),
+    ('classindexkeep', '''      Fail(VERIFY_ERROR_ACCESS_CLASS) << "(possibly) illegal class access: '"
+                                      << referrer << "' -> '" << *result << "'";
+    }
+  }
+''', '''  if (megler_known != nullptr && failures_.size() == megler_failures) {  // MEGLER: classindexkeep
+    megler_known->method = reg_types_.MeglerMethod();
+    megler_known->key = megler_key;
+    megler_known->type = result;
+  }
+''', 'after'),
+    ('methodindexknown', '''    uint32_t dex_method_idx, MethodType method_type) {
+  const DexFile::MethodId& method_id = dex_file_->GetMethodId(dex_method_idx);
+  const RegType& klass_type = ResolveClass<CheckAccess::kYes>(method_id.class_idx_);
+''', '''    uint32_t dex_method_idx, MethodType method_type) {
+  // MEGLER: methodindexknown -- as in ResolveClass.
+  const uint32_t megler_key = dex_method_idx * 8u + static_cast<uint32_t>(method_type);
+  const size_t megler_failures = failures_.size();
+  MeglerVerifierMemory::Called* megler_known = nullptr;
+  if (reg_types_.MeglerMemory() != nullptr) {
+    megler_known = reg_types_.MeglerMemory()->OfMethodIndex(megler_key);
+    if (megler_known->method == reg_types_.MeglerMethod() && megler_known->key == megler_key) {
+      return megler_known->result;
+    }
+  }
+  const DexFile::MethodId& method_id = dex_file_->GetMethodId(dex_method_idx);
+  const RegType& klass_type = ResolveClass<CheckAccess::kYes>(method_id.class_idx_);
+''', 'replace'),
+    ('methodindexkeep', '''                     << "not found so we were expecting to fail for some reason.";
+''', '''  if (megler_known != nullptr && failures_.size() == megler_failures) {  // MEGLER: methodindexkeep
+    megler_known->method = reg_types_.MeglerMethod();
+    megler_known->key = megler_key;
+    megler_known->result = res_method;
+  }
+''', 'after'),
+])
+patch('runtime/thread.cc', [
+    ('memoryrootsinclude', '#include "verifier/method_verifier.h"\n', '#include "verifier/verifier_deps.h"  // MEGLER: memoryrootsinclude\n', 'after'),
+    ('memoryroots', '''    verifier->VisitRoots(visitor, RootInfo(kRootNativeStack, thread_id));
+  }
+''', '''  if (Runtime::Current()->IsAotCompiler() && GetVerifierDeps() != nullptr) {  // MEGLER: memoryroots
+    GetVerifierDeps()->MeglerVisitRoots(visitor, RootInfo(kRootNativeStack, thread_id));
+  }
+''', 'after'),
+])
