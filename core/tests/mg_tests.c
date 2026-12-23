@@ -15094,6 +15094,51 @@ static void test_opensl_oboe(mg_lib *aa)
     CHECK(g_sl_heard >= 4410);
 }
 
+/*
+ * And as SoLoud drives it (t_opensl_soloud_run): each buffer given once the end of the last has been told, by a loop that
+ * looks every millisecond. What the mix has of it from its first frame to its last is counted, and the silence in between:
+ * without the mixer's wait for the next buffer (mg_opensles.c, voice_done) each of the 23 was one, of 299 frames. (The
+ * first still is: the wait begins once an end was followed soon. And a loop held up on a busy machine is late: so up to
+ * three tries.)
+ */
+static volatile i32 g_sl_silent, g_sl_gaps, g_sl_gap_frames;
+static void sl_gaps_tap(void *user, const float *mix, int frames)
+{
+    int k;
+    (void)user;
+    for (k = 0; k < frames; k++) {
+        if (mix[2 * k] > 0.24f && mix[2 * k] < 0.26f) {
+            if (g_sl_heard && g_sl_silent) g_sl_gaps++, g_sl_gap_frames += g_sl_silent;
+            g_sl_silent = 0;
+            g_sl_heard++;
+        } else {
+            g_sl_silent++;
+        }
+    }
+}
+
+static void test_opensl_soloud(mg_lib *aa)
+{
+    enum { BUFFERS = 24 };
+    int r[4], tries = 0;
+    say("guest library: an OpenSL ES player fed as SoLoud feeds it, by its queue's end");
+    do {
+        memset(r, 0, sizeof(r));
+        g_sl_heard = g_sl_silent = g_sl_gaps = g_sl_gap_frames = 0;
+        mg_audio_tap(sl_gaps_tap, NULL);
+        CHECK_INT(FN(aa, int (*)(int *, int), "t_opensl_soloud_run")(r, BUFFERS), 1);
+        mg_audio_tap(NULL, NULL);
+        say("  %d buffers of 1024 frames, %d ends told; %d frames heard, %d gaps in them of %d frames in all", BUFFERS, r[1],
+            (int)g_sl_heard, (int)g_sl_gaps, (int)g_sl_gap_frames);
+        CHECK_INT(r[0], 0);
+        CHECK_INT(r[1], BUFFERS);
+        CHECK_INT(r[2], 0);
+        CHECK_INT(r[3], 0);
+        CHECK(g_sl_heard >= BUFFERS * 1024 - 64);
+    } while (++tries < 3 && g_sl_gaps >= BUFFERS / 2);
+    CHECK(g_sl_gaps < BUFFERS / 2);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -15457,6 +15502,7 @@ static void test_guest(const char *libdir, const char *scratch)
             CHECK_INT(r[18], 0);
             CHECK_INT(r[19], 1);
             test_opensl_oboe(aa);
+            test_opensl_soloud(aa);
         }
     }
 #if !MG_ARCH_X86

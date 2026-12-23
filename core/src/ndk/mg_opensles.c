@@ -99,13 +99,26 @@ typedef struct sl_object {
     mg_addr play_cb, prefetch_cb;
     void *play_ctx, *prefetch_ctx;
     u32 play_mask;
-    bool queue_end_sent;
+    /* A buffer-queue player's: its queue's end has been told and nothing was given since, when, and whether what followed the
+       last one came soon: an app that gives its next buffer for that event (see voice_done). */
+    bool queue_end_sent, end_refilled;
+    u64 queue_end_at;
     bool prefetch_told;
     u32 stream_type, performance;      /* a player's SL_ANDROID_KEY_STREAM_TYPE and SL_ANDROID_KEY_PERFORMANCE_MODE */
     /* A buffer-queue player's: the mixer's thread is in its queue's callback, and that thread (under file_lock; see voice_done). */
     bool in_callback;
     u32 callback_thread;
 } sl_object;
+
+/*
+ * How soon after its queue's end an app's next buffer shows that it goes by that event; and how long the mixer's thread
+ * waits for one: within a chunk's time (10 ms) no more than END_WAIT_NS for all the players together (g_end_wait_until,
+ * that thread's alone), so that it stays ahead of the output however many there are.
+ */
+#define END_SOON_NS 20000000ull
+#define END_WAIT_NS 4000000ull
+#define END_REST_NS 6000000ull
+static u64 g_end_wait_until;
 
 #define FILE_BUFS 8
 #define FILE_FRAMES 4096
@@ -200,6 +213,7 @@ static void obj_Destroy(sl_itf *self)
         /* The object stays alive while a callback is using its interfaces. */
         mg_lock_acquire(&o->file_lock);
         o->file_dead = true;
+        mg_cond_broadcast(&o->file_cond);
         if (o->voice) mg_voice_destroy(o->voice);
         o->voice = NULL;
         while (o->in_callback && o->callback_thread != mg_thread_self_id()) mg_cond_wait(&o->file_cond, &o->file_lock);
@@ -325,6 +339,7 @@ static void voice_done(mg_voice *v, void *user)
     /* A callback can refill the queue or destroy the player. Only report a queue that still ended. */
     if (!o->file_dead && !o->queue_end_sent && o->play_cb && (o->play_mask & 1u) && !mg_voice_queued(v)) {
         o->queue_end_sent = true;
+        o->queue_end_at = mg_time_monotonic_ns();
         play_cb = o->play_cb;
         play_ctx = o->play_ctx;
     }
@@ -332,6 +347,20 @@ static void voice_done(mg_voice *v, void *user)
         mg_lock_release(&o->file_lock);
         MG_GFN(void (*)(sl_itf *, void *, u32), play_cb)(&o->play, play_ctx, 1u);
         mg_lock_acquire(&o->file_lock);
+        /*
+         * SoLoud (Mindustry) keeps one buffer queued and gives the next when this event has come: from a thread of its own,
+         * which looks every millisecond. Android asks ahead of what is heard, by the track's own buffer; the mixer is ahead
+         * by what the output holds (50 ms), but does not come back to a voice with nothing queued until its next chunk, and
+         * left up to 10 ms of silence at the end of every buffer. So what the app gives next is waited for, a moment, where
+         * the last end was followed soon; one that was not (a sound that has ended) is waited for no more.
+         */
+        if (o->end_refilled) {
+            u64 now = mg_time_monotonic_ns();
+            if (now >= g_end_wait_until + END_REST_NS) g_end_wait_until = now + END_WAIT_NS;
+            for (; o->queue_end_sent && !o->file_dead && now < g_end_wait_until; now = mg_time_monotonic_ns())
+                mg_cond_wait_ns(&o->file_cond, &o->file_lock, g_end_wait_until - now);
+            o->end_refilled = !o->queue_end_sent;
+        }
     }
     o->in_callback = false;
     mg_cond_broadcast(&o->file_cond);
@@ -613,7 +642,11 @@ static u32 queue_Enqueue(sl_itf *self, const void *buffer, u32 size)
     if (!o->file_dead && o->voice) {
         result = SL_BUFFER_INSUFFICIENT;
         if (mg_voice_enqueue(o->voice, buffer, size)) {
-            o->queue_end_sent = false;
+            if (o->queue_end_sent) {
+                o->queue_end_sent = false;
+                o->end_refilled = mg_time_monotonic_ns() - o->queue_end_at < END_SOON_NS;
+                mg_cond_broadcast(&o->file_cond);
+            }
             result = SL_OK;
         }
     }
