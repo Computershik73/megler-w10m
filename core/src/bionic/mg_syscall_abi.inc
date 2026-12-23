@@ -164,7 +164,6 @@ static const u16 g_abi_nr[][2] = {
     {64, 4},       /* write */
     {67, 180},     /* pread64 */
     {68, 181},     /* pwrite64 */
-    {72, 335},     /* pselect6 */
     {73, 336},     /* ppoll */
     {74, 355},     /* signalfd4 */
     {76, 340},     /* splice */

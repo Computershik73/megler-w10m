@@ -1736,15 +1736,11 @@ static bool read_back_current(gl_surf *s, gl_ctx *x, bool allow_async, bool forc
     copied = allow_async && !mg_egl_lost() && read_back_async(s, x, read, bind_buffer, need);
     if (!copied && !mg_egl_lost())
         read(0, 0, s->width, s->height, x->bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
-    mg_egl_poll_mesa_reset();
-    if (mg_egl_lost() || mg_egl_angle_lost()) {
-        t_error = EGL_CONTEXT_LOST;
-        return false;
-    }
     mg_egl_readback_pack_finish(&pack, store, bind_buffer);
     if (select_read && read_source != GL_BACK) select_read((u32)read_source);
     if (fb) bind_fb(fb_target, (u32)fb);
-    return true;
+    mg_egl_poll_mesa_reset();
+    return !mg_egl_lost();
 }
 
 static bool read_back(gl_surf *s, gl_ctx *x, bool allow_async, bool force_rgba)

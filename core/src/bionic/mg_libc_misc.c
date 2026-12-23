@@ -1305,17 +1305,6 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 78: return ((buf2_fn)mg_bionic_find("gettimeofday"))((void *)(mg_addr)a, (void *)(mg_addr)b);                   /* gettimeofday */
     case 125: return ((mprotect_fn)mg_bionic_find("mprotect"))((void *)(mg_addr)a, (size_t)b, (int)c);                   /* mprotect */
     case 168: return ((poll_fn)mg_bionic_find("poll"))((void *)(mg_addr)a, (unsigned)b, (int)c);                         /* poll */
-    case 335: { /* pselect6 packs the signal mask and its size in argument six. */
-        typedef int (*pselect_fn)(int, u32 *, u32 *, u32 *, const void *, const gulong *);
-        const gulong *arg = (const gulong *)(mg_addr)f;
-        const gulong *mask = arg ? (const gulong *)(mg_addr)arg[0] : 0;
-        if (mask && arg[1] != 8) {
-            mg_set_errno(GE_INVAL);
-            return -1;
-        }
-        return ((pselect_fn)mg_bionic_find("pselect"))((int)a, (u32 *)(mg_addr)b,
-            (u32 *)(mg_addr)c, (u32 *)(mg_addr)d, (const void *)(mg_addr)e, mask);
-    }
     case 336: return ((ppoll_fn)mg_bionic_find("ppoll"))((void *)(mg_addr)a, (unsigned)b, (const void *)(mg_addr)c, (const void *)(mg_addr)d);  /* ppoll */
     case 191: return ((rlimit_fn)mg_bionic_find("getrlimit"))((int)a, (void *)(mg_addr)b);                               /* ugetrlimit */
     case 75: return 0;                                                                                                   /* setrlimit */
