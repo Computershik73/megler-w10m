@@ -5780,7 +5780,8 @@ The package brings Android's Settings app as Android 9 has it -- AOSP's, the APK
 Google's emulator image unchanged (`tools/android9-unpack.sh settings`,
 `platform-apps/AndroidSettings.apk`, 45 MB) -- and Megler installs it once as an app of
 its own (`app/Megler/ui/AndroidSettings.cpp`; `megler.androidSettings` = "installed"
-after that, so a user who removes it is not given it again). Android 9's, not 14's:
+after that, so a user who removes it is not given it again). No app's own package has the
+APK: each carried it from 736 to 971, 45 MB of its 63. Android 9's, not 14's:
 Megler's `framework-res.apk` and the platform's framework it falls back on are Android
 9's, so the private resources and hidden classes it was built against are there as it
 expects them.

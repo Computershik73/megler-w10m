@@ -140,11 +140,13 @@ void collect(const std::wstring& root, const std::wstring& rel, std::vector<std:
         out.emplace_back(zip, dir + L"\\" + name);
     }
     // (bitgapps, Google's APKs Megler offers in its library, some 100 MB: an app's own package has its app, and the services
-    // it hosts come from the shared folder's services\ -- each package of before carried them all the same.)
+    // it hosts come from the shared folder's services\ -- each package of before carried them all the same. So platform-apps,
+    // Android's Settings, which only Megler installs, from its own package (ui/AndroidSettings.cpp): 45 of the 63 MB of each
+    // app's package from 736 on, written twice at each of its updates.)
     for (const auto& name : files::listFolders(dir, L"*")) {
         if (rel.empty() && (sameName(name, L"android") || sameName(name, L"android-arm64") || sameName(name, L"selftest") || sameName(name, L"demo") ||
                             sameName(name, L"codec") || sameName(name, L"app") || sameName(name, L"AppxMetadata") ||
-                            sameName(name, L"appx-template") || sameName(name, L"bitgapps") ||
+                            sameName(name, L"appx-template") || sameName(name, L"bitgapps") || sameName(name, L"platform-apps") ||
                             (!withMesa && graphics::isMesaFolder(name))))
             continue;
         collect(root, rel.empty() ? name : rel + L"\\" + name, out, skipped, withMesa, withArm64);
