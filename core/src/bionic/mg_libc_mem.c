@@ -367,7 +367,11 @@ static u32 tc_bin_bytes(u32 b)
     return (r % 8 + 9) << (r / 8 + 5);
 }
 
-static void host_release(void *p) { free((u8 *)p - HDR(p)->offset); }
+/* Both the host base and the guest pointer are aligned. Mark cached blocks in
+   the unused low bit so a second free cannot insert one twice, even after
+   other frees or on a thread without a cache. Clear it before reuse. */
+#define TC_CACHED 1u
+static void host_release(void *p) { free((u8 *)p - (HDR(p)->offset & ~TC_CACHED)); }
 
 /* The `n` blocks of bin b freed longest ago given back to the host. */
 static void bin_release(tcache *tc, u32 b, u32 n)
@@ -410,6 +414,7 @@ static void *cache_take(tcache *tc, size_t n)
     p = (u8 *)tc->head[b];
     if (!p) return NULL;
     tc->head[b] = *(void **)p;
+    HDR(p)->offset &= ~TC_CACHED;
     if (--tc->count[b] < tc->low[b]) tc->low[b] = tc->count[b];
     tc->bytes -= tc_bin_bytes(b);
     HDR(p)->size = (u32)n;
@@ -428,16 +433,11 @@ static bool cache_put(tcache *tc, void *p, u32 size)
     if (HDR(p)->offset > align + sizeof(ghdr) || ((mg_addr)p & (align - 1))) return false;
     if (++tc->events >= TC_TRIM) cache_trim(tc);
     b = tc_bin(u);
-    if (tc->head[b] == p) {
-        /* (Freed again, the second time right after the first: two mallocs to come would have had it each.) */
-        static volatile i32 said;
-        if (mg_atomic_add(&said, 1) <= 5) mg_warn("malloc: the block at %p (%u bytes) was freed twice in a row; the second free is left undone", p, (unsigned)size);
-        return true;
-    }
     bytes = tc_bin_bytes(b);
     room = bytes <= 128 ? 16 : bytes <= 1024 ? 8 : 4;
     if (tc->count[b] >= room) bin_release(tc, b, room / 2);
     if (tc->bytes + bytes > TC_BYTES) return false;
+    HDR(p)->offset |= TC_CACHED;
     *(void **)p = tc->head[b];
     tc->head[b] = p;
     tc->count[b]++;
@@ -930,6 +930,12 @@ void mg_g_free(void *p)
     size = HDR(p)->size;
     if (guarding()) {
         if (guarded_free(p, (mg_addr)CALLER())) counted(-(i32)size);
+        malloc_out(t, was);
+        return;
+    }
+    if (HDR(p)->offset & TC_CACHED) {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 5) mg_warn("malloc: duplicate free of cached block %p (%u bytes)", p, (unsigned)size);
         malloc_out(t, was);
         return;
     }

@@ -350,6 +350,36 @@ Developer Mode's App or Game -- a PC does not; Megler's OTA stays the PC's. The
 flag `fail-present` takes every Present of the window as refused without
 calling it, for the player's way with pictures that cannot be shown.
 
+## Graphics faults when switching apps
+
+In logs from 0.1.0.885, Play Store presented frames at 18:41 and the available
+YouTube session started at 18:42. At 18:47 the YouTube decoder closed during
+suspension, then the UI watchdog reported that the app's UI thread had stopped
+responding. These captures contain neither the original YouTube-to-Play-Store
+transition nor a console reboot record. In a line labelled Xbox Present1,
+0x887A000B in the refresh field belongs to GetFrameStatistics. Check the
+presentation result and device-removal log separately.
+
+For a console comparison, keep the same Xbox, display mode, package identity
+and app versions. Record the time the Xbox Guide opens, the time the next app
+appears and whether the glitch survives returning to Home. Collect both
+packages' logs from the same occurrence. Use ANGLE for the YouTube case. For
+Mesa D3D12, use a GL app that logs its actual Mesa renderer and switch out of
+that app during rendering. Stop that run if the glitch persists on Home.
+Record whether the console restarts and retain any platform diagnostics
+available for that timestamp.
+
+The targeted Windows regression uses the Xbox graphics branches with a
+stand-in EGL provider. Build it with:
+
+    MEGLER_TESTS_XBOX_GRAPHICS=1 tools/build-tests.sh win --no-run
+    build/tests-win-xbox/mg_tests.exe --gl-only build/tests-win-xbox/scratch-gl -
+
+This exercises the injected ANGLE device loss in the core. The Xbox driver,
+system compositor and physical display require separate verification on the
+console.
+
+
 ## Proven
 
 On this PC, 2026-11-08, of the first picture (no console):

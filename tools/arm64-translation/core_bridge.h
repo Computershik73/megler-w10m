@@ -2,6 +2,7 @@
 
 #include "guest_imports.h"
 
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -44,6 +45,7 @@ private:
     struct Allocation {
         std::uint64_t size;
         bool pages;
+        Address slab = 0;
     };
 
     struct ReadFile {
@@ -75,6 +77,12 @@ public:
         std::unordered_map<Address, std::shared_ptr<mg_sock>> sockets;
         Address next_handle = 0x70000000;
         std::unordered_map<Address, Allocation> allocations;
+        struct Slab {
+            std::size_t slot = 0, live = 0;
+            std::deque<Address> free;
+        };
+        std::unordered_map<Address, Slab> slabs;
+        std::unordered_map<std::size_t, std::vector<Address>> available;
         Address next = guest_heap_start;
         Address fault_handler = 0;
         bool registered_trash = false;

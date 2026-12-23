@@ -141,6 +141,7 @@
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
 #include <d3d11.h>
+#include <dxgi1_3.h>
 #include <dwrite_2.h>
 #include <wincodec.h>
 
@@ -5178,7 +5179,14 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         if (inTurn) {
             ++s.glTurnWaited;
             bool immediate;
-            if (!wait(l.turnCopied[l.turnNext ^ 1].get(), &immediate) || !immediate) ++s.glTurnLate;
+            const bool complete = wait(l.turnCopied[l.turnNext ^ 1].get(), &immediate);
+            if (!complete || !immediate) ++s.glTurnLate;
+            if (!complete && xbox) {
+                // The producer can reuse this ring slot after the handoff returns.
+                Composition::reset(l);
+                copied.reset();
+                return false;
+            }
 #endif
         }
         l.turnPending = false;
@@ -5437,6 +5445,13 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
             D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
             if (FAILED(d->d3d->CreateQuery(&query, k.copied.put()))) k.copied.reset();
         }
+#if !MG_MOBILE_GRAPHICS
+        if (!t.mutex && !k.copied) {
+            note("texture-copy-query", "a TextureView's OpenGL ES texture has no copy query: its frame is read back");
+            k.byId.erase(id);
+            return;
+        }
+#endif
         Ref<ID3D11DeviceContext> context;
         d->d3d->GetImmediateContext(context.put());
         GfxHost& host = GfxHost::shared();
@@ -5491,7 +5506,21 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
             const HRESULT hr = context->GetData(k.copied.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
 #endif
             host.unlockDevice();
+#if MG_MOBILE_GRAPHICS
             if (hr != S_FALSE || ticksToMs(ticksNow() - from) > 500.0) break;
+#else
+            if (hr == S_OK) break;
+            if (hr != S_FALSE || ticksToMs(ticksNow() - from) > 500.0) {
+                // The queued copy may still write to this bitmap. Stop publishing it.
+                k.byId.erase(id);
+                k.copied.reset();
+                if (hr == S_FALSE)
+                    note("texture-copy-timeout", "a TextureView's OpenGL ES copy did not finish within half a second");
+                else
+                    gpuFailed("checking a TextureView's OpenGL ES copy", hr, d);
+                return;
+            }
+#endif
             SwitchToThread();
         }
         t.have = true;
@@ -9395,12 +9424,6 @@ void GfxHost::deviceFailed(const char* what, long hr, ID3D11Device* on) {
     if (FAILED(reason) || lossResult(HRESULT(hr))) deviceLost(d, what, HRESULT(hr), reason);
 }
 
-#if !MG_MOBILE_GRAPHICS
-void GfxHost::reportDeviceLoss(HRESULT reason) {
-    gpuFailed("presenting the window", reason);
-}
-
-#endif
 void GfxHost::setWindow(const Window& window) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
@@ -9448,6 +9471,24 @@ ID3D11Device* GfxHost::device() {
     if (s.started.load(std::memory_order_acquire) <= 0 || !s.gpu || gpuGone()) return nullptr;
     const GpuDevice* d = gpuDev();
     return d ? d->d3d.get() : nullptr;
+}
+
+void GfxHost::trimForSuspend() {
+    State& s = G();
+    if (s.started.load(std::memory_order_acquire) <= 0) return;
+    // Recovery can need the window while replacing the device. The UI thread must not wait for it.
+    std::unique_lock<std::mutex> lock(s.recoverMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        say("skipped trimming the compositor's Direct3D device while GPU recovery was in progress");
+        return;
+    }
+    const GpuDevice* d = gpuDev();
+    if (!gpuCurrent(d)) return;
+    if (Ref<IDXGIDevice3> compositor = d->d3d.as<IDXGIDevice3>()) {
+        if (!gpuCurrent(d)) return;
+        compositor->Trim();
+        say("trimmed the compositor's Direct3D device for suspension");
+    }
 }
 
 void GfxHost::lockDevice() {

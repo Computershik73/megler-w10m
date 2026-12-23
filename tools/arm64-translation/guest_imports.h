@@ -21,6 +21,8 @@ struct HostResult {
 // Each resolved function has its own immutable ARM64 thunk. The guest never sees host addresses.
 class GuestImports {
 public:
+    Address fault_entry = 0;
+    Address syscall_entry = 0; // Optional guest core export, never a host address.
     static constexpr std::uint32_t trap = 0x124;
 
     Address resolve(std::string_view name) {

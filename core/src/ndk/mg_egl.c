@@ -4918,14 +4918,14 @@ static bool mesa_read_current(int width, int height)
         }
         bgra = mg_egl_readback_bgra(es2, ext, get);
         read(0, 0, width, height, bgra ? GL_BGRA_EXT_ : GL_RGBA_, GL_UNSIGNED_BYTE_, g_readback_rgba);
-        mg_egl_readback_pack_finish(&pack, store, bind_buffer);
-        if (es3 && read_source != GL_BACK_) read_buffer((u32)read_source);
-        if (fb) bind_fb(fb_target, (u32)fb);
         mg_egl_poll_mesa_reset();
-        if (g_lost) {
+        if (g_lost || mg_egl_angle_lost()) {
             g_error = EGL_CONTEXT_LOST;
             return false;
         }
+        mg_egl_readback_pack_finish(&pack, store, bind_buffer);
+        if (es3 && read_source != GL_BACK_) read_buffer((u32)read_source);
+        if (fb) bind_fb(fb_target, (u32)fb);
         mg_host_frame_bgra(g_readback, g_readback_rgba, width, height, bgra);
     }
     return true;
@@ -4942,7 +4942,7 @@ i32 mg_egl_readback_surface_begin(void *display, void *draw, mg_egl_readback_sur
     EGLContext ctx;
     memset(saved, 0, sizeof(*saved));
     mg_egl_poll_mesa_reset();
-    if (g_lost) return EGL_CONTEXT_LOST;
+    if (g_lost || mg_egl_angle_lost()) return EGL_CONTEXT_LOST;
     if (!current || !draw || current(EGL_DRAW) != draw) return EGL_BAD_SURFACE;
     read = current(EGL_READ);
     if (read == draw) return 0;
@@ -4964,7 +4964,7 @@ i32 mg_egl_readback_surface_end(void *display, void *draw, const mg_egl_readback
 {
     static volatile i32 said;
     fn_make_current make;
-    if (g_lost) return EGL_CONTEXT_LOST;
+    if (g_lost || mg_egl_angle_lost()) return EGL_CONTEXT_LOST;
     if (!saved->ctx) return 0;
     make = A(fn_make_current, "eglMakeCurrent");
     if (make && make(display, draw, saved->read, saved->ctx)) return 0;

@@ -429,6 +429,8 @@ compile_group() {
   shift
   stale_object() {
     local obj="$objdir/$(basename "${1%.*}").obj"
+    # Objects from an earlier PCH generation cannot link with this pch.obj (LNK2011).
+    if [ "$objdir" = "$OBJ/shell" ] && [ "$objdir/pch.obj" -nt "$obj" ]; then return 0; fi
     [ ! -f "$obj" ] || [ "$1" -nt "$obj" ] || [ "$(stat -c %Y "$obj")" -lt "$depmtime" ]
   }
   local stale=()
@@ -457,7 +459,7 @@ if [ "$DESKTOP" = 1 ]; then
   # The core as an ELF of the processor's Android ABI, and Megler.exe's half of it (docs/DESKTOP.md).
   echo "=== core (an ELF of Android's $ABI ABI) ==="
   bash "$ROOT/tools/build-dvm-fixtures.sh"
-  MEGLER_APPX_XBOX="$XBOX" MEGLER_XBOX_EDGE_IDENTITY="$EDGE" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
+  MEGLER_COFF_CLEAN="$CLEAN" MEGLER_APPX_XBOX="$XBOX" MEGLER_XBOX_EDGE_IDENTITY="$EDGE" bash "$ROOT/tools/build-desktop.sh" "$ARCH" app | sed 's/^/    /'
   [ -f "$DESKTOP_OUT/app/megler-core.so" ] || { echo "the core's ELF was not built" >&2; exit 1; }
   if [ -n "$ARM64_RUNTIME_DLL" ]; then
     echo "=== ARM64 core for translation ==="
@@ -556,11 +558,11 @@ mkdir -p "$OBJ/shell"
 SHELL_HEADERS="$(newest_mtime "$APP" '*.h')"
 MEGLER_H="$(newest_mtime "$ROOT/core/include" '*.h')"
 [ "$MEGLER_H" -gt "$SHELL_HEADERS" ] && SHELL_HEADERS="$MEGLER_H"
-if [ ! -f "$OBJ/shell/pch.pch" ] || [ "$APP/pch.h" -nt "$OBJ/shell/pch.pch" ]; then
+if [ ! -f "$OBJ/shell/pch.pch" ] || [ ! -f "$OBJ/shell/pch.obj" ] || [ "$APP/pch.h" -nt "$OBJ/shell/pch.pch" ] || [ "$APP/pch.cpp" -nt "$OBJ/shell/pch.obj" ]; then
   rm -f "$OBJ/shell/pch.pch"
   "$CL" "${COMMON[@]}" "${SHELL_FLAGS[@]}" /Yc"pch.h" "/Fo$(w "$OBJ/shell")\\pch.obj" \
     "/Fd$(w "$OBJ/shell")\\vc.pdb" "$(w "$APP/pch.cpp")" | grep -v '^pch.cpp$' || true
-  [ -f "$OBJ/shell/pch.pch" ] || { echo "the precompiled header didn't build" >&2; exit 1; }
+  [ -f "$OBJ/shell/pch.pch" ] && [ -f "$OBJ/shell/pch.obj" ] || { echo "the precompiled header didn't build" >&2; exit 1; }
   find "$OBJ/shell" -name '*.obj' ! -name pch.obj -delete
   echo "    precompiled header"
 fi
@@ -584,7 +586,11 @@ compile_group "$OBJ/gfx" "$SHELL_HEADERS" "${CXX[@]}" $CXXSTD /W3 "${GFX_XBOX[@]
 
 echo "=== link Megler.exe ==="
 if [ "$DESKTOP" = 1 ]; then
-  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" "$DESKTOP_OUT/app/coff" -name '*.obj' | sort)
+  mapfile -t OBJS < <(find "$OBJ/shell" "$OBJ/gfx" -name '*.obj' | sort)
+  coff_list="$DESKTOP_OUT/app/coff/objects.list"
+  if [ "$EDGE" = 1 ]; then coff_list="$DESKTOP_OUT/app/coff/objects-edge.list"; fi
+  [ -s "$coff_list" ] || { echo "missing COFF object list: $coff_list" >&2; exit 1; }
+  while IFS= read -r name; do OBJS+=("$DESKTOP_OUT/app/coff/$name"); done < "$coff_list"
 else
   mapfile -t OBJS < <(find "$OBJ/zlib" "$OBJ/core" "$OBJ/tests" "$OBJ/shell" "$OBJ/gfx" -name '*.obj' | sort)
 fi
