@@ -4447,7 +4447,10 @@ static volatile LONG g_mesa_piped;
 static void mesa_listen(int level, const char *line, void *user)
 {
     (void)user;
-    if (strstr(line, "egl: Mesa's freedreno was asked for, ANGLE instead: ")) mg_strlcpy(g_mesa_line, line, sizeof(g_mesa_line));
+    if (strstr(line, "egl: Mesa's freedreno was asked for, ANGLE instead: ") ||
+        strstr(line, "egl: Mesa freedreno requested, using ANGLE: ") ||
+        strstr(line, "egl: Mesa D3D12 requested, using ANGLE: "))
+        mg_strlcpy(g_mesa_line, line, sizeof(g_mesa_line));
     if (strstr(line, "mesa: a line on the DLLs' stderr") || strstr(line, "mesa: and a second")) InterlockedIncrement(&g_mesa_piped);
     if (g_mesa_was) g_mesa_was(level, line, g_mesa_was_user);
 }

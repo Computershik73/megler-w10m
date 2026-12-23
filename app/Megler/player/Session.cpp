@@ -797,13 +797,7 @@ void trimGraphicsForSuspend() {
     if (!platform::isXbox()) return;
     if (const auto current = window()) current->trimOwnDevice();
     // This device can also be used by the window, which trims only devices it created itself.
-    if (auto* drawing = GfxHost::shared().device()) {
-        winrt::com_ptr<IDXGIDevice3> compositor;
-        if (SUCCEEDED(drawing->QueryInterface(IID_PPV_ARGS(compositor.put())))) {
-            compositor->Trim();
-            shellLog::write("gfx: trimmed the compositor's Direct3D device for suspension");
-        }
-    }
+    GfxHost::shared().trimForSuspend();
 }
 
 void setVisible(bool visible) {

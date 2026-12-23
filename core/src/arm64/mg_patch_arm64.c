@@ -303,6 +303,7 @@ enum {
     SC_BASE,                           /* its reservation */
     SC_X18,                            /* Windows: the guest's x18 while x18 holds the TEB, before the frame has it */
     SC_TEB,                            /* Windows: the thread's TEB (MG_TCB_HOST), 0 where it is not known */
+    SC_TRANSLATED,                     /* x64 guest stack bounds, no Windows ARM64 TEB */
     SC_WORDS = 16
 };
 
@@ -320,7 +321,7 @@ _Static_assert(F_SP * 8 == 248 && F_NZCV * 8 == 256 && F_FPSR * 8 == 264 && F_FP
                F_BLOCK * 8 == 288 && F_ON_BLOCK * 8 == 296 && F_TEB_BASE * 8 == 304 && F_TEB_DEALLOC * 8 == 320 && F_Q * 8 == 336 &&
                F_WORDS * 8 == 848, "the entry's frame, by its offsets");
 _Static_assert(SC_X17 == 0 && SC_BACK == 1 && SC_SP == 2 && SC_NZCV == 3 && SC_OWN_LO == 4 && SC_OWN_HI == 5 && SC_LIMIT == 6 &&
-               SC_BASE == 7 && SC_X18 == 8 && SC_TEB == 9, "the block's words, by the entry's offsets");
+               SC_BASE == 7 && SC_X18 == 8 && SC_TEB == 9 && SC_TRANSLATED == 10, "the block's words, by the entry's offsets");
 
 void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
 {
@@ -336,7 +337,8 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     block[SC_OWN_HI] = (mg_addr)own_hi;
     block[SC_LIMIT] = (mg_addr)(base + MG_PAGE);
     block[SC_BASE] = (mg_addr)base;
-    block[SC_TEB] = (mg_addr)host_block;
+    block[SC_TRANSLATED] = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
+    block[SC_TEB] = block[SC_TRANSLATED] ? 0 : (mg_addr)host_block;
     return block;
 }
 
@@ -352,6 +354,25 @@ void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + SC_
  * of the thread's stack, which while the TEB says the block's stack are that one's: it is given the thread's own. Elsewhere
  * the block learns the thread's own stack, where it was not told it when it was made.
  */
+#if defined(MG_CORE_ELF)
+/* Use the same mmap policy as native fault dispatch. Guest memory remains
+ * ordinary host data and the translator checks access again before retry. */
+extern bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+__attribute__((visibility("default"))) bool mg_arm64_translated_fault(mg_addr address, bool write, bool exec, mg_addr pc)
+{
+    return mg_mmap_fix_fault(address, write, exec, pc);
+}
+
+/* A dynamically emitted SVC may never pass through the ELF patcher. The
+ * translator supplies x0..x5, x8 and the original instruction address. */
+__attribute__((visibility("default"))) long mg_arm64_translated_syscall(long a, long b, long c, long d,
+                                                                        long e, long f, long nr, mg_addr site)
+{
+    const long args[6] = {a, b, c, d, e, f};
+    return mg_bionic_syscall(nr, args, site);
+}
+#endif
+
 long mg_arm64_syscall_call(const mg_addr *frame, mg_addr back, mg_addr *block, long on_block)
 {
     u32 b = mg_rd32((const void *)(back + 8));
@@ -359,7 +380,7 @@ long mg_arm64_syscall_call(const mg_addr *frame, mg_addr back, mg_addr *block, l
     long args[6], result;
     int i;
 #if defined(MG_CORE_ELF)
-    void **tp = on_block ? (void **)mg_guest_tp_get() : NULL;
+    void **tp = on_block && !block[SC_TRANSLATED] ? (void **)mg_guest_tp_get() : NULL;
     bool made = tp && !tp[1];
 #endif
     for (i = 0; i < 6; i++) args[i] = (long)frame[i];
@@ -371,14 +392,14 @@ long mg_arm64_syscall_call(const mg_addr *frame, mg_addr back, mg_addr *block, l
         g->stack_lo = (void *)frame[F_TEB_DEALLOC];
         g->stack_hi = (void *)frame[F_TEB_BASE];
     }
-#else
+    if (block[SC_TRANSLATED])
+#endif
     if (on_block && !block[SC_OWN_HI]) {
         void *lo = NULL, *hi = NULL;
         mg_thread_stack_bounds(&lo, &hi);
         block[SC_OWN_LO] = (mg_addr)lo;
         block[SC_OWN_HI] = (mg_addr)hi;
     }
-#endif
     return result;
 }
 
@@ -400,14 +421,18 @@ long mg_arm64_syscall_call(const mg_addr *frame, mg_addr back, mg_addr *block, l
 #define A64_X18_IN "str x18, [x16, #64]\n ldr x17, [x16, #72]\n cbz x17, 7f\n mov x18, x17\n 7:\n"
 #define A64_X18_FRAME "ldr x0, [x16, #64]\n"
 #define A64_X18_OUT "ldr x18, [sp, #144]\n"
-#define A64_OWN_STACK "ldr x30, [x18, #0x1478]\n cmp x17, x30\n b.lo 1f\n ldr x30, [x18, #8]\n cmp x17, x30\n b.hs 1f\n"
+/* A translated thread uses its guest stack bounds. x18 is an Android register, never a Windows TEB. */
+#define A64_OWN_STACK \
+    "ldr x30, [x16, #80]\n cbz x30, 8f\n" \
+    "ldr x30, [x16, #32]\n cmp x17, x30\n b.lo 1f\n ldr x30, [x16, #40]\n cmp x17, x30\n b.hs 1f\n b 2f\n" \
+    "8:\n ldr x30, [x18, #0x1478]\n cmp x17, x30\n b.lo 1f\n ldr x30, [x18, #8]\n cmp x17, x30\n b.hs 1f\n"
 #define A64_TEB_IN                                                                                                     \
-    "cbz x30, 5f\n"                                                                                                    \
+    "cbz x30, 5f\n ldr x0, [x16, #80]\n cbnz x0, 5f\n"                                                                                                    \
     "ldr x0, [x18, #8]\n ldr x1, [x18, #16]\n stp x0, x1, [sp, #304]\n ldr x0, [x18, #0x1478]\n str x0, [sp, #320]\n"     \
     "str x16, [x18, #8]\n ldr x0, [x16, #48]\n str x0, [x18, #16]\n ldr x0, [x16, #56]\n str x0, [x18, #0x1478]\n"       \
     "5:\n"
 #define A64_TEB_OUT                                                                                                    \
-    "ldr x1, [sp, #296]\n cbz x1, 6f\n"                                                                                \
+    "ldr x1, [sp, #296]\n cbz x1, 6f\n ldr x1, [sp, #288]\n ldr x1, [x1, #80]\n cbnz x1, 6f\n"                                                                                \
     "ldp x2, x3, [sp, #304]\n str x2, [x18, #8]\n str x3, [x18, #16]\n ldr x2, [sp, #320]\n str x2, [x18, #0x1478]\n"    \
     "6:\n"
 #else

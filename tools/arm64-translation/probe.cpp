@@ -182,6 +182,9 @@ void runWriteWatchCase() {
     require(memory.protect(start, page, PF_R) && !memory.write<std::uint8_t>(start, 1) &&
             memory.writtenPages(start, page, 1, false) == std::vector<std::uint32_t>{},
             "A refused write changed a watched page");
+    memory.openWriteWatch(start + page, page);
+    require(memory.writtenPages(start, 2 * page, 2, true) == std::vector<std::uint32_t>{1},
+            "Opening the write watch dirtied the wrong guest pages");
     require(memory.unmap(start, 2 * page) && !memory.writtenPages(start, page, 1, false),
             "Unmapped pages remained in the write watch");
 }
@@ -233,7 +236,27 @@ void runForkStateCase() {
     require(parent_memory.read<Address>(data) == child_pid, "Child write leaked into parent memory");
 }
 
+void runHeapCase() {
+    GuestMemory memory;
+    GuestImports imports;
+    const auto alloc = imports.resolve("malloc"), release = imports.resolve("free");
+    CoreBridge bridge(memory, imports, std::filesystem::temp_directory_path());
+    auto call = [&](Address fn, Address arg) {
+        return imports.invoke(fn, HostArguments{arg}, 0, [] { return HostVectorArguments{}; }).bits;
+    };
+    const auto first = call(alloc, 2048);
+    require(first && memory.write(first, Address{1234}), "Small allocation was not writable");
+    call(release, first);
+    bool rejected = false;
+    try { call(release, first); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Small allocation was released twice");
+    for (unsigned i = 0; i < 31; ++i) require(call(alloc, 2048) != first, "Slot was reused out of order");
+    const auto reused = call(alloc, 2048);
+    require(reused == first && memory.read<Address>(reused) == 0, "Recycled guest storage was not cleared");
+}
+
 void runCpuCases() {
+    runHeapCase();
     runFrameCopyCases();
     runMemoryLookupCases();
     runWriteWatchCase();
@@ -242,6 +265,32 @@ void runCpuCases() {
     memory.map(code, sizeof(program), PF_R | PF_X, std::as_bytes(std::span(program)));
     memory.map(data, 64, PF_R | PF_W);
     Guest guest(memory);
+
+    // Raw Linux SVC: pass x8 in x6 and the SVC address in x7, preserve LR and x1.
+    constexpr std::array<std::uint32_t, 8> raw{
+        0xd2800708, svc(0), 0x8b010000, ret, // mov x8,#56; svc; add x0,x0,x1; ret
+        0x8b060000, 0x8b070000, 0xd2800001, ret // add x6 and x7 to x0; clear x1; ret
+    };
+    memory.map(0x9000, sizeof(raw), PF_X, std::as_bytes(std::span(raw)));
+    GuestImports raw_imports;
+    raw_imports.syscall_entry = 0x9010;
+    Guest raw_cpu(memory, &raw_imports);
+    const auto raw_halt = raw_cpu.call(0x9000, 3, 7);
+    require(raw_cpu.normalReturn(raw_halt) && raw_cpu.result == 3 + 56 + 0x9004 + 7,
+            "ARM64 raw syscall dispatch or register restoration failed");
+    const auto unsupported = guest.call(0x9000);
+    require(guest.faulted && guest.describeFailure(unsupported).find("unexpected SVC") != std::string::npos,
+            "An SVC without a core handler did not fail closed");
+
+    constexpr std::array<std::uint32_t, 3> hints{0xd503203f, 0xd503209f, ret}; // yield; sev; ret
+    memory.map(0xa000, sizeof(hints), PF_X, std::as_bytes(std::span(hints)));
+    require(guest.call(0xa000) == Dynarmic::HaltReason::UserDefined3 && guest.normalReturn(guest.resume()),
+            "ARM64 scheduling hint failed to resume");
+    require(memory.instruction(0xa000) == hints[0] && !memory.instruction(0xa001) &&
+            !memory.instruction(0xa00c) && !memory.instruction(data), "ARM64 fetch ignored bounds or permissions");
+    require(memory.unmap(0xa000, sizeof(hints)) && !memory.instruction(0xa000), "Stale unmapped ARM64 instruction");
+    memory.map(0xa000, sizeof(raw), PF_X, std::as_bytes(std::span(raw)));
+    require(memory.instruction(0xa000) == raw[0], "Stale remapped ARM64 instruction");
 
     const auto normal = guest.call(code, 20, data);
     require(guest.normalReturn(normal) && guest.result == 41 && memory.read<Address>(data) == 40,
@@ -366,6 +415,8 @@ void runJavaCase(const char* core, const char* apk, const char* root, std::strin
     CoreOptions options;
     options.core = core;
     options.apk = apk;
+    const auto splits = std::filesystem::path(apk).concat(".splits");
+    if (std::filesystem::is_directory(splits)) options.splits_directory = splits;
     options.android_root = root;
     options.data_directory = std::filesystem::current_path() / "arm64-probe-java-data";
     options.initialize = true;
@@ -751,11 +802,20 @@ private:
             probe.width = width;
             probe.height = height;
         }
+#if !MG_MOBILE_GRAPHICS
         probe.texture->AddRef();
+#endif
         return probe.texture.Get();
     }
 
+#if MG_MOBILE_GRAPHICS
+    static void show(void* user) {
+        showTexture(user, static_cast<SharedGraphicsProbe*>(user)->texture.Get());
+    }
+    static void showTexture(void* user, ID3D11Texture2D* texture) {
+#else
     static void show(void* user, ID3D11Texture2D* texture) {
+#endif
         auto& probe = *static_cast<SharedGraphicsProbe*>(user);
         if (texture != probe.texture.Get()) return;
         ++probe.windows;
@@ -800,6 +860,8 @@ void runAndroidApp(const char* core, const char* apk, const char* root, const ch
     CoreOptions options;
     options.core = core;
     options.apk = apk;
+    const auto splits = std::filesystem::path(apk).concat(".splits");
+    if (std::filesystem::is_directory(splits)) options.splits_directory = splits;
     options.android_root = root;
     options.data_directory = std::filesystem::current_path() / "arm64-probe-app-data" / std::filesystem::path(apk).stem();
     options.initialize = true;
@@ -816,6 +878,8 @@ void runAndroidApp(const char* core, const char* apk, const char* root, const ch
     using Clock = std::chrono::steady_clock;
     Clock::time_point ready_at{};
     unsigned frames = 0, ready_frames = 0;
+    const bool capture = std::getenv("MEGLER_PROBE_FRAME") != nullptr;
+    auto captured = Clock::time_point{};
     bool reached_marker = marker.empty(), stopped = false, readback_pixel_matched = false;
     options.log = [&](std::string_view line) {
         if (!reached_marker && line.find(marker) != std::string_view::npos)
@@ -824,6 +888,18 @@ void runAndroidApp(const char* core, const char* apk, const char* root, const ch
     options.present_pixels = [&](const std::uint8_t* pixels, int width, int height, int stride) {
         if (!pixels || width < 1 || height < 1 || stride < width * 4)
             return;
+        if (capture && Clock::now() - captured >= std::chrono::seconds(1)) {
+            captured = Clock::now();
+            std::ofstream out("frame.ppm", std::ios::binary);
+            out << "P6\n" << width << ' ' << height << "\n255\n";
+            std::vector<char> row(3 * width);
+            for (int y = 0; y < height; ++y) {
+                const auto* src = pixels + std::size_t(y) * stride;
+                for (int x = 0; x < width; ++x)
+                    for (int c = 0; c < 3; ++c) row[x * 3 + c] = char(src[x * 4 + 2 - c]);
+                out.write(row.data(), row.size());
+            }
+        }
         if (mesa_readback && reached_marker) {
             const auto* center = pixels + static_cast<std::size_t>(height / 2) * stride + (width / 2) * 4;
             readback_pixel_matched |= center[0] >= 240 && center[1] <= 15 && center[2] >= 240;
@@ -839,7 +915,7 @@ void runAndroidApp(const char* core, const char* apk, const char* root, const ch
                               shared_probe->windows >= 3 && shared_probe->pixelMatched();
         const bool ready = reached_marker && (mesa_readback ? composed || readback_pixel_matched :
                                               shared ? composed : ready_frames >= minimum_frames);
-        if (stopped || !ready)
+        if (capture || stopped || !ready)
             return false;
         const auto now = Clock::now();
         if (ready_at == Clock::time_point{})
@@ -1400,6 +1476,7 @@ void main() {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     try {
         if (argc == 1)
             runCpuCases();

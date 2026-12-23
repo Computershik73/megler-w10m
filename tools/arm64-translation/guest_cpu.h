@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/exclusive_monitor.h>
@@ -38,6 +39,7 @@ public:
 
     void prepare(VAddr entry, Address arg0, Address arg1, Address sp) {
         clearExclusive();
+        syscall_frame.reset();
         entry_sp = sp;
         cpu.SetPC(entry);
         cpu.SetSP(sp);
@@ -71,6 +73,7 @@ public:
     void prepareForkChild(const Guest& parent) {
         // The scheduler selects the child's private memory before resuming this CPU.
         clearExclusive();
+        syscall_frame = parent.syscall_frame;
         entry_sp = parent.entry_sp;
         cpu.SetPC(parent.cpu.GetPC());
         cpu.SetSP(parent.cpu.GetSP());
@@ -88,6 +91,11 @@ public:
         Address pc, sp, entry_sp;
         std::uint32_t fpcr, fpsr, pstate;
 
+        std::shared_ptr<const Context> syscall_frame;
+
+        std::optional<Address> retry_address;
+        bool retry_write = false;
+
         mg_thread_regs registers() const {
             mg_thread_regs snapshot{};
             snapshot.sp = sp;
@@ -102,7 +110,7 @@ public:
 
     Context saveContext() const {
         return {cpu.GetRegisters(), cpu.GetVectors(), cpu.GetPC(), cpu.GetSP(),
-                entry_sp, cpu.GetFpcr(), cpu.GetFpsr(), cpu.GetPstate()};
+                entry_sp, cpu.GetFpcr(), cpu.GetFpsr(), cpu.GetPstate(), syscall_frame};
     }
 
     void restoreContext(const Context& saved) {
@@ -114,6 +122,7 @@ public:
         cpu.SetFpsr(saved.fpsr);
         cpu.SetPstate(saved.pstate);
         entry_sp = saved.entry_sp;
+        syscall_frame = saved.syscall_frame;
     }
 
     bool timesliceEnded(Dynarmic::HaltReason halt) const {
@@ -126,10 +135,67 @@ public:
         exception.reset();
         fault_address.reset();
         host_error.clear();
+        unexpected_svc.reset();
+        fallback_pc.reset();
+        write_fault = false;
         result = 0;
         remaining = ticks;
         do {
-            const auto halt = cpu.Run();
+            auto halt = cpu.Run();
+            // Dynarmic only records the precise store PC on MemoryAbort.
+            if (write_fault && fault_address && imports && imports->fault_entry && !syscall_frame &&
+                Dynarmic::Has(halt, Dynarmic::HaltReason::MemoryAbort)) {
+                halt = (halt & ~Dynarmic::HaltReason::MemoryAbort) | syscall_stop;
+                faulted = false;
+            }
+            if (Dynarmic::Has(halt, syscall_stop)) {
+                // Switch outside Dynarmic. The scheduler may save or fork this
+                // context while the core is servicing a blocking syscall.
+                if (!syscall_frame) {
+                    auto saved = std::make_shared<Context>(saveContext());
+                    if (write_fault || exception == Exception::NoExecuteFault) {
+                        saved->retry_address = fault_address;
+                        saved->retry_write = write_fault;
+                        if (!write_fault) saved->pc = *fault_address;
+                        cpu.SetRegister(0, *fault_address);
+                        cpu.SetRegister(1, write_fault);
+                        cpu.SetRegister(2, !write_fault);
+                        cpu.SetRegister(3, saved->pc);
+                        write_fault = false;
+                        cpu.SetPC(imports->fault_entry);
+                        exception.reset();
+                        fault_address.reset();
+                    } else {
+                        cpu.SetRegister(6, cpu.GetRegister(8));
+                        cpu.SetRegister(7, pc() - 4);
+                        cpu.SetPC(imports->syscall_entry);
+                    }
+                    syscall_frame = std::move(saved);
+                    cpu.SetRegister(30, return_address);
+                    cpu.SetSP(cpu.GetSP() & ~Address{15});
+                } else {
+                    const auto value = cpu.GetRegister(0);
+                    const auto saved = syscall_frame;
+                    restoreContext(*saved);
+                    if (saved->retry_address) {
+                        const auto at = *saved->retry_address;
+                        if (!(value & 0xff) || (saved->retry_write ? !memory.view(at, 1, PF_W) : !memory.instruction(at))) {
+                            faulted = true;
+                            if (!saved->retry_write) exception = Exception::NoExecuteFault;
+                            fault_address = at;
+                            return Dynarmic::HaltReason::MemoryAbort;
+                        }
+                        invalidate(at & ~Address{4095}, GuestMemory::page_size);
+                    } else {
+                        cpu.SetRegister(0, value);
+                    }
+                }
+                halt = halt & ~syscall_stop;
+                if (!halt || halt == Dynarmic::HaltReason::CacheInvalidation) {
+                    if (!remaining) return Dynarmic::HaltReason{};
+                    continue;
+                }
+            }
             if (Dynarmic::Has(halt, turn_deadline)) {
                 const auto outcome = halt & ~(turn_deadline | Dynarmic::HaltReason::CacheInvalidation);
                 return !outcome ? Dynarmic::HaltReason::UserDefined3 : outcome;
@@ -154,11 +220,18 @@ public:
         if (!host_error.empty())
             return host_error;
 
-        char detail[160];
-        std::snprintf(detail, sizeof(detail), "PC 0x%llx, address 0x%llx, halt 0x%x, exception %d",
-                      static_cast<unsigned long long>(pc()),
+        char detail[360];
+        const auto at = fallback_pc.value_or(unexpected_svc ? pc() - 4 : exception ? fault_address.value_or(pc()) : pc());
+        const auto word = memory.read<std::uint32_t>(at, PF_X);
+        std::snprintf(detail, sizeof(detail),
+                      "%s PC 0x%llx, insn %s%08x, LR 0x%llx, SP 0x%llx, x8 0x%llx, address %s0x%llx, halt 0x%x, exception %d, svc %d",
+                      unexpected_svc ? "unexpected SVC" : fallback_pc ? "interpreter fallback" : "guest",
+                      static_cast<unsigned long long>(at), word ? "" : "unavailable/", word.value_or(0),
+                      static_cast<unsigned long long>(cpu.GetRegister(30)), static_cast<unsigned long long>(cpu.GetSP()),
+                      static_cast<unsigned long long>(cpu.GetRegister(8)), fault_address ? "" : "unknown/",
                       static_cast<unsigned long long>(fault_address.value_or(0)),
-                      static_cast<unsigned>(halt), exception ? static_cast<int>(*exception) : -1);
+                      static_cast<unsigned>(halt), exception ? static_cast<int>(*exception) : -1,
+                      unexpected_svc ? static_cast<int>(*unexpected_svc) : -1);
         return detail;
     }
 
@@ -169,6 +242,9 @@ public:
     bool returned = false;
     bool faulted = false;
     std::optional<Exception> exception;
+    std::optional<std::uint32_t> unexpected_svc;
+    std::optional<Address> fallback_pc;
+    bool write_fault = false;
     std::optional<Address> fault_address;
     std::uint64_t result = 0;
     unsigned host_calls = 0;
@@ -191,7 +267,7 @@ public:
     std::optional<std::uint32_t> MemoryReadCode(VAddr address) override {
         if (address & 3)
             return std::nullopt;
-        const auto instruction = memory.read<std::uint32_t>(address, PF_X);
+        const auto instruction = memory.instruction(address);
         // Dynarmic decodes CNTPCT_EL0. The virtual counter uses the same clock with no guest offset.
         constexpr std::uint32_t register_mask = 0xffffffe0;
         constexpr std::uint32_t read_virtual_count = 0xd53be040;
@@ -217,13 +293,29 @@ public:
     bool MemoryWriteExclusive64(VAddr a, std::uint64_t v, std::uint64_t old) override { return exclusive(a, v, old); }
     bool MemoryWriteExclusive128(VAddr a, Vector v, Vector old) override { return exclusive(a, v, old); }
 
-    void InterpreterFallback(VAddr, std::size_t) override { fault(); }
+    void InterpreterFallback(VAddr at, std::size_t) override { fallback_pc = at; fault(); }
     void ExceptionRaised(VAddr address, Exception raised) override {
+        // Scheduling hints do not imply an invalid instruction or a memory fault.
+        if (raised == Exception::Yield || raised == Exception::WaitForInterrupt || raised == Exception::WaitForEvent) {
+            yield();
+            return;
+        }
+        if (raised == Exception::SendEvent || raised == Exception::SendEventLocal) return;
         fault_address = address;
         exception = raised;
+        if (raised == Exception::NoExecuteFault && imports && imports->fault_entry && !syscall_frame &&
+            !(address & 3) && memory.view(address, 4, PF_R) && !memory.instruction(address)) {
+            cpu.HaltExecution(syscall_stop);
+            return;
+        }
         fault();
     }
     void CallSVC(std::uint32_t immediate) override {
+        if ((!immediate && imports && imports->syscall_entry && !syscall_frame) ||
+            (syscall_frame && immediate == return_svc && pc() == return_address + 4)) {
+            cpu.HaltExecution(syscall_stop);
+            return;
+        }
         // The Dynarmic callback observes the PC after SVC.
         if (immediate == GuestImports::trap && imports && !(cpu.GetSP() & 15)) {
             HostArguments arguments{};
@@ -254,6 +346,7 @@ public:
             cpu.HaltExecution();
             return;
         }
+        unexpected_svc = immediate;
         fault();
     }
 
@@ -271,6 +364,8 @@ private:
     const GuestImports* imports;
     Dynarmic::ExclusiveMonitor exclusive_monitor{1};
     Jit cpu;
+    static constexpr auto syscall_stop = Dynarmic::HaltReason::UserDefined5;
+    std::shared_ptr<const Context> syscall_frame;
     std::uint64_t remaining = tick_budget;
     Address entry_sp = stack_top;
 
@@ -281,6 +376,7 @@ private:
         settings.global_monitor = &callbacks->exclusive_monitor;
         settings.cntfrq_el0 = 1000000000;
         settings.wall_clock_cntpct = true;
+        settings.hook_hint_instructions = true;
         settings.check_halt_on_memory_access = true;
         return settings;
     }
@@ -307,6 +403,7 @@ private:
 
     template<class T> void write(VAddr address, T value) {
         if (!memory.write(address, value)) {
+            write_fault = true;
             fault_address = address;
             fault(Dynarmic::HaltReason::MemoryAbort);
         }

@@ -99,6 +99,7 @@ typedef struct sl_object {
     mg_addr play_cb, prefetch_cb;
     void *play_ctx, *prefetch_ctx;
     u32 play_mask;
+    bool queue_end_sent;
     bool prefetch_told;
     u32 stream_type, performance;      /* a player's SL_ANDROID_KEY_STREAM_TYPE and SL_ANDROID_KEY_PERFORMANCE_MODE */
     /* A buffer-queue player's: the mixer's thread is in its queue's callback, and that thread (under file_lock; see voice_done). */
@@ -195,13 +196,12 @@ static void obj_Destroy(sl_itf *self)
         mg_cond_broadcast(&o->file_cond);
         mg_lock_release(&o->file_lock);
     }
-    if (o->voice) mg_voice_destroy(o->voice);
-    /* The object itself stays: the mixer may be inside this player's callback, which holds its queue interface. */
-    o->voice = NULL;
     if (o->kind == OBJ_PLAYER) {
-        /* (No callback is begun after this; one running is waited for, unless this is it: voice_done.) */
+        /* The object stays alive while a callback is using its interfaces. */
         mg_lock_acquire(&o->file_lock);
         o->file_dead = true;
+        if (o->voice) mg_voice_destroy(o->voice);
+        o->voice = NULL;
         while (o->in_callback && o->callback_thread != mg_thread_self_id()) mg_cond_wait(&o->file_cond, &o->file_lock);
         mg_lock_release(&o->file_lock);
     }
@@ -308,16 +308,31 @@ static void voice_done(mg_voice *v, void *user)
      * buffer's end, then calls the callback outside its lock, so a player paused and destroyed in between was called after
      * its Destroy had returned.
      */
+    mg_addr queue_cb, play_cb = 0;
+    void *queue_ctx, *play_ctx = NULL;
     mg_lock_acquire(&o->file_lock);
-    if (o->file_dead || !o->queue_cb) {
+    if (o->file_dead) {
         mg_lock_release(&o->file_lock);
         return;
     }
+    queue_cb = o->queue_cb;
+    queue_ctx = o->queue_ctx;
     o->in_callback = true;
     o->callback_thread = mg_thread_self_id();
     mg_lock_release(&o->file_lock);
-    MG_GFN(void (*)(sl_itf *, void *), o->queue_cb)(&o->queue, o->queue_ctx);
+    if (queue_cb) MG_GFN(void (*)(sl_itf *, void *), queue_cb)(&o->queue, queue_ctx);
     mg_lock_acquire(&o->file_lock);
+    /* A callback can refill the queue or destroy the player. Only report a queue that still ended. */
+    if (!o->file_dead && !o->queue_end_sent && o->play_cb && (o->play_mask & 1u) && !mg_voice_queued(v)) {
+        o->queue_end_sent = true;
+        play_cb = o->play_cb;
+        play_ctx = o->play_ctx;
+    }
+    if (play_cb) {
+        mg_lock_release(&o->file_lock);
+        MG_GFN(void (*)(sl_itf *, void *, u32), play_cb)(&o->play, play_ctx, 1u);
+        mg_lock_acquire(&o->file_lock);
+    }
     o->in_callback = false;
     mg_cond_broadcast(&o->file_cond);
     mg_lock_release(&o->file_lock);
@@ -535,14 +550,20 @@ static u32 play_GetDuration(sl_itf *self, u32 *ms)
 
 static u32 play_RegisterCallback(sl_itf *self, mg_addr callback, void *context)
 {
-    self->obj->play_cb = callback;
-    self->obj->play_ctx = context;
+    sl_object *o = self->obj;
+    mg_lock_acquire(&o->file_lock);
+    o->play_cb = callback;
+    o->play_ctx = context;
+    mg_lock_release(&o->file_lock);
     return SL_OK;
 }
 
 static u32 play_SetEventsMask(sl_itf *self, u32 mask)
 {
-    self->obj->play_mask = mask;
+    sl_object *o = self->obj;
+    mg_lock_acquire(&o->file_lock);
+    o->play_mask = mask;
+    mg_lock_release(&o->file_lock);
     return SL_OK;
 }
 
@@ -586,8 +607,18 @@ static const void *const g_play_table[] = {
 static u32 queue_Enqueue(sl_itf *self, const void *buffer, u32 size)
 {
     sl_object *o = self->obj;
-    if (!buffer || !o->voice) return SL_PARAMETER_INVALID;
-    return mg_voice_enqueue(o->voice, buffer, size) ? SL_OK : SL_BUFFER_INSUFFICIENT;
+    u32 result = SL_PARAMETER_INVALID;
+    if (!buffer) return result;
+    mg_lock_acquire(&o->file_lock);
+    if (!o->file_dead && o->voice) {
+        result = SL_BUFFER_INSUFFICIENT;
+        if (mg_voice_enqueue(o->voice, buffer, size)) {
+            o->queue_end_sent = false;
+            result = SL_OK;
+        }
+    }
+    mg_lock_release(&o->file_lock);
+    return result;
 }
 
 static u32 queue_Clear(sl_itf *self)
@@ -611,8 +642,11 @@ static u32 queue_GetState(sl_itf *self, g_queue_state *state)
 
 static u32 queue_RegisterCallback(sl_itf *self, mg_addr callback, void *context)
 {
-    self->obj->queue_cb = callback;
-    self->obj->queue_ctx = context;
+    sl_object *o = self->obj;
+    mg_lock_acquire(&o->file_lock);
+    o->queue_cb = callback;
+    o->queue_ctx = context;
+    mg_lock_release(&o->file_lock);
     SL_SAY("buffer queue: callback registered");
     return SL_OK;
 }

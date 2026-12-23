@@ -28,6 +28,31 @@ public:
     void map(Address start, std::uint64_t size, unsigned permissions, std::span<const std::byte> contents = {});
     const std::byte* view(Address address, std::uint64_t size, unsigned permissions = PF_R) const;
     std::span<const std::byte> readablePrefix(Address address, std::size_t limit) const;
+    // Like Jadyx, specialize aligned instruction fetches. Keep only a hint,
+    // never a pointer or copied page across remaps, snapshots or JIT writes.
+    std::optional<std::uint32_t> instruction(Address address) const {
+        if (address & 3) return std::nullopt;
+        if (address >= external_start) return read<std::uint32_t>(address, PF_X);
+        const auto fits = [&](const Segment& s) {
+            return s.bytes.size() >= 4 && address - s.start <= s.bytes.size() - 4;
+        };
+        if (code_segment >= segments.size() || !fits(segments[code_segment])) {
+            const auto* s = findSegment(address, 4);
+            if (!s) return std::nullopt;
+            code_segment = static_cast<std::size_t>(s - segments.data());
+        }
+        const auto& s = segments[code_segment];
+        const auto offset = address - s.start;
+        if (s.pages.empty()) {
+            if (!(s.permissions & PF_X)) return std::nullopt;
+        } else {
+            const auto access = s.pages[offset / page_size];
+            if (access < 0 || !(access & PF_X)) return std::nullopt;
+        }
+        std::uint32_t word;
+        std::memcpy(&word, s.bytes.data() + offset, sizeof(word));
+        return word;
+    }
     void sealReadOnly(Address address, std::uint64_t size);
     // Driver-owned storage is borrowed until the GLES buffer is unmapped.
     Address mapExternal(std::span<std::byte> storage, unsigned permissions);
@@ -40,6 +65,8 @@ public:
     bool reserve(Address start, std::uint64_t size);
     bool commit(Address start, std::uint64_t size, unsigned permissions);
     bool decommit(Address start, std::uint64_t size);
+    std::optional<int> pageAccess(Address address) const;
+    void openWriteWatch(Address start, std::uint64_t size);
     bool watchWrites(Address start, std::uint64_t size);
     std::optional<std::vector<std::uint32_t>> writtenPages(
         Address start, std::uint64_t size, std::size_t capacity, bool reset);
@@ -97,6 +124,7 @@ private:
     Address read_only_end = 0;
     // One-based hints, rechecked against the current segment table on every access.
     mutable std::array<std::size_t, 64> recent_segments{};
+    mutable std::size_t code_segment = 0;
     std::uint64_t mapped = 0;
 };
 

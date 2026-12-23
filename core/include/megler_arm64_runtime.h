@@ -9,7 +9,9 @@
 extern "C" {
 #endif
 
-#define MEGLER_ARM64_LAUNCH_ABI 14
+/* Also bump on incompatible megler_run_config changes in the translated core.
+ * ABI 15 includes the volume and clipboard callbacks. */
+#define MEGLER_ARM64_LAUNCH_ABI 15
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */
 #define MEGLER_ARM64_EXECUTE_FOR_ABI_(abi) megler_arm64_execute_v##abi

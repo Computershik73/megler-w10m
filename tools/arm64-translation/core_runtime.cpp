@@ -140,6 +140,10 @@ CoreResult runTranslated(const CoreOptions& options) {
         return imports.resolve(name);
     });
 
+    if (const auto it = image.functions.find("mg_arm64_translated_syscall"); it != image.functions.end())
+        imports.syscall_entry = it->second;
+    if (const auto it = image.functions.find("mg_arm64_translated_fault"); it != image.functions.end())
+        imports.fault_entry = it->second;
     image.memory.map(return_address, sizeof(exit_instruction), PF_R | PF_X, std::as_bytes(std::span(exit_instruction)));
     image.memory.map(stack_bottom, stack_top - stack_bottom, PF_R | PF_W);
     const auto import_count = imports.size();
