@@ -262,7 +262,7 @@ void mg_note_once(const char *fmt, ...)
  * Destroyer ended so on 0.1.0.844 (ANGLE), the core's 8 MB for a 1920x1080 picture of a film of Unity's, with both
  * reserves still kept. True: one was given, try again.
  */
-static bool reserve_for(size_t n) { return mg_host_reserve_free_for(n ? n : 1, "an allocation of the core's own that found no room"); }
+static bool reserve_for(size_t n) { return mg_make_room(n ? n : 1, "an allocation of the core's own that found no room"); }
 
 void *mg_try_alloc(size_t n)
 {
@@ -538,6 +538,53 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb)
     return done;
 }
 
+bool mg_big_region_give_up(u64 bytes, const char *why)
+{
+    u8 *region = NULL, *map = NULL;
+    size_t size = 0;
+    /* (Not waited for: a thread that holds the lock is making or freeing a big block, and may be the one that found no room.) */
+    if (!g_region || !mg_lock_try(&g_big_lock)) return false;
+    if (g_region && !g_region_blocks && bytes <= (u64)g_region_grains * REGION_GRAIN) {
+        region = g_region;
+        map = g_region_map;
+        size = (size_t)g_region_grains * REGION_GRAIN;
+        g_region = g_region_map = NULL;
+        g_region_grains = g_region_used = 0;
+    }
+    mg_lock_release(&g_big_lock);
+    if (!region) return false;
+    mg_mem_release(region, size);
+    free(map);
+    mg_info("big blocks: the bitmaps' region, %u MB at %p with nothing in it, given back to the system for %s; bitmaps' pixels go where other "
+            "big blocks go from now on", (unsigned)(size >> 20), (void *)region, why ? why : "an allocation");
+    return true;
+}
+
+/*
+ * Room for an allocation that found none, whoever makes it: the bitmaps' region first, where nothing is in it and it holds
+ * the allocation; else the smallest reserve of addresses that does (mg_host.h). And where nothing is left to give, true all
+ * the same if room was given since this thread last asked: two threads' allocations fail together, the first to come here has
+ * the last reserve, and the other's block fits what is left of it. Arknights ended so on the HP Elite x3 (0.1.0.974, 30 s after
+ * its start): a block of 17 KB of libil2cpp's malloc answered NULL, 0.4 s after the last 48 MB were given back for a block of
+ * another thread's and with 47 MB of them free in one stretch -- the bitmaps' region's 64 MB empty meanwhile. A thread asks
+ * again once for each time room was given, whoever it was given to: never without end.
+ */
+static volatile i32 g_room_given;
+static MG_THREAD_LOCAL i32 t_room_seen;
+
+void mg_room_note(void) { mg_atomic_add(&g_room_given, 1); }
+u32 mg_room_given(void) { return (u32)mg_atomic_add(&g_room_given, 0); }
+
+bool mg_make_room(u64 bytes, const char *why)
+{
+    i32 given;
+    if (mg_big_region_give_up(bytes, why) || mg_host_reserve_free_for(bytes, why)) mg_room_note();
+    given = (i32)mg_room_given();
+    if (given == t_room_seen) return false;
+    t_room_seen = given;
+    return true;
+}
+
 void *mg_big_alloc(size_t n, const char *whose)
 {
     const size_t size = (n + 0xFFFF) & ~(size_t)0xFFFF;
@@ -550,7 +597,9 @@ void *mg_big_alloc(size_t n, const char *whose)
         p = NULL;
     }
     if (!p) p = (u8 *)mg_host_reserve_carve(size, whose ? whose : "a big block of the core's");
-    /* (A reserve whose place another thread took meanwhile was given back whole: there is room there now.) */
+    /* (A reserve whose place another thread took meanwhile was given back whole: there is room there now. And the bitmaps' region
+       where nothing is in it, for a block that is not a bitmap's or one that did not fit it.) */
+    if (!p) (void)mg_make_room(size, whose ? whose : "a big block of the core's");
     if (!p && (p = (u8 *)mg_mem_reserve_high(size)) != NULL && !mg_mem_commit(p, size, MG_PROT_RW)) {
         mg_mem_release(p, size);
         p = NULL;

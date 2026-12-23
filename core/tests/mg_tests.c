@@ -7986,11 +7986,25 @@ static void test_free_stretches(void)
  * of their size or less, the smallest first, none to one bigger than every reserve; an allocation bigger than them makes the
  * reserves taken after it its size and 8 MB, in 8 MB steps; and refilled to what is wanted. Not where an app runs: these
  * are the test's own, given back before the apps' runs take theirs.
+ *
+ * And room made for one thread's allocation is worth another thread's asking once more (mg_base.c, mg_make_room): the first
+ * takes the last reserve, and the second, whose block fits what is left of it, is told to try again -- once, and no more
+ * until room is made again. Arknights ended for a block of 17 KB so (0.1.0.974, HP Elite x3).
  */
+static MG_HOSTCB void room_other_thread(void *arg)
+{
+    bool *asked = (bool *)arg;
+    asked[0] = mg_make_room((u64)1 << 20, "the test's other thread, first");
+    asked[1] = mg_make_room((u64)1 << 20, "the test's other thread, again");
+    asked[2] = mg_g_malloc_no_room(17 << 10);
+}
+
 static void test_address_reserve(void)
 {
     u32 count = 9;
     while (mg_host_reserve_free_for(0, "the test's start")) { }
+    (void)mg_make_room((u64)1 << 40, "the test's start: what was given before it");
+    CHECK(!mg_make_room((u64)1 << 40, "more than there is"));
     mg_host_reserve_want(2, 8);
     CHECK_INT(mg_host_reserve_refill(), 2);
     CHECK_INT(mg_host_reserve_held(&count), 16);
@@ -8019,6 +8033,19 @@ static void test_address_reserve(void)
     CHECK(mg_g_malloc_no_room((size_t)1 << 20));
     CHECK_INT(mg_host_reserve_held(&count), 0);
     CHECK(!mg_g_malloc_no_room(4096));
+    {
+        bool asked[3] = { false, true, true };
+        mg_thread *t = mg_thread_start(room_other_thread, asked, 0, "room");
+        CHECK(t != NULL);
+        if (t) mg_thread_join(t);
+        CHECK(asked[0] && !asked[1] && !asked[2]);
+        /* (And room made some other way, the heap's tail: every thread may ask once more, this one too.) */
+        count = mg_room_given();
+        mg_room_note();
+        CHECK_INT(mg_room_given(), count + 1);
+        CHECK(mg_g_malloc_no_room(4096));
+        CHECK(!mg_g_malloc_no_room(4096));
+    }
     mg_host_reserve_take(8);
     CHECK_INT(mg_host_reserve_held(&count), 8);
     CHECK(mg_host_reserve_free_for(0, "the test's end"));
@@ -8092,7 +8119,8 @@ static void test_big_blocks(void)
  * at the top of the free run it goes in. In a region of 8 MB, blocks of 3, 1 and 2 MB go from its top down; the 1 MB one
  * given back, the next of 1 MB takes its place (the smallest run that holds it, not the 2 MB left at the bottom), with its
  * memory zero, and one of 2 MB the bottom; the region full, a block of 1 MB goes past it, counted, and one under 1 MB never
- * goes in. The address map names the region at its base, a block by its owner.
+ * goes in. The address map names the region at its base, a block by its owner. Given up for an allocation that finds no
+ * room (mg_big_region_give_up) only where nothing is in it and it holds the allocation, and not made again after.
  */
 static void test_bitmap_region(void)
 {
@@ -8149,6 +8177,24 @@ static void test_bitmap_region(void)
     CHECK_INT((u32)used, 0);
     CHECK_INT(blocks, 0);
     CHECK_INT((u32)(largest >> 20), 8);
+
+    a = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(base && a == base + 7 * mb);
+    CHECK(!mg_big_region_give_up(0, "the test, with a block in it"));
+    mg_big_free(a);
+    CHECK(!mg_big_region_give_up(9 * mb, "the test, more than it holds"));
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    {
+        const u32 given = mg_room_given();
+        CHECK(mg_make_room(3 * mb, "the test's allocation"));
+        CHECK_INT(mg_room_given(), given + 1);
+    }
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK(!mg_big_region_give_up(0, "the test, once more"));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && !mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    mg_big_free(a);
+    say("  given up for an allocation once nothing is in it, not made again");
 
     /*
      * Reserved only once the live pixels in such blocks come to its threshold (here 4 MB): a block of 3 MB goes where big

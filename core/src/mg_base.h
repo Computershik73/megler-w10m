@@ -354,6 +354,20 @@ u32 mg_big_count(u64 *bytes);
 void *mg_big_alloc_pixels(size_t n, const char *whose);
 void mg_big_set_region(u32 mb, u32 from_mb);
 bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free);
+/*
+ * The bitmaps' region given back to the system where nothing is in it, for an allocation of `bytes` (0: any) or as the
+ * addresses run short; not made again in this run. True where it was.
+ */
+bool mg_big_region_give_up(u64 bytes, const char *why);
+/*
+ * Room for an allocation of `bytes` that found none, `why` naming it for the log ("an app's mapping that found no room"):
+ * true where it is worth asking once more -- the bitmaps' region given for it where nothing is in it, or a reserve of
+ * addresses (mg_host.h), or room given to another thread since this one last asked (mg_base.c). mg_room_given: how many
+ * times room was given so far; mg_room_note: room was made some other way (the heap's tail, artvm/mg_artvm.c).
+ */
+bool mg_make_room(u64 bytes, const char *why);
+void mg_room_note(void);
+u32 mg_room_given(void);
 /* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
 bool mg_big_region_for_tests(u32 mb, u32 from_mb);
 /*

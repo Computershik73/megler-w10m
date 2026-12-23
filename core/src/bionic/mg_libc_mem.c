@@ -647,7 +647,7 @@ static bool no_room(size_t bytes, mg_addr caller)
     }
     /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".) */
     mg_artvm_heap_short("a block of the app's malloc found no room");
-    return mg_host_reserve_held(NULL) && mg_host_reserve_free_for(bytes, "a block of the app's malloc that found no room");
+    return mg_make_room(bytes, "a block of the app's malloc that found no room");
 }
 
 /* For the tests: what a block of `bytes` that found no room does (no_room). */
@@ -2302,8 +2302,7 @@ static u8 *answer_again(u8 *p, size_t size, size_t align, bool app)
         u8 *q;
         held[n++] = p;
         q = answer_elsewhere(size, align, app);
-        if (!q && !reserve_given && mg_host_reserve_held(NULL) &&
-            mg_host_reserve_free_for(size + (align > 65536 ? align : 0), "a mapping whose free places its caller refused")) {
+        if (!q && !reserve_given && mg_make_room(size + (align > 65536 ? align : 0), "a mapping whose free places its caller refused")) {
             reserve_given = true;
             q = answer_elsewhere(size, align, app);
         }
@@ -3650,8 +3649,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             /* (Who holds the addresses: out_census.) */
             out_census(&census_said, "an app's mapping");
         }
-        if (!p && mg_host_reserve_held(NULL) && mg_host_reserve_free_for(reserve, "an app's mapping that found no room"))
-            p = (u8 *)reserve_app(reserve, lasting, !go);
+        if (!p && mg_make_room(reserve, "an app's mapping that found no room")) p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;

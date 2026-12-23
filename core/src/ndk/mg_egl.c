@@ -305,13 +305,13 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
 
 /*
  * What Mesa's core calls, from its own thread, when an allocation of `bytes` found no room and its cache given back made none
- * either (drivers/mesa-arm32, fd_kmt.c): one of the reserves of addresses given back for it (mg_host_reserve_free_for), 1
- * where one was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
+ * either (drivers/mesa-arm32, fd_kmt.c): room given for it (mg_make_room: one of the reserves of addresses), 1
+ * where it was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
  * as fd_kmt.c declares it: int (*)(unsigned long long).
  */
 int mg_egl_mesa_reserve_for(unsigned long long bytes)
 {
-    return mg_host_reserve_free_for((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+    return mg_make_room((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
 }
 
 static bool mesa_load(char *why, size_t size)
