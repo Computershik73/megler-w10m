@@ -2720,3 +2720,167 @@ static void CompileDexFiles(CompilerDriver* driver,
                     []() {});
 ''', 'replace'),
 ])
+
+# The writer of the OAT keeps where the .bss entry of each method, type and string is in maps ordered by their names, for
+# the same one named by two DEX files to be one entry, and looked each reference of each compiled method up in them twice:
+# some twenty comparisons of names in the DEX files every time, 10 of the last 16 s of Instagram 453's compile, on one
+# core. What a DEX file's index has given once is remembered.
+patch('dex2oat/linker/oat_writer.h', [
+    ('bssonce', '''  // Whether boot image tables should be mapped to the .bss. This is needed for compiled
+''', '''  // MEGLER: bssonce -- the offsets in the maps above by DEX file and index, each looked up once.
+  class MeglerOffsets {
+   public:
+    template <typename Find>
+    size_t Get(const DexFile* dex_file, uint32_t index, size_t count, Find find) {
+      if (dex_file != last_file_) {
+        auto it = by_file_.find(dex_file);
+        if (it == by_file_.end()) {
+          it = by_file_.Put(dex_file, std::vector<uint32_t>(count, kUnknown));
+        }
+        last_file_ = dex_file;
+        last_ = &it->second;
+      }
+      uint32_t& offset = (*last_)[index];
+      if (offset == kUnknown) {
+        offset = dchecked_integral_cast<uint32_t>(find());
+      }
+      return offset;
+    }
+
+   private:
+    static constexpr uint32_t kUnknown = 0xffffffffu;
+    SafeMap<const DexFile*, std::vector<uint32_t>> by_file_;
+    const DexFile* last_file_ = nullptr;
+    std::vector<uint32_t>* last_ = nullptr;
+  };
+
+  size_t MeglerBssOffset(const MethodReference& ref) {
+    return megler_bss_methods_.Get(ref.dex_file, ref.index, ref.dex_file->NumMethodIds(),
+                                   [&]() { return bss_method_entries_.Get(ref); });
+  }
+  size_t MeglerBssOffset(const TypeReference& ref) {
+    return megler_bss_types_.Get(ref.dex_file, ref.index, ref.dex_file->NumTypeIds(),
+                                 [&]() { return bss_type_entries_.Get(ref); });
+  }
+  size_t MeglerBssOffset(const StringReference& ref) {
+    return megler_bss_strings_.Get(ref.dex_file, ref.index, ref.dex_file->NumStringIds(),
+                                   [&]() { return bss_string_entries_.Get(ref); });
+  }
+
+  MeglerOffsets megler_bss_methods_;
+  MeglerOffsets megler_bss_types_;
+  MeglerOffsets megler_bss_strings_;
+
+''', 'before'),
+])
+patch('dex2oat/linker/oat_writer.cc', [
+    ('bssseen', '''          AddBssReference(target_method,
+                          target_method.dex_file->NumMethodIds(),
+                          &writer_->bss_method_entry_references_);
+          writer_->bss_method_entries_.Overwrite(target_method, /* placeholder */ 0u);
+''', '''          if (AddBssReference(target_method,  // MEGLER: bssseen -- in the map already, if not the first
+                              target_method.dex_file->NumMethodIds(),
+                              &writer_->bss_method_entry_references_)) {
+            writer_->bss_method_entries_.Overwrite(target_method, /* placeholder */ 0u);
+          }
+''', 'replace'),
+    ('bsstypeseen', '''          AddBssReference(target_type,
+                          target_type.dex_file->NumTypeIds(),
+                          &writer_->bss_type_entry_references_);
+          writer_->bss_type_entries_.Overwrite(target_type, /* placeholder */ 0u);
+''', '''          if (AddBssReference(target_type,  // MEGLER: bsstypeseen
+                              target_type.dex_file->NumTypeIds(),
+                              &writer_->bss_type_entry_references_)) {
+            writer_->bss_type_entries_.Overwrite(target_type, /* placeholder */ 0u);
+          }
+''', 'replace'),
+    ('bssstringseen', '''          AddBssReference(target_string,
+                          target_string.dex_file->NumStringIds(),
+                          &writer_->bss_string_entry_references_);
+          writer_->bss_string_entries_.Overwrite(target_string, /* placeholder */ 0u);
+''', '''          if (AddBssReference(target_string,  // MEGLER: bssstringseen
+                              target_string.dex_file->NumStringIds(),
+                              &writer_->bss_string_entry_references_)) {
+            writer_->bss_string_entries_.Overwrite(target_string, /* placeholder */ 0u);
+          }
+''', 'replace'),
+    ('bssfirst', '''  void AddBssReference(const DexFileReference& ref,
+                       size_t number_of_indexes,
+                       /*inout*/ SafeMap<const DexFile*, BitVector>* references) {
+''', '''  // MEGLER: bssfirst -- whether it is the first of its DEX file and index.
+  bool AddBssReference(const DexFileReference& ref,
+                       size_t number_of_indexes,
+                       /*inout*/ SafeMap<const DexFile*, BitVector>* references) {
+''', 'replace'),
+    ('bssreturn', '''    refs_it->second.SetBit(ref.index);
+  }
+''', '''    // MEGLER: bssreturn
+    const bool first = !refs_it->second.IsBitSet(ref.index);
+    refs_it->second.SetBit(ref.index);
+    return first;
+  }
+''', 'replace'),
+    ('bsssizedmethod', '''          [=](uint32_t index) {
+            return bss_method_entries_.Get({dex_file, index});
+          });
+    }
+''', '''          [=](uint32_t index) {  // MEGLER: bsssizedmethod
+            return MeglerBssOffset(MethodReference(dex_file, index));
+          });
+    }
+''', 'replace'),
+    ('bsswrittenmethod', '''          [=](uint32_t index) {
+            return bss_method_entries_.Get({dex_file, index});
+          });
+      if (method_mappings_size == 0u) {
+''', '''          [=](uint32_t index) {  // MEGLER: bsswrittenmethod
+            return MeglerBssOffset(MethodReference(dex_file, index));
+          });
+      if (method_mappings_size == 0u) {
+''', 'replace'),
+    ('bsssizedtype', '''          [=](uint32_t index) {
+            return bss_type_entries_.Get({dex_file, dex::TypeIndex(index)});
+          });
+    }
+''', '''          [=](uint32_t index) {  // MEGLER: bsssizedtype
+            return MeglerBssOffset(TypeReference(dex_file, dex::TypeIndex(index)));
+          });
+    }
+''', 'replace'),
+    ('bsswrittentype', '''          [=](uint32_t index) {
+            return bss_type_entries_.Get({dex_file, dex::TypeIndex(index)});
+          });
+      if (type_mappings_size == 0u) {
+''', '''          [=](uint32_t index) {  // MEGLER: bsswrittentype
+            return MeglerBssOffset(TypeReference(dex_file, dex::TypeIndex(index)));
+          });
+      if (type_mappings_size == 0u) {
+''', 'replace'),
+    ('bsssizedstring', '''          [=](uint32_t index) {
+            return bss_string_entries_.Get({dex_file, dex::StringIndex(index)});
+          });
+    }
+''', '''          [=](uint32_t index) {  // MEGLER: bsssizedstring
+            return MeglerBssOffset(StringReference(dex_file, dex::StringIndex(index)));
+          });
+    }
+''', 'replace'),
+    ('bsswrittenstring', '''          [=](uint32_t index) {
+            return bss_string_entries_.Get({dex_file, dex::StringIndex(index)});
+          });
+      if (string_mappings_size == 0u) {
+''', '''          [=](uint32_t index) {  // MEGLER: bsswrittenstring
+            return MeglerBssOffset(StringReference(dex_file, dex::StringIndex(index)));
+          });
+      if (string_mappings_size == 0u) {
+''', 'replace'),
+    ('bsspatchmethod', '''writer_->bss_method_entries_.Get(patch.TargetMethod());
+''', '''writer_->MeglerBssOffset(patch.TargetMethod());  // MEGLER: bsspatchmethod
+''', 'replace'),
+    ('bsspatchstring', '''writer_->bss_string_entries_.Get(ref);
+''', '''writer_->MeglerBssOffset(ref);  // MEGLER: bsspatchstring
+''', 'replace'),
+    ('bsspatchtype', '''writer_->bss_type_entries_.Get(ref);
+''', '''writer_->MeglerBssOffset(ref);  // MEGLER: bsspatchtype
+''', 'replace'),
+])
