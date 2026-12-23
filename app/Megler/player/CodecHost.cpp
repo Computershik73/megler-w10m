@@ -1708,10 +1708,23 @@ bool CodecHost::supportsThunk(void*, int kind) {
     auto there = std::make_shared<bool>(false);
     serviceWorker().run([kind, there] {
         const Found found = decodersFor(kind);
-        *there = !found.activates.empty();
         std::string names;
-        for (const std::string& n : found.names) names += (names.empty() ? "" : ", ") + n;
-        shellLog::write(format("codec: %s decoders: %s", kindName(kind), *there ? names.c_str() : "none"));
+        for (size_t i = 0; i < found.activates.size(); i++) {
+            std::string refused;
+            if (kind == MEGLER_CODEC_H265) {
+                // Being listed is not being there: on a Lumia 830 with Windows 10 Mobile 15254 MFTEnumEx lists Microsoft's H.265
+                // decoder and ActivateObject answers 0xC004F011 (no licence installed). An app that was told of it took it, and
+                // showed no picture. So it is made once here, and let go again.
+                winrt::com_ptr<IMFTransform> transform;
+                const HRESULT hr = found.activates[i]->ActivateObject(__uuidof(IMFTransform), transform.put_void());
+                if (FAILED(hr)) refused = format(" (cannot be made, 0x%08X)", unsigned(hr));
+                transform = nullptr;
+                found.activates[i]->ShutdownObject();
+            }
+            if (refused.empty()) *there = true;
+            names += (names.empty() ? "" : ", ") + found.names[i] + refused;
+        }
+        shellLog::write(format("codec: %s decoders: %s", kindName(kind), names.empty() ? "none" : names.c_str()));
     });
     std::lock_guard<std::mutex> lock(mutex);
     known[kind] = *there ? 1 : -1;
