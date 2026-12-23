@@ -2719,6 +2719,11 @@ MEGLER_API void megler_keyboard_closed(void);
 MEGLER_API void megler_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover, in pixels, for a Java app: see megler_system_bars_host. Any thread. */
 MEGLER_API void megler_set_insets(int left, int top, int right, int bottom);
+/*
+ * A Java app's windows drawn again whole, as if each of its views had asked for it: for a picture of a page where nothing
+ * moves, and which so shows nothing new by itself (the shell's flag ui-frame). Nothing for any other app. Any thread.
+ */
+MEGLER_API void megler_redraw(void);
 /* The app's surface resized or turned, for any app: see megler_display_host. Any thread. */
 MEGLER_API void megler_set_surface(int width, int height, int density_dpi, int rotation);
 /* The app went to the background or came back; lost or gained input focus. */

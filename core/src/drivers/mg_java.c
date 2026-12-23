@@ -76,7 +76,7 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16, EV_REDRAW = 17 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
@@ -5409,6 +5409,12 @@ void mg_java_set_insets(int left, int top, int right, int bottom)
         if (mg_atomic_xchg(&g_bar_insets[i], in[i]) != in[i]) changed = true;
     }
     if (changed && java_runs()) push_event(EV_INSETS, 0, 0, 0);
+}
+
+/* Every window drawn again whole (megler_redraw): megler.ViewRoot.redrawEverything, on the main thread. One asked for already is enough. */
+void mg_java_redraw(void)
+{
+    if (java_runs() && !event_queued(EV_REDRAW, 0)) push_event(EV_REDRAW, 0, 0, 0);
 }
 
 static void java_stop(void)

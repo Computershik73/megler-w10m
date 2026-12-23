@@ -5,6 +5,7 @@
 // Each is acted on once, when it is first seen, and then removed: one left there would act again whenever Megler starts.
 // A new name asks again:
 //   ui-shot-<name>          a picture of the window as it is now: LocalState\shot-ui-<name>.bmp (tools/phone.py shots)
+//   ui-frame-<name>         the running app's picture: LocalState\shot-frame-<name>.bmp; a Java app's page is drawn again for it
 //   ui-tab-<name>-<n>       the tab n (0 Library, 1 Device, 2 Log, 3 Settings)
 //   ui-open-<name>-<n>      the library's app number n (from 0), its page
 //   ui-back-<name>          Back, as the phone's button (an app on its first screen goes to the back with it, as on

@@ -56,6 +56,8 @@ void mg_java_start_activity(const char *activity_class);
 void mg_java_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover (megler.h, megler_set_insets). Kept for the next app when none runs. */
 void mg_java_set_insets(int left, int top, int right, int bottom);
+/* Every window drawn again whole (megler.h, megler_redraw). */
+void mg_java_redraw(void);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
 /*

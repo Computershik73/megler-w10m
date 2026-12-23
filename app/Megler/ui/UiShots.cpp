@@ -207,8 +207,11 @@ void poll(AppShell& shell) {
             megler_probe_breakpoints(out, sizeof(out));
             shellLog::write(std::string("ui: breakpoints: ") + out);
         } else if (flag.rfind(L"ui-frame-", 0) == 0) {
-            if (auto window = session::window())
+            if (auto window = session::window()) {
                 window->requestScreenshot(platform::localStateDirectory() + L"\\shot-" + flag.substr(3) + L".bmp");
+                // It is written as the app shows its next picture, which a page where nothing moves has none of: drawn again for it.
+                megler_redraw();
+            }
         } else if (flag.rfind(L"ui-tab-", 0) == 0) {
             const int tab = lastNumber(flag);
             if (tab >= 0 && tab <= 3) shell.selectTab(tab);
