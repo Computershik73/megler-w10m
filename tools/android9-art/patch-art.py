@@ -4871,6 +4871,176 @@ def compiler_rules():
         h.update(f'{top.name}/{p.relative_to(top).as_posix()}'.encode() + b'\0' + p.read_bytes().replace(b'\r\n', b'\n') + b'\0')
     return h.hexdigest()[:16]
 
+# vixl, the assembler the compiler emits ARM code with, has a list of all labels and literals referred to and not yet placed,
+# in the order they would go into a pool, and from it the last place the pool can go to. For every reference and every label
+# placed it went through the whole list several times: for the label, for its place, and to work that place out anew -- of a
+# method with hundreds of slow paths, hundreds of labels each time. A label knows now whether it is in the list and is looked
+# for from both ends, a place in the list is found by halves, and each object keeps what it left of the checkpoint, so that
+# one that comes or goes is taken into account only as far as something changes. What is emitted is the same.
+patch('../external/vixl/src/pool-manager.h', [
+    ('pooltracked', '''  // Has the object been bound to a location yet?
+  bool is_bound_;
+''', '''  // MEGLER: pooltracked -- is there a PoolObject for this in the PoolManager's list?
+  bool megler_tracked_ = false;
+
+  friend class PoolManager<T>;
+''', 'after'),
+    ('poolleft', '''  // Used only to group objects of similar type together. The PoolManager does
+  // not know what the types represent.
+  uint32_t type_;
+''', '''
+  // MEGLER: poolleft -- the checkpoint with this object and those after it in the list taken into account.
+  T megler_checkpoint_ = 0;
+''', 'after'),
+    ('poolends', '''    for (const_objects_iter iter = objects_.begin(); iter != objects_.end();
+         ++iter) {
+      const PoolObject<T>& current = *iter;
+      if (current.label_base_ == label) return &current;
+    }
+    return NULL;
+''', '''    // MEGLER: poolends -- from both ends: a label bound soon after its reference is among the last, slow paths' are bound
+    // in the order of theirs.
+    if (label == NULL || !label->megler_tracked_) return NULL;
+    const PoolObject<T>* first = objects_.data();
+    const PoolObject<T>* end = first + objects_.size();
+    for (; first < end; ++first) {
+      if (first->label_base_ == label) return first;
+      if ((--end)->label_base_ == label) return end;
+    }
+    return NULL;
+''', 'replace'),
+    ('poolbefore', '''  void RecalculateCheckpoint(SortOption sort_option = kSortRequired);
+''', '''  // MEGLER: poolbefore -- the same where only the object after the first `count` changed, came or went.
+  void MeglerRecalculateBefore(size_t count);
+  // The most `object` adds to the pool.
+  static T MeglerMaxSize(const PoolObject<T>& object) {
+    return object.alignment_ - 1 + object.label_base_->GetPoolObjectSizeInBytes();
+  }
+''', 'after'),
+    ('poolsizes', '''  // RecalculateCheckpoint.
+  T max_pool_size_;
+''', '''  // MEGLER: poolsizes -- the objects' part of it (MeglerMaxSize).
+  T megler_objects_size_ = 0;
+''', 'after'),
+])
+patch('../external/vixl/src/pool-manager-impl.h', [
+    ('poolempty', '''  max_pool_size_ = 0;
+
+  if (objects_.empty()) {
+''', '''  megler_objects_size_ = 0;  // MEGLER: poolempty
+''', 'before'),
+    ('poolkept', '''    checkpoint = UpdateCheckpointForObject(checkpoint, &current);
+    VIXL_ASSERT(checkpoint >= current.min_location_);
+''', '''    current.megler_checkpoint_ = checkpoint;  // MEGLER: poolkept
+    megler_objects_size_ += MeglerMaxSize(current);
+''', 'after'),
+    ('poolagain', '''template <typename T>
+bool PoolManager<T>::PoolObjectLessThan(const PoolObject<T>& a,
+''', '''// MEGLER: poolagain -- (once an object leaves of the checkpoint what it left before, so do all those before it.)
+template <typename T>
+void PoolManager<T>::MeglerRecalculateBefore(size_t count) {
+  if (objects_.empty()) {
+    checkpoint_ = MaxCheckpoint<T>();
+    max_pool_size_ = 0;
+    return;
+  }
+  T checkpoint = count < objects_.size() ? objects_[count].megler_checkpoint_
+                                         : MaxCheckpoint<T>();
+  while (count-- > 0) {
+    PoolObject<T>& current = objects_[count];
+    checkpoint = UpdateCheckpointForObject(checkpoint, &current);
+    VIXL_ASSERT(checkpoint >= current.min_location_);
+    if (checkpoint == current.megler_checkpoint_) break;
+    current.megler_checkpoint_ = checkpoint;
+  }
+  checkpoint_ = AlignDown(objects_[0].megler_checkpoint_ - header_size_, alignment_);
+  max_pool_size_ = header_size_ + 2 * (alignment_ - 1) + megler_objects_size_;
+}
+
+''', 'before'),
+    ('poolplaced', '''  if (object == NULL) {
+    PoolObject<T> new_object(label_base);
+    new_object.RestrictRange(reference->min_object_location_,
+                             reference->max_object_location_);
+    new_object.RestrictAlignment(reference->object_alignment_);
+    Insert(new_object);
+  } else {
+    object->RestrictRange(reference->min_object_location_,
+                          reference->max_object_location_);
+    object->RestrictAlignment(reference->object_alignment_);
+
+    // Move the object, if needed.
+    if (objects_.size() != 1) {
+      PoolObject<T> new_object(*object);
+      ptrdiff_t distance = std::distance(objects_.data(), object);
+      objects_.erase(objects_.begin() + distance);
+      Insert(new_object);
+    }
+  }
+  // No need to sort, we inserted the object in an already sorted array.
+  RecalculateCheckpoint(kNoSortRequired);
+}
+''', '''  PoolObject<T> new_object = object == NULL ? PoolObject<T>(label_base) : *object;  // MEGLER: poolplaced
+  new_object.RestrictRange(reference->min_object_location_,
+                           reference->max_object_location_);
+  new_object.RestrictAlignment(reference->object_alignment_);
+  if (object != NULL) {
+    const size_t index = object - objects_.data();
+    megler_objects_size_ -= MeglerMaxSize(*object);
+    // Move the object, if needed.
+    if ((index == 0 || PoolObjectLessThan(objects_[index - 1], new_object)) &&
+        (index + 1 == objects_.size() || !PoolObjectLessThan(objects_[index + 1], new_object))) {
+      megler_objects_size_ += MeglerMaxSize(new_object);
+      *object = new_object;
+      MeglerRecalculateBefore(index + 1);
+      return;
+    }
+    objects_.erase(objects_.begin() + index);
+    MeglerRecalculateBefore(index);
+  }
+  Insert(new_object);
+}
+''', 'replace'),
+    ('poolhalves', '''  bool inserted = false;
+  // Place the object in the right position.
+  for (objects_iter iter = objects_.begin(); iter != objects_.end(); ++iter) {
+    PoolObject<T>& current = *iter;
+    if (!PoolObjectLessThan(current, new_object)) {
+      objects_.insert(iter, new_object);
+      inserted = true;
+      break;
+    }
+  }
+  if (!inserted) {
+    objects_.push_back(new_object);
+  }
+}
+''', '''  // MEGLER: poolhalves -- before the first that is not less than it.
+  const size_t index =
+      std::lower_bound(objects_.begin(), objects_.end(), new_object, PoolObjectLessThan) - objects_.begin();
+  PoolObject<T>& placed = *objects_.insert(objects_.begin() + index, new_object);
+  placed.label_base_->megler_tracked_ = true;
+  megler_objects_size_ += MeglerMaxSize(placed);
+  placed.megler_checkpoint_ = UpdateCheckpointForObject(
+      index + 1 == objects_.size() ? MaxCheckpoint<T>() : objects_[index + 1].megler_checkpoint_, &placed);
+  VIXL_ASSERT(placed.megler_checkpoint_ >= placed.min_location_);
+  MeglerRecalculateBefore(index);
+}
+''', 'replace'),
+    ('poolgone', '''  PoolObject<T>& object = *iter;
+  LocationBase<T>* label_base = object.label_base_;
+''', '''  label_base->megler_tracked_ = false;  // MEGLER: poolgone
+  megler_objects_size_ -= MeglerMaxSize(object);
+''', 'after'),
+    ('poolbound', '''    RemoveAndDelete(existing_object);
+    // No need to sort, we removed the object from a sorted array.
+    RecalculateCheckpoint(kNoSortRequired);
+''', '''    const size_t index = existing_object - objects_.data();  // MEGLER: poolbound
+    RemoveAndDelete(objects_.begin() + index);
+    MeglerRecalculateBefore(index);
+''', 'replace'),
+])
+
 
 def write_rules():
     '''The id of the verifier's rules: its sources as they are built, their line ends aside; and the compiler's.'''

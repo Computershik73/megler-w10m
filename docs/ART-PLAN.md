@@ -767,7 +767,8 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   over all files at once too on a phone of 2.5 GB or more (`--megler-dex-files-together`, by `mg_aot_plan_for`).
 * *Things looked for once.* Whole DEX caches in the compiler, a table of a DEX file's class definitions, the .bss entries by
   index, which class a name stands for (`include/megler/verifier_memory.h`), heap locations and live ranges by number, small
-  hash sets, stack maps by words, the clock without a division.
+  hash sets, stack maps by words, the clock without a division; and in vixl, the assembler, the labels not yet placed (up to
+  1689 at once in TikTok Lite), all gone through several times for every branch and every label.
 * *The verifier goes by address*, so that a loop of many arms is not looked at anew for each.
 * *The inliner* leaves a callee it cannot inline as soon as it knows, and remembers what fails for the callee's sake
   (`include/megler/inline_memo.h`).
