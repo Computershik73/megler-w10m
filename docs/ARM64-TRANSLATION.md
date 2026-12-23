@@ -19,7 +19,7 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 | Component | Responsibility |
 | --- | --- |
 | `app/Megler/shell/Arm64Runtime.cpp` | Checks whether the translation components are available, determines whether an app can launch, and connects the translator to the player's window, controls, audio, and keyboard. |
-| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 15. Rebuild the DLL with the core when the layout of megler_run_config changes. |
+| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 16. Rebuild the DLL with the core when the layout of megler_run_config changes. |
 | `tools/arm64-translation/runtime_api.cpp` and `core_runtime.cpp` | Receive the player configuration, load the ARM64 core, and forward session events. |
 | `guest_elf.cpp`, `guest_cpu.h`, and `guest_scheduler.h` | Map ELF images, resolve relocations, run A64 code through Dynarmic, and schedule guest threads. |
 | `core_bridge.cpp` | Bridges host services, arguments, and buffers between the Android guest and Windows. |
