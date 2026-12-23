@@ -747,10 +747,11 @@ what else the PC does. In thousands of millions:
 
 | app (its DEX as Google Play delivers it, but Telegram's) | before | now | compiled again over another framework |
 |---|---|---|---|
-| Telegram (DEX compressed in the APK) | 2140 | 1230 | 239 |
-| Play Store | 1594 | 923 | 249 |
-| Instagram | 4190 | 1756 | 479 |
-| TikTok Lite (no profile of its own: all compiled) | 1554 | 919 | 142 |
+| Telegram (DEX compressed in the APK) | 2140 | 1228 | 239 |
+| Play Store | 1594 | 921 | 247 |
+| Instagram | 4190 | 1745 | 474 |
+| TikTok Lite (no profile of its own: all compiled) | 1554 | 921 | 141 |
+| Facebook 583 (164 MB of DEX, compressed in the APK) | 3242 | 1672 | -- |
 | Google Play services' part for every app | 1847 | 658 | 198, and after their own compile |
 
 (The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile, up to 1%, are in the "now".)

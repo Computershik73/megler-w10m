@@ -7,7 +7,8 @@
 #                                                   it uses, and tools/build-tests.sh arm --no-run)
 #
 # ART is built to count (MEGLER_ART_PROFILE=generate, into build/android9/lib-art-gen). It compiles each APK named here as
-# Megler does an app being installed -- by the app's own baseline profile where it has one, else all of it -- and runs
+# Megler does an app being installed -- by the app's own baseline profile where it has one, else all of it --, then once more
+# by what that compile found and made, as after an update of Megler (docs/ART-PLAN.md), and runs
 # Megler's Java test apps, for a running app's half of ART: all under qemu-arm, in WSL. A few large apps of different kinds
 # are enough: counts are kept, nothing of the apps. To be made again when ART's compiler or verifier has changed much: a
 # function changed since is compiled as without a profile.
@@ -38,15 +39,31 @@ if [ "${1:-}" = --wsl ]; then
           "$D/in/base.apk" "$D/in/primary.prof" 2>/dev/null; then how="--compiler-filter=speed-profile --profile-file=/data/in/primary.prof"; fi
       FWCP=""; for f in "$ROOT/megler-art/"megler-framework*.dex; do FWCP="$FWCP${FWCP:+:}/system/megler-art/$(basename "$f")"; done
       cd "$WB"
-      time qemu-arm -cpu "$CPU" -L /usr/arm-linux-gnueabihf "$WB/mg_tests" --dex2oat "$ROOT/lib-art" "$ROOT/lib" "$ROOT" "$D" \
-        --dex-file=/data/in/base.apk --dex-location=/data/app/counted-1/base.apk \
-        --oat-file=/data/dalvik-cache/arm/data@app@counted-1@base.apk@classes.dex --boot-image=/system/framework/boot.art \
-        "--class-loader-context=PCL[];PCL[$FWCP]" --instruction-set=arm --instruction-set-variant=cortex-a7 \
-        --instruction-set-features=default $how "-j$JOBS" --compact-dex-level=none --no-generate-debug-info \
-        --no-generate-mini-debug-info --avoid-storing-invocation --runtime-arg "-Xbootclasspath:$BOOTCP" \
-        --runtime-arg "-Xbootclasspath-locations:$BOOTCP" --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m > "$D/log" 2>&1
-      sha256sum "$D/dalvik-cache/arm/"*classes.dex | cut -c1-16
-      for f in "$D/local/tmp/art-profile/"*.profraw; do cp "$f" "$A9/art-counts/compile-$6-$(basename "$f")"; done
+      # compiled COUNTS [ARGUMENT...]: one compile, with these arguments of dex2oat's more; its counts kept under that name.
+      compiled() {
+        local counts="$1"; shift
+        time qemu-arm -cpu "$CPU" -L /usr/arm-linux-gnueabihf "$WB/mg_tests" --dex2oat "$ROOT/lib-art" "$ROOT/lib" "$ROOT" "$D" \
+          --dex-file=/data/in/base.apk --dex-location=/data/app/counted-1/base.apk \
+          --oat-file=/data/dalvik-cache/arm/data@app@counted-1@base.apk@classes.dex --boot-image=/system/framework/boot.art \
+          "--class-loader-context=PCL[];PCL[$FWCP]" --instruction-set=arm --instruction-set-variant=cortex-a7 \
+          --instruction-set-features=default $how "-j$JOBS" --compact-dex-level=none --no-generate-debug-info \
+          --no-generate-mini-debug-info --avoid-storing-invocation --runtime-arg "-Xbootclasspath:$BOOTCP" \
+          --runtime-arg "-Xbootclasspath-locations:$BOOTCP" --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m \
+          "$@" > "$D/log" 2>&1
+        sha256sum "$D/dalvik-cache/arm/"*classes.dex | cut -c1-16
+        grep -a "Verified by the earlier compile\|Compiled by the earlier compile\|No earlier code" "$D/log" || true
+        for f in "$D/local/tmp/art-profile/"*.profraw; do cp "$f" "$A9/art-counts/compile-$counts-$(basename "$f")"; done
+      }
+      FACTS=/system/framework/arm/framework.facts   # (tools/android9-art-image.sh's; without it no notes are made)
+      NOTES=(); [ ! -f "$ROOT${FACTS#/system}" ] || NOTES=("--megler-framework=$FACTS" --megler-notes=/data/notes)
+      compiled "$6" "${NOTES[@]}"
+      if [ -s "$D/notes" ]; then
+        mv "$D/dalvik-cache/arm/"*classes.dex "$D/in/before.oat"
+        mv "$D/dalvik-cache/arm/"*classes.vdex "$D/in/before.vdex"
+        mv "$D/notes" "$D/in/before.notes"
+        compiled "$6-again" "${NOTES[@]}" --megler-verified-before=/data/in/before.vdex --megler-compiled-before=/data/in/before.oat \
+          --megler-notes-before=/data/in/before.notes "--megler-framework-before=$FACTS"
+      fi
       rm -rf "$D" ;;
     app)
       D="$WB/java-data-count-$5"; rm -rf "$D"; mkdir -p "$D/flags"; touch "$D/flags/art"
@@ -78,7 +95,8 @@ w() { echo "/mnt/$(echo "${1:1:1}" | tr A-Z a-z)${1:2}"; }
 R="$(w "$ROOT")"
 in_wsl() { MSYS_NO_PATHCONV=1 wsl.exe -e bash "$R/tools/android9-art-profile.sh" --wsl "$WB" "$R" "$@"; }
 
-MEGLER_ART_PROFILE=generate bash tools/android9-art.sh
+# (Not optimized as it is linked: what is counted is the same, and it is built sooner.)
+MEGLER_ART_PROFILE=generate MEGLER_ART_LTO=0 bash tools/android9-art.sh
 [ "${MEGLER_ART_PROFILE_KEEP:-0}" = 1 ] || rm -rf "$COUNTS"
 mkdir -p "$COUNTS"
 in_wsl root
