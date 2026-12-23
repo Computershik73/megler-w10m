@@ -811,6 +811,9 @@ fi
 ANDROID_ROOT="$ROOT/build/android9/root"
 [ "$DESKTOP" = 1 ] && ANDROID_ROOT="$ROOT/build/android9/root-$ABI"
 cp "$APP/Assets/"*.png "$STAGE/Assets/"
+if [ "$XBOX" = 1 ]; then
+  cp "$APP/Assets/Xbox/Loopback.png" "$STAGE/Assets/Loopback.png" || exit 1
+fi
 # Megler's own text is Roboto, Android's face, and its monospace Droid Sans Mono (ui/Theme.h): the Android root's fonts
 # (tools/android9-unpack.sh fonts), where they are. Without them the shell's text is Segoe UI.
 mkdir -p "$STAGE/fonts"

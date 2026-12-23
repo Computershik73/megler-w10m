@@ -273,6 +273,8 @@ bool portalWantsSignIn();
 /// Home, and Megler let reach the console's own address (CheckNetIsolation's loopback exemption, from an SSH session, after
 /// every start of the console).
 std::string portalHelp();
+// Encoded in Assets/Xbox/Loopback.png with QRCoder (ECC M, quiet zone included).
+inline constexpr char loopbackGuide[] = "https://github.com/Pedro1234-code/DesktopMode_uwp/blob/main/LOOPBACK.md";
 #endif
 
 /// This Megler's version, "0.1.0.358" (in an app's own package, that of the Megler that made it: madeByVersion).
