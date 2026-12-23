@@ -4971,6 +4971,84 @@ static void test_shm_lazy(void)
 }
 
 /*
+ * The reservation ART's ElfFile makes for an oat file -- shared memory never written, mapped privately with no access
+ * (pull request #135) -- is reserved alone: nothing of it is committed until a page is given access or mapped over, and
+ * such a page is zero then. Shared memory that was written is what it holds, as before.
+ */
+static void test_mmap_none_shm(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, READ = 1, RW = 3, PRIVATE = 0x02, SHARED = 0x01, FIXED = 0x10, ANON = 0x20, DONTNEED = 4, PAGE = 4096, MB = 1 << 20,
+           SIZE = 16 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    u8 *p, *w;
+    u64 private0 = 0, private1 = 0, shared = 0, anon0 = 0, anon1 = 0;
+    bool charge;
+    i64 c0, c1;
+    int fd, i;
+    bool zero = true;
+    say("mmap: ART's reservation for an oat file, shared memory mapped with no access, is reserved alone");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-ElfFile reservation for a test", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_usage(&anon0, NULL);
+    charge = mg_mem_commit_charge(&private0, &shared);
+    p = (u8 *)mmap_(NULL, SIZE, NONE, PRIVATE, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) {
+        close_(fd);
+        return;
+    }
+    c0 = mg_mem_committed(p, SIZE);
+    CHECK(c0 == -1 || c0 == 0);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 < private0 + 4 * MB);
+    mg_mmap_usage(&anon1, NULL);
+    CHECK(anon1 < anon0 + MB);
+    /* Given access: committed then, those pages alone, and zero. */
+    CHECK(mprotect_(p + 2 * MB, 3 * PAGE, RW) == 0);
+    for (i = 0; i < 3 * PAGE; i++)
+        if (p[2 * MB + i]) zero = false;
+    CHECK(zero);
+    p[2 * MB + 5] = 7;
+    c1 = mg_mem_committed(p, SIZE);
+    CHECK(c1 == -1 || c1 == 3 * PAGE);
+    say("  16 MB with no access: %lld bytes committed (-1: the host does not say); three pages given access: %lld", (long long)c0, (long long)c1);
+    /* Mapped over, as an oat file's .bss is. */
+    CHECK(mmap_(p + 4 * MB, 2 * PAGE, RW, PRIVATE | FIXED | ANON, -1, 0) == p + 4 * MB);
+    p[4 * MB + PAGE] = 9;
+    CHECK(p[4 * MB] == 0 && p[4 * MB + PAGE] == 9 && p[2 * MB + 5] == 7);
+    /* No access again, and access again: what was written is there still. No access over what never had any is nothing to do. */
+    CHECK(mprotect_(p + 2 * MB, 3 * PAGE, NONE) == 0 && mprotect_(p + 2 * MB, 3 * PAGE, READ) == 0 && p[2 * MB + 5] == 7);
+    CHECK(mprotect_(p + 8 * MB, MB, NONE) == 0 && mprotect_(p + 8 * MB, MB, READ) == 0 && p[8 * MB] == 0 && p[9 * MB - 1] == 0);
+    CHECK(madvise_(p, SIZE, DONTNEED) == 0 && p[8 * MB + 1] == 0);
+    CHECK(munmap_(p, SIZE) == 0);
+    /* Written through a mapping of its own first: no longer all zero, and a private mapping with no access holds it. */
+    w = (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0);
+    CHECK(w && w != (u8 *)(mg_addr)-1);
+    if (w && w != (u8 *)(mg_addr)-1) {
+        w[MB + 3] = 42;
+        p = (u8 *)mmap_(NULL, SIZE, NONE, PRIVATE, fd, 0);
+        CHECK(p && p != (u8 *)(mg_addr)-1);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            CHECK(mprotect_(p + MB, PAGE, READ) == 0 && p[MB + 3] == 42 && p[MB + 4] == 0);
+            CHECK(munmap_(p, SIZE) == 0);
+        }
+        CHECK(munmap_(w, SIZE) == 0);
+    }
+    close_(fd);
+}
+
+/*
  * A private mapping of shared memory never written, readable and writable -- each of ART's spaces -- is committed as it is
  * touched (bionic/mg_libc_mem.c, zero_lazy_wanted): mapped, none of it among the app's mappings (mg_mmap_usage) or the
  * process's own memory, where the host says it; a page touched and the rest of its 64 KB are, zero, and counted as touched
@@ -17227,6 +17305,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
+    GROUP("mmap_none_shm", test_mmap_none_shm());
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());

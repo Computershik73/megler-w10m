@@ -3340,6 +3340,11 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
      * one case that differs, which nothing does that maps it privately.)
      */
     const bool private_shm = !(flags & G_MAP_ANONYMOUS) && !(flags & G_MAP_SHARED) && mg_fd_shm_prot(fd) >= 0;
+    /* (Shared memory never written mapped with no access, not over another mapping: ART's reservation for an oat file, "dalvik-ElfFile
+       reservation for ...". Reserved alone, as an anonymous one is: its pages are committed, zero, as they are given access or
+       mapped over. Committed whole it was the file's size of the app's commit for a moment, which a phone that lets an app have
+       390 MB may not have left.) */
+    const bool shm_none = private_shm && !(prot & 7) && !(flags & G_MAP_FIXED) && mg_fd_shm_zero(fd);
     /* (Filled as touched, see lazy_add: its file's host path, and the file opened once the pages are there.) */
     char *lazy_path = NULL;
     mg_file *lazy = NULL;
@@ -3648,7 +3653,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             pieced = made > 0;
         }
         /* (Anonymous and with no access, reserved alone: see the top. Zero shared memory too, committed as touched.) */
-        if (!p || (!lazy_path && !zero_lazy && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
+        if (!p || (!lazy_path && !zero_lazy && !shm_none && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
             if (p) mg_mem_release(p, reserve);
@@ -3704,7 +3709,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
          * section's and the copy's pages touched for zeros, most of ART's 1.9 s before its heap was made (TikTok Lite on
          * the HP Elite x3, 0.1.0.929).
          */
-        size_t got = (private_shm && mg_fd_shm_zero(fd)) || lazy ? len : 0;
+        size_t got = shm_none || (private_shm && mg_fd_shm_zero(fd)) || lazy ? len : 0;
         while (got < len) {
             i32 n = mg_fd_pread(fd, p + got, (u32)(len - got), offset + got);
             if (n <= 0) break;
@@ -3749,7 +3754,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         lazy_add(p, size, lazy, offset, lazy_size, prot);
         mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, filled as touched", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
         return p;
-    } else if (host_prot(prot) != MG_PROT_RW && ((prot & 7) || !(flags & G_MAP_ANONYMOUS))) {
+    } else if (host_prot(prot) != MG_PROT_RW && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !shm_none) {
         mg_mem_protect(p, size, host_prot(prot));
         if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
     }
