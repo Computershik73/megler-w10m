@@ -3374,3 +3374,21 @@ patch('dex2oat/dex2oat.cc', [
     }
 ''', 'after'),
 ])
+
+# How long each of a compile's stages took, in the line after "dex2oat took": where a phone's time goes, asked of its log.
+# (A stage's own time, that of the stages within it left out; those of less than a tenth of a second not said.)
+patch('dex2oat/dex2oat.cc', [
+    ('stagessaid', '''                  driver_->GetMemoryUsageString(kIsDebugBuild || VLOG_IS_ON(compiler)) :
+                  "");
+''', '''    std::ostringstream stages;  // MEGLER: stagessaid
+    TimingLogger::TimingData times(timings_->CalculateTimingData());
+    for (size_t i = 0; i < timings_->GetTimings().size(); ++i) {
+      const TimingLogger::Timing& timing = timings_->GetTimings()[i];
+      if (!timing.IsEndTiming() && times.GetExclusiveTime(i) >= MsToNs(100)) {
+        stages << (stages.tellp() > 0 ? ", " : "") << timing.GetName() << " "
+               << times.GetExclusiveTime(i) / MsToNs(100) / 10.0;
+      }
+    }
+    LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str();
+''', 'after'),
+])
