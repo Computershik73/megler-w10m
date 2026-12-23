@@ -1449,8 +1449,12 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
     std::wstring what = std::wstring(uri.Path());
     if (what.empty()) what = std::wstring(uri.Host());
     while (!what.empty() && what.front() == L'/') what.erase(what.begin());
-    winrt::Windows::Foundation::WwwFormUrlDecoder decoder(uri.Query());
+    // (A link with nothing to take apart, megler:storage and megler:library, has no decoder: Windows' answers the empty string
+    // with E_POINTER, and the link opened Megler and did nothing more.)
+    winrt::Windows::Foundation::WwwFormUrlDecoder decoder{nullptr};
+    if (const auto query = uri.Query(); !query.empty()) decoder = winrt::Windows::Foundation::WwwFormUrlDecoder(query);
     auto value = [&decoder](const wchar_t* key) {
+        if (!decoder) return std::string();
         try {
             return narrow(std::wstring(decoder.GetFirstValueByName(key)));
         } catch (const hresult_error&) {
