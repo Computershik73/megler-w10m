@@ -136,6 +136,95 @@ mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **w
     return MG_AOT_FULL;
 }
 
+bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)
+{
+    /* ("apk <size> dex <id> splits <n> <their hash> libraries ...": compile_app.) */
+    const char *upto = splits ? " libraries " : " splits ", *end = stamp ? strstr(stamp, upto) : NULL;
+    const size_t same = end ? (size_t)(end - stamp) + strlen(upto) : 0;
+    char *said;
+    size_t len, i;
+    *sum = 0;
+    if (!was || !same || !rules || !rules[0] || n <= same || memcmp(was, stamp, same)) return false;
+    said = mg_sprintf("; verifier %s ", rules);
+    len = strlen(said);
+    for (i = same; i + len <= n; i++) {
+        if (!memcmp(was + i, said, len)) {
+            char line[40];
+            unsigned long long base = 0, others = 0;
+            const size_t left = n - (i + len);
+            snprintf(line, sizeof(line), "%.*s", (int)(left < sizeof(line) - 1 ? left : sizeof(line) - 1), was + i + len);
+            if (sscanf(line, "%llx %llx", &base, &others) == 2) *sum = splits ? others : base;
+            break;
+        }
+    }
+    free(said);
+    return *sum != 0;
+}
+
+static u64 sum_of(const u8 *p, size_t n)
+{
+    u64 h = 0xcbf29ce484222325ull;
+    while (n--) h = (h ^ *p++) * 0x100000001b3ull;
+    return h ? h : 1;
+}
+
+/* A vdex whose DEX files stayed in the APK (VdexFile::VerifierDepsHeader: "vdex", the notes' version, the DEX section's --
+   "000" where there is none -- and three numbers), or NULL. */
+static u8 *vdex_notes(const char *path, size_t *n)
+{
+    u8 *d = path ? mg_file_read_all(path, n) : NULL;
+    if (d && (*n < 24 || memcmp(d, "vdex", 4) || memcmp(d + 8, "000", 4))) {
+        free(d);
+        d = NULL;
+    }
+    return d;
+}
+
+u64 mg_aot_vdex_sum(const char *path)
+{
+    size_t n = 0;
+    u8 *d = vdex_notes(path, &n);
+    const u64 sum = d ? sum_of(d, n) : 0;
+    free(d);
+    return sum;
+}
+
+bool mg_aot_vdex_keep(const char *vdex, const char *to)
+{
+    size_t n = 0;
+    u8 *d = vdex_notes(vdex, &n), *whole = d ? (u8 *)malloc(n + sizeof(u64)) : NULL;
+    char *part = mg_sprintf("%s.part", to);
+    bool ok = false;
+    if (whole) {
+        const u64 sum = sum_of(d, n);
+        memcpy(whole, d, n);
+        memcpy(whole + n, &sum, sizeof(sum));
+        if (mg_file_write_all(part, whole, n + sizeof(sum))) {
+            mg_path_remove(to, NULL);
+            ok = mg_path_rename(part, to, NULL);
+        }
+        if (!ok) mg_path_remove(part, NULL);
+    }
+    free(whole);
+    free(part);
+    free(d);
+    return ok;
+}
+
+bool mg_aot_vdex_kept(const char *path)
+{
+    size_t n = 0;
+    u8 *d = vdex_notes(path, &n);
+    u64 sum = 0;
+    bool whole = false;
+    if (d && n >= 24 + sizeof(sum)) {
+        memcpy(&sum, d + n - sizeof(sum), sizeof(sum));
+        whole = sum == sum_of(d, n - sizeof(sum));
+    }
+    free(d);
+    return whole;
+}
+
 u32 mg_aot_cutoffs_read(const char *path)
 {
     size_t n = 0;

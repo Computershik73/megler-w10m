@@ -5167,6 +5167,74 @@ static void test_aot_progress(void)
 }
 
 /*
+ * What the last compile's verifier found, taken by the next (artvm/mg_aot.c): of the same APK, by the same rules and as it
+ * was written, as the stamps say; and a vdex with the verifier's notes alone told from one with the APK's DEX files in it.
+ */
+static void test_aot_verified(const char *scratch)
+{
+    static const char next[] = "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        u64 base, splits;
+    } k[] = {
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s, 10 KB; 2 of 2 splits; verifier ab12 00000000000000c1 fedcba9876543210\n", 0xc1, 0xfedcba9876543210ull },
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed: compiled in 3.0 s; verifier ab12 c1 d2\n", 0xc1, 0 },            /* other splits */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 4 image 4 filter speed; verifier ab12 c1 d2: started out of sight", 0xc1, 0xd2 },       /* cut off, those put aside */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1 0000000000000000\n", 0xc1, 0 }, /* the splits' not all there */
+        { "apk 5 dex 1e splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1 d2\n", 0, 0 },              /* another APK */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab13 c1 d2\n", 0, 0 },              /* other rules */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", 0, 0 },                                   /* none said */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1", 0, 0 },                   /* cut short */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab1", 0, 0 },
+        { "apk 5 dex 1f", 0, 0 },
+    };
+    u8 notes[40] = { 'v', 'd', 'e', 'x', '0', '1', '9', 0, '0', '0', '0', 0, 2, 0, 0, 0, 4 };
+    char *path = mg_sprintf("%s/aot.vdex", scratch), *kept = mg_sprintf("%s/aot.kept", scratch);
+    u64 sum = 1, other;
+    size_t i;
+    say("aot: what the last compile's verifier found, for the next");
+    for (i = 0; i < MG_COUNT(k); i++) {
+        CHECK(mg_aot_verifier_same(k[i].was, strlen(k[i].was), next, "ab12", false, &sum) == (k[i].base != 0) && sum == k[i].base);
+        CHECK(mg_aot_verifier_same(k[i].was, strlen(k[i].was), next, "ab12", true, &sum) == (k[i].splits != 0) && sum == k[i].splits);
+    }
+    CHECK(mg_aot_stamp_cut(k[2].was, strlen(k[2].was)) && !mg_aot_stamp_cut(k[0].was, strlen(k[0].was)));
+    /* No stamp, no rules said, and a stamp by sizes and times (no boot.id): none. */
+    CHECK(!mg_aot_verifier_same(NULL, 0, next, "ab12", false, &sum) && !mg_aot_verifier_same(k[0].was, strlen(k[0].was), next, "", false, &sum));
+    CHECK(!mg_aot_verifier_same("apk 5 6 boot 7 8 filter speed dex; verifier ab12 c1 d2", 54, "apk 5 6 boot 7 8 filter speed dex", "ab12", false, &sum) && !sum);
+    /* The sum of the notes: what every byte of them makes; none without a file, of one cut short or one with DEX files in it. */
+    mg_path_remove(path, NULL);
+    CHECK(!mg_aot_vdex_sum(path) && !mg_aot_vdex_sum(NULL) && !mg_aot_vdex_keep(path, kept) && !mg_aot_vdex_kept(kept));
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && (sum = mg_aot_vdex_sum(path)) != 0 && sum == mg_aot_vdex_sum(path));
+    /* One kept with its sum behind it, and found damaged: a byte changed, one gone, the sum's own. */
+    CHECK(mg_aot_vdex_keep(path, kept) && mg_aot_vdex_kept(kept) && !mg_aot_vdex_kept(path));
+    {
+        size_t n = 0;
+        u8 *d = mg_file_read_all(kept, &n);
+        CHECK(d && n == sizeof(notes) + 8 && !memcmp(d, notes, sizeof(notes)));
+        if (d) {
+            CHECK(mg_file_write_all(kept, d, n - 1) && !mg_aot_vdex_kept(kept));
+            d[n - 1] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && !mg_aot_vdex_kept(kept));
+            d[n - 1] ^= 1;
+            d[30] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && !mg_aot_vdex_kept(kept));
+            d[30] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && mg_aot_vdex_kept(kept));
+        }
+        free(d);
+    }
+    notes[39] ^= 0x10;
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && (other = mg_aot_vdex_sum(path)) != 0 && other != sum);
+    CHECK(mg_file_write_all(path, notes, 11) && !mg_aot_vdex_sum(path));
+    notes[10] = '2';
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && !mg_aot_vdex_sum(path) && !mg_aot_vdex_keep(path, kept));
+    mg_path_remove(path, NULL);
+    mg_path_remove(kept, NULL);
+    free(path);
+    free(kept);
+}
+
+/*
  * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
  * the flags, and the count kept in its file beside the app's code, with the APK it was for.
  */
@@ -17034,6 +17102,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("aot_census", test_aot_census());
     GROUP("aot_plan", test_aot_plan());
     GROUP("aot_progress", test_aot_progress());
+    GROUP("aot_verified", test_aot_verified(scratch));
     GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));

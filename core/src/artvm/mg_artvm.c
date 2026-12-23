@@ -2205,6 +2205,8 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
 
 static void fill_standins_to_art(mg_lib *lib);
 static u64 gms_work(void);
+static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules);
+static bool gms_own_package(const char *pkg);
 
 /*
  * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
@@ -2233,11 +2235,12 @@ static void dex2oat_begins(mg_lib *lib, u64 work)
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
  * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps); with the threads and the heap
- * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none). Its status.
+ * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); what the verifier found of
+ * the same APK at an earlier compile taken from its vdex, `verified` (NULL: none). Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
-                       const mg_aot_plan *plan, int swap_fd)
+                       const mg_aot_plan *plan, int swap_fd, const char *verified)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
@@ -2245,6 +2248,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
     char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
     char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
+    char *verified_arg = verified ? mg_sprintf("--megler-verified-before=%s", verified) : NULL;
     char *argv[40];
     int argc = 0;
     i32 rc;
@@ -2296,14 +2300,90 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--runtime-arg";
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
+    if (verified_arg) argv[argc++] = verified_arg;
     argv[argc] = NULL;
     /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
     mg_mmap_cow_writer(true);
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
-    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
+    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg);
     return rc;
+}
+
+/* The verifier's rules libdex2oat was built with (mg_aot.h, mg_aot_verifier_same); empty where it does not say. */
+static const char *verifier_rules(mg_lib *lib)
+{
+    const char *rules = (const char *)mg_ld_sym(lib, "gMeglerVerifierRules");
+    return rules ? rules : "";
+}
+
+/* The file beside the code at `oat` ("....dex" or "....odex", a path of the host's or the guest's) with the end `what`. */
+static char *beside_oat(const char *oat, const char *what)
+{
+    return mg_sprintf("%.*s.%s", (int)(strrchr(oat, '.') - oat), oat, what);
+}
+
+/*
+ * What the verifier found of an APK's classes, put aside for the compile that is to write the code at `host_oat` anew
+ * ("....verified"; mg_aot.h): from the vdex beside that code, or with `left` from the one put aside before for a compile
+ * that was left. Its sum is to be `sum` (0: nothing is taken). What else may lie there goes. True where there is one.
+ */
+static bool verified_aside(const char *host_oat, bool left, u64 sum)
+{
+    char *vdex = beside_oat(host_oat, "vdex"), *aside = beside_oat(host_oat, "verified");
+    bool have = sum && mg_aot_vdex_sum(left ? aside : vdex) == sum;
+    if (have && !left) {
+        mg_path_remove(aside, NULL);
+        have = mg_path_rename(vdex, aside, NULL);
+    }
+    if (!have) mg_path_remove(aside, NULL);
+    free(vdex);
+    free(aside);
+    return have;
+}
+
+static void verified_done(const char *host_oat)
+{
+    char *aside = beside_oat(host_oat, "verified");
+    mg_path_remove(aside, NULL);
+    free(aside);
+}
+
+/* The compiled code of the app's split `k`, for ART. */
+static char *split_oat_path(const char *pkg, int k)
+{
+    return mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
+}
+
+/* The sum of what the verifier found of split `k`'s classes, in the file with the end `what` beside its code. */
+static u64 split_sum(const char *pkg, int k, const char *what)
+{
+    char *oat = split_oat_path(pkg, k), *host = mg_fs_host_path(oat), *path = host ? beside_oat(host, what) : NULL;
+    const u64 sum = mg_aot_vdex_sum(path);
+    free(path);
+    free(host);
+    free(oat);
+    return sum;
+}
+
+/* And of all of them as one; 0: the app has no splits. */
+static u64 splits_sum(const char *pkg, const char *what)
+{
+    u64 h = 0xcbf29ce484222325ull;
+    int k;
+    for (k = 0; k < P.nsplits; k++) {
+        const u64 one = split_sum(pkg, k, what);
+        h = fnv64(h, &one, sizeof(one));
+    }
+    return P.nsplits ? h : 0;
+}
+
+/* The end of an app's stamp that says by which rules its classes were verified and what that is found in (mg_aot.h). */
+static char *verifier_words(const char *rules, u64 base, u64 splits)
+{
+    if (!rules[0] || (!base && !splits)) return mg_strdup("");
+    return mg_sprintf("; verifier %s %016llx %016llx", rules, (unsigned long long)base, (unsigned long long)splits);
 }
 
 static u64 apk_dex_id(const char *host_apk)
@@ -2322,12 +2402,13 @@ static void remove_split_oats(const char *pkg)
 {
     int k;
     for (k = 0; k < P.nsplits; k++) {
-        char *oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
+        char *oat = split_oat_path(pkg, k);
         char *host = mg_fs_host_path(oat);
         if (host) {
-            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host) - 4), host);
+            char *vdex = beside_oat(host, "vdex");
             mg_path_remove(host, NULL);
             mg_path_remove(vdex, NULL);
+            verified_done(host);
             free(vdex);
             free(host);
         }
@@ -2407,6 +2488,10 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     char plan_said[320];
     int swap_fd = -1;
     bool retry = false, suspended = false;
+    const char *rules;
+    char *verified = NULL, *verifier_said = NULL;
+    u32 verified_splits = 0;
+    u64 verified_sum = 0;
     const char *pkg = mg_fs_package();
     u8 *profile = NULL;
     size_t profile_size = 0;
@@ -2697,10 +2782,37 @@ stamped:
         }
         apk_arg = mg_sprintf("--dex-file=/data/megler-aot/%s", slash + 1);
     }
+    /*
+     * What the last compile's verifier found of the same APK, and of the same splits, taken by this one (mg_aot.h): their
+     * vdexes put aside, all of them now -- this compile's stamp takes the place of the one that says what they are. Not
+     * after a compile that its process's own end cut off, whatever ended it.
+     */
+    rules = verifier_rules(lib);
+    {
+        const char *was = (const char *)before;
+        const bool cut = mg_aot_stamp_cut(was, before_size), left = cut && suspended;
+        u64 base = 0, splits = 0;
+        int k;
+        if (!cut || left) {
+            mg_aot_verifier_same(was, before_size, stamp, rules, false, &base);
+            mg_aot_verifier_same(was, before_size, stamp, rules, true, &splits);
+        }
+        if (verified_aside(host_oat, left, base)) verified = beside_oat(oat, "verified");
+        else base = 0;
+        if (splits && splits_sum(pkg, left ? "verified" : "vdex") != splits) splits = 0;
+        for (k = 0; k < P.nsplits; k++) {
+            char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
+            if (host && verified_aside(host, left, splits ? split_sum(pkg, k, left ? "verified" : "vdex") : 0)) verified_splits |= 1u << k;
+            free(host);
+            free(split);
+        }
+        if (verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
+        verifier_said = verifier_words(rules, base, splits);
+    }
     {
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
-            char *line = mg_sprintf("%s: started%s", stamp, !only ? "" : retry ? " out of sight again" : " out of sight");
+            char *line = mg_sprintf("%s%s: started%s", stamp, verifier_said, !only ? "" : retry ? " out of sight again" : " out of sight");
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
@@ -2773,7 +2885,8 @@ stamped:
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, verified);
+        verified_done(host_oat);
         if (profile_host) mg_path_remove(profile_host, NULL);
         if (swap_fd >= 0) {
             /* (dex2oat closes it as it ends, or as it takes no swap -- a small app; closed here where it did not.) */
@@ -2786,8 +2899,13 @@ stamped:
     {
         mg_stat oat_st;
         bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
-        char *line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
-                                made ? "" : ", run interpreted and by the JIT");
+        char *line, *vdex_now = beside_oat(host_oat, "vdex");
+        verified_sum = made ? mg_aot_vdex_sum(vdex_now) : 0;
+        free(vdex_now);
+        free(verifier_said);
+        verifier_said = verifier_words(rules, verified_sum, 0);
+        line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
+                          made ? verifier_said : ", run interpreted and by the JIT");
         /* (And the vdex's size where the DEX went into it as CompactDex: the addresses the app's DEX takes at its start now.) */
         char vdex_kb[64] = "";
         if (made && compact) {
@@ -2804,6 +2922,11 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        if (made && gms_own_package(pkg)) {
+            char *vdex = beside_oat(host_oat, "vdex");
+            keep_gms_verified(vdex, host_apk, rules);
+            free(vdex);
+        }
         /* (Compiled whole after one cut off, or by the flag art-aot-full: none counted from now on.) */
         if (made && level == MG_AOT_FULL && cutoffs) {
             mg_aot_cutoffs_write(cut_path, 0, NULL);
@@ -2833,13 +2956,14 @@ stamped:
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
         free(base_line);
         for (k = 0; k < P.nsplits; k++) {
-            char *file, *guest, *location, *split_oat, *split_ctx;
+            char *file, *guest, *location, *split_oat, *split_ctx, *split_verified, *split_host;
             i32 split_rc;
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
             guest = mg_strdup(location);
-            split_oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@%s@classes.dex", pkg, file);
+            split_oat = split_oat_path(pkg, k);
+            split_verified = verified_splits & (1u << k) ? beside_oat(split_oat, "verified") : NULL;
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
@@ -2847,15 +2971,23 @@ stamped:
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
                                    level != MG_AOT_FULL ? quicken : compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed,
-                                   boot_option, locations_option, compact, &plan, -1);
+                                   boot_option, locations_option, compact, &plan, -1, split_verified);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
+            if ((split_host = mg_fs_host_path(split_oat)) != NULL) {
+                verified_done(split_host);
+                if (split_rc == 0 && gms_own_package(pkg)) {
+                    char *vdex = beside_oat(split_host, "vdex");
+                    keep_gms_verified(vdex, P.split_hosts[k], rules);
+                    free(vdex);
+                }
+            }
             {
                 char *more = mg_sprintf("%s:%s", on_loader, location);
                 free(on_loader);
                 on_loader = more;
             }
-            free(file); free(guest); free(location); free(split_oat); free(split_ctx);
+            free(file); free(guest); free(location); free(split_oat); free(split_ctx); free(split_verified); free(split_host);
         }
         if (tried) {
             mg_info("art: %d of the app's %d splits with code compiled ahead of time in %.1f s", compiled, tried, (double)(mg_time_monotonic_ns() - ts) / 1e9);
@@ -2865,7 +2997,11 @@ stamped:
             }
         }
         {
-            char *line = mg_sprintf("%s: %s\n", stamp, said);
+            /* (Where not every split was compiled, one's vdex may be another APK's: nothing said of them.) */
+            char *line;
+            free(verifier_said);
+            verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, "vdex") : 0);
+            line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
@@ -2877,7 +3013,7 @@ stamped:
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
-    free(cut_path); free(swap_guest); free(swap_host);
+    free(cut_path); free(swap_guest); free(swap_host); free(verified); free(verifier_said);
     return result;
 }
 
@@ -3042,15 +3178,90 @@ static u64 gms_work(void)
     return work;
 }
 
+/*
+ * What the verifier found of an APK of Google Play services' (mg_aot.h), kept for the next compile of the same APK: each is
+ * compiled as an app of its own, in a package whose files no other can read, and as every app has it (compile_gms), and
+ * both again after an update of Megler's. <shared>/aot/verified-<the rules>-<the APK's DEX files' id>.vdex; NULL: no place.
+ */
+static char *gms_verified_path(const char *host_apk, const char *rules)
+{
+    char *aot = rules[0] ? aot_folder() : NULL, *path = NULL;
+    const u64 dex = aot ? apk_dex_id(host_apk) : 0;
+    if (dex) path = mg_sprintf("%s/verified-%s-%016llx.vdex", aot, rules, (unsigned long long)dex);
+    free(aot);
+    return path;
+}
+
+/* An app of Google Play services', whose code every app has. */
+static bool gms_own_package(const char *pkg)
+{
+    return pkg && (!strcmp(pkg, "com.google.android.gms") || !strcmp(pkg, "com.google.android.gsf"));
+}
+
+/* The vdex at `host_vdex`, just written for `host_apk`, kept so. */
+static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules)
+{
+    char *path = gms_verified_path(host_apk, rules);
+    if (path) mg_aot_vdex_keep(host_vdex, path);
+    free(path);
+}
+
+/* The ones kept of APKs that are Google Play services' no more, or by other rules, taken away: all but `keep`. */
+struct gms_verified {
+    const char *aot;
+    char **keep;
+    int n;
+};
+
+static MG_HOSTCB void gms_verified_old_one(const char *name, bool is_dir, void *user)
+{
+    const struct gms_verified *g = (const struct gms_verified *)user;
+    char *path;
+    int i;
+    if (is_dir || strncmp(name, "verified-", 9)) return;
+    path = mg_sprintf("%s/%s", g->aot, name);
+    for (i = 0; i < g->n && strcmp(g->keep[i], path); i++) { }
+    if (i == g->n) mg_path_remove(path, NULL);
+    free(path);
+}
+
+/*
+ * One of their APKs compiled for every app: `host_apk`, which dex2oat reads as `dex_file` and apps have at `location`, into
+ * `oat` (guest paths); what the verifier found of it before taken where `take`, and what it finds kept. 1 where it went.
+ */
+static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char *dex_file, const char *location, const char *oat, const char *ctx,
+                   const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take)
+{
+    static int number;
+    const char *rules = verifier_rules(lib);
+    char *kept = take ? gms_verified_path(host_apk, rules) : NULL, *verified = NULL, *host_oat;
+    i32 rc;
+    if (kept && mg_aot_vdex_kept(kept)) {
+        verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
+        mg_fs_mount(verified, kept);
+    }
+    dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
+    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, verified);
+    if (rc == 0 && (host_oat = mg_fs_host_path(oat)) != NULL) {
+        char *vdex = beside_oat(host_oat, "vdex");
+        keep_gms_verified(vdex, host_apk, rules);
+        free(vdex);
+        free(host_oat);
+    }
+    free(kept);
+    free(verified);
+    return rc == 0;
+}
+
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
-    char *dir = gms_oat_dir(), *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL;
+    char *dir = gms_oat_dir(), *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
     mg_lib *lib;
     mg_addr entry;
     u8 *tries_text = NULL;
     size_t tries_size = 0, n_said;
-    int tries = 0, n = 0, i, made = 0, tried = 0;
+    int tries = 0, n = 0, i, made = 0, tried = 0, nkeep = 0;
     mg_stat st;
     mg_aot_plan plan;
     char plan_said[320];
@@ -3096,11 +3307,11 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     /* (The app itself was compiled already: this is all there is to do.) */
     if (mg_aot_progress() < 0) mg_aot_progress_plan(gms_work());
     mg_aot_watch_begin("Google Play services");
-    dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(g_gms_apk), filter));
+    /* (What the verifier found of these APKs before is taken at the first try alone: whatever ended it, the second goes without.) */
     tried++;
-    if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
-                    NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0)
-        made++;
+    made += gms_one(lib, entry, g_gms_apk, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk",
+                    "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+    if ((keep[nkeep] = gms_verified_path(g_gms_apk, verifier_rules(lib))) != NULL) nkeep++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
         char name[96], *guest, *location, *oat;
@@ -3110,9 +3321,9 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         location = mg_sprintf("/system/priv-app/GmsCore/split_%s.apk", name);
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
-        dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(paths[i]), filter));
         tried++;
-        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0) made++;
+        made += gms_one(lib, entry, paths[i], guest, location, oat, ctx, filter, boot_option, locations_option, &plan, tries == 0);
+        if (nkeep < (int)MG_COUNT(keep) - 1 && (keep[nkeep] = gms_verified_path(paths[i], verifier_rules(lib))) != NULL) nkeep++;
         free(guest);
         free(location);
         free(oat);
@@ -3123,12 +3334,11 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         char *gsf = mg_sprintf("%s/gsf/oat/arm", dir);
         if (mg_path_mkdirs(gsf)) {
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
-            dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(g_gsf_apk), filter));
             tried++;
-            if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false,
-                            &plan, -1) == 0)
-                made++;
+            made += gms_one(lib, entry, g_gsf_apk, "/data/megler-aot/GoogleServicesFramework.apk",
+                            "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+            if ((keep[nkeep] = gms_verified_path(g_gsf_apk, verifier_rules(lib))) != NULL) nkeep++;
         }
         free(gsf);
     }
@@ -3138,11 +3348,16 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         if (made) {
             const char *slash = strrchr(dir, '/');
             struct gms_old o;
+            struct gms_verified v;
             char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir);
             mg_file_write_all(done, line, strlen(line));
             o.aot = aot;
             o.keep = slash + 1;
             mg_path_list(aot, gms_old_one, &o, NULL);
+            v.aot = aot;
+            v.keep = keep;
+            v.n = nkeep;
+            mg_path_list(aot, gms_verified_old_one, &v, NULL);
             free(aot);
         }
         n_said = strlen(said);
@@ -3153,6 +3368,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
     mg_mmap_hold_for_art_again();
 out:
+    while (nkeep) free(keep[--nkeep]);
     free(dir);
     free(done);
     free(tries_path);
