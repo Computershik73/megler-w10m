@@ -3825,3 +3825,62 @@ patch('libdexfile/dex/dex_file_verifier.cc', [
 ''', '''            MeglerClassDefOf(interfaces->GetTypeItem(i).type_idx_);  // MEGLER: classdefofinterface
 ''', 'replace'),
 ])
+
+# The register allocator joins the parts of a value it had split at the edges between blocks: for each edge, each value
+# live across it, it went from the value's first part to the one at that place. The parts lie in the order of time and
+# are asked for mostly in that order: it goes on from the part it found last.
+patch('compiler/optimizing/ssa_liveness_analysis.h', [
+    ('siblingfield', '''  LiveInterval* next_sibling_;
+''', '''
+  // MEGLER: siblingfield -- the sibling GetSiblingAt() found last. Siblings do not overlap, and one split later keeps its
+  // start: what lies at a place no earlier than its start is it or one after it.
+  LiveInterval* megler_found_sibling_ = nullptr;
+''', 'after'),
+])
+patch('compiler/optimizing/ssa_liveness_analysis.cc', [
+    ('siblingfrom', '''LiveInterval* LiveInterval::GetSiblingAt(size_t position) {
+  LiveInterval* current = this;
+  while (current != nullptr && !current->IsDefinedAt(position)) {
+    current = current->GetNextSibling();
+  }
+  return current;
+}
+''', '''LiveInterval* LiveInterval::GetSiblingAt(size_t position) {
+  LiveInterval* current = this;
+  // MEGLER: siblingfrom
+  if (megler_found_sibling_ != nullptr && megler_found_sibling_->GetStart() <= position) {
+    current = megler_found_sibling_;
+  }
+  while (current != nullptr && !current->IsDefinedAt(position)) {
+    current = current->GetNextSibling();
+  }
+  if (current != nullptr) {
+    megler_found_sibling_ = current;
+  }
+  return current;
+}
+''', 'replace'),
+    # What of ShouldBeLiveForEnvironment() is of the instruction that holds the environment, asked once for it and not for
+    # each register the environment names (one of the questions is a virtual call).
+    ('envholderonce', '''      for (HEnvironment* environment = current->GetEnvironment();
+           environment != nullptr;
+           environment = environment->GetParent()) {
+        // Handle environment uses. See statements (b) and (c) of the
+        // SsaLivenessAnalysis.
+        for (size_t i = 0, e = environment->Size(); i < e; ++i) {
+          HInstruction* instruction = environment->GetInstructionAt(i);
+          bool should_be_live = ShouldBeLiveForEnvironment(current, instruction);
+''', '''      const bool all_live = current->HasEnvironment() &&  // MEGLER: envholderonce
+          (current->IsDeoptimize() || current->CanThrowIntoCatchBlock() || graph_->IsDebuggable());
+      for (HEnvironment* environment = current->GetEnvironment();
+           environment != nullptr;
+           environment = environment->GetParent()) {
+        // Handle environment uses. See statements (b) and (c) of the
+        // SsaLivenessAnalysis.
+        for (size_t i = 0, e = environment->Size(); i < e; ++i) {
+          HInstruction* instruction = environment->GetInstructionAt(i);
+          bool should_be_live = instruction != nullptr &&
+              (all_live || instruction->GetType() == DataType::Type::kReference);
+          DCHECK_EQ(should_be_live, ShouldBeLiveForEnvironment(current, instruction));
+''', 'replace'),
+])
