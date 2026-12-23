@@ -3838,6 +3838,8 @@ static bool create_vm(void)
     options[n++].option = boot_path;
     options[n++].option = boot_locations;
     options[n++].option = class_path;
+    const u64 phys_mem = mg_mem_physical();
+    const bool weak_phone = phys_mem && phys_mem <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
     /* The boot image, where the root has one (framework/arm/boot.art: tools/android9-art-image.sh): the boot class path's
        classes as the heap has them and their code compiled ahead of time, run as compiled code. The flag art-no-image:
        without it, from the boot class path's DEX alone; the flag art-int: with it, but interpreted. */
@@ -3863,17 +3865,18 @@ static bool create_vm(void)
             /* ART's JIT (milestone 6): the app's methods that run often compiled as they run, by the compiler libdex2oat.so
                holds (patch-art.py, "jitlibrary"), with explicit null and stack checks ("jitexplicit"). Its code cache grows
                to 32 MB at most, half ART's default: the whole range is reserved up front, and the 950's apps are short of
-               addresses before they are short of memory. */
+               addresses before they are short of memory. On a weak phone (MG_AOT_WEAK_PHONE_MB or less, where Windows gives
+               each app a 390 MB commit limit and apps are compiled ahead of time), 8 MB saves 24 MB of committed memory. */
             options[n++].option = "-Xusejit:true";
-            options[n++].option = "-Xjitmaxsize:32m";
-            mg_info("art: the JIT on");
+            options[n++].option = weak_phone ? "-Xjitmaxsize:8m" : "-Xjitmaxsize:32m";
+            mg_info("art: the JIT on%s", weak_phone ? " (8 MB cache on a weak phone)" : "");
         }
     }
     /* A collector that never moves objects, in the foreground or the back (tools/android9-art.sh says why). */
     options[n++].option = "-Xgc:CMS";
     options[n++].option = "-XX:BackgroundGC=CMS";
     options[n++].option = "-XX:DisableHSpaceCompactForOOM";
-    options[n++].option = "-Xms16m";
+    options[n++].option = weak_phone ? "-Xms8m" : "-Xms16m";
     options[n++].option = "-Xmx256m";
     /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
     {
@@ -3886,10 +3889,10 @@ static bool create_vm(void)
     /* A phone's heap settings, not ART's own defaults: ART alone leaves at most 2 MB free after a
        collection, so a busy app (TikTok Lite: 63 collections in 70 s, a heap 4% free) collects
        every second. Phones set more room than that through dalvik.vm.heap*; these are the 2 GB
-       phones' values, with more free room at the top, which costs little at Megler's heap sizes. */
+       phones' values (halved on a weak phone), with more free room at the top, which costs little at Megler's heap sizes. */
     options[n++].option = "-XX:HeapTargetUtilization=0.75";
     options[n++].option = "-XX:HeapMinFree=2m";
-    options[n++].option = "-XX:HeapMaxFree=16m";
+    options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=16m";
     /* No dex2oat of ART's own for a DEX the app loads with none compiled (a plug-in's, a split Megler did not compile): it
        forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
        its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
