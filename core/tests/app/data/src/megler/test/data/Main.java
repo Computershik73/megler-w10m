@@ -529,6 +529,7 @@ public class Main extends Activity {
         pfdParcel();
         pfdPipe();
         themeSelfRef();
+        dialogPanel();
         queueNext();
         storageStats(run);
         broadcastExplicit();
@@ -6906,6 +6907,54 @@ public class Main extends Activity {
             detail = seen + "highlight there=" + highlight;
             return true;
         });
+    }
+
+    /**
+     * The platform's alert in an older theme, whose window is transparent (Theme.Dialog.Alert): it draws its panel itself, of
+     * the theme's alertDialogStyle -- Theme's, Holo's and Holo Light's -- and a list's behind its rows; in Material the window
+     * has the background, and the alert draws none. Drawn here without being shown: beside the message, and beside a row, the
+     * panel is there, and the text's colour stands out from it. Geometry Dash Lite's question about its terms had none.
+     */
+    private void dialogPanel() {
+        step("dialog-panel", () -> {
+            int[] themes = { android.R.style.Theme, android.R.style.Theme_Holo, android.R.style.Theme_Holo_Light, android.R.style.Theme_Material_Light };
+            String[] names = { "Theme", "Holo", "Holo.Light", "Material.Light" };
+            StringBuilder said = new StringBuilder();
+            boolean all = true;
+            for (int i = 0; i < themes.length; i++) for (int list = 0; list < 2; list++) {
+                android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(new android.view.ContextThemeWrapper(this, themes[i]))
+                        .setTitle("Terms").setPositiveButton("OK", null);
+                if (list == 0) b.setMessage("Agree?");
+                else b.setItems(new CharSequence[] { "One", "Two" }, null);
+                android.app.AlertDialog d = b.create();
+                android.widget.Button ok = d.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+                android.view.View root = ((android.view.ViewGroup) d.findViewById(android.R.id.content)).getChildAt(0);
+                int w = (int) (400 * getResources().getDisplayMetrics().density);
+                root.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(2 * w, android.view.View.MeasureSpec.AT_MOST));
+                root.layout(0, 0, w, root.getMeasuredHeight());
+                android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(w, root.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+                root.draw(new android.graphics.Canvas(bm));
+                android.view.View body = list == 0 ? d.findViewById(android.R.id.message) : d.getListView().getChildAt(0);
+                android.graphics.Rect at = new android.graphics.Rect(0, 0, body.getWidth(), body.getHeight());
+                ((android.view.ViewGroup) root).offsetDescendantRectToMyCoords(body, at);
+                int behind = bm.getPixel(w * 3 / 4, at.centerY()), text = ((android.widget.TextView) body).getCurrentTextColor();
+                // (Over black, as the dimmed screen behind it is nearly.)
+                int apart = Math.abs(light(behind) * android.graphics.Color.alpha(behind) / 255 - light(text));
+                int button = Math.abs(light(bm.getPixel(w / 2, root.getHeight() - ok.getHeight() / 2 - root.getPaddingBottom())) - light(ok.getCurrentTextColor()));
+                boolean old = i < 3, there = android.graphics.Color.alpha(behind) >= 0xC0;
+                boolean right = there == old && (!old || apart >= 60 && button >= 60);
+                all &= right;
+                said.append(names[i]).append(list == 0 ? "" : "'s list").append(' ').append(Integer.toHexString(behind)).append(" text ").append(Integer.toHexString(text))
+                        .append(" apart ").append(apart).append(" button ").append(button).append(right ? "; " : " WRONG; ");
+            }
+            detail = said.toString();
+            return all;
+        });
+    }
+
+    private static int light(int c) {
+        return (android.graphics.Color.red(c) * 30 + android.graphics.Color.green(c) * 59 + android.graphics.Color.blue(c) * 11) / 100;
     }
 
     /**

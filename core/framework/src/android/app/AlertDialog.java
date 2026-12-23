@@ -45,15 +45,28 @@ public class AlertDialog extends Dialog implements DialogInterface {
         if (v.resourceId != 0) { try { android.content.res.ColorStateList l = getContext().getResources().loadColorStateList(v, v.resourceId, getContext().getTheme()); return l.getDefaultColor(); } catch (Exception e) {} }
         return def;
     }
+    /**
+     * A picture of the theme's alertDialogStyle: the panel an older theme's alert draws behind itself, whose window is
+     * transparent (Theme.Dialog.Alert) -- fullDark, popup_full_dark in Theme's and dialog_full_holo_dark in Holo's, and
+     * centerBright behind a list. Null in Material's, whose window has the background. Geometry Dash Lite's question about
+     * its terms, in a theme of the first kind, stood over the game's picture with nothing behind it.
+     */
+    private static Drawable panel(Context c, int attr) {
+        android.content.res.TypedArray a = c.obtainStyledAttributes(null, new int[] { attr }, android.R.attr.alertDialogStyle, 0);
+        try { return a.getDrawable(0); } finally { a.recycle(); }
+    }
     @Override protected void onCreate(Bundle s) { super.onCreate(s); build(); }
     private void build() {
         if (mBuilt) return;
         mBuilt = true;
         Context c = getContext();
-        int textPrimary = themeColor(android.R.attr.textColorPrimary, 0xDE000000), textSecondary = themeColor(android.R.attr.textColorSecondary, 0x8A000000), accent = themeColor(android.R.attr.colorAccent, 0xFF6750A4);
+        final Drawable panel = panel(c, android.R.attr.fullDark);
+        int textPrimary = themeColor(android.R.attr.textColorPrimary, 0xDE000000), textSecondary = themeColor(android.R.attr.textColorSecondary, 0x8A000000), accent = themeColor(android.R.attr.colorAccent, panel != null ? textPrimary : 0xFF6750A4);
         Body root = new Body(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(0, (int) dp(24), 0, (int) dp(8));
+        final android.graphics.Rect in = new android.graphics.Rect();
+        if (panel != null) { root.setBackground(panel); panel.getPadding(in); }
+        root.setPadding(in.left, in.top + (int) dp(24), in.right, in.bottom + (int) dp(8));
         // title
         int alertTitleId = 0;
         try { alertTitleId = android.content.res.Resources.getSystem().getIdentifier("alertTitle", "id", "android"); } catch (RuntimeException e) { }
@@ -102,7 +115,11 @@ public class AlertDialog extends Dialog implements DialogInterface {
                 if (mItemListener != null) mItemListener.onClick(this, pos);
                 if (mChoiceMode != AbsListView.CHOICE_MODE_SINGLE) dismiss();
             });
-            root.addView(mListView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f);
+            // (An older theme's list is on its bright panel, from edge to edge: the platform's rows for it are dark in Theme's, textColorAlertDialogListItem.)
+            Drawable bright = panel == null ? null : panel(c, android.R.attr.centerBright);
+            if (bright != null) { mListView.setBackground(bright); lp.leftMargin = -in.left; lp.rightMargin = -in.right; }
+            root.addView(mListView, lp);
             root.flexible.add(mListView);
         }
         if (mView == null && mViewLayout != 0) mView = LayoutInflater.from(c).inflate(mViewLayout, root, false);
@@ -148,7 +165,7 @@ public class AlertDialog extends Dialog implements DialogInterface {
                 bar.addView(b, lp);
             }
             root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        } else root.setPadding(0, (int) dp(24), 0, (int) dp(mAdapter != null ? 8 : 24));
+        } else root.setPadding(in.left, in.top + (int) dp(24), in.right, in.bottom + (int) dp(mAdapter != null ? 8 : 24));
         // as the platform's: all three buttons exist, the ones with no text hidden, so getButton never answers null once shown
         for (int k = 0; k < 3; k++) if (mButtons[k] == null) {
             Button b = new Button(c, null, 0);
@@ -251,8 +268,13 @@ public class AlertDialog extends Dialog implements DialogInterface {
     }
     /** Rows for items: plain text, or a check box / radio button at the end. */
     private static final class ItemsAdapter extends BaseAdapter {
-        private final Context c; private final CharSequence[] items; private final int mode;
-        ItemsAdapter(Context c, CharSequence[] items, int mode) { this.c = c; this.items = items; this.mode = mode; }
+        private final Context c; private final CharSequence[] items; private final int mode; private final boolean bright;
+        ItemsAdapter(Context c, CharSequence[] items, int mode) { this.c = c; this.items = items; this.mode = mode; bright = panel(c, android.R.attr.centerBright) != null; }
+        /** The rows' colour: the theme's own for an alert's list where the list has a panel of its own. */
+        private void paint(TextView t) {
+            TypedValue v = new TypedValue();
+            if (c.getTheme().resolveAttribute(bright ? android.R.attr.textColorAlertDialogListItem : android.R.attr.textColorPrimary, v, true) && v.resourceId != 0) { try { t.setTextColor(c.getResources().loadColorStateList(v, v.resourceId, c.getTheme())); } catch (Exception e) {} } else if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) t.setTextColor(v.data);
+        }
         public int getCount() { return items.length; }
         public Object getItem(int i) { return items[i]; }
         public long getItemId(int i) { return i; }
@@ -265,11 +287,11 @@ public class AlertDialog extends Dialog implements DialogInterface {
                 t.setMinHeight((int) (48 * d));
                 t.setGravity(Gravity.CENTER_VERTICAL);
                 t.setPadding((int) (24 * d), 0, (int) (24 * d), 0);
-                TypedValue v = new TypedValue();
-                if (c.getTheme().resolveAttribute(android.R.attr.textColorPrimary, v, true) && v.resourceId != 0) { try { t.setTextColor(c.getResources().loadColorStateList(v, v.resourceId, c.getTheme())); } catch (Exception e) {} } else if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) t.setTextColor(v.data);
+                paint(t);
                 return t;
             }
             CheckedRow row = cv instanceof CheckedRow ? (CheckedRow) cv : new CheckedRow(c, mode);
+            if (bright) paint(row.text);
             row.text.setText(items[i]);
             return row;
         }
