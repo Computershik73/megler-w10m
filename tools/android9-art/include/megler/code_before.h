@@ -28,7 +28,6 @@
 #include "base/array_ref.h"
 #include "base/bit_utils.h"
 #include "base/leb128.h"
-#include "base/os.h"
 #include "base/unix_file/fd_file.h"
 #include "class_table-inl.h"
 #include "compiled_method.h"
@@ -51,6 +50,24 @@
 namespace art {
 namespace megler {
 
+static inline uint64_t Mix(uint64_t a, uint64_t b) {
+  const uint64_t x = (a ^ (b + UINT64_C(0x9e3779b97f4a7c15) + (a << 6) + (a >> 2))) * UINT64_C(0xff51afd7ed558ccd);
+  return x ^ (x >> 32);
+}
+
+static inline uint64_t OfBytes(const void* bytes, size_t size) {
+  const uint8_t* at = static_cast<const uint8_t*>(bytes);
+  uint64_t sum = size;
+  for (; size >= sizeof(uint64_t); at += sizeof(uint64_t), size -= sizeof(uint64_t)) {
+    uint64_t word;
+    memcpy(&word, at, sizeof(word));
+    sum = Mix(sum, word);
+  }
+  uint64_t rest = 0u;
+  memcpy(&rest, at, size);
+  return Mix(sum, rest);
+}
+
 class CodeBefore {
  public:
   // What of an OAT file has to be as in this compile for its code to be of any use here.
@@ -61,7 +78,7 @@ class CodeBefore {
   };
 
   // Null, with `why`, where the file is not to be used.
-  static std::unique_ptr<CodeBefore> Open(const std::string& path,
+  static std::unique_ptr<CodeBefore> Open(unix_file::FdFile* file,
                                           const std::vector<const DexFile*>& dex_files,
                                           const Expected& expected,
                                           size_t threads,
@@ -71,7 +88,7 @@ class CodeBefore {
       return nullptr;
     }
     std::unique_ptr<CodeBefore> before(new CodeBefore);
-    if (!before->Map(path, why) || !before->ReadHeader(expected, dex_files.size(), why)) {
+    if (!before->Map(file, why) || !before->ReadHeader(expected, dex_files.size(), why)) {
       return nullptr;
     }
     const uint8_t* at = before->oat_ + before->Header().GetOatDexFilesOffset();
@@ -93,8 +110,30 @@ class CodeBefore {
     return before;
   }
 
+  // Of all the file's tables and code.
+  uint64_t Sum(size_t threads) const {
+    std::vector<uint64_t> sums((oat_size_ + kSummed - 1u) / kSummed);
+    ParallelFor(sums.size(), threads, [&](size_t i) {
+      sums[i] = OfBytes(oat_ + i * kSummed, std::min(kSummed, oat_size_ - i * kSummed));
+    });
+    return OfBytes(sums.data(), sums.size() * sizeof(uint64_t));
+  }
+
   // Whether the method has code in the file.
   bool Has(size_t file, uint32_t method_idx) const { return files_[file].code[method_idx] != 0u; }
+
+  // Whether the class was found in order when the file was made.
+  bool WasVerified(size_t file, uint32_t class_def) const {
+    const uint32_t offset = files_[file].class_offsets[class_def];
+    return offset != 0u &&
+        *reinterpret_cast<const int16_t*>(oat_ + offset) >= static_cast<int16_t>(ClassStatus::kVerified);
+  }
+
+  // Whether nothing was to be had of the class then.
+  bool WasErroneous(size_t file, uint32_t class_def) const {
+    const uint32_t offset = files_[file].class_offsets[class_def];
+    return offset != 0u && *reinterpret_cast<const int16_t*>(oat_ + offset) < 0;
+  }
 
   // What the compiler made of the method; null where that cannot be told.
   CompiledMethod* Make(CompilerDriver* driver, size_t file, uint32_t method_idx) const {
@@ -114,20 +153,20 @@ class CodeBefore {
                                                    ArrayRef<const linker::LinkerPatch>(method.patches));
   }
 
-  // Whether the method comes back from the file as `compiled`.
-  bool IsAs(const CompiledMethod* compiled, size_t file, uint32_t method_idx) const {
+  // What of the method does not come back from the file as it is in `compiled`: null where all does.
+  const char* Difference(const CompiledMethod* compiled, size_t file, uint32_t method_idx) const {
     if (compiled == nullptr) {
-      return !Has(file, method_idx);
+      return Has(file, method_idx) ? "code, for none" : nullptr;
     }
     Method method;
-    return Get(file, method_idx, &method) &&
-        compiled->GetFrameSizeInBytes() == method.header->GetFrameInfo().FrameSizeInBytes() &&
-        compiled->GetCoreSpillMask() == method.header->GetFrameInfo().CoreSpillMask() &&
-        compiled->GetFpSpillMask() == method.header->GetFrameInfo().FpSpillMask() &&
-        Same(compiled->GetQuickCode(), ArrayRef<const uint8_t>(method.code)) &&
-        Same(compiled->GetMethodInfo(), method.method_info) &&
-        Same(compiled->GetVmapTable(), method.vmap_table) &&
-        Same(compiled->GetPatches(), ArrayRef<const linker::LinkerPatch>(method.patches));
+    return !Get(file, method_idx, &method) ? "references" :
+        compiled->GetFrameSizeInBytes() != method.header->GetFrameInfo().FrameSizeInBytes() ||
+        compiled->GetCoreSpillMask() != method.header->GetFrameInfo().CoreSpillMask() ||
+        compiled->GetFpSpillMask() != method.header->GetFrameInfo().FpSpillMask() ? "frame" :
+        !Same(compiled->GetQuickCode(), ArrayRef<const uint8_t>(method.code)) ? "code" :
+        !Same(compiled->GetMethodInfo(), method.method_info) ? "method info" :
+        !Same(compiled->GetVmapTable(), method.vmap_table) ? "vmap table" :
+        !Same(compiled->GetPatches(), ArrayRef<const linker::LinkerPatch>(method.patches)) ? "patches" : nullptr;
   }
 
  private:
@@ -153,6 +192,7 @@ class CodeBefore {
   };
 
   static constexpr size_t kReferenceSize = 10u;  // movw, movt, add
+  static constexpr size_t kSummed = 256u * 1024u;
 
   CodeBefore() = default;
 
@@ -166,12 +206,7 @@ class CodeBefore {
   // Whether [offset, offset + size) is in the OAT data.
   bool In(size_t offset, size_t size) const { return offset <= oat_size_ && size <= oat_size_ - offset; }
 
-  bool Map(const std::string& path, std::string* why) {
-    std::unique_ptr<File_> file(OS::OpenFileForReading(path.c_str()));
-    if (file == nullptr) {
-      *why = "it cannot be opened";
-      return false;
-    }
+  bool Map(unix_file::FdFile* file, std::string* why) {
     const int64_t size = file->GetLength();
     if (size < static_cast<int64_t>(sizeof(Elf32_Ehdr))) {
       *why = "it is too short";
@@ -184,7 +219,7 @@ class CodeBefore {
                                file->Fd(),
                                /* start */ 0,
                                /* low_4gb */ false,
-                               path.c_str(),
+                               "an OAT file read",
                                &error_msg));
     if (map_ == nullptr) {
       *why = error_msg;
@@ -489,11 +524,10 @@ class CodeBefore {
     return ((first & 0xfu) << 12) | ((first & 0x400u) << 1) | ((second & 0x7000u) >> 4) | (second & 0xffu);
   }
 
-  // Finds the references to .bss, puts them back to what the compiler leaves for the linker, and notes the patches as
-  // CodeGeneratorARMVIXL::EmitLinkerPatches orders them.
+  // Finds the references to .bss, puts them back to what the compiler leaves for the linker, and notes the patches: by
+  // their place in the code, as OptimizingCompiler::EmitAndSortLinkerPatches has them.
   bool TakeOutReferences(const File& file, uint32_t begin, Method* method) const {
     std::vector<uint8_t>& code = method->code;
-    std::vector<linker::LinkerPatch> kinds[4];
     for (size_t at = 0; at + kReferenceSize <= code.size(); at += 2u) {
       const uint32_t movw = Half(code, at);
       if ((movw & 0xfbf0u) != 0xf240u) {
@@ -512,44 +546,24 @@ class CodeBefore {
       }
       const uint32_t slot = target - bss_start_;
       const uint32_t pc = static_cast<uint32_t>(at) + 8u;
-      uint32_t what;
-      if (slot < bss_tables_) {
-        const uint32_t type = BootType(file, slot);
-        if (type == 0u) {
-          return false;
-        }
-        for (uint32_t half = 0u; half != 8u; half += 4u) {
-          kinds[0].push_back(linker::LinkerPatch::TypeClassTablePatch(at + half, file.dex_file, pc, type - 1u));
-        }
-      } else if (!What(file, slot, &what)) {
+      const uint32_t boot_type = slot < bss_tables_ ? BootType(file, slot) : 0u;
+      uint32_t what = kNone;
+      if (slot < bss_tables_ ? boot_type == 0u : !What(file, slot, &what)) {
         return false;
-      } else {
-        const DexFile* const dex_file = file.dex_file;
-        const uint32_t index = what & ~kKind;
-        for (uint32_t half = 0u; half != 8u; half += 4u) {
-          switch (what & kKind) {
-            case kMethod:
-              kinds[1].push_back(linker::LinkerPatch::MethodBssEntryPatch(at + half, dex_file, pc, index));
-              break;
-            case kType:
-              kinds[2].push_back(linker::LinkerPatch::TypeBssEntryPatch(at + half, dex_file, pc, index));
-              break;
-            default:
-              kinds[3].push_back(linker::LinkerPatch::StringBssEntryPatch(at + half, dex_file, pc, index));
-              break;
-          }
-        }
       }
+      const uint32_t index = what & ~kKind;
       for (uint32_t half = 0u; half != 8u; half += 4u) {
+        method->patches.push_back(
+            boot_type != 0u ? linker::LinkerPatch::TypeClassTablePatch(at + half, file.dex_file, pc, boot_type - 1u) :
+            (what & kKind) == kMethod ? linker::LinkerPatch::MethodBssEntryPatch(at + half, file.dex_file, pc, index) :
+            (what & kKind) == kType ? linker::LinkerPatch::TypeBssEntryPatch(at + half, file.dex_file, pc, index) :
+            linker::LinkerPatch::StringBssEntryPatch(at + half, file.dex_file, pc, index));
         code[at + half] &= 0xf0u;       // imm4
         code[at + half + 1u] &= 0xfbu;  // i
         code[at + half + 2u] = 0u;      // imm8
         code[at + half + 3u] &= 0x8fu;  // imm3
       }
       at += kReferenceSize - 2u;
-    }
-    for (const std::vector<linker::LinkerPatch>& kind : kinds) {
-      method->patches.insert(method->patches.end(), kind.begin(), kind.end());
     }
     return true;
   }
@@ -594,8 +608,6 @@ class CodeBefore {
     }
     return 0u;
   }
-
-  using File_ = unix_file::FdFile;
 
   std::unique_ptr<MemMap> map_;
   const uint8_t* oat_ = nullptr;

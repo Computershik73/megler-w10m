@@ -13,6 +13,9 @@
  * classes it asked about are kept with the key, and the attempt is known to fail only for a class that has nothing to do
  * with any of them, as the one had that it failed for.
  *
+ * What methods the calls in the callee came to by their objects' classes is kept too, for whoever writes that down of the
+ * method being compiled (megler/affected_methods.h): it would have been found again.
+ *
  * For dex2oat over an app alone, where what the key names stays as it is while methods are compiled. In a running app a
  * class that is not initialised now may be later: the JIT has no memo.
  */
@@ -21,8 +24,10 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "base/macros.h"
@@ -30,12 +35,16 @@
 
 namespace art {
 
+class ArtMethod;
 namespace mirror {
 class Class;
 }  // namespace mirror
 
 class MeglerInlineMemo {
  public:
+  // Methods that calls came to; null: one that is not known.
+  using CameTo = std::vector<ArtMethod*>;
+
   // A key, as 128 bits made of all of it: of a million keys, two would be taken for one in one run of 10^26.
   class Key {
    public:
@@ -85,39 +94,54 @@ class MeglerInlineMemo {
   };
 
   // Whether the attempt is known to fail for a class of which `related` says of none of the classes asked about that it has
-  // to do with it. Those classes are added to `asked`.
+  // to do with it. Those classes are added to `asked`, and the methods its calls came to to `came_to`.
   template <typename Related>
-  bool Fails(const Key& key, Related related, Asked* asked) {
+  bool Fails(const Key& key, Related related, Asked* asked, CameTo* came_to) {
     Shard& shard = shards_[key.second_ % kShards];
     std::lock_guard<std::mutex> lock(shard.lock);
     auto it = shard.attempts.find(key.first_);
     if (it == shard.attempts.end() || it->second.second != key.second_) {
       return false;
     }
-    for (mirror::Class* klass : it->second.classes) {
-      if (related(klass)) {
+    const Attempt& attempt = it->second;
+    for (uint32_t i = 0; i != attempt.classes; ++i) {
+      if (related(static_cast<mirror::Class*>(attempt.found[i]))) {
         return false;
       }
     }
-    for (mirror::Class* klass : it->second.classes) {
-      asked->Add(klass);
+    for (uint32_t i = 0; i != attempt.classes; ++i) {
+      asked->Add(static_cast<mirror::Class*>(attempt.found[i]));
+    }
+    for (size_t i = attempt.classes; came_to != nullptr && i != attempt.found.size(); ++i) {
+      came_to->push_back(static_cast<ArtMethod*>(attempt.found[i]));
     }
     return true;
   }
 
-  // The attempt failed for a class that has nothing to do with those of `asked`.
-  void Add(const Key& key, const Asked& asked) {
+  // The attempt failed for a class that has nothing to do with those of `asked`. Its calls came to the methods of `came_to`
+  // (null: they are not kept) from the one of that number on.
+  void Add(const Key& key, const Asked& asked, const CameTo* came_to, size_t from) {
+    Attempt attempt;
+    attempt.second = key.second_;
+    attempt.classes = asked.classes.size();
+    attempt.found.assign(asked.classes.begin(), asked.classes.end());
+    for (size_t i = from; came_to != nullptr && i != came_to->size(); ++i) {
+      if (std::find(came_to->begin() + from, came_to->begin() + i, (*came_to)[i]) == came_to->begin() + i) {
+        attempt.found.push_back((*came_to)[i]);
+      }
+    }
     Shard& shard = shards_[key.second_ % kShards];
     std::lock_guard<std::mutex> lock(shard.lock);
     if (shard.attempts.size() < kMost / kShards) {
-      shard.attempts.emplace(key.first_, Attempt { key.second_, asked.classes });
+      shard.attempts.emplace(key.first_, std::move(attempt));
     }
   }
 
  private:
   struct Attempt {
     uint64_t second;
-    std::vector<mirror::Class*> classes;
+    uint32_t classes;          // How many of `found` are the classes asked about; the others are the methods come to.
+    std::vector<void*> found;
   };
   struct Shard {
     std::mutex lock;
