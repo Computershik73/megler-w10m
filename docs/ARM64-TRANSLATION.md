@@ -52,7 +52,7 @@ See [the translation probe README](../tools/arm64-translation/README.md) for the
 
 The desktop test established that an offline OpenTTD session is playable through the translator. Broader app compatibility, Play Store catalog behavior, clean shutdown in OpenTTD, and deployment and execution on a physical Xbox still need validation or additional work. The local DLL was updated for both x64 Visual Studio configurations. These tests did not generate an APPX.
 
-Use `megler-arm64-probe.exe --java <ARM64 core> <APK> <ARM64 Android root> [log marker]` to isolate Java and JNI startup. To test the graphics path of a real APK, configure `MEGLER_ARM64_TEST_NATIVE_GFX=ON` and use `--android-app <ARM64 core> <APK> <ARM64 Android root> <x64 ANGLE directory> [log marker]`. The probe reports missing imports, memory faults, presented frames, and guest thread state on timeout. In the Megler player, translator messages carry the `arm64:` prefix.
+Use `megler-arm64-probe.exe --java <ARM64 core> <APK> <ARM64 Android root> [log marker]` to isolate Java and JNI startup. To test the graphics path of a real APK, configure `MEGLER_ARM64_TEST_NATIVE_GFX=ON` and use `--android-app <ARM64 core> <APK> <ARM64 Android root> <x64 ANGLE directory> [log marker]`. The probe reports missing imports, memory faults, presented frames, and guest thread state on timeout. After the core has gained host functions, `python tools/arm64-translation/unbound.py <ARM64 core>` names those the translator does not bind yet: it stops at the first call of one. In the Megler player, translator messages carry the `arm64:` prefix.
 
 
 
