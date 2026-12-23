@@ -4130,3 +4130,349 @@ static void MeglerProgressStage(CompilerDriver* driver, MeglerStage stage) {
   MeglerProgressStage(driver, strcmp(timing_name, "Compile Dex File Dex2Dex") == 0 ? kMeglerQuickens : kMeglerCompiles);
 ''', 'before'),
 ])
+
+# Most attempts at inlining that fail in an app of several DEX files fail for the callee's sake, and are made again at every
+# call of it: they are remembered (include/megler/inline_memo.h). And a callee that does nothing -- Object's constructor,
+# which every constructor calls in the end, was a tenth of all of Telegram's 740,000 attempts -- is inlined without its graph.
+patch('compiler/driver/compiler_driver.h', [
+    ('memoinclude', '''#include "driver/compiled_method_storage.h"
+''', '''#include "megler/inline_memo.h"  // MEGLER: memoinclude
+''', 'after'),
+    ('memodriver', '''  // MEGLER: dexstays -- whether the DEX files stay as they are in the APK, no copy of them written.
+''', '''  // MEGLER: memodriver -- the inliner's failed attempts, remembered: null but for dex2oat over an app.
+  void MeglerRememberInlining() { megler_inline_memo_.reset(new MeglerInlineMemo); }
+  MeglerInlineMemo* MeglerGetInlineMemo() const { return megler_inline_memo_.get(); }
+
+''', 'before'),
+    ('memomember', '''  bool megler_dex_stays_ = false;  // MEGLER: memberdexstays
+''', '''  std::unique_ptr<MeglerInlineMemo> megler_inline_memo_;  // MEGLER: memomember
+''', 'after'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('memomade', '''    if (!IsBootImage() && !update_input_vdex_) {  // MEGLER: sayingdexstays
+''', '''    if (!IsBootImage()) {  // MEGLER: memomade
+      driver_->MeglerRememberInlining();
+    }
+''', 'before'),
+])
+patch('compiler/optimizing/nodes.h', [
+    ('memonodes', '''#include "locations.h"
+#include "mirror/class.h"
+''', '''#include "megler/inline_memo.h"  // MEGLER: memonodes
+''', 'after'),
+    ('memograph', '''  void SetArtMethod(ArtMethod* method) { art_method_ = method; }
+''', '''
+  // MEGLER: memograph -- where the classes are kept that the graph's builder asks about the outermost method's; or null.
+  MeglerInlineMemo::Asked* MeglerGetAsked() const { return megler_asked_; }
+  void MeglerSetAsked(MeglerInlineMemo::Asked* asked) { megler_asked_ = asked; }
+''', 'after'),
+    ('memoasked', '''  // List of methods that are assumed to have single implementation.
+  ArenaSet<ArtMethod*> cha_single_implementation_list_;
+''', '''
+  MeglerInlineMemo::Asked* megler_asked_ = nullptr;  // MEGLER: memoasked
+''', 'after'),
+])
+patch('compiler/optimizing/instruction_builder.cc', [
+    ('memonote', '''static bool IsSubClass(ObjPtr<mirror::Class> to_test, ObjPtr<mirror::Class> super_class)
+''', '''// MEGLER: memonote -- something depends on what the outermost method's class has to do with `klass`.
+static void MeglerNoteAsked(HGraph* graph,
+                            ObjPtr<mirror::Class> outermost,
+                            ObjPtr<mirror::Class> klass)
+    REQUIRES_SHARED(Locks::mutator_lock_) {
+  MeglerInlineMemo::Asked* const asked = graph->MeglerGetAsked();
+  if (asked != nullptr) {
+    asked->related = asked->related || MeglerHasToDoWith(outermost, klass);
+    asked->Add(klass.Ptr());
+  }
+}
+
+''', 'before'),
+    ('memoinitialized', '''  if (IsSubClass(GetOutermostCompilingClass(), cls.Get())) {
+    return true;
+  }
+''', '''  ObjPtr<mirror::Class> outermost_class = GetOutermostCompilingClass();  // MEGLER: memoinitialized
+  MeglerNoteAsked(graph_, outermost_class, cls.Get());
+  if (IsSubClass(outermost_class, cls.Get())) {
+    return true;
+  }
+''', 'replace'),
+    ('memoloadclass', '''  // Note: `klass` must be from `handles_`.
+  HLoadClass* load_class = new (allocator_) HLoadClass(
+      graph_->GetCurrentMethod(),
+      type_index,
+      *actual_dex_file,
+      klass,
+      klass != nullptr && (klass.Get() == GetOutermostCompilingClass()),
+''', '''  bool is_outermost_class = false;  // MEGLER: memoloadclass
+  if (klass != nullptr) {
+    ObjPtr<mirror::Class> outermost_class = GetOutermostCompilingClass();
+    MeglerNoteAsked(graph_, outermost_class, klass.Get());
+    is_outermost_class = klass.Get() == outermost_class;
+  }
+
+  // Note: `klass` must be from `handles_`.
+  HLoadClass* load_class = new (allocator_) HLoadClass(
+      graph_->GetCurrentMethod(),
+      type_index,
+      *actual_dex_file,
+      klass,
+      is_outermost_class,
+''', 'replace'),
+])
+patch('compiler/optimizing/inliner.h', [
+    ('memomethods', '''  // Run simple optimizations on `callee_graph`. MEGLER: inlinedoom''', '''  // MEGLER: memomethods -- TryBuildAndInlineHelper, but for a callee that does nothing, and one that is known to fail.
+  bool MeglerTryBuildAndInline(HInvoke* invoke_instruction,
+                               ArtMethod* resolved_method,
+                               ReferenceTypeInfo receiver_type,
+                               bool same_dex_file,
+                               HInstruction** return_replacement)
+    REQUIRES_SHARED(Locks::mutator_lock_);
+  bool MeglerInlineEmpty(HInvoke* invoke_instruction, ArtMethod* resolved_method)
+    REQUIRES_SHARED(Locks::mutator_lock_);
+  // The class of the method being compiled; null where it is not resolved.
+  ObjPtr<mirror::Class> MeglerOutermostClass() REQUIRES_SHARED(Locks::mutator_lock_);
+
+''', 'before'),
+    ('memofields', '''  bool megler_doomed_ = false;
+
+''', '''  // MEGLER: memofields -- why the call tried last was not inlined: something that holds wherever the callee may not have an
+  // environment; or, where the callers' registers fill the environment already, something that holds wherever they do.
+  bool megler_for_good_ = false;
+  bool megler_for_full_ = false;
+  bool megler_by_cache_ = false;         // It went by an inline cache, to several targets maybe.
+  bool megler_doomed_for_good_ = false;  // megler_for_good_, of the call that megler_doomed_ is for.
+  // The classes asked about by the attempt whose callee's graph `graph_` is, and by the one under way; null: not kept.
+  MeglerInlineMemo::Asked* megler_asked_ = nullptr;
+  MeglerInlineMemo::Asked* megler_asking_ = nullptr;
+  // MeglerOutermostClass's, of the inliner that has no parent.
+  bool megler_outermost_known_ = false;
+  Handle<mirror::Class> megler_outermost_class_;
+
+''', 'after'),
+])
+patch('compiler/optimizing/inliner.cc', [
+    ('memorun', '''            megler_doomed_ = true;  // The call stays, and needs an environment.
+''', '''            megler_doomed_for_good_ = megler_for_good_;  // MEGLER: memorun
+''', 'after'),
+    ('memoinline', '''bool HInliner::TryInline(HInvoke* invoke_instruction) {
+  if (invoke_instruction->IsInvokeUnresolved() ||
+      invoke_instruction->IsInvokePolymorphic()) {
+''', '''bool HInliner::TryInline(HInvoke* invoke_instruction) {
+  megler_for_good_ = true;  // MEGLER: memoinline -- but for what TryBuildAndInline finds, and the calls of inline caches.
+  megler_by_cache_ = false;
+  if (invoke_instruction->IsInvokeUnresolved() ||
+      invoke_instruction->IsInvokePolymorphic()) {
+''', 'replace'),
+    ('memocachemono', '''    case kInlineCacheMonomorphic: {
+''', '''      megler_by_cache_ = true;  // MEGLER: memocachemono
+''', 'after'),
+    ('memocachepoly', '''    case kInlineCachePolymorphic: {
+''', '''      megler_by_cache_ = true;  // MEGLER: memocachepoly
+''', 'after'),
+    ('memocacheend', '''  // Try using inline caches.
+  return TryInlineFromInlineCache(caller_dex_file, invoke_instruction, resolved_method);
+''', '''  // Try using inline caches.
+  // MEGLER: memocacheend
+  const bool done = TryInlineFromInlineCache(caller_dex_file, invoke_instruction, resolved_method);
+  megler_for_good_ = megler_for_good_ && !megler_by_cache_;
+  return done;
+''', 'replace'),
+    ('memorecursion', '''  if (CountRecursiveCallsOf(method) > kMaximumNumberOfRecursiveCalls) {
+''', '''    megler_for_good_ = false;  // MEGLER: memorecursion
+''', 'after'),
+    ('memohelper', '''  if (!TryBuildAndInlineHelper(
+          invoke_instruction, method, receiver_type, same_dex_file, return_replacement)) {
+''', '''  // MEGLER: memohelper
+  if (!MeglerTryBuildAndInline(
+          invoke_instruction, method, receiver_type, same_dex_file, return_replacement)) {
+''', 'replace'),
+    ('memotry', '''bool HInliner::TryBuildAndInlineHelper(HInvoke* invoke_instruction,
+''', '''// MEGLER: memotry
+// All that the outcome of an attempt depends on, but for the outermost method's class (megler/inline_memo.h) and the
+// budgets: `full` says that the environment's is used up, else that an environment is not to be had.
+static MeglerInlineMemo::Key MeglerKeyOf(HInvoke* invoke,
+                                         ArtMethod* callee,
+                                         ReferenceTypeInfo receiver_type,
+                                         const DexFile* outermost_dex_file,
+                                         bool full)
+    REQUIRES_SHARED(Locks::mutator_lock_) {
+  const bool receiver_known = receiver_type.IsValid() && !callee->IsStatic();
+  MeglerInlineMemo::Key key;
+  key.AddPointer(callee);
+  key.AddPointer(outermost_dex_file);
+  key.Add(static_cast<uint32_t>(invoke->GetInvokeType()) | (receiver_known ? 0x100u : 0u) | (full ? 0x200u : 0u));
+  for (size_t i = 0, end = invoke->GetNumberOfArguments(); i != end; ++i) {
+    HInstruction* argument = invoke->InputAt(i);
+    if (argument->IsNullConstant()) {
+      key.Add(1u);
+    } else if (argument->IsIntConstant()) {
+      key.Add(2u);
+      key.Add(static_cast<uint32_t>(argument->AsIntConstant()->GetValue()));
+    } else if (argument->IsLongConstant()) {
+      key.Add(3u);
+      key.AddLong(static_cast<uint64_t>(argument->AsLongConstant()->GetValue()));
+    } else if (argument->IsFloatConstant()) {
+      key.Add(4u);
+      key.Add(bit_cast<uint32_t, float>(argument->AsFloatConstant()->GetValue()));
+    } else if (argument->IsDoubleConstant()) {
+      key.Add(5u);
+      key.AddLong(bit_cast<uint64_t, double>(argument->AsDoubleConstant()->GetValue()));
+    } else if (argument->GetType() == DataType::Type::kReference) {
+      ReferenceTypeInfo type =
+          i == 0u && receiver_known ? receiver_type : argument->GetReferenceTypeInfo();
+      key.Add(6u | (argument->CanBeNull() ? 0x10u : 0u) |
+              (type.IsValid() ? 0x20u | (type.IsExact() ? 0x40u : 0u) : 0u));
+      if (type.IsValid()) {
+        key.AddPointer(type.GetTypeHandle().Get());
+      }
+    } else {
+      key.Add(7u);
+    }
+  }
+  return key;
+}
+
+ObjPtr<mirror::Class> HInliner::MeglerOutermostClass() {
+  HInliner* outermost = this;
+  while (outermost->parent_ != nullptr) {
+    outermost = const_cast<HInliner*>(outermost->parent_);
+  }
+  if (!outermost->megler_outermost_known_) {
+    ScopedObjectAccess soa(Thread::Current());
+    outermost->megler_outermost_class_ = handles_->NewHandle(
+        compiler_driver_->ResolveCompilingMethodsClass(soa,
+                                                       outer_compilation_unit_.GetDexCache(),
+                                                       outer_compilation_unit_.GetClassLoader(),
+                                                       &outer_compilation_unit_));
+    outermost->megler_outermost_known_ = true;
+  }
+  return outermost->megler_outermost_class_.Get();
+}
+
+// A callee that is but a return: the call goes, and what follows is numbered and counted as if its graph had been made: its
+// parameters, each constant among the arguments once, the entry block's suspend check and goto, the return and the exit.
+bool HInliner::MeglerInlineEmpty(HInvoke* invoke_instruction, ArtMethod* resolved_method) {
+  CodeItemDataAccessor accessor(resolved_method->DexInstructionData());
+  if (accessor.InsnsSizeInCodeUnits() != 1u ||
+      accessor.InstructionAt(0u).Opcode() != Instruction::RETURN_VOID) {
+    return false;
+  }
+  if (resolved_method->IsConstructor() && !resolved_method->IsStatic() &&
+      compiler_driver_->RequiresConstructorBarrier(
+          Thread::Current(),
+          resolved_method->GetDexFile(),
+          resolved_method->GetDeclaringClass()->GetDexClassDefIndex())) {
+    return false;
+  }
+  const size_t number_of_arguments = invoke_instruction->GetNumberOfArguments();
+  size_t made = number_of_arguments + 4u;
+  for (size_t i = 0; i != number_of_arguments; ++i) {
+    HInstruction* argument = invoke_instruction->InputAt(i);
+    if (argument->IsConstant()) {
+      size_t first = 0;
+      while (invoke_instruction->InputAt(first) != argument) {
+        ++first;
+      }
+      made += first == i ? 1u : 0u;
+    }
+  }
+  graph_->SetCurrentInstructionId(graph_->GetCurrentInstructionId() + static_cast<int32_t>(made));
+  graph_->UpdateMaximumNumberOfOutVRegs(accessor.OutsSize());
+  total_number_of_instructions_ += 2u;
+  UpdateInliningBudget();
+  return true;
+}
+
+bool HInliner::MeglerTryBuildAndInline(HInvoke* invoke_instruction,
+                                       ArtMethod* resolved_method,
+                                       ReferenceTypeInfo receiver_type,
+                                       bool same_dex_file,
+                                       HInstruction** return_replacement) {
+  MeglerInlineMemo* const memo = compiler_driver_->MeglerGetInlineMemo();
+  megler_for_good_ = false;
+  megler_for_full_ = false;
+  megler_asking_ = nullptr;
+  if (memo != nullptr && MeglerInlineEmpty(invoke_instruction, resolved_method)) {
+    *return_replacement = nullptr;
+    return true;
+  }
+  const bool no_environment = megler_no_environment_ ||
+      !CanEncodeInlinedMethodInStackMap(*caller_compilation_unit_.GetDexFile(), resolved_method);
+  const bool full = total_number_of_dex_registers_ >= kMaximumNumberOfCumulatedDexRegisters;
+  if (memo == nullptr || (!no_environment && !full)) {
+    return TryBuildAndInlineHelper(
+        invoke_instruction, resolved_method, receiver_type, same_dex_file, return_replacement);
+  }
+
+  const DexFile* const dex_file = outer_compilation_unit_.GetDexFile();
+  const MeglerInlineMemo::Key key =
+      MeglerKeyOf(invoke_instruction, resolved_method, receiver_type, dex_file, /* full */ false);
+  const MeglerInlineMemo::Key key_full =
+      MeglerKeyOf(invoke_instruction, resolved_method, receiver_type, dex_file, /* full */ true);
+  ObjPtr<mirror::Class> outermost_class = MeglerOutermostClass();
+  auto has_to_do_with = [outermost_class](mirror::Class* klass) NO_THREAD_SAFETY_ANALYSIS {
+    return MeglerHasToDoWith(outermost_class, ObjPtr<mirror::Class>(klass));
+  };
+  MeglerInlineMemo::Asked asked;
+  bool done = false;
+  if (no_environment && memo->Fails(key, has_to_do_with, &asked)) {
+    megler_for_good_ = true;
+  } else if (!full || !memo->Fails(key_full, has_to_do_with, &asked)) {
+    megler_asking_ = &asked;
+    done = TryBuildAndInlineHelper(
+        invoke_instruction, resolved_method, receiver_type, same_dex_file, return_replacement);
+    megler_asking_ = nullptr;
+    if (!done && !asked.related) {
+      if (megler_for_good_ && no_environment) {
+        memo->Add(key, asked);
+      } else if (megler_for_good_ || megler_for_full_) {
+        memo->Add(key_full, asked);
+      }
+    }
+  }
+  if (megler_asked_ != nullptr) {
+    megler_asked_->Add(asked);
+  }
+  return done;
+}
+
+''', 'before'),
+    ('memograsp', '''  callee_graph->SetArtMethod(resolved_method);
+
+''', '''  callee_graph->MeglerSetAsked(megler_asking_);  // MEGLER: memograsp
+
+''', 'after'),
+    ('memobuild', '''  if (builder.BuildGraph() != kAnalysisSuccess) {
+''', '''    megler_for_good_ = true;  // MEGLER: memobuild
+''', 'after'),
+    ('memoregisters', '''  if (!RegisterAllocator::CanAllocateRegistersFor(*callee_graph,
+                                                  compiler_driver_->GetInstructionSet())) {
+''', '''    megler_for_good_ = true;  // MEGLER: memoregisters
+''', 'after'),
+    ('memolook', '''  if (no_environment && MeglerHasLastingEnvironment(callee_graph)) {  // MEGLER: inlinedoomlook
+''', '''    megler_for_good_ = true;  // MEGLER: memolook
+''', 'after'),
+    ('memofull', '''             << " will not be inlined because the outer method has reached"
+             << " its environment budget limit.";
+    return true;
+''', '''             << " will not be inlined because the outer method has reached"
+             << " its environment budget limit.";
+    // MEGLER: memofull -- nor is the callee itself, with any instruction that needs one.
+    for (HBasicBlock* block : callee_graph->GetReversePostOrderSkipEntryBlock()) {
+      for (HInstructionIterator it(block->GetInstructions()); !it.Done(); it.Advance()) {
+        if (it.Current()->NeedsEnvironment()) {
+          megler_for_full_ = true;
+          return false;
+        }
+      }
+    }
+    return true;
+''', 'replace'),
+    ('memoend', '''  inliner.megler_no_environment_ = no_environment;  // MEGLER: inlinedoomend
+  inliner.Run();
+''', '''  inliner.megler_no_environment_ = no_environment;  // MEGLER: inlinedoomend
+  inliner.megler_asked_ = megler_asking_;  // MEGLER: memoend
+  inliner.Run();
+  megler_for_good_ = inliner.megler_doomed_ && inliner.megler_doomed_for_good_;
+''', 'replace'),
+])
