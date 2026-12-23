@@ -94,8 +94,9 @@ u64 mg_aot_census_figure(const mg_aot_census *c);
 void mg_aot_census_say(char *out, size_t cap, const char *when, const mg_aot_census *c);
 
 /*
- * The watch over a compile (compile_app's, compile_gms's): its census at its start said now, and then sampled every 100 ms
- * on a thread of its own until mg_aot_watch_end, which says it at its peak and at its end. `what`: which compile.
+ * The watch over a compile (compile_app's, compile_gms's): its census at its start said now, and then its figure asked
+ * every 100 ms on a thread of its own until mg_aot_watch_end, which says the census at its peak and at its end. `what`:
+ * which compile.
  */
 void mg_aot_watch_begin(const char *what);
 void mg_aot_watch_end(void);

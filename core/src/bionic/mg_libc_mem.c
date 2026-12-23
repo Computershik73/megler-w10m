@@ -5046,18 +5046,31 @@ const char *mg_mmap_view_whose(const void *base)
     return names[i].name;
 }
 
+/* How many of a region's pages the app has, open to it and not given back: eight at a time, of their bits. */
+static u64 pages_had(const region *r)
+{
+    static const u8 k_set[16] = { 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4 };
+    const size_t pages = r->size / MG_PAGE, whole = pages / 8;
+    size_t i;
+    u64 n = 0;
+    for (i = 0; i < whole; i++) {
+        const u8 had = (u8)(r->live[i] & ~(r->noaccess ? r->noaccess[i] : 0) & ~(r->gone ? r->gone[i] : 0));
+        if (had) n += had == 0xFF ? 8u : (u32)k_set[had & 15] + k_set[had >> 4];
+    }
+    for (i = whole * 8; i < pages; i++)
+        if (live_has(r, i) && !noaccess_has(r, i) && !gone_has(r, i)) n++;
+    return n;
+}
+
 void mg_mmap_usage(u64 *anon, u64 *files)
 {
     region *r;
     u64 a = 0, f = 0;
-    size_t page, pages;
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
-        u64 n = 0;
+        u64 n;
         if (r->view) continue;
-        pages = r->size / MG_PAGE;
-        for (page = 0; page < pages; page++)
-            if (live_has(r, page) && !noaccess_has(r, page) && !gone_has(r, page)) n++;
+        n = pages_had(r);
         if (r->anon) a += n * MG_PAGE;
         else f += n * MG_PAGE;
     }

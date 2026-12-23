@@ -223,9 +223,12 @@ void mg_aot_census_say(char *out, size_t cap, const char *when, const mg_aot_cen
 }
 
 /*
- * The watch: its thread samples the figure every 100 ms, and takes the whole census -- the largest mappings with it -- at
- * each new most. What lives a tenth of a second or less may fall between two samples; Windows' own count of the most the
- * process committed (commit_peak) is in every line.
+ * The watch: its thread asks the figure every 100 ms, and takes the whole census -- the largest mappings with it -- as the
+ * figure has grown by a fiftieth and a megabyte since the last: the census goes over every page the app's mappings have, with
+ * the lock held that each of the compiler's threads takes to map and unmap (a tenth of the host's code that ran as the
+ * Play Store was compiled on the HP Elite x3 was that). So what the peak's line says each kind had may be that much short
+ * of the most, as what lives a tenth of a second or less may be missed; Windows' own count of the most the process
+ * committed (commit_peak) is in every line.
  */
 static mg_lock g_watch_lock = MG_LOCK_INIT;   /* over W.peak and W.peak_figure */
 static struct {
@@ -242,8 +245,12 @@ static double watch_seconds(void) { return (double)(mg_time_monotonic_ns() - W.t
 static void watch_sample(void)
 {
     mg_aot_census c;
-    mg_aot_census_take(&c, false);
-    if (mg_aot_census_figure(&c) <= W.peak_figure) return;
+    const u64 enough = W.peak_figure + W.peak_figure / 50 + (1u << 20);
+    memset(&c, 0, sizeof(c));
+    c.commit_shared = (u64)-1;
+    c.commit_said = mg_mem_commit_charge(&c.commit_private, &c.commit_shared);
+    if (!c.commit_said) mg_aot_census_take(&c, false);
+    if (mg_aot_census_figure(&c) < enough) return;
     mg_aot_census_take(&c, true);
     c.seconds = watch_seconds();
     mg_lock_acquire(&g_watch_lock);
