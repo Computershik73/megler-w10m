@@ -4075,6 +4075,21 @@ patch('dex2oat/dex2oat.cc', [
 ''', 'before'),
 ])
 
+# A class whose superclass is the framework's is refused as it is initialized where one of its methods overrides one whose
+# signature names a class that is nowhere (ValidateSuperClassDescriptors: a LinkageError). On a phone the framework has all
+# the classes it names; Megler's does not, for some twenty hidden methods (Resources.getCompatibilityInfo,
+# ContentResolver.acquireUnstableProvider). The visitor's first try to initialize such a class left the exception pending,
+# and its second ended dex2oat over that ("No pending exception expected"), so an app with one such class had no code
+# compiled at all. The class is refused as it would be where it runs, and the others are compiled.
+patch('compiler/driver/compiler_driver.cc', [
+    ('refusedalone', '''      manager_->GetClassLinker()->EnsureInitialized(soa.Self(), klass, false, false);
+''', '''      soa.Self()->ClearException();  // MEGLER: refusedalone (what refused the class, whose status says so)
+''', 'after'),
+    ('refusedwithparents', '''          manager_->GetClassLinker()->EnsureInitialized(soa.Self(), klass, false, true);
+''', '''          soa.Self()->ClearException();  // MEGLER: refusedwithparents
+''', 'after'),
+])
+
 # How far a compile is, for who waits for it (the core's mg_aot_progress, Megler's list of apps): a number in thousandths
 # that libdex2oat.so lets out, counted as the stages go over the app's classes, each stage a share of the whole by what it
 # takes.
