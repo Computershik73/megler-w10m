@@ -120,7 +120,7 @@ import java.util.ArrayList;
  * A view, as Android has it: measured, laid out and drawn by its window's root (megler.ViewRoot), which draws the whole tree into one
  * bitmap with a Canvas each frame something changed. Transforms, alpha and clipping are applied by the parent as it draws its children.
  */
-public class View implements Drawable.Callback, KeyEvent.Callback {
+public class View implements Drawable.Callback, KeyEvent.Callback, android.view.accessibility.AccessibilityEventSource {
     public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8, NO_ID = -1, FOCUSABLE = 1, NOT_FOCUSABLE = 0, FOCUSABLE_AUTO = 16;
     public static final int SYSTEM_UI_FLAG_VISIBLE = 0, SYSTEM_UI_FLAG_LOW_PROFILE = 1, SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2, SYSTEM_UI_FLAG_FULLSCREEN = 4,
         SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR = 16, SYSTEM_UI_FLAG_LAYOUT_STABLE = 256, SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512,

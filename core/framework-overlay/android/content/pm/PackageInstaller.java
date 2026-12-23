@@ -17,7 +17,7 @@ public class PackageInstaller {
         for (int id : megler.Installs.ids()) { SessionInfo i = getSessionInfo(id); if (i != null) l.add(i); }
         return l;
     }
-    public static class SessionInfo {
+    public static class SessionInfo implements android.os.Parcelable {
     int meglerId, meglerMode = 1; String meglerPackage, meglerInstaller; boolean meglerSealed, meglerActive;
     static SessionInfo meglerOf(megler.Installs.Session s) {
         SessionInfo i = new SessionInfo();

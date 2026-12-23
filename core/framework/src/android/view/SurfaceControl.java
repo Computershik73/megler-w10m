@@ -1,6 +1,6 @@
 package android.view;
 public final class SurfaceControl implements android.os.Parcelable {
-    public static class Transaction implements java.io.Closeable {
+    public static class Transaction implements java.io.Closeable, android.os.Parcelable {
         /* The reparents asked for, done at apply() as Android's are; dropped by close() unapplied. */
         private java.util.ArrayList<SurfaceControl[]> mMeglerReparents;
         public void apply() { meglerApply(); } public void apply(boolean sync) { meglerApply(); } public void close() { mMeglerReparents = null; }

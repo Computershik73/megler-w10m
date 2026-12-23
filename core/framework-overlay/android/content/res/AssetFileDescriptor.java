@@ -21,7 +21,7 @@ package android.content.res;
 
 import java.io.*;
 
-public class AssetFileDescriptor implements Closeable {
+public class AssetFileDescriptor implements Closeable, android.os.Parcelable {
     public static final long UNKNOWN_LENGTH = -1;
     private final String asset;
     private final FileDescriptor fd;

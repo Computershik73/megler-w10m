@@ -13,7 +13,7 @@ import android.widget.TextView;
 
 /** A preference that is set in a dialog it opens when tapped. */
 @Deprecated
-public abstract class DialogPreference extends Preference implements DialogInterface.OnClickListener, DialogInterface.OnDismissListener {
+public abstract class DialogPreference extends Preference implements DialogInterface.OnClickListener, DialogInterface.OnDismissListener, PreferenceManager.OnActivityDestroyListener {
     private CharSequence mDialogTitle, mDialogMessage, mPositive, mNegative;
     private Drawable mDialogIcon;
     private int mDialogLayout;

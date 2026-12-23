@@ -7,7 +7,7 @@ package android.view;
  * changed (meglerDevicesChanged, from megler.AppRunner), InputManager's listeners told what was added, removed or changed.
  * There was the touch screen alone, and a game asking for a gamepad (getDeviceIds, getSources & SOURCE_GAMEPAD) found none.
  */
-public final class InputDevice {
+public final class InputDevice implements android.os.Parcelable {
     public static final int SOURCE_CLASS_BUTTON = 1, SOURCE_CLASS_POINTER = 2, SOURCE_CLASS_JOYSTICK = 16, SOURCE_KEYBOARD = 0x101, SOURCE_DPAD = 0x201,
         SOURCE_GAMEPAD = 0x401, SOURCE_TOUCHSCREEN = 0x1002, SOURCE_MOUSE = 0x2002, SOURCE_STYLUS = 0x4002, SOURCE_TOUCHPAD = 0x100008,
         SOURCE_JOYSTICK = 0x1000010, SOURCE_ANY = 0xffffff00, KEYBOARD_TYPE_NONE = 0, KEYBOARD_TYPE_ALPHABETIC = 2;

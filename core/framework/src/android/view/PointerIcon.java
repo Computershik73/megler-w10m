@@ -1,5 +1,5 @@
 package android.view;
-public final class PointerIcon {
+public final class PointerIcon implements android.os.Parcelable {
     public static final int TYPE_NULL = 0, TYPE_ARROW = 1000, TYPE_HAND = 1002, TYPE_TEXT = 1008, TYPE_DEFAULT = 1000, TYPE_CROSSHAIR = 1007, TYPE_GRAB = 1020, TYPE_GRABBING = 1021;
     private final int mType;
     private PointerIcon(int t) { mType = t; }

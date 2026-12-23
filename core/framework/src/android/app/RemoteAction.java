@@ -5,7 +5,7 @@ package android.app;
  * AndroidX's RemoteActionCompat (a notification's or picture-in-picture's actions) and Compose's text toolbar read them back:
  * 75 of 205 apps (stubaudit, 2026-11-23).
  */
-public final class RemoteAction {
+public final class RemoteAction implements android.os.Parcelable {
     private final android.graphics.drawable.Icon mIcon;
     private final CharSequence mTitle, mContentDescription;
     private final PendingIntent mActionIntent;

@@ -6,7 +6,7 @@ import java.nio.ByteBuffer;
  * PCM playback through Megler's mixer. Streaming tracks block on write while the mixer's ring is full (as Android's do); static tracks
  * keep what was written and play it from a thread of their own, looping when asked.
  */
-public class AudioTrack implements AudioRouting {
+public class AudioTrack implements AudioRouting, VolumeAutomation {
     public static final int PLAYSTATE_STOPPED = 1, PLAYSTATE_PAUSED = 2, PLAYSTATE_PLAYING = 3;
     public static final int MODE_STATIC = 0, MODE_STREAM = 1;
     public static final int STATE_UNINITIALIZED = 0, STATE_INITIALIZED = 1, STATE_NO_STATIC_DATA = 2;

@@ -5939,6 +5939,25 @@ the search, "display" finds its screens and a result opens with its preference
 highlighted; the Wi-Fi list keeps the network the phone is on connected and opens its
 details; Sound's Phone ringtone opens the sound picker.
 
+What 967 showed on the HP Elite x3 (2026-12-23), Settings on ART: Storage > Other apps, and
+every list of apps, ended Settings with `VerifyError: Verifier rejected class
+android.app.INotificationManager$Stub`: Android 9's code writes a `StatusBarNotification[]` as
+a `Parcelable[]`, and Megler's `StatusBarNotification` had every member of `Parcelable` and did
+not say `implements`. ART refuses a whole class for that, where Megler's own runtime, on which
+these screens were checked, has no such verifier. 56 classes of the framework said less than
+Android's of their name (`Icon`, `Region`, `AssetFileDescriptor`, `ExtractedText`, the spans,
+`View` with `AccessibilityEventSource`, ...); they say it now, and
+`tools/framework-supertypes.py` holds the framework to it at each build. In an app such a class
+was an `IncompatibleClassChangeError` where the app calls through the interface, a
+`ClassCastException` where it casts to it. `tools/android9-art-verify.sh platform <apk>` says
+which classes a running app's ART would refuse, without running it (docs/ART-PLAN.md). Checked
+under qemu-arm on ART: the list ends Settings with 967's framework and opens with this one. Of
+the 206 screens its manifest names 177 open on ART by their names alone; the others need to be told
+of what (an app, a rule, a device), NFC, or a decoder of JPEG, which the test has none of. One
+was Megler's: Developer options > Memory > Memory used by apps divided by the number of the
+system's uses of memory, none in the statistics `IProcessStats` gave; they have the phone's memory
+in use and free now.
+
 ### Jobs, and an app's other processes
 
 `android.app.job` (overlaid): the app's jobs are run, once for the app whichever

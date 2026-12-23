@@ -5,7 +5,7 @@ import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
 import android.graphics.Typeface;
 
-public class TextAppearanceSpan extends MetricAffectingSpan {
+public class TextAppearanceSpan extends MetricAffectingSpan implements android.text.ParcelableSpan {
     private final String mFamily; private final int mStyle, mSize; private final ColorStateList mColor, mLinkColor;
     public TextAppearanceSpan(Context c, int appearance) { this(c, appearance, -1); }
     public TextAppearanceSpan(Context c, int appearance, int colorList) {

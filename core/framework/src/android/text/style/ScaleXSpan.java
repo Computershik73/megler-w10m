@@ -1,5 +1,5 @@
 package android.text.style;
-public class ScaleXSpan extends MetricAffectingSpan {
+public class ScaleXSpan extends MetricAffectingSpan implements android.text.ParcelableSpan {
     private final float mProportion;
     public ScaleXSpan(float p) { mProportion = p; }
     public float getScaleX() { return mProportion; }

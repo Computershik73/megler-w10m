@@ -2,7 +2,7 @@ package android.text.style;
 public interface LineHeightSpan extends ParagraphStyle, WrapTogetherSpan {
     void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, android.graphics.Paint.FontMetricsInt fm);
     interface WithDensity extends LineHeightSpan { void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, android.graphics.Paint.FontMetricsInt fm, android.text.TextPaint p); }
-    class Standard implements LineHeightSpan {
+    class Standard implements LineHeightSpan, android.text.ParcelableSpan {
         private final int mHeight;
         public Standard(int h) { mHeight = h; }
         public int getHeight() { return mHeight; }
