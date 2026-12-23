@@ -536,6 +536,8 @@ public class PackageManager {
     public List<ResolveInfo> queryIntentActivities(Intent i, int flags) {
         ArrayList<ResolveInfo> l = new ArrayList<>();
         String target = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        // (VIEW and nothing more, asked by the platform's own Settings: megler.Resolver.bareView.)
+        if (megler.Resolver.bareView(i) && megler.Native.platformApp()) { l.add(megler.Resolver.browserInfo(i, flags)); return l; }
         boolean other = target != null && !mine(target);
         megler.Manifest.Component c = other ? null : megler.Manifest.resolve(i);
         // The system's documents UI, photo picker and camera app (megler.Pickers: Windows' picker and camera), first: what
