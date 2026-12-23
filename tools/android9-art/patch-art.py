@@ -2427,3 +2427,296 @@ patch('runtime/verifier/method_verifier.cc', [
   }
 ''', 'replace'),
 ])
+
+# Each of the compiler's stages -- classes resolved, verified, initialized, compiled -- went over an app's DEX files one
+# after the other, and at the end of each file all threads waited for the last of its classes: 23 files and 4 stages are
+# 92 waits in Instagram 453, each as long as the longest method that happened to come last. A stage now goes over the
+# classes of all files in one walk, in the same order, and waits once. The boot image's stages before the compiler
+# itself stay as they were: its content depends on their order.
+patch('compiler/driver/compiler_driver.cc', [
+    ('onewalkincludes', '''#include <unordered_set>
+#include <vector>
+''', '''#include <algorithm>  // MEGLER: onewalkincludes
+#include <deque>
+#include <mutex>
+''', 'before'),
+    ('onewalkdeclared', '''void CompilerDriver::Resolve(jobject class_loader,
+''', '''// MEGLER: onewalkdeclared -- the stages over the classes of all DEX files, below, next to their visitors.
+static void MeglerResolveClasses(CompilerDriver* driver,
+                                 jobject class_loader,
+                                 const std::vector<const DexFile*>& dex_files,
+                                 ThreadPool* thread_pool,
+                                 size_t thread_count) REQUIRES(!Locks::mutator_lock_);
+static void MeglerVerifyClasses(CompilerDriver* driver,
+                                jobject class_loader,
+                                const std::vector<const DexFile*>& dex_files,
+                                ThreadPool* thread_pool,
+                                size_t thread_count) REQUIRES(!Locks::mutator_lock_);
+static void MeglerInitializeClasses(CompilerDriver* driver,
+                                    jobject class_loader,
+                                    const std::vector<const DexFile*>& dex_files,
+                                    ThreadPool* thread_pool,
+                                    size_t thread_count) REQUIRES(!Locks::mutator_lock_);
+
+''', 'before'),
+    ('onewalkhelper', '''// A fast version of SkipClass above if the class pointer is available
+''', '''// MEGLER: onewalkhelper -- fn(which DEX file, which of its classes) for the classes of all files, shared among threads.
+template <typename Fn>
+static void MeglerForAllClasses(CompilerDriver* driver,
+                                jobject class_loader,
+                                const std::vector<const DexFile*>& dex_files,
+                                ThreadPool* thread_pool,
+                                size_t thread_count,
+                                Fn fn) REQUIRES(!*Locks::mutator_lock_) {
+  std::vector<size_t> ends;
+  size_t count = 0u;
+  for (const DexFile* dex_file : dex_files) {
+    CHECK(dex_file != nullptr);
+    count += dex_file->NumClassDefs();
+    ends.push_back(count);
+  }
+  ParallelCompilationManager all(Runtime::Current()->GetClassLinker(),
+                                 class_loader,
+                                 driver,
+                                 /* dex_file */ nullptr,
+                                 dex_files,
+                                 thread_pool);
+  all.ForAllLambda(0u, count, [&ends, &fn](size_t index) {
+    const size_t file = std::upper_bound(ends.begin(), ends.end(), index) - ends.begin();
+    fn(file, index - (file == 0u ? 0u : ends[file - 1u]));
+  }, thread_count);
+}
+
+// The same with a visitor for each DEX file, made with its manager and `args`.
+template <typename Visitor, typename... Args>
+static void MeglerVisitAllClasses(CompilerDriver* driver,
+                                  jobject class_loader,
+                                  const std::vector<const DexFile*>& dex_files,
+                                  ThreadPool* thread_pool,
+                                  size_t thread_count,
+                                  Args... args) REQUIRES(!*Locks::mutator_lock_) {
+  std::deque<ParallelCompilationManager> managers;
+  std::deque<Visitor> visitors;
+  for (const DexFile* dex_file : dex_files) {
+    managers.emplace_back(Runtime::Current()->GetClassLinker(),
+                          class_loader,
+                          driver,
+                          dex_file,
+                          dex_files,
+                          thread_pool);
+    visitors.emplace_back(&managers.back(), args...);
+  }
+  MeglerForAllClasses(driver, class_loader, dex_files, thread_pool, thread_count,
+                      [&visitors](size_t file, size_t class_def_index) {
+                        visitors[file].Visit(class_def_index);
+                      });
+}
+
+''', 'before'),
+    ('onewalkresolve', '''  size_t resolve_thread_count = force_determinism ? 1U : parallel_thread_count_;
+
+''', '''  if (!GetCompilerOptions().IsBootImage()) {  // MEGLER: onewalkresolve
+    TimingLogger::ScopedTiming t("Resolve MethodsAndFields", timings);
+    MeglerResolveClasses(
+        this, class_loader, dex_files, resolve_thread_pool, resolve_thread_count);
+    return;
+  }
+
+''', 'after'),
+    ('walkerresolve', '''void CompilerDriver::ResolveDexFile(jobject class_loader,
+''', '''// MEGLER: walkerresolve
+static void MeglerResolveClasses(CompilerDriver* driver,
+                                 jobject class_loader,
+                                 const std::vector<const DexFile*>& dex_files,
+                                 ThreadPool* thread_pool,
+                                 size_t thread_count) {
+  MeglerVisitAllClasses<ResolveClassFieldsAndMethodsVisitor>(
+      driver, class_loader, dex_files, thread_pool, thread_count);
+}
+
+''', 'before'),
+    ('onewalkverify', '''  size_t verify_thread_count = force_determinism ? 1U : parallel_thread_count_;
+  for (const DexFile* dex_file : dex_files) {
+    CHECK(dex_file != nullptr);
+    VerifyDexFile(jclass_loader,
+                  *dex_file,
+                  dex_files,
+                  verify_thread_pool,
+                  verify_thread_count,
+                  timings);
+  }
+''', '''  size_t verify_thread_count = force_determinism ? 1U : parallel_thread_count_;
+  if (!GetCompilerOptions().IsBootImage()) {  // MEGLER: onewalkverify
+    TimingLogger::ScopedTiming t("Verify Dex File", timings);
+    MeglerVerifyClasses(this, jclass_loader, dex_files, verify_thread_pool, verify_thread_count);
+  } else {
+    for (const DexFile* dex_file : dex_files) {
+      CHECK(dex_file != nullptr);
+      VerifyDexFile(jclass_loader,
+                    *dex_file,
+                    dex_files,
+                    verify_thread_pool,
+                    verify_thread_count,
+                    timings);
+    }
+  }
+''', 'replace'),
+    ('walkerverify', '''void CompilerDriver::VerifyDexFile(jobject class_loader,
+''', '''// MEGLER: walkerverify
+static void MeglerVerifyClasses(CompilerDriver* driver,
+                                jobject class_loader,
+                                const std::vector<const DexFile*>& dex_files,
+                                ThreadPool* thread_pool,
+                                size_t thread_count) {
+  const CompilerOptions& options = driver->GetCompilerOptions();
+  const verifier::HardFailLogMode log_level =
+      options.AbortOnHardVerifierFailure() || options.AbortOnSoftVerifierFailure()
+          ? verifier::HardFailLogMode::kLogInternalFatal
+          : verifier::HardFailLogMode::kLogWarning;
+  MeglerVisitAllClasses<VerifyClassVisitor>(
+      driver, class_loader, dex_files, thread_pool, thread_count, log_level);
+}
+
+''', 'before'),
+    ('onewalkinitialize', '''                                       TimingLogger* timings) {
+  for (size_t i = 0; i != dex_files.size(); ++i) {
+    const DexFile* dex_file = dex_files[i];
+    CHECK(dex_file != nullptr);
+    InitializeClasses(class_loader, *dex_file, dex_files, timings);
+  }
+''', '''                                       TimingLogger* timings) {
+  if (!GetCompilerOptions().IsBootImage() &&
+      !GetCompilerOptions().IsAppImage()) {  // MEGLER: onewalkinitialize
+    TimingLogger::ScopedTiming t("InitializeNoClinit", timings);
+    const bool force_determinism = GetCompilerOptions().IsForceDeterminism();
+    MeglerInitializeClasses(this,
+                            class_loader,
+                            dex_files,
+                            (force_determinism ? single_thread_pool_ : parallel_thread_pool_).get(),
+                            force_determinism ? 1u : parallel_thread_count_);
+    return;
+  }
+  for (size_t i = 0; i != dex_files.size(); ++i) {
+    const DexFile* dex_file = dex_files[i];
+    CHECK(dex_file != nullptr);
+    InitializeClasses(class_loader, *dex_file, dex_files, timings);
+  }
+''', 'replace'),
+    ('walkerinitialize', '''void CompilerDriver::InitializeClasses(jobject jni_class_loader,
+''', '''// MEGLER: walkerinitialize
+static void MeglerInitializeClasses(CompilerDriver* driver,
+                                    jobject class_loader,
+                                    const std::vector<const DexFile*>& dex_files,
+                                    ThreadPool* thread_pool,
+                                    size_t thread_count) {
+  MeglerVisitAllClasses<InitializeClassVisitor>(
+      driver, class_loader, dex_files, thread_pool, thread_count);
+}
+
+''', 'before'),
+    ('walkercompile', '''template <typename CompileFn>
+static void CompileDexFile(CompilerDriver* driver,
+                           jobject class_loader,
+                           const DexFile& dex_file,
+                           const std::vector<const DexFile*>& dex_files,
+                           ThreadPool* thread_pool,
+                           size_t thread_count,
+                           TimingLogger* timings,
+                           const char* timing_name,
+                           CompileFn compile_fn) {
+''', '''// MEGLER: walkercompile -- all the DEX files in one walk; file_done() after the last class of each.
+template <typename CompileFn, typename DoneFn>
+static void CompileDexFiles(CompilerDriver* driver,
+                            jobject class_loader,
+                            const std::vector<const DexFile*>& dex_files,
+                            ThreadPool* thread_pool,
+                            size_t thread_count,
+                            TimingLogger* timings,
+                            const char* timing_name,
+                            CompileFn compile_fn,
+                            DoneFn file_done) {
+''', 'replace'),
+    ('onewalkcontext', '''                                     driver,
+                                     &dex_file,
+                                     dex_files,
+                                     thread_pool);
+
+  auto compile = [&context, &compile_fn](size_t class_def_index) {
+    ScopedTrace trace(__FUNCTION__);
+    const DexFile& dex_file = *context.GetDexFile();
+''', '''                                     driver,
+                                     /* dex_file */ nullptr,  // MEGLER: onewalkcontext
+                                     dex_files,
+                                     thread_pool);
+
+  auto compile = [&context, &compile_fn](const DexFile& dex_file, size_t class_def_index) {
+    ScopedTrace trace(__FUNCTION__);
+''', 'replace'),
+    ('onewalkcompile', '''  context.ForAllLambda(0, dex_file.NumClassDefs(), compile, thread_count);
+''', '''  std::deque<Atomic<size_t>> left;  // MEGLER: onewalkcompile
+  for (const DexFile* dex_file : dex_files) {
+    left.emplace_back(dex_file->NumClassDefs());
+  }
+  MeglerForAllClasses(driver, class_loader, dex_files, thread_pool, thread_count,
+                      [&](size_t file, size_t class_def_index) {
+                        compile(*dex_files[file], class_def_index);
+                        if (left[file].FetchAndSubSequentiallyConsistent(1u) == 1u) {
+                          file_done();
+                        }
+                      });
+''', 'replace'),
+    ('onewalkdriver', '''  for (const DexFile* dex_file : dex_files) {
+    CHECK(dex_file != nullptr);
+    CompileDexFile(this,
+                   class_loader,
+                   *dex_file,
+                   dex_files,
+                   parallel_thread_pool_.get(),
+                   parallel_thread_count_,
+                   timings,
+                   "Compile Dex File Quick",
+                   CompileMethodQuick);
+    const ArenaPool* const arena_pool = Runtime::Current()->GetArenaPool();
+    const size_t arena_alloc = arena_pool->GetBytesAllocated();
+    max_arena_alloc_ = std::max(arena_alloc, max_arena_alloc_);
+    Runtime::Current()->ReclaimArenaPoolMemory();
+  }
+''', '''  std::mutex reclaim_lock;  // MEGLER: onewalkdriver
+  CompileDexFiles(this,
+                  class_loader,
+                  dex_files,
+                  parallel_thread_pool_.get(),
+                  parallel_thread_count_,
+                  timings,
+                  "Compile Dex File Quick",
+                  CompileMethodQuick,
+                  [this, &reclaim_lock]() {
+                    std::lock_guard<std::mutex> lock(reclaim_lock);
+                    const size_t arena_alloc =
+                        Runtime::Current()->GetArenaPool()->GetBytesAllocated();
+                    max_arena_alloc_ = std::max(arena_alloc, max_arena_alloc_);
+                    Runtime::Current()->ReclaimArenaPoolMemory();
+                  });
+''', 'replace'),
+    ('onewalkquicken', '''    for (const DexFile* dex_file : dex_files) {
+      CompileDexFile(this,
+                     class_loader,
+                     *dex_file,
+                     dex_files,
+                     parallel_thread_pool_.get(),
+                     parallel_thread_count_,
+                     timings,
+                     "Compile Dex File Dex2Dex",
+                     CompileMethodDex2Dex);
+    }
+''', '''    CompileDexFiles(this,  // MEGLER: onewalkquicken
+                    class_loader,
+                    dex_files,
+                    parallel_thread_pool_.get(),
+                    parallel_thread_count_,
+                    timings,
+                    "Compile Dex File Dex2Dex",
+                    CompileMethodDex2Dex,
+                    []() {});
+''', 'replace'),
+])
