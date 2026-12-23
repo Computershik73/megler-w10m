@@ -2231,16 +2231,36 @@ static void dex2oat_begins(mg_lib *lib, u64 work)
 }
 
 /*
+ * What dex2oat is given of the last compile of the same APK and what it leaves for the next (mg_aot.h), as the paths it opens
+ * them by; each NULL where there is none.
+ */
+typedef struct aot_files {
+    char *verified;                          /* what the last compile's verifier found, in its vdex */
+    char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
+    char *notes;                             /* where this one's notes go */
+} aot_files;
+
+static void aot_files_free(aot_files *f)
+{
+    free(f->verified); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes);
+    memset(f, 0, sizeof(*f));
+}
+
+/* The facts of the framework in the Android root, as dex2oat opens them, and the folder of older ones' (mg_aot_facts_path). */
+#define FACTS_GUEST "/system/framework/arm/framework.facts"
+#define FACTS_FOLDER_GUEST "/data/megler-facts"
+
+/*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
  * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps); with the threads and the heap
- * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); what the verifier found of
- * the same APK at an earlier compile taken from its vdex, `verified` (NULL: none). Its status.
+ * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); of the last compile what
+ * `files` says, and what it says left for the next. Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
-                       const mg_aot_plan *plan, int swap_fd, const char *verified)
+                       const mg_aot_plan *plan, int swap_fd, const aot_files *files)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
@@ -2248,8 +2268,12 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
     char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
     char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
-    char *verified_arg = verified ? mg_sprintf("--megler-verified-before=%s", verified) : NULL;
-    char *argv[40];
+    char *verified_arg = files->verified ? mg_sprintf("--megler-verified-before=%s", files->verified) : NULL;
+    char *code_arg = files->code ? mg_sprintf("--megler-compiled-before=%s", files->code) : NULL;
+    char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
+    char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
+    char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
+    char *argv[48];
     int argc = 0;
     i32 rc;
     argv[argc++] = (char *)"/system/bin/dex2oat";
@@ -2301,6 +2325,15 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     if (verified_arg) argv[argc++] = verified_arg;
+    if (code_arg) {
+        argv[argc++] = code_arg;
+        argv[argc++] = code_notes_arg;
+        argv[argc++] = code_facts_arg;
+        /* (All compiled, and said of which methods the last compile's code would not have been the same.) */
+        if (mg_flag("art-aot-check-taken")) argv[argc++] = (char *)"--megler-check-taken";
+    }
+    if (notes_arg) argv[argc++] = notes_arg;
+    if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
     argv[argc] = NULL;
     /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
     mg_mmap_cow_writer(true);
@@ -2308,6 +2341,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg);
     return rc;
 }
 
@@ -2348,6 +2382,68 @@ static void verified_done(const char *host_oat)
     char *aside = beside_oat(host_oat, "verified");
     mg_path_remove(aside, NULL);
     free(aside);
+}
+
+/* Room on the disk beside two codes of an app's: its vdex, dex2oat's swap file. */
+#define CODE_ROOM (64ull << 20)
+
+/*
+ * The code the last compile made, put aside with its notes for the compile that is to write the code at `host_oat` anew
+ * ("....before", "....before.notes"; mg_aot.h) -- what is beside that path, or with `left` what was put aside for a compile
+ * that was left --, if it is `same`: of the same DEX files. Not where the facts of the framework it is of are gone from
+ * `aot`, or the disk has no room for it and the new code. What else may lie there goes. True where there is some.
+ */
+static bool code_aside(const char *host_oat, const char *aot, bool same, bool left)
+{
+    char *notes = beside_oat(host_oat, "notes"), *aside = beside_oat(host_oat, "before"), *aside_notes = beside_oat(host_oat, "before.notes");
+    const u64 id = same && aot ? mg_aot_framework_of(left ? aside_notes : notes) : 0;
+    char *facts = id ? mg_aot_facts_path(aot, id) : NULL;
+    mg_stat st;
+    bool have = facts && mg_aot_framework_of(facts) == id && mg_path_stat(left ? aside : host_oat, &st, NULL) && st.size;
+    if (have && !left) {
+        const char *slash = strrchr(host_oat, '/'), *back = strrchr(host_oat, '\\');
+        char *folder = mg_sprintf("%.*s", (int)((back > slash ? back : slash) - host_oat), host_oat);
+        u64 all = 0, room = 0;
+        if (mg_path_space(folder, &all, &room) && room < 2 * (u64)st.size + CODE_ROOM) {
+            mg_info("art: the last compile's code (%llu MB) is not kept for this one: %llu MB of the disk are free", (unsigned long long)(st.size >> 20),
+                    (unsigned long long)(room >> 20));
+            have = false;
+        } else {
+            mg_path_remove(aside, NULL);
+            mg_path_remove(aside_notes, NULL);
+            have = mg_path_rename(notes, aside_notes, NULL) && mg_path_rename(host_oat, aside, NULL);
+        }
+        free(folder);
+    }
+    if (!have) {
+        mg_path_remove(aside, NULL);
+        mg_path_remove(aside_notes, NULL);
+    }
+    mg_path_remove(notes, NULL); /* (another code's than the one to come) */
+    free(notes); free(aside); free(aside_notes); free(facts);
+    return have;
+}
+
+/* That code, for dex2oat to write the one at `oat` (`host_oat`) by it, and where the notes of the new one go. */
+static void code_files(const char *oat, const char *host_oat, bool aside, aot_files *files)
+{
+    if (aside) {
+        char *notes = beside_oat(host_oat, "before.notes");
+        files->code = beside_oat(oat, "before");
+        files->code_notes = beside_oat(oat, "before.notes");
+        files->code_facts = mg_aot_facts_path(FACTS_FOLDER_GUEST, mg_aot_framework_of(notes));
+        free(notes);
+    }
+    files->notes = beside_oat(oat, "notes");
+}
+
+static void code_done(const char *host_oat)
+{
+    char *aside = beside_oat(host_oat, "before"), *notes = beside_oat(host_oat, "before.notes");
+    mg_path_remove(aside, NULL);
+    mg_path_remove(notes, NULL);
+    free(aside);
+    free(notes);
 }
 
 /* The compiled code of the app's split `k`, for ART. */
@@ -2406,9 +2502,13 @@ static void remove_split_oats(const char *pkg)
         char *host = mg_fs_host_path(oat);
         if (host) {
             char *vdex = beside_oat(host, "vdex");
+            char *notes = beside_oat(host, "notes");
             mg_path_remove(host, NULL);
             mg_path_remove(vdex, NULL);
+            mg_path_remove(notes, NULL);
             verified_done(host);
+            code_done(host);
+            free(notes);
             free(vdex);
             free(host);
         }
@@ -2489,9 +2589,11 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     int swap_fd = -1;
     bool retry = false, suspended = false;
     const char *rules;
-    char *verified = NULL, *verifier_said = NULL;
-    u32 verified_splits = 0;
+    char *verifier_said = NULL, *facts = NULL, *aot = NULL;
+    aot_files files = { 0 };
+    u32 verified_splits = 0, code_splits = 0;
     u64 verified_sum = 0;
+    bool keeps = false; /* the code and its notes, for the next compile */
     const char *pkg = mg_fs_package();
     u8 *profile = NULL;
     size_t profile_size = 0;
@@ -2713,12 +2815,22 @@ stamped:
     if (level == MG_AOT_NONE) {
         if (here) {
             char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            char *notes = beside_oat(host_oat, "notes"), *dir = aot_folder();
             char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
             mg_path_remove(host_oat, NULL);
             mg_path_remove(vdex, NULL);
+            mg_path_remove(notes, NULL);
             remove_swap(host_oat);
+            /* (And what the compiles that were cut off had put aside of the one before them; its splits' code, which is of
+               that one's framework.) */
+            verified_done(host_oat);
+            code_done(host_oat);
+            remove_split_oats(pkg);
+            mg_aot_facts_drop(dir, pkg);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(vdex);
+            free(notes);
+            free(dir);
             free(line);
         }
         mg_warn("art: the app's code is not compiled ahead of time any more: %s; it runs interpreted and by the JIT (the flags "
@@ -2797,7 +2909,7 @@ stamped:
             mg_aot_verifier_same(was, before_size, stamp, rules, false, &base);
             mg_aot_verifier_same(was, before_size, stamp, rules, true, &splits);
         }
-        if (verified_aside(host_oat, left, base)) verified = beside_oat(oat, "verified");
+        if (verified_aside(host_oat, left, base)) files.verified = beside_oat(oat, "verified");
         else base = 0;
         if (splits && splits_sum(pkg, left ? "verified" : "vdex") != splits) splits = 0;
         for (k = 0; k < P.nsplits; k++) {
@@ -2806,8 +2918,31 @@ stamped:
             free(host);
             free(split);
         }
-        if (verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
+        if (files.verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
         verifier_said = verifier_words(rules, base, splits);
+        /*
+         * And the code that compile made, by its notes, for the methods that what changed in the framework does not come to
+         * (mg_aot.h). A light compile makes none worth it, and with the DEX made CompactDex it is not known to fit. The flag
+         * art-aot-anew: all compiled.
+         */
+        facts = mg_sprintf("%s/framework/arm/framework.facts", P.root);
+        aot = aot_folder();
+        keeps = aot && level == MG_AOT_FULL && !compact && mg_aot_framework_of(facts);
+        {
+            const bool taken = keeps && (!cut || left) && !mg_flag("art-aot-anew");
+            const bool code = code_aside(host_oat, aot, taken && mg_aot_same_dex(was, before_size, stamp, false), left);
+            for (k = 0; k < P.nsplits; k++) {
+                char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
+                if (host && code_aside(host, aot, taken && mg_aot_same_dex(was, before_size, stamp, true), left)) code_splits |= 1u << k;
+                free(host);
+                free(split);
+            }
+            if (keeps) {
+                mg_fs_mount(FACTS_FOLDER_GUEST, aot);
+                code_files(oat, host_oat, code, &files);
+            }
+            if (code || code_splits) mg_info("art: the code of the app's last compile is taken for the methods that Megler's new framework does not come to");
+        }
     }
     {
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
@@ -2885,8 +3020,9 @@ stamped:
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, verified);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
         verified_done(host_oat);
+        code_done(host_oat);
         if (profile_host) mg_path_remove(profile_host, NULL);
         if (swap_fd >= 0) {
             /* (dex2oat closes it as it ends, or as it takes no swap -- a small app; closed here where it did not.) */
@@ -2956,14 +3092,17 @@ stamped:
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
         free(base_line);
         for (k = 0; k < P.nsplits; k++) {
-            char *file, *guest, *location, *split_oat, *split_ctx, *split_verified, *split_host;
+            char *file, *guest, *location, *split_oat, *split_ctx, *split_host;
+            aot_files split_files = { 0 };
             i32 split_rc;
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
             guest = mg_strdup(location);
             split_oat = split_oat_path(pkg, k);
-            split_verified = verified_splits & (1u << k) ? beside_oat(split_oat, "verified") : NULL;
+            split_host = mg_fs_host_path(split_oat);
+            if (verified_splits & (1u << k)) split_files.verified = beside_oat(split_oat, "verified");
+            if (keeps && split_host) code_files(split_oat, split_host, (code_splits & (1u << k)) != 0, &split_files);
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
@@ -2971,11 +3110,12 @@ stamped:
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
                                    level != MG_AOT_FULL ? quicken : compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed,
-                                   boot_option, locations_option, compact, &plan, -1, split_verified);
+                                   boot_option, locations_option, compact, &plan, -1, &split_files);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
-            if ((split_host = mg_fs_host_path(split_oat)) != NULL) {
+            if (split_host) {
                 verified_done(split_host);
+                code_done(split_host);
                 if (split_rc == 0 && gms_own_package(pkg)) {
                     char *vdex = beside_oat(split_host, "vdex");
                     keep_gms_verified(vdex, P.split_hosts[k], rules);
@@ -2987,7 +3127,8 @@ stamped:
                 free(on_loader);
                 on_loader = more;
             }
-            free(file); free(guest); free(location); free(split_oat); free(split_ctx); free(split_verified); free(split_host);
+            free(file); free(guest); free(location); free(split_oat); free(split_ctx); free(split_host);
+            aot_files_free(&split_files);
         }
         if (tried) {
             mg_info("art: %d of the app's %d splits with code compiled ahead of time in %.1f s", compiled, tried, (double)(mg_time_monotonic_ns() - ts) / 1e9);
@@ -3007,13 +3148,16 @@ stamped:
         }
         free(on_loader);
     }
+    /* (Once nothing here needs the last framework's any more: no other app's code may be of that.) */
+    if (aot && !(keeps && result == MEGLER_COMPILED && mg_aot_facts_keep(facts, aot, pkg))) mg_aot_facts_drop(aot, pkg);
     mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
     mg_mmap_hold_for_art_again();
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
-    free(cut_path); free(swap_guest); free(swap_host); free(verified); free(verifier_said);
+    free(cut_path); free(swap_guest); free(swap_host); free(verifier_said); free(facts); free(aot);
+    aot_files_free(&files);
     return result;
 }
 
@@ -3234,14 +3378,15 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
 {
     static int number;
     const char *rules = verifier_rules(lib);
-    char *kept = take ? gms_verified_path(host_apk, rules) : NULL, *verified = NULL, *host_oat;
+    char *kept = take ? gms_verified_path(host_apk, rules) : NULL, *host_oat;
+    aot_files files = { 0 };
     i32 rc;
     if (kept && mg_aot_vdex_kept(kept)) {
-        verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
-        mg_fs_mount(verified, kept);
+        files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
+        mg_fs_mount(files.verified, kept);
     }
     dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
-    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, verified);
+    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, &files);
     if (rc == 0 && (host_oat = mg_fs_host_path(oat)) != NULL) {
         char *vdex = beside_oat(host_oat, "vdex");
         keep_gms_verified(vdex, host_apk, rules);
@@ -3249,7 +3394,7 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
         free(host_oat);
     }
     free(kept);
-    free(verified);
+    aot_files_free(&files);
     return rc == 0;
 }
 

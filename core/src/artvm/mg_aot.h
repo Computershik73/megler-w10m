@@ -97,6 +97,33 @@ u64 mg_aot_vdex_sum(const char *path);
 bool mg_aot_vdex_keep(const char *vdex, const char *to);
 bool mg_aot_vdex_kept(const char *path);
 
+/* ------------------------------------------------------------------------------- what the last compile's code still is */
+
+/*
+ * After an update of Megler's an app is compiled again: its APK is the same, the compiler and the boot image mostly as well,
+ * and Megler's framework is another one, whose changes come to few of the app's methods. The others' code is taken from
+ * what the last compile wrote (dex2oat's --megler-compiled-before; tools/android9-art/include/megler/compiled_before.h): by
+ * the notes it left beside the code (--megler-notes), and by the facts of the framework it was compiled against and of
+ * today's. dex2oat looks itself whether all of that fits; what it does not take it compiles.
+ *
+ * A framework's facts are in Megler's Android root (framework/arm/framework.facts, tools/android9-art-image.sh), and go with
+ * it. So an app's compile leaves them for its next one in the folder that every app's compile has, <shared>/aot, as
+ * framework-<their id>.facts, and beside them, in <package>.framework, which ones they are (mg_aot_facts_keep); what no
+ * package names any more goes.
+ */
+
+/* Whether the last compile, of which `was` (`n` bytes) is the stamp file's text, was of the same DEX files as the one that
+   `stamp` begins: the base's, or with `splits` the splits' too. */
+bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
+/* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
+u64 mg_aot_framework_of(const char *path);
+/* Where the facts of the framework `id` are for every app, in `aot`. */
+char *mg_aot_facts_path(const char *aot, u64 id);
+/* The facts at `facts` left in `aot` for the next compile of `package`; false where they could not be. */
+bool mg_aot_facts_keep(const char *facts, const char *aot, const char *package);
+/* `package` has no code that any are needed for. */
+void mg_aot_facts_drop(const char *aot, const char *package);
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 /* The compile process's memory at a moment (mg_aot_census_take). */

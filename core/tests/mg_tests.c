@@ -5235,6 +5235,87 @@ static void test_aot_verified(const char *scratch)
 }
 
 /*
+ * What an app's next compile needs to take this one's code (artvm/mg_aot.c): whether the stamps speak of the same DEX files,
+ * which framework notes and facts are of, and the frameworks' facts kept in the folder of all apps for as long as one names
+ * them.
+ */
+static void test_aot_facts(const char *scratch)
+{
+    static const char next[] = "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        bool base, splits;
+    } k[] = {
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", true, true },
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8: started out of sight", true, true },
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", true, false },
+        { "apk 5 dex 1e splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", false, false },
+        { "apk 5 dex 1f", false, false },
+        { "apk 5 6 boot 7 8 filter speed dex: compiled in 3.0 s", false, false },
+    };
+    u8 file[24] = { 'M', 'G', 'F', 'R', 'A', 'M', 'E', '1', 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 7 };
+    const u64 first = 0x0123456789abcdefull, second = 0x0123456789abcdeeull;
+    char *aot = mg_sprintf("%s/aot-facts", scratch), *a = mg_sprintf("%s/a.facts", scratch), *b = mg_sprintf("%s/b.facts", scratch);
+    char *in_a = mg_aot_facts_path(aot, first), *in_b = mg_aot_facts_path(aot, second), *other = mg_sprintf("%s/framework-notes.facts", aot);
+    char *names[3];
+    mg_stat st;
+    size_t i, n = 0;
+    u8 *d;
+    say("aot: the frameworks' facts, for the next compiles");
+    for (i = 0; i < MG_COUNT(k); i++) {
+        CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, false) == k[i].base);
+        CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, true) == k[i].splits);
+    }
+    CHECK(!mg_aot_same_dex(NULL, 0, next, false) && !mg_aot_same_dex(next, strlen(next), NULL, false));
+    /* A stamp by sizes and times says nothing of the DEX files, though the two are alike. */
+    CHECK(!mg_aot_same_dex(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex", false));
+    /* Whose they are: the facts' own id, the notes'; no one's of another file, one too short or none. */
+    CHECK(mg_file_write_all(a, file, sizeof(file)) && mg_aot_framework_of(a) == first);
+    CHECK(mg_file_write_all(b, "MGNOTES1", 8) && !mg_aot_framework_of(b) && !mg_aot_framework_of(NULL) && !mg_aot_framework_of(aot));
+    memcpy(file, "MGNOTES1", 8);
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && mg_aot_framework_of(b) == first);
+    memcpy(file, "MGFRAME2", 8);
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && !mg_aot_framework_of(b) && !mg_aot_facts_keep(b, aot, "com.one"));
+    memcpy(file, "MGFRAME1", 8);
+    file[8] = 0xee;
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && mg_aot_framework_of(b) == second);
+    /* Two apps compiled against the first framework, then one of them against the second, then the other too. */
+    CHECK(mg_aot_facts_keep(a, aot, "com.one") && mg_aot_facts_keep(a, aot, "com.two") && mg_aot_framework_of(in_a) == first);
+    CHECK(mg_file_write_all(other, "x", 1));
+    CHECK(mg_aot_facts_keep(b, aot, "com.one") && mg_aot_framework_of(in_a) == first && mg_aot_framework_of(in_b) == second);
+    CHECK(mg_aot_facts_keep(b, aot, "com.two") && !mg_path_stat(in_a, &st, NULL) && mg_aot_framework_of(in_b) == second);
+    /* Damaged there, they are left anew. */
+    d = mg_file_read_all(in_b, &n);
+    CHECK(d && n == sizeof(file) && !memcmp(d, file, n));
+    if (d) {
+        d[20] ^= 1;
+        CHECK(mg_file_write_all(in_b, d, n) && mg_aot_facts_keep(b, aot, "com.one"));
+        free(d);
+        d = mg_file_read_all(in_b, &n);
+        CHECK(d && n == sizeof(file) && !memcmp(d, file, n));
+        free(d);
+    }
+    /* They go with the last app that needs them, and nothing else does. */
+    mg_aot_facts_drop(aot, "com.three");
+    mg_aot_facts_drop(aot, "com.one");
+    CHECK(mg_aot_framework_of(in_b) == second);
+    mg_aot_facts_drop(aot, "com.two");
+    CHECK(!mg_path_stat(in_b, &st, NULL) && mg_path_stat(other, &st, NULL));
+    names[0] = mg_sprintf("%s/com.one.framework", aot);
+    names[1] = mg_sprintf("%s/com.two.framework", aot);
+    names[2] = other;
+    CHECK(!mg_path_stat(names[0], &st, NULL) && !mg_path_stat(names[1], &st, NULL));
+    for (i = 0; i < 3; i++) {
+        mg_path_remove(names[i], NULL);
+        free(names[i]);
+    }
+    CHECK(mg_path_rmdir(aot, NULL)); /* (nothing else was left there) */
+    mg_path_remove(a, NULL);
+    mg_path_remove(b, NULL);
+    free(in_a); free(in_b); free(a); free(b); free(aot);
+}
+
+/*
  * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
  * the flags, and the count kept in its file beside the app's code, with the APK it was for.
  */
@@ -17103,6 +17184,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("aot_plan", test_aot_plan());
     GROUP("aot_progress", test_aot_progress());
     GROUP("aot_verified", test_aot_verified(scratch));
+    GROUP("aot_facts", test_aot_facts(scratch));
     GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));

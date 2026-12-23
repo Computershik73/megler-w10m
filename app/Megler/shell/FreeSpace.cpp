@@ -111,7 +111,8 @@ std::vector<Thing> look(const Places& places, const Phone& phone) {
         if (apps.gone(narrow(name))) addFolder(left, places.shared + L"\\phone-apps\\" + name);
     for (const auto& name : files::list(places.shared + L"\\phone-apps", L"*.png"))  // (their icons)
         if (apps.gone(narrow(name.substr(0, name.size() - 4)))) addFile(left, places.shared + L"\\phone-apps\\" + name);
-    // <shared>\aot\<package>.result, .wanted, .suspended; the asks of an app's next start; what it takes, by its own record.
+    // <shared>\aot\<package>.result, .wanted, .suspended, .framework (not framework-<id>.facts, verified-<...>.vdex, which are
+    // no one app's: core/src/artvm/mg_aot.h); the asks of an app's next start; what it takes, by its own record.
     for (const auto& name : files::list(places.shared + L"\\aot", L"*")) {
         const size_t dot = name.find_last_of(L'.');
         if (dot != std::wstring::npos && apps.gone(narrow(name.substr(0, dot)))) addFile(left, places.shared + L"\\aot\\" + name);

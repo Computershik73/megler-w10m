@@ -1005,11 +1005,15 @@ void testFreeSpace(const std::wstring& root) {
         const std::wstring w = widen(p);
         made = put(disk + L"\\apps\\" + w + L"\\storage.txt", 10) && put(disk + L"\\apps\\" + w + L"\\settings.ini", 20) &&
                put(disk + L"\\apps\\" + w + L"\\sdcard\\Android\\data\\" + w + L"\\files\\save.dat", 7000) && put(disk + L"\\aot\\" + w + L".result", 30) &&
+               put(disk + L"\\aot\\" + w + L".framework", 16) &&
                put(disk + L"\\phone-apps\\" + w + L"\\source.txt", 40) && put(disk + L"\\phone-apps\\" + w + L".png", 50) && put(disk + L"\\clear-cache\\" + w, 1) && made;
     }
     // What the user has in the shared storage, and a folder that is no app's.
     const std::wstring photo = disk + L"\\sdcard\\DCIM\\photo.jpg", odd = disk + L"\\apps\\notes\\sdcard\\mine.txt";
     made = put(photo, 60000) && put(odd, 500) && made;
+    // And what every app's next compile takes: the facts of a framework, what the verifier found of Google Play services.
+    const std::wstring facts = disk + L"\\aot\\framework-3089e8051daf5a7b.facts", verified = disk + L"\\aot\\verified-9f92abf7eccfb5b0-0243cfa845185aa5.vdex";
+    made = put(facts, 1500) && put(verified, 900) && made;
     for (const std::wstring& folder : {local, disk + L"\\logs\\Megler", disk + L"\\logs\\" + widen(identityOf(here))})
         made = put(folder + L"\\megler.log", 1000) && put(folder + L"\\megler.prev.log", 2000) && put(folder + L"\\megler.prev2.log", 3000) && made;
     made = put(local + L"\\hang.prev.txt", 100) && put(local + L"\\fdkmt_hang_1.bin", 400) && put(local + L"\\settings.ini", 50) && put(local + L"\\logs\\megler-logs-1.zip", 700) && made;
@@ -1036,7 +1040,7 @@ void testFreeSpace(const std::wstring& root) {
     check(logs.paths.size() == 8 && logs.bytes == 15500 && !named(logs, local + L"\\megler.log"),
           format("the logs of the runs before and what a crash left, in Megler's folder and the packages' copies; not the last run's (%zu, %llu bytes)",
                  logs.paths.size(), (unsigned long long)logs.bytes));
-    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 7,
+    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 8,
           format("the APK folders nothing reads and the records of the app that is gone (%zu)", left.paths.size()));
     check(!named(left, apkOf(here, reads)) && !named(left, apkOf(waits, reads)) && !named(left, apkOf(gone, fresh)) && !named(left, apkOf(kept, older)),
           "an APK folder is not offered that an installed package, a package that waits, a copy begun within the hour or the library reads");
@@ -1078,9 +1082,11 @@ void testFreeSpace(const std::wstring& root) {
           "an APK an app has open keeps its folder whole, and the count says one could not go");
     check(!files::exists(local + L"\\megler.prev.log") && files::exists(local + L"\\megler.log") && files::exists(local + L"\\settings.ini") &&
               files::exists(local + L"\\logs\\megler-logs-1.zip") && !files::exists(disk + L"\\aot\\" + widen(gone) + L".result") &&
+              !files::exists(disk + L"\\aot\\" + widen(gone) + L".framework") &&
               !files::exists(disk + L"\\phone-apps\\" + widen(gone)),
           "the old logs and the records are gone; the last log, the settings and the user's ZIP are there");
     check(files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard"), "data not chosen stays");
+    check(files::exists(facts) && files::exists(verified), "what every app's next compile takes stays");
     for (const std::string& p : {here, waits, kept, std::string("com.google.android.gms")})
         check(files::exists(disk + L"\\apps\\" + widen(p) + L"\\sdcard\\Android\\data") && files::exists(disk + L"\\apps\\" + widen(p) + L"\\storage.txt") &&
                   files::exists(disk + L"\\aot\\" + widen(p) + L".result") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L".png") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L"\\source.txt"),

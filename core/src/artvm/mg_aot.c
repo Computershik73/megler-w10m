@@ -136,15 +136,27 @@ mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **w
     return MG_AOT_FULL;
 }
 
+/* How much of a stamp says of which DEX files the compile is, the base's or the splits' too; 0: it says it by times.
+   ("apk <size> dex <id> splits <n> <their hash> libraries ...": compile_app.) */
+static size_t stamp_dex(const char *stamp, bool splits)
+{
+    const char *upto = splits ? " libraries " : " splits ", *end = stamp ? strstr(stamp, upto) : NULL;
+    return end ? (size_t)(end - stamp) + strlen(upto) : 0;
+}
+
+bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits)
+{
+    const size_t same = stamp_dex(stamp, splits);
+    return was && same && n > same && !memcmp(was, stamp, same);
+}
+
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)
 {
-    /* ("apk <size> dex <id> splits <n> <their hash> libraries ...": compile_app.) */
-    const char *upto = splits ? " libraries " : " splits ", *end = stamp ? strstr(stamp, upto) : NULL;
-    const size_t same = end ? (size_t)(end - stamp) + strlen(upto) : 0;
+    const size_t same = stamp_dex(stamp, splits);
     char *said;
     size_t len, i;
     *sum = 0;
-    if (!was || !same || !rules || !rules[0] || n <= same || memcmp(was, stamp, same)) return false;
+    if (!rules || !rules[0] || !mg_aot_same_dex(was, n, stamp, splits)) return false;
     said = mg_sprintf("; verifier %s ", rules);
     len = strlen(said);
     for (i = same; i + len <= n; i++) {
@@ -223,6 +235,106 @@ bool mg_aot_vdex_kept(const char *path)
     }
     free(d);
     return whole;
+}
+
+u64 mg_aot_framework_of(const char *path)
+{
+    /* (megler::MeglerCompiledBefore::Header and megler::FrameworkFacts::Header both begin so: 8 bytes that say what it is, and the id.) */
+    u8 head[16];
+    u64 id = 0;
+    mg_file *f = path ? mg_file_open(path, MG_O_READ, NULL) : NULL;
+    if (!f) return 0;
+    if (mg_file_read(f, head, sizeof(head), NULL) == (i64)sizeof(head) && (!memcmp(head, "MGNOTES1", 8) || !memcmp(head, "MGFRAME1", 8)))
+        memcpy(&id, head + 8, sizeof(id));
+    mg_file_close(f);
+    return id;
+}
+
+char *mg_aot_facts_path(const char *aot, u64 id) { return mg_sprintf("%s/framework-%016llx.facts", aot, (unsigned long long)id); }
+
+static char *facts_named_path(const char *aot, const char *package) { return mg_sprintf("%s/%s.framework", aot, package); }
+
+/* The facts in the folder that no package names, taken away. */
+struct facts_named {
+    const char *aot;
+    char *names; /* "<id>\n" of each */
+};
+
+static MG_HOSTCB void facts_named_one(const char *name, bool is_dir, void *user)
+{
+    struct facts_named *f = (struct facts_named *)user;
+    char *path, *more, *text;
+    size_t n = 0;
+    if (is_dir || !ends_with(name, strlen(name), ".framework")) return;
+    path = mg_sprintf("%s/%s", f->aot, name);
+    text = (char *)mg_file_read_all(path, &n);
+    more = mg_sprintf("%s%.*s\n", f->names, (int)n, text ? text : "");
+    free(f->names);
+    f->names = more;
+    free(text);
+    free(path);
+}
+
+static MG_HOSTCB void facts_unnamed_one(const char *name, bool is_dir, void *user)
+{
+    const struct facts_named *f = (const struct facts_named *)user;
+    char id[17];
+    if (is_dir || strlen(name) != 10 + 16 + 6 || strncmp(name, "framework-", 10) || strcmp(name + 26, ".facts")) return;
+    snprintf(id, sizeof(id), "%.16s", name + 10);
+    if (!strstr(f->names, id)) {
+        char *path = mg_sprintf("%s/%s", f->aot, name);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
+static void facts_sweep(const char *aot)
+{
+    struct facts_named f;
+    f.aot = aot;
+    f.names = mg_strdup("");
+    mg_path_list(aot, facts_named_one, &f, NULL);
+    mg_path_list(aot, facts_unnamed_one, &f, NULL);
+    free(f.names);
+}
+
+bool mg_aot_facts_keep(const char *facts, const char *aot, const char *package)
+{
+    const u64 id = mg_aot_framework_of(facts);
+    char *to, *named, *text;
+    u8 *all, *there;
+    size_t n = 0, n_there = 0;
+    bool ok;
+    if (!id || !aot || !package || !(all = mg_file_read_all(facts, &n))) return false;
+    to = mg_aot_facts_path(aot, id);
+    named = facts_named_path(aot, package);
+    text = mg_sprintf("%016llx", (unsigned long long)id);
+    there = mg_file_read_all(to, &n_there);
+    ok = there && n_there == n && !memcmp(there, all, n);
+    if (!ok) {
+        /* (Under another name until they are whole: two apps' compiles may both leave them.) */
+        char *part = mg_sprintf("%s.%s", to, package);
+        ok = mg_path_mkdirs(aot) && mg_file_write_all(part, all, n) && mg_path_rename(part, to, NULL);
+        if (!ok) mg_path_remove(part, NULL);
+        free(part);
+    }
+    ok = ok && mg_file_write_all(named, text, strlen(text));
+    if (ok) facts_sweep(aot);
+    free(there);
+    free(all);
+    free(text);
+    free(named);
+    free(to);
+    return ok;
+}
+
+void mg_aot_facts_drop(const char *aot, const char *package)
+{
+    char *named;
+    if (!aot || !package) return;
+    named = facts_named_path(aot, package);
+    if (mg_path_remove(named, NULL)) facts_sweep(aot);
+    free(named);
 }
 
 u32 mg_aot_cutoffs_read(const char *path)
