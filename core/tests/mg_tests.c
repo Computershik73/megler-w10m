@@ -7956,6 +7956,12 @@ static void test_free_stretches(void)
         say("addresses by kind: images %u MB, views %u MB, private %u MB committed and %u reserved; threads the core started %u",
             (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, (unsigned)mg_thread_live_count());
         CHECK(k.images_mb > 0 && k.private_mb >= 3 && k.nsizes > 0);
+        /* (This thread's own stack is one of the size the program's header gives, where the host is Windows.) */
+        say("  stacks of the program's %u KB that the core did not make: %u, %u KB used of them all, %u KB of the deepest", (unsigned)k.program_stack_kb,
+            (unsigned)k.program_stacks, (unsigned)k.program_stacks_committed_kb, (unsigned)k.program_stacks_most_kb);
+        if (MG_HOST_WINDOWS)
+            CHECK(k.program_stack_kb >= 64 && k.program_stacks >= 1 && k.program_stacks_most_kb > 0 && k.program_stacks_most_kb < k.program_stack_kb &&
+                  k.program_stacks_committed_kb >= k.program_stacks_most_kb);
         /* (A 3 MB allocation is among the four sizes holding the most only where little else is; it is said, not checked.) */
         if (!seen) say("  (the 3 MB allocation is not among the four sizes that hold the most here)");
         else CHECK(named);

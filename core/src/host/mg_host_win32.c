@@ -8904,6 +8904,17 @@ static void census_owner(census_size *s, const char *whose)
  */
 static const char k_combined[] = "write-combined (a graphics driver's)";
 
+/* The stack a thread gets that asks for none: what the header of the program itself reserves (link's /STACK), 0 if it cannot be read. */
+static SIZE_T program_stack_size(void)
+{
+    const u8 *image = (const u8 *)GetModuleHandleW(NULL);
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)image;
+    const IMAGE_NT_HEADERS *nt;
+    if (!image || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (const IMAGE_NT_HEADERS *)(image + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfStackReserve : 0;
+}
+
 bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
 {
     MEMORY_BASIC_INFORMATION info;
@@ -8911,6 +8922,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0, current_reserved = 0, others_1mb_reserved = 0;
     void *base = NULL;
     bool guarded = false, combined = false;
+    const SIZE_T program_stack = program_stack_size();
     /* The private allocations by size (64 KB steps), how many of each, and whose. */
     census_size seen[96];
     int nseen = 0, i, j, o;
@@ -8928,6 +8940,13 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
+            /* (One the core made is committed whole or, Java's, of another size: with a part still reserved it is not the core's.) */
+            if (guarded && current_reserved && current == (u64)program_stack) {
+                const u32 committed_kb = (u32)((current - current_reserved) >> 10);
+                k->program_stacks++;
+                k->program_stacks_committed_kb += committed_kb;
+                if (committed_kb > k->program_stacks_most_kb) k->program_stacks_most_kb = committed_kb;
+            }
             /* (Write-combined or uncached, and no owner the core knows: memory a graphics driver maps for the processor, k_combined.) */
             if (!owner && combined) owner = k_combined;
             /* (One of exactly 1 MB that no one has: the segment heap's segments, where it is the process's heap.) */
@@ -8969,6 +8988,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     k->private_mb = (u32)(priv >> 20);
     k->private_reserved_mb = (u32)(priv_reserved >> 20);
     k->others_1mb_reserved_mb = (u32)(others_1mb_reserved >> 20);
+    k->program_stack_kb = (u32)(program_stack >> 10);
     /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL, said as "others"). */
     for (j = 0; j < 4 && nseen; j++) {
         int best = -1;

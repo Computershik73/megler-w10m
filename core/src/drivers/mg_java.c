@@ -3107,10 +3107,14 @@ static void meter_census(const addr_reading *addr_cached)
         mg_host_address_kinds k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
-        char sizes[700], chunks[100];
+        char sizes[700], chunks[100], system[160];
         int i, o;
         if (mg_host_address_census(&k, address_whose)) {
-            sizes[0] = 0;
+            sizes[0] = system[0] = 0;
+            /* (And the threads that are not the core's, on stacks of the size the program's header gives: mg_host.h.) */
+            if (k.program_stacks)
+                snprintf(system, sizeof(system), ", others' stacks of the program's %u KB %u (%u KB used of them all, %u KB of the deepest)",
+                         (unsigned)k.program_stack_kb, (unsigned)k.program_stacks, (unsigned)k.program_stacks_committed_kb, (unsigned)k.program_stacks_most_kb);
             /* Each size with whose its allocations are: "599 of 1024 KB (the Java heap's arenas 420, thread stacks 170, others 9)". */
             for (i = 0; i < k.nsizes; i++) {
                 size_t used = strlen(sizes);
@@ -3136,13 +3140,13 @@ static void meter_census(const addr_reading *addr_cached)
                 snprintf(chunks, sizeof(chunks), ", in %u chunks of 1 MB of its own (%u in free stretches smaller than the largest)",
                          (unsigned)s.meta_chunks, (unsigned)s.meta_chunks_fitted);
             mg_info("java: addresses by kind: the program and its DLLs %u MB, views of files and shared memory %u MB, private memory %u MB "
-                    "committed and %u reserved, the most of it in allocations of %s; threads the core started %u, the runtime's %u (%u of "
+                    "committed and %u reserved, the most of it in allocations of %s; threads the core started %u%s, the runtime's %u (%u of "
                     "them attached by native code), their frame stacks %u MB and their host stacks %u MB (the deepest used %u KB); the "
                     "runtime's tables and classes %u MB (classes %u, methods %u, fields %u, vtables %u, the DEX files' tables %u (their caches %u), names %u, those of "
                     "files not viewed yet %u%s); "
                     "the graphics processor's memory %u MB of %u",
                     (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, sizes[0] ? sizes : "none",
-                    (unsigned)mg_thread_live_count(), (unsigned)threads, (unsigned)attached, (unsigned)(frames >> 20), (unsigned)(c_reserved >> 20),
+                    (unsigned)mg_thread_live_count(), system, (unsigned)threads, (unsigned)attached, (unsigned)(frames >> 20), (unsigned)(c_reserved >> 20),
                     (unsigned)(c_peak >> 10), (unsigned)(s.meta_bytes >> 20), (unsigned)(s.meta_classes >> 20), (unsigned)(s.meta_methods >> 20),
                     (unsigned)(s.meta_fields >> 20), (unsigned)(s.meta_vtables >> 20), (unsigned)(s.meta_dex >> 20), (unsigned)(s.meta_dex_caches >> 20), (unsigned)(s.meta_names >> 20),
                     (unsigned)(s.meta_pools >> 20), chunks, (unsigned)gpu_used, (unsigned)gpu_budget);

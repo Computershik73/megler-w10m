@@ -1605,6 +1605,13 @@ typedef struct mg_host_address_kinds {
      * never gives back; what is freed in them is decommitted and stays its own (mg_libc_mem.c, no_room).
      */
     u32 others_1mb, others_1mb_reserved_mb;
+    /*
+     * The stacks of the size the program's header gives a thread that asks for none (1 MB), grown a page at a time, that no
+     * owner has: the threads the core did not make -- Windows' own pools', the graphics driver's, XAML's. How many, the
+     * kilobytes committed of all of them and of the one that went deepest: what a smaller size in the header would spare, and
+     * whether it would do. 0 on other hosts.
+     */
+    u32 program_stacks, program_stack_kb, program_stacks_committed_kb, program_stacks_most_kb;
     int nsizes;
     struct {
         u32 kb, count;
