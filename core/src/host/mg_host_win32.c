@@ -4811,14 +4811,58 @@ static u64 filetime_to_unix_ns(FILETIME ft)
     return (t - 116444736000000000ull) * 100ull;
 }
 
+/*
+ * How many nanoseconds a tick of the performance counter is: whole ones, and what is left of one in 2^64ths. Ticks times
+ * that are the same nanoseconds as by dividing (one less at times), with no 64-bit division, which a 32-bit ARM processor
+ * does by a function of the C runtime's, three to a call: an app asks the time all the while (ART's compiler twice for
+ * each method). The same for every thread that finds it out, and read through the pointer, so whole.
+ */
+typedef struct tick_scale {
+    u64 whole, fraction;
+} tick_scale;
+
+static const tick_scale *tick_ns(void)
+{
+    static tick_scale scale;
+    static tick_scale *volatile known;
+    if (!known) {
+        LARGE_INTEGER freq;
+        u64 rest, fraction = 0;
+        int i;
+        QueryPerformanceFrequency(&freq);
+        rest = 1000000000ull % (u64)freq.QuadPart;
+        for (i = 0; i < 64; i++) {
+            rest <<= 1;
+            fraction <<= 1;
+            if (rest >= (u64)freq.QuadPart) {
+                rest -= (u64)freq.QuadPart;
+                fraction |= 1;
+            }
+        }
+        scale.whole = 1000000000ull / (u64)freq.QuadPart;
+        scale.fraction = fraction;
+        InterlockedExchangePointer((PVOID volatile *)&known, &scale);
+    }
+    return known;
+}
+
+/* The upper 64 bits of a product of 64-bit numbers. */
+static u64 mul_upper(u64 a, u64 b)
+{
+#if defined(_M_X64) || defined(_M_ARM64)
+    return __umulh(a, b);
+#else
+    const u32 a0 = (u32)a, a1 = (u32)(a >> 32), b0 = (u32)b, b1 = (u32)(b >> 32);
+    const u64 low = (u64)a0 * b0, x = (u64)a0 * b1, y = (u64)a1 * b0;
+    return (u64)a1 * b1 + (x >> 32) + (y >> 32) + (((low >> 32) + (u32)x + (u32)y) >> 32);
+#endif
+}
+
 u64 mg_time_monotonic_ns(void)
 {
-    static LARGE_INTEGER freq;
     LARGE_INTEGER now;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
-    return (u64)(now.QuadPart / freq.QuadPart) * 1000000000ull +
-           (u64)(now.QuadPart % freq.QuadPart) * 1000000000ull / (u64)freq.QuadPart;
+    return mg_ticks_ns((u64)now.QuadPart);
 }
 
 u64 mg_time_ticks(void)
@@ -4830,9 +4874,8 @@ u64 mg_time_ticks(void)
 
 u64 mg_ticks_ns(u64 ticks)
 {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    return ticks / (u64)freq.QuadPart * 1000000000ull + ticks % (u64)freq.QuadPart * 1000000000ull / (u64)freq.QuadPart;
+    const tick_scale *ns = tick_ns();
+    return ticks * ns->whole + mul_upper(ticks, ns->fraction);
 }
 
 u64 mg_time_realtime_ns(void)
