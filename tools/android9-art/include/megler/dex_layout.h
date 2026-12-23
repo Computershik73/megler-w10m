@@ -5,7 +5,8 @@
  * back. Of an 8 MB file the model takes 1.5 to 2.5 s of a phone's fastest core and up to 230 MB, so the files of an app went
  * through it one by one, which was a third of the time an app with a profile took to compile. All it changes is known
  * beforehand: which strings, class data and code items come first, and with that the offsets that name them. This does just
- * that and gives the same file, byte for byte (tests: MeglerDexLayoutCheck in dex2oat, run over every DEX file at hand).
+ * that and gives the same file, byte for byte: with --megler-check-dex-layout dex2oat has DexLayout lay each file out as well,
+ * and fails at one that differs.
  *
  * What it does not do it says (Run() is false), and DexLayout itself lays that file out: compact DEX, a file with link data,
  * sections it does not know, encodings longer than they need to be in a catch handler list, an annotation that is nowhere.
