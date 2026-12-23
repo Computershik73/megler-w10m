@@ -1948,3 +1948,385 @@ bool HInliner::RunOptimizations(HGraph* callee_graph,
 }
 ''', 'replace'),
 ])
+
+# An app's DEX files go from the APK into the vdex by way of the layout its profile asks for: each is inflated, verified,
+# laid out, written, then opened from the vdex and verified again, and its table of classes made. That went file by file
+# on one core, and most of it was DexLayout's model of the file: 70 of the 280 s of Instagram 453's 23 files under qemu.
+# Now as many files at once as dex2oat has threads (OatWriter::MeglerWriteDexFiles; written in their order), and the
+# layout straight from the file's bytes (include/megler/dex_layout.h), with DexLayout for a file it does not do. With
+# --megler-check-dex-layout among dex2oat's arguments DexLayout lays every file out too, and dex2oat fails at one that
+# differs.
+# And a DEX file stays a DEX file. By a profile dex2oat made it CompactDex, with the data of all of an app's files in one
+# section written file after file, whatever --compact-dex-level said ("not more expensive than normal dexlayout", which it
+# is now): 5% less in the vdex (Instagram 453), 7% (Play Store 54), for a form native code that reads an app's DEX does
+# not know and the interpreter reads slower. Later Androids have dropped it. The compiled code is the same.
+patch('dex2oat/linker/oat_writer.h', [
+    ('setupcheck', '''class OatWriter {
+ public:
+''', '''extern bool g_megler_check_dex_layout;  // MEGLER: setupcheck -- --megler-check-dex-layout
+
+class OatWriter {
+ public:
+''', 'replace'),
+    ('setupthreads', '''  // To produce a valid oat file, the user must first add sources with any combination of
+''', '''  // MEGLER: setupthreads -- on how many threads the DEX files may be read, laid out, verified and opened, a file on one.
+  void MeglerSetThreads(size_t threads) {
+    megler_threads_ = threads;
+  }
+
+  // To produce a valid oat file, the user must first add sources with any combination of
+''', 'replace'),
+    ('setupmembers', '''  // Container of shared dex data.
+  std::unique_ptr<DexContainer> dex_container_;
+''', '''  // Container of shared dex data.
+  std::unique_ptr<DexContainer> dex_container_;
+
+  // MEGLER: setupmembers
+  struct MeglerDexFile;
+  bool MeglerReadDexFile(OatDexFile* oat_dex_file, MeglerDexFile* result) const;
+  bool MeglerWriteDexFiles(OutputStream* out, File* file);
+  size_t megler_threads_ = 1u;
+''', 'replace'),
+])
+patch('dex2oat/linker/oat_writer.cc', [
+    ('plaindex', '''  // If we have a profile, always use at least the default compact dex level. The reason behind
+  // this is that CompactDex conversion is not more expensive than normal dexlayout.
+  if (info != nullptr && compact_dex_level_ == CompactDexLevel::kCompactDexLevelNone) {
+    compact_dex_level_ = kDefaultCompactDexLevel;
+  }
+''', '''  // MEGLER: plaindex -- by a profile too a DEX file stays one unless CompactDex is asked for (--compact-dex-level).
+''', 'replace'),
+    ('setupincludes', '''#include "linker/output_stream.h"
+''', '''#include "linker/output_stream.h"
+#include "megler/dex_layout.h"  // MEGLER: setupincludes
+#include "megler/parallel.h"
+''', 'replace'),
+    ('setupwrite', '''    // Write dex files.
+    for (OatDexFile& oat_dex_file : oat_dex_files_) {
+      if (!WriteDexFile(out, file, &oat_dex_file, update_input_vdex)) {
+        return false;
+      }
+    }
+''', '''    // Write dex files.
+    // MEGLER: setupwrite
+    if (!update_input_vdex && compact_dex_level_ == CompactDexLevel::kCompactDexLevelNone &&
+        std::all_of(oat_dex_files_.begin(), oat_dex_files_.end(),
+                    [](const OatDexFile& oat_dex_file) { return oat_dex_file.source_.IsZipEntry(); })) {
+      if (!MeglerWriteDexFiles(out, file)) {
+        return false;
+      }
+    } else {
+      for (OatDexFile& oat_dex_file : oat_dex_files_) {
+        if (!WriteDexFile(out, file, &oat_dex_file, update_input_vdex)) {
+          return false;
+        }
+      }
+    }
+''', 'replace'),
+    ('setupread', '''bool OatWriter::WriteDexFile(OutputStream* out,
+                             File* file,
+                             OatDexFile* oat_dex_file,
+                             ZipEntry* dex_file) {
+''', '''// MEGLER: setupread
+bool g_megler_check_dex_layout = false;
+
+// A DEX file on its way from the APK to the vdex.
+struct OatWriter::MeglerDexFile {
+  std::unique_ptr<MemMap> as_it_is;         // out of the APK, where nothing is laid out
+  std::unique_ptr<const DexFile> dex_file;  // the same, opened and verified, for the layout
+  std::vector<uint8_t> laid_out;
+  std::unique_ptr<DexContainer> container;  // laid out by DexLayout
+  const uint8_t* data = nullptr;            // the one of them that is written
+  bool done = false;
+  bool ok = false;
+};
+
+// What WriteDexFile of a ZIP entry and LayoutAndWriteDexFile do before they write; on any thread.
+bool OatWriter::MeglerReadDexFile(OatDexFile* oat_dex_file, MeglerDexFile* result) const {
+  std::string error_msg;
+  const std::string location(oat_dex_file->GetLocation());
+  ZipEntry* zip_entry = oat_dex_file->source_.GetZipEntry();
+  std::unique_ptr<MemMap> mem_map(
+      zip_entry->ExtractToMemMap(location.c_str(), "classes.dex", &error_msg));
+  if (mem_map == nullptr) {
+    LOG(ERROR) << "Failed to extract dex file " << location << ": " << error_msg;
+    return false;
+  }
+  if (profile_compilation_info_ == nullptr) {
+    if (mem_map->Size() < oat_dex_file->dex_file_size_) {
+      LOG(ERROR) << "Extracted truncated dex file. Extracted size: " << mem_map->Size()
+                 << " file size from header: " << oat_dex_file->dex_file_size_
+                 << " File: " << location;
+      return false;
+    }
+    result->as_it_is = std::move(mem_map);
+    result->data = result->as_it_is->Begin();
+    return true;
+  }
+  const ArtDexFileLoader dex_file_loader;
+  result->dex_file = dex_file_loader.Open(location,
+                                          zip_entry->GetCrc32(),
+                                          std::move(mem_map),
+                                          /* verify */ !compiling_boot_image_,
+                                          /* verify_checksum */ true,
+                                          &error_msg);
+  if (result->dex_file == nullptr) {
+    LOG(ERROR) << "Failed to open dex file for layout: " << error_msg;
+    return false;
+  }
+  CHECK_EQ(oat_dex_file->dex_file_location_checksum_, result->dex_file->GetLocationChecksum());
+  DexLayoutSections sections;
+  megler::FastDexLayout layout(*result->dex_file, *profile_compilation_info_);
+  const bool fast = layout.Run(&result->laid_out, &sections);
+  const bool check = g_megler_check_dex_layout;
+  if (!fast) {
+    LOG(INFO) << "Megler: DexLayout lays out " << location << ", for " << layout.Why();
+  }
+  if (!fast || check) {
+    static std::mutex one_at_a_time;  // (its model of a file takes twenty times the file)
+    std::lock_guard<std::mutex> guard(one_at_a_time);
+    Options options;
+    options.compact_dex_level_ = compact_dex_level_;
+    options.update_checksum_ = true;
+    DexLayout dex_layout(options, profile_compilation_info_, /*file*/ nullptr, /*header*/ nullptr);
+    if (!dex_layout.ProcessDexFile(
+            location.c_str(), result->dex_file.get(), 0, &result->container, &error_msg)) {
+      LOG(WARNING) << "Failed to run dex layout, reason:" << error_msg;
+      // Since we failed to convert the dex, just copy the input dex.
+      result->data = result->dex_file->Begin();
+      return true;
+    }
+    DexContainer::Section* const section = result->container->GetMainSection();
+    if (fast) {
+      if (section->Size() < result->laid_out.size() ||
+          memcmp(section->Begin(), result->laid_out.data(), result->laid_out.size()) != 0 ||
+          memcmp(&sections, &dex_layout.GetSections(), sizeof(sections)) != 0) {
+        LOG(ERROR) << "Megler: " << location << " is not laid out as DexLayout does it";
+        return false;
+      }
+      LOG(INFO) << "Megler: " << location << " is laid out as DexLayout does it";
+      result->container.reset();
+    } else {
+      sections = dex_layout.GetSections();
+      result->data = section->Begin();
+    }
+  }
+  if (fast) {
+    result->data = result->laid_out.data();
+  }
+  // Dex layout can affect the size of the dex file, so we update here what we have set
+  // when adding the dex file as a source.
+  oat_dex_file->dex_file_size_ = AsUnalignedDexFileHeader(result->data)->file_size_;
+  oat_dex_file->dex_sections_layout_ = sections;
+  result->dex_file.reset();
+  return true;
+}
+
+bool OatWriter::MeglerWriteDexFiles(OutputStream* out, File* file) {
+  const size_t count = oat_dex_files_.size();
+  std::vector<MeglerDexFile> files(count);
+  std::mutex lock;
+  std::condition_variable changed;
+  size_t next = 0u, written = 0u;
+  bool failed = false;
+  const size_t wanted_threads = std::min(megler_threads_, count);
+  megler::Threads threads(wanted_threads < 2u ? 0u : wanted_threads, [&]() {
+    std::unique_lock<std::mutex> guard(lock);
+    for (;;) {
+      // (Not further ahead of the writing than this: a file that waits takes its size in memory.)
+      changed.wait(guard, [&]() { return failed || next == count || next <= written + wanted_threads; });
+      if (failed || next == count) {
+        return;
+      }
+      const size_t i = next++;
+      guard.unlock();
+      const bool ok = MeglerReadDexFile(&oat_dex_files_[i], &files[i]);
+      guard.lock();
+      files[i].ok = ok;
+      files[i].done = true;
+      changed.notify_all();
+    }
+  });
+  bool ok = true;
+  for (size_t i = 0; ok && i != count; ++i) {
+    OatDexFile* const oat_dex_file = &oat_dex_files_[i];
+    if (threads.Count() == 0u) {
+      ok = MeglerReadDexFile(oat_dex_file, &files[i]);
+    } else {
+      std::unique_lock<std::mutex> guard(lock);
+      changed.wait(guard, [&]() { return files[i].done; });
+      ok = files[i].ok;
+    }
+    if (ok) {
+      ok = SeekToDexFile(out, file, oat_dex_file);
+    }
+    if (ok && !out->WriteFully(files[i].data, oat_dex_file->dex_file_size_)) {
+      PLOG(ERROR) << "Failed to write dex file " << oat_dex_file->GetLocation()
+                  << " to " << out->GetLocation();
+      ok = false;
+    }
+    if (ok && !out->Flush()) {
+      PLOG(ERROR) << "Failed to flush stream after writing dex file."
+                  << " File: " << oat_dex_file->GetLocation();
+      ok = false;
+    }
+    files[i] = MeglerDexFile();
+    if (ok) {
+      // Update current size and account for the written data.
+      DCHECK_EQ(vdex_size_, oat_dex_file->dex_file_offset_);
+      vdex_size_ += oat_dex_file->dex_file_size_;
+      size_dex_file_ += oat_dex_file->dex_file_size_;
+    }
+    std::lock_guard<std::mutex> guard(lock);
+    written = i + 1u;
+    failed = !ok;
+    changed.notify_all();
+  }
+  return ok;
+}
+
+bool OatWriter::WriteDexFile(OutputStream* out,
+                             File* file,
+                             OatDexFile* oat_dex_file,
+                             ZipEntry* dex_file) {
+''', 'replace'),
+    ('setupapkopen', '''    std::vector<std::unique_ptr<const DexFile>> dex_files;
+    std::vector<std::unique_ptr<MemMap>> maps;
+    for (OatDexFile& oat_dex_file : oat_dex_files_) {
+      std::string error_msg;
+      MemMap* map = oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
+          oat_dex_file.dex_file_location_data_, "zipped dex", &error_msg);
+      if (map == nullptr) {
+        LOG(ERROR) << error_msg;
+        return false;
+      }
+      maps.emplace_back(map);
+      // Now, open the dex file.
+      const ArtDexFileLoader dex_file_loader;
+      dex_files.emplace_back(dex_file_loader.Open(map->Begin(),
+                                                  map->Size(),
+                                                  oat_dex_file.GetLocation(),
+                                                  oat_dex_file.dex_file_location_checksum_,
+                                                  /* oat_dex_file */ nullptr,
+                                                  verify,
+                                                  verify,
+                                                  &error_msg));
+      if (dex_files.back() == nullptr) {
+''', '''    // MEGLER: setupapkopen
+    std::vector<std::unique_ptr<const DexFile>> dex_files;
+    std::vector<std::unique_ptr<MemMap>> maps(oat_dex_files_.size());
+    std::vector<std::unique_ptr<const DexFile>> megler_opened(oat_dex_files_.size());
+    std::vector<std::string> megler_errors(oat_dex_files_.size());
+    megler::ParallelFor(oat_dex_files_.size(), megler_threads_, [&](size_t i) {
+      const OatDexFile& oat_dex_file = oat_dex_files_[i];
+      maps[i].reset(oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
+          oat_dex_file.dex_file_location_data_, "zipped dex", &megler_errors[i]));
+      if (maps[i] != nullptr) {
+        const ArtDexFileLoader dex_file_loader;
+        megler_opened[i] = dex_file_loader.Open(maps[i]->Begin(),
+                                                maps[i]->Size(),
+                                                oat_dex_file.GetLocation(),
+                                                oat_dex_file.dex_file_location_checksum_,
+                                                /* oat_dex_file */ nullptr,
+                                                verify,
+                                                verify,
+                                                &megler_errors[i]);
+      }
+    });
+    for (OatDexFile& oat_dex_file : oat_dex_files_) {
+      const std::string& error_msg = megler_errors[dex_files.size()];
+      if (maps[dex_files.size()] == nullptr) {
+        LOG(ERROR) << error_msg;
+        return false;
+      }
+      // Now, open the dex file.
+      dex_files.emplace_back(std::move(megler_opened[dex_files.size()]));
+      if (dex_files.back() == nullptr) {
+''', 'replace'),
+    ('setupopen', '''  const ArtDexFileLoader dex_file_loader;
+  std::vector<std::unique_ptr<const DexFile>> dex_files;
+  for (OatDexFile& oat_dex_file : oat_dex_files_) {
+    const uint8_t* raw_dex_file =
+        dex_files_map->Begin() + oat_dex_file.dex_file_offset_ - map_offset;
+
+    if (kIsDebugBuild) {
+''', '''  const ArtDexFileLoader dex_file_loader;
+  std::vector<std::unique_ptr<const DexFile>> dex_files;
+  // MEGLER: setupopen
+  std::vector<std::unique_ptr<const DexFile>> megler_opened(oat_dex_files_.size());
+  std::vector<std::string> megler_errors(oat_dex_files_.size());
+  megler::ParallelFor(oat_dex_files_.size(), megler_threads_, [&](size_t i) {
+    const OatDexFile& oat_dex_file = oat_dex_files_[i];
+    megler_opened[i] = dex_file_loader.Open(dex_files_map->Begin() + oat_dex_file.dex_file_offset_ - map_offset,
+                                            oat_dex_file.dex_file_size_,
+                                            oat_dex_file.GetLocation(),
+                                            oat_dex_file.dex_file_location_checksum_,
+                                            /* oat_dex_file */ nullptr,
+                                            verify,
+                                            verify,
+                                            &megler_errors[i]);
+  });
+  for (OatDexFile& oat_dex_file : oat_dex_files_) {
+    const uint8_t* raw_dex_file =
+        dex_files_map->Begin() + oat_dex_file.dex_file_offset_ - map_offset;
+
+    if (kIsDebugBuild) {
+''', 'replace'),
+    ('setuptakeopened', '''    // Now, open the dex file.
+    dex_files.emplace_back(dex_file_loader.Open(raw_dex_file,
+                                                oat_dex_file.dex_file_size_,
+                                                oat_dex_file.GetLocation(),
+                                                oat_dex_file.dex_file_location_checksum_,
+                                                /* oat_dex_file */ nullptr,
+                                                verify,
+                                                verify,
+                                                &error_msg));
+    if (dex_files.back() == nullptr) {
+''', '''    // MEGLER: setuptakeopened -- opened above
+    error_msg = megler_errors[dex_files.size()];
+    dex_files.emplace_back(std::move(megler_opened[dex_files.size()]));
+    if (dex_files.back() == nullptr) {
+''', 'replace'),
+    ('setuptables', '''  DCHECK_EQ(opened_dex_files.size(), oat_dex_files_.size());
+  for (size_t i = 0, size = opened_dex_files.size(); i != size; ++i) {
+    OatDexFile* oat_dex_file = &oat_dex_files_[i];
+    DCHECK_EQ(oat_dex_file->lookup_table_offset_, 0u);
+''', '''  DCHECK_EQ(opened_dex_files.size(), oat_dex_files_.size());
+  // MEGLER: setuptables
+  std::vector<std::unique_ptr<TypeLookupTable>> megler_tables(oat_dex_files_.size());
+  megler::ParallelFor(oat_dex_files_.size(), megler_threads_, [&](size_t i) {
+    const OatDexFile& oat_dex_file = oat_dex_files_[i];
+    if (oat_dex_file.create_type_lookup_table_ == CreateTypeLookupTable::kCreate &&
+        !oat_dex_file.class_offsets_.empty() &&
+        TypeLookupTable::RawDataLength(oat_dex_file.class_offsets_.size()) != 0u) {
+      megler_tables[i] = TypeLookupTable::Create(*opened_dex_files[i], /* storage */ nullptr);
+    }
+  });
+  for (size_t i = 0, size = opened_dex_files.size(); i != size; ++i) {
+    OatDexFile* oat_dex_file = &oat_dex_files_[i];
+    DCHECK_EQ(oat_dex_file->lookup_table_offset_, 0u);
+''', 'replace'),
+    ('setuptaketable', '''      std::unique_ptr<TypeLookupTable> type_lookup_table =
+          TypeLookupTable::Create(dex_file, /* storage */ nullptr);
+''', '''      std::unique_ptr<TypeLookupTable> type_lookup_table = std::move(megler_tables[i]);  // MEGLER: setuptaketable
+''', 'replace'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('setupcheckargument', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+''', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+  // MEGLER: setupcheckargument -- no option of the parser's.
+  char** const argv_end = std::remove_if(argv, argv + argc, [](const char* argument) {
+    const bool check = strcmp(argument, "--megler-check-dex-layout") == 0;
+    linker::g_megler_check_dex_layout |= check;
+    return check;
+  });
+  argc = argv_end - argv;
+
+''', 'replace'),
+    ('setupthreadcount', '''          do_oat_writer_layout ? profile_compilation_info_.get() : nullptr,
+          compact_dex_level_));
+''', '''          do_oat_writer_layout ? profile_compilation_info_.get() : nullptr,
+          compact_dex_level_));
+      oat_writers_.back()->MeglerSetThreads(thread_count_);  // MEGLER: setupthreadcount
+''', 'replace'),
+])

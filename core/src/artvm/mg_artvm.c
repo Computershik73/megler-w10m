@@ -2255,11 +2255,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
         argv[argc++] = (char *)"--swap-dex-size-threshold=0";
     }
     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard, Ark ReCode's
-       protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (By a profile dex2oat makes a DEX it
-       copies into the vdex -- one stored packed in the APK -- CompactDex all the same: OatWriter's constructor raises
-       "none" to its default level there.) An app that takes it (k_compact_dex_apps) has its DEX copied into the vdex as
-       CompactDex even where the APK stores it unpacked, which dex2oat would otherwise leave in the APK
-       (--copy-dex-files's default, OatWriter::WriteDexFiles). */
+       protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (So too by a profile, by which Android's
+       dex2oat makes it CompactDex whatever it is told: tools/android9-art/patch-art.py, "plaindex".) An app that takes
+       it (k_compact_dex_apps) has its DEX copied into the vdex as CompactDex even where the APK stores it unpacked, which
+       dex2oat would otherwise leave in the APK (--copy-dex-files's default, OatWriter::WriteDexFiles). */
     if (compact) {
         argv[argc++] = (char *)"--compact-dex-level=fast";
         argv[argc++] = (char *)"--copy-dex-files=always";
