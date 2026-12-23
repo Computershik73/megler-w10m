@@ -109,6 +109,7 @@ static const u16 g_abi_nr[][2] = {
     {267, 332},    /* readlinkat */
     {268, 333},    /* fchmodat */
     {269, 334},    /* faccessat */
+    {270, 335},    /* pselect6 */
     {271, 336},    /* ppoll */
     {275, 340},    /* splice */
     {280, 348},    /* utimensat */
@@ -355,6 +356,7 @@ static const u16 g_abi_nr[][2] = {
     {305, 332},    /* readlinkat */
     {306, 333},    /* fchmodat */
     {307, 334},    /* faccessat */
+    {308, 335},    /* pselect6 */
     {309, 336},    /* ppoll */
     {313, 340},    /* splice */
     {318, 345},    /* getcpu */
