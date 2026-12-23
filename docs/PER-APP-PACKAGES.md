@@ -315,10 +315,17 @@ Megler then kept a copy of each such APK beside the package's. Hence the shared
 folder. A package of 640 to 644 that let Megler's copy of an app in several
 APKs go, its splits unseen (TikTok Lite on a Lumia 650), has them copied back
 at the library's load, named by the report packed with the app
-(`app\app.apk.json`, `appPackage::reportedSplits`). Before Uninstall, the APK
-and splits are copied back into `LocalState\apks` (`Library::restore`), so that
-the library keeps the app. A picked APK that cannot run here, or that was not
-installed, is copied into the library, so that its page and Install stay.
+(`app\app.apk.json`, `appPackage::reportedSplits`). Uninstall leaves the APK
+and splits where they are, in the shared folder, and the library's entry reads
+them there (`Library::restore`: `LocalState\apks\<id>.at` says
+`shared=apks\<identity>\<token>`), so that the library keeps the app and its
+next package is made with that folder as it is; removed from the library, the
+folder goes at a later listing (below, "Which APK folders stay"). Up to
+0.1.0.971 they were copied back into `LocalState\apks`, and copied out again
+by the next install. (An APK in the package itself, made before 645, still is
+copied back: it goes with the package.) A picked APK that cannot run here, or
+that was not installed, is copied into the library, so that its page and
+Install stay.
 
 **Settings** (`shell/Settings.h`, `ui/SettingsScreen.cpp`). Render size,
 language and region, and location are kept in the shared folder, where every
@@ -656,11 +663,12 @@ Flags (`LocalState\flags`) are each package's own: `tools/phone-flags.py --app
 
 **The Google APKs Megler brings** (`shell/BundledApks.cpp`). Megler's package
 carries Google Play services, Google Play Store, Google Services Framework and
-microG's Google Play services in its `bitgapps` folder, and Megler copies them:
-into the library (`LocalState\apks\bitgapps-*.apk`), from there into an app's
-folder of the shared folder (`apks\<identity>\<token>\app.apk`), and into
-`<shared>\services` (`gsf`, `microg`, and Google Play services' copy for each
-install of it, `registerServiceApk`). The apps run from those copies, and a byte
+microG's Google Play services in its `bitgapps` folder, and Android's own
+Settings in `platform-apps`. The library lists them where they are (below), and
+Megler copies them for the apps, which cannot read its package's folder: into an
+app's folder of the shared folder (`apks\<identity>\<token>\app.apk`), and into
+`<shared>\services` (`gsf`, `microg`, and Google Play services' for each install
+of it, `registerServiceApk`). The apps run from those copies, and a byte
 wrong in one stays wrong. On a Lumia 650, Google Play Store hashed its own APK
 as `8xSmBxCuqpRxccCNeBfkQfAGRjU` (SHA-1, as it prints it) where the package's
 `Phonesky.apk` is `DMRUOLPpLf0DK7_5xdCCavX_PrE`, so it refused every patch of
@@ -675,8 +683,24 @@ with a bit wrong in a DEX file (0.1.0.625 and 632).
   (`FILE_FLAG_NO_BUFFERING`, past Windows's cache, which just after a copy
   still has the pages it wrote), a chunk that differs written again
   (`files::copyWhole`, `files::mend`). An app's APK, and the services' copy of
-  Google Play services, are copied from the package's own APK, not from the
-  library's, where the library's is a copy of one (`bundledApks::originalOf`).
+  Google Play services, are copied from the package's own APK, not from another
+  copy of it (`bundledApks::originalOf`).
+- The library has no copy of them since 0.1.0.972 (`bundledApks::settleLibrary`,
+  at each start before the window is shown, by names, sizes and the last 64 KB
+  of two files): `LocalState\apks\bitgapps-PrebuiltGmsCore.apk.at` says
+  `package=bitgapps\PrebuiltGmsCore.apk`, a path in Megler's own install folder
+  that the next version's has too, and the entry, its report and icon cached
+  beside it, is that APK (`ApkEntry::at`). Google Play services and Google Play
+  Store are offered so once (`apks\bitgapps.added`), Android's Settings when
+  they are to be installed (`ui/AndroidSettings.cpp`), and what was removed is
+  listed again when Google Play is wanted (`Library::addFromPackage`). A copy
+  an earlier Megler made there is let go of: 355 MB of the phone's. One whose
+  app's package Windows took away is the package's again. An installed app's
+  entry is the installed package's APK, as any other's, and Megler's package's
+  again once it is uninstalled. Until then a first start copied both into the
+  library before either could be installed -- on an HP Elite x3 23.3 s with the
+  services' copies, all four waited for by 0.1.0.967 -- to copy them on from
+  there.
 - The services' copy of a Google Play services that is installed as an app of its
   own is no copy since 0.1.0.972: it is a second name (a hard link,
   `files::link`) of the APK its own package reads in `<shared>\apks`, and its
@@ -690,34 +714,29 @@ with a bit wrong in a DEX file (0.1.0.625 and 632).
   as before, and the log says so once (`files: Windows makes no second name (hard
   link) of ...`).
 - Megler's own copies -- Google Services Framework and microG's Google Play
-  services into `<shared>\services`, Google Play services and Google Play Store
-  offered in the library once (`bitgapps-*.apk`, `apks\bitgapps.added`), a
-  library copy that is not the package's made again, one whose app's package
-  Windows took away put back -- are decided at the start by names, sizes and
-  the last 64 KB of two files (`bundledApks::plan`), and made once the window
-  is shown, on a thread of their own at background priority
-  (`Library::afterStart`, `bundledApks::start`): each said in the log before it
-  begins (`bundled apks: copying ...`, written out at once), every 10 s while it
-  goes, and with its times after (to copy, to put on the disk, to compare);
-  refused where the disk lacks the room; each library entry listed and read as
-  its copy is made, the Library showing a card while they go, and Google Play's
-  installs at the first start waiting each for its own APK's copy
-  (`bundledApks::copying(id)`; for all of them before, 11 s more on an HP Elite
-  x3 before the first began). A copy of 8 MB or more is made
-  past Windows's cache, and compared with its source as the disk holds both,
-  so that hundreds of megabytes do not push out of a phone's memory what
-  everything else had in it. They were made in `Library::load` before, on the
+  services into `<shared>\services` -- are decided at the start by names and
+  sizes (`bundledApks::plan`), and made once the window is shown, on a thread
+  of their own at background priority (`Library::afterStart`,
+  `bundledApks::start`): each said in the log before it begins (`bundled apks:
+  copying ...`, written out at once), every 10 s while it goes, and with its
+  times after (to copy, to put on the disk, to compare); refused where the disk
+  lacks the room; the Library shows a card while they go, and no install waits
+  for them. A copy of 8 MB or more is made past Windows's cache, and compared
+  with its source as the disk holds both, so that hundreds of megabytes do not
+  push out of a phone's memory what everything else had in it. They (and the
+  library's of the time) were made in `Library::load` before, on the
   UI thread, before the window was shown: a Lumia 630 (512 MB, Windows 10
   Mobile 15063) with Megler 0.1.0.671 showed the splash screen for a few
   seconds and closed at every start -- Windows ends an app whose window it has
   not been shown in time, and tells it nothing -- each log ending a second in
   with the phone's folders, which another thread had looked up, and each start
   beginning the copies again. Google Play services' own package registers its
-  APK for the other apps (a copy of it into `<shared>\services`) likewise after
-  its window is shown, and outside the library's lock.
+  APK for the other apps (`<shared>\services`) likewise after its window is
+  shown, and outside the library's lock.
 - Once for each build of Megler (`LocalState\bundled-apks-checked.txt`), a
   thread of its own at background priority compares every APK Megler keeps
-  (the library's, each folder of `<shared>\apks`, `<shared>\services`) that is
+  (the library's, each folder of `<shared>\apks`, `<shared>\services`; a file
+  of two names once) that is
   a copy of one of the package's -- of its size, and with its last 64 KB, the
   ZIP's central directory, differing in 64 bytes at most (another APK's differs
   in thousands) -- with that one, and mends it where it differs. The log says

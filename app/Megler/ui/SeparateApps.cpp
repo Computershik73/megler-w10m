@@ -247,7 +247,7 @@ bool sameApk(const ApkEntry& entry, const std::wstring& apk) {
  * An installed package whose folder of the shared folder is known for sure (appPackage::settleSharedApks: the one folder whose
  * made.txt names its full name), installed by another than Megler -- Windows's own installer (Open the Package), a file
  * manager, Windows after Megler had given up on it -- taken as Megler's own install is (run): the library's entry of its app
- * reads that APK (Library::adopt), so that Update All makes the next package from it, Uninstall copies it back first, and
+ * reads that APK (Library::adopt), so that Update All makes the next package from it, Uninstall leaves it to the library, and
  * Google Play services' is registered for the apps (registerInstalledServices, after this); and the package made that waited
  * for Windows's installer, which settleSharedApks removed, is no longer offered on the app's page. An entry that is Megler's
  * copy of another APK (one picked since, to be installed) is left as it is, and none is made where the library has none (the
@@ -826,12 +826,13 @@ void run(Job& job, int number, int total) {
             setStep(job.package, t("separate.notInstalled"));
             return;
         }
-        // An app whose APK is the installed package's: copied back first, so that the library keeps it -- as the library has
-        // it now: one removed from the library meanwhile (an app's uninstall removes it at once, AppShell::uninstallApp) is
-        // not, and was then never uninstalled, restore having no entry to copy into.
+        // An app whose APK is the installed package's: the library's own first, so that it keeps the app (Library::restore: the
+        // APK stays where it is, in the shared folder) -- as the library has it now: one removed from the library meanwhile
+        // (an app's uninstall removes it at once, AppShell::uninstallApp) is not, and was then never uninstalled, restore
+        // having no entry to put it into.
         const std::optional<ApkEntry> now = job.id.empty() ? std::optional<ApkEntry>() : Library::instance().find(job.id);
         if (now && !now->installedPackage.empty()) {
-            setStep(job.package, stepOf(t("separate.copyingBack")));
+            if (!appPackage::inSharedApks(now->path)) setStep(job.package, stepOf(t("separate.copyingBack")));
             const std::string error = Library::instance().restore(now->id);
             if (!error.empty()) {
                 setStep(job.package, t("separate.notUninstalled", {{"why", error}}));

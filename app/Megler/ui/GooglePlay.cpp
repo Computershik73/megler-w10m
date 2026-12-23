@@ -4,7 +4,6 @@
 
 #include "library/Library.h"
 #include "shell/AppPackage.h"
-#include "shell/BundledApks.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
@@ -26,17 +25,16 @@ constexpr const char* storePackage = "com.android.vending";
 
 struct Bundled {
     const char* package;
-    const wchar_t* file;      // in the package's bitgapps folder, and the library's copy is bitgapps-<file>
+    const wchar_t* file;      // in the package's bitgapps folder, and the library's entry of it is bitgapps-<file>
     ULONGLONG installAsked;   // when an install of it was last asked for (GetTickCount64), 0 never
-    ULONGLONG restoreAsked;   // when its copy was last put back in the library
+    ULONGLONG restoreAsked;   // when it was last put back in the library
 };
 Bundled gBundled[] = {{gmsPackage, L"PrebuiltGmsCore.apk", 0, 0}, {storePackage, L"Phonesky.apk", 0, 0}};
 
-/// A failed install, or a copy that could not be made, is tried again after this long.
+/// A failed install, or an entry that could not be put back, is tried again after this long.
 constexpr ULONGLONG retryMs = 60000;
 
 bool gAsking = false;   // the question is up
-bool gCopying = false;  // a copy of the bundle's is being put in the library
 
 std::wstring bundleFile(const wchar_t* name) { return platform::installDirectory() + L"\\bitgapps\\" + name; }
 
@@ -94,29 +92,15 @@ void ask(AppShell& shell) {
     });
 }
 
-/// The bundle's copy put in the library again, on a worker thread: it had gone from there (removed, or lost to an update).
-void restore(AppShell& shell, Bundled& b) {
-    if (gCopying || bundledApks::copying() || !files::exists(bundleFile(b.file))) return;
+/// The package's put in the library again, which had it no more: removed, or lost to an update.
+void restore(Bundled& b) {
+    if (!files::exists(bundleFile(b.file))) return;
     const ULONGLONG now = GetTickCount64();
     if (b.restoreAsked && now - b.restoreAsked < retryMs) return;
     b.restoreAsked = now;
-    gCopying = true;
     const std::string id = "bitgapps-" + narrow(b.file);
-    const std::wstring source = bundleFile(b.file), target = Library::instance().directory() + L"\\" + widen(id);
-    auto copied = std::make_shared<bool>(false);
-    shell.runInBackground(
-        [source, target, copied, what = std::string(strcmp(b.package, gmsPackage) ? "Google Play Store" : "Google Play services")] {
-            *copied = bundledApks::copy(source, target, what);
-        },
-        [id, copied] {
-            gCopying = false;
-            if (!*copied) {
-                shellLog::write("google play: " + id + " could not be put back in the library from Megler's package");
-                return;
-            }
-            shellLog::write("google play: " + id + " was not in the library: put back from Megler's package");
-            Library::instance().added(id);
-        });
+    shellLog::write("google play: " + id + " was not in the library: " +
+                    (Library::instance().addFromPackage(id) ? "listed again from Megler's package" : "it could not be listed from Megler's package"));
 }
 
 /// Once Google Play is wanted: what of it is not installed, installed (Google Play services first), when Windows has listed
@@ -124,19 +108,16 @@ void restore(AppShell& shell, Bundled& b) {
 void ensureInstalled(AppShell& shell) {
     const bool listed = separateApps::list() == separateApps::List::ready && separateApps::listProblem().empty();
     if ((installed(gmsPackage) && installed(storePackage)) || !listed) return;
-    if (!separateApps::working().empty() || gCopying) return;
+    if (!separateApps::working().empty()) return;
     // Nor once the question where Megler's apps are kept (separateApps::requirePlace, which this install asks first where
     // Windows has more than one package volume) was put off: asked every minute, it would come back every minute. An
     // install by hand, or Settings' Apps' Storage, answers it, and this goes on.
     if (separateApps::placePutOff()) return;
     for (Bundled& b : gBundled) {
         if (installed(b.package)) continue;
-        // (Not while the library's copy of its APK is being made after the start, or is to be: that is its entry to be. The
-        // others' are not waited for: on an HP Elite x3 Google Play services' was there 11 s before the last of them.)
-        if (bundledApks::copying("bitgapps-" + narrow(b.file))) return;
         const auto entry = entryOf(b.package);
         if (!entry) {
-            restore(shell, b);
+            restore(b);
             return;
         }
         if (!entry->analysed || !entry->report.ready()) return;

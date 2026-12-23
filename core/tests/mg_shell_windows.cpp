@@ -15,10 +15,15 @@
 //     thread's line, and what was said meanwhile follows it in the file;
 //   - the start's steps and its watch (shell/Startup.h): a step said at once, the watch's lines while the window is not
 //     shown, and none after it is;
-//   - bundledApks::plan on a library and a shared folder in each state a phone's can be in (a first start's, all copied,
-//     the stamp missing, a copy that is not the package's, microG's of another size, an installed app whose package
-//     is gone), and bundledApks::start's copies made on their thread, each said in the log before it begins and after,
-//     then the once-a-build check, which leaves out the copies just made;
+//   - bundledApks::plan on a shared folder in each state a phone's can be in (a first start's, all copied, microG's of another
+//     size), and bundledApks::start's copies made on their thread, each said in the log before it begins and after, then the
+//     once-a-build check, which leaves out the copies just made; bundledApks::settleLibrary, the library's entries of the
+//     package's APKs, nothing copied: a first start's, one the user removed, an earlier Megler's own copies -- whole, never
+//     finished, another build's --, an installed app whose package is gone, a package that brings none;
+//   - the library itself (library/Library.cpp) on the APKs' ways through it: an app's copy, installed (adopt: its APK in the
+//     shared folder is the entry's, the copy goes), uninstalled (restore: the entry reads that same APK on, nothing copied),
+//     removed, its folder gone, each as the next start lists it (load); Megler's package's own apps likewise, and put back
+//     (addFromPackage); one whose APK is in its package (before 645) copied back, as it goes with it;
 //   - which folders of the shared folder's apks an installed package reads and which go (shell/SharedApks.h): a package
 //     installed by Windows's own installer (Open the Package) or by Windows after Megler gave up on it, one waiting for
 //     Windows's installer, Megler's own installs, Update All, Google Play services from Megler's newer APK, packages made
@@ -134,16 +139,8 @@ namespace {
 std::wstring gLocal, gInstall, gShared;
 } // namespace
 
-// What the copies' code asks of the rest of the shell: the folders, the tests' own; no app's own package; no report of an
-// APK (the core is not in this program), and what a report says of a permission as library/Library.cpp says it.
-ApkReport ApkReport::parse(const std::string&) { return ApkReport(); }
-bool ApkReport::asks(const std::string& permission) const {
-    if (!permissionsKnown) return true;
-    for (size_t i = 0; i < permissions.size(); ++i)
-        if (permissions[i] == permission) return i >= permissionMaxSdk.size() || permissionMaxSdk[i] == 0 || permissionMaxSdk[i] >= 34;
-    return false;
-}
-
+// What the copies' code and the library ask of the rest of the shell: the folders, the tests' own; no app's own package; and of
+// an installed package's own folder (packages made before 645 had the APK in it) one of the tests', <install>\installed\<name>.
 namespace platform {
 const std::wstring& localStateDirectory() { return gLocal; }
 const std::wstring& installDirectory() { return gInstall; }
@@ -157,12 +154,61 @@ const SingleApp& single() {
     static const SingleApp none;
     return none;
 }
+std::wstring installedApk(const std::string& fullName) { return gInstall + L"\\installed\\" + widen(fullName) + L"\\app\\app.apk"; }
+bool canRead(const std::wstring& apk) { return files::exists(apk); }
+std::vector<std::wstring> reportedSplits(const std::wstring&) { return {}; }
+bool inSharedApks(const std::wstring& path) {
+    const std::wstring apks = gShared + L"\\apks\\";
+    return !gShared.empty() && path.size() > apks.size() && _wcsnicmp(path.c_str(), apks.c_str(), apks.size()) == 0;
+}
+bool gmsName(const std::string& package) { return package == "com.google.android.gms"; }
+bool registerServiceApk(const ApkEntry&, const std::string&, bool) { return true; }
 } // namespace appPackage
 
 } // namespace megler::app
 
+// The core is not in this program. An APK's report, for the tests: a file that begins "APK <package> <version code>" is that
+// app's, any other none; its icon, the package's name. How often one was read, for what is not to be read again.
+namespace {
+std::atomic<int> gReportsMade{0};
+/// The first line's words of the file at `path` (UTF-8).
+std::vector<std::string> apkWords(const char* path) {
+    std::vector<std::string> words;
+    char line[256] = {};
+    FILE* f = _wfsopen(megler::app::widen(path).c_str(), L"rb", _SH_DENYNO);
+    if (!f) return words;
+    const size_t n = fread(line, 1, sizeof(line) - 1, f);
+    fclose(f);
+    std::string text(line, n);
+    text = text.substr(0, text.find('\n'));
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find(' ', at);
+        if (end == std::string::npos) end = text.size();
+        words.push_back(text.substr(at, end - at));
+        at = end + 1;
+    }
+    if (words.size() != 3 || words[0] != "APK") words.clear();
+    return words;
+}
+} // namespace
 extern "C" char* megler_apk_report(const char*) { return nullptr; }
-extern "C" void megler_free(void*) {}
+extern "C" char* megler_apk_report_splits(const char* path, const char*) {
+    const std::vector<std::string> words = apkWords(path);
+    gReportsMade++;
+    if (words.empty()) return nullptr;
+    return _strdup(("{\"ok\":true,\"package\":\"" + words[1] + "\",\"label\":\"" + words[1] + "\",\"versionCode\":" + words[2] +
+                    ",\"runnable\":true,\"supported\":true,\"engine\":\"java\"}").c_str());
+}
+extern "C" bool megler_apk_icon_splits(const char* path, const char*, uint8_t** data, size_t* size) {
+    const std::vector<std::string> words = apkWords(path);
+    if (words.empty()) return false;
+    *data = reinterpret_cast<uint8_t*>(_strdup(words[1].c_str()));
+    *size = words[1].size();
+    return *data != nullptr;
+}
+extern "C" const char* megler_version(void) { return "tests"; }
+extern "C" unsigned megler_appx_capabilities(const char* const*, int, bool) { return 0; }
+extern "C" void megler_free(void* p) { free(p); }
 
 // The core's side of the picker (player/PickerHost.cpp answers it): each answer kept for the tests, from whatever thread.
 namespace {
@@ -1160,79 +1206,89 @@ void testFreeSpace(const std::wstring& root) {
     files::removeTree(local);
 }
 
-using Kind = bundledApks::Task::Kind;
-
 std::string describe(const std::vector<bundledApks::Task>& tasks) {
     std::string text;
-    for (const auto& t : tasks) {
-        const char* kind = t.kind == Kind::service ? "service" : t.kind == Kind::offer ? "offer" : t.kind == Kind::again ? "again" : "recover";
-        text += (text.empty() ? "" : ", ") + std::string(kind) + " " + (t.id.empty() ? narrow(t.target.substr(t.target.find_last_of(L'\\') + 1)) : t.id);
-    }
+    for (const auto& t : tasks) text += (text.empty() ? "" : ", ") + narrow(t.target.substr(t.target.find_last_of(L'\\') + 1));
     return text.empty() ? "none" : text;
+}
+
+/// What is in `folder`, by name, the files of `but` left out: "a, b".
+std::string listing(const std::wstring& folder, const std::vector<std::wstring>& but = {}) {
+    std::vector<std::wstring> names = files::list(folder, L"*");
+    for (const auto& name : files::listFolders(folder, L"*")) names.push_back(name + L"\\");
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (const auto& name : names)
+        if (std::find(but.begin(), but.end(), name) == but.end()) text += (text.empty() ? "" : ", ") + narrow(name);
+    return text.empty() ? "none" : text;
+}
+
+std::string textOf(const std::wstring& path) {
+    std::string text;
+    files::read(path, text);
+    return text;
+}
+
+/// An APK of the tests' own at `path` (megler_apk_report_splits, above): its first line says whose, the rest is `n` bytes of `seed`.
+bool makeApk(const std::wstring& path, const std::string& package, int version, uint64_t n, uint32_t seed) {
+    if (!makeFile(path, n, seed)) return false;
+    std::string data = textOf(path);
+    const std::string head = "APK " + package + " " + std::to_string(version) + "\n";
+    return data.size() >= head.size() && files::write(path, head + data.substr(head.size()));
 }
 
 void testBundled() {
     printf("bundled apks\n");
     const std::wstring bitgapps = gInstall + L"\\bitgapps", library = gLocal + L"\\apks";
     files::makeDirectories(bitgapps);
+    files::makeDirectories(gInstall + L"\\platform-apps");
     files::makeDirectories(library);
     files::makeDirectories(gShared);
     const struct {
-        const wchar_t* name;
+        const wchar_t* file;
+        const char* package;
         uint64_t size;
-    } apks[] = {{L"GoogleServicesFramework.apk", 200 * 1024 + 3},
-                {L"PrebuiltGmsCore.apk", files::unbufferedFrom + 2 * 1024 * 1024 + 4567},
-                {L"Phonesky.apk", 3 * 1024 * 1024 + 89},
-                {L"MicroGGmsCore.apk", files::unbufferedFrom + 123}};
+    } apks[] = {{L"bitgapps\\GoogleServicesFramework.apk", "com.google.android.gsf", 200 * 1024 + 3},
+                {L"bitgapps\\PrebuiltGmsCore.apk", "com.google.android.gms", files::unbufferedFrom + 2 * 1024 * 1024 + 4567},
+                {L"bitgapps\\Phonesky.apk", "com.android.vending", 3 * 1024 * 1024 + 89},
+                {L"bitgapps\\MicroGGmsCore.apk", "com.google.android.gms", files::unbufferedFrom + 123},
+                {L"platform-apps\\AndroidSettings.apk", "com.android.settings", 700 * 1024 + 11}};
     bool made = true;
     uint32_t seed = 10;
-    for (const auto& apk : apks) made = makeFile(bitgapps + L"\\" + apk.name, apk.size, seed++) && made;
-    check(made, "the package's four Google APKs made");
-    const auto never = [](const std::string&) { return false; };
+    for (const auto& apk : apks) made = makeApk(gInstall + L"\\" + apk.file, apk.package, 1, apk.size, seed++) && made;
+    check(made, "the package's four Google APKs and Android's Settings made");
 
-    // A first start: everything to copy, Google Services Framework first and microG's last.
-    std::vector<bundledApks::Task> tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "service GoogleServicesFramework.apk, offer bitgapps-PrebuiltGmsCore.apk, offer bitgapps-Phonesky.apk, service GmsCore.apk",
-          "plan at a first start: " + describe(tasks));
-    check(!files::exists(library + L"\\bitgapps.added"), "plan at a first start: the offers' stamp is not written before they are made");
+    // A first start: the services' two to copy, Google Services Framework first and microG's last; nothing of the library's.
+    std::vector<bundledApks::Task> tasks = bundledApks::plan(gShared);
+    check(describe(tasks) == "GoogleServicesFramework.apk, GmsCore.apk", "plan at a first start: " + describe(tasks));
 
     // Made on their own thread, each said before it begins and after it ends.
     std::vector<std::pair<std::string, bool>> done;
     std::mutex doneMutex;
-    const std::string gms = "bitgapps-PrebuiltGmsCore.apk", store = "bitgapps-Phonesky.apk";
-    std::string waiting; // as each copy is told, which of the library's two are still to come: "gs", "g-", "-s" or "--"
     bundledApks::start(tasks, [&](const bundledApks::Task& task, bool copied) {
         std::lock_guard<std::mutex> lock(doneMutex);
         done.emplace_back(task.what, copied);
-        waiting += std::string(waiting.empty() ? "" : " ") + (bundledApks::copying(gms) ? "g" : "-") + (bundledApks::copying(store) ? "s" : "-");
     });
     check(bundledApks::copying(), "start: the copies are being made when it returns");
-    bool sawProgress = false;
-    for (int i = 0; i < 1200 && bundledApks::copying(); i++) {
-        sawProgress = sawProgress || bundledApks::progress().active;
-        Sleep(50);
-    }
+    for (int i = 0; i < 1200 && bundledApks::copying(); i++) Sleep(50);
     check(!bundledApks::copying(), "start: the copies are made within a minute");
     {
         std::lock_guard<std::mutex> lock(doneMutex);
-        bool all = done.size() == 4;
+        bool all = done.size() == 2;
         for (const auto& d : done) all = all && d.second;
         check(all && done.front().first == "Google Services Framework" && done.back().first == "microG's Google Play services",
               format("start: each copy told, in order, made (%u told)", unsigned(done.size())));
-        // (Google Play services can be installed once its own copy is there: while Google Play Store's and microG's are made.)
-        check(waiting == "gs gs -s --" && !bundledApks::copying(gms) && !bundledApks::copying(store),
-              "start: an entry's copy is to come until it is told, whatever the others' are: " + waiting);
     }
     bool alike = true;
     for (const auto& task : tasks) alike = alike && files::same(task.source, task.target) && !files::exists(task.target + L".part");
     check(alike, "start: each copy is its source byte for byte, and no .part is left");
     check(!bundledApks::progress().active, "start: no copy is in progress once they are made");
     const std::string log = writtenLog();
-    const size_t before = log.find("bundled apks: copying Google Play services, package\\bitgapps\\PrebuiltGmsCore.apk"),
-                 after = log.find("bundled apks: Google Play services copied to LocalState\\apks\\bitgapps-PrebuiltGmsCore.apk in ");
+    const size_t before = log.find("bundled apks: copying microG's Google Play services, package\\bitgapps\\MicroGGmsCore.apk"),
+                 after = log.find("bundled apks: microG's Google Play services copied to shared\\services\\microg\\GmsCore.apk in ");
     check(before != std::string::npos && after != std::string::npos && before < after,
           "the log says a copy before it begins and after it ends, with its times");
-    check(log.find("bundled apks: 4 of 4 copies made in ") != std::string::npos, "the log says all four were made");
+    check(log.find("bundled apks: 2 of 2 copies made in ") != std::string::npos, "the log says both were made");
     // Then the once-a-build check, which leaves out the copies just made.
     bool checked = false;
     for (int i = 0; i < 600 && !checked; i++) {
@@ -1241,42 +1297,254 @@ void testBundled() {
         if (!checked) Sleep(50);
     }
     check(checked, "the once-a-build check ran after the copies, and wrote its stamp");
-    check(writtenLog().find("(4 made at this start, and compared then, left out)") != std::string::npos, "the check left out the four copies just made");
+    check(writtenLog().find("(2 made at this start, and compared then, left out)") != std::string::npos, "the check left out the two copies just made");
 
-    // All there, the stamp not: nothing to copy, and the stamp written.
-    tasks = bundledApks::plan(library, gShared, never);
-    check(tasks.empty() && files::exists(library + L"\\bitgapps.added"), "plan with every copy there: " + describe(tasks) + ", and the offers' stamp written");
-    tasks = bundledApks::plan(library, gShared, never);
-    check(tasks.empty(), "plan again: " + describe(tasks));
-
-    // A library's copy that is not the package's (its end differs), and microG's of another size.
-    spoil(library + L"\\bitgapps-Phonesky.apk", files::size(library + L"\\bitgapps-Phonesky.apk") - 10);
+    tasks = bundledApks::plan(gShared);
+    check(tasks.empty(), "plan with both there: " + describe(tasks));
     files::append(gShared + L"\\services\\microg\\GmsCore.apk", "x");
-    tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, service GmsCore.apk", "plan with a copy not the package's and microG's of another size: " + describe(tasks));
+    tasks = bundledApks::plan(gShared);
+    check(describe(tasks) == "GmsCore.apk", "plan with microG's of another size: " + describe(tasks));
+    // (Windows gives a Megler on a memory card no shared folder: no service copied anywhere.)
+    tasks = bundledApks::plan(std::wstring());
+    check(tasks.empty(), "plan with no shared folder: " + describe(tasks));
 
-    // An app installed from the library's copy whose package is gone, and one whose package is there.
-    files::remove(library + L"\\bitgapps-PrebuiltGmsCore.apk");
-    files::write(library + L"\\bitgapps-PrebuiltGmsCore.apk.installed", "MeglerApp.com.google.android.gms_1.0.0.0_arm__x\r\n");
-    tasks = bundledApks::plan(library, gShared, [](const std::string& marker) { return marker.find("MeglerApp.com.google.android.gms") == 0; });
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, recover bitgapps-PrebuiltGmsCore.apk, service GmsCore.apk",
-          "plan with an installed app's package gone: " + describe(tasks));
-    tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, service GmsCore.apk", "plan with that package there: " + describe(tasks));
+    // The library's entries of the package's APKs, listed where the package has them. A first start's: Google Play services and
+    // Google Play Store.
+    const auto never = [](const std::string&) { return false; };
+    const std::wstring gms = library + L"\\bitgapps-PrebuiltGmsCore.apk", store = library + L"\\bitgapps-Phonesky.apk",
+                       settings = library + L"\\platform-AndroidSettings.apk";
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-Phonesky.apk.at, bitgapps-PrebuiltGmsCore.apk.at, bitgapps.added", "a first start: both listed, nothing copied: " + listing(library));
+    check(textOf(gms + L".at") == "package=bitgapps\\PrebuiltGmsCore.apk\r\n" && textOf(store + L".at") == "package=bitgapps\\Phonesky.apk\r\n",
+          "each says where in Megler's package its APK is, by a path that the next version's package has too");
+    check(count(writtenLog(), "library: offered locally bundled BiTGApps APKs: bitgapps-PrebuiltGmsCore.apk, bitgapps-Phonesky.apk") == 1, "the log says so");
+    // Removed by the user: not put back at the next start.
+    files::remove(store + L".at");
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-PrebuiltGmsCore.apk.at, bitgapps.added", "one the user removed is not listed again: " + listing(library));
 
-    // No shared folder (Windows gives a Megler on a memory card none): the library's offers alone, no service copied anywhere.
+    // An earlier Megler's library: its own copies, whole (Google Play services', Android's Settings') and not (Google Play
+    // Store's: another build's, or one that never finished), each with its report and icon.
+    files::remove(gms + L".at");
+    bool copied = files::copy(bitgapps + L"\\PrebuiltGmsCore.apk", gms) && files::copy(gInstall + L"\\platform-apps\\AndroidSettings.apk", settings) &&
+                  files::copy(bitgapps + L"\\Phonesky.apk", store) && spoil(store, files::size(store) - 10);
+    for (const auto& apk : {gms, store, settings}) copied = copied && files::write(apk + L".json", "{}") && files::write(apk + L".icon", "x");
+    check(copied, "an earlier Megler's library made: a copy of each");
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-Phonesky.apk.at, bitgapps-PrebuiltGmsCore.apk.at, bitgapps-PrebuiltGmsCore.apk.icon, bitgapps-PrebuiltGmsCore.apk.json, "
+                              "bitgapps.added, platform-AndroidSettings.apk.at, platform-AndroidSettings.apk.icon, platform-AndroidSettings.apk.json",
+          "its copies are let go of for the package's APKs, the report and icon kept of those that are the package's: " + listing(library));
+    check(textOf(settings + L".at") == "package=platform-apps\\AndroidSettings.apk\r\n", "Android's Settings are where the package has them");
+    check(writtenLog().find("library: bitgapps-PrebuiltGmsCore.apk is read in Megler's package from now on: Megler's copy, ") != std::string::npos &&
+              writtenLog().find(", another build's or one that never finished, removed") != std::string::npos,
+          "the log says what went");
+
+    // An app installed from one, its package there; and gone.
+    files::remove(gms + L".at");
+    files::write(gms + L".installed", "MeglerApp.com.google.android.gms_1.0.0.0_arm__x\r\n");
+    bundledApks::settleLibrary(library, never);
+    check(files::exists(gms + L".installed") && !files::exists(gms + L".at"), "an installed one stays its package's");
+    bundledApks::settleLibrary(library, [](const std::string& marker) { return marker.find("MeglerApp.com.google.android.gms") == 0; });
+    check(!files::exists(gms + L".installed") && files::exists(gms + L".at") && !files::exists(gms + L".json"),
+          "one whose package Windows took away is the package's again");
+    check(writtenLog().find("library: recovered bitgapps-PrebuiltGmsCore.apk from this Megler's package") != std::string::npos, "the log says so");
+
+    // Refused: an entry that is none of the package's, and a library that cannot be written; nothing is lost then.
+    check(!bundledApks::listPackaged(library, "Game.apk") && bundledApks::packagedFile("Game.apk").empty(), "no other APK is the package's");
+    check(!bundledApks::listPackaged(gLocal + L"\\no-such-folder", "bitgapps-Phonesky.apk"), "listPackaged: a marker that cannot be written is said");
+    check(writtenLog().find("library: bitgapps-Phonesky.apk could not be listed from Megler's package (error ") != std::string::npos, "the log says why not");
+    // A package that brings none (a build without --bitgapps): nothing offered, nothing touched.
     {
-        const std::wstring lone = gLocal + L"\\apks-no-shared";
+        const std::wstring install = gInstall, lone = gLocal + L"\\apks-none";
+        gInstall = install + L"\\nothing-in-it";
         files::makeDirectories(lone);
-        tasks = bundledApks::plan(lone, std::wstring(), never);
-        check(describe(tasks) == "offer bitgapps-PrebuiltGmsCore.apk, offer bitgapps-Phonesky.apk", "plan with no shared folder: " + describe(tasks));
+        files::write(lone + L"\\bitgapps-Phonesky.apk", "an earlier build's");
+        bundledApks::settleLibrary(lone, never);
+        check(listing(lone) == "bitgapps-Phonesky.apk" && bundledApks::plan(gShared).empty(), "a package that brings none: nothing offered, a copy left: " + listing(lone));
+        gInstall = install;
     }
+    // The package's APK is its own original (what an app's folder of the shared folder is copied from: AppPackage.cpp).
+    check(bundledApks::originalOf(bitgapps + L"\\Phonesky.apk") == bitgapps + L"\\Phonesky.apk" &&
+              bundledApks::originalOf(gInstall + L"\\platform-apps\\AndroidSettings.apk").empty() && bundledApks::originalOf(library + L"\\none.apk").empty(),
+          "originalOf: the package's own Google APK, and no other's");
 
     // A copy of what is not there: refused, said, and nothing left.
     check(!bundledApks::copy(bitgapps + L"\\None.apk", library + L"\\bitgapps-None.apk", "an APK the tests have not") &&
               !files::exists(library + L"\\bitgapps-None.apk") && !files::exists(library + L"\\bitgapps-None.apk.part"),
           "copy: an APK that is not there is not copied, and nothing is left");
     check(writtenLog().find("bundled apks: an APK the tests have not could not be copied to") != std::string::npos, "copy: the log says why not");
+}
+
+/// The library's entry `id` once it is read; none after half a minute.
+std::optional<ApkEntry> readEntry(const std::string& id) {
+    std::optional<ApkEntry> entry;
+    for (int i = 0; i < 600; i++) {
+        entry = Library::instance().find(id);
+        if (!entry || !entry->analysing) break;
+        Sleep(50);
+    }
+    return entry;
+}
+
+/// Every entry read, and the stamp written that the reports are this build's (which the reading's thread does last).
+void readAll() {
+    for (const ApkEntry& e : Library::instance().entries()) readEntry(e.id);
+    for (int i = 0; i < 600 && !files::exists(Library::instance().directory() + L"\\reports.version"); i++) Sleep(50);
+}
+
+/// An app's folder of the shared folder as its package's making leaves it (AppPackage.cpp, keepInShared): the APK `from`, its
+/// splits, its report and icon.
+void keepAs(const std::wstring& folder, const ApkEntry& from) {
+    files::makeDirectories(folder);
+    files::copy(from.path, folder + L"\\app.apk");
+    if (!from.splitsDir.empty()) {
+        files::makeDirectories(folder + L"\\app.apk.splits");
+        for (const auto& name : files::list(from.splitsDir, L"*")) files::copy(from.splitsDir + L"\\" + name, folder + L"\\app.apk.splits\\" + name);
+    }
+    const std::wstring own = Library::instance().directory() + L"\\" + widen(from.id);
+    files::copy(own + L".json", folder + L"\\app.apk.json");
+    files::copy(own + L".icon", folder + L"\\app.apk.icon");
+}
+
+void testLibrary() {
+    printf("the library\n");
+    Library& library = Library::instance();
+    const std::wstring apks = gLocal + L"\\apks", bitgapps = gInstall + L"\\bitgapps";
+    const std::string gmsId = "bitgapps-PrebuiltGmsCore.apk", storeId = "bitgapps-Phonesky.apk", settingsId = "platform-AndroidSettings.apk";
+    files::removeTree(apks);
+
+    // A first start: Megler's package's Google Play services and Google Play Store, read where they are.
+    library.load();
+    readAll();
+    std::optional<ApkEntry> gms = readEntry(gmsId), store = readEntry(storeId);
+    check(library.entries().size() == 2 && gms && store, format("load at a first start: %u entries", unsigned(library.entries().size())));
+    if (!gms || !store) return;
+    check(gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->at == "package=bitgapps\\PrebuiltGmsCore.apk" && gms->installedPackage.empty() &&
+              gms->size == files::size(gms->path) && gms->analysed && gms->report.package == "com.google.android.gms" && gms->report.ready(),
+          "an entry of Megler's package's APK: where it is, its size, its report: " + narrow(gms->path));
+    check(gms->iconPath == apks + L"\\" + widen(gmsId) + L".icon" && textOf(gms->iconPath) == "com.google.android.gms", "its icon is cached in the library");
+    check(listing(apks) == "bitgapps-Phonesky.apk.at, bitgapps-Phonesky.apk.icon, bitgapps-Phonesky.apk.json, bitgapps-PrebuiltGmsCore.apk.at, "
+                           "bitgapps-PrebuiltGmsCore.apk.icon, bitgapps-PrebuiltGmsCore.apk.json, bitgapps.added, reports.version",
+          "and no APK is: " + listing(apks));
+    // The next start: listed from the cache, nothing read again.
+    int read = gReportsMade;
+    library.load();
+    check(library.entries().size() == 2 && library.find(gmsId)->analysed && !library.find(gmsId)->analysing && gReportsMade == read,
+          "the next start: listed from the cache, nothing read");
+
+    // Installed as an app of its own: its APK in the shared folder is the entry's.
+    const std::wstring gmsFolder = L"apks\\MeglerApp.gms\\01", gameFolder = L"apks\\MeglerApp.game\\01";
+    keepAs(gShared + L"\\" + gmsFolder, *gms);
+    library.adopt(gmsId, "MeglerApp.gms_1.0_arm__x", gmsFolder);
+    gms = library.find(gmsId);
+    check(gms && gms->installedPackage == "MeglerApp.gms_1.0_arm__x" && gms->at.empty() && gms->path == gShared + L"\\" + gmsFolder + L"\\app.apk" &&
+              !files::exists(apks + L"\\" + widen(gmsId) + L".at"),
+          "adopt: the installed package's APK is the entry's, and Megler's package's no more");
+    library.load();
+    gms = library.find(gmsId);
+    check(gms && gms->installedPackage == "MeglerApp.gms_1.0_arm__x" && gms->analysed, "and so at the next start");
+    // Uninstalled: Megler's package's APK again, which it is a copy of. Nothing is copied, nor read again.
+    read = gReportsMade;
+    std::string error = library.restore(gmsId);
+    gms = library.find(gmsId);
+    check(error.empty() && gms && gms->installedPackage.empty() && gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->analysed && !gms->analysing &&
+              gReportsMade == read && !files::exists(apks + L"\\" + widen(gmsId)) && !files::exists(apks + L"\\" + widen(gmsId) + L".installed"),
+          "restore: Megler's package's APK is read again, nothing copied" + (error.empty() ? "" : ": " + error));
+    // Installed from an earlier Megler's, whose APK was another: what this one brings is listed, and read.
+    library.adopt(gmsId, "MeglerApp.gms_1.0_arm__x", gmsFolder);
+    makeApk(gShared + L"\\" + gmsFolder + L"\\app.apk", "com.google.android.gms", 0, 5000, 77);
+    error = library.restore(gmsId);
+    gms = readEntry(gmsId);
+    check(error.empty() && gms && gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->report.versionCode == 1 && gReportsMade == read + 1,
+          "restore of an earlier Megler's: this one's is listed, and read");
+
+    // Removed by the user: Megler's package keeps its APK, and the entry is put back when Google Play is wanted.
+    library.remove(storeId);
+    check(!library.find(storeId) && files::exists(bitgapps + L"\\Phonesky.apk") && !files::exists(apks + L"\\" + widen(storeId) + L".at"),
+          "remove: the entry goes, Megler's package's APK stays");
+    library.load();
+    check(!library.find(storeId), "and does not come back by itself");
+    check(library.addFromPackage(storeId) && readEntry(storeId)->report.package == "com.android.vending" && library.addFromPackage(settingsId) &&
+              readEntry(settingsId)->path == gInstall + L"\\platform-apps\\AndroidSettings.apk" && !library.addFromPackage("Game.apk"),
+          "addFromPackage: listed and read; what the package has not is refused");
+
+    // An app of the user's, in several APKs: its copy, installed, and its copy goes.
+    makeApk(apks + L"\\Game.apk", "org.example.game", 7, 300 * 1024, 5);
+    files::makeDirectories(apks + L"\\Game.apk.splits");
+    makeFile(apks + L"\\Game.apk.splits\\split_config.xhdpi.apk", 4000, 6);
+    library.added("Game.apk");
+    std::optional<ApkEntry> game = readEntry("Game.apk");
+    check(game && game->path == apks + L"\\Game.apk" && game->splitsDir == apks + L"\\Game.apk.splits" && game->size == 300 * 1024 + 4000 &&
+              game->report.package == "org.example.game",
+          "added: Megler's copy of an app in two APKs");
+    if (!game) return;
+    keepAs(gShared + L"\\" + gameFolder, *game);
+    library.adopt("Game.apk", "MeglerApp.game_1.0_arm__x", gameFolder);
+    check(!files::exists(apks + L"\\Game.apk") && !files::exists(apks + L"\\Game.apk.splits"), "adopt: Megler's copy goes, with its splits");
+    // Uninstalled: the entry reads the same APK in the shared folder, for the app's next package.
+    read = gReportsMade;
+    error = library.restore("Game.apk");
+    game = library.find("Game.apk");
+    const std::wstring inShared = gShared + L"\\" + gameFolder + L"\\app.apk";
+    check(error.empty() && game && game->installedPackage.empty() && game->at == "shared=" + narrow(gameFolder) && game->path == inShared &&
+              game->splitsDir == inShared + L".splits" && game->analysed && gReportsMade == read && !files::exists(apks + L"\\Game.apk") &&
+              textOf(apks + L"\\Game.apk.at") == "shared=" + narrow(gameFolder) + "\r\n" && !files::exists(apks + L"\\Game.apk.installed"),
+          "restore: the entry reads the same APK in the shared folder, nothing copied" + (error.empty() ? "" : ": " + error));
+    library.load();
+    game = library.find("Game.apk");
+    check(game && game->path == inShared && game->analysed && !game->iconPath.empty(), "and so at the next start");
+    // Installed again from there, and an uninstall that failed: the package's again.
+    library.adopt("Game.apk", "MeglerApp.game_1.1_arm__x", gameFolder);
+    game = library.find("Game.apk");
+    check(game && game->installedPackage == "MeglerApp.game_1.1_arm__x" && game->at.empty() && !files::exists(apks + L"\\Game.apk.at"), "adopt again, of the same folder");
+    library.restore("Game.apk");
+    // No shared folder this time (Windows gives none): the entry waits for it.
+    {
+        const std::wstring shared = gShared;
+        gShared.clear();
+        library.load();
+        game = library.find("Game.apk");
+        check(game && game->path.empty() && files::exists(apks + L"\\Game.apk.at"), "with no shared folder, the entry stays, its APK nowhere for now");
+        gShared = shared;
+        library.load();
+    }
+    // Another APK of that name picked: Megler's copy is the entry's, and the shared folder's not.
+    makeApk(apks + L"\\Game.apk", "org.example.game", 8, 100 * 1024, 8);
+    library.added("Game.apk");
+    game = readEntry("Game.apk");
+    check(game && game->path == apks + L"\\Game.apk" && game->at.empty() && game->report.versionCode == 8 && !files::exists(apks + L"\\Game.apk.at") && files::exists(inShared),
+          "added over it: Megler's copy is the entry's, the shared folder's APK left to its sweep");
+    library.remove("Game.apk");
+    check(!library.find("Game.apk") && listing(apks).find("Game") == std::string::npos, "remove: a copy goes with all of its own");
+    // Uninstalled, then its folder gone from the shared folder: so is the entry, at the next start.
+    files::write(apks + L"\\Game.apk.at", "shared=" + narrow(gameFolder) + "\r\n");
+    library.load();
+    check(readEntry("Game.apk")->report.versionCode == 7, "an entry of the shared folder's without a report: read");
+    library.remove("Game.apk");
+    check(!library.find("Game.apk") && files::exists(inShared) && listing(apks).find("Game") == std::string::npos,
+          "remove: an entry of the shared folder's leaves the APK there to its sweep");
+    files::write(apks + L"\\Game.apk.at", "shared=" + narrow(gameFolder) + "\r\n");
+    files::write(apks + L"\\Game.apk.json", "{}");
+    files::removeTree(gShared + L"\\" + gameFolder);
+    library.load();
+    check(!library.find("Game.apk") && listing(apks).find("Game") == std::string::npos &&
+              writtenLog().find("library: Game.apk is gone: no APK where it was (shared=" + narrow(gameFolder) + ")") != std::string::npos,
+          "load: an entry whose APK is nowhere goes, with its report, and the log says so");
+
+    // A package made before 645, its APK in it: copied back before the package goes, as it goes with it.
+    const std::string old = "MeglerApp.old_1.0_arm__x";
+    files::makeDirectories(gInstall + L"\\installed\\" + widen(old) + L"\\app");
+    makeApk(gInstall + L"\\installed\\" + widen(old) + L"\\app\\app.apk", "org.example.old", 3, 60 * 1024, 9);
+    files::write(apks + L"\\Old.apk.installed", old);
+    library.load();
+    std::optional<ApkEntry> oldEntry = readEntry("Old.apk");
+    check(oldEntry && oldEntry->installedPackage == old && oldEntry->report.versionCode == 3, "an app whose APK is in its package");
+    error = library.restore("Old.apk");
+    oldEntry = library.find("Old.apk");
+    check(error.empty() && oldEntry && oldEntry->installedPackage.empty() && oldEntry->path == apks + L"\\Old.apk" && oldEntry->analysed &&
+              files::same(apks + L"\\Old.apk", gInstall + L"\\installed\\" + widen(old) + L"\\app\\app.apk"),
+          "restore: copied back into the library" + (error.empty() ? "" : ": " + error));
+    readAll();
 }
 
 /// The versions of an app's own packages (shell/PackageVersions.h): what made one, the next one a build makes, Windows' order.
@@ -3043,6 +3311,7 @@ int wmain(int argc, wchar_t** argv) {
     testLog();
     testStartup();
     testBundled();
+    testLibrary();
     testSharedApks(root);
     testFreeSpace(root);
     testPackageVersions();
