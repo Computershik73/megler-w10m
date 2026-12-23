@@ -22,6 +22,13 @@ from pathlib import Path
 art = Path(sys.argv[1])
 MARK = '// MEGLER: '
 
+
+def write(p, s):
+    """With the line ends the sources have on every PC: ART's own generate_operator_out.py does not know the end of an
+    enum in a header whose lines end as Windows' do."""
+    p.write_bytes(s.encode('utf-8'))
+
+
 def patch(rel, edits):
     p = art / rel
     s = p.read_text(encoding='utf-8')
@@ -34,7 +41,7 @@ def patch(rel, edits):
         s = s.replace(anchor, text + anchor if where == 'before' else text if where == 'replace' else anchor + text)
         changed = True
     if changed:
-        p.write_text(s, encoding='utf-8')
+        write(p, s)
         print(f'patch-art: patched {rel}')
 
 
@@ -53,7 +60,7 @@ def unpatch(rel, edits):
         s = s.replace(made, anchor)
         changed = True
     if changed:
-        p.write_text(s, encoding='utf-8')
+        write(p, s)
         print(f'patch-art: retired edits taken out of {rel}')
 
 HELPERS = '''
