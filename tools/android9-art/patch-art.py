@@ -3773,3 +3773,55 @@ struct HashSetSizes<ScopedArenaAllocatorAdapter<T>> {
 
 ''', 'before'),
 ])
+
+# The check of a DEX file's sections against each other looked for a class's definition among all of the file's, one by
+# one: for every class that has data, for every superclass and for every interface. It is asked of a table by the type.
+patch('libdexfile/dex/dex_file_verifier.h', [
+    ('classdefoftype', '''  const DexFile* const dex_file_;
+''', '''  // MEGLER: classdefoftype -- the file's first class definition of a type, null where it has none: by a table made when it
+  // is first asked, of the definitions as they lie in the file, whatever they say.
+  const DexFile::ClassDef* MeglerClassDefOf(dex::TypeIndex type_idx);
+  std::vector<uint32_t> megler_class_defs_;
+
+''', 'before'),
+])
+patch('libdexfile/dex/dex_file_verifier.cc', [
+    ('classdeftable', '''bool DexFileVerifier::FindClassIndexAndDef(uint32_t index,
+''', '''const DexFile::ClassDef* DexFileVerifier::MeglerClassDefOf(dex::TypeIndex type_idx) {
+  // MEGLER: classdeftable
+  const DexFile::ClassDef* class_defs =
+      reinterpret_cast<const DexFile::ClassDef*>(begin_ + header_->class_defs_off_);
+  if (megler_class_defs_.empty()) {
+    megler_class_defs_.assign(1u << 16, 0u);  // 0: none; else the index and one. A type's index has sixteen bits.
+    for (uint32_t i = header_->class_defs_size_; i != 0u; --i) {
+      megler_class_defs_[class_defs[i - 1u].class_idx_.index_] = i;  // Backwards: the first of a type stays.
+    }
+  }
+  const uint32_t found = megler_class_defs_[type_idx.index_];
+  return found == 0u ? nullptr : class_defs + (found - 1u);
+}
+
+''', 'before'),
+    ('classdeffound', '''  const DexFile::ClassDef* class_def_begin =
+      reinterpret_cast<const DexFile::ClassDef*>(begin_ + header_->class_defs_off_);
+  for (size_t i = 0; i < header_->class_defs_size_; ++i) {
+    const DexFile::ClassDef* class_def = class_def_begin + i;
+    if (class_def->class_idx_ == *class_type_index) {
+      *output_class_def = class_def;
+      return true;
+    }
+  }
+''', '''  const DexFile::ClassDef* class_def = MeglerClassDefOf(*class_type_index);  // MEGLER: classdeffound
+  if (class_def != nullptr) {
+    *output_class_def = class_def;
+    return true;
+  }
+''', 'replace'),
+    ('classdefofsuper', '''      const DexFile::ClassDef* superclass_def = dex_file_->FindClassDef(item->superclass_idx_);
+''', '''      const DexFile::ClassDef* superclass_def =
+          MeglerClassDefOf(item->superclass_idx_);  // MEGLER: classdefofsuper
+''', 'replace'),
+    ('classdefofinterface', '''            dex_file_->FindClassDef(interfaces->GetTypeItem(i).type_idx_);
+''', '''            MeglerClassDefOf(interfaces->GetTypeItem(i).type_idx_);  // MEGLER: classdefofinterface
+''', 'replace'),
+])
