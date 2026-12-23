@@ -705,11 +705,13 @@ static void test_udp(void)
      *
      * The notice of a refusal may get lost: Windows gives up some of them when many go at once (a plain program's sockets, with
      * nothing of the layer: 0 of 271 lost on a quiet PC, 49 of 2540 and 19 of 61 beside three others doing the same,
-     * 2026-12-22). So up to five tries, a new port each; a layer that keeps the refusal to itself fails all five.
+     * 2026-12-22; 16 of 40 beside this suite and an emulated one, none of the next 120). One that comes is there within a
+     * millisecond. So up to forty tries of a fifth of a second, a new port each -- five of two seconds were all lost twice
+     * in a day --; a layer that keeps the refusal to itself fails them all.
      */
     {
         u8 sa_c[16];
-        t_timeval tv = { 2, 0 };
+        t_timeval tv = { 0, 200000 };
         int r = 0, e = 0, tries = 0;
         do {
             int c = N.socket(AF_INET_, SOCK_DGRAM_, 0), d = N.socket(AF_INET_, SOCK_DGRAM_, 0);
@@ -722,7 +724,7 @@ static void test_udp(void)
             r = N.recv(c, buf, sizeof(buf), 0);
             e = err();
             N.close(c);
-        } while (++tries < 5 && r == -1 && e == GE_AGAIN);
+        } while (++tries < 40 && r == -1 && e == GE_AGAIN);
         say("  a peer of its own that nobody listens for: the receive %d, errno %d, at try %d", r, r < 0 ? e : 0, tries);
         CHECK(r == -1 && e == GE_CONNREFUSED);
     }
