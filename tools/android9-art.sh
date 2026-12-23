@@ -48,6 +48,30 @@ STRIP="$TC/bin/llvm-strip$EXE"
 READELF="$TC/bin/llvm-readelf$EXE"
 PY="${MEGLER_PYTHON:-python}"
 
+# MEGLER_ART_PROFILE: "use" (the default) has the compiler lay ART's code out and inline by what was seen to run when apps
+# were compiled and run (tools/android9-art/art.profdata, made by tools/android9-art-profile.sh); "generate" builds, into
+# folders of its own (obj-art-gen, lib-art-gen), the libraries that count that; "none" is neither.
+PROFILE_DATA=$HERE/art.profdata
+PROFILE=()
+PROFILE_LINK=()
+case "${MEGLER_ART_PROFILE:-use}" in
+  use)  # (its sum among the flags: another profile compiles everything again)
+    [ ! -f "$PROFILE_DATA" ] || PROFILE=("-fprofile-use=$PROFILE_DATA" "-DMEGLER_ART_PROFILE_SUM=0x$(sha256sum "$PROFILE_DATA" | cut -c1-8)") ;;
+  generate)
+    OBJ=$OBJ-gen; LIB=$LIB-gen; UNSTRIPPED=$OBJ/unstripped
+    PROFILE=(-fprofile-generate -DMEGLER_ART_PROFILE_GENERATE); PROFILE_LINK=(-fprofile-generate) ;;
+  none) ;;
+  *) echo "android9-art: MEGLER_ART_PROFILE is use, generate or none" >&2; exit 1 ;;
+esac
+# profiled LIBRARY [FLAG...]: a library that counts writes its counts with profile.cc, compiled for it.
+profiled() {
+  [ "${MEGLER_ART_PROFILE:-use}" = generate ] || return 0
+  local library="$1"; shift
+  mkdir -p "$OBJ/gen/profile"
+  printf '%s\n' "#define MEGLER_PROFILE_LIBRARY $library" "$@" '#include "profile.cc"' > "$OBJ/gen/profile/$library.cc"
+  SRCS+=("$OBJ/gen/profile/$library.cc")
+}
+
 ARCH=(--target=armv7a-linux-androideabi28 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=softfp -mthumb)
 COMPILER_RT=(-lunwind -lcompiler_rt-extras -lgcc_real)
 
@@ -188,12 +212,13 @@ MOD_FLAGS=("${ART_DEFS[@]}"); objects sigchain; archive sigchain
 echo "=== libartbase ==="
 mapfile -t SRCS < <(bp art/libartbase/Android.bp libartbase_defaults srcs | sed "s|^|$A/art/libartbase/|")
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/libartbase/Android.bp art_libartbase_operator_srcs art/libartbase)
-MOD_FLAGS=("${ART_DEFS[@]}"); objects artbase; archive artbase
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}"); objects artbase; archive artbase
 
 echo "=== libdexfile ==="
 mapfile -t SRCS < <(bp art/libdexfile/Android.bp libdexfile_defaults srcs | sed "s|^|$A/art/libdexfile/|")
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/libdexfile/Android.bp dexfile_operator_srcs art/libdexfile)
-MOD_FLAGS=("${ART_DEFS[@]}"); objects dexfile; archive dexfile
+profiled dexfile
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}" "-I$HERE"); objects dexfile; archive dexfile
 
 echo "=== libopenjdkjvm ==="
 SRCS=($A/art/openjdkjvm/OpenjdkJvm.cc)
@@ -204,7 +229,8 @@ mapfile -t SRCS < <(bp art/runtime/Android.bp libart_defaults srcs | sed "s|^|$A
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/runtime/Android.bp art_operator_srcs art/runtime)
 # Android 9 assembles ART's ARM assembly with GNU as (libart_defaults: arch.arm.clang_asflags), for adrl and the like.
 MOD_AS_EXTRA=(-no-integrated-as)
-MOD_FLAGS=("${ART_DEFS[@]}" -DBUILDING_LIBART=1); objects art; MOD_AS_EXTRA=()
+profiled art '#define MEGLER_PROFILE_WHILE_RUNNING'
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}" "-I$HERE" -DBUILDING_LIBART=1); objects art; MOD_AS_EXTRA=()
 
 # ------------------------------------------------------------------ linking
 
@@ -226,7 +252,7 @@ link_so() {
   local so="$1" module="$2" out="$UNSTRIPPED/$1"
   shift 2
   echo "=== linking $so ==="
-  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
+  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
       -lc++_static -lc++abi "${COMPILER_RT[@]}" -L"$STUBS" -L"$LIB" -L"$NATIVES" -llog -lz -lc -lm -ldl \
       > "$OBJ/link-$so.log" 2>&1 || {
     echo "android9-art: $so did not link (all of it: $OBJ/link-$so.log):" >&2
@@ -266,7 +292,7 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
 
   echo "=== vixl (arm) ==="
   SRCS=($A/external/vixl/src/*.cc $A/external/vixl/src/aarch32/*.cc)
-  MOD_FLAGS=(-DVIXL_GENERATE_SIMULATOR_INSTRUCTIONS_VALUE=0 -DVIXL_CODE_BUFFER_MALLOC -DVIXL_INCLUDE_TARGET_T32 -O3)
+  MOD_FLAGS=(-DVIXL_GENERATE_SIMULATOR_INSTRUCTIONS_VALUE=0 -DVIXL_CODE_BUFFER_MALLOC -DVIXL_INCLUDE_TARGET_T32 -O3 "${PROFILE[@]}")
   objects vixl
 
   echo "=== libart-compiler ==="
@@ -276,11 +302,11 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
       "$PY" -I -c "import ast,sys; [print(f) for l in sys.stdin if l.strip() for f in ast.literal_eval(l).get('arm', {}).get('srcs', [])]" | tr -d '\r' |
       sed "s|^|$A/art/compiler/|")
   mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/compiler/Android.bp art_compiler_operator_srcs art/compiler)
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects compiler
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}"); objects compiler
 
   echo "=== libart-dexlayout ==="
   mapfile -t SRCS < <(bp art/dexlayout/Android.bp libart-dexlayout-defaults srcs | sed "s|^|$A/art/dexlayout/|")
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects dexlayout
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}"); objects dexlayout
 
   echo "=== dex2oat ==="
   # (art/dex2oat/Android.bp names art_static_dependencies, a variable of art/build/Android.bp's static binaries that
@@ -290,7 +316,8 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
   [ "${#SRCS[@]}" -ge 5 ] || die "dex2oat: its sources were not read from art/dex2oat/Android.bp"
   mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/dex2oat/Android.bp art_dex2oat_operator_srcs art/dex2oat)
   SRCS+=($A/art/dex2oat/dex2oat_options.cc $A/art/dex2oat/dex2oat.cc $HERE/sha1.cc)   # dex2oat-defaults srcs
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects dex2oat
+  profiled dex2oat
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}" "-I$HERE"); objects dex2oat
 
   mkdir -p "$OBJ/dex2oat-all"
   cat "$OBJ/vixl/objects.rsp" "$OBJ/compiler/objects.rsp" "$OBJ/dexlayout/objects.rsp" "$OBJ/dex2oat/objects.rsp" \

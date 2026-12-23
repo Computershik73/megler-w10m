@@ -2954,6 +2954,40 @@ patch('dex2oat/linker/oat_writer.cc', [
 ''', 'replace'),
 ])
 
+# The libraries that count what they run (MEGLER_ART_PROFILE=generate, tools/android9-art.sh, tools/android9-art/profile.cc)
+# write their counts at a compile's end, and in an app every two seconds.
+patch('dex2oat/dex2oat.cc', [
+    ('profiledcompile', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+''', '''#ifdef MEGLER_ART_PROFILE_GENERATE  // MEGLER: profiledcompile
+extern "C" void MeglerWriteProfileOf_dexfile();
+extern "C" void MeglerWriteProfileOf_art();
+extern "C" void MeglerWriteProfileOf_dex2oat();
+struct MeglerProfiled {
+  ~MeglerProfiled() {
+    MeglerWriteProfileOf_dexfile();
+    MeglerWriteProfileOf_art();
+    MeglerWriteProfileOf_dex2oat();
+  }
+};
+#endif
+
+static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
+#ifdef MEGLER_ART_PROFILE_GENERATE
+  MeglerProfiled profiled;
+#endif
+''', 'replace'),
+])
+patch('runtime/java_vm_ext.cc', [
+    ('profiledapp', '''  *p_env = Thread::Current()->GetJniEnv();
+  *p_vm = runtime->GetJavaVM();
+  return JNI_OK;
+''', '''#ifdef MEGLER_ART_PROFILE_GENERATE  // MEGLER: profiledapp
+  extern void MeglerWriteProfilesWhileRunning();
+  MeglerWriteProfilesWhileRunning();
+#endif
+''', 'before'),
+])
+
 # The verifier remembers, for the whole of a thread's compile, which class a name stands for, and within a method what a
 # class, an index of a class and an index of a method gave (tools/android9-art/include/megler/verifier_memory.h, which says
 # why that is safe). A dependency noted already is not looked up again: the sets it goes into would stay as they are.
