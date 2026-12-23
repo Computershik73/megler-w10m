@@ -747,11 +747,13 @@ what else the PC does. In thousands of millions:
 
 | app (its DEX as Google Play delivers it, but Telegram's) | before | now | compiled again over another framework |
 |---|---|---|---|
-| Telegram (DEX compressed in the APK) | 2140 | 1364 | as now |
-| Play Store | 1594 | 1042 | 800 |
-| Instagram | 4190 | 2006 | 1186 |
-| TikTok Lite | 214 | 154 | 75 |
+| Telegram (DEX compressed in the APK) | 2140 | 1364 | 280 |
+| Play Store | 1594 | 1042 | 263 |
+| Instagram | 4190 | 2006 | 500 |
+| TikTok Lite (no profile of its own: all compiled) | 1554 | 1029 | 149 |
 | Google Play services' part for every app | 1847 | 658 | 198, and after their own compile |
+
+(The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile cost the "now" up to 1%.)
 
 What it is made of, each in its commit and beside its edits in `tools/android9-art/patch-art.py`:
 
@@ -783,6 +785,35 @@ same rules of the verifier's (`gMeglerVerifierRules`, a hash of its sources) and
 <rules> <base> <splits>`. Google Play services', which are compiled twice, are kept beside their shared code
 (`<shared>/aot/verified-<rules>-<dex>.vdex`). Only for DEX files that stay in the APK. The log says "what the verifier found
 of the app's classes at its last compile is taken where it still holds" and "Verified by the earlier compile: N of M classes".
+
+*And the code that compile made.* Of an update of Megler's the compiler sees the framework alone: the APK, the boot image and
+the compiler are mostly the same, and few of an app's methods come to anything that changed in it (over the frameworks of
+0.1.0.967 and the one after, 166 classes of 7222: 556 of Telegram's 124,793 methods). The code of the others is taken from the
+OAT file of the last compile, and the new file is the same to the byte as one compiled whole. What is needed for it:
+
+* *The framework's facts*, `framework/arm/framework.facts` in the Android root (1.5 MB): what the compiler can see of each of
+  its classes, by name -- sizes, offsets, places in vtables, the bodies of the methods small enough to be compiled into their
+  callers. dex2oat writes them (`--megler-describe-framework`, `include/megler/framework_facts.h`) as
+  `tools/android9-art-image.sh` compiles Apache's HTTP client, which is compiled against nothing else.
+* *Notes* beside the app's code (`....notes`, 1 to 380 KB; `--megler-notes`, `include/megler/compiled_before.h`): which facts it was
+  compiled by, which methods the compiler made nothing of, and which methods its calls came to where a call does not name them.
+* *The code itself*, got back from the OAT file: `include/megler/code_before.h`.
+* *Which methods are affected*: `include/megler/affected_methods.h`, whose head says what a change comes to. Where it is not plain
+  that something is as it was, the method is compiled.
+
+dex2oat checks all of it itself -- the compiler's id (a hash of its sources), the options, the profile, the boot image, the DEX
+files, a sum of each file -- and compiles everything where something does not fit; the log says "No earlier code: " and why.
+The core (`mg_artvm.c`, `code_aside`; `mg_aot.h`) keeps the last code and its notes for the compile that is to replace them, and the
+facts of the frameworks that installed apps were compiled against as `<shared>/aot/framework-<id>.facts`, named by
+`<shared>/aot/<package>.framework`. A compile interrupted by Megler takes them at its next try; after one that its process's end cut
+off all is compiled. The log says "the code of the app's last compile is taken ...", "Of the framework N classes are not as they
+were ..., which N methods come to" and "Compiled by the earlier compile: N methods". Flags of an app's: `art-aot-anew`, nothing is
+taken; `art-aot-check-taken`, everything is compiled and the log says of which methods the code taken would have been another
+("N would be, and 0 not the same" is as it should be).
+
+*To check a change of this*: `--megler-check-taken` over frameworks changed at random. Over 21 such frameworks, each with 51 to
+1080 classes changed in what Play Store, Instagram or TikTok Lite use of them (methods, fields, superclasses, interfaces, bodies),
+no method that would have been taken was another; up to 2897 of the app's were, all among those said to be affected.
 
 *An app need not wait for it.* Update All installs all apps first; they are compiled after, one by one, below the priority of
 the app in front, and the Library and an app's page say how far it is (`gMeglerDex2oatProgress`, `megler_compile_progress`).
