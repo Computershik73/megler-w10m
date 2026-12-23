@@ -6178,6 +6178,66 @@ int t_fork_ptrace(void)
 }
 
 /*
+ * t_fork_ptrace_signals: a tracer that attaches while another signal is on its way to its tracee, as a SIGCHLD is just
+ * after a child has ended. Twelve times over the child sends its parent SIGUSR1, attaches at once, sends SIGUSR2 and waits
+ * for the stops, passing the two on, until the one for its own SIGSTOP comes, which it must; there it detaches. The parent
+ * has had both signals in the end: had[0] and had[1] times.
+ */
+static volatile int t_usr[2];
+static void on_usr(int sig, void *info, void *context)
+{
+    (void)info; (void)context;
+    t_usr[sig == 12]++;
+}
+
+int t_fork_ptrace_signals(int *had)
+{
+    int parent = getpid(), status = -1, pid, i, r = 0;
+    t_sigaction on = T_SIGACTION(on_usr, 0, 4 | 0x10000000), was1, was2;
+    if (sigaction(10 /* SIGUSR1 */, &on, &was1) || sigaction(12 /* SIGUSR2 */, &on, &was2)) return 1;
+    t_usr[0] = t_usr[1] = 0;
+    prctl(4 /* PR_SET_DUMPABLE */, 1, 0, 0, 0);
+    prctl(0x59616d61 /* PR_SET_PTRACER */, (unsigned long)-1, 0, 0, 0);
+    pid = (int)syscall(NRP_clone, 0, 0, 0, 0, 0);
+    if (pid < 0) return *__errno() == 11 ? -2 : 1;
+    if (pid == 0) {
+        int k, st = 0, waits, got, sig;
+        for (k = 0; k < 12; k++) {
+            if (kill(parent, 10) != 0) syscall(NRP_exit, 20);
+            if (ptrace(16 /* ATTACH */, parent, 0, 0) != 0) syscall(NRP_exit, 21);
+            if (kill(parent, 12) != 0) syscall(NRP_exit, 22);
+            for (waits = 0;;) {
+                got = waitpid(parent, &st, 0x40000000 /* __WALL */ | 1 /* WNOHANG */);
+                if (got == 0) {
+                    if (++waits > 2000) syscall(NRP_exit, 30);     /* a stop that never comes */
+                    usleep(1000);
+                    continue;
+                }
+                if (got != parent || !T_STOPPED(st)) syscall(NRP_exit, 23);
+                sig = (st >> 8) & 0xff;
+                if (sig == 19 /* SIGSTOP */) break;
+                if (sig != 10 && sig != 12) syscall(NRP_exit, 24);
+                if (ptrace(7 /* CONT */, parent, 0, (void *)(long)sig) != 0) syscall(NRP_exit, 25);
+            }
+            if (ptrace(17 /* DETACH */, parent, 0, 0) != 0) syscall(NRP_exit, 26);
+        }
+        syscall(NRP_exit, 0);
+    }
+    while ((i = waitpid(pid, &status, (int)0x80000000 /* __WCLONE */ | 1 /* WNOHANG */)) == 0) usleep(1000);
+    if (i != pid) r = 2;
+    else if (!T_EXITED(status) || T_EXITCODE(status) != 0) r = 100 + T_EXITCODE(status);
+    for (i = 0; i < 1000 && (!t_usr[0] || !t_usr[1]); i++) usleep(1000);
+    had[0] = t_usr[0];
+    had[1] = t_usr[1];
+    if (!r && (!t_usr[0] || !t_usr[1])) r = 3;
+    prctl(4, 0, 0, 0, 0);
+    prctl(0x59616d61, 0, 0, 0, 0);
+    sigaction(10, &was1, 0);
+    sigaction(12, &was2, 0);
+    return r;
+}
+
+/*
  * t_fork_stop: a child stopped by SIGSTOP from its parent and seen so with WUNTRACED, gone on with SIGCONT and seen so with
  * WCONTINUED, its memory read by the parent with process_vm_readv while it runs (the parent its ancestor, the child
  * dumpable), then killed.
@@ -6263,7 +6323,8 @@ int t_fork_traceme(void)
  * t_fork_mend: what a protection that mends its own code from a child does -- the child traces its parent, which then
  * runs an undefined instruction (t_trap42: the instruction, then a return of 42); the child sees the parent stop with
  * SIGILL, moves its pc past the instruction (GETREGS/SETREGS, or the register sets on arm64), lets it go on and detaches;
- * the parent's call returns 42.
+ * the parent's call returns 42. With `signalled`, the child also sends the parent SIGUSR1 as it lets it go to its trap, which
+ * is another stop, before the trap's or after it, never one for both.
  */
 int t_trap42(void);
 #if defined(__x86_64__) || defined(__i386__)
@@ -6297,9 +6358,12 @@ static int t_pc_index(void)
 
 static volatile unsigned long t_mend_ready;
 
-int t_fork_mend(void)
+int t_fork_mend(int signalled)
 {
     int parent = getpid(), status = -1, pid, r, i;
+    t_sigaction on = T_SIGACTION(on_usr, 0, 4 | 0x10000000), was;
+    if (sigaction(10 /* SIGUSR1 */, &on, &was)) return 1;
+    t_usr[0] = 0;
     t_mend_ready = 0;
     prctl(4 /* PR_SET_DUMPABLE */, 1, 0, 0, 0);
     prctl(0x59616d61 /* PR_SET_PTRACER */, (unsigned long)-1, 0, 0, 0);
@@ -6317,8 +6381,14 @@ int t_fork_mend(void)
         }
         /* (The parent goes on to its trap once it finds this word written, which it can only after this stop.) */
         if (ptrace(5 /* POKEDATA */, parent, (void *)&t_mend_ready, (void *)1) != 0) syscall(NRP_exit, 28);
+        if (signalled && kill(parent, 10) != 0) syscall(NRP_exit, 29);
         if (ptrace(7 /* CONT */, parent, 0, 0) != 0) syscall(NRP_exit, 22);
-        if (waitpid(parent, &st, 0x40000000) != parent || !T_STOPPED(st) || ((st >> 8) & 0xff) != 4 /* SIGILL */) syscall(NRP_exit, 23);
+        for (;;) {
+            if (waitpid(parent, &st, 0x40000000) != parent || !T_STOPPED(st)) syscall(NRP_exit, 23);
+            if (((st >> 8) & 0xff) == 4 /* SIGILL */) break;
+            if (!signalled || ((st >> 8) & 0xff) != 10) syscall(NRP_exit, 23);
+            if (ptrace(7, parent, 0, (void *)10) != 0) syscall(NRP_exit, 22);
+        }
         memset(regs, 0, sizeof(regs));
         iov.base = regs;
         iov.len = sizeof(regs);
@@ -6337,7 +6407,9 @@ int t_fork_mend(void)
     if (!T_EXITED(status) || T_EXITCODE(status) != 0) return 100 + T_EXITCODE(status);
     prctl(4, 0, 0, 0, 0);
     prctl(0x59616d61, 0, 0, 0, 0);
-    return r == 42 ? 0 : 4;
+    for (i = 0; i < 1000 && signalled && !t_usr[0]; i++) usleep(1000);
+    sigaction(10, &was, 0);
+    return r != 42 ? 4 : signalled && t_usr[0] != 1 ? 5 : 0;
 }
 
 /*

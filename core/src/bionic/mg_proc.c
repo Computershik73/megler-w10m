@@ -126,6 +126,12 @@ static mg_lock g_proc_lock = MG_LOCK_INIT;   /* this process's own: making the t
 /* The app's threads are to stop where they look (mg_signals_check): a stop for a tracer, or SIGSTOP. */
 volatile i32 mg_proc_stop_all;
 static volatile i32 g_stopped_threads;
+/*
+ * One stop of the process at a time: taken by whoever makes one (the agent, for a signal or a tracer's request; a thread of
+ * the app's, for its fault, or a traced fork, exec or exit), given back as the process goes on. The next waits for that, as
+ * Linux tells a tracer of a process's stops one after the other.
+ */
+static volatile i32 g_stopping;
 
 /* A full barrier: what was written before is seen before what is written after. */
 static volatile i32 g_barrier;
@@ -548,6 +554,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         g_agent_g = NULL;
         g_stopped_threads = 0;
         mg_proc_stop_all = 0;
+        g_stopping = 0;
         T->p[slot].host_id = mg_host_pid();
         /* (A shell's sink is the first process's: it may take a lock of the shell's, held by another thread of the parent's as
            the copy was made. With no sink a line goes to the console the copy shares, but on Windows, where it has none.) */
@@ -565,8 +572,11 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
                 why[0] ? "; " : "", why);
         agent_start();
         mg_host_fork_started();
-        /* (Stopped at its start for a tracer that follows forks: the agent stops it; it waits here till then.) */
-        if (T->p[slot].want_stop) proc_stop_self(T->p[slot].want_stop, 0);
+        /* (Stopped at its start for a tracer that follows forks: the agent makes the stop; it waits here till then.) */
+        while (T->p[slot].want_stop) {
+            if (mg_proc_stop_all) mg_proc_thread_stop(mg_gthread_self());
+            mg_sleep_ns(200000ull);
+        }
         atfork_run(2);
         return 0;
     }
@@ -633,6 +643,9 @@ static void proc_ended(int slot, int status)
         /* Its tracees are let go; those that asked for PTRACE_O_EXITKILL end. */
         if (o->tracer == p->pid) {
             o->tracer = 0;
+            /* (A stop it asked for and has not had yet would be one nobody lets the tracee go from.) */
+            o->want_stop = 0;
+            o->want_event = 0;
             if (o->trace_opts & PO_EXITKILL) o->pending[0] |= 1u << (SIG_KILL - 1);
             else if (o->state == P_STOPPED) o->want_go = 2;
             wake_agent(i);
@@ -657,8 +670,10 @@ static void proc_ended(int slot, int status)
 void mg_proc_exit(int status)
 {
     if (!T || g_self < 0) return;
-    /* A tracer that asked for it (PTRACE_O_TRACEEXIT) sees the process stop before it ends, the status in GETEVENTMSG. */
-    if (T->p[g_self].tracer && (T->p[g_self].trace_opts & PO_TRACEEXIT) && T->p[g_self].state == P_RUNNING) {
+    /* A tracer that asked for it (PTRACE_O_TRACEEXIT) sees the process stop before it ends, the status in GETEVENTMSG; not
+       at SIGKILL, which the agent makes: it is the one that serves a stopped process. */
+    if (T->p[g_self].tracer && (T->p[g_self].trace_opts & PO_TRACEEXIT) && T->p[g_self].state == P_RUNNING &&
+        mg_gthread_self() != g_agent_g) {
         T->p[g_self].event_msg = status;
         proc_stop_self(SIG_TRAP, PE_EXIT);
     }
@@ -874,18 +889,22 @@ int mg_proc_kill_group(int pgid, int sig, bool *self)
 bool mg_proc_raise_traced(int sig)
 {
     proc *p;
+    const u32 bit = 1u << ((sig - 1) & 31);
     if (!T || g_self < 0 || sig <= 0 || sig > 64 || sig == SIG_KILL) return false;
     p = &T->p[g_self];
-    if (!p->tracer || p->state != P_RUNNING) return false;
+    if (!p->tracer) return false;
     table_lock();
-    p->pending[(sig - 1) >> 5] |= 1u << ((sig - 1) & 31);
+    p->pending[(sig - 1) >> 5] |= bit;
     table_unlock();
     wake_agent(g_self);
-    /* (It stops here, at its look, once its agent has made the stop.) */
+    /* (It stops here, at its look, once its agent has made the stop; for one under way already, first.) */
     {
         u64 until = mg_time_monotonic_ns() + 200000000ull;
         mg_gthread *t = mg_gthread_self();
-        while (!mg_proc_stop_all && p->state == P_RUNNING && mg_time_monotonic_ns() < until) mg_sleep_ns(200000ull);
+        while (((p->pending[(sig - 1) >> 5] & bit) || (g_stopping && !mg_proc_stop_all)) && mg_time_monotonic_ns() < until) {
+            if (mg_signals_ready(t)) mg_signals_check();
+            mg_sleep_ns(200000ull);
+        }
         if (mg_signals_ready(t)) mg_signals_check();
     }
     return true;
@@ -924,6 +943,19 @@ void mg_proc_thread_stop(mg_gthread *t)
     while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
     mg_atomic_add(&g_stopped_threads, -1);
     mg_atomic_xchg(&t->proc_stopped, 0);
+}
+
+static bool stop_take(void) { return mg_atomic_cas(&g_stopping, 0, 1) == 0; }
+static void stop_give(void) { mg_atomic_xchg(&g_stopping, 0); }
+
+/* The same for a thread of the app's, which stops for the others' stops meanwhile. */
+static void stop_take_here(void)
+{
+    mg_gthread *t = mg_gthread_self();
+    while (!stop_take()) {
+        if (mg_proc_stop_all) mg_proc_thread_stop(t);
+        mg_sleep_ns(200000ull);
+    }
 }
 
 typedef struct running_count {
@@ -975,9 +1007,10 @@ static void stop_regs(proc *p)
 /*
  * The stop itself, made by the agent (or by the stopping thread itself): the app's threads stop where they look, those
  * in the layer's waits as they are (they look when the wait ends), and when none runs any more -- or 100 ms have passed --
- * the process is said stopped, to its tracer and its parent.
+ * the process is said stopped, to its tracer and its parent. Of whoever has taken the stop (stop_take); `traced`: it is one
+ * for a tracer to let go.
  */
-static void stop_make(int sig, int event)
+static void stop_make(int sig, int event, bool traced)
 {
     proc *p = &T->p[g_self];
     u64 until = mg_time_monotonic_ns() + 100000000ull;
@@ -1001,8 +1034,17 @@ static void stop_make(int sig, int event)
     p->stop_sig = sig;
     p->stop_event = event;
     p->stop_new = 1;
-    p->want_stop = 0;
-    p->want_event = 0;
+    /*
+     * The SIGSTOP of a tracer's ATTACH is a signal like the others, and comes after one that was on its way to the process
+     * as the tracer attached: dropped at that one's stop, it left the tracer waiting for good (PairIP's way, with a SIGCHLD
+     * pending: the x64 build's t_fork_mend, one run of many). What PTRACE_INTERRUPT asks for, any stop is, as on Linux.
+     */
+    if (p->want_stop == sig || p->want_event == PE_STOP) {
+        p->want_stop = 0;
+        p->want_event = 0;
+    }
+    /* (Its tracer ended while the stop was made: nobody else lets it go.) */
+    if (traced && !p->tracer) p->want_go = 2;
     if (p->tracer && slot_of(p->tracer) >= 0) wake_waiters(slot_of(p->tracer));
     if (!p->tracer && slot_of(p->ppid) >= 0) {
         int parent = slot_of(p->ppid);
@@ -1014,39 +1056,47 @@ static void stop_make(int sig, int event)
     mg_trace("proc: process %d stopped (signal %d, event %d)", (int)g_pid, sig, event);
 }
 
-/* Going on from a stop: the threads let go, `sig` delivered (CONT's signal), detached as well when `detach`. */
-static void go_on_make(int sig, bool detach)
+/* Going on from a stop: the threads let go, `sig` delivered (CONT's signal). (Detached, it has no tracer already.) */
+static void go_on_make(int sig)
 {
     proc *p = &T->p[g_self];
     table_lock();
     p->state = P_RUNNING;
     p->want_go = 0;
     p->go_sig = 0;
-    if (detach) p->tracer = 0;
+    p->self_stop = 0;                                       /* (with the state: the agent looks at both under the lock) */
     table_unlock();
-    mg_atomic_xchg(&mg_proc_stop_all, 0);
-    mg_futex_wake(&mg_proc_stop_all, true);
+    /* (Sent before the threads are let go: its handler is the first the thread runs, as on Linux.) */
     if (sig > 0 && sig <= 64 && sig != SIG_STOP) {
         mg_gthread *main = mg_gthread_of_tid_or_first(g_pid);
         if (main) mg_signal_send(main, sig);
     }
+    mg_atomic_xchg(&mg_proc_stop_all, 0);
+    mg_futex_wake(&mg_proc_stop_all, true);
+    stop_give();
+    /* (What came during the stop, a signal or a tracer's request, is the agent's to see now.) */
+    if (p->pending[0] || p->pending[1] || p->want_stop) wake_agent(g_self);
 }
 
 /* The calling thread stops the process itself (a fork followed by a tracer, a traced exec or exit) and waits to go on. */
 static void proc_stop_self(int sig, int event)
 {
     proc *p = &T->p[g_self];
+    stop_take_here();
+    if (!p->tracer) {
+        stop_give();
+        return;
+    }
     mg_atomic_xchg(&p->self_stop, 1);
-    stop_make(sig, event);
+    stop_make(sig, event, true);
     while (p->state == P_STOPPED) {
         u32 seq = mg_proc_event_seq(2 * g_self);
         if (p->want_go) {
-            go_on_make(p->go_sig, p->want_go == 2);
+            go_on_make(p->go_sig);
             break;
         }
         mg_proc_event_wait(2 * g_self, seq, 20000000ull);
     }
-    mg_atomic_xchg(&p->self_stop, 0);
 }
 
 /* ------------------------------------------------------------ a fault for the tracer */
@@ -1134,10 +1184,17 @@ void mg_proc_fault_end(const mg_fault *f)
 bool mg_proc_fault(mg_fault *f)
 {
     proc *p;
-    int sig, go, go_sig;
-    if (!T || g_self < 0 || !f->regs) return false;
+    int sig, go_sig;
+    if (!T || g_self < 0 || !f->regs || mg_gthread_self() == g_agent_g) return false;
     p = &T->p[g_self];
-    if (!p->tracer || p->state != P_RUNNING) return false;
+    if (!p->tracer) return false;
+    /* (A stop for another signal under way: this thread stops for that one first, and the fault's is the next. And let go
+       by its tracer from it, the fault is the app's own again.) */
+    stop_take_here();
+    if (!p->tracer) {
+        stop_give();
+        return false;
+    }
     sig = fault_signal(f);
     fault_to_user(f, (mg_addr *)p->regs);
     p->regs_ok = 1;
@@ -1146,7 +1203,7 @@ bool mg_proc_fault(mg_fault *f)
     mg_atomic_xchg(&p->self_stop, 1);
     mg_info("proc: a fault (signal %d) at pc 0x%llx in traced process %d: stopped for its tracer %d", sig,
             (unsigned long long)MG_CODE_ADDR(f->regs[MG_REG_PC]), (int)g_pid, (int)p->tracer);
-    stop_make(sig, 0);
+    stop_make(sig, 0, true);
     /* (The siginfo of a fault: si_addr where the union begins.) */
     if (f->kind == MG_FAULT_ACCESS) *(mg_addr *)(p->siginfo + (sizeof(mg_addr) == 8 ? 16 : 12)) = f->address;
     ((i32 *)p->siginfo)[2] = 1;                                 /* SEGV_MAPERR, ILL_ILLOPC, TRAP_BRKPT */
@@ -1155,12 +1212,10 @@ bool mg_proc_fault(mg_fault *f)
         if (p->want_go) break;
         mg_proc_event_wait(2 * g_self, seq, 20000000ull);
     }
-    go = p->want_go;
     go_sig = p->go_sig;
     if (p->regs_set) user_to_fault((const mg_addr *)p->regs, f);
     p->regs_fault = 0;
-    go_on_make(0, go == 2);
-    mg_atomic_xchg(&p->self_stop, 0);
+    go_on_make(0);
     if (go_sig) mg_info("proc: process %d goes on from its fault with signal %d: it ends as the fault would have it", (int)g_pid, go_sig);
     return go_sig == 0;
 }
@@ -1193,32 +1248,35 @@ static void signals_deliver(proc *p)
 {
     int w, sig;
     for (w = 0; w < 2; w++) {
-        u32 bits;
-        table_lock();
-        bits = p->pending[w];
-        p->pending[w] = 0;
-        table_unlock();
-        for (sig = 1; bits && sig <= 32; sig++) {
-            int s = w * 32 + sig;
-            if (!(bits & (1u << (sig - 1)))) continue;
-            bits &= ~(1u << (sig - 1));
+        for (sig = 1; sig <= 32; sig++) {
+            const u32 bit = 1u << (sig - 1);
+            const int s = w * 32 + sig;
+            const bool traced = p->tracer != 0, job = s == SIG_STOP || s == SIG_TSTP || s == SIG_TTIN || s == SIG_TTOU;
+            bool stops;
+            if (!(p->pending[w] & bit)) continue;
+            /*
+             * A traced process stops for every signal but SIGKILL, for one after the other, and has it only when its tracer
+             * passes it on. One that comes while it is stopped stays pending until it goes on (go_on_make), as on Linux.
+             */
+            if (traced && s != SIG_KILL && p->state != P_RUNNING) continue;
+            stops = s != SIG_KILL && (traced || job) && p->state == P_RUNNING;
+            if (stops && !stop_take()) continue;
+            table_lock();
+            p->pending[w] &= ~bit;
+            table_unlock();
             if (s == SIG_KILL) {
                 mg_info("proc: SIGKILL: process %d ends", (int)g_pid);
                 mg_proc_exit(SIG_KILL);
                 mg_host_exit_now(SIG_KILL);
             }
-            /* A traced process stops for every signal but SIGKILL, and has it only when its tracer passes it on. */
-            if (p->tracer && p->state == P_RUNNING) {
-                stop_make(s, 0);
+            if (stops) {
+                stop_make(s, 0, traced);
                 continue;
             }
-            if (s == SIG_STOP || s == SIG_TSTP || s == SIG_TTIN || s == SIG_TTOU) {
-                if (p->state == P_RUNNING) stop_make(s, 0);
-                continue;
-            }
+            if (job) continue;                          /* (stopped already) */
             if (s == SIG_CONT) {
                 if (p->state == P_STOPPED && !p->tracer) {
-                    go_on_make(0, false);
+                    go_on_make(0);
                     p->cont_new = 1;
                     if (slot_of(p->ppid) >= 0) wake_waiters(slot_of(p->ppid));
                 }
@@ -1295,10 +1353,19 @@ static MG_HOSTCB void agent_main(void *arg)
         p = &T->p[g_self];
         p->agent = 1;
         if (p->mem_op) mem_serve(p);
-        if (p->want_stop && p->state == P_RUNNING) stop_make(p->want_stop, p->want_event);
-        if (p->want_go && p->state == P_STOPPED && !p->self_stop) {
-            int go = p->want_go, sig = p->go_sig;
-            go_on_make(sig, go == 2);
+        if (p->want_go) {
+            bool mine;                                      /* (a stop a thread of the app's made, that thread ends) */
+            table_lock();
+            mine = p->want_go && p->state == P_STOPPED && !p->self_stop;
+            table_unlock();
+            if (mine) go_on_make(p->go_sig);
+        }
+        /* (A tracer's SIGSTOP comes after the signals of lower numbers that are on their way, as Linux delivers them.) */
+        if (p->want_stop && p->state == P_RUNNING &&
+            !(p->want_stop == SIG_STOP && (p->pending[0] & ((1u << (SIG_STOP - 1)) - 1))) && stop_take()) {
+            const int sig = p->want_stop, event = p->want_event;
+            if (sig) stop_make(sig, event, true);
+            else stop_give();                           /* (its tracer has ended meanwhile) */
         }
         if (p->pending[0] || p->pending[1]) signals_deliver(p);
         kids_look();
@@ -1466,7 +1533,9 @@ long mg_proc_ptrace(int req, int pid, mg_addr addr, mg_addr data)
             p->tracer = g_pid;
             p->seized = req == PT_SEIZE;
             p->trace_opts = req == PT_SEIZE ? (int)data : 0;
-            if (req == PT_ATTACH) {
+            if (p->state == P_STOPPED && !p->want_go) {
+                p->stop_new = 1;                        /* stopped already (SIGSTOP): that stop is told to the tracer's wait */
+            } else if (req == PT_ATTACH) {
                 p->want_stop = SIG_STOP;
                 p->want_event = 0;
             }
@@ -1530,7 +1599,11 @@ long mg_proc_ptrace(int req, int pid, mg_addr addr, mg_addr data)
         }
         p->go_sig = (int)data;
         p->want_go = req == PT_DETACH ? 2 : 1;
-        if (req == PT_DETACH) p->tracer = 0;
+        if (req == PT_DETACH) {
+            p->tracer = 0;
+            p->want_stop = 0;
+            p->want_event = 0;
+        }
         table_unlock();
         wake_agent(s);
         mg_trace("ptrace(%s, %d, sig %d)", req == PT_DETACH ? "DETACH" : "CONT", pid, (int)data);

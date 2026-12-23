@@ -12348,6 +12348,13 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_ptrace")();
             say("  a child that traces its parent (PairIP's way): %d", r);
             CHECK_INT(r, 0);
+            {
+                int had[2] = { 0, 0 };
+                r = FN(lib, int (*)(int *), "t_fork_ptrace_signals")(had);
+                say("  a child that attaches to its parent twelve times, each with two signals on their way to it: %d; the parent had "
+                    "them %d and %d times", r, had[0], had[1]);
+                CHECK_INT(r, 0);
+            }
             r = FN(lib, int (*)(void), "t_fork_stop")();
             say("  a child stopped and gone on (SIGSTOP, SIGCONT), its memory read with process_vm_readv: %d", r);
             CHECK_INT(r, 0);
@@ -12379,9 +12386,15 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_popen")();
             say("  popen and pclose with no shell to run, as bionic's: %d", r);
             CHECK_INT(r, 0);
-            r = FN(lib, int (*)(void), "t_fork_mend")();
+            r = FN(lib, int (*)(int), "t_fork_mend")(0);
             say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
             CHECK_INT(r, 0);
+            {
+                int k;
+                for (k = 0, r = 0; k < 6 && !r; k++) r = FN(lib, int (*)(int), "t_fork_mend")(1);
+                say("  the same with another signal sent as it goes to its fault, %d times: %d", k, r);
+                CHECK_INT(r, 0);
+            }
             mg_atomic_cas(&g_fork_watch, 0, 1);
             mg_futex_wake(&g_fork_watch, true);
             if (dog) mg_thread_join(dog);
