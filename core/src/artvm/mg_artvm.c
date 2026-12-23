@@ -1126,11 +1126,13 @@ void mg_artvm_native_allocation(i64 bytes)
  * Spotify -- the tail is a reserve of the heap's own: cleared, the whole capacity the heap's, once the heap's footprint
  * comes within 48 MB of the limit (Facebook's reached 155 MB on 0.1.0.939, 139 of it live; Spotify's 173 on 0.1.0.934,
  * before the handles' leak was mended); clamped, its 64 MB the system's, once the addresses run short first: a reserve
- * of addresses given back, a mapping, a block of malloc or a picture that found no room, or the largest free stretch
- * under 24 MB (drivers/mg_java.c's memory line). Whichever comes first stands for the rest of the run. Checked on the
- * main thread as frames are drawn (mg_artvm_heap_tick, every 5 s) and by a picture that found no room (mg_artvm_heap_give,
- * on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a mapping that finds no room
- * only asks for the next check (mg_artvm_heap_short).
+ * of addresses given back, a mapping, a block of malloc or a picture that found no room, under 160 MB free or the largest
+ * free stretch under 24 MB (drivers/mg_java.c, memory_look and the memory line). Whichever comes first stands for the rest of
+ * the run. Checked on the main thread as frames are drawn (mg_artvm_heap_tick, every 5 s), and between its messages once one
+ * of those was said (mg_artvm_heap_wanted, drivers/mg_java.c's pollInput): a game's main thread draws no frames, and
+ * Arknights ended for want of addresses with its heap's 64 MB kept (0.1.0.974, HP Elite x3). And by a picture that found no
+ * room (mg_artvm_heap_give, on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a
+ * mapping that finds no room only asks for the next check (mg_artvm_heap_short).
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
@@ -1211,6 +1213,7 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
+    if (clamp) mg_room_note();
     /* (The addresses as they are now and were, where the host says them: Windows does, POSIX's does not.) */
     addresses[0] = 0;
     if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
@@ -1247,15 +1250,18 @@ void mg_artvm_heap_bound(bool large_heap)
             (unsigned)H.limit_mb, HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb), (unsigned)(HEAP_CLEAR_MARGIN >> 20));
 }
 
-/* Whether the addresses run short (and why): said so, or a reserve of addresses given back since the most were held. */
+/* Whether the addresses run short (and why): said so, or room made for an allocation that found none, or a reserve of addresses given back since the most were held. */
 static const char *heap_short(void)
 {
     const char *why = H.short_why;
     u32 held = mg_host_reserve_held(NULL);
     if (held > H.held_most) H.held_most = held;
     if (!why && held < H.held_most) why = "a reserve of addresses was given back";
+    if (!why && mg_room_given()) why = "room was made for an allocation that found none";
     return why;
 }
+
+bool mg_artvm_heap_wanted(void) { return H.limit_mb && H.decided == HEAP_OPEN && (H.short_why || mg_room_given()); }
 
 void mg_artvm_heap_tick(void)
 {
@@ -4235,6 +4241,7 @@ void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
 void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
 void mg_artvm_heap_short(const char *why) { (void)why; }
 void mg_artvm_heap_tick(void) { }
+bool mg_artvm_heap_wanted(void) { return false; }
 u32 mg_artvm_heap_limit_mb(void) { return 0; }
 bool mg_artvm_heap_give(const char *why) { (void)why; return false; }
 void mg_artvm_heap_said(char *out, size_t cap)

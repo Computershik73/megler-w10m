@@ -170,6 +170,11 @@ void mg_artvm_heap_short(const char *why);
 void mg_artvm_heap_tick(void);
 bool mg_artvm_heap_give(const char *why);
 void mg_artvm_heap_said(char *out, size_t cap);
+/*
+ * Whether that check has something to do: the limit still undecided, and the addresses said to run short or room made for an
+ * allocation that found none (mg_base.h, mg_make_room). For the main thread between its messages: a game's draws no frames.
+ */
+bool mg_artvm_heap_wanted(void);
 /* The heap's growth limit in MB (ActivityManager.getMemoryClass's), 0 where ART does not run or none is set. */
 u32 mg_artvm_heap_limit_mb(void);
 /* The bridge's handles: all, those holding a strong reference, the weak global references they hold, and those of live strings and arrays let go of unused so far. */

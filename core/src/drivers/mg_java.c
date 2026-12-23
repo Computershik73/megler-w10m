@@ -1113,6 +1113,8 @@ N(Native_pollInput)
     if (mg_media_volume_changes() != J.media_volume_changes) media_volume_news();
     surface_news();
     requested_activity();
+    /* (The heap's tail, once the addresses want it: artvm/mg_artvm.c. A game's main thread draws no frames, whose meter checks it.) */
+    if (mg_artvm_heap_wanted()) mg_artvm_heap_tick();
     /*
      * The array is made with the main loop's lock let go: making it can wait for the Java heap's lock (or a collection),
      * and the shell's input thread waited for the main loop's meanwhile, to queue the next touch. The queue only grows
@@ -3748,6 +3750,12 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
  * megler.AppRunner.memoryShort); onLowMemory with the critical level, and again at most once a minute while it stays; the
  * level forgotten once memory is back (512 MB of addresses free, under 70% of the limit), as ActivityManager forgets it.
  * An app's mapping refused for want of room (mg_mmap_refused) is the critical level at once.
+ *
+ * And what the core itself keeps goes first: at the critical level for want of addresses the bitmaps' region where no bitmap
+ * is in it (mg_base.c), and the heap's tail (artvm/mg_artvm.c), 64 MB each. Arknights ended so on the HP Elite x3 (0.1.0.974),
+ * 30 seconds after its start, with both kept: the game's own picture is its engine's, which draws no bitmap and no frame of
+ * the main thread's. Below that level the reserves are kept, for the allocation that finds no room and can ask for one:
+ * what a graphics driver or Windows itself allocates cannot.
  */
 static bool java_runs(void);
 
@@ -3850,6 +3858,12 @@ static void memory_look(u64 now)
         no_room = true;
     }
     P.short_seen = level > 0 || !recovered;
+    if (addresses) {
+        if (no_room || mg_java_trim_level(true, free_mb, largest, 0, 0, NULL) == 15) {
+            mg_artvm_heap_short("the addresses run short");
+            if (mg_big_region_give_up(0, "whatever needs them next: the addresses run short")) mg_room_note();
+        }
+    }
     if (!java_runs()) return;
     if (recovered && P.told) {
         mg_info("memory: room again (%u MB of addresses free, %u MB in use of %u): the next shortage is told from its first level again",
