@@ -823,6 +823,8 @@ bool mg_mem_protect(void *p, size_t size, int prot)
     return (prot == MG_PROT_RW || prot == MG_PROT_RWX) && copy_view(p, size) && vprotect(p, size, copy_prot(prot));
 }
 
+bool mg_mem_protect_copies(void *p, size_t size) { return vprotect(p, size, PAGE_WRITECOPY) || mg_mem_protect(p, size, MG_PROT_RW); }
+
 bool mg_mem_decommit(void *p, size_t size) { return VirtualFree(p, size, MEM_DECOMMIT) != 0 || by_allocation(p, size, decommit_one, 0, false); }
 
 /* (Committed as a guard: in a stack committed as it grows the pages may be reserved alone, mg_thread_stack_lazy.) */

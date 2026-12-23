@@ -1270,6 +1270,8 @@ typedef struct region {
     bool cow, cow_write;
     /* Some page of that view was made a copy of its own (a write's fault): it is no longer the file's bytes alone (cow_again). */
     bool cow_written;
+    /* How many writes' faults it has had: how much of it the next one makes writable (cow_run). */
+    u32 cow_faults;
     /*
      * A view of an ELF file's loadable segments, made over the reservation its loader made for them (oat views: ART's
      * compiled code): what of it a segment was mapped over has that segment's access, the rest none. `prots`, a byte a page:
@@ -4684,6 +4686,27 @@ void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy)
     if (wx) *wx = (u32)g_fixed_wx;
 }
 
+/* Whether the app may write this page of a copy-on-write view of its (region.cow_write says it of all it may touch). */
+static bool cow_page(const region *r, size_t index) { return live_has(r, index) && !noaccess_has(r, index); }
+
+/*
+ * The pages of a copy-on-write view one write's fault makes writable, `index`'s among them: that page alone for the view's
+ * first faults -- a hook writes a page or two of a library, and Windows charges the process for each page it makes writable
+ * so, written or not --, then what of the 64 KB around it the app may write, then of the 256 KB. dex2oat writes nearly every
+ * page of an app's DEX files (the instructions it makes quicker), each with a fault of its own: 880 a second as it compiled
+ * the Play Store on the HP Elite x3, a tenth of the threads' time.
+ */
+static size_t cow_run(const region *r, size_t index, size_t *pages)
+{
+    const size_t span = r->cow_faults < 16 ? 1 : r->cow_faults < 48 ? 16 : 64, all = (r->size + MG_PAGE - 1) / MG_PAGE;
+    const size_t from = index & ~(span - 1), to = all - from < span ? all : from + span;
+    size_t a = index, b = index + 1;
+    while (a > from && cow_page(r, a - 1)) a--;
+    while (b < to && cow_page(r, b)) b++;
+    *pages = b - a;
+    return a;
+}
+
 static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc);
 
 static bool fix_fault(mg_addr address, bool write, bool exec, mg_addr pc)
@@ -4709,9 +4732,15 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
          */
         bool cow;
         u32 sharers = 0;
+        u8 *run = page;
+        size_t pages = 1;
         mg_lock_acquire(&g_region_lock);
         r = region_of((const void *)address);
-        cow = r && r->cow && r->cow_write && live_has(r, (size_t)(page - r->base) / MG_PAGE) && !noaccess_has(r, (size_t)(page - r->base) / MG_PAGE);
+        cow = r && r->cow && r->cow_write && cow_page(r, (size_t)(page - r->base) / MG_PAGE);
+        if (cow && !cow_shared(r)) {
+            run = r->base + cow_run(r, (size_t)(page - r->base) / MG_PAGE, &pages) * MG_PAGE;
+            r->cow_faults++;
+        }
         /*
          * (A view other mappings share, cow_again: the mappings at one address, whichever of them may write it. Each of them
          * has its pages no longer the file's alone from now on, and no mapping shares it any more.)
@@ -4719,8 +4748,7 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
         if (r && cow_shared(r)) {
             region *s;
             for (s = g_regions; s && !cow; s = s->next)
-                cow = s->view == r->view && s->cow_write && live_has(s, (size_t)(page - s->base) / MG_PAGE) &&
-                      !noaccess_has(s, (size_t)(page - s->base) / MG_PAGE);
+                cow = s->view == r->view && s->cow_write && cow_page(s, (size_t)(page - s->base) / MG_PAGE);
             sharers = (u32)*r->view_users;
         }
         if (cow) {
@@ -4729,7 +4757,7 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
                 if (s == r || (r->view_users && s->view == r->view)) s->cow_written = true;
         }
         mg_lock_release(&g_region_lock);
-        if (cow && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+        if (cow && (mg_mem_protect_copies(run, pages * MG_PAGE) || (pages > 1 && mg_mem_protect_copies(page, MG_PAGE)))) {
             static volatile i32 said;
             mg_atomic_add(&g_fixed_cow, 1);
             if (sharers > 1 && !mg_atomic_xchg(&said, 1))

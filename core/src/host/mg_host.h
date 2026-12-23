@@ -73,6 +73,12 @@ MG_HOSTAPI void *mg_mem_reserve_largest(size_t size, size_t keep);
 /* Back reserved pages with zeroed memory: MG_PROT_R or MG_PROT_RW. */
 MG_HOSTAPI bool mg_mem_commit(void *p, size_t size, int prot);
 MG_HOSTAPI bool mg_mem_protect(void *p, size_t size, int prot);
+/*
+ * Pages of a copy-on-write view (mg_file_map_cow, mg_section_map_private) made writable, each a copy of its own once
+ * written: what mg_mem_protect with MG_PROT_RW does for them, asked straight. Windows refuses such a page the access
+ * mg_mem_protect asks first, and is then asked four times what the page is (VirtualQuery, which walks the pages after it).
+ */
+MG_HOSTAPI bool mg_mem_protect_copies(void *p, size_t size);
 MG_HOSTAPI bool mg_mem_decommit(void *p, size_t size);
 /* mg_mem_protect for the committed pages of [p, p + size) alone, the others left reserved (Windows); mg_mem_protect elsewhere. */
 MG_HOSTAPI bool mg_mem_protect_committed(void *p, size_t size, int prot);

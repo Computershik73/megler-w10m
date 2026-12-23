@@ -4240,6 +4240,78 @@ static void test_mmap_file(const char *scratch)
 }
 
 /*
+ * A copy-on-write view written page after page, as dex2oat writes an app's DEX files: its first faults give a page each,
+ * those after them the 64 KB and then the 256 KB around the page (cow_run), so that 600 pages take 16 + 32 + a few faults;
+ * every byte is as written or as in the file, a page the app closed (PROT_NONE) stays closed and one it unmapped is left
+ * alone, and the file is as it was.
+ */
+static void test_mmap_cow_runs(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, PAGES = 600, CLOSED = 300, GONE = 420 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/cow-runs.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(PAGES * PAGE), *back = NULL, *p;
+    mg_file *f;
+    size_t back_size = 0;
+    int err = 0, fd, i;
+    u32 lazy0 = 0, lazy1 = 0, wrong = 0;
+    say("mmap: a copy-on-write view written throughout gets its pages in growing runs");
+    for (i = 0; i < PAGES * PAGE; i++) data[i] = (u8)(i * 7 + (i >> 11));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, PAGES * PAGE, &err) == PAGES * PAGE);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    p = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE, fd, 0);
+    mg_mmap_set_cow_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        bool committed = true;
+        int prot = -2;
+        CHECK(mprotect_(p + CLOSED * PAGE, PAGE, NONE) == 0);
+        /* (Closed and the rest open again: cow_write is the view's, said by the last mprotect.) */
+        CHECK(mprotect_(p, PAGE, READ | WRITE) == 0);
+        CHECK(munmap_(p + GONE * PAGE, PAGE) == 0);
+        mg_mmap_fault_kinds(NULL, NULL, NULL, NULL, &lazy0);
+        /* 37 is prime to 600: every page once, the first sixteen far from one another. */
+        for (i = 0; i < PAGES; i++) {
+            const int k = i * 37 % PAGES;
+            if (k == CLOSED || k == GONE) continue;
+            p[k * PAGE + k] ^= 0x5A;
+        }
+        mg_mmap_fault_kinds(NULL, NULL, NULL, NULL, &lazy1);
+        for (i = 0; i < PAGES * PAGE; i++) {
+            const int k = i / PAGE;
+            if (k == CLOSED || k == GONE) continue;
+            if (p[i] != (u8)(data[i] ^ (i == k * PAGE + k ? 0x5A : 0))) wrong++;
+        }
+        CHECK(wrong == 0);
+        CHECK(lazy1 - lazy0 >= 16 && lazy1 - lazy0 <= 16 + 32 + 12);
+        /* The closed page is closed yet, where the host says a page's access (Windows). */
+        if (mg_mem_page_state(p + CLOSED * PAGE, &committed, &prot)) CHECK(prot == MG_PROT_NONE);
+        say("  %d pages written after %u faults; %u bytes not as they should be", PAGES - 2, (unsigned)(lazy1 - lazy0), (unsigned)wrong);
+        CHECK(mprotect_(p + CLOSED * PAGE, PAGE, READ) == 0 && p[CLOSED * PAGE + 9] == data[CLOSED * PAGE + 9]);
+        CHECK(munmap_(p, GONE * PAGE) == 0 && munmap_(p + (GONE + 1) * PAGE, (PAGES - GONE - 1) * PAGE) == 0);
+    }
+    close_(fd);
+    back = (u8 *)mg_file_read_all(path, &back_size);
+    CHECK(back && back_size == PAGES * PAGE && !memcmp(back, data, PAGES * PAGE));
+out:
+    free(back);
+    free(data);
+    free(path);
+}
+
+/*
  * A private mapping of a file the Java runtime's code makes is a copy-on-write view of it (bionic/mg_libc_mem.c,
  * region.cow; the tests' mg_mmap_set_cow_any for any code): mapped read-write, its bytes are the file's and none of it the
  * process's memory (on Windows, where that is said); a page written becomes a copy of its own and keeps what was written,
@@ -16830,6 +16902,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
