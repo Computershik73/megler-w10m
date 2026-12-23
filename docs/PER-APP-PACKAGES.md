@@ -677,6 +677,18 @@ with a bit wrong in a DEX file (0.1.0.625 and 632).
   (`files::copyWhole`, `files::mend`). An app's APK, and the services' copy of
   Google Play services, are copied from the package's own APK, not from the
   library's, where the library's is a copy of one (`bundledApks::originalOf`).
+- The services' copy of a Google Play services that is installed as an app of its
+  own is no copy since 0.1.0.972: it is a second name (a hard link,
+  `files::link`) of the APK its own package reads in `<shared>\apks`, and its
+  splits' likewise, made at once, where copying it took an HP Elite x3 11.6 s
+  more -- the third time a first start wrote those 249 MB -- and kept them on the
+  phone twice. Each name is removed on its own, the app's when a later APK of it
+  is installed and the services' when no record names it, and the file goes with
+  the last of them. The SDK's headers leave `CreateHardLinkW` out for an app; it
+  is found by name in kernelbase, and an app container without capabilities may
+  call it (tried on Windows 11). Where Windows makes no link, the file is copied
+  as before, and the log says so once (`files: Windows makes no second name (hard
+  link) of ...`).
 - Megler's own copies -- Google Services Framework and microG's Google Play
   services into `<shared>\services`, Google Play services and Google Play Store
   offered in the library once (`bitgapps-*.apk`, `apks\bitgapps.added`), a

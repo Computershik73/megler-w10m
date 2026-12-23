@@ -8,6 +8,8 @@
 //     no drive's or volume's root removed whole;
 //   - files::same; files::copyWhole through Windows's cache and past it (COPY_FILE_NO_BUFFERING, from 8 MB), with what
 //     its progress is told; files::mend of a copy with a byte wrong; files::treeSize of a folder with folders in it;
+//   - files::link, a second name of a file in the place of a copy: one file, each name removed on its own, what is in the
+//     way or not there refused, and a copy where Windows makes none (refused here as a memory card's file system does);
 //   - the log: the core's word on a process about to end ("host: ..." at the error level) and writeNow's line are in the
 //     file the moment they are said, not at the writer's next turn; a write of the file made to stand holds up no other
 //     thread's line, and what was said meanwhile follows it in the file;
@@ -548,6 +550,57 @@ void testFiles(const std::wstring& root) {
               "copyFilesWhole: one of another size copied again");
         check(files::copyFilesWhole(dir + L"\\no-splits", dir + L"\\no-splits-beside", L".apk", copied) && copied == 0 && !files::exists(dir + L"\\no-splits-beside"),
               "copyFilesWhole: no folder, nothing to copy: no failure, and no folder made");
+    }
+
+    // A second name in the place of a copy, as the services' copy of Google Play services is of the APK its own package reads
+    // (appPackage::registerServiceApk), and its splits likewise.
+    {
+        const std::wstring own = dir + L"\\apks", services = dir + L"\\services", app = own + L"\\app.apk", service = services + L"\\GmsCore.apk";
+        files::makeDirectories(own + L"\\app.apk.splits");
+        files::makeDirectories(services);
+        check(makeFile(app, 200 * 1024 + 11, 21) && files::link(app, service) && files::same(app, service) && files::size(service) == 200 * 1024 + 11,
+              "link: a second name of an APK, nothing copied");
+        const std::string file = files::identity(app);
+        check(!file.empty() && files::identity(service) == file && files::identity(a) != file && !files::identity(a).empty() &&
+                  files::identity(dir + L"\\none.bin").empty(),
+              "identity: the same for a file's two names, another for another file, none for none: " + file);
+        check(spoil(service, 77 * 1024) && files::same(app, service), "link: one file: what is written by one name is read by the other");
+        check(makeFile(dir + L"\\taken.apk", 5000, 22) && !files::link(app, dir + L"\\taken.apk") && GetLastError() == ERROR_ALREADY_EXISTS &&
+                  files::size(dir + L"\\taken.apk") == 5000,
+              "link: a file already of that name is left as it is");
+        check(!files::link(dir + L"\\none.bin", dir + L"\\none.second") && !files::exists(dir + L"\\none.second") &&
+                  !files::link(app, L"second.apk") && GetLastError() == ERROR_BAD_PATHNAME,
+              "link: no second name of what is not there, nor one that is not a whole path");
+        check(count(writtenLog(), "files: Windows makes no second name") == 0, "link: none of that is said of Windows");
+
+        // The app's folder goes when a later APK of it is installed, the services' when no record names it: neither takes the
+        // other's file along.
+        files::remove(app);
+        check(!files::exists(app) && files::size(service) == 200 * 1024 + 11 && files::identity(service) == file, "link: the first name removed, the file is there by the second");
+        check(files::link(service, app) && files::identity(app) == file, "link: and gets it again");
+
+        check(makeFile(own + L"\\app.apk.splits\\split_config.xhdpi.apk", 40 * 1024 + 1, 23) && makeFile(own + L"\\app.apk.splits\\split_config.ru.apk", 3000, 24),
+              "an app's two splits made");
+        const std::wstring splits = own + L"\\app.apk.splits", beside = services + L"\\GmsCore.apk.splits";
+        files::makeDirectories(beside);
+        files::write(beside + L"\\split_config.ru.apk.part", "torn");
+        int copied = -1;
+        check(files::copyFilesWhole(splits, beside, L".apk", copied, true) && copied == 2 &&
+                  files::identity(splits + L"\\split_config.xhdpi.apk") == files::identity(beside + L"\\split_config.xhdpi.apk") &&
+                  files::identity(splits + L"\\split_config.ru.apk") == files::identity(beside + L"\\split_config.ru.apk") && files::list(beside, L"*").size() == 2,
+              "copyFilesWhole with links: second names of the splits, over a .part left there too");
+        check(files::copyFilesWhole(splits, beside, L".apk", copied, true) && copied == 0, "copyFilesWhole with links: again, those there kept");
+
+        // Where Windows makes none, the bytes are copied, and it is said once.
+        files::testing::refuseLinks(ERROR_INVALID_FUNCTION);
+        const std::wstring copies = services + L"\\copies";
+        check(!files::link(app, services + L"\\refused.apk") && GetLastError() == ERROR_INVALID_FUNCTION && !files::exists(services + L"\\refused.apk"),
+              "link: refused by a file system that has none, with its error, and nothing made");
+        check(files::copyFilesWhole(splits, copies, L".apk", copied, true) && copied == 2 && files::same(splits + L"\\split_config.xhdpi.apk", copies + L"\\split_config.xhdpi.apk") &&
+                  files::identity(splits + L"\\split_config.xhdpi.apk") != files::identity(copies + L"\\split_config.xhdpi.apk") && files::list(copies, L"*").size() == 2,
+              "copyFilesWhole with links refused: copies, whole");
+        files::testing::refuseLinks(0);
+        check(count(writtenLog(), "files: Windows makes no second name (hard link) of") == 1, "link: that Windows makes none is said once");
     }
 
     // A memory card's file system, as CopyFile2 is refused there for what it copies besides the bytes (ERROR_NOT_SUPPORTED,

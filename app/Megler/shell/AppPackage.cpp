@@ -1838,13 +1838,14 @@ namespace {
  * base and splits of the phone's density and languages) copied whole beside the shared copy of its APK, in <apk>.splits,
  * where the apps that host it find them (serviceSplits, megler_run_config.gms_splits_dir); those there already are kept.
  * Without them an app had the base's resources alone, and a resource whose every value is a density's was not there: the
- * Google logo of "Manage your Google Account", which ended Play Store (0.1.0.685). False when one could not be copied.
+ * Google logo of "Manage your Google Account", which ended Play Store (0.1.0.685). False when one could not be copied. (Those
+ * of the shared folder's own copy of the app are not copied on: files::link.)
  */
 bool copyServiceSplits(const ApkEntry& entry, const std::wstring& apk) {
     const std::wstring from = !entry.splitsDir.empty() ? entry.splitsDir : Library::splitsDirFor(entry.path);
     if (!files::exists(from)) return true;
     int copied = 0;
-    if (!files::copyFilesWhole(from, apk + L".splits", L".apk", copied)) {
+    if (!files::copyFilesWhole(from, apk + L".splits", L".apk", copied, inSharedApks(from))) {
         shellLog::write(format("microG: the splits of %s could not be copied beside its shared copy (error %lu): the apps have its base alone",
                                narrow(entry.path).c_str(), GetLastError()));
         return false;
@@ -1908,15 +1909,30 @@ bool registerServiceApk(const ApkEntry& entry, const std::string& installedFullN
     // And byte for byte: the next copy, made so, came out with a byte wrong in the middle of another DEX file of it (632); what
     // differs is written again from the APK (files::mend).
     // (From Megler's package's own APK where the entry is a copy of one: shell/BundledApks.h.)
-    const std::wstring bundled = bundledApks::originalOf(entry.path);
-    uint64_t mended = 0;
-    if (!files::copyWhole(bundled.empty() ? entry.path : bundled, apk + L".part", mended) || !files::move(apk + L".part", apk)) {
-        shellLog::write("microG: the shared copy of " + narrow(entry.path) + " could not be made whole");
-        files::remove(apk + L".part");
-        return false;
+    /*
+     * The app's own APK, which its package reads, is in the shared folder already, made whole and compared as it was put there
+     * (keepInShared): the services' is a second name of that file (files::link), and nothing is copied. Google Play services'
+     * 249 MB took 11.6 s more here on an HP Elite x3, the third copy of them a first start made, and lay on the phone twice.
+     * Each name is removed on its own -- the app's when a later APK of it is installed, this one when no record names it --, and
+     * the file goes with the last of them. Where Windows makes no link, a copy, as before.
+     */
+    const ULONGLONG began = GetTickCount64();
+    if (inSharedApks(entry.path) && files::link(entry.path, apk)) {
+        shellLog::write("microG: the services' copy of " + narrow(entry.path) + ", " + formattedByteCount(files::size(apk)) +
+                        ", is a second name of that file: nothing copied");
+    } else {
+        const std::wstring bundled = bundledApks::originalOf(entry.path);
+        uint64_t mended = 0;
+        if (!files::copyWhole(bundled.empty() ? entry.path : bundled, apk + L".part", mended) || !files::move(apk + L".part", apk)) {
+            shellLog::write("microG: the shared copy of " + narrow(entry.path) + " could not be made whole");
+            files::remove(apk + L".part");
+            return false;
+        }
+        if (mended) shellLog::write(format("microG: %llu bytes of the shared copy of Google Play services differed from its APK after the copy, and were written again",
+                                           (unsigned long long)mended));
+        shellLog::write(format("microG: the services' copy of %s, %s, made in %.1f s", narrow(entry.path).c_str(),
+                               formattedByteCount(files::size(apk)).c_str(), double(GetTickCount64() - began) / 1000.0));
     }
-    if (mended) shellLog::write(format("microG: %llu bytes of the shared copy of Google Play services differed from its APK after the copy, and were written again",
-                                       (unsigned long long)mended));
     // Its splits beside it, before the record names it (an app that starts then finds them there).
     copyServiceSplits(entry, apk);
     if (!files::write(record + L".part", "package=" + installedFullName + "\ncache=" + token + "\n") || !files::flush(record + L".part") ||

@@ -294,7 +294,12 @@ void check(const std::wstring& library, const std::wstring& shared, bool asked, 
     }
     unsigned compared = 0, mendedCopies = 0, index = 0, fresh = 0;
     bool whole = true;
+    // (A file of two names -- the services' copy of an app's APK in the shared folder, files::link -- is read once.)
+    std::vector<std::string> seen;
     for (const auto& copy : copiesIn(library, shared)) {
+        const std::string file = files::identity(copy);
+        if (!file.empty() && std::find(seen.begin(), seen.end(), file) != seen.end()) continue;
+        if (!file.empty()) seen.push_back(file);
         // (One copy() made at this start was compared with the package's as it was made: a first start's are all such.)
         if (!asked && madeThisRun(copy)) {
             fresh++;
