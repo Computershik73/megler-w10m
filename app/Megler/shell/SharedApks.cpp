@@ -348,4 +348,69 @@ void removeWaiting(const std::wstring& appx) {
     if (!files::exists(appx)) files::remove(appx + L".txt");
 }
 
+std::wstring newFolder(const std::wstring& shared, const std::wstring& identity) {
+    if (shared.empty()) return {};
+    const std::wstring parent = identity.empty() ? std::wstring(L"received\\") : L"apks\\" + identity + L"\\";
+    FILETIME time;
+    GetSystemTimeAsFileTime(&time);
+    uint64_t now = (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    // (Two begun within one tick of that clock, 15 ms, are two folders.)
+    static std::mutex mutex;
+    static uint64_t last = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (now <= last) now = last + 1;
+        last = now;
+    }
+    return parent + widen(format("%08lx%08lx-%08lx", static_cast<unsigned long>(now >> 32), static_cast<unsigned long>(now), GetCurrentProcessId()));
+}
+
+std::wstring receive(const std::wstring& shared) {
+    const std::wstring folder = newFolder(shared, std::wstring());
+    if (folder.empty()) return {};
+    if (files::makeDirectories(shared + L"\\" + folder)) return folder;
+    shellLog::write(format("app package: the shared folder's %s could not be made (error %lu)", narrow(folder).c_str(), GetLastError()));
+    return {};
+}
+
+std::wstring receivedFolder(const std::wstring& shared, const std::wstring& path) {
+    const std::wstring all = shared + L"\\received\\";
+    if (shared.empty() || path.size() <= all.size() || _wcsnicmp(path.c_str(), all.c_str(), all.size()) != 0) return {};
+    const size_t slash = path.find(L'\\', all.size());
+    if (slash == std::wstring::npos || slash == all.size()) return {};
+    return path.substr(shared.size() + 1, slash - shared.size() - 1);
+}
+
+std::wstring keep(const std::wstring& shared, const std::wstring& received, const std::wstring& identity) {
+    const std::wstring folder = newFolder(shared, identity);
+    if (folder.empty() || received.empty() || identity.empty()) return {};
+    if (!files::makeDirectories(shared + L"\\apks\\" + identity)) return {};
+    for (int i = 0;; i++) {
+        if (files::move(shared + L"\\" + received, shared + L"\\" + folder)) return folder;
+        const DWORD error = GetLastError();
+        if ((error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) && i < 10) {
+            Sleep(100);
+            continue;
+        }
+        shellLog::write(format("app package: %s could not be made %s (error %lu)", narrow(received).c_str(), narrow(folder).c_str(), error));
+        return {};
+    }
+}
+
+void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now) {
+    if (shared.empty()) return;
+    for (const auto& name : files::listFolders(shared + L"\\received", L"*")) {
+        const std::wstring folder = L"received\\" + name;
+        const uint64_t begun = begunAt(name);
+        if (std::any_of(named.begin(), named.end(), [&](const std::wstring& n) { return sameName(n, folder); }) ||
+            (begun && (begun > now || now - begun < kHour)))
+            continue;
+        const uint64_t size = files::treeSize(shared + L"\\" + folder);
+        if (files::removeTree(shared + L"\\" + folder))
+            shellLog::write("app package: " + narrow(folder) + " removed (" + formattedByteCount(size) + "): no entry of the library reads it");
+        else
+            sayOnce(format("app package: %s could not all be removed (error %lu): left for the next start", narrow(folder).c_str(), GetLastError()));
+    }
+}
+
 } // namespace megler::app::sharedApks

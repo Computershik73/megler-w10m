@@ -163,14 +163,19 @@ void setStep(const std::string& package, const std::string& step) {
     gGeneration++;
 }
 
-/// A picked APK kept after all: copied into the library, which reads it. Empty, or why not.
+/// A picked APK kept after all: copied for the library, which reads it, into the shared folder (sharedApks::receive), where
+/// another try makes its package with it. Empty, or why not.
 std::string keepCopy(const Job& job, const std::string& package) {
     setStep(package, t("separate.keeping", {{"name", job.picked->name()}}));
-    const std::string error = job.picked->copyTo(Library::instance().directory() + L"\\" + widen(job.id));
-    if (error.empty())
+    const std::wstring shared = appPackage::sharedFolder(), folder = sharedApks::receive(shared);
+    std::string error = job.picked->copyTo(folder.empty() ? Library::instance().directory() + L"\\" + widen(job.id) : shared + L"\\" + folder + L"\\app.apk");
+    if (error.empty() && folder.empty())
         Library::instance().added(job.id);
-    else
-        shellLog::write("separate apps: " + job.id + " not kept: " + error);
+    else if (error.empty() && !Library::instance().addFromShared(job.id, folder))
+        error = "the library could not write down where it is";
+    if (error.empty()) return error;
+    if (!folder.empty()) files::removeTree(shared + L"\\" + folder);
+    shellLog::write("separate apps: " + job.id + " not kept: " + error);
     return error;
 }
 
@@ -799,9 +804,11 @@ void run(Job& job, int number, int total) {
         // The library's entry is that APK now, and Megler's own copy, if it had one, goes: one copy of it on the phone. (In the
         // package, as before 645, Megler could not read it once Windows installed it as the Store installs an app.)
         // Unless the library has another APK of the app by now, added while this package was made: that one is kept, for its
-        // own job (enqueue), and not removed as the APK just installed.
+        // own job (enqueue), and not removed as the APK just installed. (Its entry reads the package's folder already where that
+        // is what came in, renamed: appPackage::make.)
         const std::optional<ApkEntry> now = job.picked ? std::optional<ApkEntry>() : Library::instance().find(job.id);
-        const bool replaced = now && now->installedPackage.empty() && _wcsicmp(now->path.c_str(), entry.path.c_str()) != 0;
+        const bool replaced = now && now->installedPackage.empty() && _wcsicmp(now->path.c_str(), entry.path.c_str()) != 0 &&
+                              _wcsicmp(now->path.c_str(), inShared.path.c_str()) != 0;
         if (!replacement.path.empty() && !replaced)
             files::write(Library::instance().directory() + L"\\" + widen(job.id) + L".json", replacement.report);
         appPackage::sharedApkInstalled(made);

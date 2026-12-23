@@ -293,8 +293,28 @@ own): the report, the icon, a bundle's unpacking and the package's making read
 the picked file where it is (`shell/PickedFile.cpp`). **Install APK** in the
 library picks an APK and installs it at once: read where it is, made into a
 package, installed by Windows's deployment engine. A bundle (`.apks`, `.xapk`) is unpacked
-from where it is into its base and splits in `LocalState\apks`, then installed
-from them.
+from where it is into its base and splits, then installed from them.
+
+**What has to be written is written once** (since 0.1.0.972): a bundle's base and
+splits, an APK an app handed over (`incoming\`, below), one picked that the
+broker gives no handle of, one from `Pictures\Megler\apks`. It goes into a
+folder of its own in the shared folder, `received\<token>` (`app.apk`,
+`app.apk.splits`; `sharedApks::receive`), which the library's entry reads
+(`<id>.at` says `shared=received\<token>`: `Library::addFromShared`). When the
+app's package is made, that folder becomes the app's,
+`apks\<identity>\<token>`, by a rename (`sharedApks::keep`,
+`Library::moved`): its files are in the shared folder already, with the shared
+folder's rights, which is why they are written there and not into LocalState (a
+file moved keeps the rights it was made with, and the app's package could not
+read it). An APK in `incoming\` is moved, not copied. Up to 0.1.0.971 all of
+them were written into `LocalState\apks` first and copied from there, the copy
+read back and compared: 14 to 16 s for 100 MB on an HP Elite x3. Where Windows
+will not rename the folder (a file in it is open, an antivirus's: tried for a
+second) it is copied as before, and goes once the package is installed. An entry
+taken out of the library before it is installed takes its folder along; one that
+an install left which never finished (nothing names it) goes at the first start
+over an hour later (`sharedApks::sweepReceived`). With no shared folder the
+library has them in `LocalState\apks`, as before.
 
 After an install, the package made (`LocalState\packages\<identity>.appx`) is
 removed; it stays only when Windows did not install it, for Windows's
@@ -324,8 +344,8 @@ folder goes at a later listing (below, "Which APK folders stay"). Up to
 0.1.0.971 they were copied back into `LocalState\apks`, and copied out again
 by the next install. (An APK in the package itself, made before 645, still is
 copied back: it goes with the package.) A picked APK that cannot run here, or
-that was not installed, is copied into the library, so that its page and
-Install stay.
+that was not installed, is copied for the library (into `received\`, above), so
+that its page and Install stay.
 
 **Settings** (`shell/Settings.h`, `ui/SettingsScreen.cpp`). Render size,
 language and region, and location are kept in the shared folder, where every
@@ -482,8 +502,10 @@ Two things are asked for before anything else (the owner's wish, 2026-11-02):
      that the app is not read again, and `MeglerApp.ini` says
      `apk=shared:apks\<identity name>\<token>`. An app of split APKs (an
      `.apks` or `.xapk` unpacked) has its splits in `app.apk.splits` beside the
-     base, where the library looks for them. The first package of an app copies
-     them there (byte for byte, `files::mend`; `<token>` is the time it began);
+     base, where the library looks for them. The first package of an app renames
+     the folder they came in as (`received\<token>`, above), or, for an APK read
+     where it was picked and one of Megler's own copies, copies them there (byte
+     for byte, `files::mend`); `<token>` is the time it began;
      the app's next packages (every Update All) take that folder as it is, so
      a package is Megler's own files alone, some 12 MB, whatever the app's
      size. Before the package exists, the folder's `made.txt` gets its full

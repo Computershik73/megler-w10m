@@ -33,9 +33,12 @@
 //   apks\Game.apk.at          "package=<path>", in Megler's own install folder:
 //                             what Megler's package brings (Google Play
 //                             services, Google Play Store, Android's Settings:
-//                             shell/BundledApks.h); or "shared=<folder>", the
-//                             folder of the shared folder the APK of an app
-//                             uninstalled since is still in, for its next
+//                             shell/BundledApks.h); or "shared=<folder>", a
+//                             folder of the shared folder: that of an APK (or
+//                             a bundle unpacked) that came in and is not
+//                             installed yet (received\<token>:
+//                             shell/SharedApks.h), or of an app uninstalled
+//                             since (apks\<identity>\<token>), for its next
 //                             package to be made with
 //
 // -- with the report and the icon cached here likewise.
@@ -138,6 +141,8 @@ struct ApkEntry {
 
     /// The label, else the package, else the file name.
     std::string title() const;
+    /// Whether the APK is the entry's alone, and goes with it: Megler's copy, or what came in and is not installed yet.
+    bool ownCopy() const { return installedPackage.empty() && (at.empty() || at.rfind("shared=received\\", 0) == 0); }
 };
 
 class Library {
@@ -172,6 +177,13 @@ public:
     /// read, the entries of the same package that were there before go (their
     /// copies, splits and caches; the app's own files stay).
     void added(const std::string& id);
+    /// Likewise the APK in `folder` of the shared folder, app.apk, with its splits in app.apk.splits ("received\<token>", what
+    /// just came in; "apks\<identity>\<token>", an app's that a package was made of): listed where it is, nothing copied, and
+    /// read. False when that could not be written down.
+    bool addFromShared(const std::string& id, const std::wstring& folder);
+    /// The folder `from` of the shared folder, which the entry `id` reads, is `to` now, renamed (sharedApks::keep): nothing is
+    /// read again. An entry that reads another by now is left as it is.
+    void moved(const std::string& id, const std::wstring& from, const std::wstring& to);
     /// The APK Megler's package brings for the entry `id` (bundledApks::packagedFile: Google Play Store's, Android's
     /// Settings') listed where it is, nothing copied, and read. False when this package has it not.
     bool addFromPackage(const std::string& id);
@@ -186,12 +198,13 @@ public:
     /// package has no such file or the copy failed.
     bool addPackaged(const std::string& name);
     static bool hasPackaged(const std::string& name);
-    /// Deletes the copy, its splits and its cache. The app's own files
+    /// Deletes the copy, its splits and its cache; what came in and was never
+    /// installed (received\<token>) likewise. The app's own files
     /// (LocalState\apps, with the expansion files a bundle brought) are the
     /// core's and stay. An installed package's APK stays with the package,
-    /// and one that is nowhere here (ApkEntry::at) where it is: what is in
-    /// the shared folder goes at a later listing of the apps' packages, when
-    /// nothing reads it (appPackage::settleSharedApks).
+    /// one of Megler's package's there, and an app's folder of the shared
+    /// folder goes at a later listing of the apps' packages, when nothing
+    /// reads it (appPackage::settleSharedApks).
     void remove(const std::string& id);
 
     /// The app `id`, just installed as the package `fullName`, whose APK Megler
@@ -231,6 +244,10 @@ private:
     ApkEntry entryAt(const std::string& id, const std::string& marker) const;
     /// Under mutex_: `entry` in the place of the one of its id, or at the end.
     void setLocked(ApkEntry entry);
+    /// Under mutex_: the entry `id` reads app.apk in `folder` of the shared folder from now on: written down, not listed yet.
+    bool writeAt(const std::string& id, const std::wstring& folder);
+    /// Under mutex_: its id.apk.at goes, and with it what came in for it (received\<token>), unless that is in `but`.
+    void dropAt(const std::string& id, const std::wstring& but = std::wstring());
 
     mutable std::mutex mutex_;
     std::wstring directory_;

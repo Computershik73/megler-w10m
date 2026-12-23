@@ -127,4 +127,25 @@ bool recordWaiting(const std::wstring& appx, const std::wstring& apkFolder, cons
 /// A package made, installed: its file goes, and its record once the file has gone.
 void removeWaiting(const std::wstring& appx);
 
+/*
+ * What comes in before its app is known -- a bundle unpacked, an APK an app's own package handed over -- is written once: into a
+ * folder of its own, `shared`\received\<token> (app.apk, its splits in app.apk.splits), which the library's entry reads
+ * (Library::addFromShared), and which becomes a folder of the app's, apks\<identity>\<token>, by its name alone when a package is
+ * made of it. Up to 0.1.0.971 it was written into LocalState\apks and copied from there, 14 s for 100 MB on an HP Elite x3.
+ * Folders are named here by their paths in `shared`.
+ */
+
+/// A new folder for the files of the app `identity` (its name; not made), or, with none, in received\, made: "received\<token>".
+/// Empty where there is no shared folder, or it could not be made.
+std::wstring newFolder(const std::wstring& shared, const std::wstring& identity);
+std::wstring receive(const std::wstring& shared);
+/// The folder of received\ that `path`, a file's, is in ("received\<token>"); empty for any other.
+std::wstring receivedFolder(const std::wstring& shared, const std::wstring& path);
+/// `received` ("received\<token>") made a folder of the app `identity`'s, by a rename: its new path; empty where Windows refuses it
+/// for a second (a file in it is open: an antivirus reads what was just written), and it is where it was.
+std::wstring keep(const std::wstring& shared, const std::wstring& received, const std::wstring& identity);
+/// The folders of received\ begun over an hour before `now` (a FILETIME's 100 ns) that are none of `named` removed: what an
+/// install that never finished left. (A younger one may be coming in: to another Megler, the shared folder being its too.)
+void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now);
+
 }  // namespace megler::app::sharedApks

@@ -521,7 +521,8 @@ std::wstring keptCopy(const std::wstring& apks, const std::vector<std::wstring>&
 }
 
 /// The folder of the shared folder `entry`'s files are kept in for its package (make), in `folder`: the entry's own when it is
-/// there already (an app whose package was made before: nothing is copied), else a new one, apks\<identity>\<token>, its APK
+/// there already (an app whose package was made before: nothing is copied), or came in there (received\<token>, which becomes
+/// apks\<identity>\<token> by its name: sharedApks::keep), else a new one, apks\<identity>\<token>, its APK
 /// and splits copied into it (`picked`: read where it was picked), byte for byte (files::mend), and put in place whole; then
 /// its report, its icon and the build its report is of, as the library has them now. Empty, or why not.
 std::string keepInShared(const ApkEntry& entry, const std::string& identity, const std::vector<std::wstring>& splits,
@@ -536,11 +537,17 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
         // the shared folder: the package is made again from that one.
         shellLog::write("app package: " + identity + "'s APK is gone from the library (" + narrow(entry.path) +
                         "): its copy in the shared folder is used (" + narrow(folder) + ")");
+    } else if (const std::wstring received = picked ? std::wstring() : sharedApks::receivedFolder(sharedFolder(), entry.path),
+               kept = received.empty() ? std::wstring() : sharedApks::keep(sharedFolder(), received, widen(identity));
+               !kept.empty()) {
+        // What came in, a bundle unpacked or an APK handed over, is the app's folder now, and the library's entry reads it there.
+        folder = sharedFolder() + L"\\" + kept;
+        Library::instance().moved(entry.id, received, kept);
+        shellLog::write("app package: " + identity + "'s APK, which came in as " + narrow(received) + ", is " + narrow(kept) + " now: nothing copied, " +
+                        formattedByteCount(entry.size));
     } else {
         progress(i18n::t("make.copyingApk"));
-        FILETIME time;
-        GetSystemTimeAsFileTime(&time);
-        folder = apks + L"\\" + widen(format("%08lx%08lx-%08lx", time.dwHighDateTime, time.dwLowDateTime, GetCurrentProcessId()));
+        folder = sharedFolder() + L"\\" + sharedApks::newFolder(sharedFolder(), widen(identity));
         const std::wstring part = folder + L".part";
         files::removeTree(part);
         if (!files::makeDirectories(part)) return format("The APK's folder in the shared folder could not be made (error %lu).", GetLastError());

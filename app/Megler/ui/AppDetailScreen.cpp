@@ -384,9 +384,9 @@ private:
         // The copy of a running app is open in the core.
         remove.IsEnabled(session::snapshot().apkId != id_ || !session::spent());
         add(column, remove);
-        auto note = text(t(!entry.installedPackage.empty() || !entry.at.empty() ? "app.remove.note.list"
-                           : entry.splitsDir.empty()                             ? "app.remove.note.apk"
-                                                                                 : "app.remove.note.apks") +
+        auto note = text(t(!entry.ownCopy()            ? "app.remove.note.list"
+                           : entry.splitsDir.empty() ? "app.remove.note.apk"
+                                                     : "app.remove.note.apks") +
                              " " + t("app.remove.note.stays"),
                          font::bodySmall, weightNormal(), p.onSurfaceVariant);
         note.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
