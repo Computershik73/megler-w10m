@@ -1890,8 +1890,12 @@ a pbuffer surface, a window surface (a pbuffer the size of its view, bound to th
 view), make current, swap, destroy. Every context and every surface is one
 configuration, 8 bits a channel, 24 bits of depth and 8 of stencil; the Java side
 offers the app several configurations (8888, 888, 565, each with and without
-depth and stencil) so that a chooser looking for an exact match finds one, and
-all of them are that one underneath. A version-1 context (`GL10`, the default of
+depth and stencil, and each of these with four samples a pixel too) so that a
+chooser looking for an exact match finds one, and one looking for samples, which
+every phone's graphics processor has -- Telegram's first page asks for two at
+least, and drew nothing while there were none. All of them are that one
+underneath, of one sample, as a window of native code's that asks for more is
+(`surface_configs`). A version-1 context (`GL10`, the default of
 `GLSurfaceView`) is ANGLE's OpenGL ES 1: its front end makes version 1 itself,
 drawing the fixed-function pipeline with OpenGL ES 3 shaders of its own, but
 only for a context made with a configuration -- one made without, as every

@@ -769,13 +769,19 @@ EGL14 pbuffer on a thread of the app's own.
   second). Then `RENDERMODE_WHEN_DIRTY`: no frame in a second, exactly one for
   one `requestRender`; an event queued with `queueEvent` runs on `GLThread 1`
   with the context current.
-- A thread of the app's on the `SurfaceView`, as older apps do: `EGL10`, six
-  configurations for "565 with depth 16", one of them exactly 565, a context
+- A thread of the app's on the `SurfaceView`, as older apps do: `EGL10`, twelve
+  configurations for "565 with depth 16" (six, and the same with four samples
+  a pixel), the first exact one of them 565, a context
   with no attributes (version 1, made with the configuration of the surface,
   as ANGLE makes it: "OpenGL ES-CM 1.1 (stand-in)"; in the readback run, where
   the stand-in has no version 1, 2, and the log says so once), a window
   surface on the `SurfaceHolder` the view's size, `GL10` clearing to green,
   five swaps.
+- A thread of the app's on a small `TextureView` over the GL view: `EGL10`,
+  the first configuration of two samples a pixel or more, as Telegram asks
+  for its first page's picture (there was none, and the page was without it);
+  one that asks for no samples is still given one without first. Frames of
+  orange over violet, the right way up, and again once the view is wider.
 - The picture: the frame under the hole, the triangle the right way up, the
   label over the frame, the bottom view green (`build/java-pictures/gl-1.bmp`).
 - `getHolder().setFixedSize` to half the view's size: a new surface,
@@ -9839,8 +9845,9 @@ on a looper thread of its own and takes it back with `next()`.
 - `javax/microedition/khronos/egl/MeglerEGL.java`: on a GL thread the real
   context and surface (so another thread can share the context); window
   surfaces made with their view; nine configurations (8888, 888, 565, each
-  with depth 24 and stencil 8, depth 16, neither) in EGL's order, all one
-  underneath, so that a chooser that wants an exact match finds one.
+  with depth 24 and stencil 8, depth 16, neither) and the same nine with four
+  samples a pixel, in EGL's order, all one underneath, so that a chooser that
+  wants an exact match, or samples, finds one.
 - `android/content/pm/ConfigurationInfo.java`, one statement: the device's
   OpenGL ES version is what a context can be made of here (3.0, or 2.0 at
   Direct3D's feature level 9_3), not 3.2.

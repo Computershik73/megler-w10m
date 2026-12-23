@@ -11,6 +11,10 @@
 //    eglChooseConfig gives those that have at least what was asked; a chooser that wants an exact match (Android's own
 //    GLSurfaceView's, libGDX's) finds one. All of them are the same configuration underneath, 8888 with depth 24 and
 //    stencil 8.
+//  - The same nine with four samples a pixel, after those of one in EGL's order, as the graphics processor of every Android
+//    phone has some. An app that asks for samples and is given no configuration often draws nothing at all: Telegram's first
+//    page (its EGL_SAMPLES at least 2) was without its picture. A surface made with one is of one sample underneath, as the
+//    window of native code's that asks for more is (core/src/ndk/mg_egl.c, surface_configs).
 //  - eglSwapBuffers of no surface, or of one that was destroyed, is EGL_BAD_SURFACE, as on Android (it said true).
 //  - What the core refuses says why (EGLNative.error): EGL_CONTEXT_LOST for a context lost with the device under it, at
 //    eglSwapBuffers and eglMakeCurrent, as Android's EGL after a reset of the graphics processor; EGL_BAD_ALLOC for a
@@ -26,8 +30,8 @@ package javax.microedition.khronos.egl;
 final class MeglerEGL implements EGL11 {
     static final class Display extends EGLDisplay {}
     static final class Config extends EGLConfig {
-        final int id, r, g, b, a, depth, stencil;
-        Config(int id, int r, int g, int b, int a, int depth, int stencil) { this.id = id; this.r = r; this.g = g; this.b = b; this.a = a; this.depth = depth; this.stencil = stencil; }
+        final int id, r, g, b, a, depth, stencil, samples;
+        Config(int id, int r, int g, int b, int a, int depth, int stencil, int samples) { this.id = id; this.r = r; this.g = g; this.b = b; this.a = a; this.depth = depth; this.stencil = stencil; this.samples = samples; }
     }
     static final class Surface extends EGLSurface {
         long handle; int w, h; android.view.SurfaceView view; boolean render;
@@ -40,9 +44,12 @@ final class MeglerEGL implements EGL11 {
     }
     static final Display DISPLAY = new Display();
     static final Config[] CONFIGS = {
-        new Config(1, 8, 8, 8, 8, 24, 8), new Config(2, 8, 8, 8, 0, 24, 8), new Config(3, 5, 6, 5, 0, 24, 8),
-        new Config(4, 8, 8, 8, 8, 16, 0), new Config(5, 8, 8, 8, 0, 16, 0), new Config(6, 5, 6, 5, 0, 16, 0),
-        new Config(7, 8, 8, 8, 8, 0, 0), new Config(8, 8, 8, 8, 0, 0, 0), new Config(9, 5, 6, 5, 0, 0, 0),
+        new Config(1, 8, 8, 8, 8, 24, 8, 0), new Config(2, 8, 8, 8, 0, 24, 8, 0), new Config(3, 5, 6, 5, 0, 24, 8, 0),
+        new Config(4, 8, 8, 8, 8, 16, 0, 0), new Config(5, 8, 8, 8, 0, 16, 0, 0), new Config(6, 5, 6, 5, 0, 16, 0, 0),
+        new Config(7, 8, 8, 8, 8, 0, 0, 0), new Config(8, 8, 8, 8, 0, 0, 0, 0), new Config(9, 5, 6, 5, 0, 0, 0, 0),
+        new Config(10, 8, 8, 8, 8, 24, 8, 4), new Config(11, 8, 8, 8, 0, 24, 8, 4), new Config(12, 5, 6, 5, 0, 24, 8, 4),
+        new Config(13, 8, 8, 8, 8, 16, 0, 4), new Config(14, 8, 8, 8, 0, 16, 0, 4), new Config(15, 5, 6, 5, 0, 16, 0, 4),
+        new Config(16, 8, 8, 8, 8, 0, 0, 4), new Config(17, 8, 8, 8, 0, 0, 0, 4), new Config(18, 5, 6, 5, 0, 0, 0, 4),
     };
     static final Config CONFIG = CONFIGS[0];
     private static final ThreadLocal<Object[]> sCurrent = new ThreadLocal<>();     /* { context, draw surface } */
@@ -76,7 +83,8 @@ final class MeglerEGL implements EGL11 {
         case EGL_MAX_PBUFFER_WIDTH: case EGL_MAX_PBUFFER_HEIGHT: return 16384;
         case EGL_MAX_PBUFFER_PIXELS: return 16384 * 16384;
         case 0x303C /* MAX_SWAP_INTERVAL */: return 1;
-        case EGL_LEVEL: case EGL_SAMPLES: case EGL_SAMPLE_BUFFERS: case 0x303B /* MIN_SWAP_INTERVAL */: return 0;
+        case EGL_SAMPLES: return c.samples; case EGL_SAMPLE_BUFFERS: return c.samples > 0 ? 1 : 0;
+        case EGL_LEVEL: case 0x303B /* MIN_SWAP_INTERVAL */: return 0;
         default: return 0;
         }
     }
@@ -94,7 +102,7 @@ final class MeglerEGL implements EGL11 {
         default: return true;
         }
     }
-    /* Those that have what is asked, in EGL's order: more bits of the colours asked for, then a smaller buffer, less depth, less stencil. */
+    /* Those that have what is asked, in EGL's order: more bits of the colours asked for, then a smaller buffer, fewer samples, less depth, less stencil. */
     public boolean eglChooseConfig(EGLDisplay d, int[] attribs, EGLConfig[] configs, int size, int[] num) {
         java.util.ArrayList<Config> found = new java.util.ArrayList<>();
         boolean[] asked = new boolean[4];
@@ -113,6 +121,7 @@ final class MeglerEGL implements EGL11 {
             if (bx != by) return by - bx;
             int sx = x.r + x.g + x.b + x.a, sy = y.r + y.g + y.b + y.a;
             if (sx != sy) return sx - sy;
+            if (x.samples != y.samples) return x.samples - y.samples;
             if (x.depth != y.depth) return x.depth - y.depth;
             return x.stencil - y.stencil;
         });

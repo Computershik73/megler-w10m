@@ -7212,18 +7212,20 @@ static bool gl_swapped_since(u64 before)
  * GLSurfaceView's renderer on the layer's GL thread -- its calls in Android's order, sixty frames a second at most, none
  * when not asked for in RENDERMODE_WHEN_DIRTY and one when asked, an event queued to it, a fixed size, a pause and a
  * resume that bring a new context, a pause and a resume with the context kept, and a surface refused at a resume, which
- * loses the context; EGL14 on a pbuffer; EGL10 and GL10 on a SurfaceView of the app's own thread. And the picture: the
- * frames under the views, where the views left holes, the label over the GL view.
+ * loses the context; EGL14 on a pbuffer; EGL10 and GL10 on a SurfaceView of the app's own thread; EGL10 on a TextureView, in
+ * a configuration of several samples. And the picture: the frames under the views, where the views left holes, the label and
+ * the TextureView over the GL view.
  */
 static int run_gl(void)
 {
-    int at = -1, said = -1, line, gl[4], label[4], egl[4], tries;
+    int at = -1, said = -1, line, gl[4], label[4], egl[4], tex[4], tries;
     long ms = -1;
     char text[200];
     mg_java_gl_stats st0, st1;
     memset(gl, 0, sizeof(gl));
     memset(label, 0, sizeof(label));
     memset(egl, 0, sizeof(egl));
+    memset(tex, 0, sizeof(tex));
     expect_line("I/GlTest: onCreate", &at, 120);
     /* The version the device says it offers is what a context can be made of (the stand-in has OpenGL ES 3). */
     expect_line("I/GlTest: device gles=3.0 req=0x30000", &at, 30);
@@ -7262,7 +7264,8 @@ static int run_gl(void)
     expect_line("I/GlTest: first frame on GLThread", &at, 30);
     CHECK(strstr(line_at(at), "error=0") != NULL);
     line = wait_line("I/GlTest: layout ", 0, 60);
-    CHECK(line >= 0 && rect_in(line_at(line), "gl", gl) && rect_in(line_at(line), "label", label) && rect_in(line_at(line), "egl", egl));
+    CHECK(line >= 0 && rect_in(line_at(line), "gl", gl) && rect_in(line_at(line), "label", label) && rect_in(line_at(line), "egl", egl)
+          && rect_in(line_at(line), "texture", tex) && tex[2] == 48 && tex[3] == 32);
     snprintf(text, sizeof(text), "I/GlTest: changed %dx%d on GLThread", gl[2], gl[3]);
     CHECK(find_line(text, 0) >= 0);
     /* RENDERMODE_CONTINUOUSLY, paced as a swap interval of 1 paces it: thirty frames take half a second at least. */
@@ -7308,7 +7311,7 @@ static int run_gl(void)
      * context -- of OpenGL ES 1 where EGL makes it, as ANGLE does, with the configuration of the surface (ndk/mg_egl.c), and
      * of 2, said, where it does not (the stand-in in the readback run).
      */
-    line = wait_line("I/GlTest: egl10 configs=6 exact565=true made=true surface=", 0, 60);
+    line = wait_line("I/GlTest: egl10 configs=12 exact565=true made=true surface=", 0, 60);
     snprintf(text, sizeof(text), "surface=%dx%d egl=1.4", egl[2], egl[3]);
     CHECK(line >= 0 && strstr(line_at(line), text));
     line = wait_line("I/GlTest: egl10 swapped 5 ok=true error=12288", 0, 60);
@@ -7322,6 +7325,14 @@ static int run_gl(void)
         CHECK(find_line("java: this OpenGL ES has no version 1", 0) < 0);
         CHECK(find_line("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface", 0) >= 0);
     }
+    /*
+     * EGL10 on the TextureView, asking for two samples a pixel at least, as Telegram does for its first page's picture: there
+     * is such a configuration, as on every phone (there was none, and the page was without it), and one who asks for no
+     * samples is still given one without first.
+     */
+    CHECK(wait_line("I/GlTest: texture configs=1 samples=4/1 unasked=0/0", 0, 60) >= 0);
+    line = wait_line("I/GlTest: texture round 1 made=true swapped=true size=48x32 then 48x32 error=12288", 0, 60);
+    CHECK(line >= 0);
     settle();
     write_picture("gl-1");
     /*
@@ -7338,6 +7349,8 @@ static int run_gl(void)
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] / 8) == 0x0080FF);
     CHECK(pixel(label[0] + 2, label[1] + 2) == 0xFF00FF);
     CHECK(pixel(egl[0] + egl[2] / 2, egl[1] + egl[3] / 2) == 0x00FF00);
+    /* And the TextureView's frame among the views, the right way up: orange over violet. */
+    CHECK(pixel(tex[0] + 4, tex[1] + 4) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
     /* A fixed size half the view's: a new surface, onSurfaceChanged with that size, the frame scaled into the view. */
     expect_line("I/GlTest: fixed size asked ", &at, 60);
     snprintf(text, sizeof(text), "I/GlTest: changed %dx%d on GLThread", gl[2] / 2, gl[3] / 2);
@@ -7348,6 +7361,9 @@ static int run_gl(void)
     CHECK(pixel(gl[0] + 4, gl[1] + 4) == 0x0080FF);
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] * 7 / 12) == 0xFFFF00);
     CHECK(pixel(label[0] + 2, label[1] + 2) == 0xFF00FF);
+    /* (The TextureView is 64 wide by now, its right edge where it was, and drawn again.) */
+    CHECK(wait_line("I/GlTest: texture round 2 made=true swapped=true size=", 0, 60) >= 0);
+    CHECK(pixel(tex[0] + tex[2] - 60, tex[1] + 4) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
     /* Paused: no frames. Resumed: the context made again (it was not to be kept), onSurfaceCreated and onSurfaceChanged again, a frame. */
     megler_set_paused(true);
     expect_line("I/GlTest: onPause", &at, 30);
@@ -7436,6 +7452,7 @@ static int run_gl(void)
     back_and_end("I/GlTest: onDestroy", &at);
     CHECK(wait_line("java: GLThread 1 ended", 0, 30) >= 0);
     CHECK(wait_line("I/GlTest: egl10 ended", 0, 30) >= 0);
+    CHECK(wait_line("I/GlTest: texture ended", 0, 30) >= 0);
     CHECK(find_line("FAILED", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
     say_app_lines("/GlTest: ");
     return g_failed;
