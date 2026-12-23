@@ -267,6 +267,8 @@ collection, and the shell's input thread, queueing the next touch, waited for th
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
 <count>"), which `tools/profile-names.py` names by function. **The flag `no-cpu`** (`MEGLER_CPU=off`) leaves the profile off.
+A process started to compile an app's code alone (`mg_compile_only`) samples every 200 ms, not every 25: its threads are always
+in a library's code, and each round stopped each of them.
 
 ## Numbers under qemu-arm (relative only)
 

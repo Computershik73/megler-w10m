@@ -30,7 +30,9 @@
  *
  * What it costs: a store or two where a thread changes what it does (the runtime's), the waits' depth kept by the host, a
  * system call per thread not waiting at each round, and a stop of one found outside Java on Windows. The line says the
- * sampler's own share of a core and how long threads were stopped. The flag cpu-profile (or MEGLER_CPU=dense) samples five
+ * sampler's own share of a core and how long threads were stopped. In a process started to compile an app's code alone
+ * (mg_compile_only) a round is every 200 ms: its few threads are all of them always in a library's code, and each round
+ * stopped each of them (3 to 14% of the time, on the HP Elite x3). The flag cpu-profile (or MEGLER_CPU=dense) samples five
  * times as often, every 10 s says more methods and modules, and writes LocalState\cpu-profile.txt: every method sampled
  * and every native pc, in the form tools/profile-names.py reads; the flag no-cpu (MEGLER_CPU=off) leaves it all off.
  */
@@ -1354,7 +1356,7 @@ void mg_cpu_start(void)
         return;
     }
     C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
-    C.period_ns = C.dense ? 5000000ull : 25000000ull;
+    C.period_ns = C.dense ? 5000000ull : mg_compile_only() ? 200000000ull : 25000000ull;
     C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);
