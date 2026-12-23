@@ -142,7 +142,8 @@ std::wstring receive(const std::wstring& shared);
 /// The folder of received\ that `path`, a file's, is in ("received\<token>"); empty for any other.
 std::wstring receivedFolder(const std::wstring& shared, const std::wstring& path);
 /// `received` ("received\<token>") made a folder of the app `identity`'s, by a rename: its new path; empty where Windows refuses it
-/// for a second (a file in it is open: an antivirus reads what was just written), and it is where it was.
+/// for a second (a file in it is open: an antivirus reads what was just written), and it is where it was. Its APKs are put on the
+/// disk first, as a copy's are (files::copyWhole): a phone that restarts then has the whole of what the app's package reads.
 std::wstring keep(const std::wstring& shared, const std::wstring& received, const std::wstring& identity);
 /// The folders of received\ begun over an hour before `now` (a FILETIME's 100 ns) that are none of `named` removed: what an
 /// install that never finished left. (A younger one may be coming in: to another Megler, the shared folder being its too.)

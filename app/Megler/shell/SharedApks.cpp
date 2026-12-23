@@ -385,6 +385,10 @@ std::wstring keep(const std::wstring& shared, const std::wstring& received, cons
     const std::wstring folder = newFolder(shared, identity);
     if (folder.empty() || received.empty() || identity.empty()) return {};
     if (!files::makeDirectories(shared + L"\\apks\\" + identity)) return {};
+    const std::wstring apk = shared + L"\\" + received + L"\\app.apk", splits = apk + L".splits";
+    bool onDisk = files::flush(apk);
+    for (const auto& name : files::list(splits, L"*")) onDisk = files::flush(splits + L"\\" + name) && onDisk;
+    if (!onDisk) sayOnce(format("app package: not all of %s could be put on the disk before its package is made (error %lu)", narrow(received).c_str(), GetLastError()));
     for (int i = 0;; i++) {
         if (files::move(shared + L"\\" + received, shared + L"\\" + folder)) return folder;
         const DWORD error = GetLastError();
