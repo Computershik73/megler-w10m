@@ -3392,3 +3392,137 @@ patch('dex2oat/dex2oat.cc', [
     LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str();
 ''', 'after'),
 ])
+
+# The analysis of heap accesses, run twice for a method (for the elimination of loads and stores, and for the scheduler),
+# looked for a reference among all it had met, one by one, for each instruction that makes one: one block in eighteen of
+# all that ran when Telegram was compiled. It asks by the instruction's number now, and for a reference's locations goes
+# over that reference's. It gives up as soon as it is sure to: more locations than it deals with, a volatile access or a
+# monitor, of which it threw all it had away at the end. And before the elimination, which leaves a method with a try
+# block alone, it is not run for one.
+patch('compiler/optimizing/load_store_analysis.h', [
+    ('locationslist', '''// A ReferenceInfo contains additional info about a reference such as
+// whether it's a singleton, returned, etc.
+''', '''class HeapLocation;  // MEGLER: locationslist
+
+''', 'before'),
+    ('locationsofreference', '''  bool IsSingletonAndNonRemovable() const {
+    return is_singleton_ &&
+           (!is_singleton_and_not_returned_ || !is_singleton_and_not_deopt_visible_);
+  }
+''', '''
+  // MEGLER: locationsofreference -- the heap locations of this reference, the last made first
+  HeapLocation* megler_locations_ = nullptr;
+''', 'after'),
+    ('locationnext', '''  // Returns the definition of declaring class' dex index.
+  // It's kDeclaringClassDefIndexForArrays for an array element.
+''', '''  // MEGLER: locationnext -- the next location of the same reference, and this one's index in heap_locations_
+  HeapLocation* megler_next_ = nullptr;
+  size_t megler_index_ = 0u;
+
+''', 'before'),
+    ('refinfoinit', '''        ref_info_array_(graph->GetAllocator()->Adapter(kArenaAllocLSA)),
+''', '''        ref_info_by_id_(graph->GetAllocator()->Adapter(kArenaAllocLSA)),  // MEGLER: refinfoinit
+''', 'after'),
+    ('refinfocleanup', '''    heap_locations_.clear();
+    ref_info_array_.clear();
+''', '''    ref_info_by_id_.clear();  // MEGLER: refinfocleanup
+''', 'after'),
+    ('refinfobyid', '''  ReferenceInfo* FindReferenceInfoOf(HInstruction* ref) const {
+    for (size_t i = 0; i < ref_info_array_.size(); i++) {
+      ReferenceInfo* ref_info = ref_info_array_[i];
+      if (ref_info->GetReference() == ref) {
+        DCHECK_EQ(i, ref_info->GetPosition());
+        return ref_info;
+      }
+    }
+    return nullptr;
+  }
+''', '''  ReferenceInfo* FindReferenceInfoOf(HInstruction* ref) const {
+    const size_t id = static_cast<size_t>(ref->GetId());  // MEGLER: refinfobyid
+    ReferenceInfo* ref_info = id < ref_info_by_id_.size() ? ref_info_by_id_[id] : nullptr;
+    DCHECK(ref_info == nullptr || ref_info->GetReference() == ref);
+    return ref_info;
+  }
+''', 'replace'),
+    ('findlocationofreference', '''    for (size_t i = 0; i < heap_locations_.size(); i++) {
+      HeapLocation* loc = heap_locations_[i];
+      if (loc->GetReferenceInfo() == ref_info &&
+          loc->GetOffset() == offset &&
+          loc->GetIndex() == index &&
+          loc->GetVectorLength() == vector_length &&
+          loc->GetDeclaringClassDefIndex() == declaring_class_def_index) {
+        return i;
+      }
+    }
+    return kHeapLocationNotFound;
+''', '''    if (ref_info == nullptr) {  // MEGLER: findlocationofreference
+      return kHeapLocationNotFound;
+    }
+    for (HeapLocation* loc = ref_info->megler_locations_; loc != nullptr; loc = loc->megler_next_) {
+      if (loc->GetOffset() == offset &&
+          loc->GetIndex() == index &&
+          loc->GetVectorLength() == vector_length &&
+          loc->GetDeclaringClassDefIndex() == declaring_class_def_index) {
+        return loc->megler_index_;
+      }
+    }
+    return kHeapLocationNotFound;
+''', 'replace'),
+    ('refinfosetid', '''      ref_info = new (GetGraph()->GetAllocator()) ReferenceInfo(instruction, pos);
+      ref_info_array_.push_back(ref_info);
+''', '''      const size_t id = static_cast<size_t>(instruction->GetId());  // MEGLER: refinfosetid
+      CHECK_LT(id, static_cast<size_t>(GetGraph()->GetCurrentInstructionId()));
+      if (id >= ref_info_by_id_.size()) {
+        ref_info_by_id_.resize(GetGraph()->GetCurrentInstructionId(), nullptr);
+      }
+      ref_info_by_id_[id] = ref_info;
+''', 'after'),
+    ('locationadd', '''          HeapLocation(ref_info, offset, index, vector_length, declaring_class_def_index);
+''', '''      heap_loc->megler_next_ = ref_info->megler_locations_;  // MEGLER: locationadd
+      heap_loc->megler_index_ = heap_locations_.size();
+      ref_info->megler_locations_ = heap_loc;
+''', 'after'),
+    ('refinfofield', '''  ArenaVector<ReferenceInfo*> ref_info_array_;   // All references used for heap accesses.
+''', '''  // MEGLER: refinfofield -- the same by the number of the instruction that makes the reference, null where there is none.
+  ArenaVector<ReferenceInfo*> ref_info_by_id_;
+''', 'after'),
+    ('lsaforlse', '''  void Run() OVERRIDE;
+
+  static constexpr const char* kLoadStoreAnalysisPassName = "load_store_analysis";
+
+ private:
+''', '''  void Run() OVERRIDE;
+
+  // MEGLER: lsaforlse -- run for the pass that eliminates loads and stores alone, which leaves some methods as they are.
+  void MeglerForElimination() { megler_for_elimination_ = true; }
+
+  static constexpr const char* kLoadStoreAnalysisPassName = "load_store_analysis";
+
+ private:
+  bool megler_for_elimination_ = false;
+''', 'replace'),
+])
+patch('compiler/optimizing/load_store_analysis.cc', [
+    ('lsagivesup', '''void LoadStoreAnalysis::Run() {
+  for (HBasicBlock* block : graph_->GetReversePostOrder()) {
+    heap_location_collector_.VisitBasicBlock(block);
+  }
+''', '''void LoadStoreAnalysis::Run() {
+  if (megler_for_elimination_ && (graph_->IsDebuggable() || graph_->HasTryCatch())) {
+    return;  // MEGLER: lsagivesup -- LoadStoreElimination::Run() does.
+  }
+  for (HBasicBlock* block : graph_->GetReversePostOrder()) {
+    heap_location_collector_.VisitBasicBlock(block);
+    if (heap_location_collector_.GetNumberOfHeapLocations() > kMaxNumberOfHeapLocations ||
+        heap_location_collector_.HasVolatile() || heap_location_collector_.HasMonitorOps()) {
+      heap_location_collector_.CleanUp();  // As below, and nothing that is still to come changes it.
+      return;
+    }
+  }
+''', 'replace'),
+])
+patch('compiler/optimizing/optimization.cc', [
+    ('lsaofthepasses', '''        opt = most_recent_lsa = new (allocator) LoadStoreAnalysis(graph, name);
+''', '''        most_recent_lsa->MeglerForElimination();  // MEGLER: lsaofthepasses
+''', 'after'),
+])
