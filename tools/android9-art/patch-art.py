@@ -2405,3 +2405,25 @@ patch('dex2oat/linker/oat_writer.cc', [
             location.c_str(), result->dex_file.get(), 0, &result->container, &error_msg)) {
 ''', 'replace'),
 ])
+
+# The verifier goes over a method's instructions until the types of the registers at each stay as they are. After a goto
+# it went on at the goto's target, ahead of what was still to be looked at in between: after the first arm of an if the
+# rest of the method was looked at, and again after the second arm; in a loop of many arms (a JSON parser, a switch in a
+# coroutine) every arm went back to the loop's top with the one register it had changed, and all arms were looked at anew.
+# One method of Instagram 453, X.06no.A00, took 50 of the compile's 280 s so, on one core with the others idle. Now it
+# goes on with the next instruction to be looked at in the order of their addresses, and from the top when none is left:
+# what flows together has flowed together, but for the loops, before what follows is looked at.
+# Every instruction is still looked at last with the types that are left in the end, so that what is found is the same;
+# only the types on the way there differ (and with them which dependencies the vdex notes).
+patch('runtime/verifier/method_verifier.cc', [
+    ('sweep', '''    /* we're still okay if branch_target is zero */
+    *start_guess = work_insn_idx_ + branch_target;
+  }
+
+  DCHECK_LT(*start_guess, code_item_accessor_.InsnsSizeInCodeUnits());
+  DCHECK(GetInstructionFlags(*start_guess).IsOpcode());
+''', '''    // MEGLER: sweep -- on to what is next by address: the target has its turn.
+    *start_guess = work_insn_idx_ + inst->SizeInCodeUnits();
+  }
+''', 'replace'),
+])
