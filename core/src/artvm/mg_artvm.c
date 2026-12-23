@@ -596,8 +596,27 @@ void mg_artvm_add_root(mg_jobj **slot)
  * Java calling each other 150 levels deep, as Meta's FlexLayout measures a layout -- takes 3008 bytes a level under ART
  * (ART's own frames: the interpreter's, JNI's), 451 KB, and ended in StackOverflowError at 384 KB ("stack size 412KB").
  * 768 KB is that and two thirds again. The flag art-stack-kb-<N> (64 to 1024), or art-stack-1m.
+ *
+ * And 512 KB for those made while the addresses run short (under 384 MB of them free, until 512 are again: drivers/mg_java.c,
+ * memory_look): still more than those 451, and 256 KB less of the addresses each. Arknights ended for want of them on the HP
+ * Elite x3 with 141 such stacks, 115 MB, Subway Surfers with 338 threads and some 310 MB of stacks; in all the logs of that
+ * evening, up to 200 threads an app, the deepest Java thread went 120 KB. Not where a flag chose the size.
  */
 #define STACK_EXTRA_KB 768u
+#define STACK_EXTRA_SHORT_KB 512u
+static mg_addr g_set_stack_extra;           /* ART's MeglerSetNativeStackExtra; 0: none, or a flag chose the size */
+static volatile i32 g_stacks_short;
+
+void mg_artvm_stacks_short(bool is_short)
+{
+    static i32 said;
+    if (!g_set_stack_extra || g_stacks_short == (is_short ? 1 : 0)) return;
+    if (mg_atomic_xchg(&g_stacks_short, is_short ? 1 : 0) == (is_short ? 1 : 0)) return;
+    MG_GFN(void (*)(u32), g_set_stack_extra)((is_short ? STACK_EXTRA_SHORT_KB : STACK_EXTRA_KB) << 10);
+    if (mg_atomic_add(&said, 1) < 6)
+        mg_info("art: a Java thread made from now on gets %u KB more than it asks for: the addresses %s", (unsigned)(is_short ? STACK_EXTRA_SHORT_KB : STACK_EXTRA_KB),
+                is_short ? "run short" : "are there again");
+}
 static void stack_kb_flag(const char *rest, void *user)
 {
     const int n = atoi(rest);
@@ -3952,6 +3971,7 @@ static bool create_vm(void)
         mg_flags_each("art-stack-kb-", stack_kb_flag, &kb);
         if (set) {
             MG_GFN(void (*)(u32), set)(kb << 10);
+            if (kb == STACK_EXTRA_KB) g_set_stack_extra = set;
             mg_info("art: a Java thread's stack is what it asks for and %u KB more%s", (unsigned)kb,
                     kb >= 1024 ? "" : "; one the app sized itself, a GL or render thread, 1024 KB more");
         }
@@ -4242,6 +4262,7 @@ void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
 void mg_artvm_heap_short(const char *why) { (void)why; }
 void mg_artvm_heap_tick(void) { }
 bool mg_artvm_heap_wanted(void) { return false; }
+void mg_artvm_stacks_short(bool is_short) { (void)is_short; }
 u32 mg_artvm_heap_limit_mb(void) { return 0; }
 bool mg_artvm_heap_give(const char *why) { (void)why; return false; }
 void mg_artvm_heap_said(char *out, size_t cap)

@@ -175,6 +175,8 @@ void mg_artvm_heap_said(char *out, size_t cap);
  * allocation that found none (mg_base.h, mg_make_room). For the main thread between its messages: a game's draws no frames.
  */
 bool mg_artvm_heap_wanted(void);
+/* The addresses run short, or no longer: Java threads made meanwhile get a smaller stack (mg_artvm.c, STACK_EXTRA_SHORT_KB). */
+void mg_artvm_stacks_short(bool is_short);
 /* The heap's growth limit in MB (ActivityManager.getMemoryClass's), 0 where ART does not run or none is set. */
 u32 mg_artvm_heap_limit_mb(void);
 /* The bridge's handles: all, those holding a strong reference, the weak global references they hold, and those of live strings and arrays let go of unused so far. */
