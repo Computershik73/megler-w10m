@@ -4857,3 +4857,101 @@ const char gMeglerVerifierRules[] = MEGLER_VERIFIER_RULES;
 
 ''', 'before'),
 ])
+
+# An earlier compile's code taken where it is what this one would make (megler/compiled_before.h).
+patch('compiler/driver/compiler_driver.h', [
+    ('forwardcompiled', '''class MeglerVerifiedBefore;  // MEGLER: forwardbefore
+''', '''class MeglerCompiledBefore;  // MEGLER: forwardcompiled
+''', 'before'),
+    ('takescompiled', '''  // Set dex files associated with the oat file being compiled.
+  void SetDexFilesForOatFile(const std::vector<const DexFile*>& dex_files);
+''', '''  // MEGLER: takescompiled -- an earlier compile's code of the DEX files of the oat file (megler/compiled_before.h).
+  void MeglerSetCompiledBefore(std::unique_ptr<MeglerCompiledBefore> before);
+  bool MeglerTakeCompiled(const MethodReference& method, CompiledMethod** compiled);
+
+''', 'before'),
+    ('keepscompiled', '''  std::unique_ptr<MeglerVerifiedBefore> megler_verified_before_;  // MEGLER: keepsbefore
+''', '''  std::unique_ptr<MeglerCompiledBefore> megler_compiled_before_;  // MEGLER: keepscompiled
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('includescompiled', '''#include "megler/verified_before.h"  // MEGLER: includesbefore
+''', '''#include "megler/compiled_before.h"  // MEGLER: includescompiled
+''', 'before'),
+    ('takenjni', '''        compiled_method = driver->GetCompiler()->JniCompile(
+            access_flags, method_idx, dex_file, dex_cache);
+''', '''        if (!driver->MeglerTakeCompiled(method_ref, &compiled_method)) {  // MEGLER: takenjni
+          compiled_method = driver->GetCompiler()->JniCompile(
+              access_flags, method_idx, dex_file, dex_cache);
+        }
+''', 'replace'),
+    ('takenquick', '''      if (compile) {
+        // NOTE: if compiler declines to compile this method, it will return null.
+''', '''      if (compile && !driver->MeglerTakeCompiled(method_ref, &compiled_method)) {  // MEGLER: takenquick
+        // NOTE: if compiler declines to compile this method, it will return null.
+''', 'replace'),
+    ('compiledhere', '''// MEGLER: beforehere
+''', '''// MEGLER: compiledhere
+void CompilerDriver::MeglerSetCompiledBefore(std::unique_ptr<MeglerCompiledBefore> before) {
+  megler_compiled_before_ = std::move(before);
+}
+
+bool CompilerDriver::MeglerTakeCompiled(const MethodReference& method, CompiledMethod** compiled) {
+  return megler_compiled_before_ != nullptr && megler_compiled_before_->Take(this, method, compiled);
+}
+
+''', 'before'),
+    ('takennumber', '''  VLOG(compiler) << "Compile: " << GetMemoryUsageString(false);
+''', '''  if (megler_compiled_before_ != nullptr) {  // MEGLER: takennumber
+    LOG(INFO) << "Compiled by the earlier compile: " << megler_compiled_before_->NumberTaken() << " methods, but not "
+              << megler_compiled_before_->NumberLeft() << " of them";
+  }
+''', 'before'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('includescompiled', '''#include "linker/oat_writer.h"
+''', '''#include "megler/compiled_before.h"  // MEGLER: includescompiled
+''', 'after'),
+    ('compilednamed', '''// MEGLER: togetherflag -- the DEX files gone over at once whatever the filter (--megler-dex-files-together).
+''', '''// MEGLER: compilednamed -- the OAT file an earlier compile of the same APK left (--megler-compiled-before=).
+static std::string g_megler_compiled_before;
+
+''', 'before'),
+    ('compiledargument', '''  g_megler_verified_before.clear();  // MEGLER: beforeargument -- one run may follow another in a process.
+''', '''  g_megler_compiled_before.clear();  // MEGLER: compiledargument
+  argc = std::remove_if(argv, argv + argc, [](const char* argument) {
+    static constexpr char kBefore[] = "--megler-compiled-before=";
+    if (strncmp(argument, kBefore, sizeof(kBefore) - 1u) != 0) {
+      return false;
+    }
+    g_megler_compiled_before = argument + sizeof(kBefore) - 1u;
+    return true;
+  }) - argv;
+
+''', 'before'),
+    ('compiledasked', '''      MeglerReadBefore();  // MEGLER: beforeread
+    }
+''', '''    MeglerReadCompiled();  // MEGLER: compiledasked
+''', 'after'),
+    ('compiledreader', '''  // MEGLER: beforereader
+''', '''  // MEGLER: compiledreader
+  void MeglerReadCompiled() {
+    if (g_megler_compiled_before.empty() || IsBootImage()) {
+      return;
+    }
+    std::string why;
+    std::unique_ptr<megler::CodeBefore> code = megler::CodeBefore::Open(
+        g_megler_compiled_before,
+        dex_files_,
+        { driver_->GetInstructionSet(), instruction_set_features_->AsBitmap(), image_file_location_oat_checksum_ },
+        thread_count_,
+        &why);
+    if (code == nullptr) {
+      LOG(WARNING) << "No earlier code: " << why;
+      return;
+    }
+    driver_->MeglerSetCompiledBefore(std::make_unique<MeglerCompiledBefore>(dex_files_, std::move(code)));
+  }
+
+''', 'before'),
+])
