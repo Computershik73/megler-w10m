@@ -8923,10 +8923,14 @@ public class Main extends Activity {
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(file, true)) { out.write(1); written = true; } catch (java.io.IOException e) {}
             boolean none = new java.io.File("/data/app/com.example.none-1/base.apk").exists() || new java.io.File("/data/app/com.example.none-1").exists();
             boolean folder = file.getParentFile().isDirectory();
-            detail = "sourceDir=" + other.sourceDir + " publicSourceDir=" + other.publicSourceDir + " nativeLibraryDir=" + other.nativeLibraryDir
+            // (On the phone's own storage, by whose UUID Android's Settings asks for its sizes; the running app is there too.)
+            boolean stored = android.os.storage.StorageManager.UUID_DEFAULT.equals(other.storageUuid)
+                    && android.os.storage.StorageManager.UUID_DEFAULT.equals(getApplicationInfo().storageUuid)
+                    && android.os.storage.StorageManager.UUID_DEFAULT.equals(new android.content.pm.ApplicationInfo(other).storageUuid);
+            detail = "stored=" + stored + " sourceDir=" + other.sourceDir + " publicSourceDir=" + other.publicSourceDir + " nativeLibraryDir=" + other.nativeLibraryDir
                     + " dataDir=" + other.dataDir + " length=" + file.length() + " head=" + head + " written=" + written + " folder=" + folder + " none=" + none
                     + " before-open: exists=" + exists + " listed=" + listed + " (" + (names == null ? null : Arrays.toString(names)) + ") stat=" + statted + " access=" + accessible;
-            return exists && listed && statted && accessible
+            return exists && listed && statted && accessible && stored
                 && apk.equals(other.sourceDir) && apk.equals(other.publicSourceDir) && other.nativeLibraryDir != null
                 && other.nativeLibraryDir.startsWith("/data/app/com.example.other-1/lib/") && "/data/data/com.example.other".equals(other.dataDir)
                 && file.isFile() && file.length() == 24 && "PK the other app's APK".equals(head) && !written && folder && !none;

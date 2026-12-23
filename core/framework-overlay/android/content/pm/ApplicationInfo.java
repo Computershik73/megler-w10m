@@ -13,6 +13,9 @@
 // parser marks it: Android's own Settings offers an app's "Open supported links" only for such an app.
 // And an app whose manifest says android:isolatedSplits has PRIVATE_FLAG_ISOLATED_SPLIT_LOADING, and requestsIsolatedSplitLoading
 // says so (megler.Splits loads its feature splits so).
+// And storageUuid is the phone's own storage (StorageManager.UUID_DEFAULT), as Android's package manager gives it for an app on
+// it, where it was null: Android's Settings asks for an app's sizes by it (ApplicationsState), and the thread that measures
+// the apps for its lists ended with a NullPointerException.
 // Everything else is the original's, unchanged.
 package android.content.pm;
 public class ApplicationInfo extends PackageItemInfo implements android.os.Parcelable {
@@ -31,9 +34,9 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     public int theme, descriptionRes, uiOptions, flags, uid = 10100, targetSdkVersion = 34, minSdkVersion = 21, compileSdkVersion = 34, category = CATEGORY_UNDEFINED, largestWidthLimitDp,
         requiresSmallestWidthDp, compatibleWidthLimitDp;
     public boolean enabled = true;
-    public java.util.UUID storageUuid;
+    public java.util.UUID storageUuid = android.os.storage.StorageManager.UUID_DEFAULT;
     public ApplicationInfo() {}
-    public ApplicationInfo(ApplicationInfo o) { super(o); taskAffinity = o.taskAffinity; processName = o.processName; className = o.className; sourceDir = o.sourceDir; publicSourceDir = o.publicSourceDir; dataDir = o.dataDir; nativeLibraryDir = o.nativeLibraryDir; theme = o.theme; flags = o.flags; uid = o.uid; targetSdkVersion = o.targetSdkVersion; minSdkVersion = o.minSdkVersion; enabled = o.enabled; }
+    public ApplicationInfo(ApplicationInfo o) { super(o); taskAffinity = o.taskAffinity; processName = o.processName; className = o.className; sourceDir = o.sourceDir; publicSourceDir = o.publicSourceDir; dataDir = o.dataDir; nativeLibraryDir = o.nativeLibraryDir; theme = o.theme; flags = o.flags; uid = o.uid; targetSdkVersion = o.targetSdkVersion; minSdkVersion = o.minSdkVersion; enabled = o.enabled; storageUuid = o.storageUuid; }
     /** A split under the name Android installs it as (split_config.arm64_v8a.apk): SoLoader picks the split holding native code
      *  by that name. A link to the file Megler has, in the app's data folder; the file itself when a link cannot be made. */
     private static String androidSplitPath(String dataDir, String real, String name) {
