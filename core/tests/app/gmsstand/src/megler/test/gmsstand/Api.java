@@ -19,6 +19,7 @@ import android.util.Log;
  *   7  what this process was told of the accounts (Told)
  *   8  the account of that name added here, or removed where there is one
  *   9  the broadcast Screen.SAID sent from here, to this package and to all
+ *  10  the caller's attribution source held against who calls (Sources)
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -36,6 +37,9 @@ public class Api extends Service {
                 return true;
             case 6:
                 reply.writeInt(Authenticator.asked.get());
+                return true;
+            case 10:
+                Sources.asked(Api.this, data, reply);
                 return true;
             case 9:
                 sendBroadcast(new Intent(Screen.SAID).setPackage(getPackageName()).putExtra("what", "theirs"));

@@ -53,7 +53,7 @@ public final class Parcel {
     public static Parcel obtain() { return new Parcel(); }
     public static Parcel obtain(IBinder b) { return new Parcel(); }
     public void recycle() {
-        mSize = 0; mPos = 0; mObjects.clear();
+        mSize = 0; mPos = 0; mObjects.clear(); mLive = null;
         java.util.IdentityHashMap<Object, List<ParcelFileDescriptor>> left = mOwned;
         if (left == null) return;
         mOwned = null;
@@ -171,15 +171,20 @@ public final class Parcel {
      */
     public byte[] meglerBytes() { return java.util.Arrays.copyOf(mBuf, mSize); }
     public Object[] meglerObjects() { return mObjects.toArray(); }
-    public void meglerRestore(byte[] bytes, Object[] objects) { meglerRestore(bytes, objects, null); }
-    /** With the descriptors made for the objects (megler.Flat, over a live channel), which are this parcel's until they are read. */
-    public void meglerRestore(byte[] bytes, Object[] objects, java.util.IdentityHashMap<Object, List<ParcelFileDescriptor>> made) {
+    public void meglerRestore(byte[] bytes, Object[] objects) { meglerRestore(bytes, objects, null, null); }
+    /** With the descriptors made for the objects (megler.Flat, over a live channel), which are this parcel's until they are read, and the channel. */
+    public void meglerRestore(byte[] bytes, Object[] objects, java.util.IdentityHashMap<Object, List<ParcelFileDescriptor>> made, megler.Flat.Live live) {
+        mLive = live;
         grow(bytes.length); System.arraycopy(bytes, 0, mBuf, 0, bytes.length); mSize = bytes.length; mPos = 0;
         mObjects.clear();
         if (objects != null) mObjects.addAll(java.util.Arrays.asList(objects));
         mOwned = made;
     }
+    /* The channel to another process this came by: what in it names the process that wrote it means another here (AttributionSource). */
+    private megler.Flat.Live mLive;
+    public megler.Flat.Live meglerLive() { return mLive; }
     public void appendFrom(Parcel p, int off, int len) {
+        if (mLive == null) mLive = p.mLive;
         int at = put(len); System.arraycopy(p.mBuf, off, mBuf, at, len);
         if (!p.mObjects.isEmpty()) { /* references in the copied range keep pointing into p's table: copy it whole, shifted */
             int base = mObjects.size(); mObjects.addAll(p.mObjects);

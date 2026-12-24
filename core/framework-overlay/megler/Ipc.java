@@ -221,6 +221,7 @@ public final class Ipc {
             Speaker(boolean own) { this.own = own; }
             @Override public void writeBinder(DataOutputStream out, IBinder b) throws IOException { Connection.this.writeBinder(out, b, own); }
             @Override public IBinder readBinder(DataInputStream in) throws IOException { return Connection.this.readBinder(in, own); }
+            @Override public int[] here(String pkg, int uid, int pid) { return Peers.here(Connection.this, own, pkg, uid, pid); }
             @Override public void writePending(DataOutputStream out, android.app.PendingIntent pi) throws IOException { Connection.this.writePending(out, pi, own); }
             @Override public android.app.PendingIntent readPending(DataInputStream in) throws IOException { return Connection.this.readPending(in, own); }
             @Override public long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException {
@@ -591,7 +592,7 @@ public final class Ipc {
             if (l == null || Fields.boot(l)) l = reader(own);
             IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made = new IdentityHashMap<>();
             Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, own ? theirs : app, made);
-            p.meglerRestore(bytes, table, made.isEmpty() ? null : made);
+            p.meglerRestore(bytes, table, made.isEmpty() ? null : made, own ? theirs : app);
         }
     }
 

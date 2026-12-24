@@ -207,6 +207,22 @@ public final class Peers {
         return options;
     }
 
+    /**
+     * The uid and pid that came over a channel as a package's (an AttributionSource's, which its reader holds against
+     * Binder.getCallingUid and getCallingPid), as this process has them. The writer's own are every process's of its own, and
+     * what it has for this process is its number for it. `own`: written by Google Play services' own code in an app's process
+     * or for it, which is one app with their process and stands in another than it.
+     */
+    static int[] here(Ipc.Connection c, boolean own, String pkg, int uid, int pid) {
+        int myUid = android.os.Process.myUid(), myPid = android.os.Process.myPid();
+        boolean says = pid != android.os.Process.INVALID_PID;
+        if (own && GooglePackages.GMS.equals(pkg)) return new int[] { myUid, !says ? pid : pid == myPid ? c.peerPid : myPid };
+        if (Native.packageName().equals(pkg)) return new int[] { myUid, says ? myPid : pid };
+        if (c.peerPackage.equals(pkg)) return new int[] { c.peerUid, says ? c.peerPid : pid };
+        // (another app's: by this process's uid for it, where the writer has given one)
+        return new int[] { pkg == null || uid < 0 ? uid : uidOf(pkg), pid };
+    }
+
     /** AppOpsManager.checkPackage: whether `pkg` is the package of that uid, true for a uid this process knows nothing of. */
     public static boolean isPackageOf(int uid, String pkg) {
         String theirs = packageOfUid(uid);

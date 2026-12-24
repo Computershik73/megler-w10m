@@ -113,7 +113,9 @@ What there is now:
   package as its own package manager has it, with its target, meta-data, certificates and permissions, which the shell's list of
   apps does not have; and which of the permissions it holds again as they change, before the app itself hears that one was
   granted. So `checkPermission` and `enforceCallingPermission` there answer for the app that asks: one without the location
-  permission is told no place. The apps served are among the running processes, in front;
+  permission is told no place. The apps served are among the running processes, in front. An attribution source
+  (`AttributionSource`), which a callee holds against who calls, has out of a parcel from the other process the uid its
+  package's app has in this one (`Peers.here`);
 - their own code in the app's process -- their screens, which run in the app that starts them -- asks as them, not as the app:
   its bindings and provider calls go to a root of their own, and every binder that comes back or goes there with such a call
   is theirs too (`Ipc.Connection.Speaker`). Their package's context an app makes for itself (`createPackageContext`, their

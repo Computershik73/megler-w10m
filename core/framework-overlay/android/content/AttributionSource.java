@@ -2,7 +2,9 @@
 // and constants). It differs in that an attribution source is what it was made of, as Android's: its uid, pid, package,
 // attribution tag, token, device, renounced permissions and the next source in its chain, given by its constructors and its
 // Builder (whose uid the original dropped) and back by its getters; the with... members make another one, it equals one of the
-// same values, and it goes into a parcel and comes back out. myAttributionSource is the app's (megler.ContextImpl's).
+// same values, and it goes into a parcel and comes back out. myAttributionSource is the app's (megler.ContextImpl's). Out of a
+// parcel from another process it has the uid and pid that its package's app has in this one (megler.Peers.here): each process
+// here says the same of its own, and the callee holds the source against Binder.getCallingUid.
 //
 // Why. A context's getAttributionSource answered null, where Android's never does: Google's libraries in Chrome, Play Store
 // and 47 other apps' logs of 2026-11-23 asked for it as they started (stubaudit, logs1123c), and Compose's
@@ -55,7 +57,6 @@ public final class AttributionSource implements android.os.Parcelable {
     public static android.content.AttributionSource myAttributionSource() { return megler.ContextImpl.app().getAttributionSource(); }
     public android.content.AttributionSource.ScopedParcelState asScopedParcelState() { return new ScopedParcelState(this); }
     public android.content.AttributionSourceState asState() { return null; }
-    /* One process, so whoever calls is the app: as Binder.getCallingUid says. */
     public boolean checkCallingUid() { return mUid == android.os.Binder.getCallingUid(); }
     public int describeContents() { return 0; }
     public void enforceCallingPid() { if (mPid != android.os.Process.INVALID_PID && mPid != android.os.Binder.getCallingPid()) throw new SecurityException("Calling pid: " + android.os.Binder.getCallingPid() + " doesn't match source pid: " + mPid); }
@@ -100,6 +101,8 @@ public final class AttributionSource implements android.os.Parcelable {
         int device = in.readInt();
         java.util.ArrayList<String> renounced = in.createStringArrayList();
         AttributionSource next = in.readInt() != 0 ? read(in) : null;
+        megler.Flat.Live from = in.meglerLive();
+        if (from != null) { int[] here = from.here(pkg, uid, pid); uid = here[0]; pid = here[1]; }
         return new AttributionSource(uid, pid, pkg, tag, null, renounced == null ? null : new java.util.HashSet<>(renounced), device, next);
     }
     public static final class Builder {

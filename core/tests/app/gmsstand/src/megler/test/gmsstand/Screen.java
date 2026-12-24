@@ -63,6 +63,7 @@ public class Screen extends Activity {
 
     private String ask(IBinder b) throws Exception {
         String wrong = broadcasts(b);
+        if (wrong == null) wrong = Sources.ask(this, b, getPackageName(), Process.myUid());
         if (wrong != null) return wrong;
         if (b instanceof Binder) {
             Log.i(TAG, "their API runs in this process, as this screen does");

@@ -107,11 +107,12 @@ public final class Flat {
         private final String cls;       /* null: a Serializable, whose bytes these are */
         private final byte[] bytes;
         private final Object[] table;
-        private Unread(String cls, byte[] bytes, Object[] table) { this.cls = cls; this.bytes = bytes; this.table = table; }
+        private final Live live;        /* the channel it came by */
+        private Unread(String cls, byte[] bytes, Object[] table, Live live) { this.cls = cls; this.bytes = bytes; this.table = table; this.live = live; }
         /** The object, made by `l`'s class of its name; null where it has none, or it cannot be read. */
         public Object by(ClassLoader l) {
             if (l == null || l == LATER) return null;
-            Object o = cls == null ? serializable(bytes, l) : create(cls, bytes, table, l);
+            Object o = cls == null ? serializable(bytes, l) : create(cls, bytes, table, l, live);
             return o == DROPPED ? null : o;
         }
         /** The same by the class whose CREATOR that is. */
@@ -119,7 +120,7 @@ public final class Flat {
             if (cls == null) return null;
             Parcel p = Parcel.obtain();
             try {
-                p.meglerRestore(bytes, table);
+                p.meglerRestore(bytes, table, null, live);
                 return c.createFromParcel(p);
             } finally {
                 p.recycle();
@@ -312,6 +313,8 @@ public final class Flat {
         long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException;
         /** One of this process's own, or null where it cannot be made here. */
         java.io.FileDescriptor readDescriptor(DataInputStream in) throws IOException;
+        /** The uid and pid a process there says a package has, as this process has them (Peers.here). */
+        int[] here(String pkg, int uid, int pid);
     }
 
     /**
@@ -816,14 +819,14 @@ public final class Flat {
         }
         case SERIALIZABLE: {
             byte[] b = bytes(in);
-            return l == LATER ? new Unread(null, b, null) : serializable(b, l);
+            return l == LATER ? new Unread(null, b, null, null) : serializable(b, l);
         }
         case PARCELABLE: {
             String cls = str(in);
             byte[] b = bytes(in);
             Object[] table = new Object[count(in)];
             for (int k = 0; k < table.length; k++) { Object x = readValue(in, l, depth + 1); table[k] = x == DROPPED ? null : x; }
-            return l == LATER && platforms(cls) == null ? new Unread(cls, b, table) : create(cls, b, table, l);
+            return l == LATER && platforms(cls) == null ? new Unread(cls, b, table, live()) : create(cls, b, table, l, live());
         }
         default: throw new IOException("an unknown value, " + tag);
         }
@@ -844,13 +847,13 @@ public final class Flat {
     }
 
     /* The Parcelable of the reader's class `cls`, read by its CREATOR from the bytes and the table its writer gave. */
-    private static Object create(String cls, byte[] bytes, Object[] table, ClassLoader l) {
+    private static Object create(String cls, byte[] bytes, Object[] table, ClassLoader l, Live live) {
         Parcel p = Parcel.obtain();
         try {
             Class<?> k = named(cls, true, l);
             Object creator = k.getField("CREATOR").get(null);
             if (!(creator instanceof Parcelable.Creator)) throw new IllegalStateException("it has no CREATOR");
-            p.meglerRestore(bytes, table);
+            p.meglerRestore(bytes, table, null, live);
             return creator instanceof Parcelable.ClassLoaderCreator ? ((Parcelable.ClassLoaderCreator<?>) creator).createFromParcel(p, l == THEIRS ? k.getClassLoader() : l)
                 : ((Parcelable.Creator<?>) creator).createFromParcel(p);
         } catch (Throwable t) {

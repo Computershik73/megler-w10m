@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
  *   bind       their API bound ("megler.test.gmsstand.API" in their package), and called: it runs in their package's process
  *   who        what their process is told of its caller: this app by a uid of its own, its package, certificate, target and
  *              meta-data, the permissions it holds and no others; and this app of theirs, as they call it back. (Where they
- *              run in this app: that they do.)
+ *              run in this app: that they do.) And its attribution source, which they hold against who calls and give back
  *   permission the location, asked of the user here: their process knows it held as soon as the app does
  *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app; it hears what is
  *              broadcast to their package, and this app what their services broadcast to all, alone
@@ -461,6 +461,9 @@ public class Main extends Activity {
                 String why = who(b);
                 if (why != null) { fail("who: " + why); return; }
             }
+            String source = Sources.ask(this, b, GMS, uid == android.os.Process.myUid() ? uid : getPackageManager().getPackageUid(GMS, 0));
+            if (source != null) { fail("who: attribution source: " + source); return; }
+            Log.i(TAG, "who: ok, this app's attribution source is its own there");
             startActivityForResult(new Intent().setClassName(GMS, "megler.test.gmsstand.Screen"), 5);
             if (!screenDone.await(30, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
             if (!said.equals(java.util.Collections.singletonList("all"))) { fail("screen: broadcasts heard by this app: " + said); return; }
