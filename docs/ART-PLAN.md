@@ -790,6 +790,11 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   makes some of the profile stale, and all of ART is compiled again with a new one). It is optimized as it is linked too, as
   Android has these libraries (`lto: { thin: true }`; `MEGLER_ART_LTO=0` leaves it out): 11 to 13% less. `-O3` for `-O2` made
   them larger and an app's compile 1% longer.
+* *What one thread did for all.* As the stages that use every core became short, a third of a repeated compile was one thread:
+  which methods share their code, where each method's quickening was written, seven walks over all methods for the few that
+  have code (506,000 and 3,000 of Spotify's), the verifier's earlier questions, the methods of the framework's changed classes,
+  the framework's DEX files checked as if they were not Megler's own (their checksum still is). It is done file by file on all
+  threads now, or once, and a method that is only quickened is not noted for the next compile.
 * *A look before a wait.* Android 9's locks wait in the kernel as soon as they are held, and most are free again before the
   thread sleeps: compiling Spotify was 148,000 waits and 488,000 wakes. A thread looks at the lock for a few microseconds first
   (`MeglerFreeSoon`, runtime/base/mutex.cc), as Android does since version 11: 14,000 waits, and a fifth less time.

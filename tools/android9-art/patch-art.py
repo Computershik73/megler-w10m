@@ -4176,6 +4176,20 @@ patch('runtime/class_loader_context.cc', [
                                 /*verify_checksum*/ true,
 ''', 'replace'),
 ])
+patch('compiler/driver/compiler_driver.cc', [
+    ('validatedaside', '''        ObjectLock<mirror::Class> lock(soa.Self(), h_klass);
+        // Attempt to initialize allowing initialization of parent classes but still not static
+        // fields.
+''', '''        {  // MEGLER: validatedaside -- for the initialization alone: not for the checks after it.
+        ObjectLock<mirror::Class> lock(soa.Self(), h_klass);
+        // Attempt to initialize allowing initialization of parent classes but still not static
+        // fields.
+''', 'replace'),
+    ('validatedafter', '''        // If the class still isn't initialized, at least try some checks that initialization
+        // would do so they can be skipped at runtime.
+''', '''        }  // MEGLER: validatedafter
+''', 'before'),
+])
 patch('compiler/dex/dex_to_dex_compiler.cc', [
     ('sharedstd', '''#include <android-base/logging.h>
 #include <android-base/stringprintf.h>
