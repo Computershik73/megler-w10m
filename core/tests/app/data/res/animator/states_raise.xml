@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- States.java: what is pressed rises; the way down is a file of its own. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <set>
+            <objectAnimator android:propertyName="translationZ" android:duration="100" android:valueTo="80" android:valueType="floatType" android:interpolator="@android:anim/linear_interpolator" />
+            <objectAnimator android:propertyName="elevation" android:duration="0" android:valueTo="4" android:valueType="floatType" />
+        </set>
+    </item>
+    <item android:animation="@animator/states_lower" />
+</selector>

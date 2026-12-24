@@ -204,5 +204,26 @@ public class AnimatorInflater {
         return k.toArray(new Keyframe[0]);
     }
 
-    public static StateListAnimator loadStateListAnimator(Context c, int id) { return new StateListAnimator(); }
+    /** A <selector> of animators; each stands in its <item>, or is named by its android:animation. */
+    public static StateListAnimator loadStateListAnimator(Context c, int id) {
+        try (android.content.res.XmlResourceParser p = c.getResources().getAnimation(id)) {
+            StateListAnimator all = new StateListAnimator();
+            AttributeSet set = android.util.Xml.asAttributeSet(p);
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG || !"item".equals(p.getName())) continue;
+                int[] states = megler.ResInflate.stateSpec(set);
+                int named = 0;
+                for (int i = 0; i < set.getAttributeCount(); i++) if (set.getAttributeNameResource(i) == android.R.attr.animation) named = set.getAttributeResourceValue(i, 0);
+                Animator a = named != 0 ? loadAnimator(c, named) : read(c.getResources(), c.getTheme(), p, null, 1);
+                if (a == null) throw new Resources.NotFoundException("animation state item must have a valid animation");
+                all.addState(states, a);
+            }
+            return all;
+        } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+            Resources.NotFoundException no = new Resources.NotFoundException("Can't load state list animator resource ID #0x" + Integer.toHexString(id));
+            no.initCause(e);
+            throw no;
+        }
+    }
 }

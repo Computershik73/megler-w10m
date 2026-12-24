@@ -1,5 +1,8 @@
 package megler.test.data;
 
+import android.animation.AnimatorInflater;
+import android.animation.ObjectAnimator;
+import android.animation.StateListAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -276,6 +279,40 @@ final class States {
         Animations.is(bad, "at last", "on", shown(f));
     }
 
+    private static String height(View v) { return Math.round(v.getTranslationZ()) + "/" + Math.round(v.getElevation()); }
+    private static void state(StateListAnimator list, int[] state) throws Exception { StateListAnimator.class.getMethod("setState", int[].class).invoke(list, (Object) state); }     /* hidden: a view's */
+    /* A view's animators by its state, by Animations' frames. */
+    static void raised(StringBuilder bad, Context c) throws Exception {
+        View v = new View(c), other = new View(c);
+        StateListAnimator list = AnimatorInflater.loadStateListAnimator(c, R.animator.states_raise), copy = list.clone();
+        list.addState(new int[] { android.R.attr.state_checked }, ObjectAnimator.ofFloat(null, "alpha", 0));
+        v.setStateListAnimator(list);
+        other.setStateListAnimator(copy);
+        Animations.clock(0);
+        state(list, PRESSED);
+        Animations.frame(0);
+        Animations.frame(50);
+        state(list, PRESSED);
+        Animations.is(bad, "pressed, it rises", "40/4 0/0", height(v) + " " + height(other));
+        state(list, OFF);
+        Animations.frame(50);
+        Animations.frame(75);
+        Animations.is(bad, "let go, it comes down from where it was", "30/4", height(v));
+        Animations.frame(200);
+        Animations.is(bad, "down", "0/4", height(v));
+        state(copy, PRESSED);
+        copy.jumpToCurrentState();
+        Animations.is(bad, "a copy that jumps", "0/4 80/4", height(v) + " " + height(other));
+        v.setPressed(true);
+        Animations.is(bad, "nobody sees it", "80/4", height(v));
+        v.setStateListAnimator(null);
+        v.setPressed(false);
+        Animations.is(bad, "without it", "80/4 null", height(v) + " " + v.getStateListAnimator());
+        View read = View.inflate(c, R.layout.raised, null);
+        read.setPressed(true);
+        Animations.is(bad, "by a layout", "80/4", height(read));
+    }
+
     /** With a real window: what a view shows is made to jump as the view is attached, and is let go when it is not the view's any more. */
     static void start(Activity a) {
         StringBuilder bad = new StringBuilder();
@@ -309,6 +346,12 @@ final class States {
             image.setBackground(null);
             image.setForeground(null);
             Animations.is(bad, "let go", "false false false true", all[0].isVisible() + " " + all[1].isVisible() + " " + all[2].isVisible() + " " + (all[1].getCallback() == null));
+            final View seen = View.inflate(a, R.layout.raised, null);
+            group.addView(seen);
+            seen.setPressed(true);
+            String first = height(seen);
+            seen.jumpDrawablesToCurrentState();
+            Animations.is(bad, "a view that is seen rises by and by", "0/4 80/4", first + " " + height(seen));
             content.removeView(group);
             rows(bad, a);
         } catch (Throwable e) {

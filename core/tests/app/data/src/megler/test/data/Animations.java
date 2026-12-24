@@ -59,6 +59,7 @@ final class Animations {
                 curves(bad, c);
                 Vectors.moved(bad, c);
                 States.played(bad, c);
+                States.raised(bad, c);
                 small(bad);         /* the last: it lets the animations' clock go, which does not come back to our times */
             } catch (Throwable e) {
                 bad.append(e);

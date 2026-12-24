@@ -365,6 +365,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_contentDescription: mContentDescription = a.getText(at); break;
             case megler.S.View_tooltipText: mTooltip = a.getText(at); break;
             case megler.S.View_foreground: mForeground = a.getDrawable(at); break;
+            case megler.S.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
             case megler.S.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
             case megler.S.View_foregroundTint: foregroundTint().colours(a.getColorStateList(at)); break;
             case megler.S.View_foregroundTintMode: foregroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
@@ -832,6 +833,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         boolean changed = false;
         if (mBackground != null && mBackground.isStateful()) changed |= mBackground.setState(s);
         if (mForeground != null && mForeground.isStateful()) changed |= mForeground.setState(s);
+        if (mStateListAnimator != null) mStateListAnimator.setState(s);
         if (!isAggregatedVisible()) jumpDrawablesToCurrentState();          /* nobody sees it change */
         if (changed) invalidate();
     }
@@ -839,6 +841,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void dispatchDrawableHotspotChanged(float x, float y) {}
     public void jumpDrawablesToCurrentState() {
         if (mBackground != null) mBackground.jumpToCurrentState();
+        if (mStateListAnimator != null) mStateListAnimator.jumpToCurrentState();
         if (mForeground != null) mForeground.jumpToCurrentState();
     }
     protected boolean verifyDrawable(Drawable who) { return who == mBackground || who == mForeground || (mOverlay != null && mOverlay.meglerHas(who)); }
@@ -856,7 +859,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** All that a drawable asked for is taken back: one let go in the middle of its frames had one more of them, and then said for ever that it ran. */
     public void unscheduleDrawable(Drawable who) { if (who != null) anyHandler().removeCallbacksAndMessages(who); }
     public StateListAnimator getStateListAnimator() { return mStateListAnimator; }
-    public void setStateListAnimator(StateListAnimator a) { mStateListAnimator = a; }
+    public void setStateListAnimator(StateListAnimator a) {
+        if (a == mStateListAnimator) return;
+        if (mStateListAnimator != null) mStateListAnimator.setTarget(null);
+        mStateListAnimator = a;
+        if (a == null) return;
+        a.setTarget(this);
+        if (isAttachedToWindow()) a.setState(getDrawableState());
+    }
 
     /* A drawable that is not the view's any more: one that moves stops. */
     private void meglerLetGo(Drawable d) {
