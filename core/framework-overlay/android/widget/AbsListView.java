@@ -29,7 +29,12 @@
 //
 // And in onInterceptTouchEvent, which no longer unpresses the row under the pointer when it goes up: a row that is clickable
 // itself (its own OnClickListener) has the event after the list, and clicks only while pressed. Play Store's drawer's rows
-// never clicked, nor any list's row of that kind. Everything else is the original's, unchanged.
+// never clicked, nor any list's row of that kind.
+//
+// And in CHOICE_MODE_MULTIPLE_MODAL, which chooses as Android's does: a long press starts an action mode with the app's
+// MultiChoiceModeListener and chooses the row, a tap chooses or leaves another row while the mode goes on and opens none, and
+// the mode ends with the last row left. The listener was never called: a tap both chose a row and opened it, and there was no
+// way to delete or share several. Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -85,7 +90,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     SparseBooleanArray mCheckStates;
     android.util.LongSparseArray<Integer> mCheckedIdStates;
     int mCheckedItemCount;
-    MultiChoiceModeListener mMultiChoiceListener;
+    /* (CHOICE_MODE_MULTIPLE_MODAL: choosing goes on only while the action mode does that a long press starts.) */
+    private ModalChoice mModalChoice;
+    private ActionMode mChoiceActionMode;
     int mWidthMeasureSpec;
     int mSyncTop; boolean mNeedSync;
     private OnScrollListener mOnScrollListener;
@@ -196,9 +203,41 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public int getChoiceMode() { return mChoiceMode; }
     public void setChoiceMode(int m) {
         mChoiceMode = m;
-        if (m != CHOICE_MODE_NONE) { if (mCheckStates == null) mCheckStates = new SparseBooleanArray(0); if (mCheckedIdStates == null && mAdapter != null && mAdapter.hasStableIds()) mCheckedIdStates = new android.util.LongSparseArray<>(0); }
+        if (mChoiceActionMode != null) { mChoiceActionMode.finish(); mChoiceActionMode = null; }
+        if (m != CHOICE_MODE_NONE) {
+            if (mCheckStates == null) mCheckStates = new SparseBooleanArray(0);
+            if (mCheckedIdStates == null && mAdapter != null && mAdapter.hasStableIds()) mCheckedIdStates = new android.util.LongSparseArray<>(0);
+            if (m == CHOICE_MODE_MULTIPLE_MODAL) { clearChoices(); setLongClickable(true); }
+        }
     }
-    public void setMultiChoiceModeListener(MultiChoiceModeListener l) { mMultiChoiceListener = l; }
+    public void setMultiChoiceModeListener(MultiChoiceModeListener l) { if (mModalChoice == null) mModalChoice = new ModalChoice(); mModalChoice.app = l; }
+    /*
+     * The action mode of CHOICE_MODE_MULTIPLE_MODAL, as Android's MultiChoiceModeWrapper: the app's listener, with the list's own
+     * part -- no long presses while it goes on, over when nothing is chosen any more, and nothing chosen when it is over. A
+     * long press gave the app's long-click listener here and a click both chose the item and opened it.
+     */
+    private final class ModalChoice implements MultiChoiceModeListener {
+        MultiChoiceModeListener app;
+        @Override public boolean onCreateActionMode(ActionMode m, android.view.Menu menu) {
+            if (app == null || !app.onCreateActionMode(m, menu)) return false;
+            setLongClickable(false);
+            return true;
+        }
+        @Override public boolean onPrepareActionMode(ActionMode m, android.view.Menu menu) { return app.onPrepareActionMode(m, menu); }
+        @Override public boolean onActionItemClicked(ActionMode m, android.view.MenuItem item) { return app.onActionItemClicked(m, item); }
+        @Override public void onDestroyActionMode(ActionMode m) {
+            app.onDestroyActionMode(m);
+            mChoiceActionMode = null;
+            clearChoices();
+            mDataChanged = true;
+            requestLayout();
+            setLongClickable(true);
+        }
+        @Override public void onItemCheckedStateChanged(ActionMode m, int position, long id, boolean checked) {
+            app.onItemCheckedStateChanged(m, position, id, checked);
+            if (getCheckedItemCount() == 0) m.finish();
+        }
+    }
     public int getCheckedItemCount() { return mCheckedItemCount; }
     public boolean isItemChecked(int p) { return mChoiceMode != CHOICE_MODE_NONE && mCheckStates != null && mCheckStates.get(p); }
     public int getCheckedItemPosition() { if (mChoiceMode == CHOICE_MODE_SINGLE && mCheckStates != null && mCheckStates.size() == 1) return mCheckStates.keyAt(0); return INVALID_POSITION; }
@@ -210,11 +249,17 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void clearChoices() { if (mCheckStates != null) mCheckStates.clear(); if (mCheckedIdStates != null) mCheckedIdStates.clear(); mCheckedItemCount = 0; updateOnScreenCheckedViews(); }
     public void setItemChecked(int position, boolean value) {
         if (mChoiceMode == CHOICE_MODE_NONE) return;
+        if (value && mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mChoiceActionMode == null) {
+            if (mModalChoice == null || mModalChoice.app == null)
+                throw new IllegalStateException("AbsListView: attempted to start selection mode for CHOICE_MODE_MULTIPLE_MODAL but no choice mode callback was supplied. Call setMultiChoiceModeListener to set a callback.");
+            mChoiceActionMode = startActionMode(mModalChoice);
+        }
         if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
             boolean old = mCheckStates.get(position);
             mCheckStates.put(position, value);
             if (mCheckedIdStates != null && mAdapter.hasStableIds()) { if (value) mCheckedIdStates.put(mAdapter.getItemId(position), position); else mCheckedIdStates.delete(mAdapter.getItemId(position)); }
             if (old != value) mCheckedItemCount += value ? 1 : -1;
+            if (mChoiceActionMode != null) mModalChoice.onItemCheckedStateChanged(mChoiceActionMode, position, mAdapter.getItemId(position), value);
         } else {
             boolean updateIds = mCheckedIdStates != null && mAdapter.hasStableIds();
             if (value || isItemChecked(position)) { mCheckStates.clear(); if (updateIds) mCheckedIdStates.clear(); }
@@ -237,7 +282,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (mChoiceMode != CHOICE_MODE_NONE) {
             handled = true;
             boolean checkedStateChanged = false;
-            if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) { boolean checked = !mCheckStates.get(position, false); setItemChecked(position, checked); checkedStateChanged = true; }
+            /* (A click chooses only while the action mode is on, and then opens nothing.) */
+            if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mChoiceActionMode != null) { dispatchItemClick = mChoiceActionMode == null; boolean checked = !mCheckStates.get(position, false); setItemChecked(position, checked); checkedStateChanged = true; }
             else if (mChoiceMode == CHOICE_MODE_SINGLE) { boolean checked = !mCheckStates.get(position, false); if (checked) { setItemChecked(position, true); checkedStateChanged = true; } }
             if (checkedStateChanged) updateOnScreenCheckedViews();
         }
@@ -245,6 +291,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         return handled;
     }
     boolean performLongPress(final View child, final int longPressPosition, final long longPressId) {
+        if (mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
+            if (mChoiceActionMode == null && mModalChoice != null && (mChoiceActionMode = startActionMode(mModalChoice)) != null) {
+                setItemChecked(longPressPosition, true);
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+            return true;
+        }
         boolean handled = false;
         if (mOnItemLongClickListener != null) handled = mOnItemLongClickListener.onItemLongClick(this, child, longPressPosition, longPressId);
         if (!handled) { handled = super.showContextMenuForChild(this); }
