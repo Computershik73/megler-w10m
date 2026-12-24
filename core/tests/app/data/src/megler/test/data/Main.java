@@ -11288,12 +11288,13 @@ public class Main extends Activity {
             return back == f && range != null && range.startsWith("at ") && range.contains("14:53") && range.contains("15:38")
                     && plain != null && !plain.isEmpty() && duration != null && duration.toString().length() > 0;
         });
-        // A size as Android 9's Formatter words it, as LibChecker's app details lay it out: formatFileSize with SI or IEC units
+        // A size as Android's Formatter words it, as LibChecker's app details lay it out: formatFileSize with SI or IEC units
         // (with flags it said null, and the details ended on SpannableStringBuilder.append of it, issue #17), its rounding (two
-        // decimals up to 100, one with FLAG_SHORTER below 10, 900 still of the unit below), "" without a context; and a time
-        // rounded up to minutes (null too). The decimal separator is the run's locale's, as String.format's on Android.
+        // decimals up to 100, one with FLAG_SHORTER below 10, 900 still of the unit below), "" without a context; the size in
+        // parts, as Android's Settings lays it out; and a time in short, and rounded up to minutes (null too). In the language
+        // of the run (the words were English in every one: "15,25 GB" over a Russian screen's rows of "0,00 ГБ").
         step("format-file-size", () -> {
-            char point = java.text.DecimalFormatSymbols.getInstance().getDecimalSeparator();
+            final boolean russian = "ru".equals(java.util.Locale.getDefault().getLanguage());
             // (The flags and the forms that take them are hidden API, which LibChecker compiles against: reached by reflection.)
             Class<?> f = android.text.format.Formatter.class;
             java.lang.reflect.Method flagged = f.getMethod("formatFileSize", Context.class, long.class, int.class);
@@ -11303,11 +11304,24 @@ public class Main extends Activity {
                     bytes = android.text.format.Formatter.formatFileSize(this, 900L),
                     shorter = android.text.format.Formatter.formatShortFileSize(this, 12345678L),
                     none = android.text.format.Formatter.formatFileSize(null, 5L),
-                    minutes = (String) f.getMethod("formatShortElapsedTimeRoundingUpToMinutes", Context.class, long.class).invoke(null, this, 30000L);
+                    minutes = (String) f.getMethod("formatShortElapsedTimeRoundingUpToMinutes", Context.class, long.class).invoke(null, this, 30000L),
+                    large = android.text.format.Formatter.formatFileSize(this, 2500000000000000L), less = android.text.format.Formatter.formatFileSize(this, -1234567L);
+            java.lang.reflect.Method elapsed = f.getMethod("formatShortElapsedTime", Context.class, long.class);
+            String times = elapsed.invoke(null, this, 26 * 3600000L) + "; " + elapsed.invoke(null, this, 50 * 3600000L) + "; " + elapsed.invoke(null, this, 65000L) + "; " + elapsed.invoke(null, this, 5000L);
+            Object parts = f.getMethod("formatBytes", android.content.res.Resources.class, long.class, int.class).invoke(null, getResources(), 15250000000L,
+                    f.getField("FLAG_SI_UNITS").getInt(null) | f.getField("FLAG_CALCULATE_ROUNDED").getInt(null));
+            String apart = parts.getClass().getField("value").get(parts) + "|" + parts.getClass().getField("units").get(parts) + "|" + parts.getClass().getField("roundedBytes").getLong(parts);
             CharSequence shown = new android.text.SpannableStringBuilder("Size: ").append(two);
-            detail = "si=" + si + " two=" + two + " iec=" + iec + " zero=" + zero + " bytes=" + bytes + " shorter=" + shorter + " none=[" + none + "] minutes=" + minutes + " shown=" + shown;
-            return ("1" + point + "23 MB").equals(si) && ("12" + point + "35 MB").equals(two) && ("1" + point + "50 kB").equals(iec) && "0 B".equals(zero)
-                    && "900 B".equals(bytes) && "12 MB".equals(shorter) && "".equals(none) && "1 min".equals(minutes) && shown.toString().equals("Size: " + two);
+            long from = System.nanoTime();
+            for (int i = 0; i < 100; i++) android.text.format.Formatter.formatFileSize(this, 1234567L + i * 7654321L);
+            long each = (System.nanoTime() - from) / 100000;
+            String all = si + "; " + two + "; " + iec + "; " + zero + "; " + bytes + "; " + shorter + "; " + large + "; " + less + "; " + minutes + "; " + times + "; " + apart;
+            // (ICU's spaces may be no-break ones, and its minus a sign of its own. The Russian times have their dots in Android 9's ICU.)
+            String said = all.replace('\u00a0', ' ').replace('\u202f', ' ').replace('\u2212', '-').replace("\u200e", "");
+            detail = said + "; without a context [" + none + "]; " + each + " us each";
+            return "".equals(none) && shown.toString().equals("Size: " + two) && said.equals(russian
+                    ? "1,23 МБ; 12,35 МБ; 1,50 кБ; 0 Б; 900 Б; 12 МБ; 2,50 ПБ; -1,23 МБ; 1 мин.; 1 дн. 2 ч.; 2 дн.; 1 мин. 5 с.; 5 с.; 15,25|ГБ|15250000000"
+                    : "1.23 MB; 12.35 MB; 1.50 kB; 0 B; 900 B; 12 MB; 2.50 PB; -1.23 MB; 1 min; 1 day, 2 hr; 2 days; 1 min, 5 sec; 5 sec; 15.25|GB|15250000000");
         });
         // Android's FloatMath, gone from the SDK since API 23 and still in Android 9's framework, where cocos2d-x 2.x sizes its
         // labels' bitmaps with its ceil (Metal Slug 3's buttons had no text: the stub answered 0). By reflection, as the SDK
