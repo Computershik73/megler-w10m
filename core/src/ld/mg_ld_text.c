@@ -611,40 +611,25 @@ static int page_in(mg_lib *lib, size_t pi)
 }
 
 /*
- * A thread that faults again on a page another thread gave its access meanwhile goes on and tries again; one that faults
- * twice running at the same page is not such a race (a write to code, a jump into data, where the host does not say a
- * page's access): the fault is not the loader's. A word per thread, hashed by its number: a slot two threads share costs
- * at most a try more.
+ * A thread that faults on a page another thread gave its access meanwhile goes on and tries again; one that faults there on
+ * and on (a write to code, a jump into data, where the host does not say a page's access): the fault is not the loader's.
  */
-static volatile mg_addr g_retry[64][2];
-
-static bool retry_once(mg_addr page)
-{
-    u32 me = mg_thread_self_id();
-    volatile mg_addr *slot = g_retry[me & 63];
-    if (slot[0] == (mg_addr)me && slot[1] == page) {
-        slot[1] = 0;
-        return false;
-    }
-    slot[0] = (mg_addr)me;
-    slot[1] = page;
-    return true;
-}
+static volatile mg_addr g_tries[MG_PAGE_TRY_SLOTS];
 
 /*
  * The last fault the loader's part did not take at an address of a span in its list, for the report that follows it
  * (mg_ld_text_explain): the address, page_in's answer (0 not the loader's, 2 given already, -1 not read), what the host said
- * of the page then, whether it was a second fault running there. Words a reader cannot see half written, but for the
+ * of the page then, whether it was one try too many running there. Words a reader cannot see half written, but for the
  * whole, which a report made at once does not mind.
  */
 static volatile mg_addr g_declined_at;
-static volatile i32 g_declined_r, g_declined_prot, g_declined_twice;
+static volatile i32 g_declined_r, g_declined_prot, g_declined_again;
 
-static bool declined(mg_addr address, int r, int prot, bool twice)
+static bool declined(mg_addr address, int r, int prot, bool again)
 {
     g_declined_r = r;
     g_declined_prot = prot;
-    g_declined_twice = twice;
+    g_declined_again = again;
     g_declined_at = address;
     return false;
 }
@@ -670,7 +655,7 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
         if (prot == MG_PROT_RX || prot == MG_PROT_RWX || (!exec && (prot == MG_PROT_R || prot == MG_PROT_RW))) return true;
         return declined(address, r, prot, false);
     }
-    return retry_once(page) || declined(address, r, prot, true);
+    return mg_page_try_again(g_tries, mg_thread_self_id(), page) || declined(address, r, prot, true);
 }
 
 /*
@@ -1492,7 +1477,7 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
                                                     : g_declined_r < 0 ? "its bytes could not be read or given their access"
                                                     : g_declined_prot >= -1 ? "given its access already, which does not allow the access"
                                                                             : "given its access already, an access its segment does not allow",
-            g_declined_twice ? " (a second fault running at it)" : "");
+            g_declined_again ? " (one fault too many running at it)" : "");
 #undef SAY
     return used;
 }

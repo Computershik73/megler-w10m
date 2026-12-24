@@ -13727,6 +13727,30 @@ out:
     free(basic_path);
 }
 
+/*
+ * A thread's tries at a page another made ready (mg_page_try_again): three, then the fault is its own, and three anew; a
+ * page of another's between them starts them again, as does another thread of the slot -- whose number and page never
+ * stand there beside the first's (threads 666285 and 666349, both slot 45, of a dex2oat that ended for it).
+ */
+static void test_page_try_again(void)
+{
+    volatile mg_addr tries[MG_PAGE_TRY_SLOTS];
+    const u32 a = 666285, b = 666349, c = 666350;
+    const mg_addr p = (mg_addr)0x40FAE000, q = (mg_addr)0x40FAF000;
+    int i, k;
+    memset((void *)tries, 0, sizeof(tries));
+    CHECK_INT(a % MG_PAGE_TRY_SLOTS, b % MG_PAGE_TRY_SLOTS);
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p));
+        CHECK(!mg_page_try_again(tries, a, p));
+    }
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, a, i & 1 ? p : q));
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, i & 1 ? a : b, q));
+    /* (Another slot's thread counts for itself.) */
+    for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p) && mg_page_try_again(tries, c, p));
+    CHECK(!mg_page_try_again(tries, a, p) && !mg_page_try_again(tries, c, p));
+}
+
 /* What libt_text.so's tx_walk(x) comes to (guest/t_text.c): 96 functions numbered 0..7, 10..17, ... 110..117, each the next's times 3 plus its number. */
 static int text_walk_expected(int x)
 {
@@ -13775,6 +13799,37 @@ static MG_HOSTCB void text_race(void *arg)
     for (i = 0; i < 3; i++) {
         if (FN(r->lib, int (*)(int), "tx_walk")(r->k + i) != text_walk_expected(r->k + i)) r->bad++;
         if (FN(r->lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) r->bad++;
+    }
+}
+
+/*
+ * Threads whose faults at such pages the loader counts in one place (ld/mg_ld_text.c's retries: by the thread's number
+ * modulo 64): the first says which, the others of it stay, whoever else is made ends at once. Each runs the copy of the
+ * round with the others, page after page from its first touch.
+ */
+enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100 };
+typedef struct slot_race {
+    mg_lib *volatile lib;
+    volatile i32 slot, in, made, round, done, bad;
+} slot_race;
+
+static MG_HOSTCB void slot_racer(void *arg)
+{
+    slot_race *r = (slot_race *)arg;
+    const i32 slot = (i32)(mg_thread_self_id() & 63);
+    i32 round = 0;
+    bool stays;
+    mg_atomic_cas(&r->slot, -1, slot);
+    stays = r->slot == slot;
+    if (stays) mg_atomic_add(&r->in, 1);
+    mg_atomic_add(&r->made, 1);
+    while (stays) {
+        while (mg_atomic_add(&r->round, 0) == round) mg_thread_yield();
+        round = mg_atomic_add(&r->round, 0);
+        if (round < 0) break;
+        if (FN(r->lib, int (*)(int), "tx_walk")(round) != text_walk_expected(round)) mg_atomic_add(&r->bad, 1);
+        if (FN(r->lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) mg_atomic_add(&r->bad, 1);
+        mg_atomic_add(&r->done, 1);
     }
 }
 
@@ -13943,6 +13998,50 @@ unload:
             CHECK_INT(n, 1);
             mg_ld_release_unloaded(libs, n);
         }
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+    }
+    /*
+     * And six threads the loader counts the retries of in one place, over copy after copy, each run by them at once from its
+     * first touch: a dex2oat's threads 666285 and 666349 were such two, and the second's first try again at a page the first
+     * had just been at was taken for its second, by the page the first wrote beside the second's number: the compile ended
+     * at a read of its own code (one of some 500, under qemu; a host that says a page's access, as Windows does, counts none).
+     */
+    if (demand) {
+        slot_race r;
+        mg_thread *stay[SLOT_RACERS + 1];
+        int made = 0, in = 0, i, rounds = 0;
+        memset(&r, 0, sizeof(r));
+        r.slot = -1;
+        while (in < SLOT_RACERS && made < 4096) {
+            mg_thread *th = mg_thread_start(slot_racer, &r, 256u * 1024u, "slot-racer");
+            if (!th) break;
+            made++;
+            while (mg_atomic_add(&r.made, 0) < made) mg_thread_yield();
+            if (mg_atomic_add(&r.in, 0) > in) stay[in++] = th;
+            else mg_thread_join(th);
+        }
+        CHECK_INT(in, SLOT_RACERS);
+        for (i = 1; i <= SLOT_ROUNDS; i++) {
+            if (!mg_ld_add_service_apk(apk, 64)) break;
+            previous = mg_ld_set_scope(64);
+            r.lib = mg_ld_load("libt_text.so");
+            mg_ld_set_scope(previous);
+            if (!r.lib || !mg_ld_init(r.lib)) break;
+            mg_atomic_xchg(&r.done, 0);
+            mg_atomic_xchg(&r.round, i);
+            while (mg_atomic_add(&r.done, 0) < in) mg_thread_yield();
+            rounds++;
+            n = mg_ld_unload_scope(64, libs, 8);
+            if (n != 1) break;
+            mg_ld_release_unloaded(libs, n);
+        }
+        mg_atomic_xchg(&r.round, -1);
+        for (i = 0; i < in; i++) mg_thread_join(stay[i]);
+        say("  %d copies, each run by %d threads of one slot (of %d made) at once from its first touch: %d wrong results", rounds, in, made, (int)r.bad);
+        CHECK_INT(rounds, SLOT_ROUNDS);
+        CHECK_INT(r.bad, 0);
         CHECK_INT((int)mg_views_kb(), (int)views0);
         mg_ld_text_totals(&bytes, &filled, &shared);
         CHECK(bytes == bytes0 && filled == filled0);
@@ -17505,6 +17604,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     GROUP("xaac_room", test_xaac_room());
+    GROUP("page_try_again", test_page_try_again());
     if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;

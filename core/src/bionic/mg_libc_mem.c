@@ -2808,23 +2808,10 @@ static bool lazy_fill_pages(lazy_map *m, size_t first, size_t last)
 
 /*
  * A thread that faults on a page another thread filled meanwhile (they fill under one lock: the second waits, then finds
- * it in) goes on and tries again; one that faults twice running at the same filled page is no such race -- its access is
- * one the page does not allow -- and the fault is not this layer's. A word pair per thread, hashed by its number.
+ * it in) goes on and tries again; one that faults on and on at the same filled page is no such race -- its access is one
+ * the page does not allow -- and the fault is not this layer's.
  */
-static volatile mg_addr g_lazy_retry[64][2];
-
-static bool lazy_retry_once(mg_addr page)
-{
-    u32 me = mg_thread_self_id();
-    volatile mg_addr *slot = g_lazy_retry[me & 63];
-    if (slot[0] == (mg_addr)me && slot[1] == page) {
-        slot[1] = 0;
-        return false;
-    }
-    slot[0] = (mg_addr)me;
-    slot[1] = page;
-    return true;
-}
+static volatile mg_addr g_lazy_tries[MG_PAGE_TRY_SLOTS];
 
 /*
  * Around a fork (bionic/mg_proc.c): each such mapping's file handed down to the copy (`on`) or no longer, so that a page of
@@ -2857,7 +2844,7 @@ static bool lazy_fill(mg_addr address, bool write)
         }
     }
     mg_lock_release(&g_lazy_lock);
-    if (raced) return lazy_retry_once(MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE));
+    if (raced) return mg_page_try_again(g_lazy_tries, mg_thread_self_id(), MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE));
     return done;
 }
 

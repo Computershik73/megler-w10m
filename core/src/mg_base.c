@@ -585,6 +585,16 @@ bool mg_make_room(u64 bytes, const char *why)
     return true;
 }
 
+bool mg_page_try_again(volatile mg_addr tries[MG_PAGE_TRY_SLOTS], u32 thread, mg_addr page)
+{
+    enum { COUNT = 3 };         /* the count's bits, below the number's */
+    volatile mg_addr *slot = &tries[thread % MG_PAGE_TRY_SLOTS];
+    const mg_addr mine = page | (((mg_addr)(thread / MG_PAGE_TRY_SLOTS) * (COUNT + 1)) & (MG_PAGE - 1)), was = *slot;
+    const mg_addr tried = (was & ~(mg_addr)COUNT) == mine ? was & COUNT : 0;
+    *slot = tried == MG_PAGE_TRIES ? 0 : mine + tried + 1;
+    return tried != MG_PAGE_TRIES;
+}
+
 void *mg_big_alloc(size_t n, const char *whose)
 {
     const size_t size = (n + 0xFFFF) & ~(size_t)0xFFFF;

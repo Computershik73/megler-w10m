@@ -368,6 +368,19 @@ bool mg_big_region_give_up(u64 bytes, const char *why);
 bool mg_make_room(u64 bytes, const char *why);
 void mg_room_note(void);
 u32 mg_room_given(void);
+/*
+ * A thread that faulted at a page another thread made ready meanwhile goes on and tries again; one that faults there
+ * MG_PAGE_TRIES times more, running, met no such race -- its access is one the page does not allow -- and the fault is its
+ * own (for hosts that do not say a page's access). Whether `thread` is to try `page` again, counted in `tries`: a word a
+ * thread, by its number modulo MG_PAGE_TRY_SLOTS -- the page, and in the bits below a page's the rest of the thread's number
+ * and the count -- read whole and written whole.
+ * (The number and the page were two words. Two threads of one slot at one page at once: the one read its own number there,
+ * from its fault before, and then the page the other had just written, so that its first try was taken for its second. A
+ * dex2oat under qemu, whose threads 666285 and 666349 were such two, ended at a read of its own code.) A slot two threads
+ * share costs them a few tries more.
+ */
+enum { MG_PAGE_TRY_SLOTS = 64, MG_PAGE_TRIES = 3 };
+bool mg_page_try_again(volatile mg_addr tries[MG_PAGE_TRY_SLOTS], u32 thread, mg_addr page);
 /* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
 bool mg_big_region_for_tests(u32 mb, u32 from_mb);
 /*
