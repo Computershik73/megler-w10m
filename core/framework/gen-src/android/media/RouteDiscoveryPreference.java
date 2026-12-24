@@ -20,7 +20,7 @@ public final class RouteDiscoveryPreference implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder(android.media.RouteDiscoveryPreference p0) {}
         public Builder(java.util.Collection p0) {}
-        public Builder(java.util.List p0, boolean p1) {}
+        public Builder(java.util.List p0, boolean p1) { meglerProps.put("PreferredFeatures", p0); }
         public android.media.RouteDiscoveryPreference build() { android.media.RouteDiscoveryPreference x = new android.media.RouteDiscoveryPreference(); x.meglerProps.putAll(meglerProps); return x; }
         public android.media.RouteDiscoveryPreference.Builder setAllowedPackages(java.util.List p0) { meglerProps.put("AllowedPackages", p0); return this; }
         public android.media.RouteDiscoveryPreference.Builder setDeduplicationPackageOrder(java.util.List p0) { meglerProps.put("DeduplicationPackageOrder", p0); return this; }

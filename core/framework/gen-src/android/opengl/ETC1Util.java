@@ -13,7 +13,7 @@ public class ETC1Util {
     public static void writeTexture(android.opengl.ETC1Util.ETC1Texture p0, java.io.OutputStream p1) {}
     public static class ETC1Texture {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public ETC1Texture(int p0, int p1, java.nio.ByteBuffer p2) {}
+        public ETC1Texture(int p0, int p1, java.nio.ByteBuffer p2) { meglerProps.put("Width", Integer.valueOf(p0)); meglerProps.put("Height", Integer.valueOf(p1)); meglerProps.put("Data", p2); }
         public java.nio.ByteBuffer getData() { return (java.nio.ByteBuffer) meglerProps.get("Data"); }
         public int getHeight() { return (meglerProps.get("Height") instanceof Integer ? (Integer) meglerProps.get("Height") : 0); }
         public int getWidth() { return (meglerProps.get("Width") instanceof Integer ? (Integer) meglerProps.get("Width") : 0); }

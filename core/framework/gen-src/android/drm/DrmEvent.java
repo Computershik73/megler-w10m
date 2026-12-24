@@ -8,8 +8,8 @@ public class DrmEvent {
     public static final java.lang.String DRM_INFO_STATUS_OBJECT = "drm_info_status_object";
     public static final int TYPE_ALL_RIGHTS_REMOVED = 1001;
     public static final int TYPE_DRM_INFO_PROCESSED = 1002;
-    protected DrmEvent(int p0, int p1, java.lang.String p2) {}
-    protected DrmEvent(int p0, int p1, java.lang.String p2, java.util.HashMap p3) {}
+    protected DrmEvent(int p0, int p1, java.lang.String p2) { meglerProps.put("UniqueId", Integer.valueOf(p0)); meglerProps.put("Type", Integer.valueOf(p1)); meglerProps.put("Message", p2); }
+    protected DrmEvent(int p0, int p1, java.lang.String p2, java.util.HashMap p3) { meglerProps.put("UniqueId", Integer.valueOf(p0)); meglerProps.put("Type", Integer.valueOf(p1)); meglerProps.put("Message", p2); }
     public java.lang.Object getAttribute(java.lang.String p0) { return null; }
     public java.lang.String getMessage() { return (java.lang.String) meglerProps.get("Message"); }
     public int getType() { return (meglerProps.get("Type") instanceof Integer ? (Integer) meglerProps.get("Type") : 0); }

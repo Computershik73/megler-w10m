@@ -5,6 +5,6 @@ package android.security.keystore;
 public class KeyNotYetValidException extends java.security.InvalidKeyException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public KeyNotYetValidException() { super(); }
-    public KeyNotYetValidException(java.lang.String p0) { super(); }
-    public KeyNotYetValidException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public KeyNotYetValidException(java.lang.String p0) { super(p0); }
+    public KeyNotYetValidException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
 }

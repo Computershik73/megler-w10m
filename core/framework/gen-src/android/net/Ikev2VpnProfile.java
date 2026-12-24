@@ -32,7 +32,7 @@ public final class Ikev2VpnProfile extends android.net.PlatformVpnProfile {
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder(android.net.ipsec.ike.IkeTunnelConnectionParams p0) {}
-        public Builder(java.lang.String p0, java.lang.String p1) {}
+        public Builder(java.lang.String p0, java.lang.String p1) { meglerProps.put("ServerAddr", p0); }
         public android.net.Ikev2VpnProfile build() { android.net.Ikev2VpnProfile x = new android.net.Ikev2VpnProfile(); x.meglerProps.putAll(meglerProps); return x; }
         public android.net.Ikev2VpnProfile.Builder restrictToTestNetworks() { return this; }
         public android.net.Ikev2VpnProfile.Builder setAllowedAlgorithms(java.util.List p0) { meglerProps.put("AllowedAlgorithms", p0); return this; }

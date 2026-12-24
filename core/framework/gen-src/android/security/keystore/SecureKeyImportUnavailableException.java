@@ -5,7 +5,7 @@ package android.security.keystore;
 public class SecureKeyImportUnavailableException extends java.security.ProviderException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public SecureKeyImportUnavailableException() { super(); }
-    public SecureKeyImportUnavailableException(java.lang.String p0) { super(); }
-    public SecureKeyImportUnavailableException(java.lang.String p0, java.lang.Throwable p1) { super(); }
-    public SecureKeyImportUnavailableException(java.lang.Throwable p0) { super(); }
+    public SecureKeyImportUnavailableException(java.lang.String p0) { super(p0); }
+    public SecureKeyImportUnavailableException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
+    public SecureKeyImportUnavailableException(java.lang.Throwable p0) { super(p0); }
 }

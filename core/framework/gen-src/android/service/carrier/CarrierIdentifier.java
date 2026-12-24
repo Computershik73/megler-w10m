@@ -6,9 +6,9 @@ public class CarrierIdentifier implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.carrier.CarrierIdentifier.class);
     public CarrierIdentifier(android.os.Parcel p0) {}
-    public CarrierIdentifier(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, java.lang.String p4, java.lang.String p5) {}
-    public CarrierIdentifier(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, java.lang.String p4, java.lang.String p5, int p6, int p7) {}
-    public CarrierIdentifier(byte[] p0, java.lang.String p1, java.lang.String p2) {}
+    public CarrierIdentifier(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, java.lang.String p4, java.lang.String p5) { meglerProps.put("Mcc", p0); meglerProps.put("Mnc", p1); meglerProps.put("Spn", p2); meglerProps.put("Imsi", p3); meglerProps.put("Gid1", p4); meglerProps.put("Gid2", p5); }
+    public CarrierIdentifier(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, java.lang.String p4, java.lang.String p5, int p6, int p7) { meglerProps.put("Mcc", p0); meglerProps.put("Mnc", p1); meglerProps.put("Spn", p2); meglerProps.put("Imsi", p3); meglerProps.put("Gid1", p4); meglerProps.put("Gid2", p5); meglerProps.put("SpecificCarrierId", Integer.valueOf(p7)); }
+    public CarrierIdentifier(byte[] p0, java.lang.String p1, java.lang.String p2) { meglerProps.put("Gid1", p1); meglerProps.put("Gid2", p2); }
     public int describeContents() { return 0; }
     public int getCarrierId() { return (meglerProps.get("CarrierId") instanceof Integer ? (Integer) meglerProps.get("CarrierId") : 0); }
     public java.lang.String getGid1() { return (java.lang.String) meglerProps.get("Gid1"); }

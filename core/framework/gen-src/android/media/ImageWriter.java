@@ -4,8 +4,8 @@ package android.media;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class ImageWriter implements java.lang.AutoCloseable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static android.media.ImageWriter newInstance(android.view.Surface p0, int p1) { return new ImageWriter(); }
-    public static android.media.ImageWriter newInstance(android.view.Surface p0, int p1, int p2) { return new ImageWriter(); }
+    public static android.media.ImageWriter newInstance(android.view.Surface p0, int p1) { ImageWriter x = new ImageWriter(); x.meglerProps.put("MaxImages", Integer.valueOf(p1)); return x; }
+    public static android.media.ImageWriter newInstance(android.view.Surface p0, int p1, int p2) { ImageWriter x = new ImageWriter(); x.meglerProps.put("MaxImages", Integer.valueOf(p1)); x.meglerProps.put("Format", Integer.valueOf(p2)); return x; }
     public static android.media.ImageWriter newInstance(android.view.Surface p0, int p1, int p2, int p3, int p4) { return new ImageWriter(); }
     public void close() {}
     public android.media.Image dequeueInputImage() { return null; }

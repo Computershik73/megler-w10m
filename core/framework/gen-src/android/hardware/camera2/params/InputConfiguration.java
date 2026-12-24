@@ -4,7 +4,7 @@ package android.hardware.camera2.params;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class InputConfiguration {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public InputConfiguration(int p0, int p1, int p2) {}
+    public InputConfiguration(int p0, int p1, int p2) { meglerProps.put("Width", Integer.valueOf(p0)); meglerProps.put("Height", Integer.valueOf(p1)); meglerProps.put("Format", Integer.valueOf(p2)); }
     public InputConfiguration(int p0, int p1, int p2, boolean p3) {}
     public InputConfiguration(java.util.Collection p0, int p1) {}
     public int getFormat() { return (meglerProps.get("Format") instanceof Integer ? (Integer) meglerProps.get("Format") : 0); }

@@ -43,7 +43,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     DynamicsProcessing() { this((int) 0); }
     public static class BandBase {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public BandBase(boolean p0, float p1) {}
+        public BandBase(boolean p0, float p1) { meglerProps.put("Enabled", Boolean.valueOf(p0)); meglerProps.put("CutoffFrequency", Float.valueOf(p1)); }
         public float getCutoffFrequency() { return (meglerProps.get("CutoffFrequency") instanceof Float ? (Float) meglerProps.get("CutoffFrequency") : 0f); }
         public boolean isEnabled() { return (meglerProps.get("Enabled") instanceof Boolean ? (Boolean) meglerProps.get("Enabled") : false); }
         public void setCutoffFrequency(float p0) { meglerProps.put("CutoffFrequency", Float.valueOf(p0)); }
@@ -52,13 +52,13 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     }
     public static class BandStage extends android.media.audiofx.DynamicsProcessing.Stage {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public BandStage(boolean p0, boolean p1, int p2) { super((boolean) false, (boolean) false); }
+        public BandStage(boolean p0, boolean p1, int p2) { super((boolean) false, (boolean) false); meglerProps.put("BandCount", Integer.valueOf(p2)); }
         public int getBandCount() { return (meglerProps.get("BandCount") instanceof Integer ? (Integer) meglerProps.get("BandCount") : 0); }
         BandStage() { this((boolean) false, (boolean) false, (int) 0); }
     }
     public static final class Channel {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Channel(float p0, boolean p1, int p2, boolean p3, int p4, boolean p5, int p6, boolean p7) {}
+        public Channel(float p0, boolean p1, int p2, boolean p3, int p4, boolean p5, int p6, boolean p7) { meglerProps.put("InputGain", Float.valueOf(p0)); }
         public Channel(android.media.audiofx.DynamicsProcessing.Channel p0) {}
         public float getInputGain() { return (meglerProps.get("InputGain") instanceof Float ? (Float) meglerProps.get("InputGain") : 0f); }
         public android.media.audiofx.DynamicsProcessing.Limiter getLimiter() { return (android.media.audiofx.DynamicsProcessing.Limiter) meglerProps.get("Limiter"); }
@@ -122,7 +122,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
         Config() { this((android.media.audiofx.DynamicsProcessing.Config) null); }
         public static final class Builder {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public Builder(int p0, int p1, boolean p2, int p3, boolean p4, int p5, boolean p6, int p7, boolean p8) {}
+            public Builder(int p0, int p1, boolean p2, int p3, boolean p4, int p5, boolean p6, int p7, boolean p8) { meglerProps.put("Variant", Integer.valueOf(p0)); meglerProps.put("PreEqInUse", Boolean.valueOf(p2)); meglerProps.put("PreEqBandCount", Integer.valueOf(p3)); meglerProps.put("MbcInUse", Boolean.valueOf(p4)); meglerProps.put("MbcBandCount", Integer.valueOf(p5)); meglerProps.put("PostEqInUse", Boolean.valueOf(p6)); meglerProps.put("PostEqBandCount", Integer.valueOf(p7)); meglerProps.put("LimiterInUse", Boolean.valueOf(p8)); }
             public android.media.audiofx.DynamicsProcessing.Config build() { android.media.audiofx.DynamicsProcessing.Config x = new android.media.audiofx.DynamicsProcessing.Config(); x.meglerProps.putAll(meglerProps); return x; }
             public android.media.audiofx.DynamicsProcessing.Config.Builder setAllChannelsTo(android.media.audiofx.DynamicsProcessing.Channel p0) { meglerProps.put("AllChannelsTo", p0); return this; }
             public android.media.audiofx.DynamicsProcessing.Config.Builder setChannelTo(int p0, android.media.audiofx.DynamicsProcessing.Channel p1) { return this; }
@@ -151,7 +151,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     public static final class EqBand extends android.media.audiofx.DynamicsProcessing.BandBase {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public EqBand(android.media.audiofx.DynamicsProcessing.EqBand p0) { super((boolean) false, (float) 0f); }
-        public EqBand(boolean p0, float p1, float p2) { super((boolean) false, (float) 0f); }
+        public EqBand(boolean p0, float p1, float p2) { super((boolean) false, (float) 0f); meglerProps.put("Gain", Float.valueOf(p2)); }
         public float getGain() { return (meglerProps.get("Gain") instanceof Float ? (Float) meglerProps.get("Gain") : 0f); }
         public void setGain(float p0) { meglerProps.put("Gain", Float.valueOf(p0)); }
         EqBand() { this((android.media.audiofx.DynamicsProcessing.EqBand) null); }
@@ -159,7 +159,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     public static final class Limiter extends android.media.audiofx.DynamicsProcessing.Stage {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Limiter(android.media.audiofx.DynamicsProcessing.Limiter p0) { super((boolean) false, (boolean) false); }
-        public Limiter(boolean p0, boolean p1, int p2, float p3, float p4, float p5, float p6, float p7) { super((boolean) false, (boolean) false); }
+        public Limiter(boolean p0, boolean p1, int p2, float p3, float p4, float p5, float p6, float p7) { super((boolean) false, (boolean) false); meglerProps.put("LinkGroup", Integer.valueOf(p2)); meglerProps.put("AttackTime", Float.valueOf(p3)); meglerProps.put("ReleaseTime", Float.valueOf(p4)); meglerProps.put("Ratio", Float.valueOf(p5)); meglerProps.put("Threshold", Float.valueOf(p6)); meglerProps.put("PostGain", Float.valueOf(p7)); }
         public float getAttackTime() { return (meglerProps.get("AttackTime") instanceof Float ? (Float) meglerProps.get("AttackTime") : 0f); }
         public int getLinkGroup() { return (meglerProps.get("LinkGroup") instanceof Integer ? (Integer) meglerProps.get("LinkGroup") : 0); }
         public float getPostGain() { return (meglerProps.get("PostGain") instanceof Float ? (Float) meglerProps.get("PostGain") : 0f); }
@@ -185,7 +185,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     public static final class MbcBand extends android.media.audiofx.DynamicsProcessing.BandBase {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public MbcBand(android.media.audiofx.DynamicsProcessing.MbcBand p0) { super((boolean) false, (float) 0f); }
-        public MbcBand(boolean p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7, float p8, float p9, float p10) { super((boolean) false, (float) 0f); }
+        public MbcBand(boolean p0, float p1, float p2, float p3, float p4, float p5, float p6, float p7, float p8, float p9, float p10) { super((boolean) false, (float) 0f); meglerProps.put("AttackTime", Float.valueOf(p2)); meglerProps.put("ReleaseTime", Float.valueOf(p3)); meglerProps.put("Ratio", Float.valueOf(p4)); meglerProps.put("Threshold", Float.valueOf(p5)); meglerProps.put("KneeWidth", Float.valueOf(p6)); meglerProps.put("NoiseGateThreshold", Float.valueOf(p7)); meglerProps.put("ExpanderRatio", Float.valueOf(p8)); meglerProps.put("PreGain", Float.valueOf(p9)); meglerProps.put("PostGain", Float.valueOf(p10)); }
         public float getAttackTime() { return (meglerProps.get("AttackTime") instanceof Float ? (Float) meglerProps.get("AttackTime") : 0f); }
         public float getExpanderRatio() { return (meglerProps.get("ExpanderRatio") instanceof Float ? (Float) meglerProps.get("ExpanderRatio") : 0f); }
         public float getKneeWidth() { return (meglerProps.get("KneeWidth") instanceof Float ? (Float) meglerProps.get("KneeWidth") : 0f); }
@@ -218,7 +218,7 @@ public final class DynamicsProcessing extends android.media.audiofx.AudioEffect 
     }
     public static class Stage {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Stage(boolean p0, boolean p1) {}
+        public Stage(boolean p0, boolean p1) { meglerProps.put("InUse", Boolean.valueOf(p0)); meglerProps.put("Enabled", Boolean.valueOf(p1)); }
         public boolean isEnabled() { return (meglerProps.get("Enabled") instanceof Boolean ? (Boolean) meglerProps.get("Enabled") : false); }
         public boolean isInUse() { return (meglerProps.get("InUse") instanceof Boolean ? (Boolean) meglerProps.get("InUse") : false); }
         public void setEnabled(boolean p0) { meglerProps.put("Enabled", Boolean.valueOf(p0)); }

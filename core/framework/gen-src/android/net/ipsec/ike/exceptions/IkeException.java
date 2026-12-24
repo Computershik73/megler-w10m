@@ -5,9 +5,9 @@ package android.net.ipsec.ike.exceptions;
 public abstract class IkeException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     protected IkeException() { super(); }
-    protected IkeException(java.lang.String p0) { super(); }
-    protected IkeException(java.lang.String p0, java.lang.Throwable p1) { super(); }
-    protected IkeException(java.lang.Throwable p0) { super(); }
+    protected IkeException(java.lang.String p0) { super(p0); }
+    protected IkeException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
+    protected IkeException(java.lang.Throwable p0) { super(p0); }
     public static android.net.ipsec.ike.exceptions.IkeException wrapAsIkeException(java.lang.Exception p0) { return null; }
     public abstract int getMetricsErrorCode();
 }

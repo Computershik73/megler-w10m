@@ -5,7 +5,7 @@ package android.service.quickaccesswallet;
 public final class GetWalletCardsRequest implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.quickaccesswallet.GetWalletCardsRequest.class);
-    public GetWalletCardsRequest(int p0, int p1, int p2, int p3) {}
+    public GetWalletCardsRequest(int p0, int p1, int p2, int p3) { meglerProps.put("CardWidthPx", Integer.valueOf(p0)); meglerProps.put("CardHeightPx", Integer.valueOf(p1)); meglerProps.put("IconSizePx", Integer.valueOf(p2)); meglerProps.put("MaxCards", Integer.valueOf(p3)); }
     public int describeContents() { return 0; }
     public int getCardHeightPx() { return (meglerProps.get("CardHeightPx") instanceof Integer ? (Integer) meglerProps.get("CardHeightPx") : 0); }
     public int getCardWidthPx() { return (meglerProps.get("CardWidthPx") instanceof Integer ? (Integer) meglerProps.get("CardWidthPx") : 0); }

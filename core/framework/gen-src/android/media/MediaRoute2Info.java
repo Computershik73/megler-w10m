@@ -93,7 +93,7 @@ public final class MediaRoute2Info implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder(android.media.MediaRoute2Info p0) {}
         public Builder(java.lang.String p0, android.media.MediaRoute2Info p1) {}
-        public Builder(java.lang.String p0, java.lang.CharSequence p1) {}
+        public Builder(java.lang.String p0, java.lang.CharSequence p1) { meglerProps.put("Id", p0); meglerProps.put("Name", p1); }
         public android.media.MediaRoute2Info.Builder addFeature(java.lang.String p0) { return this; }
         public android.media.MediaRoute2Info.Builder addFeatures(java.util.Collection p0) { return this; }
         public android.media.MediaRoute2Info build() { android.media.MediaRoute2Info x = new android.media.MediaRoute2Info(); x.meglerProps.putAll(meglerProps); return x; }

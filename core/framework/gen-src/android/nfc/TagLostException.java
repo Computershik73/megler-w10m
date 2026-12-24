@@ -5,5 +5,5 @@ package android.nfc;
 public class TagLostException extends java.io.IOException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public TagLostException() { super(); }
-    public TagLostException(java.lang.String p0) { super(); }
+    public TagLostException(java.lang.String p0) { super(p0); }
 }

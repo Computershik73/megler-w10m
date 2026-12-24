@@ -5,7 +5,7 @@ package android.telecom;
 public class GatewayInfo implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telecom.GatewayInfo.class);
-    public GatewayInfo(java.lang.String p0, android.net.Uri p1, android.net.Uri p2) {}
+    public GatewayInfo(java.lang.String p0, android.net.Uri p1, android.net.Uri p2) { meglerProps.put("OriginalAddress", p2); }
     public int describeContents() { return 0; }
     public android.net.Uri getGatewayAddress() { return (android.net.Uri) meglerProps.get("GatewayAddress"); }
     public java.lang.String getGatewayProviderPackageName() { return (java.lang.String) meglerProps.get("GatewayProviderPackageName"); }

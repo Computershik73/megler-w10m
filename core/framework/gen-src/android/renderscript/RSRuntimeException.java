@@ -4,6 +4,6 @@ package android.renderscript;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class RSRuntimeException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public RSRuntimeException(java.lang.String p0) { super(); }
+    public RSRuntimeException(java.lang.String p0) { super(p0); }
     RSRuntimeException() { this((java.lang.String) null); }
 }

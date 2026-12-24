@@ -17,7 +17,7 @@ public final class NetworkScanRequest implements android.os.Parcelable {
     public static final int MIN_SEARCH_PERIODICITY_SEC = 5;
     public static final int SCAN_TYPE_ONE_SHOT = 0;
     public static final int SCAN_TYPE_PERIODIC = 1;
-    public NetworkScanRequest(int p0, android.telephony.RadioAccessSpecifier[] p1, int p2, int p3, boolean p4, int p5, java.util.ArrayList p6) {}
+    public NetworkScanRequest(int p0, android.telephony.RadioAccessSpecifier[] p1, int p2, int p3, boolean p4, int p5, java.util.ArrayList p6) { meglerProps.put("ScanType", Integer.valueOf(p0)); meglerProps.put("Specifiers", p1); meglerProps.put("SearchPeriodicity", Integer.valueOf(p2)); meglerProps.put("MaxSearchTime", Integer.valueOf(p3)); meglerProps.put("IncrementalResults", Boolean.valueOf(p4)); meglerProps.put("IncrementalResultsPeriodicity", Integer.valueOf(p5)); }
     public int describeContents() { return 0; }
     public boolean getIncrementalResults() { return (meglerProps.get("IncrementalResults") instanceof Boolean ? (Boolean) meglerProps.get("IncrementalResults") : false); }
     public int getIncrementalResultsPeriodicity() { return (meglerProps.get("IncrementalResultsPeriodicity") instanceof Integer ? (Integer) meglerProps.get("IncrementalResultsPeriodicity") : 0); }

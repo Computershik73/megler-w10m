@@ -13,7 +13,7 @@ public final class BlobHandle implements android.os.Parcelable {
     public java.lang.String tag;
     public static android.app.blob.BlobHandle create(java.lang.String p0, byte[] p1, java.lang.CharSequence p2, long p3, java.lang.String p4) { return new BlobHandle(); }
     public static android.app.blob.BlobHandle createFromXml(org.xmlpull.v1.XmlPullParser p0) { return new BlobHandle(); }
-    public static android.app.blob.BlobHandle createWithSha256(byte[] p0, java.lang.CharSequence p1, long p2, java.lang.String p3) { return new BlobHandle(); }
+    public static android.app.blob.BlobHandle createWithSha256(byte[] p0, java.lang.CharSequence p1, long p2, java.lang.String p3) { BlobHandle x = new BlobHandle(); x.meglerProps.put("Label", p1); x.meglerProps.put("ExpiryTimeMillis", Long.valueOf(p2)); x.meglerProps.put("Tag", p3); return x; }
     public static java.lang.String safeDigest(byte[] p0) { return null; }
     public void assertIsValid() {}
     public int describeContents() { return 0; }

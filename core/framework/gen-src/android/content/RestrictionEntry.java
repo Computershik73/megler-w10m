@@ -14,14 +14,14 @@ public class RestrictionEntry implements android.os.Parcelable {
     public static final int TYPE_MULTI_SELECT = 4;
     public static final int TYPE_NULL = 0;
     public static final int TYPE_STRING = 6;
-    public RestrictionEntry(int p0, java.lang.String p1) {}
+    public RestrictionEntry(int p0, java.lang.String p1) { meglerProps.put("Type", Integer.valueOf(p0)); meglerProps.put("Key", p1); }
     public RestrictionEntry(android.os.Parcel p0) {}
-    public RestrictionEntry(java.lang.String p0, int p1) {}
-    public RestrictionEntry(java.lang.String p0, java.lang.String p1) {}
-    public RestrictionEntry(java.lang.String p0, boolean p1) {}
-    public RestrictionEntry(java.lang.String p0, java.lang.String[] p1) {}
-    public static android.content.RestrictionEntry createBundleArrayEntry(java.lang.String p0, android.content.RestrictionEntry[] p1) { return new RestrictionEntry(); }
-    public static android.content.RestrictionEntry createBundleEntry(java.lang.String p0, android.content.RestrictionEntry[] p1) { return new RestrictionEntry(); }
+    public RestrictionEntry(java.lang.String p0, int p1) { meglerProps.put("Key", p0); }
+    public RestrictionEntry(java.lang.String p0, java.lang.String p1) { meglerProps.put("Key", p0); meglerProps.put("SelectedString", p1); }
+    public RestrictionEntry(java.lang.String p0, boolean p1) { meglerProps.put("Key", p0); meglerProps.put("SelectedState", Boolean.valueOf(p1)); }
+    public RestrictionEntry(java.lang.String p0, java.lang.String[] p1) { meglerProps.put("Key", p0); }
+    public static android.content.RestrictionEntry createBundleArrayEntry(java.lang.String p0, android.content.RestrictionEntry[] p1) { RestrictionEntry x = new RestrictionEntry(); x.meglerProps.put("Key", p0); return x; }
+    public static android.content.RestrictionEntry createBundleEntry(java.lang.String p0, android.content.RestrictionEntry[] p1) { RestrictionEntry x = new RestrictionEntry(); x.meglerProps.put("Key", p0); return x; }
     public int describeContents() { return 0; }
     public java.lang.String[] getAllSelectedStrings() { return (java.lang.String[]) meglerProps.get("AllSelectedStrings"); }
     public java.lang.String[] getChoiceEntries() { return (java.lang.String[]) meglerProps.get("ChoiceEntries"); }

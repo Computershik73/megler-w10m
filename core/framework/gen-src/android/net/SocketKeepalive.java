@@ -52,7 +52,7 @@ public abstract class SocketKeepalive implements java.lang.AutoCloseable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public int error;
         public ErrorCodeException(int p0) { super(); }
-        public ErrorCodeException(int p0, java.lang.Throwable p1) { super(); }
+        public ErrorCodeException(int p0, java.lang.Throwable p1) { super(p1); }
         ErrorCodeException() { this((int) 0); }
     }
     public static class InvalidSocketException extends android.net.SocketKeepalive.ErrorCodeException {

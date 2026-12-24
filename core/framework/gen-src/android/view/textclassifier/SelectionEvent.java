@@ -24,12 +24,12 @@ public final class SelectionEvent implements android.os.Parcelable {
     public static final int INVOCATION_LINK = 2;
     public static final int INVOCATION_MANUAL = 1;
     public static final int INVOCATION_UNKNOWN = 0;
-    public static android.view.textclassifier.SelectionEvent createSelectionActionEvent(int p0, int p1, int p2) { return new SelectionEvent(); }
-    public static android.view.textclassifier.SelectionEvent createSelectionActionEvent(int p0, int p1, int p2, android.view.textclassifier.TextClassification p3) { return new SelectionEvent(); }
-    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1) { return new SelectionEvent(); }
-    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1, android.view.textclassifier.TextClassification p2) { return new SelectionEvent(); }
-    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1, android.view.textclassifier.TextSelection p2) { return new SelectionEvent(); }
-    public static android.view.textclassifier.SelectionEvent createSelectionStartedEvent(int p0, int p1) { return new SelectionEvent(); }
+    public static android.view.textclassifier.SelectionEvent createSelectionActionEvent(int p0, int p1, int p2) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("Start", Integer.valueOf(p0)); x.meglerProps.put("End", Integer.valueOf(p1)); return x; }
+    public static android.view.textclassifier.SelectionEvent createSelectionActionEvent(int p0, int p1, int p2, android.view.textclassifier.TextClassification p3) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("Start", Integer.valueOf(p0)); x.meglerProps.put("End", Integer.valueOf(p1)); return x; }
+    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("Start", Integer.valueOf(p0)); x.meglerProps.put("End", Integer.valueOf(p1)); return x; }
+    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1, android.view.textclassifier.TextClassification p2) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("Start", Integer.valueOf(p0)); x.meglerProps.put("End", Integer.valueOf(p1)); return x; }
+    public static android.view.textclassifier.SelectionEvent createSelectionModifiedEvent(int p0, int p1, android.view.textclassifier.TextSelection p2) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("Start", Integer.valueOf(p0)); x.meglerProps.put("End", Integer.valueOf(p1)); return x; }
+    public static android.view.textclassifier.SelectionEvent createSelectionStartedEvent(int p0, int p1) { SelectionEvent x = new SelectionEvent(); x.meglerProps.put("InvocationMethod", Integer.valueOf(p0)); x.meglerProps.put("Start", Integer.valueOf(p1)); return x; }
     public static boolean isTerminal(int p0) { return false; }
     public int describeContents() { return 0; }
     public long getDurationSincePreviousEvent() { return (meglerProps.get("DurationSincePreviousEvent") instanceof Long ? (Long) meglerProps.get("DurationSincePreviousEvent") : 0L); }

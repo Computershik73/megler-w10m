@@ -5,29 +5,31 @@ package android.media;
 public class MediaCasException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     protected MediaCasException() { super(); }
+    // (Written by hand: its message.)
+    protected MediaCasException(java.lang.String p0) { super(p0); }
     public static final class DeniedByServerException extends android.media.MediaCasException {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public DeniedByServerException(java.lang.String p0) { super(); }
+        public DeniedByServerException(java.lang.String p0) { super(p0); }
         DeniedByServerException() { this((java.lang.String) null); }
     }
     public static final class InsufficientResourceException extends android.media.MediaCasException {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public InsufficientResourceException(java.lang.String p0) { super(); }
+        public InsufficientResourceException(java.lang.String p0) { super(p0); }
         InsufficientResourceException() { this((java.lang.String) null); }
     }
     public static final class NotProvisionedException extends android.media.MediaCasException {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public NotProvisionedException(java.lang.String p0) { super(); }
+        public NotProvisionedException(java.lang.String p0) { super(p0); }
         NotProvisionedException() { this((java.lang.String) null); }
     }
     public static final class ResourceBusyException extends android.media.MediaCasException {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public ResourceBusyException(java.lang.String p0) { super(); }
+        public ResourceBusyException(java.lang.String p0) { super(p0); }
         ResourceBusyException() { this((java.lang.String) null); }
     }
     public static final class UnsupportedCasException extends android.media.MediaCasException {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public UnsupportedCasException(java.lang.String p0) { super(); }
+        public UnsupportedCasException(java.lang.String p0) { super(p0); }
         UnsupportedCasException() { this((java.lang.String) null); }
     }
 }

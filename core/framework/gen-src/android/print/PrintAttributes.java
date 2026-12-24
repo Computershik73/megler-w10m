@@ -40,8 +40,10 @@ public final class PrintAttributes implements android.os.Parcelable {
     }
     public static final class Margins {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+        public boolean equals(java.lang.Object p0) { return p0 instanceof Margins && meglerProps.equals(((Margins) p0).meglerProps); }
+        public int hashCode() { return meglerProps.hashCode(); }
         public static android.print.PrintAttributes.Margins NO_MARGINS;
-        public Margins(int p0, int p1, int p2, int p3) {}
+        public Margins(int p0, int p1, int p2, int p3) { meglerProps.put("LeftMils", Integer.valueOf(p0)); meglerProps.put("TopMils", Integer.valueOf(p1)); meglerProps.put("RightMils", Integer.valueOf(p2)); meglerProps.put("BottomMils", Integer.valueOf(p3)); }
         public int getBottomMils() { return (meglerProps.get("BottomMils") instanceof Integer ? (Integer) meglerProps.get("BottomMils") : 0); }
         public int getLeftMils() { return (meglerProps.get("LeftMils") instanceof Integer ? (Integer) meglerProps.get("LeftMils") : 0); }
         public int getRightMils() { return (meglerProps.get("RightMils") instanceof Integer ? (Integer) meglerProps.get("RightMils") : 0); }
@@ -148,7 +150,7 @@ public final class PrintAttributes implements android.os.Parcelable {
         public java.lang.String mLabel;
         public int mLabelResId;
         public java.lang.String mPackageName;
-        public MediaSize(java.lang.String p0, java.lang.String p1, int p2, int p3) {}
+        public MediaSize(java.lang.String p0, java.lang.String p1, int p2, int p3) { meglerProps.put("Id", p0); meglerProps.put("WidthMils", Integer.valueOf(p2)); meglerProps.put("HeightMils", Integer.valueOf(p3)); }
         public MediaSize(java.lang.String p0, java.lang.String p1, int p2, int p3, int p4) {}
         public MediaSize(java.lang.String p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5) {}
         public static android.util.ArraySet getAllPredefinedSizes() { return null; }
@@ -164,7 +166,9 @@ public final class PrintAttributes implements android.os.Parcelable {
     }
     public static final class Resolution {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Resolution(java.lang.String p0, java.lang.String p1, int p2, int p3) {}
+        public boolean equals(java.lang.Object p0) { return p0 instanceof Resolution && meglerProps.equals(((Resolution) p0).meglerProps); }
+        public int hashCode() { return meglerProps.hashCode(); }
+        public Resolution(java.lang.String p0, java.lang.String p1, int p2, int p3) { meglerProps.put("Id", p0); meglerProps.put("Label", p1); meglerProps.put("HorizontalDpi", Integer.valueOf(p2)); meglerProps.put("VerticalDpi", Integer.valueOf(p3)); }
         public int getHorizontalDpi() { return (meglerProps.get("HorizontalDpi") instanceof Integer ? (Integer) meglerProps.get("HorizontalDpi") : 0); }
         public java.lang.String getId() { return (java.lang.String) meglerProps.get("Id"); }
         public java.lang.String getLabel() { return (java.lang.String) meglerProps.get("Label"); }

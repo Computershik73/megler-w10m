@@ -18,8 +18,8 @@ public class VoiceInteractionSession implements android.view.KeyEvent.Callback, 
     public static final int VOICE_INTERACTION_ACTIVITY_EVENT_RESUME = 2;
     public static final int VOICE_INTERACTION_ACTIVITY_EVENT_START = 1;
     public static final int VOICE_INTERACTION_ACTIVITY_EVENT_STOP = 4;
-    public VoiceInteractionSession(android.content.Context p0) {}
-    public VoiceInteractionSession(android.content.Context p0, android.os.Handler p1) {}
+    public VoiceInteractionSession(android.content.Context p0) { meglerProps.put("Context", p0); }
+    public VoiceInteractionSession(android.content.Context p0, android.os.Handler p1) { meglerProps.put("Context", p0); }
     public void closeSystemDialogs() {}
     public void dump(java.lang.String p0, java.io.FileDescriptor p1, java.io.PrintWriter p2, java.lang.String[] p3) {}
     public void finish() {}

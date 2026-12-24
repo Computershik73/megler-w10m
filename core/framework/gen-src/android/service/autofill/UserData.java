@@ -25,7 +25,7 @@ public final class UserData implements android.service.autofill.FieldClassificat
     protected UserData() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.lang.String p0, java.lang.String p1, java.lang.String p2) {}
+        public Builder(java.lang.String p0, java.lang.String p1, java.lang.String p2) { meglerProps.put("Id", p0); }
         public android.service.autofill.UserData.Builder add(java.lang.String p0, java.lang.String p1) { return this; }
         public android.service.autofill.UserData build() { android.service.autofill.UserData x = new android.service.autofill.UserData(); x.meglerProps.putAll(meglerProps); return x; }
         public android.service.autofill.UserData.Builder setFieldClassificationAlgorithm(java.lang.String p0, android.os.Bundle p1) { return this; }

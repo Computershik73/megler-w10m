@@ -5,7 +5,7 @@ package android.text;
 public class Annotation implements android.text.ParcelableSpan {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public Annotation(android.os.Parcel p0) {}
-    public Annotation(java.lang.String p0, java.lang.String p1) {}
+    public Annotation(java.lang.String p0, java.lang.String p1) { meglerProps.put("Key", p0); meglerProps.put("Value", p1); }
     public int describeContents() { return 0; }
     public java.lang.String getKey() { return (java.lang.String) meglerProps.get("Key"); }
     public int getSpanTypeId() { return (meglerProps.get("SpanTypeId") instanceof Integer ? (Integer) meglerProps.get("SpanTypeId") : 0); }

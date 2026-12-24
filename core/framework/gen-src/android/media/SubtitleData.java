@@ -4,7 +4,7 @@ package android.media;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class SubtitleData {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public SubtitleData(int p0, long p1, long p2, byte[] p3) {}
+    public SubtitleData(int p0, long p1, long p2, byte[] p3) { meglerProps.put("TrackIndex", Integer.valueOf(p0)); meglerProps.put("StartTimeUs", Long.valueOf(p1)); meglerProps.put("DurationUs", Long.valueOf(p2)); meglerProps.put("Data", p3); }
     public SubtitleData(android.os.Parcel p0) {}
     public byte[] getData() { return (byte[]) meglerProps.get("Data"); }
     public long getDurationUs() { return (meglerProps.get("DurationUs") instanceof Long ? (Long) meglerProps.get("DurationUs") : 0L); }

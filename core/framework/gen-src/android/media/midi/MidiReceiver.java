@@ -5,7 +5,7 @@ package android.media.midi;
 public abstract class MidiReceiver {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public MidiReceiver() {}
-    public MidiReceiver(int p0) {}
+    public MidiReceiver(int p0) { meglerProps.put("MaxMessageSize", Integer.valueOf(p0)); }
     public void flush() {}
     public int getMaxMessageSize() { return (meglerProps.get("MaxMessageSize") instanceof Integer ? (Integer) meglerProps.get("MaxMessageSize") : 0); }
     public void onFlush() {}

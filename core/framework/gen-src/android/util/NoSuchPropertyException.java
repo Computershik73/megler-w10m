@@ -4,6 +4,6 @@ package android.util;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class NoSuchPropertyException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public NoSuchPropertyException(java.lang.String p0) { super(); }
+    public NoSuchPropertyException(java.lang.String p0) { super(p0); }
     NoSuchPropertyException() { this((java.lang.String) null); }
 }

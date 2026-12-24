@@ -5,8 +5,8 @@ package android.telecom;
 public final class ConnectionRequest implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telecom.ConnectionRequest.class);
-    public ConnectionRequest(android.telecom.PhoneAccountHandle p0, android.net.Uri p1, android.os.Bundle p2) {}
-    public ConnectionRequest(android.telecom.PhoneAccountHandle p0, android.net.Uri p1, android.os.Bundle p2, int p3) {}
+    public ConnectionRequest(android.telecom.PhoneAccountHandle p0, android.net.Uri p1, android.os.Bundle p2) { meglerProps.put("AccountHandle", p0); meglerProps.put("Extras", p2); }
+    public ConnectionRequest(android.telecom.PhoneAccountHandle p0, android.net.Uri p1, android.os.Bundle p2, int p3) { meglerProps.put("AccountHandle", p0); meglerProps.put("Extras", p2); meglerProps.put("VideoState", Integer.valueOf(p3)); }
     public ConnectionRequest(android.telecom.PhoneAccountHandle p0, android.net.Uri p1, android.os.Bundle p2, int p3, java.lang.String p4, boolean p5) {}
     public int describeContents() { return 0; }
     public android.telecom.PhoneAccountHandle getAccountHandle() { return (android.telecom.PhoneAccountHandle) meglerProps.get("AccountHandle"); }

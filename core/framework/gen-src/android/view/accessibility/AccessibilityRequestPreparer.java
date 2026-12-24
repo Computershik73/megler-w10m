@@ -5,7 +5,7 @@ package android.view.accessibility;
 public abstract class AccessibilityRequestPreparer {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final int REQUEST_TYPE_EXTRA_DATA = 1;
-    public AccessibilityRequestPreparer(android.view.View p0, int p1) {}
+    public AccessibilityRequestPreparer(android.view.View p0, int p1) { meglerProps.put("View", p0); }
     public android.view.View getView() { return (android.view.View) meglerProps.get("View"); }
     public abstract void onPrepareExtraData(int p0, java.lang.String p1, android.os.Bundle p2, android.os.Message p3);
     AccessibilityRequestPreparer() { this((android.view.View) null, (int) 0); }

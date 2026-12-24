@@ -8,8 +8,8 @@ public class NeighboringCellInfo implements android.os.Parcelable {
     public static final int UNKNOWN_CID = -1;
     public static final int UNKNOWN_RSSI = 99;
     public NeighboringCellInfo() {}
-    public NeighboringCellInfo(int p0, int p1) {}
-    public NeighboringCellInfo(int p0, java.lang.String p1, int p2) {}
+    public NeighboringCellInfo(int p0, int p1) { meglerProps.put("Rssi", Integer.valueOf(p0)); meglerProps.put("Cid", Integer.valueOf(p1)); }
+    public NeighboringCellInfo(int p0, java.lang.String p1, int p2) { meglerProps.put("Rssi", Integer.valueOf(p0)); }
     public NeighboringCellInfo(android.os.Parcel p0) {}
     public NeighboringCellInfo(android.telephony.CellInfoGsm p0) {}
     public NeighboringCellInfo(android.telephony.CellInfoWcdma p0) {}

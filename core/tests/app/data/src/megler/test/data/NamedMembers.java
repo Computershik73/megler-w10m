@@ -48,7 +48,25 @@ final class NamedMembers {
         boring(bad);
         gradient(bad);
         rest(bad, c);
+        kept(bad, c);
         return bad.toString();
+    }
+
+    /* What a class is made with, it gives back (tools/compat/keep-arguments.py: the generated ones forgot it). */
+    private static void kept(StringBuilder bad, Context c) {
+        android.text.Annotation a = new android.text.Annotation("font", "title");
+        same(bad, "Annotation.getKey", "font", a.getKey());
+        same(bad, "Annotation.getValue", "title", a.getValue());
+        same(bad, "AccessibilityEvent.getEventType", 32, android.view.accessibility.AccessibilityEvent.obtain(32).getEventType());
+        same(bad, "ShortcutInfo.getId", "one", new android.content.pm.ShortcutInfo.Builder(c, "one").setShortLabel("1").build().getId());
+        android.print.PageRange p = new android.print.PageRange(2, 5);
+        same(bad, "PageRange", "2-5", p.getStart() + "-" + p.getEnd());
+        same(bad, "PageRange.equals", "true false", p.equals(new android.print.PageRange(2, 5)) + " " + p.equals(new android.print.PageRange(2, 6)));
+        same(bad, "PageRange.hashCode", p.hashCode(), new android.print.PageRange(2, 5).hashCode());
+        Throwable cause = new IllegalStateException("inner");
+        Throwable t = new android.security.keystore.KeyPermanentlyInvalidatedException("gone", cause);
+        same(bad, "an exception's message", "gone", t.getMessage());
+        same(bad, "an exception's cause", cause, t.getCause());
     }
 
     private static int find(byte[] in, String what, int from) {

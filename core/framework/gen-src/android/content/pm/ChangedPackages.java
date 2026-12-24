@@ -5,7 +5,7 @@ package android.content.pm;
 public final class ChangedPackages implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.ChangedPackages.class);
-    public ChangedPackages(int p0, java.util.List p1) {}
+    public ChangedPackages(int p0, java.util.List p1) { meglerProps.put("SequenceNumber", Integer.valueOf(p0)); meglerProps.put("PackageNames", p1); }
     protected ChangedPackages(android.os.Parcel p0) {}
     public int describeContents() { return 0; }
     public java.util.List getPackageNames() { return (meglerProps.get("PackageNames") != null ? (java.util.List) meglerProps.get("PackageNames") : new java.util.ArrayList()); }

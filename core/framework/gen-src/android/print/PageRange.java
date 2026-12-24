@@ -4,10 +4,12 @@ package android.print;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class PageRange implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public boolean equals(java.lang.Object p0) { return p0 instanceof PageRange && meglerProps.equals(((PageRange) p0).meglerProps); }
+    public int hashCode() { return meglerProps.hashCode(); }
     public static android.print.PageRange ALL_PAGES;
     public static android.print.PageRange[] ALL_PAGES_ARRAY;
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.print.PageRange.class);
-    public PageRange(int p0, int p1) {}
+    public PageRange(int p0, int p1) { meglerProps.put("Start", Integer.valueOf(p0)); meglerProps.put("End", Integer.valueOf(p1)); }
     public boolean contains(int p0) { return false; }
     public int describeContents() { return 0; }
     public int getEnd() { return (meglerProps.get("End") instanceof Integer ? (Integer) meglerProps.get("End") : 0); }

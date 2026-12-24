@@ -5,7 +5,7 @@ package android.service.chooser;
 public final class ChooserTarget implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.chooser.ChooserTarget.class);
-    public ChooserTarget(java.lang.CharSequence p0, android.graphics.drawable.Icon p1, float p2, android.content.ComponentName p3, android.os.Bundle p4) {}
+    public ChooserTarget(java.lang.CharSequence p0, android.graphics.drawable.Icon p1, float p2, android.content.ComponentName p3, android.os.Bundle p4) { meglerProps.put("Title", p0); meglerProps.put("Icon", p1); meglerProps.put("Score", Float.valueOf(p2)); meglerProps.put("ComponentName", p3); meglerProps.put("IntentExtras", p4); }
     public int describeContents() { return 0; }
     public android.content.ComponentName getComponentName() { return (android.content.ComponentName) meglerProps.get("ComponentName"); }
     public android.graphics.drawable.Icon getIcon() { return (android.graphics.drawable.Icon) meglerProps.get("Icon"); }

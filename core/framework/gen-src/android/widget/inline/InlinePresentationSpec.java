@@ -18,7 +18,7 @@ public final class InlinePresentationSpec implements android.os.Parcelable {
     }
     public static final class Builder extends android.widget.inline.InlinePresentationSpec.BaseBuilder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(android.util.Size p0, android.util.Size p1) { super(); }
+        public Builder(android.util.Size p0, android.util.Size p1) { super(); meglerProps.put("MinSize", p0); meglerProps.put("MaxSize", p1); }
         public android.widget.inline.InlinePresentationSpec build() { android.widget.inline.InlinePresentationSpec x = new android.widget.inline.InlinePresentationSpec(); x.meglerProps.putAll(meglerProps); return x; }
         public android.widget.inline.InlinePresentationSpec.Builder setStyle(android.os.Bundle p0) { meglerProps.put("Style", p0); return this; }
         Builder() { this((android.util.Size) null, (android.util.Size) null); }

@@ -30,7 +30,7 @@ public final class DnsResolver {
     public static class DnsException extends java.lang.Exception {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public int code;
-        public DnsException(int p0, java.lang.Throwable p1) { super(); }
+        public DnsException(int p0, java.lang.Throwable p1) { super(p1); }
         DnsException() { this((int) 0, (java.lang.Throwable) null); }
     }
     public static final class DnsResponse {
