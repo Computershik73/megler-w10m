@@ -9231,9 +9231,12 @@ static int run_webview(void)
         tap(x, y);
     }
     CHECK(wait_line("I/WebViewTest: popup-touch ", 0, 120) >= 0 && strstr(line_at(wait_line("I/WebViewTest: popup-touch ", 0, 1)), " inside "));
-    CHECK(wait_line("I/WebViewTest: popup ok id=open", 0, 120) >= 0);
+    line = wait_line("I/WebViewTest: popup ok id=open", 0, 120);
+    CHECK(line >= 0);
     /* (The message's container is raised over a flat sibling added after it: the tap is the raised one's, by Z, as on Android.) */
     CHECK(find_line("I/WebViewTest: popup-under ", 0) < 0);
+    /* (The app goes on from the page's call alone: without it nothing below comes, and each step would be waited for.) */
+    if (line < 0) return g_failed;
     line = find_line("I/WebViewTest: popup-scale ", 0);
     if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
     /*
