@@ -151,6 +151,8 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
             throw new IOException(e);
         }
     }
+    /** Megler: the descriptor taken over as it is: closing this closes it (megler.Flat, for one from another process). */
+    public static ParcelFileDescriptor meglerAdopt(FileDescriptor fd) { return new ParcelFileDescriptor(fd, meglerCloser(fd), null); }
     public ParcelFileDescriptor dup() throws IOException { return meglerDup(mFd, mFile); }
     public FileDescriptor getFileDescriptor() { return mFd; }
     public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
@@ -191,7 +193,8 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
         out.writeInt(0);
         FileDescriptor copy;
         try { copy = (FileDescriptor) meglerOs("dup", mFd); } catch (IOException e) { copy = null; }
-        out.writeRawFileDescriptor(copy);
+        if (copy == null) out.writeRawFileDescriptor(null);
+        else out.meglerWriteOwned(copy, meglerAdopt(copy));   // (the parcel's until it is read)
         if ((flags & PARCELABLE_WRITE_RETURN_VALUE) != 0) { try { close(); } catch (IOException e) {} }
     }
     public static final Parcelable.Creator<ParcelFileDescriptor> CREATOR = new Parcelable.Creator<ParcelFileDescriptor>() {

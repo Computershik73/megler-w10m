@@ -6891,6 +6891,20 @@ public class Main extends Activity {
             return present && "avatar".equals(text) && file.delete();
         });
         /*
+         * The descriptors a parcel carries are its own until they are read, as in Android's: the writing end of a pipe that went
+         * into a parcel nobody read is closed as the parcel is let go, and the pipe's reader hears the end; so in a Bundle, and
+         * in a parcel read half way. One read out of the parcel is its reader's, open until they close it.
+         */
+        step("parcel-descriptors", () -> {
+            String unread = pipeThrough((w, p) -> { w.writeToParcel(p, 0); return null; });
+            String unreadBundle = pipeThrough((w, p) -> { p.writeBundle(bundleOf(w)); return null; });
+            String half = pipeThrough((w, p) -> { p.writeInt(5); w.writeToParcel(p, 0); p.setDataPosition(0); p.readInt(); return null; });
+            String read = pipeThrough((w, p) -> { w.writeToParcel(p, 0); p.setDataPosition(0); return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(p); });
+            String readBundle = pipeThrough((w, p) -> { p.writeBundle(bundleOf(w)); p.setDataPosition(0); return p.readBundle(getClassLoader()).getParcelable("fd"); });
+            detail = "unread: " + unread + "; in a bundle: " + unreadBundle + "; half read: " + half + "; read: " + read + "; read from a bundle: " + readBundle;
+            return "end".equals(unread) && "end".equals(unreadBundle) && "end".equals(half) && "word, end".equals(read) && "word, end".equals(readBundle);
+        });
+        /*
          * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
          * item's length before it (their SafeParcelWriter.writeTypedArray), read back with createTypedArray. Its name, its start
          * and every cell come, by their types; it is read only there, and stays as it is when the writer's is closed.
@@ -6932,6 +6946,41 @@ public class Main extends Activity {
             detail += ", read only " + readOnly;
             return name.startsWith("games ") && r.getStartPosition() == 3 && "after".equals(after) && cells && readOnly;
         });
+    }
+
+    private static android.os.Bundle bundleOf(android.os.ParcelFileDescriptor fd) {
+        android.os.Bundle b = new android.os.Bundle();
+        b.putParcelable("fd", fd);
+        return b;
+    }
+
+    private interface Through { android.os.ParcelFileDescriptor put(android.os.ParcelFileDescriptor w, android.os.Parcel p) throws Exception; }
+
+    /**
+     * What a pipe's reader hears in five seconds whose writing end went into a parcel (`put`), once the parcel is let go and
+     * the writer's own is closed: a word first where `put` read the descriptor out of the parcel (it is written into that one,
+     * which is closed then), and "end".
+     */
+    private static String pipeThrough(Through put) throws Exception {
+        android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        android.os.ParcelFileDescriptor got = put.put(pipe[1], p);
+        pipe[1].close();
+        p.recycle();
+        if (got != null) {
+            try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(got)) { out.write("word".getBytes("UTF-8")); }
+        }
+        final java.util.concurrent.LinkedBlockingQueue<String> heard = new java.util.concurrent.LinkedBlockingQueue<>();
+        new Thread(() -> {
+            StringBuilder said = new StringBuilder();
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                byte[] b = new byte[16];
+                for (int n; (n = in.read(b)) > 0; ) said.append(new String(b, 0, n, "UTF-8")).append(", ");
+                said.append("end");
+            } catch (java.io.IOException e) { said.append(e); }
+            heard.add(said.toString());
+        }, "pipe-through").start();
+        return heard.poll(5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     /**
