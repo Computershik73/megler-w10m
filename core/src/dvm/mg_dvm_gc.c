@@ -1121,6 +1121,7 @@ static void (*volatile g_in_stop)(int stop);        /* the tests': called by the
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop)) { g_in_stop = fn; }
 void mg_dvm_gc_set_stop_watch(u32 ticks) { mg_atomic_xchg(&g_watch_ticks, ticks ? (i32)ticks : WATCH_TICKS); }
 u32 mg_dvm_gc_stops_given_up(void) { return (u32)g_stops_given_up; }
+const char *mg_dvm_gc_stop_given_up_step(void) { return g_given_up_step; }
 
 static u32 stop_progress(void)
 {
