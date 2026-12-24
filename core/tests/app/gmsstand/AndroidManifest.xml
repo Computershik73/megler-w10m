@@ -18,8 +18,14 @@
         </activity>
         <!-- (a screen of theirs an app starts, which runs in the app) -->
         <activity android:name="megler.test.gmsstand.Screen" android:exported="true" />
-        <!-- (one whose intent their process makes: with objects of their classes) -->
+        <!-- (one whose intent their process makes: an account's sign-in) -->
         <activity android:name="megler.test.gmsstand.SignIn" android:exported="true" />
+        <service android:name="megler.test.gmsstand.Authenticator" android:exported="true">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/authenticator" />
+        </service>
         <service android:name="megler.test.gmsstand.Api" android:exported="true">
             <intent-filter>
                 <action android:name="megler.test.gmsstand.API" />

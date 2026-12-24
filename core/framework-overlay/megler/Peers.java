@@ -190,6 +190,23 @@ public final class Peers {
         synchronized (sPeers) { return p.granted.contains(permission) ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED; }
     }
 
+    /**
+     * The options of an account request that came from another process, with who asks as this process knows him: the uid and
+     * pid the account manager of an app writes there (AccountManager.KEY_CALLER_UID) are every process's of its own. An app
+     * may ask in its own name alone, as Android's account manager holds it to; Google Play services' own code there asks as
+     * this process.
+     */
+    public static android.os.Bundle callerOf(android.os.Bundle options) {
+        Ipc.Connection c = Ipc.serving();
+        String pkg = options == null ? null : options.getString(android.accounts.AccountManager.KEY_ANDROID_PACKAGE_NAME);
+        if (c == null || pkg == null) return options;
+        boolean own = Native.packageName().equals(pkg) || GooglePackages.GSF.equals(pkg);
+        if (!own && !c.peerPackage.equals(pkg)) throw new SecurityException("Uid " + c.peerUid + " is attempting to illegally masquerade as package " + pkg + "!");
+        options.putInt(android.accounts.AccountManager.KEY_CALLER_UID, own ? android.os.Process.myUid() : c.peerUid);
+        options.putInt(android.accounts.AccountManager.KEY_CALLER_PID, own ? android.os.Process.myPid() : c.peerPid);
+        return options;
+    }
+
     /** AppOpsManager.checkPackage: whether `pkg` is the package of that uid, true for a uid this process knows nothing of. */
     public static boolean isPackageOf(int uid, String pkg) {
         String theirs = packageOfUid(uid);

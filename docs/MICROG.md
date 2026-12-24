@@ -123,6 +123,12 @@ What there is now:
   stays as the bytes it came as (`megler.Flat.Unread`) until the screen starts, whose class loader makes it
   (`megler.Processes.forLoader`): an intent that is never sent does not bring their classes into the app. An answer to their own
   code there is read with their classes at once;
+- an account request (`android.accounts.AccountManager`) reaches the authenticator in their process as Android's service
+  reaches one: by a one-way transaction with a response, to which the answer or the error comes back
+  (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as
+  long as the network does and a channel's one-way calls run one after another. Who asks is written into its options by what
+  the channel knows of him (`megler.Peers.callerOf`); an app that names another's package is refused. The accounts themselves
+  are in the shared file (Accounts below), which every process reads;
 - their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
   told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
   calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows

@@ -610,6 +610,8 @@ public final class Ipc {
         Serving s = Serving.top();
         return s == null ? null : s.cleared ? Native.packageName() : s.own ? GooglePackages.GMS : s.conn.peerPackage;
     }
+    /** The channel whose call this thread serves now, whoever at its other end calls (Speaker); null on any other thread. */
+    static Connection serving() { Serving s = Serving.top(); return s == null ? null : s.conn; }
     /** ContentProvider.clearCallingIdentity on such a thread: the package is this app's from here on. 0 on any other thread, else what restoreCallingPackage puts back. */
     public static int clearCallingPackage() {
         Serving s = Serving.top();

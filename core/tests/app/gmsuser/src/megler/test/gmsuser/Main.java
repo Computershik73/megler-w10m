@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit;
  *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app
  *   ticket     a screen of theirs by a PendingIntent their process made: the objects of their classes in its intent are there,
  *              though this app has another class of the name
+ *   account    an account of a type of theirs added on their screen, a token for it, told to this app by name, its label, its
+ *              features, and what the authenticator throws
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -165,6 +167,28 @@ public class Main extends Activity {
         return null;
     }
 
+    private String account(boolean apart) throws Exception {
+        final String type = "megler.test.account", me = getPackageName();
+        android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
+        android.accounts.Account a = new android.accounts.Account("someone", type);
+        Bundle added = am.addAccount(type, "a scope", null, null, this, null, null).getResult(30, TimeUnit.SECONDS);
+        if (!a.name.equals(added.getString(android.accounts.AccountManager.KEY_ACCOUNT_NAME)) || !java.util.Arrays.asList(am.getAccountsByType(type)).contains(a)) return "account: added " + added;
+        Bundle token = am.getAuthToken(a, "a scope", null, this, null, null).getResult(20, TimeUnit.SECONDS);
+        if (!("a scope for " + me + " as someone, of a password").equals(token.getString(android.accounts.AccountManager.KEY_AUTHTOKEN))
+                || (token.getInt("uid") == android.os.Process.myUid()) == apart) return "account: token " + token;
+        // (a hidden one, which the system's chooser of accounts asks)
+        Object label = ((android.accounts.AccountManagerFuture<?>) am.getClass().getMethod("getAuthTokenLabel", String.class, String.class, android.accounts.AccountManagerCallback.class,
+            android.os.Handler.class).invoke(am, type, "a scope", null, null)).getResult(20, TimeUnit.SECONDS);
+        boolean one = am.hasFeatures(a, new String[] { "one" }, null, null).getResult(20, TimeUnit.SECONDS), two = am.hasFeatures(a, new String[] { "two" }, null, null).getResult(20, TimeUnit.SECONDS);
+        if (!"the label of a scope".equals(label) || !one || two) return "account: label " + label + ", features " + one + ", " + two;
+        String network = null, other = null;
+        try { am.confirmCredentials(a, null, this, null, null).getResult(20, TimeUnit.SECONDS); } catch (java.io.IOException e) { network = e.getMessage(); }
+        try { am.updateCredentials(a, "a scope", null, this, null, null).getResult(20, TimeUnit.SECONDS); } catch (UnsupportedOperationException e) { other = e.getMessage(); }
+        if (!"no network".equals(network) || other == null) return "account: thrown " + network + ", " + other;
+        if (!am.removeAccountExplicitly(a) || am.getAccountsByType(type).length != 0) return "account: not removed";
+        Log.i(TAG, "account: ok, added on their screen, a token told to this app, uid " + token.getInt("uid") + ", its label, features and failures");
+        return null;
+    }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) { permissionDone.countDown(); }
 
     /* What they see of this app, and this app of them as they call it back; null where all of it is as it should be. */
@@ -234,6 +258,7 @@ public class Main extends Activity {
             if (!screenDone.await(20, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
             Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
             String wrong = ticket(b);
+            if (wrong == null) wrong = account(uid != android.os.Process.myUid());
             if (wrong != null) { fail(wrong); return; }
 
             PendingIntent mine = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsuser.PENDING").setPackage(getPackageName()), 0);
