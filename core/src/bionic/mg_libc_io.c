@@ -875,6 +875,32 @@ char *mg_fs_host_path(const char *guest_path)
     return h;
 }
 
+/*
+ * Looked for from the root down: the first of the path's folders that the host has inside `at`'s own, and the rest of the path
+ * after it as the guest wrote it (the host's names of files are not always the guest's).
+ */
+char *mg_fs_shared_path(const char *guest_path, const char *at)
+{
+    char *g = guest_path && guest_path[0] == '/' ? normalize(guest_path) : NULL, *root = mg_fs_host_path(at), *found = NULL;
+    size_t n = root ? strlen(root) : 0, i, len = g ? strlen(g) : 0;
+    for (i = 1; g && n && i <= len && !found; i++) {
+        char was = g[i], *h, *p;
+        if (was != '/' && was != 0) continue;
+        g[i] = 0;
+        h = mg_fs_host_path(g);
+        g[i] = was;
+        if (h && !strncmp(h, root, n) && (h[n] == 0 || h[n] == '/' || h[n] == '\\')) {
+            for (p = h + n; *p; p++)
+                if (*p == '\\') *p = '/';
+            found = mg_sprintf("%s%s%s", at, h + n, g + i);
+        }
+        free(h);
+    }
+    free(root);
+    free(g);
+    return found;
+}
+
 char *mg_fs_app_path_host(const char *path)
 {
     char *g, *h = NULL;

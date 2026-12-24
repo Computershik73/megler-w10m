@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
  *   nested     the host calls this process back inside the call this process makes
  *   bundle     a Bundle back with the service's own binder in it: the same proxy object as the service's
  *   process    the service runs in megler.test.ipchost's process, not this one
+ *   fd-...     file descriptors handed over and got back (Descriptors)
  *   death      the host ended: the binder's death recipient told, onServiceDisconnected, and a call after fails
  * and says "IpcClient: PASS", or "IpcClient: FAIL <why>".
  */
@@ -57,7 +58,7 @@ public class Main extends Activity {
         Log.i(TAG, "bindService: " + asked);
     }
 
-    private static Parcel ask() { Parcel p = Parcel.obtain(); p.writeInterfaceToken(DESCRIPTOR); return p; }
+    static Parcel ask() { Parcel p = Parcel.obtain(); p.writeInterfaceToken(DESCRIPTOR); return p; }
 
     private static String echo(IBinder b, String s, int[] uid) throws RemoteException {
         Parcel d = ask(), r = Parcel.obtain();
@@ -143,6 +144,9 @@ public class Main extends Activity {
             d.recycle(); r.recycle();
             if (!"megler.test.ipchost".equals(hostPackage) || token == TOKEN) { fail("process: " + hostPackage + ", the same token " + (token == TOKEN)); return; }
             Log.i(TAG, "process: ok, the service runs in " + hostPackage + "'s process");
+
+            String fd = new Descriptors(this, b).check();
+            if (fd != null) { fail(fd); return; }
 
             final CountDownLatch died = new CountDownLatch(1);
             b.linkToDeath(died::countDown, 0);

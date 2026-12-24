@@ -2,12 +2,21 @@ package megler.test.ipchost;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
  * The service the client binds from its own process (megler.test.ipcclient), its transactions by hand:
@@ -19,6 +28,14 @@ import android.util.Log;
  *   5 process     this process's package and a number it chose at random as it started (Megler's Process.myPid is one
  *                 number for every app)
  *   6 exit        (one-way) this process ends 200 ms later
+ *   7 read        a descriptor of the client's read from where it is to its end: how many bytes, their CRC, the first of them
+ *   8 write       so many bytes of a pattern written into a descriptor of the client's, which is closed then
+ *   9 give        a descriptor of this process's: 0 the read end of a pipe a thread here writes the pattern into, 1 a file
+ *                 deleted already, 2 one end of a socket pair whose other end answers in capitals
+ *  10 early       a descriptor of the client's closed after its first 10 bytes
+ *  11 open        how many descriptors this process has open
+ *  12 bundled     a Bundle with a ParcelFileDescriptor and an AssetFileDescriptor in it read, and one back with a descriptor
+ *  13 shared      a file of the services' folder, open for writing at the client's: a word written where it stands
  */
 public class Echo extends Service {
     private static final String TAG = "IpcHost", DESCRIPTOR = "megler.test.ipchost.IEcho";
@@ -85,9 +102,117 @@ public class Echo extends Service {
                 new Thread(() -> { android.os.SystemClock.sleep(200); android.os.Process.killProcess(android.os.Process.myPid()); System.exit(0); }).start();
                 return true;
             }
+            try { if (descriptors(code, data, reply)) return true; } catch (IOException e) { throw new IllegalStateException(e); }
             return super.onTransact(code, data, reply, flags);
         }
     };
+
+    private boolean descriptors(int code, Parcel data, Parcel reply) throws IOException {
+        switch (code) {
+        case 7: {
+            ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            byte[] all = all(new ParcelFileDescriptor.AutoCloseInputStream(fd));
+            reply.writeNoException();
+            reply.writeInt(all.length);
+            reply.writeLong(crc(all));
+            reply.writeString(new String(all, 0, Math.min(all.length, 40), "UTF-8"));
+            return true;
+        }
+        case 8: {
+            ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            byte[] p = pattern(data.readInt());
+            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) { out.write(p); }
+            reply.writeNoException();
+            reply.writeLong(crc(p));
+            return true;
+        }
+        case 9: {
+            int kind = data.readInt();
+            final byte[] p = pattern(data.readInt());
+            ParcelFileDescriptor give;
+            if (kind == 0) {
+                final ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+                new Thread(() -> {
+                    try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) { out.write(p); } catch (IOException e) { Log.i(TAG, "the pipe's reader is gone: " + e.getMessage()); }
+                }, "ipchost-pipe").start();
+                give = pipe[0];
+            } else if (kind == 1) {
+                File f = new File(getFilesDir(), "deleted.bin");
+                try (OutputStream out = new FileOutputStream(f)) { out.write(p); }
+                give = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+                f.delete();
+            } else {
+                final ParcelFileDescriptor[] two = ParcelFileDescriptor.createSocketPair();
+                new Thread(() -> {
+                    try (InputStream in = new FileInputStream(two[1].getFileDescriptor()); OutputStream out = new FileOutputStream(two[1].getFileDescriptor())) {
+                        byte[] b = new byte[64];
+                        for (int n; (n = in.read(b)) > 0; ) out.write(new String(b, 0, n, "UTF-8").toUpperCase(java.util.Locale.US).getBytes("UTF-8"));
+                        out.write("END".getBytes("UTF-8"));
+                    } catch (IOException e) { Log.e(TAG, "the socket pair", e); }
+                    try { two[1].close(); } catch (IOException e) { }
+                }, "ipchost-socket").start();
+                give = two[0];
+            }
+            reply.writeNoException();
+            give.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+            return true;
+        }
+        case 10: {
+            ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            byte[] b = new byte[10];
+            int got = 0;
+            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) { while (got < 10) { int n = in.read(b, got, 10 - got); if (n <= 0) break; got += n; } }
+            reply.writeNoException();
+            reply.writeInt(got);
+            return true;
+        }
+        case 11:
+            reply.writeNoException();
+            reply.writeInt(open());
+            return true;
+        case 12: {
+            Bundle b = data.readBundle(getClassLoader());
+            ParcelFileDescriptor fd = b.getParcelable("fd");
+            AssetFileDescriptor asset = b.getParcelable("asset");
+            Bundle back = new Bundle();
+            back.putString("text", new String(all(new ParcelFileDescriptor.AutoCloseInputStream(fd)), "UTF-8"));
+            back.putLong("asset-length", asset.getLength());
+            back.putString("asset-text", new String(all(asset.createInputStream()), "UTF-8"));
+            File f = new File(getFilesDir(), "bundled.txt");
+            try (OutputStream out = new FileOutputStream(f)) { out.write("from the host's bundle".getBytes("UTF-8")); }
+            try (ParcelFileDescriptor mine = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                back.putParcelable("back", mine);
+                reply.writeNoException();
+                reply.writeBundle(back);
+            }
+            return true;
+        }
+        case 13: {
+            ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
+            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) { out.write("HOST".getBytes("UTF-8")); }
+            reply.writeNoException();
+            return true;
+        }
+        }
+        return false;
+    }
+
+    static byte[] pattern(int n) { byte[] b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) (i * 31 + (i >> 8)); return b; }
+    static long crc(byte[] b) { java.util.zip.CRC32 c = new java.util.zip.CRC32(); c.update(b, 0, b.length); return c.getValue(); }
+    static byte[] all(InputStream from) throws IOException {
+        try (InputStream in = from) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            return out.toByteArray();
+        }
+    }
+    /* The descriptors open in this process: each number that can be duplicated is one. */
+    static int open() {
+        int n = 0;
+        for (int i = 0; i < 1024; i++) try { ParcelFileDescriptor.fromFd(i).close(); n++; } catch (IOException e) { }
+        return n;
+    }
 
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "bound for " + intent);

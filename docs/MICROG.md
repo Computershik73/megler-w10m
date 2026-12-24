@@ -62,13 +62,25 @@ other package's process out of sight, and keeps it while the connection lasts, t
 for the Play Store's licence checks), which gave it a memory limit of 70 MB there.
 
 What there is now:
-- the channel (`core/src/run/mg_ipc.c`, the host's `mg_xfile`): 12 slots, each a call's turns, messages of any length in
-  pieces, each side's end told to the other by the lock the system lets go of; the mg_tests group `ipc`;
+- the channel (`core/src/run/mg_ipc.c`, the host's `mg_xfile`): 14 slots, 9 for the app's messages and 5 for theirs, each a
+  call's turns, messages of any length in pieces, each side's end told to the other by the lock the system lets go of. Its
+  head holds what each side can read (`megler.Ipc.LEVEL`): the two packages are updated each by itself. The mg_tests group
+  `ipc`;
 - Binder over it (`megler.Ipc`): a Parcel's bytes and its objects written out (`megler.Flat`), a Binder as a number of the
   channel's, a proxy on the other side (`Ipc.RemoteBinder`) and the same object again on the way back, calls back on the
   waiting thread, one-way calls in order, the caller's uid, death recipients and `onServiceDisconnected`; a client binds a
   service of the other process through its root. Turned on per package by the flag `ipc-bind-<package>`; the test apps
-  `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART;
+  `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART. A one-way
+  call leaves from a queue of its own (512 KB at most, as Binder's space for them): its caller never waits for a process
+  Windows has suspended;
+- file descriptors over it (`megler.IpcFd`), wherever a Parcel, a Bundle or an intent holds one, by one of three ways. A file
+  in the services' shared folder goes by its path, and is the same file on the other side, at the same place. Another file
+  that is only read is copied to the shared folder, from where it stands, and the copy deleted as the other side opens it. A
+  pipe, a socket or a file that is written goes as a stream: the other side gets one end of a socket pair of its own, and
+  what is written into it, the end of writing and the reader's going away are carried both ways, 256 KB at most under way.
+  The streams' messages have the last slot of each direction to themselves, so that calls that fill the others cannot keep
+  back the bytes they wait for. The descriptors a parcel carries are the parcel's until they are read
+  (`android.os.Parcel.mOwned`), and what nobody read is closed with it;
 - the shell takes the request `megler.Ipc:<file>` (`player/PlayService.cpp`) and keeps such a connection as long as the
   asking app does.
 
@@ -83,9 +95,10 @@ What there is now:
   (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
   memory against the shell's limit.
 
-Not yet: file descriptors across (a provider's `openFile`, pipes), their activities in their own package (they run in the
-app as before), a client's process ended and started again while their process keeps its state for it. Without the flag
-they are hosted in each app's process as below.
+Not yet: their activities in their own package (they run in the app as before), a client's process ended and started again
+while their process keeps its state for it, and the framework's classes that a Parcel here keeps as objects
+(`megler.Parcels.kept`: a Notification, RemoteViews, ApplicationInfo...), which are null on the other side. Without the
+flag they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 

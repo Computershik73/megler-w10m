@@ -17326,7 +17326,7 @@ static void MG_HOSTCB ipc_calls(void *arg)
         memset(b, i & 255, sizeof(b));
         b[0] = 'c';
         b[1] = (u8)i;
-        slot = mg_ipc_slot_take(k->c);
+        slot = mg_ipc_slot_take(k->c, false);
         if (slot < 0 || !ipc_call(k->c, slot, b, sizeof(b))) k->failed++;
         if (slot >= 0) mg_ipc_slot_give(k->c, slot);
     }
@@ -17350,7 +17350,7 @@ int mg_tests_ipc_serve(const char *path)
     ipc_server_t v[MG_IPC_UP];
     mg_thread *t[MG_IPC_UP];
     int err = 0, s;
-    mg_ipc *c = mg_ipc_attach(path, 10050, &err);
+    mg_ipc *c = mg_ipc_attach(path, 10050, 2, &err);
     if (!c) return 2;
     for (s = 0; s < MG_IPC_UP; s++) {
         v[s].c = c;
@@ -17367,7 +17367,7 @@ static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
     int err = 0, s, i;
-    mg_ipc *client = mg_ipc_create(path, 10100, &err), *server;
+    mg_ipc *client = mg_ipc_create(path, 10100, 3, &err), *server;
     say("a channel between two processes: a shared file and its locks");
     if (!client && err == MG_E_INVAL) {
         say("  (this host has no locks of a handle of its own: no channel)");
@@ -17382,17 +17382,18 @@ static void test_ipc(const char *scratch)
     CHECK(!mg_ipc_ready(client, 50));
     {
         int e2 = 0;
-        mg_ipc *again = mg_ipc_create(path, 10101, &e2);
+        mg_ipc *again = mg_ipc_create(path, 10101, 3, &e2);
         CHECK(again == NULL);
         if (again) mg_ipc_close(again);
     }
-    server = mg_ipc_attach(path, 10050, &err);
+    server = mg_ipc_attach(path, 10050, 2, &err);
     CHECK(server != NULL && mg_ipc_ready(client, 1000));
     if (!server) {
         mg_ipc_close(client);
         return;
     }
     CHECK(mg_ipc_peer_uid(server) == 10100 && mg_ipc_peer_uid(client) == 10050 && mg_ipc_peer_pid(client) == mg_process_self_id());
+    CHECK(mg_ipc_peer_level(server) == 3 && mg_ipc_peer_level(client) == 2);
     CHECK(mg_ipc_is_server(server) && !mg_ipc_is_server(client));
     {
         ipc_server_t v[MG_IPC_UP];
@@ -17406,8 +17407,8 @@ static void test_ipc(const char *scratch)
             v[s].served = 0;
             t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
         }
-        s = mg_ipc_slot_take(client);
-        CHECK(s >= 0 && s < MG_IPC_UP);
+        s = mg_ipc_slot_take(client, false);
+        CHECK(s >= 0 && s < MG_IPC_UP - 1);
         CHECK(ipc_call(client, s, (const u8 *)"hello", 5));
         /* Nothing at all, and a message of many pieces each way (300 KB). */
         CHECK(ipc_call(client, s, (const u8 *)"", 0));
@@ -17452,11 +17453,29 @@ static void test_ipc(const char *scratch)
             CHECK_INT(failed, 0);
             say("  ten threads, 300 calls each, on the 8 slots: done");
         }
+        /* Every slot for calls taken: the one kept for the streams' messages is still there, for them alone. */
+        {
+            int taken[MG_IPC_UP], stream;
+            for (i = 0; i < MG_IPC_UP - 1; i++) {
+                taken[i] = mg_ipc_slot_take(client, false);
+                CHECK(taken[i] >= 0 && taken[i] < MG_IPC_UP - 1);
+            }
+            stream = mg_ipc_slot_take(client, true);
+            CHECK_INT(stream, MG_IPC_UP - 1);
+            CHECK(ipc_call(client, stream, (const u8 *)"stream", 6));
+            mg_ipc_slot_give(client, stream);
+            for (i = 0; i < MG_IPC_UP - 1; i++) mg_ipc_slot_give(client, taken[i]);
+        }
         /* The server's own call: on one of its slots, which a thread of the client's serves. */
         back.c = client;
-        back.slot = mg_ipc_slot_take(server);
+        back.slot = mg_ipc_slot_take(server, false);
         back.served = 0;
-        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS);
+        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS - 1);
+        {
+            int stream = mg_ipc_slot_take(server, true);
+            CHECK_INT(stream, MG_IPC_SLOTS - 1);
+            mg_ipc_slot_give(server, stream);
+        }
         down = mg_thread_start(ipc_serve, &back, 0, "ipc-serve-down");
         CHECK(ipc_call(server, back.slot, (const u8 *)"callback", 8));
         say("  the server's own call: answered");
@@ -17468,7 +17487,7 @@ static void test_ipc(const char *scratch)
         CHECK(mg_ipc_dead(client));
         say("  the server's end: seen by the client's watch");
         mg_thread_join(down);
-        CHECK(mg_ipc_slot_take(client) == -1);
+        CHECK(mg_ipc_slot_take(client, false) == -1 && mg_ipc_slot_take(client, true) == -1);
         CHECK(!ipc_call(client, 0, (const u8 *)"late", 4));
         /* The client's end in turn, as its watch makes it: the server's threads, waiting on the client's bytes, end. */
         mg_ipc_close(client);
@@ -17477,7 +17496,7 @@ static void test_ipc(const char *scratch)
     }
     /* The server in another process, ended as it serves: the client learns it from the locks the system let go of. */
     {
-        mg_ipc *c2 = mg_ipc_create(path2, 10100, &err);
+        mg_ipc *c2 = mg_ipc_create(path2, 10100, 3, &err);
         bool started = false;
         u64 t0;
         mg_thread *watch = NULL;
@@ -17504,7 +17523,7 @@ static void test_ipc(const char *scratch)
         if (c2 && started) {
             CHECK(mg_ipc_ready(c2, 20000));
             CHECK(mg_ipc_peer_pid(c2) != mg_process_self_id());
-            s = mg_ipc_slot_take(c2);
+            s = mg_ipc_slot_take(c2, false);
             CHECK(ipc_call(c2, s, (const u8 *)"across", 6));
             t0 = mg_time_monotonic_ns();
             for (i = 0; i < 1000; i++)

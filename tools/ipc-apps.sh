@@ -37,11 +37,20 @@ DATA="$WB/java-data-ipc$ART"
 rm -rf "$DATA"; mkdir -p "$DATA/flags"
 touch "$DATA/flags/ipc-host-scan" "$DATA/flags/ipc-bind-megler.test.ipchost"
 [ "$ART" = art ] && touch "$DATA/flags/art"
+# The client's run, ended two seconds after it has said how it went (its waiting time is for one that does not say it).
+until_said() { # <its process> <its log> <what it says then>
+  while kill -0 "$1" 2>/dev/null; do
+    if grep -aqE "$3" "$2"; then sleep 2; kill "$1" 2>/dev/null; break; fi
+    sleep 0.5
+  done
+  wait "$1"
+}
 cd "$WB"
 timeout 600 qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "$WB/mg_tests" --java app "$WB/ipchost.apk" "$DATA" "$WB/android-root" - 0 480x800@160 wait:240000 > "$WB/ipc-host$ART.log" 2>&1 &
 host=$!
 sleep 3
-timeout 600 qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "$WB/mg_tests" --java app "$WB/ipcclient.apk" "$DATA" "$WB/android-root" - 0 480x800@160 wait:150000 > "$WB/ipc-client$ART.log" 2>&1
+timeout 600 qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf "$WB/mg_tests" --java app "$WB/ipcclient.apk" "$DATA" "$WB/android-root" - 0 480x800@160 wait:150000 > "$WB/ipc-client$ART.log" 2>&1 &
+until_said $! "$WB/ipc-client$ART.log" "IpcClient: (PASS|FAIL)"
 echo "client exit $?"
 kill $host 2>/dev/null; wait $host
 echo "host exit $?"

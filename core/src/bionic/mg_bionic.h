@@ -588,6 +588,11 @@ void mg_fs_other_apps(void (*find)(void *user), void *user);
 void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void *user), void *user);
 /* The host path of a guest path, malloc'd; NULL for a path that has no place (it then does not exist). */
 char *mg_fs_host_path(const char *guest_path);
+/*
+ * The same file under the guest folder `at`, malloc'd: where another name of `at`'s folder on the host has it (the app's private
+ * files at /data/data/<package>, when they lie in a folder mounted at `at` too); NULL for a file that is not in it.
+ */
+char *mg_fs_shared_path(const char *guest_path, const char *at);
 const char *mg_fs_internal_dir(void);  /* guest paths */
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);

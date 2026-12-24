@@ -1805,7 +1805,8 @@ static void ipc_open(mg_jcall *c, bool server)
 {
     char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
     int err = 0;
-    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, (u32)c->args[1].i, &err) : mg_ipc_create(host, (u32)c->args[1].i, &err)) : NULL;
+    const u32 uid = (u32)c->args[1].i, level = (u32)c->args[2].i;
+    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, uid, level, &err) : mg_ipc_create(host, uid, level, &err)) : NULL;
     if (!ipc && !server) mg_warn("java: no channel at %s (error %d)", host ? host : "(no place)", err);
     free(host);
     c->ret.j = (i64)(intptr_t)ipc;
@@ -1813,7 +1814,7 @@ static void ipc_open(mg_jcall *c, bool server)
 N(Native_ipcCreate) { ipc_open(c, false); }
 N(Native_ipcAttach) { ipc_open(c, true); }
 N(Native_ipcReady) { c->ret.z = c->args[0].j && mg_ipc_ready(ipc_of(c->args[0]), (u32)c->args[1].i); }
-N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0])) : -1; }
+N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0]), c->args[1].z != 0) : -1; }
 N(Native_ipcSlotGive) { if (c->args[0].j) mg_ipc_slot_give(ipc_of(c->args[0]), c->args[1].i); }
 N(Native_ipcSend)
 {
@@ -1834,9 +1835,16 @@ N(Native_ipcWatch) { if (c->args[0].j) mg_ipc_watch(ipc_of(c->args[0])); }
 N(Native_ipcPeer)
 {
     mg_ipc *ipc = ipc_of(c->args[0]);
-    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : (i32)mg_ipc_peer_uid(ipc);
+    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : c->args[1].i == 1 ? (i32)mg_ipc_peer_uid(ipc) : (i32)mg_ipc_peer_level(ipc);
 }
 N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
+/* sharedPath(path): where the file is in the services' folder, which every app's process has at one place; null for one elsewhere. */
+N(Native_sharedPath)
+{
+    char *shared = c->args[0].l ? mg_fs_shared_path(text_of(c->args[0].l), "/data/megler-services") : NULL;
+    c->ret.l = shared ? mg_dvm_new_string(shared) : NULL;
+    free(shared);
+}
 
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
@@ -2480,6 +2488,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
     { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
     { "megler/Native", "ipcClose", NULL, Native_ipcClose },
+    { "megler/Native", "sharedPath", NULL, Native_sharedPath },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },

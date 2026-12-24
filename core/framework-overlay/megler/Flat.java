@@ -22,7 +22,8 @@
 // And for a live channel to another app's process (megler.Ipc: Google Play services in a process of their own), a Binder
 // can go, as Binder's driver carries one: the channel writes it as a number of its own and the other side makes a proxy of
 // it, or finds its own object again (Live, objects(table, live), objects(bytes, ..., live)). Without a channel it is left out.
-// A PendingIntent goes so too: what it is, and a binder its sends go through to where it was made.
+// A PendingIntent goes so too: what it is, and a binder its sends go through to where it was made. And a file descriptor, as
+// a descriptor of the other side's own (megler.IpcFd), by itself, in a ParcelFileDescriptor or in an AssetFileDescriptor.
 package megler;
 
 import android.content.ClipData;
@@ -55,7 +56,7 @@ public final class Flat {
     private static final int NULL = 0, STRING = 1, INT = 2, LONG = 3, BOOLEAN = 4, DOUBLE = 5, FLOAT = 6, SHORT = 7, BYTE = 8, CHAR = 9,
         BYTES = 10, INTS = 11, LONGS = 12, BOOLEANS = 13, DOUBLES = 14, FLOATS = 15, SHORTS = 16, CHARS = 17, STRINGS = 18, TEXTS = 19,
         BUNDLE = 20, PERSISTABLE = 21, INTENT = 22, COMPONENT = 23, URI = 24, LIST = 25, MAP = 26, PARCELABLES = 27, OBJECTS = 28,
-        SPARSE = 29, SERIALIZABLE = 30, PARCELABLE = 31, BINDER = 32, PENDING = 33;
+        SPARSE = 29, SERIALIZABLE = 30, PARCELABLE = 31, BINDER = 32, PENDING = 33, DESCRIPTOR = 34, ASSET = 35;
     /* Read: a value the receiver cannot have (a Parcelable of a class it lacks): left out of what held it. */
     private static final Object DROPPED = new Object();
     /*
@@ -150,7 +151,8 @@ public final class Flat {
      * The objects those bytes (objects(Object[])'s) are, made by `l`'s classes; null for one of a class it lacks, and null for
      * bytes that are not a table's.
      */
-    public static Object[] objects(byte[] b, int off, int len, ClassLoader l) {
+    public static Object[] objects(byte[] b, int off, int len, ClassLoader l) { return objects(b, off, len, l, (java.util.IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>>) null); }
+    private static Object[] objects(byte[] b, int off, int len, ClassLoader l, java.util.IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made) {
         String outer = FROM.get();
         FROM.set("a value from another process or run");
         try {
@@ -159,8 +161,11 @@ public final class Flat {
             Object[] table = new Object[count(in)];
             ClassLoader loader = l != null ? l : Flat.class.getClassLoader();
             for (int k = 0; k < table.length; k++) {
+                ArrayList<android.os.ParcelFileDescriptor> all = MADE.get();
+                int before = all == null ? 0 : all.size();
                 Object x = readValue(in, loader, 0);
                 table[k] = x == DROPPED ? null : x;
+                if (made != null && all != null && all.size() > before && table[k] != null) made.put(table[k], new ArrayList<>(all.subList(before, all.size())));
             }
             return table;
         } catch (IOException | RuntimeException e) {
@@ -179,8 +184,14 @@ public final class Flat {
         /** A PendingIntent of either side's: what it is, and the binder its sends go through. */
         void writePending(DataOutputStream out, android.app.PendingIntent p) throws IOException;
         android.app.PendingIntent readPending(DataInputStream in) throws IOException;
+        /** A descriptor, or the `count` bytes of its file from `from` on (0 and -1: all of it): where that part begins in what the other side gets. */
+        long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException;
+        /** One of this process's own, or null where it cannot be made here. */
+        java.io.FileDescriptor readDescriptor(DataInputStream in) throws IOException;
     }
     private static final ThreadLocal<Live> LIVE = new ThreadLocal<>();
+    /* The descriptors made as a value of a live channel's is read: whoever holds the value closes those nobody took. */
+    private static final ThreadLocal<ArrayList<android.os.ParcelFileDescriptor>> MADE = new ThreadLocal<>();
 
     /** A parcel's table for a live channel: as objects(Object[]), its Binders through `live`. */
     public static byte[] objects(Object[] table, Live live) {
@@ -189,11 +200,25 @@ public final class Flat {
         try { return objects(table); } finally { if (outer == null) LIVE.remove(); else LIVE.set(outer); }
     }
 
-    /** A table from a live channel: as objects(byte[], ...), its Binders through `live`. */
-    public static Object[] objects(byte[] b, int off, int len, ClassLoader l, Live live) {
+    /**
+     * A table from a live channel: as objects(byte[], ...), its Binders through `live`; `made` gets the descriptors made for each
+     * of its objects (Parcel.meglerRestore).
+     */
+    public static Object[] objects(byte[] b, int off, int len, ClassLoader l, Live live,
+                                   java.util.IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made) {
         Live outer = LIVE.get();
+        ArrayList<android.os.ParcelFileDescriptor> outerMade = MADE.get();
         LIVE.set(live);
-        try { return objects(b, off, len, l); } finally { if (outer == null) LIVE.remove(); else LIVE.set(outer); }
+        MADE.set(new ArrayList<>());
+        try {
+            Object[] table = objects(b, off, len, l, made);
+            // (None of a table that could not be read to its end is anybody's.)
+            if (table == null) for (android.os.ParcelFileDescriptor d : MADE.get()) { try { d.close(); } catch (IOException e) { } }
+            return table;
+        } finally {
+            if (outer == null) LIVE.remove(); else LIVE.set(outer);
+            if (outerMade == null) MADE.remove(); else MADE.set(outerMade);
+        }
     }
 
     // ---- an Intent
@@ -396,7 +421,24 @@ public final class Flat {
             out.writeByte(BINDER);
             one.writeTo(out);
         }
-        else if (v instanceof java.io.FileDescriptor || v instanceof android.os.ParcelFileDescriptor) throw new NotFlat("a file descriptor reaches no other app's process");
+        else if (v instanceof java.io.FileDescriptor || v instanceof android.os.ParcelFileDescriptor || (v instanceof android.content.res.AssetFileDescriptor && LIVE.get() != null)) {
+            Live live = LIVE.get();
+            if (live == null) throw new NotFlat("a file descriptor reaches no other app's process");
+            android.content.res.AssetFileDescriptor asset = v instanceof android.content.res.AssetFileDescriptor ? (android.content.res.AssetFileDescriptor) v : null;
+            java.io.FileDescriptor fd = asset != null ? asset.getFileDescriptor()
+                : v instanceof java.io.FileDescriptor ? (java.io.FileDescriptor) v : ((android.os.ParcelFileDescriptor) v).getFileDescriptor();
+            if (fd == null) throw new NotFlat("it has no descriptor");
+            ByteArrayOutputStream one = new ByteArrayOutputStream(128);
+            long start;
+            try {
+                start = live.writeDescriptor(new DataOutputStream(one), fd, asset != null ? asset.getStartOffset() : 0, asset != null ? asset.getDeclaredLength() : -1);
+            } catch (IOException e) {
+                throw new NotFlat(e.getMessage());
+            }
+            if (asset != null) { out.writeByte(ASSET); out.writeLong(start); out.writeLong(asset.getDeclaredLength()); }
+            else { out.writeByte(DESCRIPTOR); out.writeBoolean(v instanceof android.os.ParcelFileDescriptor); }
+            one.writeTo(out);
+        }
         else if (v instanceof android.app.PendingIntent && LIVE.get() != null) {
             ByteArrayOutputStream one = new ByteArrayOutputStream(128);
             try {
@@ -459,6 +501,17 @@ public final class Flat {
             Live live = LIVE.get();
             if (live == null) throw new IOException("a PendingIntent outside a live channel");
             return live.readPending(in);
+        }
+        case DESCRIPTOR: case ASSET: {
+            Live live = LIVE.get();
+            if (live == null) throw new IOException("a file descriptor outside a live channel");
+            boolean wrapped = tag == ASSET || in.readBoolean();
+            long start = tag == ASSET ? in.readLong() : 0, length = tag == ASSET ? in.readLong() : -1;
+            java.io.FileDescriptor fd = live.readDescriptor(in);
+            if (fd == null) return null;
+            android.os.ParcelFileDescriptor made = android.os.ParcelFileDescriptor.meglerAdopt(fd);
+            if (MADE.get() != null) MADE.get().add(made);
+            return tag == ASSET ? new android.content.res.AssetFileDescriptor(made, start, length) : wrapped ? made : fd;
         }
         case STRING: return str(in);
         case INT: return in.readInt();

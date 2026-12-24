@@ -12,7 +12,7 @@
 // side makes back while it serves one (to a binder this side passed it) comes on that same slot, and runs on the thread
 // that waits there, as Binder runs it on the waiting thread. A one-way call is acknowledged as it arrives, and run in
 // order. The callee sees the caller's uid (Binder.getCallingUid). A proxy the caller lets go of is said to the side that
-// made the binder, which lets go of it once every proxy of it is gone.
+// made the binder, which lets go of it once every proxy of it is gone. A file descriptor goes as megler.IpcFd says.
 //
 // Each side holds a byte of the file for as long as it lives, and the system lets go of a process's locks however it ends:
 // the other side learns of the end at once (a thread waits on that byte), its proxies are dead (DeadObjectException,
@@ -61,7 +61,12 @@ public final class Ipc {
     public static final String MARKER = "megler.Ipc:";
 
     /* A message's first byte. */
-    private static final byte CALL = 1, REPLY = 2, ONEWAY = 3, ACK = 4, RELEASE = 5;
+    private static final byte CALL = 1, REPLY = 2, ONEWAY = 3, ACK = 4, RELEASE = 5, STREAM = 6;
+    /*
+     * What this side can read: the other's messages may hold no more than its number says (peerLevel). The two packages may be of
+     * two versions of Megler's, each app being updated by itself. 1: the first the channel was released with.
+     */
+    static final int LEVEL = 1;
     /* A reply's status. */
     private static final int OK = 0, NOT_HANDLED = 1, NO_TARGET = 2;
     /* The root's handle, and its transactions. */
@@ -72,8 +77,9 @@ public final class Ipc {
     private static final int DELIVER = 21;
     /* A PendingIntent's sender (Pending): its send. */
     private static final int SEND = 1;
-    /* The client's calls: the first 8 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 4. */
-    private static final int UP = 8, SLOTS = 12;
+    /* The client's messages: the first 9 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 5. The last of
+       each is for the streams' messages alone. */
+    private static final int UP = 9, SLOTS = 14;
 
     // ------------------------------------------------------------------------------------------------ a channel's side
 
@@ -82,7 +88,7 @@ public final class Ipc {
         final long ch;
         final boolean server;
         final String peerPackage;
-        final int peerUid, peerPid;
+        final int peerUid, peerPid, peerLevel;
         private volatile boolean dead;
         private final Object lock = new Object();
         private final HashMap<Integer, Export> exports = new HashMap<>();
@@ -90,8 +96,10 @@ public final class Ipc {
         private int nextId = 1;
         private final HashMap<Integer, ProxyRef> proxies = new HashMap<>();
         private final ArrayList<Runnable> onDeath = new ArrayList<>();
-        /* One-way calls, run in the order they came. */
-        private final java.util.concurrent.ExecutorService oneway;
+        /* One-way calls, run in the order they came; and this side's own on their way out, in the order they were made. (Each
+           a thread that ends once there has been nothing for it for a while.) */
+        private final java.util.concurrent.ExecutorService oneway, outgoing;
+        private int outBytes;
 
         private Connection(long ch, boolean server, String peerPackage) {
             this.ch = ch;
@@ -99,14 +107,22 @@ public final class Ipc {
             this.peerPackage = peerPackage;
             this.peerUid = Native.ipcPeer(ch, 1);
             this.peerPid = Native.ipcPeer(ch, 0);
-            this.oneway = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "ipc-oneway " + peerPackage);
-                t.setDaemon(true);
-                return t;
-            });
+            this.peerLevel = Native.ipcPeer(ch, 2);
+            this.oneway = inOrder("ipc-oneway " + peerPackage);
+            this.outgoing = inOrder("ipc-out " + peerPackage);
+        }
+        private static java.util.concurrent.ExecutorService inOrder(String name) {
+            java.util.concurrent.ThreadPoolExecutor e = new java.util.concurrent.ThreadPoolExecutor(1, 1, 10, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                    Thread t = new Thread(r, name);
+                    t.setDaemon(true);
+                    return t;
+                });
+            e.allowCoreThreadTimeOut(true);
+            return e;
         }
 
-        /* The threads that serve the other side's calls (the server: the client's 8 slots; the client: the server's 4), and
+        /* The threads that serve the other side's messages (the server: the client's 9 slots; the client: the server's 5), and
            the one that waits for the other side's end. */
         private void start() {
             for (int s = server ? 0 : UP; s < (server ? UP : SLOTS); s++) {
@@ -148,6 +164,7 @@ public final class Ipc {
         private void died() {
             ArrayList<Runnable> told;
             ArrayList<RemoteBinder> gone = new ArrayList<>();
+            ArrayList<IpcFd.End> ends;
             synchronized (lock) {
                 if (dead) return;
                 dead = true;
@@ -157,13 +174,16 @@ public final class Ipc {
                 proxies.clear();
                 exports.clear();
                 exported.clear();
+                ends = new ArrayList<>(streams.values());
             }
             Log.i(TAG, "the channel to " + peerPackage + " (pid " + peerPid + ") is closed: " + gone.size() + " proxies dead");
+            for (IpcFd.End e : ends) e.lost();
             for (RemoteBinder p : gone) p.died();
             for (Runnable r : told) {
                 try { r.run(); } catch (RuntimeException e) { Log.w(TAG, "after the end of " + peerPackage, e); }
             }
             oneway.shutdown();
+            outgoing.shutdown();
             Native.ipcClose(ch);
             synchronized (sClients) { if (sClients.get(peerPackage) == this) sClients.remove(peerPackage); }
         }
@@ -205,6 +225,52 @@ public final class Ipc {
                 synchronized (lock) { Export e = exports.get(id); return e == null ? null : e.binder; }
             }
             return proxy(id, true);
+        }
+
+        // ---- file descriptors, and the streams of those that go so (megler.IpcFd)
+
+        @Override public long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException {
+            return IpcFd.write(this, out, fd, from, count);
+        }
+        @Override public java.io.FileDescriptor readDescriptor(DataInputStream in) throws IOException { return IpcFd.read(this, in); }
+
+        /* The streams between the two processes, this side's ends of them: the maker numbers a stream, the server with numbers below 0. */
+        private final HashMap<Integer, IpcFd.End> streams = new HashMap<>();
+        private int lastStream;
+        int streamId() { synchronized (lock) { return server ? -++lastStream : ++lastStream; } }
+        boolean keep(IpcFd.End end) {
+            ArrayList<IpcFd.End> unopened = new ArrayList<>(0);
+            synchronized (lock) {
+                if (dead) return false;
+                // (One the other side has not opened in a minute it did not take: what held it could not be read there.)
+                long now = SystemClock.uptimeMillis();
+                for (IpcFd.End e : streams.values()) if (now - e.made > 60000 && !e.begun()) unopened.add(e);
+                streams.put(end.id, end);
+            }
+            for (IpcFd.End e : unopened) e.lost();
+            return true;
+        }
+        void let(IpcFd.End end) { synchronized (lock) { if (streams.get(end.id) == end) streams.remove(end.id); } }
+
+        /* A message to a stream's other end: false where there is none any more. (Never from a thread that serves a slot.) */
+        boolean tell(int id, int what, byte[] b, int n) {
+            if (dead) return false;
+            boolean data = what == IpcFd.DATA;
+            byte[] m = new byte[10 + (data ? n : 0)];
+            m[0] = STREAM;
+            put32(m, 1, id);
+            m[5] = (byte) what;
+            put32(m, 6, n);
+            if (data) System.arraycopy(b, 0, m, 10, n);
+            int slot = Native.ipcSlotTake(ch, true);
+            if (slot < 0) return false;
+            try {
+                byte[] a = Native.ipcSend(ch, slot, m, m.length) ? Native.ipcReceive(ch, slot) : null;
+                if (a == null || a.length == 0) { died(); return false; }
+                return a.length > 1 && a[1] != 0;
+            } finally {
+                Native.ipcSlotGive(ch, slot);
+            }
         }
 
         /*
@@ -272,7 +338,7 @@ public final class Ipc {
                 out.writeByte(RELEASE);
                 out.writeInt(r.id);
                 out.writeInt(r.received);
-                exchange(b.toByteArray(), null, -1);
+                post(b.toByteArray(), true);
             } catch (IOException | RemoteException e) { /* (closed meanwhile) */ }
         }
 
@@ -303,23 +369,47 @@ public final class Ipc {
             } catch (IOException e) {
                 throw new IllegalStateException(e);   // (a stream in memory does not fail)
             }
-            byte[] answer = exchange(msg, oneWay ? null : reply, oneWay ? ACK : REPLY);
-            if (oneWay) return true;
+            if (oneWay) { post(msg, false); return true; }
+            byte[] answer = exchange(msg, reply);
             int status = ((answer[1] & 0xff) << 24) | ((answer[2] & 0xff) << 16) | ((answer[3] & 0xff) << 8) | (answer[4] & 0xff);
             if (status == NO_TARGET) throw new DeadObjectException("the binder is gone from the process of " + peerPackage);
             return status == OK;
         }
 
         /*
+         * A one-way message, sent by a thread of its own: its caller goes on at once, as on Android, whatever the other process
+         * does. One that Windows has suspended -- an app out of sight -- takes nothing until it runs again, and Google Play
+         * services' thread that tells it of a place or a message would wait for it with whatever it holds, and the app in front
+         * for them. What waits so is OUT_MAX at most, as Binder's space for one-way calls: past it a call fails, too large.
+         */
+        private static final int OUT_MAX = 512 << 10;
+        private void post(byte[] msg, boolean always) throws RemoteException {
+            synchronized (outgoing) {
+                if (dead) throw new DeadObjectException("the process of " + peerPackage + " has ended");
+                if (!always && outBytes > 0 && outBytes + msg.length > OUT_MAX)
+                    throw new android.os.TransactionTooLargeException("one-way calls of " + outBytes + " bytes wait for the process of " + peerPackage + " already");
+                outBytes += msg.length;
+                try {
+                    outgoing.execute(() -> {
+                        try { exchange(msg, null); } catch (RemoteException e) { /* (its process ended) */ }
+                        finally { synchronized (outgoing) { outBytes -= msg.length; } }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException e) {
+                    throw new DeadObjectException("the process of " + peerPackage + " has ended");
+                }
+            }
+        }
+
+        /*
          * A message out and the answer back, on the slot of the call this thread serves for this channel (a call back while
          * it serves one) or on a slot of its own; whatever the other side sends meanwhile on that slot -- a call back of its
-         * own, a one-way call, a release -- is served here. The reply's parcel is read into `reply`. (want -1: an ACK.)
+         * own, a one-way call, a release -- is served here. The reply's parcel is read into `reply`.
          */
-        private byte[] exchange(byte[] msg, Parcel reply, int want) throws RemoteException {
+        private byte[] exchange(byte[] msg, Parcel reply) throws RemoteException {
             Serving here = Serving.top();
             // (a one-way call being run has no slot of its own to call back on: Serving's slot -1)
             boolean own = here == null || here.conn != this || here.slot < 0;
-            int slot = own ? Native.ipcSlotTake(ch) : here.slot;
+            int slot = own ? Native.ipcSlotTake(ch, false) : here.slot;
             if (slot < 0) throw new DeadObjectException("the process of " + peerPackage + " has ended");
             try {
                 if (!Native.ipcSend(ch, slot, msg, msg.length)) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
@@ -360,8 +450,17 @@ public final class Ipc {
                 }
                 case ONEWAY: {
                     final int id = in.readInt(), code = in.readInt(), flags = in.readInt();
+                    // (In the queue before it is acknowledged: the caller's next may come on another slot, to another thread.)
+                    try { oneway.execute(() -> run(-1, id, code, flags, m, 13, false)); } catch (java.util.concurrent.RejectedExecutionException e) { /* (closed meanwhile) */ }
                     Native.ipcSend(ch, slot, new byte[] { ACK }, 1);
-                    oneway.execute(() -> run(-1, id, code, flags, m, 13, false));
+                    return;
+                }
+                case STREAM: {
+                    IpcFd.End end;
+                    synchronized (lock) { end = streams.get(in.readInt()); }
+                    int what = in.readByte(), n = in.readInt();
+                    if (end != null) end.told(what, what == IpcFd.DATA ? java.util.Arrays.copyOfRange(m, 10, 10 + n) : null, n);
+                    Native.ipcSend(ch, slot, new byte[] { ACK, (byte) (end != null ? 1 : 0) }, 2);
                     return;
                 }
                 case RELEASE:
@@ -455,13 +554,19 @@ public final class Ipc {
             int n = int32(m, at);
             byte[] bytes = java.util.Arrays.copyOfRange(m, at + 4, at + 4 + n);
             int tn = int32(m, at + 4 + n);
-            Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l != null ? l : ContextImpl.app().getClassLoader(), this);
-            p.meglerRestore(bytes, table);
+            // (A class of the framework's own says nothing of the app's: its loader is the boot one.)
+            if (l == null || l == Object.class.getClassLoader()) l = ContextImpl.app().getClassLoader();
+            IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made = new IdentityHashMap<>();
+            Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, this, made);
+            p.meglerRestore(bytes, table, made.isEmpty() ? null : made);
         }
     }
 
     private static int int32(byte[] m, int at) {
         return ((m[at] & 0xff) << 24) | ((m[at + 1] & 0xff) << 16) | ((m[at + 2] & 0xff) << 8) | (m[at + 3] & 0xff);
+    }
+    private static void put32(byte[] m, int at, int v) {
+        m[at] = (byte) (v >> 24); m[at + 1] = (byte) (v >> 16); m[at + 2] = (byte) (v >> 8); m[at + 3] = (byte) v;
     }
 
     /** The package of the other app whose call this thread serves now (a provider's getCallingPackage), or null. */
@@ -485,9 +590,9 @@ public final class Ipc {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code != SEND) return super.onTransact(code, data, reply, flags);
             int resultCode = data.readInt();
-            byte[] fill = data.createByteArray();
+            Intent fill = (Intent) data.readValue(null);
             try {
-                pi.send(ContextImpl.app(), resultCode, fill == null ? null : Flat.intent(fill, ContextImpl.app().getClassLoader()));
+                pi.send(ContextImpl.app(), resultCode, fill);
                 if (reply != null) reply.writeInt(0);
             } catch (android.app.PendingIntent.CanceledException e) {
                 if (reply != null) reply.writeInt(1);
@@ -501,7 +606,7 @@ public final class Ipc {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInt(code);
-            data.writeByteArray(fill == null ? null : Flat.intent(fill));
+            data.writeValue(fill);
             sender.transact(SEND, data, reply, 0);
             return reply.readInt() == 0;
         } catch (RemoteException e) {
@@ -695,7 +800,7 @@ public final class Ipc {
         String name = null;
         for (int tries = 0; tries < 4 && ch == 0; tries++) {
             synchronized (sClients) { name = pkg + "~" + me + "." + android.os.Process.myPid() + "." + (sNext++) + ".chan"; }
-            ch = Native.ipcCreate(DIR + "/" + name, android.os.Process.myUid());
+            ch = Native.ipcCreate(DIR + "/" + name, android.os.Process.myUid(), LEVEL);
         }
         if (ch == 0) return null;
         long began = SystemClock.uptimeMillis();
@@ -791,7 +896,7 @@ public final class Ipc {
         }
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
-            data.writeByteArray(Flat.intent(r.intent));
+            data.writeValue(r.intent);
             c.root().transact(BIND, data, reply, 0);
             reply.readException();
             int number = reply.readInt();
@@ -871,16 +976,16 @@ public final class Ipc {
      * that process's providers (RemoteProvider).
      */
     private static void oneWay(String pkg, int code, Intent intent) {
-        final byte[] bytes = Flat.intent(intent);
+        final Intent copy = new Intent(intent);   // (as it is now: the caller may go on with his)
         Thread t = new Thread(() -> {
             Connection c = connect(pkg, OPEN_MS);
-            if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + intent + " is not sent"); return; }
+            if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + copy + " is not sent"); return; }
             Parcel data = Parcel.obtain();
             try {
-                data.writeByteArray(bytes);
+                data.writeValue(copy);
                 c.root().transact(code, data, null, IBinder.FLAG_ONEWAY);
             } catch (RemoteException e) {
-                Log.w(TAG, "the process of " + pkg + " ended before " + intent + " reached it");
+                Log.w(TAG, "the process of " + pkg + " ended before " + copy + " reached it");
             } finally { data.recycle(); }
         }, "ipc-send " + pkg);
         t.setDaemon(true);
@@ -899,7 +1004,7 @@ public final class Ipc {
         if (c == null) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
-            data.writeByteArray(Flat.intent(intent));
+            data.writeValue(intent);
             c.root().transact(BIND, data, reply, 0);
             reply.readException();
             int number = reply.readInt();
@@ -1040,7 +1145,7 @@ public final class Ipc {
         ClientRoot(String pkg) { this.pkg = pkg; }
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code != DELIVER) return super.onTransact(code, data, reply, flags);
-            Intent i = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
+            Intent i = (Intent) data.readValue(null);
             if (i == null) return true;
             Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
             sMain.post(() -> app.sendBroadcast(i));
@@ -1063,11 +1168,11 @@ public final class Ipc {
         }
         if (c == null) return false;
         final Connection to = c;
-        final byte[] bytes = Flat.intent(i);
+        final Intent copy = new Intent(i);
         Thread t = new Thread(() -> {
             Parcel data = Parcel.obtain();
             try {
-                data.writeByteArray(bytes);
+                data.writeValue(copy);
                 to.root().transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
             } catch (RemoteException e) { Log.w(TAG, "the process of " + pkg + " ended before a broadcast for it reached it"); }
             finally { data.recycle(); }
@@ -1105,7 +1210,7 @@ public final class Ipc {
             Connection c = sServed.get(name);
             if (c != null && !c.dead()) return true;
         }
-        long ch = Native.ipcAttach(DIR + "/" + name, android.os.Process.myUid());
+        long ch = Native.ipcAttach(DIR + "/" + name, android.os.Process.myUid(), LEVEL);
         if (ch == 0) return false;
         // (the client's package is the name's part after "~" but for its last three: pid, number and "chan")
         String[] parts = name.substring(tilde + 1).split("\\.");
@@ -1187,7 +1292,7 @@ public final class Ipc {
             case BIND: {
                 // (its service is made once the Application is: the 20 s for its binding count from there)
                 AppRunner.awaitCreated(30000);
-                Intent intent = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
+                Intent intent = (Intent) data.readValue(null);
                 final Object done = new Object();
                 final IBinder[] got = new IBinder[1];
                 final ComponentName[] name = new ComponentName[1];
@@ -1222,7 +1327,7 @@ public final class Ipc {
                 return true;
             }
             case START: case STOP: case BROADCAST: {
-                Intent intent = Flat.intent(data.createByteArray(), ContextImpl.app().getClassLoader());
+                Intent intent = (Intent) data.readValue(null);
                 if (intent == null) return true;
                 Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
                 Log.i(TAG, conn.peerPackage + (code == START ? " starts " : code == STOP ? " stops " : " sends ") + intent);

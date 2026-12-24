@@ -8,7 +8,7 @@
 #include <string.h>
 
 #define IPC_MAGIC 0x5049474Du   /* "MGIP" */
-#define IPC_VERSION 1
+#define IPC_VERSION 2
 #define IPC_HEAD 4096
 #define IPC_CHUNK (64 * 1024 - 16)
 
@@ -37,6 +37,7 @@ typedef struct {
     volatile u32 magic, version, slots, chunk;
     volatile u32 client_pid, client_uid, server_pid, server_uid;
     volatile i32 server_ready;
+    volatile u32 client_level, server_level;   /* what each side can read (mg_ipc_create's level) */
 } head_t;
 
 #define IPC_SIZE ((size_t)IPC_HEAD + sizeof(slot_t) * MG_IPC_SLOTS)
@@ -136,7 +137,7 @@ fail:
     return NULL;
 }
 
-mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err)
+mg_ipc *mg_ipc_create(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, false, err);
     int s, d;
@@ -163,6 +164,7 @@ mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err)
     c->head->chunk = IPC_CHUNK;
     c->head->client_pid = mg_process_self_id();
     c->head->client_uid = uid;
+    c->head->client_level = level;
     mg_atomic_xchg((volatile i32 *)&c->head->magic, (i32)IPC_MAGIC);
     return c;
 busy:
@@ -173,7 +175,7 @@ busy:
     return NULL;
 }
 
-mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, int *err)
+mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, true, err);
     int s;
@@ -190,6 +192,7 @@ mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, int *err)
         if (!mg_xfile_take(c->s[s].x, SIGNAL(s, 1, 0), 0)) goto stale;
     c->head->server_pid = mg_process_self_id();
     c->head->server_uid = uid;
+    c->head->server_level = level;
     mg_atomic_xchg(&c->head->server_ready, 1);
     return c;
 stale:
@@ -223,6 +226,7 @@ bool mg_ipc_is_server(const mg_ipc *c) { return c->server; }
 bool mg_ipc_dead(const mg_ipc *c) { return c->dead || c->closing; }
 u32 mg_ipc_peer_pid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_pid : c->head->server_pid; }
 u32 mg_ipc_peer_uid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_uid : c->head->server_uid; }
+u32 mg_ipc_peer_level(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_level : c->head->server_level; }
 
 static void died(mg_ipc *c)
 {
@@ -232,9 +236,10 @@ static void died(mg_ipc *c)
     mg_lock_release(&c->lock);
 }
 
-int mg_ipc_slot_take(mg_ipc *c)
+int mg_ipc_slot_take(mg_ipc *c, bool stream)
 {
     int lo = c->server ? MG_IPC_UP : 0, hi = c->server ? MG_IPC_SLOTS : MG_IPC_UP, s;
+    if (stream) lo = hi - 1; else hi--;
     mg_lock_acquire(&c->lock);
     for (;;) {
         if (c->dead || c->closing) {

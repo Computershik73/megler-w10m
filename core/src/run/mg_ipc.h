@@ -8,7 +8,9 @@
  * server has a thread on each), the rest for the server's calls back (the client has a thread on each). On a slot the two
  * sides take turns: one sends a message (mg_ipc_send), the other receives it (mg_ipc_receive) and sends the next -- an
  * answer, or a call back of its own (a binder call made while it serves one, as Binder runs it on the waiting thread) --
- * and so on. A message longer than a slot goes in pieces, each let through by the receiver.
+ * and so on. A message longer than a slot goes in pieces, each let through by the receiver. The last slot of each direction is
+ * for the messages of the streams alone (megler.IpcFd: a pipe between the two processes), which the receiver only puts by: a
+ * call that waits for a stream's data, on any other slot, never keeps it from coming.
  *
  * How a slot signals (each step is one byte's lock): every slot has two bytes for each direction, and the sender in a
  * direction holds one of them. To send it takes the other (free: the receiver let it go as it woke the last time) and lets
@@ -27,20 +29,24 @@
 
 #include "../host/mg_host.h"
 
-enum { MG_IPC_UP = 8, MG_IPC_DOWN = 4, MG_IPC_SLOTS = MG_IPC_UP + MG_IPC_DOWN };
+enum { MG_IPC_UP = 9, MG_IPC_DOWN = 5, MG_IPC_SLOTS = MG_IPC_UP + MG_IPC_DOWN };
 
 typedef struct mg_ipc mg_ipc;
 
-/* The client: the file at `host_path` made afresh, its bytes held. NULL with *err where the host has no such files. */
-mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err);
+/*
+ * The client: the file at `host_path` made afresh, its bytes held. NULL with *err where the host has no such files. `level` is
+ * what this side can read of the messages (megler.Ipc's own number): two apps' packages may be of two versions of Megler's, and
+ * each side asks the other's (mg_ipc_peer_level) before it sends what an earlier one did not know.
+ */
+mg_ipc *mg_ipc_create(const char *host_path, u32 uid, u32 level, int *err);
 /* The server: attached to a client's file, its bytes held, the client told. NULL where the file is not a live client's. */
-mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, int *err);
+mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, u32 level, int *err);
 /* The client: whether the server attached within `timeout_ms`. */
 bool mg_ipc_ready(mg_ipc *c, u32 timeout_ms);
 bool mg_ipc_is_server(const mg_ipc *c);
-/* One of this side's slots for a call of its own (the client's first MG_IPC_UP, the server's last MG_IPC_DOWN), free, waited
-   for; -1 when the channel is dead. Given back by mg_ipc_slot_give. */
-int mg_ipc_slot_take(mg_ipc *c);
+/* One of this side's slots for a call of its own (the client's first MG_IPC_UP, the server's last MG_IPC_DOWN, but the last of
+   them), or for `stream` that last one: free, waited for; -1 when the channel is dead. Given back by mg_ipc_slot_give. */
+int mg_ipc_slot_take(mg_ipc *c, bool stream);
 void mg_ipc_slot_give(mg_ipc *c, int slot);
 /* A message on a slot, this side's turn; false when the channel is dead. */
 bool mg_ipc_send(mg_ipc *c, int slot, const void *msg, size_t n);
@@ -51,6 +57,7 @@ void mg_ipc_watch(mg_ipc *c);
 bool mg_ipc_dead(const mg_ipc *c);
 u32 mg_ipc_peer_pid(const mg_ipc *c);
 u32 mg_ipc_peer_uid(const mg_ipc *c);
+u32 mg_ipc_peer_level(const mg_ipc *c);
 /* This side's end: its bytes let go (the other side learns it), the file unmapped. The client's file is removed. */
 void mg_ipc_close(mg_ipc *c);
 
