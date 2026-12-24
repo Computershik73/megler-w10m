@@ -4168,6 +4168,11 @@ patch('runtime/class_loader_context.cc', [
 }
 ''', 'replace'),
 ])
+patch('compiler/linker/buffered_output_stream.h', [
+    ('streambuffer', '''  static const size_t kBufferSize = 8 * KB;
+''', '''  static const size_t kBufferSize = 256 * KB;  // MEGLER: streambuffer -- each is a call of the host's: 9,000 for Telegram's code.
+''', 'replace'),
+])
 patch('dex2oat/dex2oat.cc', [
     ('outputsynced', '''        if (!FlushOutputFile(&vdex_files_[i]) || !FlushOutputFile(&oat_files_[i])) {
 ''', '''        // MEGLER: outputsynced -- an app's are as they are closed (CompileApp).
