@@ -22,7 +22,8 @@
  * Decoded: lossy (VP8), lossless (VP8L), either with alpha, and of an
  * animated file its first frame, placed on a transparent canvas. A picture
  * asked for smaller than it is (BitmapFactory's inSampleSize) is scaled
- * while it is decoded.
+ * while it is decoded, and of a part of a still one (BitmapRegionDecoder)
+ * only that part is ever in memory.
  */
 #ifndef MG_WEBP_H
 #define MG_WEBP_H
@@ -45,6 +46,13 @@ bool mg_webp_size(const void *data, size_t size, int *width, int *height);
  * memory undefined, when it cannot be decoded.
  */
 bool mg_webp_decode(const void *data, size_t size, void *pixels, int width, int height, int stride);
+/*
+ * The same for a part of it: the picture's own pixels part[0], part[1] ..
+ * part[2], part[3] (left, top, right, bottom, inside it) into width x height
+ * pixels, as many or fewer. False also for an animated file, of which there
+ * is the whole first frame only.
+ */
+bool mg_webp_decode_part(const void *data, size_t size, const int part[4], void *pixels, int width, int height, int stride);
 
 #ifdef __cplusplus
 }

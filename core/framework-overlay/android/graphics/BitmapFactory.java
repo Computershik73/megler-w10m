@@ -7,6 +7,7 @@
 // Discord -- decodes every still picture into a bitmap of its pool and throws an IllegalStateException when the bitmap that
 // comes back is another one: no avatar, photo or preview of theirs was ever shown (Facebook's log: "onProducerFinishWithFailure
 // ... stage: DecodeProducer ... java.lang.IllegalStateException"). And a JPEG asked for as RGB_565 is RGB_565, as on Android.
+// (mime, configOf and reusable are BitmapRegionDecoder's too.)
 package android.graphics;
 
 import java.io.InputStream;
@@ -27,7 +28,7 @@ public class BitmapFactory {
         public boolean mCancel;
         public void requestCancelDecode() { mCancel = true; }
     }
-    private static String mime(byte[] d, int o) {
+    static String mime(byte[] d, int o) {
         if (d.length - o > 4 && (d[o] & 255) == 0x89 && d[o + 1] == 'P') return "image/png";
         if (d.length - o > 3 && (d[o] & 255) == 0xFF && (d[o + 1] & 255) == 0xD8) return "image/jpeg";
         if (d.length - o > 12 && d[o] == 'R' && d[o + 8] == 'W') return "image/webp";
@@ -36,13 +37,13 @@ public class BitmapFactory {
     }
     /* The config a decoded picture has: ARGB_8888 (the pixels are kept so whatever the config), but RGB_565 for a JPEG -- which
        has no alpha -- when the app asks for that, as Android's decoder gives it (its bytes then count two a pixel). */
-    private static Bitmap.Config configOf(Options o, String mime) {
+    static Bitmap.Config configOf(Options o, String mime) {
         return o != null && o.inPreferredConfig == Bitmap.Config.RGB_565 && "image/jpeg".equals(mime) ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
     }
     /* The bitmap a decode goes into (Options.inBitmap), as Android takes it: a recycled one refused, an immutable one passed
        over (said once) for a new bitmap. */
     private static boolean sImmutableSaid;
-    private static Bitmap reusable(Options o) {
+    static Bitmap reusable(Options o) {
         Bitmap b = o != null ? o.inBitmap : null;
         if (b == null) return null;
         if (b.isRecycled()) throw new IllegalArgumentException("Cannot reuse a recycled Bitmap");

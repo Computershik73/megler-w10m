@@ -1469,6 +1469,14 @@ typedef struct megler_storage_host {
  *                  opaque (A = 255). Orientation in the file's metadata is
  *                  not applied. False: it could not be decoded, and the
  *                  memory may hold anything.
+ *   image_decode_part  optional: a part of the picture, as image_decode gives
+ *                  the whole. `part` is left, top, right, bottom in the
+ *                  picture's own pixels, inside it; width x height is the
+ *                  part's own size or smaller. It is for pictures too large
+ *                  to be decoded whole (android.graphics.BitmapRegionDecoder:
+ *                  a map, a comic's page, a photograph looked at closely), so
+ *                  hold the part in memory and never the picture. NULL, or
+ *                  false: the layer decodes the whole and cuts the part out.
  *   image_encode   the bitmap as an image file, handed to `write` in as many
  *                  pieces as is convenient (its second argument is `sink`,
  *                  passed through; false from it means stop and fail).
@@ -1622,6 +1630,8 @@ typedef struct megler_gfx_host {
      * that shell, and a plain colour's colour filter of one of them is done by the core either way.
      */
     int blend_max;
+    /* Optional: a part of an image file's picture (see IMAGE FILES above). */
+    bool (MEGLER_CB *image_decode_part)(void *user, const void *data, size_t size, const int *part, void *pixels, int width, int height, int stride);
 } megler_gfx_host;
 
 /*

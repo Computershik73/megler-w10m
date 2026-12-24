@@ -1727,6 +1727,123 @@ static void test_native_pictures(void)
     CHECK(thrown()[0] == 0);
 }
 
+/* A shell that reads a part of a picture by itself: what it was asked for, and whether it says it could. */
+static int g_part_asked[4], g_part_calls;
+static bool g_part_can;
+
+static MEGLER_CB bool pic_part(void *user, const void *data, size_t size, const int *part, void *pixels, int w, int h, int stride)
+{
+    int x, y;
+    (void)user;
+    (void)data;
+    (void)size;
+    g_part_calls++;
+    memcpy(g_part_asked, part, sizeof(g_part_asked));
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) mg_wr32((u8 *)pixels + (size_t)y * (size_t)stride + 4 * (size_t)x, 0xFF070707u);
+    return g_part_can;
+}
+
+/* BitmapRegionDecoder's native: the picture's l, t .. r, b as w x h pixels, at x, y of a bitmap of bw x bh. */
+static i64 part_of(mg_jobj *file, int size, int l, int t, int r, int b, int w, int h, int x, int y, int bw, int bh)
+{
+    const i32 part[10] = { l, t, r, b, w, h, x, y, bw, bh };
+    return call("bmDecodePart", 4, L(file), I(0), I(size), L(ints(part, 10))).j;
+}
+
+/*
+ * A part of a picture (BitmapRegionDecoder): asked of the shell where it can cut one out by itself; where it cannot, or says
+ * no, the picture decoded -- smaller by as much as the part is to be -- and the part cut out of that; and of a WebP by its own
+ * decoder, which begins a lossy one's part at an even pixel only.
+ */
+static void test_picture_parts(void)
+{
+    megler_gfx_host spy = *mg_gfx_standin();
+    mg_jobj *file = bytes("a photograph", 12), *wh = ints(NULL, 2);
+    i64 bm, whole;
+    int x, y, wrong;
+    say("  a part of a picture, for BitmapRegionDecoder");
+    spy.image_size = pic_size;
+    spy.image_decode = pic_decode;
+    spy.image_decode_part = pic_part;
+    mg_java_gfx_set_host(&spy);
+    g_part_calls = 0;
+    g_part_can = true;
+    bm = part_of(file, 12, 1, 0, 3, 2, 2, 2, 1, 1, 4, 3);
+    CHECK(bm != 0 && g_part_calls == 1 && g_part_asked[0] == 1 && g_part_asked[1] == 0 && g_part_asked[2] == 3 && g_part_asked[3] == 2);
+    CHECK_HEX(word(bm, 1, 1), 0xFF070707u);
+    CHECK_HEX(word(bm, 2, 2), 0xFF070707u);
+    CHECK_HEX(word(bm, 0, 1), 0);
+    CHECK_HEX(word(bm, 3, 1), 0);
+    CHECK_HEX(word(bm, 1, 0), 0);
+    call("bmFree", 1, J(bm));
+    /* The shell says no, and then has no such function: the whole, and the part of it. */
+    g_part_can = false;
+    for (x = 0; x < 2; x++) {
+        bm = part_of(file, 12, 1, 0, 3, 2, 2, 2, 0, 0, 2, 2);
+        CHECK(bm != 0 && g_part_calls == 2 && g_pic_w == 3 && g_pic_h == 2);
+        CHECK_HEX(word(bm, 0, 0), 0xFF282828u);
+        CHECK_HEX(word(bm, 1, 0), 0xFF505050u);
+        CHECK_HEX(word(bm, 1, 1), 0xFFB4B4B4u);
+        call("bmFree", 1, J(bm));
+        spy.image_decode_part = NULL;
+        mg_java_gfx_set_host(&spy);
+    }
+    /* At half the size the whole is decoded at half its size too. */
+    bm = part_of(file, 12, 1, 0, 3, 2, 1, 1, 0, 0, 1, 1);
+    CHECK(bm != 0 && g_pic_w == 2 && g_pic_h == 1);
+    CHECK_HEX(word(bm, 0, 0), 0xFF000000u);
+    call("bmFree", 1, J(bm));
+    /* Nothing that does not lie in the picture, or in the bitmap, and nothing made larger. */
+    CHECK(part_of(file, 12, -1, 0, 3, 2, 3, 2, 0, 0, 3, 2) == 0 && part_of(file, 12, 0, 0, 4, 2, 4, 2, 0, 0, 4, 2) == 0 && part_of(file, 12, 0, 0, 3, 3, 3, 3, 0, 0, 3, 3) == 0);
+    CHECK(part_of(file, 12, 2, 0, 2, 2, 1, 2, 0, 0, 1, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 0, 2, 0, 0, 2, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 3, 2, 0, 0, 3, 2) == 0);
+    CHECK(part_of(file, 12, 0, 0, 2, 2, 2, 2, 1, 0, 2, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 2, 2, -1, 0, 2, 2) == 0);
+    mg_java_gfx_set_host(mg_gfx_standin());
+    if (!mg_webp_available()) return;
+    /* Lossless, exactly: across the middle of the four quadrants of 16; and at half the size. */
+    file = bytes(k_webp_lossless, (int)sizeof(k_webp_lossless));
+    bm = part_of(file, (int)sizeof(k_webp_lossless), 11, 13, 30, 31, 19, 18, 0, 0, 19, 18);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 4, 2), 0xFFFF0000u);
+    CHECK_HEX(word(bm, 5, 2), 0x00000000u);
+    CHECK_HEX(word(bm, 4, 3), 0xFF0000FFu);
+    CHECK_HEX(word(bm, 5, 3), 0x80808080u);
+    call("bmFree", 1, J(bm));
+    bm = part_of(file, (int)sizeof(k_webp_lossless), 8, 8, 24, 24, 8, 8, 2, 1, 12, 10);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 1, 1), 0x00000000u);
+    CHECK_HEX(word(bm, 2, 1), 0xFFFF0000u);
+    CHECK_HEX(word(bm, 9, 1), 0x00000000u);
+    CHECK_HEX(word(bm, 2, 8), 0xFF0000FFu);
+    CHECK_HEX(word(bm, 9, 8), 0x80808080u);
+    call("bmFree", 1, J(bm));
+    /* Lossy, from an even pixel and from an odd one: what the whole has there. */
+    file = bytes(k_webp_lossy, (int)sizeof(k_webp_lossy));
+    whole = call("bmDecode", 6, L(file), I(0), I((int)sizeof(k_webp_lossy)), I(1), L(wh), Z(false)).j;
+    for (x = 6; x <= 7; x++) {
+        const int from = x;
+        bm = part_of(file, (int)sizeof(k_webp_lossy), from, from + 2, 28, 30, 28 - from, 28 - from, 0, 0, 28 - from, 28 - from);
+        CHECK(bm != 0);
+        wrong = 0;
+        for (y = 0; bm && y < 28 - from; y++) {
+            int i;
+            for (i = 0; i < 28 - from; i++) wrong += !near_word(word(bm, i, y), word(whole, i + from, y + from + 2), 6);
+        }
+        CHECK_INT(wrong, 0);
+        call("bmFree", 1, J(bm));
+    }
+    call("bmFree", 1, J(whole));
+    /* An animation's first frame, a square of 16 at (8, 8) of its canvas, is decoded whole for it. */
+    file = bytes(k_webp_anim_part, (int)sizeof(k_webp_anim_part));
+    bm = part_of(file, (int)sizeof(k_webp_anim_part), 4, 5, 20, 21, 16, 16, 0, 0, 16, 16);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 4, 3), 0xFFFF00FFu);
+    CHECK_HEX(word(bm, 3, 3), 0x00000000u);
+    CHECK_HEX(word(bm, 4, 2), 0x00000000u);
+    call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
 /* ---------------------------------------------------------------------- paths */
 
 static void test_paths(void)
@@ -3048,12 +3165,13 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 89);
+    CHECK_INT(n, 90);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
     test_webp();
     test_native_pictures();
+    test_picture_parts();
     test_canvas();
     test_canvas_raster();
     test_drawing();

@@ -8856,6 +8856,94 @@ bool imageDecode(void*, const void* data, size_t size, void* pixels, int width, 
     return ok;
 }
 
+/// Rows of pixels, premultiplied, made fewer: every pixel of the result is the mean of those it covers.
+void averageRows(const uint32_t* in, int inWidth, int inRows, uint32_t* out, int outWidth) {
+    int from = 0;
+    for (int x = 0; x < outWidth; x++) {
+        const int to = int(int64_t(x + 1) * inWidth / outWidth);
+        uint64_t sum[4] = {};
+        for (int y = 0; y < inRows; y++) {
+            const uint32_t* row = in + size_t(y) * size_t(inWidth);
+            uint32_t b = 0, g = 0, r = 0, a = 0;
+            for (int i = from; i < to; i++) {
+                const uint32_t c = row[i];
+                b += c & 255;
+                g += (c >> 8) & 255;
+                r += (c >> 16) & 255;
+                a += c >> 24;
+            }
+            sum[0] += b;
+            sum[1] += g;
+            sum[2] += r;
+            sum[3] += a;
+        }
+        const uint64_t n = uint64_t(to - from) * uint64_t(inRows);
+        out[x] = uint32_t((sum[0] + n / 2) / n) | uint32_t((sum[1] + n / 2) / n) << 8 | uint32_t((sum[2] + n / 2) / n) << 16 | uint32_t((sum[3] + n / 2) / n) << 24;
+        from = to;
+    }
+}
+
+/// A part of the picture (left, top, right, bottom in its own pixels), as large as it is there or smaller. The picture itself
+/// is never held: its decoder hands over the rows asked for, from the top of the file on.
+bool imageDecodePart(void*, const void* data, size_t size, const int* part, void* pixels, int width, int height, int stride) {
+    bool ok = false;
+    guarded("image_decode_part", [&] {
+        if (!started() || !part || !pixels || width <= 0 || height <= 0 || stride < width * 4) return;
+        IWICImagingFactory* factory = wic();
+        Ref<IWICBitmapFrameDecode> frame;
+        bool jpeg = false;
+        UINT w = 0, h = 0;
+        if (!factory || !openImage(data, size, frame, &jpeg) || FAILED(frame->GetSize(&w, &h)) || !w || !h || w > 0x7fffffffu || h > 0x7fffffffu) return;
+        if (part[0] < 0 || part[1] < 0 || part[2] > int(w) || part[3] > int(h) || part[2] - part[0] < width || part[3] - part[1] < height) return;
+        const int partWidth = part[2] - part[0], partHeight = part[3] - part[1];
+        const bool scaled = partWidth != width || partHeight != height;
+        Ref<IWICBitmapSource> from(frame);
+        WICRect rect = { part[0], part[1], partWidth, partHeight };
+        HRESULT hr;
+        if (scaled && jpeg) {
+            // A JPEG has no alpha, and its decoder can hand it over smaller by itself: the picture smaller by as much as the
+            // part is to be, and the part of that.
+            const int wide = std::max(width, int((int64_t(w) * width + partWidth / 2) / partWidth));
+            const int high = std::max(height, int((int64_t(h) * height + partHeight / 2) / partHeight));
+            Ref<IWICBitmapScaler> scaler;
+            hr = factory->CreateBitmapScaler(scaler.put());
+            if (SUCCEEDED(hr)) hr = scaler->Initialize(frame.get(), UINT(wide), UINT(high), WICBitmapInterpolationModeFant);
+            if (FAILED(hr)) return;
+            from = Ref<IWICBitmapSource>(scaler);
+            rect = { std::min(int(int64_t(part[0]) * wide / int64_t(w)), wide - width), std::min(int(int64_t(part[1]) * high / int64_t(h)), high - height), width, height };
+        }
+        Ref<IWICFormatConverter> converter;
+        hr = factory->CreateFormatConverter(converter.put());
+        if (SUCCEEDED(hr)) hr = converter->Initialize(from.get(), wic32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        if (FAILED(hr)) return;
+        if (!scaled || jpeg) {
+            if (FAILED(converter->CopyPixels(&rect, UINT(stride), UINT(stride) * UINT(height - 1) + UINT(width) * 4, static_cast<BYTE*>(pixels)))) return;
+            premultiplyRows(static_cast<uint8_t*>(pixels), width, height, stride);
+            ok = true;
+            return;
+        }
+        // Smaller and perhaps with alpha: some rows of the part at a time, premultiplied and then averaged, so that the colour of
+        // pixels that do not show does not come into those that do.
+        const auto rowOf = [&](int y) { return int(int64_t(y) * partHeight / height); };
+        const int most = std::max(partHeight / height + 1, std::min(partHeight, 64));
+        if (uint64_t(partWidth) * uint64_t(most) > (uint64_t(1) << 28)) return;
+        std::vector<uint32_t> rows(size_t(partWidth) * size_t(most));
+        for (int y = 0; y < height;) {
+            const int first = rowOf(y);
+            int end = y + 1;
+            while (end < height && rowOf(end + 1) - first <= most) end++;
+            const WICRect some = { part[0], part[1] + first, partWidth, rowOf(end) - first };
+            if (FAILED(converter->CopyPixels(&some, UINT(partWidth) * 4, UINT(partWidth) * 4 * UINT(some.Height), reinterpret_cast<BYTE*>(rows.data())))) return;
+            premultiplyRows(reinterpret_cast<uint8_t*>(rows.data()), partWidth, some.Height, partWidth * 4);
+            for (; y < end; y++)
+                averageRows(rows.data() + size_t(rowOf(y) - first) * size_t(partWidth), partWidth, rowOf(y + 1) - rowOf(y),
+                            reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(pixels) + size_t(y) * size_t(stride)), width);
+        }
+        ok = true;
+    });
+    return ok;
+}
+
 bool imageEncode(void*, const void* pixels, int width, int height, int stride, int format, int quality, megler_gfx_write write, void* sink) {
     bool ok = false;
     guarded("image_encode", [&] {
@@ -9905,6 +9993,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.shader_free = &shaderFree;
     host.image_size = &imageSize;
     host.image_decode = &imageDecode;
+    host.image_decode_part = &imageDecodePart;
     host.image_encode = &imageEncode;
     host.bitmap_gone = &bitmapGone;
     host.present = &present;

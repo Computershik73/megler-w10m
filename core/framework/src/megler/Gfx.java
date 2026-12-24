@@ -16,6 +16,8 @@ public final class Gfx {
     public static native void bmOpaque(long bm);
     public static native long bmAddress(long bm);
     public static native long bmDecode(byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly);
+    /** A part of a picture: left, top, right, bottom in it; the size it is made; where in the bitmap it goes; the bitmap's size. */
+    public static native long bmDecodePart(byte[] data, int offset, int length, int[] part);
     public static native byte[] bmCompress(long bm, int format, int quality);
     public static native long bmCopy(long bm, int x, int y, int w, int h, float[] matrix, boolean filter);
 

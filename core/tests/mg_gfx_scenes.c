@@ -2672,6 +2672,86 @@ static void check_images(void)
     }
 }
 
+/* A part of a picture from the host, against the same pixels of the picture decoded whole; made smaller, against their means. How many pixels are further off than `slack`. */
+static int part_wrong(const void *data, size_t size, const pic *whole, int l, int t, int r, int b, int sample, int slack)
+{
+    const int part[4] = { l, t, r, b }, w = (r - l) / sample > 0 ? (r - l) / sample : 1, h = (b - t) / sample > 0 ? (b - t) / sample : 1;
+    pic p;
+    int x, y, i, wrong = 0;
+    pic_make(&p, H, w, h);
+    if (!H->image_decode_part(H->user, data, size, part, p.px, w, h, w * 4)) wrong = w * h;
+    wrote(&p);
+    for (y = 0; !wrong && y < h; y++) {
+        const int y0 = t + (int)((i64)y * (b - t) / h), y1 = t + (int)((i64)(y + 1) * (b - t) / h);
+        for (x = 0; x < w; x++) {
+            const int x0 = l + (int)((i64)x * (r - l) / w), x1 = l + (int)((i64)(x + 1) * (r - l) / w);
+            const u32 n = (u32)(x1 - x0) * (u32)(y1 - y0);
+            u32 sum[4] = { 0, 0, 0, 0 }, mean = 0;
+            int at_x, at_y;
+            for (at_y = y0; at_y < y1; at_y++)
+                for (at_x = x0; at_x < x1; at_x++)
+                    for (i = 0; i < 4; i++) sum[i] += (at(whole, at_x, at_y) >> (8 * i)) & 255;
+            for (i = 0; i < 4; i++) mean |= (sum[i] + n / 2) / n << (8 * i);
+            wrong += apart(at(&p, x, y), mean) > slack;
+        }
+    }
+    pic_done(&p);
+    return wrong;
+}
+
+static void check_image_parts(void)
+{
+    static const int k_parts[][4] = { { 0, 0, 301, 203 }, { 17, 9, 211, 190 }, { 300, 202, 301, 203 }, { 0, 100, 301, 101 }, { 64, 128, 128, 192 } };
+    pic p, back;
+    bytes file;
+    int i, sample, w = 0, h = 0;
+    if (!H->image_decode_part) {
+        say("  (the host decodes no part of a picture by itself: the core cuts it out of the whole)");
+        return;
+    }
+    say("  a part of an image file, as large as it is there and smaller");
+    /* A PNG with every kind of pixel in it: exactly those of the part, and their means. */
+    pic_make(&p, H, 301, 203);
+    for (i = 0; i < p.w * p.h; i++) {
+        const u32 c = (u32)i * 2654435761u, a = i % 5 == 0 ? 255 : i % 11 == 0 ? 0 : (u32)(i * 7) % 256;
+        p.px[i] = premultiplied(a << 24 | (c & 0xFFFFFF));
+    }
+    wrote(&p);
+    memset(&file, 0, sizeof(file));
+    CHECK(S->image_encode(S->user, p.px, p.w, p.h, p.w * 4, MEGLER_GFX_PNG, 100, bytes_write, &file));
+    CHECK(decode(file.data, file.size, 1, &back));
+    if (back.px) {
+        for (i = 0; i < (int)MG_COUNT(k_parts); i++)
+            for (sample = 1; sample <= 32; sample += sample < 4 ? 1 : sample)
+                CHECK_NEAR(part_wrong(file.data, file.size, &back, k_parts[i][0], k_parts[i][1], k_parts[i][2], k_parts[i][3], sample, 0), 0, 0);
+        pic_done(&back);
+    }
+    {
+        static const int k_no[][4] = { { -1, 0, 10, 10 }, { 0, 0, 302, 10 }, { 0, 0, 10, 204 }, { 0, 0, 9, 10 } };
+        u32 out[100];
+        for (i = 0; i < (int)MG_COUNT(k_no); i++) CHECK(!H->image_decode_part(H->user, file.data, file.size, k_no[i], out, 10, 10, 40));
+        CHECK(!H->image_decode_part(H->user, "this is not a picture at all, however long it is", 48, k_parts[4], out, 10, 10, 40));
+    }
+    free(file.data);
+    pic_done(&p);
+    /* A JPEG: the part's own pixels are the whole's; smaller, its decoder's reduction is another than the mean, and near it. */
+    CHECK(decode(t_jpeg_good.data, t_jpeg_good.size, 1, &back));
+    if (back.px) {
+        CHECK_NEAR(part_wrong(t_jpeg_good.data, t_jpeg_good.size, &back, 5, 11, 50, 64, 1, 0), 0, 0);
+        CHECK_NEAR(part_wrong(t_jpeg_good.data, t_jpeg_good.size, &back, 8, 16, 56, 64, 2, 40), 0, 0);
+        CHECK_NEAR(part_wrong(t_jpeg_good.data, t_jpeg_good.size, &back, 8, 16, 56, 64, 4, 40), 0, 0);
+        pic_done(&back);
+    }
+    if (t_jpeg_file && H->image_size(H->user, t_jpeg_file, t_jpeg_file_size, &w, &h) && w >= 1024 && h >= 1024 && decode(t_jpeg_file, t_jpeg_file_size, 1, &back)) {
+        const int l = w - 700, t = h - 600;
+        const u64 began = mg_time_monotonic_ns();
+        CHECK_NEAR(part_wrong(t_jpeg_file, t_jpeg_file_size, &back, l, t, l + 512, t + 512, 1, 0), 0, 0);
+        say("    %s, %d x %d: 512 x 512 of it near its end in %u ms", t_jpeg_name, w, h, (unsigned)((mg_time_monotonic_ns() - began) / 1000000));
+        CHECK_NEAR(part_wrong(t_jpeg_file, t_jpeg_file_size, &back, l & ~7, t & ~7, (l & ~7) + 512, (t & ~7) + 512, 8, 60), 0, 0);
+        pic_done(&back);
+    }
+}
+
 /* ----------------------------------------------------- shadows and colour filters */
 
 static void scene_shadows_filters(pic *p)
@@ -3407,6 +3487,7 @@ int mg_gfx_scenes_run(const mg_gfx_scenes_config *config, mg_test_sink sink, voi
     images_make();
     alone("23-images", scene_images, NULL, 480, 360);
     check_images();
+    check_image_parts();
     alone("24-shadows-filters", scene_shadows_filters, check_shadows, 480, 360);
     alone("25-layer-blur", scene_layer_blur, check_layer_blur, 480, 240);
     alone("26-clips-round", scene_clips_round, check_clips_round, 480, 240);

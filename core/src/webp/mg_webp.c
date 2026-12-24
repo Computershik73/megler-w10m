@@ -18,18 +18,30 @@ bool mg_webp_size(const void *data, size_t size, int *width, int *height)
     return mg_webp_is(data, size) && WebPGetInfo((const uint8_t *)data, size, width, height) && *width > 0 && *height > 0;
 }
 
-/* One still picture, straight into the caller's memory, scaled by the decoder when the size asked for is not its own. */
-static bool decode_still(const u8 *data, size_t size, void *pixels, int width, int height, int stride)
+/* One still picture, or a part of it (NULL: all), straight into the caller's memory, scaled by the decoder when the size asked for is not its own. */
+static bool decode_still(const u8 *data, size_t size, const int *part, void *pixels, int width, int height, int stride)
 {
     WebPDecoderConfig config;
+    int w, h;
     bool ok;
     if (!WebPInitDecoderConfig(&config) || WebPGetFeatures(data, size, &config.input) != VP8_STATUS_OK) return false;
+    w = config.input.width;
+    h = config.input.height;
+    if (part) {
+        w = part[2] - part[0];
+        h = part[3] - part[1];
+        config.options.use_cropping = 1;
+        config.options.crop_left = part[0];
+        config.options.crop_top = part[1];
+        config.options.crop_width = w;
+        config.options.crop_height = h;
+    }
     config.output.colorspace = MODE_bgrA;          /* B, G, R, A in memory, premultiplied */
     config.output.is_external_memory = 1;
     config.output.u.RGBA.rgba = (uint8_t *)pixels;
     config.output.u.RGBA.stride = stride;
     config.output.u.RGBA.size = (size_t)stride * (size_t)height;
-    if (width != config.input.width || height != config.input.height) {
+    if (width != w || height != h) {
         config.options.use_scaling = 1;
         config.options.scaled_width = width;
         config.options.scaled_height = height;
@@ -91,7 +103,7 @@ static bool decode_first_frame(const u8 *data, size_t size, void *pixels, int wi
             memcpy(p, chunks, chunks_size);
             if (fx == 0 && fy == 0 && fw == canvas_w && fh == canvas_h) {
                 /* The usual case: the first frame is the whole canvas. */
-                ok = decode_still(file, total, pixels, width, height, stride);
+                ok = decode_still(file, total, NULL, pixels, width, height, stride);
                 free(file);
                 return ok;
             }
@@ -101,7 +113,7 @@ static bool decode_first_frame(const u8 *data, size_t size, void *pixels, int wi
             }
             /* A frame smaller than the canvas: decoded at its own size, then the canvas is sampled down to what was asked for. */
             frame = (u8 *)mg_alloc((size_t)fw * 4 * (size_t)fh);
-            ok = decode_still(file, total, frame, fw, fh, fw * 4);
+            ok = decode_still(file, total, NULL, frame, fw, fh, fw * 4);
             free(file);
             for (y = 0; ok && y < height; y++) {
                 u8 *row = (u8 *)pixels + (size_t)y * (size_t)stride;
@@ -127,7 +139,32 @@ bool mg_webp_decode(const void *data, size_t size, void *pixels, int width, int 
     if (!mg_webp_is(data, size) || !pixels || width <= 0 || height <= 0 || stride < width * 4) return false;
     if (WebPGetFeatures(bytes, size, &features) != VP8_STATUS_OK) return false;
     if (features.has_animation) return decode_first_frame(bytes, size, pixels, width, height, stride, features.width, features.height);
-    return decode_still(bytes, size, pixels, width, height, stride);
+    return decode_still(bytes, size, NULL, pixels, width, height, stride);
+}
+
+bool mg_webp_decode_part(const void *data, size_t size, const int part[4], void *pixels, int width, int height, int stride)
+{
+    WebPBitstreamFeatures features;
+    const u8 *bytes = (const u8 *)data;
+    if (!mg_webp_is(data, size) || !pixels || width <= 0 || height <= 0 || stride < width * 4) return false;
+    if (WebPGetFeatures(bytes, size, &features) != VP8_STATUS_OK || features.has_animation) return false;
+    if (part[0] < 0 || part[1] < 0 || part[0] >= part[2] || part[1] >= part[3] || part[2] > features.width || part[3] > features.height) return false;
+    if (((part[0] | part[1]) & 1) && features.format != 2 && width == part[2] - part[0] && height == part[3] - part[1]) {
+        /*
+         * A lossy picture keeps its colours for two columns and two rows at a time, and libwebp begins a part of one at an even
+         * column and row, whatever it is asked: from there, and what is before the part left out. (Scaled, half a pixel of
+         * the result at most is no matter.)
+         */
+        const int even[4] = { part[0] & ~1, part[1] & ~1, part[2], part[3] }, w = even[2] - even[0], h = even[3] - even[1];
+        u8 *more = (u8 *)malloc((size_t)w * 4 * (size_t)h);
+        bool ok = more && decode_still(bytes, size, even, more, w, h, w * 4);
+        int y;
+        for (y = 0; ok && y < height; y++)
+            memcpy((u8 *)pixels + (size_t)y * (size_t)stride, more + ((size_t)(y + part[1] - even[1]) * (size_t)w + (size_t)(part[0] - even[0])) * 4, (size_t)width * 4);
+        free(more);
+        return ok;
+    }
+    return decode_still(bytes, size, part, pixels, width, height, stride);
 }
 
 #else
@@ -143,6 +180,12 @@ bool mg_webp_size(const void *data, size_t size, int *width, int *height)
 bool mg_webp_decode(const void *data, size_t size, void *pixels, int width, int height, int stride)
 {
     (void)data; (void)size; (void)pixels; (void)width; (void)height; (void)stride;
+    return false;
+}
+
+bool mg_webp_decode_part(const void *data, size_t size, const int part[4], void *pixels, int width, int height, int stride)
+{
+    (void)data; (void)size; (void)part; (void)pixels; (void)width; (void)height; (void)stride;
     return false;
 }
 

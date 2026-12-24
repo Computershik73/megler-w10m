@@ -2308,6 +2308,40 @@ bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void
     return decoded;
 }
 
+/* The whole picture, made smaller by as much as the part is to be, and the part cut out of it. */
+static bool picture_cut(int decoder, const void *data, size_t size, int w, int h, const int part[4], void *pixels, int width, int height, int stride)
+{
+    const i64 pw = part[2] - part[0], ph = part[3] - part[1];
+    i64 sw = ((i64)w * width + pw / 2) / pw, sh = ((i64)h * height + ph / 2) / ph, x, y;
+    u8 *whole = NULL;
+    bool decoded;
+    int r;
+    if (sw < width) sw = width;
+    if (sh < height) sh = height;
+    if (sw * sh <= ((i64)1 << 28)) whole = (u8 *)mg_big_alloc((size_t)sw * (size_t)sh * 4, "a picture decoded whole for a part of it");
+    if (!whole) {
+        mg_warn("gfx: a picture of %dx%d finds no room at %lldx%lld to have a part of it cut out", w, h, (long long)sw, (long long)sh);
+        return false;
+    }
+    decoded = mg_java_gfx_picture_decode(decoder, data, size, whole, (int)sw, (int)sh, (int)sw * 4);
+    x = (i64)part[0] * sw / w;
+    y = (i64)part[1] * sh / h;
+    if (x > sw - width) x = sw - width;
+    if (y > sh - height) y = sh - height;
+    for (r = 0; decoded && r < height; r++)
+        memcpy((u8 *)pixels + (size_t)r * (size_t)stride, whole + ((size_t)(y + r) * (size_t)sw + (size_t)x) * 4, (size_t)width * 4);
+    mg_big_free(whole);
+    return decoded;
+}
+
+bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w, int h, const int part[4], void *pixels, int width, int height, int stride)
+{
+    bool decoded = false;
+    if (decoder == PICTURE_WEBP) decoded = mg_webp_decode_part(data, size, part, pixels, width, height, stride);
+    else if (decoder == PICTURE_SHELL && G.image_decode_part) GFX(decoded = G.image_decode_part(G.user, data, size, part, pixels, width, height, stride));
+    return decoded || picture_cut(decoder, data, size, w, h, part, pixels, width, height, stride);
+}
+
 /*
  * (byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly) -> long
  *
@@ -2348,6 +2382,38 @@ N(G_bmDecode)
     if (wh) {
         wh[0] = w;
         wh[1] = h;
+    }
+    c->ret.j = handle(b);
+}
+
+/*
+ * (byte[] data, int offset, int length, int[] part) -> long
+ *
+ * A part of an image file in a new bitmap (BitmapRegionDecoder). `part` is ten numbers: the picture's own pixels, left, top,
+ * right and bottom, inside it; the width and height they are made, their own or smaller; where in the bitmap they go; and
+ * the bitmap's size. What they do not cover of the bitmap stays empty. 0 when it cannot be read.
+ */
+N(G_bmDecodePart)
+{
+    const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const i32 *p = (const i32 *)elements(c->args[3].l, 'I', 10);
+    i64 len = length_of(c->args[0].l), off = c->args[1].i, n = c->args[2].i;
+    int w = 0, h = 0, by, part[4];
+    i32 width, height, x, y;
+    gbitmap *b;
+    if (!data || !p || off < 0 || n <= 0 || off + n > len) return;
+    part[0] = p[0], part[1] = p[1], part[2] = p[2], part[3] = p[3];
+    width = p[4], height = p[5], x = p[6], y = p[7];
+    data += (size_t)off;
+    by = mg_java_gfx_picture(data, (size_t)n, &w, &h);
+    if (!by || part[0] < 0 || part[1] < 0 || part[0] >= part[2] || part[1] >= part[3] || part[2] > w || part[3] > h) return;
+    if (width < 1 || height < 1 || width > part[2] - part[0] || height > part[3] - part[1]) return;
+    if (x < 0 || y < 0 || (i64)x + width > p[8] || (i64)y + height > p[9]) return;
+    b = bm_new(p[8], p[9]);
+    if (!b) return;
+    if (!mg_java_gfx_picture_part(by, data, (size_t)n, w, h, part, b->px + (size_t)y * (size_t)b->stride + (size_t)x * 4, width, height, b->stride)) {
+        bm_free(b);
+        return;
     }
     c->ret.j = handle(b);
 }
@@ -5905,6 +5971,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmOpaque", "(J)V", G_bmOpaque },
     { "megler/Gfx", "bmAddress", "(J)J", G_bmAddress },
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
+    { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
     { "megler/Gfx", "bmCompress", "(JII)[B", G_bmCompress },
     { "megler/Gfx", "bmCopy", "(JIIII[FZ)J", G_bmCopy },
     { "megler/Gfx", "cvNew", "(J)J", G_cvNew },

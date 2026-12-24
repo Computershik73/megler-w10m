@@ -265,6 +265,12 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
         return this->host.image_decode(this->host.user, input(a[1], a[2]), a[2],
             output(a[3], pixelsBytes(width, height, stride)), width, height, stride);
     });
+    GFX(image_decode_part, [this](const auto& a, const auto&) {
+        const int width = integer(a[5]), height = integer(a[6]), stride = integer(a[7]);
+        return this->host.image_decode_part(this->host.user, input(a[1], a[2]), a[2],
+            static_cast<const int*>(input(a[3], 4 * sizeof(int))),
+            output(a[4], pixelsBytes(width, height, stride)), width, height, stride);
+    });
     GFX(present, [this, can_present](const auto& a, const auto&) {
         if (!can_present()) return false;
         return this->host.present(this->host.user, lookup(canvases, a[1]), integer(a[2]), integer(a[3]),

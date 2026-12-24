@@ -6967,6 +6967,33 @@ kept, Messenger's copy through the getters), `notification-channel-copy`
 and `notification-channels-kept`: what the first run made, the second finds,
 a silent channel's sound and attributes still null, a deleted one deleted.
 
+### Pictures decoded piece by piece
+
+`BitmapRegionDecoder` is how an app shows a picture too large to be held whole:
+a map, a comic's long page, a photograph looked at closely. The views that
+zoom (SubsamplingScaleImageView, the galleries') ask for the piece in sight, at
+the size it is seen in. It keeps the file's bytes and has each piece made by
+`megler.Gfx.bmDecodePart`, whose pixels are the bitmap's from the start:
+
+- the shell's `image_decode_part` (`megler_gfx_host`, optional). On Windows,
+  WIC hands over just the rows asked for. A JPEG made smaller is made so by its
+  own decoder; anything else, which may have alpha, is read 64 rows or so at a
+  time, premultiplied, and averaged;
+- a WebP's by libwebp's own cropping (`mg_webp_decode_part`). It begins a
+  lossy picture's piece at an even column and row whatever it is asked, so an
+  odd one is decoded a pixel wider and cut;
+- where neither can (a shell without the function, an animated WebP's first
+  frame), the picture is decoded whole, smaller by as much as the piece is to
+  be, and the piece cut out of it.
+
+As on Android: PNG, JPEG, WebP and HEIF only, an `IOException` for the rest;
+the bitmap is as large as the rectangle, empty where that reaches out of the
+picture; `inBitmap` takes the piece's size, and one too small for it keeps its
+own and takes what fits; the descriptor given stays where it stands. Tested by
+the data app's `picture-regions`, the drawing natives' tests and, on Windows,
+the scenes' (`check_image_parts`: every pixel against the picture decoded
+whole, or against the mean of those it covers).
+
 ### WebP pictures
 
 An app's pictures are WebP as often as PNG (Android's build tools convert

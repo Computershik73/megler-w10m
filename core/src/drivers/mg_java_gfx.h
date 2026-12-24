@@ -83,6 +83,12 @@ void mg_java_gfx_swap(void *dst, const void *src, size_t pixels);
 int mg_java_gfx_picture(const void *data, size_t size, int *width, int *height);
 bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void *pixels, int width, int height, int stride);
 /*
+ * A part of a picture of w x h that `decoder` reads: its own pixels part[0], part[1] .. part[2], part[3] (left, top, right,
+ * bottom, inside it) into width x height pixels, as many or fewer. The picture is decoded whole for it only where its
+ * decoder reads no parts.
+ */
+bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w, int h, const int part[4], void *pixels, int width, int height, int stride);
+/*
  * The next R, G, B, A the calling thread hands to a bitmap (Gfx.bmRaw), and no other, has no alpha of its own (a buffer of
  * format RGBX_8888), and 255 is meant. One pass over the picture then does what took one here and two there. False: none has.
  */
