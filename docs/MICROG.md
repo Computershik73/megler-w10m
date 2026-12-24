@@ -101,7 +101,16 @@ What there is now:
   the app). Their manifest is still read in the app, to tell what is theirs; none of their code runs there. The test apps
   `gmsstand` (a stand-in of their package) and `gmsuser` (`tools/gms-process-apps.sh`), and Google's own with `gmsclient`
   (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
-  memory against the shell's limit.
+  memory against the shell's limit;
+- which of the two ways an app goes is settled once, before its first ask of them (`MicroG.remote`). Their own process writes
+  at each of its starts what it takes (`/data/megler-services/ipc/com.google.android.gms.host`: the version of the channels'
+  files and the level of the messages, `Ipc.hostStarted`). Where it has not -- its package is of an older Megler's, or has not
+  run since it was installed or updated -- they run in the app as without the flag, and half a minute later the app asks
+  their process for a channel once, for the apps that start after it (`Ipc.askLater`, at most hourly);
+- their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
+  told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
+  calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows
+  may have ended it, or its package may be being updated. `tools/gms-process-apps.sh none` and `gone` run both.
 
 Not yet: their activities in their own package (they run in the app as before), and a client's process ended and started
 again while their process keeps its state for it. Without the flag they are hosted in each app's process as below.

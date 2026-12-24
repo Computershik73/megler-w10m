@@ -450,10 +450,7 @@ public final class MicroG {
             // (Their own process runs them, gms-process: here their manifest alone is read, to tell what is theirs.)
             android.util.Log.i("MicroG", "Google Play services run in a process of their own (the flag gms-process): " + Native.packageName()
                 + " reaches them over a channel (megler.Ipc)");
-        } else if (!microg()) {
-            a.processName = Processes.own();
-            android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + a.processName + ", as its main one");
-        }
+        } else runsHere();
         context = new PackageContext(resources);
         android.util.Log.i("MicroG", "GmsCore " + info.versionName + ": " + services.size() + " services, " + receivers.size() + " receivers, " + providers.size() + " providers");
     }
@@ -625,7 +622,10 @@ public final class MicroG {
         final MicroG g = get();
         final Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return null;
-        if (remote()) return Ipc.bindNow(GooglePackages.GMS, theirs(intent), timeoutMs);
+        if (remote()) {
+            IBinder there = Ipc.bindNow(GooglePackages.GMS, theirs(intent), timeoutMs);
+            if (there != null || remote()) return there;
+        }
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
             Running r = g.create(e);
@@ -1075,7 +1075,44 @@ public final class MicroG {
      * still read here, to tell what is theirs -- not their code.
      */
     static boolean remote() {
-        return Native.flag("gms-process") && !GooglePackages.GMS.equals(Native.packageName()) && installed();
+        Boolean settled = sRemote;
+        return settled != null ? settled : settleRemote();
+    }
+    /*
+     * Settled at the first ask and once for the process -- some of their services here and some there would be two of them for one
+     * app: there, where their package's process has said that it takes channels (Ipc.hostLevel); else here, and that process is
+     * asked later, for the apps that start after this one.
+     */
+    private static volatile Boolean sRemote;
+    private static synchronized boolean settleRemote() {
+        if (sRemote != null) return sRemote;
+        if (!Native.flag("gms-process") || GooglePackages.GMS.equals(Native.packageName())) return sRemote = false;
+        if (!installed()) return false;     // (they may be installed while this app runs)
+        int level = Ipc.hostLevel(GooglePackages.GMS);
+        if (level == 0) {
+            android.util.Log.i("MicroG", "Google Play services run in this app's process: that of their own has not said that it takes channels"
+                + " (its package is of an older Megler's, or has not run since it was installed)");
+            Ipc.askLater(GooglePackages.GMS);
+        }
+        return sRemote = level > 0;
+    }
+    /**
+     * Their own process was asked for and did not come: they run in this app's from here on, as without the flag, and what waited
+     * for that process is asked here (Ipc.hostedHere). What it said of itself is taken back, and it is asked again later.
+     */
+    static void hostHere() {
+        synchronized (MicroG.class) {
+            if (sRemote == null || !sRemote) return;
+            sRemote = false;
+            if (instance != null) instance.runsHere();
+        }
+        android.util.Log.w("MicroG", "Google Play services' own process is not to be had: they run in this app's process from here on");
+        Ipc.hostGone(GooglePackages.GMS);
+    }
+    private void runsHere() {
+        if (microg()) return;
+        info.applicationInfo.processName = Processes.own();
+        android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + info.applicationInfo.processName + ", as its main one");
     }
     private static Intent theirs(Intent i) {
         Intent copy = new Intent(i);

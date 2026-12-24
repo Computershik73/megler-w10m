@@ -1871,7 +1871,9 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
  * megler_system_host.background_app: the Play Store started out of sight for the licensing client (megler.PlayLicensing) or
  * Play Feature Delivery's (megler.PlaySplits), heard as "background=<package>/<request>;" and its end as
  * "background-end=<package>/<request>;"; the start open, but refused in the licensing client's run `refused` (Windows could
- * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it.
+ * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it. An app
+ * run by --java app with MG_JAVA_BACKGROUND=refused is told that whatever it started did not take its request
+ * (tools/gms-process-apps.sh gone).
  */
 static u64 g_background_at;
 static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
@@ -1883,6 +1885,7 @@ static MEGLER_CB int system_background(void *user, const char *package, const ch
            OpenAsync says that waited for a process it could not start -- here 20 s after the start.) */
         if (g_play_client && (g_play_phase == 1 || g_play_phase == 4))
             return mg_time_monotonic_ns() - g_background_at < 20000000000ull ? MEGLER_BACKGROUND_OPENING : MEGLER_BACKGROUND_FAILED;
+        if (getenv("MG_JAVA_BACKGROUND") && !strcmp(getenv("MG_JAVA_BACKGROUND"), "refused")) return MEGLER_BACKGROUND_FAILED;
         return MEGLER_BACKGROUND_OPEN;
     }
     if (what == MEGLER_BACKGROUND_START) g_background_at = mg_time_monotonic_ns();

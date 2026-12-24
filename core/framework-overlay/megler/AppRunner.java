@@ -276,7 +276,9 @@ public final class AppRunner {
         String request = again != null ? null : Native.requestedActivity();
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
-        // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.)
+        // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.
+        // Their own process says first that it takes such channels.)
+        Ipc.hostStarted();
         if (request != null && request.startsWith(BACKGROUND + Ipc.MARKER)) Ipc.requested(request.substring(BACKGROUND.length()));
         // (and channels made for this process that no shell asks it to take up: the tests' two processes)
         Ipc.scanIfAsked();

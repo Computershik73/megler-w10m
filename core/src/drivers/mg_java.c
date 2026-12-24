@@ -1811,6 +1811,7 @@ static void ipc_open(mg_jcall *c, bool server)
     free(host);
     c->ret.j = (i64)(intptr_t)ipc;
 }
+N(Native_ipcVersion) { c->ret.i = (i32)mg_ipc_version(); }
 N(Native_ipcCreate) { ipc_open(c, false); }
 N(Native_ipcAttach) { ipc_open(c, true); }
 N(Native_ipcReady) { c->ret.z = c->args[0].j && mg_ipc_ready(ipc_of(c->args[0]), (u32)c->args[1].i); }
@@ -2478,6 +2479,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
+    { "megler/Native", "ipcVersion", NULL, Native_ipcVersion },
     { "megler/Native", "ipcCreate", NULL, Native_ipcCreate },
     { "megler/Native", "ipcAttach", NULL, Native_ipcAttach },
     { "megler/Native", "ipcReady", NULL, Native_ipcReady },

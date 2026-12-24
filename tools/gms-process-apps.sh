@@ -9,11 +9,16 @@
 #                                                      as the app starts)
 #   tools/gms-process-apps.sh late [art]               the same with their process 15 s late: the main-thread query not
 #                                                      waited for longer than 5 s, the rest answered once it is there
+#   tools/gms-process-apps.sh none [art]               their process has not said that it takes channels (its package is of an
+#                                                      older Megler's, or has not run yet): they run in the client from its
+#                                                      start, and their process, asked half a minute later, says so
+#   tools/gms-process-apps.sh gone [art]               it has said so, and is not to be had: they run in the client, which
+#                                                      answers there what had waited for their process
 #   tools/gms-process-apps.sh real <GmsCore.apk> [art] Google's own Play services, and gmsclient (their advertising ID),
 #                                                      with how many threads the client has (a census), against the same run
 #                                                      with them hosted in it
 #   MEGLER_WSL_BUILD    where tools/build-tests.sh built (~/megler-build)
-# In both, the client's log must not say "I/MicroG: bound" (a service of theirs made in the client) or carry their
+# But for "none" and "gone", the client's log must not say "I/MicroG: bound" (a service of theirs made in the client) or carry their
 # stand-in's own lines: none of their code ran there.
 set -uo pipefail
 if [ -z "${WSL_DISTRO_NAME:-}" ]; then
@@ -22,11 +27,11 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   WB="${MEGLER_WSL_BUILD:-~/megler-build}"
   MODE="${1:-}"; GMS=""; ART=""
   if [ "$MODE" = real ]; then GMS="$(w "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")"; ART="${3:-}"
-  elif [ "$MODE" = late ]; then ART="${2:-}"
+  elif [ "$MODE" = late ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
   else ART="$MODE"; MODE=stand; fi
   OUT="$ROOT/build/gms-process-$MODE${ART:+-$ART}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/gms-process-apps.sh" "$(w "$ROOT")" "$WB" "$MODE" "$GMS" "$ART" > "$OUT" 2>&1
-  grep -a -E "GmsUser: |GmsStand: |asked for at the app's start|not waited for longer|GmsClientTest: (bound|getId|bindService|isLimit)|MeglerIpc: |client exit|host exit|I/MicroG: bound |the busiest threads of|^RESULT" "$OUT" | cut -c1-240
+  grep -a -E "GmsUser: |GmsStand: |asked for at the app's start|not waited for longer|Google Play services( run|' own process)|GmsClientTest: (bound|getId|bindService|isLimit)|MeglerIpc: |client exit|host exit|I/MicroG: bound |the busiest threads of|^RESULT" "$OUT" | cut -c1-240
   grep -aq "^RESULT PASS" "$OUT" && { echo "gms-process-apps: PASS ($OUT)"; exit 0; }
   echo "gms-process-apps: FAIL ($OUT)"
   exit 1
@@ -34,7 +39,7 @@ fi
 R="$1"; WB="$2"; MODE="$3"; GMS="$4"; ART="${5:-}"
 case "$WB" in "~"*) WB="$HOME${WB#\~}" ;; esac
 Q="qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf $WB/mg_tests --java app"
-if [ "$MODE" = stand ] || [ "$MODE" = late ]; then
+if [ "$MODE" != real ]; then
   for a in gmsstand gmsuser; do cp -u "$R/build/guest/java/$a.apk" "$WB/" || exit 1; done
   HOST_APK="$WB/gmsstand.apk"; CLIENT_APK="$WB/gmsuser.apk"; CLIENT_WAIT=120000
 else
@@ -61,13 +66,34 @@ until_said() { # <its process> <its log> <what it says then>
 }
 SAID="GmsUser: (PASS|FAIL)"
 [ "$MODE" = real ] && SAID="never said: the whole time is wanted, for the census"
+[ "$MODE" = none ] && SAID="GmsUser: FAIL|asked whether it takes channels"
 cd "$WB"
 start_host() {
   MG_JAVA_START_ACTIVITY="megler.background:megler.Ipc:none.chan" timeout 900 $Q "$HOST_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$((CLIENT_WAIT + 120000)) > "$HOSTLOG" 2>&1 &
   host=$!
 }
-if [ "$MODE" = late ]; then
+# Until their process has said that it takes channels (megler.Ipc.hostStarted), which it does at its start.
+until_host_says() {
+  for i in $(seq 120); do [ -n "$(find "$DATA" -name com.google.android.gms.host)" ] && return; sleep 0.5; done
+}
+if [ "$MODE" = none ]; then
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  client=$!
+  # (their process started as the client asks for it, half a minute after its start)
+  for i in $(seq 240); do [ -n "$(find "$DATA" -name com.google.android.gms.asked)" ] && break; sleep 0.5; done
+  start_host
+  until_said $client "$LOG" "$SAID"
+  echo "client exit $?"
+elif [ "$MODE" = gone ]; then
+  # (The client is told that their process did not take its request, as the shell tells it of a package of an older Megler's.)
+  start_host; until_host_says; kill $host 2>/dev/null; wait $host
+  rm "$DATA/flags/ipc-host-scan"
+  MG_JAVA_BACKGROUND=refused MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  until_said $! "$LOG" "$SAID"
+  echo "client exit $?"
+elif [ "$MODE" = late ]; then
   # (the client first; their process 15 s after it)
+  start_host; until_host_says; kill $host 2>/dev/null; wait $host
   MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   client=$!
   sleep 15
@@ -75,8 +101,8 @@ if [ "$MODE" = late ]; then
   until_said $client "$LOG" "$SAID"
   echo "client exit $?"
 else
-  start_host
-  sleep 5
+  start_host; until_host_says
+  sleep 3
   MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   until_said $! "$LOG" "$SAID"
   echo "client exit $?"
@@ -88,6 +114,12 @@ echo '==== client'; cat "$LOG"
 ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
 if [ "$MODE" = stand ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && [ "$ran_here" = 0 ] \
+    && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
+elif [ "$MODE" = none ]; then
+  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "asked whether it takes channels: it does" "$LOG" && [ "$ran_here" != 0 ] \
+    && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
+elif [ "$MODE" = gone ]; then
+  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && grep -aq "own process is not to be had" "$LOG" && [ "$ran_here" != 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
 elif [ "$MODE" = late ]; then
   ms=$(grep -a -o "GmsUser: main-thread query: null in [0-9]*" "$LOG" | grep -o '[0-9]*$')

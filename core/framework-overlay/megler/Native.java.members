@@ -165,10 +165,11 @@
     public static native int backgroundApp(String packageName, String request, int what);
     // The channel to another app's process (core/src/run/mg_ipc.c, megler.Ipc): a file in the services' shared folder, made by
     // the client (ipcCreate) and attached to by the server (ipcAttach), each with its uid and what it can read (megler.Ipc's
-    // LEVEL); 0 where there is none. ipcReady:
+    // LEVEL); 0 where there is none. ipcVersion: the version of the file's layout this core makes, and takes. ipcReady:
     // whether the server attached in time. ipcSlotTake: a slot for a call of this side's, or the one kept for its streams'
     // messages, waited for (-1: the channel is dead); ipcSend and ipcReceive take turns on a slot (null: dead); ipcWatch returns when the other side has ended;
     // ipcPeer: its pid (0), uid (1) or level (2); ipcClose: this side's end.
+    public static native int ipcVersion();
     public static native long ipcCreate(String path, int uid, int level);
     public static native long ipcAttach(String path, int uid, int level);
     public static native boolean ipcReady(long channel, int timeoutMs);

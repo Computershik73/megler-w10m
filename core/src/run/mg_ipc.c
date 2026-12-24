@@ -175,6 +175,8 @@ busy:
     return NULL;
 }
 
+u32 mg_ipc_version(void) { return IPC_VERSION; }
+
 mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, true, err);

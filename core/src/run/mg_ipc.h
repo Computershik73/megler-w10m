@@ -33,6 +33,8 @@ enum { MG_IPC_UP = 9, MG_IPC_DOWN = 5, MG_IPC_SLOTS = MG_IPC_UP + MG_IPC_DOWN };
 
 typedef struct mg_ipc mg_ipc;
 
+/* The version of the file's layout: a server takes a file of its own version alone (mg_ipc_attach). */
+u32 mg_ipc_version(void);
 /*
  * The client: the file at `host_path` made afresh, its bytes held. NULL with *err where the host has no such files. `level` is
  * what this side can read of the messages (megler.Ipc's own number): two apps' packages may be of two versions of Megler's, and

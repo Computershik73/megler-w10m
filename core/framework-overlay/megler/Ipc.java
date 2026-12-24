@@ -742,6 +742,7 @@ public final class Ipc {
      * where it did not come. Not on the main thread.
      */
     public static Connection connect(String pkg, int timeoutMs) {
+        if (hostedHere(pkg)) return null;
         // One opening at a time for a package: the threads that ask meanwhile wait for it, each as long as it waits (the
         // main thread not long, waitFor), and none makes a channel of its own -- the first asks of an app are many at once.
         Opening o;
@@ -782,10 +783,23 @@ public final class Ipc {
     private static final HashMap<String, Opening> sOpening = new HashMap<>();
     /* How long a channel's opening is waited for, as long as the other app's cold start takes. */
     private static final int OPEN_MS = 60000;
+    /* The packages whose process has had a channel of this one's, and the openings that came to nothing since, by package. */
+    private static final java.util.HashSet<String> sHad = new java.util.HashSet<>();
+    private static final HashMap<String, Integer> sFailures = new HashMap<>();
 
     private static void open(String pkg, Opening o) {
         try {
             o.result = openNow(pkg, OPEN_MS);
+            boolean leave;
+            synchronized (sClients) {
+                Integer n = sFailures.get(pkg);
+                sFailures.put(pkg, o.result != null ? 0 : n == null ? 1 : n + 1);
+                if (o.result != null) sHad.add(pkg);
+                // (One that was here before may be again in a moment: Windows ended it, or its package is being updated.)
+                leave = o.result == null && sFailures.get(pkg) >= (sHad.contains(pkg) ? 3 : 1);
+            }
+            // (Before those that wait for this opening go on: they ask again in this process then, hostedHere.)
+            if (leave && GooglePackages.GMS.equals(pkg)) MicroG.hostHere();
         } finally {
             synchronized (sClients) {
                 if (o.result != null) sClients.put(pkg, o.result);
@@ -806,9 +820,16 @@ public final class Ipc {
         }
         if (ch == 0) return null;
         long began = SystemClock.uptimeMillis();
-        Native.backgroundApp(pkg, MARKER + name, 1);
-        if (!Native.ipcReady(ch, timeoutMs)) {
-            Log.w(TAG, "the process of " + pkg + " did not take the channel " + name + " in " + timeoutMs + " ms");
+        // (The tests' other process finds the file by itself, and no shell starts it.)
+        final boolean finds = Native.flag("ipc-host-scan");
+        String why = Native.backgroundApp(pkg, MARKER + name, 1) == 0 && !finds ? "nothing here can start it" : null;
+        while (why == null && !Native.ipcReady(ch, 500)) {
+            if (SystemClock.uptimeMillis() - began >= timeoutMs) why = "it did not take the channel";
+            // (refused, or ended before it came to it: the shell's log says which)
+            else if (!finds && Native.backgroundApp(pkg, MARKER + name, 2) <= 0) why = "it is not to be had now";
+        }
+        if (why != null) {
+            Log.w(TAG, "no channel to the process of " + pkg + ", after " + (SystemClock.uptimeMillis() - began) + " ms: " + why + " (" + name + ")");
             Native.backgroundApp(pkg, MARKER + name, 0);
             Native.ipcClose(ch);
             return null;
@@ -821,6 +842,74 @@ public final class Ipc {
         c.start();
         return c;
     }
+
+    /*
+     * What the process of a package takes over a channel, in the file "<package>.host" beside the channels: the version of their
+     * files' layout, and the level of the messages (LEVEL). It says so itself, at each of its starts (hostStarted): a package
+     * that an older Megler made has said nothing, and its process would leave a channel unanswered. By it an app settles before
+     * its first ask whether Google Play services are asked in their own process or run in the app's (MicroG.remote).
+     */
+    private static File hostFile(String pkg) { return new File(DIR, pkg + ".host"); }
+    private static String hostSays() { return "channel " + Native.ipcVersion() + "\nlevel "; }
+
+    /** At the start of a process whose package others ask over channels, Google Play services' own: said what it takes. */
+    static void hostStarted() {
+        String me = Native.packageName();
+        if (!GooglePackages.GMS.equals(me) || hostLevel(me) == LEVEL) return;
+        File f = hostFile(me), t = new File(DIR, me + "." + android.os.Process.myPid() + ".host");
+        try {
+            f.getParentFile().mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(t)) { out.write((hostSays() + LEVEL + "\n").getBytes("UTF-8")); }
+            if (!t.renameTo(f)) throw new IOException("not renamed");
+            Log.i(TAG, "this process takes channels of other apps', at level " + LEVEL + ": said in " + f);
+        } catch (IOException e) {
+            t.delete();
+            Log.w(TAG, "that this process takes channels could not be said in " + f + ": " + e.getMessage());
+        }
+    }
+
+    /** The level of the messages the process of `pkg` takes; 0 where it has not said so, or its channels are of another version. */
+    static int hostLevel(String pkg) {
+        byte[] b = new byte[64];
+        int n = 0;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(hostFile(pkg))) {
+            for (int k; n < b.length && (k = in.read(b, n, b.length - n)) > 0; ) n += k;
+            String says = new String(b, 0, n, "UTF-8"), start = hostSays();
+            return says.startsWith(start) ? Integer.parseInt(says.substring(start.length()).trim()) : 0;
+        } catch (IOException | NumberFormatException e) { return 0; }
+    }
+
+    /** What `pkg`'s process said is taken back, as it did not come when it was asked for: it is asked again later (askLater). */
+    static void hostGone(String pkg) { hostFile(pkg).delete(); }
+
+    /**
+     * The process of `pkg` asked for a channel once, a while after this app's start: what it takes it says as it starts, and its
+     * package, installed or updated just now, may not have run yet. This app has gone the other way by then; the ones that start
+     * after it go to that process. At most once in an hour, whichever app asks.
+     */
+    static void askLater(String pkg) {
+        final File asked = new File(DIR, pkg + ".asked");
+        Thread t = new Thread(() -> {
+            SystemClock.sleep(ASK_LATER_MS);
+            long ago = System.currentTimeMillis() - asked.lastModified();
+            if (hostLevel(pkg) > 0 || (ago >= 0 && ago < 3600000)) return;
+            try {
+                asked.getParentFile().mkdirs();
+                new java.io.FileOutputStream(asked).close();
+                asked.setLastModified(System.currentTimeMillis());
+            } catch (IOException e) { /* (asked all the same) */ }
+            Connection c = openNow(pkg, OPEN_MS);
+            Log.i(TAG, "the process of " + pkg + " asked whether it takes channels: " + (c != null && hostLevel(pkg) > 0 ? "it does" : "it does not"));
+            if (c != null) c.close();
+        }, "ipc-ask");
+        t.setDaemon(true);
+        t.start();
+    }
+    private static final int ASK_LATER_MS = 30000;
+
+    /* Whether what is asked of `pkg` is asked in this process after all: Google Play services, once their own process was not to
+       be had (MicroG.hostHere). The asks that waited for it are made again here. */
+    private static boolean hostedHere(String pkg) { return GooglePackages.GMS.equals(pkg) && !MicroG.remote() && !Native.flag("ipc-bind-" + pkg); }
 
     /*
      * How long a call waits for the other app's process: a thread of the app's as long as that process's cold start takes;
@@ -891,6 +980,7 @@ public final class Ipc {
 
     private static void bindNow(Remote r, int again) {
         Connection c = connect(r.pkg, OPEN_MS);
+        if (c == null && hostedHere(r.pkg)) { bindHere(r); return; }
         if (c == null) {
             Log.w(TAG, "no channel to " + r.pkg + " for " + r.intent + ": not bound");
             retry(r, again);
@@ -925,6 +1015,14 @@ public final class Ipc {
             data.recycle();
             reply.recycle();
         }
+    }
+
+    /* A binding that waited for the other process, made in this one (hostedHere): the client hears of it as of any here. */
+    private static void bindHere(Remote r) {
+        if (!r.unbound && !MicroG.bind(r.from, r.intent, r.conn)) Log.w(TAG, "nothing here binds " + r.intent);
+        synchronized (sBound) { if (sBound.get(r.conn) == r) sBound.remove(r.conn); }
+        // (let go of while it was made: unbind found the one that waited)
+        if (r.unbound) MicroG.unbind(r.conn);
     }
 
     /* The process of a bound service ended: the client told, and bound again (Android binds a service of BIND_AUTO_CREATE again
@@ -981,6 +1079,12 @@ public final class Ipc {
         final Intent copy = new Intent(intent);   // (as it is now: the caller may go on with his)
         Thread t = new Thread(() -> {
             Connection c = connect(pkg, OPEN_MS);
+            if (c == null && hostedHere(pkg)) {
+                if (code == START) MicroG.start(ContextImpl.app(), copy);
+                else if (code == STOP) MicroG.stop(copy);
+                else MicroG.sendAsSystem(copy);
+                return;
+            }
             if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + copy + " is not sent"); return; }
             Parcel data = Parcel.obtain();
             try {
@@ -1034,7 +1138,8 @@ public final class Ipc {
 
     /**
      * A provider of another app's process: each call a transaction of its root, as the caller's. A query's rows come whole,
-     * each value by its type (Flat), into a MatrixCursor; a call's Bundle and an insert's values go as Parcelables do.
+     * each value by its type (Flat), into a MatrixCursor; a call's Bundle and an insert's values go as Parcelables do. Where that
+     * process is not to be had and its app runs here (hostedHere), a call goes to the provider here.
      */
     static final class RemoteProvider extends android.content.ContentProvider {
         private final String pkg, authority;
@@ -1060,9 +1165,10 @@ public final class Ipc {
                 data.recycle();
             }
         }
+        /* The provider that runs here instead, for a call that got no answer; null where there is none. */
+        private android.content.ContentProvider here(Parcel answer) { return answer == null && hostedHere(pkg) ? MicroG.provider(authority) : null; }
         /* A file of the provider's (IpcFd: a descriptor of this process's own), or what it says there is none for. */
-        private android.content.res.AssetFileDescriptor file(int code, android.net.Uri u, Object... values) throws java.io.FileNotFoundException {
-            Parcel r = ask(code, u, values);
+        private android.content.res.AssetFileDescriptor file(Parcel r, android.net.Uri u) throws java.io.FileNotFoundException {
             if (r == null) throw new java.io.FileNotFoundException("no answer of the provider of " + u);
             try {
                 String none = r.readString();
@@ -1071,23 +1177,30 @@ public final class Ipc {
             } finally { r.recycle(); }
         }
         @Override public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
-            return file(P_OPEN, u, mode);
+            Parcel r = ask(P_OPEN, u, mode);
+            android.content.ContentProvider h = here(r);
+            return h != null ? h.openAssetFile(u, mode) : file(r, u);
         }
         @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
-            android.content.res.AssetFileDescriptor a = file(P_OPEN, u, mode);
+            Parcel r = ask(P_OPEN, u, mode);
+            android.content.ContentProvider h = here(r);
+            if (h != null) return h.openFile(u, mode);
+            android.content.res.AssetFileDescriptor a = file(r, u);
             return a == null ? null : a.getParcelFileDescriptor();
         }
         @Override public android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri u, String type, Bundle options) throws java.io.FileNotFoundException {
-            return file(P_OPEN_TYPED, u, type, options);
+            Parcel r = ask(P_OPEN_TYPED, u, type, options);
+            android.content.ContentProvider h = here(r);
+            return h != null ? h.openTypedAssetFile(u, type, options) : file(r, u);
         }
         @Override public String[] getStreamTypes(android.net.Uri u, String type) {
             Parcel r = ask(P_STREAM_TYPES, u, type);
-            if (r == null) return null;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.getStreamTypes(u, type); }
             try { return (String[]) r.readValue(null); } finally { r.recycle(); }
         }
         @Override public android.database.Cursor query(android.net.Uri u, String[] projection, String selection, String[] args, String sort) {
             Parcel r = ask(P_QUERY, u, projection, selection, args, sort);
-            if (r == null) return null;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.query(u, projection, selection, args, sort); }
             try {
                 if (r.readInt() == 0) return null;
                 String[] columns = r.createStringArray();
@@ -1110,27 +1223,27 @@ public final class Ipc {
         }
         @Override public String getType(android.net.Uri u) {
             Parcel r = ask(P_TYPE, u);
-            if (r == null) return null;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.getType(u); }
             try { return r.readString(); } finally { r.recycle(); }
         }
         @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) {
             Parcel r = ask(P_INSERT, u, valuesOf(v));
-            if (r == null) return null;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.insert(u, v); }
             try { String s = r.readString(); return s == null ? null : android.net.Uri.parse(s); } finally { r.recycle(); }
         }
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String selection, String[] args) {
             Parcel r = ask(P_UPDATE, u, valuesOf(v), selection, args);
-            if (r == null) return 0;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? 0 : h.update(u, v, selection, args); }
             try { return r.readInt(); } finally { r.recycle(); }
         }
         @Override public int delete(android.net.Uri u, String selection, String[] args) {
             Parcel r = ask(P_DELETE, u, selection, args);
-            if (r == null) return 0;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? 0 : h.delete(u, selection, args); }
             try { return r.readInt(); } finally { r.recycle(); }
         }
         @Override public Bundle call(String method, String arg, Bundle extras) {
             Parcel r = ask(P_CALL, null, method, arg, extras);
-            if (r == null) return null;
+            if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.call(method, arg, extras); }
             try { return r.readBundle(getClass().getClassLoader()); } finally { r.recycle(); }
         }
         @Override public Bundle call(String authority, String method, String arg, Bundle extras) { return call(method, arg, extras); }
