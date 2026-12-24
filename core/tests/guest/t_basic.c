@@ -1451,9 +1451,50 @@ int t_shm(void)
     close(fd);
     m = memfd_create("t_memfd", 1);
     if (m < 0 || ftruncate(m, 100) != 0 || write(m, "abc", 3) != 3 || lseek(m, 0, 0) != 0) return -8;
-    if (read(m, back, 3) != 3 || back[0] != 'a' || back[2] != 'c' || lseek(m, 98, 0) != 98 || write(m, "xyz", 3) != 2) return -9;
+    if (read(m, back, 3) != 3 || back[0] != 'a' || back[2] != 'c' || lseek(m, 98, 0) != 98 || write(m, "xyz", 3) != 3 || lseek(m, 0, 2) != 101) return -9;
     close(m);
     return 9;
+}
+
+/*
+ * A memfd is a file of memory: a write past its end makes it longer, from nothing on, a piece at a time, what lies between
+ * its old end and the write zero; a region of ashmem stays its size. Its seals: none may be added to one made without
+ * MFD_ALLOW_SEALING, and one against growing, shrinking or writing stops ftruncate and write with EPERM. 7, or the negated
+ * step that failed.
+ */
+long pwrite(int, const void *, size_t, long);
+long pread(int, void *, size_t, long);
+int fcntl(int, int, ...);
+
+int t_memfd_file(void)
+{
+    static unsigned char piece[8192], back[8192];
+    int m = memfd_create("t_memfd_file", 0), i, k;
+    unsigned char *p;
+    if (m < 0 || write(m, "", 0) != 0 || lseek(m, 0, 2) != 0) return -1;
+    for (i = 0; i < 100; i++) {
+        for (k = 0; k < 8192; k++) piece[k] = (unsigned char)(i + k);
+        if (write(m, piece, 8191) != 8191) return -2;
+    }
+    if (lseek(m, 0, 2) != 100 * 8191L) return -2;
+    for (i = 0; i < 100; i += 33) {
+        if (pread(m, back, 8191, i * 8191L) != 8191) return -3;
+        for (k = 0; k < 8191; k++)
+            if (back[k] != (unsigned char)(i + k)) return -3;
+    }
+    if (pwrite(m, "end", 3, 900000) != 3 || pread(m, back, 8, 899995) != 8 || back[0] || back[4] || back[5] != 'e' || back[7] != 'd') return -4;
+    p = mmap(0, 900003, 1, 1, m, 0);
+    if (p == (unsigned char *)-1 || p[1] != 1 || p[8191] != 1 || p[900002] != 'd' || p[850000]) return -5;
+    munmap(p, 900003);
+    if (fcntl(m, 1034) != 1 || fcntl(m, 1033, 4) == 0 || (*__errno()) != 1) return -6;                       /* F_GET_SEALS: F_SEAL_SEAL */
+    close(m);
+    m = memfd_create("t_memfd_file2", 2);
+    if (m < 0 || write(m, "12345678", 8) != 8 || fcntl(m, 1033, 4 | 2) != 0) return -7;                 /* F_SEAL_GROW, F_SEAL_SHRINK */
+    (*__errno()) = 0;
+    if (write(m, "9", 1) != -1 || (*__errno()) != 1 || ftruncate(m, 9) == 0 || ftruncate(m, 7) == 0 || ftruncate(m, 8) != 0 || pwrite(m, "x", 1, 7) != 1) return -7;
+    if (fcntl(m, 1033, 8) != 0 || pwrite(m, "y", 1, 0) != -1 || (*__errno()) != 1 || pread(m, back, 8, 0) != 8 || back[0] != '1' || back[7] != 'x') return -7;
+    close(m);
+    return 7;
 }
 
 /*
@@ -1462,9 +1503,6 @@ int t_shm(void)
  * what pwrite() writes both views see; a view outlives the other's munmap and the descriptor's close. The same for a
  * memfd sized by ftruncate. 6, or the negated step that failed.
  */
-long pwrite(int, const void *, size_t, long);
-long pread(int, void *, size_t, long);
-
 int t_shm_views(void)
 {
     int fd = ASharedMemory_create("t_shm_views", 16384), m;
@@ -1502,7 +1540,6 @@ int t_shm_views(void)
  * carry the size of a size_t and a long in their numbers: 4 on the 32-bit ABIs, 8 on the 64-bit ones.)
  */
 int ioctl(int, unsigned, ...);
-int fcntl(int, int, ...);
 int fstat(int, void *);
 int stat(const char *, void *);
 

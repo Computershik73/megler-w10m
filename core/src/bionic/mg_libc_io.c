@@ -2047,6 +2047,7 @@ typedef struct gobj {
     /* OBJ_MEM made as shared memory (mg_fd_shm_create): writable, resized by ftruncate, and the protection mmap allows. */
     bool shm;
     int shm_prot;
+    bool shm_file;                 /* memfd_create's: a file, which a write past its end makes longer; an ashmem region does not grow so */
     int shm_seals;                 /* memfd's F_ADD_SEALS */
     bool shm_written;              /* written, or mapped shared and writable, since it was made: else all zero (mg_fd_shm_zero) */
     /*
@@ -2100,6 +2101,8 @@ static bool changed_elsewhere(const gobj *o)
 #define G_O_EXCL 0200
 #define G_O_TRUNC 01000
 #define G_O_APPEND 02000
+/* fcntl's F_ADD_SEALS: a memfd's seals. */
+enum { G_SEAL_SEAL = 1, G_SEAL_SHRINK = 2, G_SEAL_GROW = 4, G_SEAL_WRITE = 8, G_SEAL_FUTURE_WRITE = 16 };
 #define G_O_NONBLOCK 04000
 /* (The one of these that is the processor's: ARM's and arm64's 040000, the x86s' 0200000, where 040000 is O_DIRECT.) */
 #define G_O_DIRECTORY (MG_ARCH_X86_64 || MG_ARCH_X86 ? 0200000 : 040000)
@@ -3281,6 +3284,7 @@ int mg_fd_wait_locked(u64 timeout_ns)
 }
 
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
+static bool shm_grow(gobj *o, size_t size);
 static i32 ino_read(gobj *o, void *buf, u32 n);
 static i32 signalfd_read(gobj *o, void *buf, u32 n);
 
@@ -3457,12 +3461,24 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     i64 r;
     switch (o->type) {
     case OBJ_MEM: {
-        /* Shared memory only, and inside its size: it grows by ftruncate, as memfd's does, not by writing past its end. */
+        /* Shared memory only: a memfd, a file, is as long as what is written to it, as its seals let it be; a region stays its size. */
         u64 at = positioned ? offset : o->pos;
         u32 left;
         if (!o->shm) {
             mg_set_errno(GE_BADF);
             return -1;
+        }
+        if (o->shm_file && n) {
+            const bool grows = at + n > o->mem_size;
+            if ((o->shm_seals & (G_SEAL_WRITE | G_SEAL_FUTURE_WRITE)) || (grows && (o->shm_seals & G_SEAL_GROW))) {
+                mg_set_errno(GE_PERM);
+                return -1;
+            }
+            if (grows && at + n > 0x40000000u) {
+                mg_set_errno(GE_FBIG);
+                return -1;
+            }
+            if (grows && !shm_grow(o, (size_t)(at + n))) return -1;
         }
         left = at < o->mem_size ? (u32)(o->mem_size - at) : 0;
         if (n > left) n = left;
@@ -4007,6 +4023,24 @@ static bool shm_resize(gobj *o, size_t size)
 }
 
 /*
+ * A memfd made longer by a write that goes past its end. The section it needs is made with room for the writes that follow --
+ * as much again, 64 KB at least and 4 MB at most -- so that a file written a buffer at a time is not copied whole at each.
+ */
+static bool shm_grow(gobj *o, size_t size)
+{
+    const size_t more = size < (64u << 10) ? 64u << 10 : size > (4u << 20) ? 4u << 20 : size;
+    const size_t was = o->mem_size;
+    if ((!o->section || size > o->capacity) && shm_resize(o, size + more)) {
+        if (shm_section(o)) {
+            o->mem_size = size;
+            return true;
+        }
+        o->mem_size = was;
+    }
+    return shm_resize(o, size);
+}
+
+/*
  * The bytes of a regular file of `st` that a view of [offset, offset + len) maps: `len`, or what the file has from `offset`
  * where `len` goes past its end within its last page, the view holding that page whole, zero past the end, as Linux's
  * mapping does. ART's MemMap asks for whole pages, and a file ends where it ends: dex2oat's class loader context maps
@@ -4121,6 +4155,7 @@ static int g_ftruncate64(int fd, i64 size)
     if (o->type == OBJ_MEM && o->shm) {
         /* Shared memory: a new size, the bytes past the old end zero. */
         if (size < 0 || size > 0x40000000) mg_set_errno(GE_INVAL);
+        else if ((o->shm_seals & ((u64)size < o->mem_size ? G_SEAL_SHRINK : (u64)size > o->mem_size ? G_SEAL_GROW : 0)) != 0) mg_set_errno(GE_PERM);
         else if (shm_resize(o, (size_t)size)) r = 0;
         fd_put(o);
         return r;
@@ -6374,6 +6409,14 @@ static int g_memfd_create(const char *name, unsigned flags)
         return -1;
     }
     fd = mg_fd_shm_create(name, 0);
+    if (fd >= 0) {
+        gobj *o = fd_get(fd);
+        if (o) {
+            o->shm_file = true;
+            if (!(flags & (0x2u | 0x8u))) o->shm_seals = G_SEAL_SEAL;       /* MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL: seals may be added */
+            fd_put(o);
+        }
+    }
     if (fd >= 0 && (flags & 1)) g_cloexec[fd] = 1;   /* MFD_CLOEXEC */
     return fd;
 }
@@ -7113,9 +7156,12 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
         if (o->type != OBJ_MEM || !o->shm) {
             mg_set_errno(GE_INVAL);
             r = -1;
+        } else if (cmd == 1033 && (o->shm_seals & G_SEAL_SEAL)) {
+            mg_set_errno(GE_PERM);
+            r = -1;
         } else if (cmd == 1033) {
             o->shm_seals |= arg & 0x1F;
-            if (arg & (0x08 | 0x10)) o->shm_prot &= ~2;  /* F_SEAL_WRITE, F_SEAL_FUTURE_WRITE */
+            if (arg & (G_SEAL_WRITE | G_SEAL_FUTURE_WRITE)) o->shm_prot &= ~2;
         } else {
             r = o->shm_seals;
         }

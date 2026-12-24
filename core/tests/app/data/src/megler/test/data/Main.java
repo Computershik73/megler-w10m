@@ -12302,6 +12302,10 @@ public class Main extends Activity {
             android.system.Os.pwrite(fd, data, 0, data.length, 100);
             android.system.Os.pread(fd, back, 0, back.length, 100);
             long size = android.system.Os.fstat(fd).st_size;
+            // (A write past its end makes it longer, as any file: a stream's writes would go round for ever.)
+            android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_END);
+            new java.io.FileOutputStream(fd).write(data);
+            boolean longer = android.system.Os.fstat(fd).st_size == size + data.length;
             android.system.Os.close(fd);
             int badFlag = 0;
             try {
@@ -12309,8 +12313,8 @@ public class Main extends Activity {
             } catch (java.lang.reflect.InvocationTargetException e) {
                 if (e.getCause() instanceof android.system.ErrnoException) badFlag = ((android.system.ErrnoException) e.getCause()).errno;
             }
-            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
-            return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
+            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", longer " + longer + ", bad flag errno " + badFlag;
+            return size == 4096 && java.util.Arrays.equals(data, back) && longer && badFlag == android.system.OsConstants.EINVAL;
         });
         // Android 13's SystemCleaner and Java 9's java.lang.ref.Cleaner, which Android 9's libcore has not (the libcore
         // overlay): OpenBubbles ended on SystemCleaner's NoClassDefFoundError. A cleaner's action runs once, at clean() or

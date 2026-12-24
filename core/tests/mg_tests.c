@@ -12463,6 +12463,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm")(), 9);
     CHECK_INT(FN(lib, int (*)(void), "t_ashmem")(), 10);
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
+    CHECK_INT(FN(lib, int (*)(void), "t_memfd_file")(), 7);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
