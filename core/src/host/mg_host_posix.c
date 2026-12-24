@@ -4427,7 +4427,9 @@ static void pair_delivered(mg_sock *k)
 
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 #if defined(__QNXNTO__)
 /*
@@ -4552,7 +4554,10 @@ static void *watch_main(void *arg)
             char buf[64];
             while (read(g_watch_wake[0], buf, sizeof(buf)) > 0) { }
         }
-        if (r > 0 && g_sock_notify) g_sock_notify();
+        if (r > 0) {
+            if (g_sock_notify_one) g_sock_notify_one(NULL);
+            else if (g_sock_notify) g_sock_notify();
+        }
     }
 }
 
@@ -4591,7 +4596,10 @@ static void *watch_main(void *arg)
             mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
             return NULL;
         }
-        if (n > 0 && g_sock_notify) g_sock_notify();
+        if (n > 0) {
+            if (g_sock_notify_one) g_sock_notify_one(NULL);
+            else if (g_sock_notify) g_sock_notify();
+        }
     }
 }
 

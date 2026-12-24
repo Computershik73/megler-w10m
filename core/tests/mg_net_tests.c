@@ -2337,6 +2337,93 @@ int mg_net_check_run(const char *public_host, const char *path, mg_test_sink sin
 
 /* ------------------------------------------------------------------- run */
 
+/* -------------------------------------------------- targeted socket wakeups */
+
+typedef struct mock_wake_obj {
+    volatile i32 ready;
+    volatile i32 polls;
+} mock_wake_obj;
+
+static int mock_wake_poll(void *obj, int events)
+{
+    mock_wake_obj *m = (mock_wake_obj *)obj;
+    mg_atomic_add(&m->polls, 1);
+    return (events & POLLIN_) && mg_atomic_add(&m->ready, 0) ? POLLIN_ : 0;
+}
+
+static const void *mock_wake_key(void *obj) { return obj; }
+
+static const mg_fd_ops k_mock_wake_ops = { NULL, NULL, mock_wake_poll, NULL, NULL, NULL, NULL, 0, true, mock_wake_key };
+
+typedef struct mock_waiter_arg {
+    int fd;
+    int result;
+} mock_waiter_arg;
+
+static MG_HOSTCB void mock_waiter_main(void *arg)
+{
+    mock_waiter_arg *a = (mock_waiter_arg *)arg;
+    mg_pollfd p;
+    p.fd = a->fd;
+    p.events = POLLIN_;
+    p.revents = 0;
+    a->result = mg_fd_poll(&p, 1, 2000);
+}
+
+static void test_targeted_wake(void)
+{
+    enum { NIDLE = 8 };
+    mock_wake_obj idle[NIDLE], active;
+    mock_waiter_arg args[NIDLE];
+    mg_thread *threads[NIDLE];
+    i32 before[NIDLE];
+    int active_fd, i, spurious = 0;
+    u64 deadline;
+    say("network: targeted socket wakeups (no thundering herd on idle sockets)");
+    memset(idle, 0, sizeof(idle));
+    memset(&active, 0, sizeof(active));
+    active_fd = mg_fd_register(&k_mock_wake_ops, &active);
+    CHECK(active_fd >= 0);
+    for (i = 0; i < NIDLE; i++) {
+        args[i].fd = mg_fd_register(&k_mock_wake_ops, &idle[i]);
+        args[i].result = -1;
+        CHECK(args[i].fd >= 0);
+        threads[i] = mg_thread_start(mock_waiter_main, &args[i], 128 * 1024, "wake-idle");
+        CHECK(threads[i] != NULL);
+    }
+    deadline = now_ms() + 1000;
+    while (now_ms() < deadline) {
+        int entered = 0;
+        for (i = 0; i < NIDLE; i++)
+            if (mg_atomic_add(&idle[i].polls, 0) >= 1) entered++;
+        if (entered == NIDLE) break;
+        mg_sleep_ns(1000000ull);
+    }
+    /* Let all waiters enter io_wait_as under g_io_lock. */
+    mg_sleep_ns(10000000ull);
+    for (i = 0; i < NIDLE; i++) before[i] = mg_atomic_add(&idle[i].polls, 0);
+    /* 200 targeted notifications for `active` must not wake any of the NIDLE idle waiters. */
+    for (i = 0; i < 200; i++) mg_fd_notify_key(&active);
+    mg_sleep_ns(20000000ull);
+    for (i = 0; i < NIDLE; i++) {
+        i32 after = mg_atomic_add(&idle[i].polls, 0);
+        if (after > before[i]) spurious += (int)(after - before[i]);
+    }
+    CHECK_INT(spurious, 0);
+    /* Targeted wake on each idle object wakes that waiter cleanly. */
+    for (i = 0; i < NIDLE; i++) {
+        mg_atomic_xchg(&idle[i].ready, 1);
+        mg_fd_notify_key(&idle[i]);
+    }
+    for (i = 0; i < NIDLE; i++) {
+        if (threads[i]) mg_thread_join(threads[i]);
+        CHECK_INT(args[i].result, 1);
+        if (args[i].fd >= 0) N.close(args[i].fd);
+    }
+    if (active_fd >= 0) N.close(active_fd);
+    say("  %d idle socket waiters across 200 notifications on another socket: %d spurious wakes", NIDLE, spurious);
+}
+
 int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
 {
     int was_checks = t_checks, was_failed = t_failed, refused = 0;
@@ -2388,6 +2475,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_options();
     test_descriptor();
     test_waiting();
+    test_targeted_wake();
     test_unix();
     test_unix_rights();
     test_names();
