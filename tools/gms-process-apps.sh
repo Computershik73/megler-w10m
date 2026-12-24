@@ -26,7 +26,7 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   else ART="$MODE"; MODE=stand; fi
   OUT="$ROOT/build/gms-process-$MODE${ART:+-$ART}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/gms-process-apps.sh" "$(w "$ROOT")" "$WB" "$MODE" "$GMS" "$ART" > "$OUT" 2>&1
-  grep -a -E "GmsUser: |GmsStand: |asked for at the app's start|not waited for longer||GmsClientTest: (bound|getId|bindService|isLimit)|MeglerIpc: |client exit|host exit|I/MicroG: bound |the busiest threads of|^RESULT" "$OUT" | cut -c1-240
+  grep -a -E "GmsUser: |GmsStand: |asked for at the app's start|not waited for longer|GmsClientTest: (bound|getId|bindService|isLimit)|MeglerIpc: |client exit|host exit|I/MicroG: bound |the busiest threads of|^RESULT" "$OUT" | cut -c1-240
   grep -aq "^RESULT PASS" "$OUT" && { echo "gms-process-apps: PASS ($OUT)"; exit 0; }
   echo "gms-process-apps: FAIL ($OUT)"
   exit 1
@@ -47,41 +47,53 @@ if [ "$ART" = art ]; then
   cp -u "$R/build/android9/root-art/framework/"*.jar "$WB/android-root/framework/art/"
 fi
 DATA="$WB/java-data-gmsproc-$MODE$ART"
+LOG="$WB/gmsproc-client-$MODE$ART.log" HOSTLOG="$WB/gmsproc-host-$MODE$ART.log"
 rm -rf "$DATA"; mkdir -p "$DATA/flags"
 touch "$DATA/flags/ipc-host-scan" "$DATA/flags/gms-process"
 [ "$ART" = art ] && touch "$DATA/flags/art"
+# The client's run, ended two seconds after it has said how it went (its waiting time is for one that does not say it).
+until_said() { # <its process> <its log> <what it says then>
+  while kill -0 "$1" 2>/dev/null; do
+    if grep -aqE "$3" "$2"; then sleep 2; kill "$1" 2>/dev/null; break; fi
+    sleep 0.5
+  done
+  wait "$1"
+}
+SAID="GmsUser: (PASS|FAIL)"
+[ "$MODE" = real ] && SAID="never said: the whole time is wanted, for the census"
 cd "$WB"
 start_host() {
-  MG_JAVA_START_ACTIVITY="megler.background:megler.Ipc:none.chan" timeout 900 $Q "$HOST_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$((CLIENT_WAIT + 120000)) > "$WB/gmsproc-host.log" 2>&1 &
+  MG_JAVA_START_ACTIVITY="megler.background:megler.Ipc:none.chan" timeout 900 $Q "$HOST_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$((CLIENT_WAIT + 120000)) > "$HOSTLOG" 2>&1 &
   host=$!
 }
 if [ "$MODE" = late ]; then
   # (the client first; their process 15 s after it)
-  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$WB/gmsproc-client.log" 2>&1 &
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   client=$!
   sleep 15
   start_host
-  wait $client
+  until_said $client "$LOG" "$SAID"
   echo "client exit $?"
 else
   start_host
   sleep 5
-  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$WB/gmsproc-client.log" 2>&1
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  until_said $! "$LOG" "$SAID"
   echo "client exit $?"
 fi
 kill $host 2>/dev/null; wait $host
 echo "host exit $?"
-echo '==== host'; cat "$WB/gmsproc-host.log"
-echo '==== client'; cat "$WB/gmsproc-client.log"
-ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$WB/gmsproc-client.log")
+echo '==== host'; cat "$HOSTLOG"
+echo '==== client'; cat "$LOG"
+ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
 if [ "$MODE" = stand ]; then
-  grep -aq "GmsUser: PASS" "$WB/gmsproc-client.log" && grep -aq "GmsUser: main-thread query: 2 rows" "$WB/gmsproc-client.log" && [ "$ran_here" = 0 ] \
+  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
 elif [ "$MODE" = late ]; then
-  ms=$(grep -a -o "GmsUser: main-thread query: null in [0-9]*" "$WB/gmsproc-client.log" | grep -o '[0-9]*$')
-  grep -aq "GmsUser: PASS" "$WB/gmsproc-client.log" && [ -n "$ms" ] && [ "$ms" -lt 6500 ] && [ "$ran_here" = 0 ] \
+  ms=$(grep -a -o "GmsUser: main-thread query: null in [0-9]*" "$LOG" | grep -o '[0-9]*$')
+  grep -aq "GmsUser: PASS" "$LOG" && [ -n "$ms" ] && [ "$ms" -lt 6500 ] && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS (the main thread waited $ms ms)" || echo "RESULT FAIL (the main thread: ${ms:-not null} ms; their code ran in the client: $ran_here)"
 else
-  grep -aq "GmsClientTest: getId" "$WB/gmsproc-client.log" && [ "$ran_here" = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
+  grep -aq "GmsClientTest: getId" "$LOG" && [ "$ran_here" = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
 fi
 rm -rf "$DATA"

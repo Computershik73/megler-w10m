@@ -73,7 +73,7 @@ public class ContentResolver {
         String path = u.getPath();
         return path == null ? null : java.net.URLConnection.guessContentTypeFromName(path);
     }
-    public String[] getStreamTypes(Uri u, String filter) { return null; }
+    public String[] getStreamTypes(Uri u, String filter) { ContentProvider p = provider(u); return p == null ? null : p.getStreamTypes(u, filter); }
     public final Uri insert(Uri u, ContentValues v) { ContentProvider p = provider(u); return p == null ? null : p.insert(u, v); }
     public final Uri insert(Uri u, ContentValues v, Bundle extras) { return insert(u, v); }
     public final int update(Uri u, ContentValues v, String sel, String[] args) { ContentProvider p = provider(u); return p == null ? 0 : p.update(u, v, sel, args); }

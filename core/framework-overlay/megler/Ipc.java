@@ -72,7 +72,7 @@ public final class Ipc {
     /* The root's handle, and its transactions. */
     static final int ROOT = 0;
     private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, BROADCAST = 5, P_QUERY = 6, P_INSERT = 7, P_UPDATE = 8,
-        P_DELETE = 9, P_TYPE = 10, P_CALL = 11;
+        P_DELETE = 9, P_TYPE = 10, P_CALL = 11, P_OPEN = 12, P_OPEN_TYPED = 13, P_STREAM_TYPES = 14;
     /* The client's root: what the server's process sends the client's app (a broadcast for it). */
     private static final int DELIVER = 21;
     /* A PendingIntent's sender (Pending): its send. */
@@ -1048,15 +1048,40 @@ public final class Ipc {
                 data.writeString(u == null ? null : u.toString());
                 for (Object v : values) data.writeValue(v);
                 c.root().transact(code, data, reply, 0);
-                reply.readException();
+                reply.readException();   // (what the provider threw is the caller's, as on Android)
                 return reply;
-            } catch (RemoteException | RuntimeException e) {
-                Log.w(TAG, "the provider " + authority + " of the process of " + pkg + " failed", e);
+            } catch (RemoteException e) {
+                Log.w(TAG, "the process of " + pkg + " ended in a call of its provider " + authority, e);
                 reply.recycle();
                 return null;
             } finally {
                 data.recycle();
             }
+        }
+        /* A file of the provider's (IpcFd: a descriptor of this process's own), or what it says there is none for. */
+        private android.content.res.AssetFileDescriptor file(int code, android.net.Uri u, Object... values) throws java.io.FileNotFoundException {
+            Parcel r = ask(code, u, values);
+            if (r == null) throw new java.io.FileNotFoundException("no answer of the provider of " + u);
+            try {
+                String none = r.readString();
+                if (none != null) throw new java.io.FileNotFoundException(none);
+                return (android.content.res.AssetFileDescriptor) r.readValue(null);
+            } finally { r.recycle(); }
+        }
+        @Override public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
+            return file(P_OPEN, u, mode);
+        }
+        @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
+            android.content.res.AssetFileDescriptor a = file(P_OPEN, u, mode);
+            return a == null ? null : a.getParcelFileDescriptor();
+        }
+        @Override public android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri u, String type, Bundle options) throws java.io.FileNotFoundException {
+            return file(P_OPEN_TYPED, u, type, options);
+        }
+        @Override public String[] getStreamTypes(android.net.Uri u, String type) {
+            Parcel r = ask(P_STREAM_TYPES, u, type);
+            if (r == null) return null;
+            try { return (String[]) r.readValue(null); } finally { r.recycle(); }
         }
         @Override public android.database.Cursor query(android.net.Uri u, String[] projection, String selection, String[] args, String sort) {
             Parcel r = ask(P_QUERY, u, projection, selection, args, sort);
@@ -1339,6 +1364,7 @@ public final class Ipc {
                 return true;
             }
             case P_QUERY: case P_INSERT: case P_UPDATE: case P_DELETE: case P_TYPE: case P_CALL:
+            case P_OPEN: case P_OPEN_TYPED: case P_STREAM_TYPES:
                 provide(code, data, reply);
                 return true;
             case UNBIND: {
@@ -1408,6 +1434,21 @@ public final class Ipc {
                 reply.writeBundle(r.call(u, method, arg, extras));
                 return;
             }
+            case P_OPEN: case P_OPEN_TYPED: {
+                String what = (String) data.readValue(l);
+                android.content.res.AssetFileDescriptor file;
+                try {
+                    file = code == P_OPEN ? r.openAssetFileDescriptor(u, what) : r.openTypedAssetFileDescriptor(u, what, (Bundle) data.readValue(l));
+                } catch (java.io.FileNotFoundException e) {
+                    reply.writeString(e.getMessage() != null ? e.getMessage() : "no file for " + u);
+                    return;
+                }
+                reply.writeString(null);
+                reply.writeValue(file);
+                if (file != null) reply.meglerCloses(file.getParcelFileDescriptor());   // (once the answer, with the client's own, is written)
+                return;
+            }
+            case P_STREAM_TYPES: reply.writeValue(r.getStreamTypes(u, (String) data.readValue(l))); return;
             }
         }
 

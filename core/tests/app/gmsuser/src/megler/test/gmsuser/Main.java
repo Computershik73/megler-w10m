@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
  *   broadcast  a broadcast to their receiver: it answers with one for this app
  *   provider   their provider: rows of every type, who asks (this app), a call's Bundle, an insert, an update, a delete and a
  *              type
+ *   files      a file of the provider's opened (their fonts are), a part of one by its type, the types there are, and what
+ *              it throws thrown here: FileNotFoundException with its words, SecurityException
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
@@ -80,6 +82,42 @@ public class Main extends Activity {
     }
 
     private void fail(String why) { Log.e(TAG, "FAIL " + why); }
+
+    private static final Uri ROWS = Uri.parse("content://com.google.android.gms.standin.rows");
+    private static String read(java.io.InputStream from) throws java.io.IOException {
+        try (java.io.InputStream in = from) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            return out.toString("UTF-8");
+        }
+    }
+
+    private String files() throws java.io.IOException {
+        android.content.ContentResolver cr = getContentResolver();
+        String mine = " for " + getPackageName() + ", r";
+        String a = read(cr.openInputStream(Uri.withAppendedPath(ROWS, "file/one")));
+        String b;
+        try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(Uri.withAppendedPath(ROWS, "file/two"), "r")) { b = read(new java.io.FileInputStream(fd.getFileDescriptor())); }
+        if (!("one" + mine).equals(a) || !("two" + mine).equals(b)) return "files: \"" + a + "\", \"" + b + "\"";
+        Bundle opts = new Bundle();
+        opts.putString("say", "the middle");
+        android.content.res.AssetFileDescriptor part = cr.openTypedAssetFileDescriptor(Uri.withAppendedPath(ROWS, "typed"), "text/*", opts);
+        long length = part.getLength();
+        String c = read(part.createInputStream());
+        String[] types = cr.getStreamTypes(Uri.withAppendedPath(ROWS, "typed"), "text/*");
+        if (!"the middle".equals(c) || length != 10 || types == null || types.length != 1 || !"text/plain".equals(types[0])) return "files: typed \"" + c + "\" of " + length + ", types " + java.util.Arrays.toString(types);
+        String none = null, secret = null;
+        try { cr.openInputStream(Uri.withAppendedPath(ROWS, "nothing")); } catch (java.io.FileNotFoundException e) { none = e.getMessage(); }
+        try { cr.openInputStream(Uri.withAppendedPath(ROWS, "secret")); } catch (SecurityException e) { secret = e.getMessage(); }
+        if (!"no file at /nothing".equals(none) || !("not for " + getPackageName()).equals(secret)) return "files: for none \"" + none + "\", for a secret one \"" + secret + "\"";
+        Bundle answer = cr.call(ROWS, "window", null, null);
+        android.database.CursorWindow w = answer == null ? null : answer.<android.database.CursorWindow>getParcelable("window");
+        if (w == null || w.getNumRows() != 300 || !"name 299".equals(w.getString(299, 0)) || w.getLong(299, 1) != 299000 || w.getBlob(298, 2).length != 298 || w.getBlob(299, 2) != null) return "files: a window of rows " + w;
+        w.close();
+        Log.i(TAG, "files: ok, a file of theirs, a part of one, its types, and what it throws; a window of rows");
+        return null;
+    }
 
     private void steps(IBinder b) {
         try {
@@ -140,6 +178,8 @@ public class Main extends Activity {
                 fail("provider: call " + answer + ", insert " + made + ", update " + updated + ", delete " + deleted + ", type " + type); return;
             }
             Log.i(TAG, "provider: ok, rows of every type and the caller, a call, an insert, an update, a delete and a type");
+            String why = files();
+            if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {
             Log.e(TAG, "FAIL " + t, t);
