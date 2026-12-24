@@ -26,6 +26,8 @@ public final class Gfx {
     public static native int cvSave(long cv);
     public static native int cvSaveLayer(long cv, float l, float t, float r, float b, int alpha);
     public static native int cvSaveLayerMode(long cv, float l, float t, float r, float b, int alpha, int mode);
+    /** The same by a paint's packet: its alpha, transfer mode and colour filter. */
+    public static native int cvSaveLayerPaint(long cv, float l, float t, float r, float b, int[] paint);
     public static native void cvRestore(long cv);
     public static native void cvRestoreTo(long cv, int count);
     public static native int cvSaveCount(long cv);

@@ -1805,6 +1805,25 @@ with no read-back, a part alone, and after a flush the memory exactly the pictur
 shown); under qemu the Java test apps' pictures come through `present` too, the
 stand-in showing its canvas's memory.
 
+**Colour matrices.** A `ColorMatrixColorFilter`, and a `LightingColorFilter`
+that adds something, are a filter by a matrix: `Paint.setColorFilter` puts its 20
+numbers behind the paint's packet (`P_CFMODE` is `CF_MATRIX` then), and the core
+hands the shell a pointer to them, `megler_gfx_paint.filter_matrix`, good during
+the call. A plain colour goes through it in the core. A display list has the
+numbers as the last bytes of the call that uses them, for lists are compared byte
+by byte and a pointer would hide what changed. A layer with a colour filter of
+either kind (`Canvas.saveLayer` with such a paint, `View.setLayerType`) is
+megler.h's `save_layer_paint`; for a shell without it a view's layer is still
+drawn through a bitmap, and `saveLayer` puts its layer on unfiltered.
+
+- On the graphics processor Direct2D's ColorMatrix effect does it, which takes
+  the alpha out of a colour first and puts the new one in, as Android's matrix
+  wants. A bitmap of less than 256 x 256 pixels is filtered in memory once
+  and kept so, by its number and the matrix (icons); a larger one goes through
+  the effect each time, its kept copy as it is: a photograph whose saturation
+  is animated has another matrix every frame.
+- In memory the same arithmetic a pixel at a time (`throughMatrix`).
+
 **Blur.** A view with Android's `RenderEffect.createBlurEffect`
 (`View.setRenderEffect`) is drawn into a layer that is put onto the picture
 blurred: megler.h's `save_layer_blur`, from `View.drawFromParent` through

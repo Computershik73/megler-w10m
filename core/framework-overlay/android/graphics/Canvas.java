@@ -63,9 +63,10 @@ public class Canvas {
     public int save(int flags) { return save(); }
     public int saveLayer(RectF b, Paint p, int flags) { return saveLayer(b, p); }
     public int saveLayer(RectF b, Paint p) { return b == null ? saveLayer(0, 0, 0, 0, p) : saveLayer(b.left, b.top, b.right, b.bottom, p); }
-    /* the layer is composited with the paint's alpha and blend mode (Lottie's mattes and masks restore with DST_IN / DST_OUT) */
+    /* the layer is composited with the paint's alpha, blend mode (Lottie's mattes and masks restore with DST_IN / DST_OUT) and colour filter (a screen shown in grey) */
     public int saveLayer(float l, float t, float r, float b, Paint p, int flags) {
         if (mNative == 0) return 1;
+        if (p != null && p.getColorFilter() != null) return megler.Gfx.cvSaveLayerPaint(mNative, l, t, r, b, p.mP);
         return megler.Gfx.cvSaveLayerMode(mNative, l, t, r, b, p == null ? 255 : p.getAlpha(), p == null ? 3 : p.meglerXfer());
     }
     public int saveLayer(float l, float t, float r, float b, Paint p) { return saveLayer(l, t, r, b, p, ALL_SAVE_FLAG); }
@@ -303,9 +304,9 @@ public class Canvas {
     private static final Paint sMaskDefault = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private int[] meglerMaskPaint(Bitmap b, Paint p) {
         if (b.getConfig() != Bitmap.Config.ALPHA_8) return paintOf(p);
-        int[] m = mMaskPaint;
-        if (m == null) mMaskPaint = m = new int[Paint.P_COUNT];
-        System.arraycopy((p == null ? sMaskDefault : p).mP, 0, m, 0, Paint.P_COUNT);
+        int[] m = mMaskPaint, of = (p == null ? sMaskDefault : p).mP;
+        if (m == null || m.length < of.length) mMaskPaint = m = new int[of.length];
+        System.arraycopy(of, 0, m, 0, of.length);
         m[Paint.P_FLAGS] |= Paint.PF_ALPHA_MASK;
         return m;
     }

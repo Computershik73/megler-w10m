@@ -17,6 +17,20 @@
     public int meglerSaveLayerBlur(float l, float t, float r, float b, int alpha, float radiusX, float radiusY, boolean clamp) {
         return mNative == 0 ? 1 : megler.Gfx.cvSaveLayerBlur(mNative, l, t, r, b, Math.max(0, Math.min(255, alpha)), radiusX, radiusY, clamp);
     }
+    /**
+     * Megler: a view's layer over l, t, r, b (android.view.View.drawFromParent), put on by the paint the view was given for it -- its alpha,
+     * blend mode and colour filter, as Android's LayerProperties take them: what an app shows in grey is most often a view with a layer
+     * whose paint has a matrix -- and at the view's own `alpha`. (Only the paint's alpha was taken.)
+     */
+    public int meglerSaveLayer(float l, float t, float r, float b, int alpha, Paint p) {
+        if (p == null) return saveLayerAlpha(l, t, r, b, alpha);
+        if (alpha < 255) {
+            int both = Math.max(0, alpha) * p.getAlpha() / 255;
+            p = new Paint(p);
+            p.setAlpha(both);
+        }
+        return saveLayer(l, t, r, b, p);
+    }
     // And a picture the shell keeps on the graphics processor (megler.Gfx.cvDrawTexture): a TextureView's frames that an app made
     // with OpenGL ES, drawn by the shell, nothing read back.
     public void meglerDrawTexture(int id, float l, float t, float r, float b, int alpha) { megler.Gfx.cvDrawTexture(mNative, id, l, t, r, b, alpha); }

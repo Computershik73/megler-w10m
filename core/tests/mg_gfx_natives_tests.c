@@ -205,6 +205,22 @@ static mg_jobj *paint(u32 color)
     return a;
 }
 
+/* The packet of a Paint with a ColorMatrixColorFilter: longer by the matrix's twenty numbers, which stay there (Paint.setColorFilter). */
+enum { CF_MATRIX = 100, CF_NUMBERS = 20 };
+static mg_jobj *matrix_paint(u32 color, const float *matrix)
+{
+    mg_jobj *plain = paint(color), *a = mg_dvm_new_array("[I", P_COUNT + CF_NUMBERS);
+    memcpy(ints_of(a), ints_of(plain), sizeof(i32) * P_COUNT);
+    ints_of(a)[P_CFMODE] = CF_MATRIX;
+    memcpy(ints_of(a) + P_COUNT, matrix, sizeof(float) * CF_NUMBERS);
+    return a;
+}
+
+/* Grey as ColorMatrix.setSaturation(0) makes it; every colour the other way round; blue added, and a ground where there was nothing. */
+static const float k_grey[CF_NUMBERS] = { .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, 0, 0, 0, 1, 0 };
+static const float k_inverted[CF_NUMBERS] = { -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0 };
+static const float k_ground[CF_NUMBERS] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 255, 0, 0, 0, 1, 128 };
+
 /* ---------------------------------------------------------- reading a bitmap */
 
 static u32 word(i64 bm, int x, int y)
@@ -1041,8 +1057,17 @@ static void test_drawing(void)
 /* ------------------------------------------------------------------ the paint */
 
 static megler_gfx_paint g_seen;
+static float g_seen_matrix[CF_NUMBERS];
 static void *g_seen_shader;
 static int g_seen_calls;
+
+/* The paint a shell is handed, kept: its matrix is only there during the call. */
+static void seen(const megler_gfx_paint *paint)
+{
+    g_seen = *paint;
+    if (paint->filter_matrix) memcpy(g_seen_matrix, paint->filter_matrix, sizeof(g_seen_matrix));
+    g_seen_calls++;
+}
 
 /* A shell that only notes the paint it is handed. */
 static MEGLER_CB void spy_rect(void *user, void *canvas, float left, float top, float right, float bottom, const megler_gfx_paint *paint, void *shader)
@@ -1053,9 +1078,23 @@ static MEGLER_CB void spy_rect(void *user, void *canvas, float left, float top, 
     (void)top;
     (void)right;
     (void)bottom;
-    g_seen = *paint;
+    seen(paint);
     g_seen_shader = shader;
-    g_seen_calls++;
+}
+
+static MEGLER_CB void spy_layer_paint(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint)
+{
+    (void)bounds;
+    seen(paint);
+    mg_gfx_standin()->save(user, canvas);
+}
+
+static int g_layer_alpha, g_layer_blend;
+static MEGLER_CB void spy_layer(void *user, void *canvas, const float *bounds, int alpha, int blend)
+{
+    g_layer_alpha = alpha;
+    g_layer_blend = blend;
+    mg_gfx_standin()->save_layer(user, canvas, bounds, alpha, blend);
 }
 
 static void test_paint(void)
@@ -1159,6 +1198,111 @@ static void test_paint(void)
     CHECK_INT(g_seen_calls, 0);
     mg_java_gfx_set_host(mg_gfx_standin());
     call("cvFree", 1, J(cv));
+    call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
+/* ------------------------------------------------------------ colour matrices */
+
+/*
+ * A colour matrix in a Paint: worked out here for a plain colour, handed on for everything else, for a layer too; and a packet
+ * that says it has one and has not is no filter. What it does to a picture's pixels, on the stand-in, whose arithmetic is
+ * megler.h's words. (Which of its calls a list keeps it in, and that the frame walk sees another matrix: test_lists, test_walk.)
+ */
+static void test_matrices(void)
+{
+    megler_gfx_host spy = *mg_gfx_standin();
+    i64 bm = call("bmNew", 2, I(16), I(16)).j, cv = call("cvNew", 1, J(bm)).j, pic = call("bmNew", 2, I(4), I(1)).j, sh;
+    mg_jobj *grey = matrix_paint(0x80FF0000u, k_grey), *p;
+    i32 n;
+    say("  colour matrices");
+    spy.draw_rect = spy_rect;
+    spy.save_layer_paint = spy_layer_paint;
+    mg_java_gfx_set_host(&spy);
+    /* Half transparent red: 0.213 of 255 in all three, the alpha as it was; and no filter left for the shell to do. */
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(grey), J(0));
+    CHECK_HEX(g_seen.color, 0x80363636u);
+    CHECK(g_seen.filter_matrix == NULL && g_seen.filter_mode == -1);
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(matrix_paint(0x80FF4000u, k_inverted)), J(0));
+    CHECK_HEX(g_seen.color, 0x8000BFFFu);
+    /* With a shader it is the shell's: the paint's own colour, the matrix beside it, and no mode. */
+    sh = call("shLinear", 7, F(0), F(0), F(8), F(0), L(NULL), L(NULL), I(0)).j;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(grey), J(sh));
+    CHECK_HEX(g_seen.color, 0x80FF0000u);
+    CHECK(g_seen.filter_mode == -1 && g_seen.filter_matrix != NULL && !memcmp(g_seen_matrix, k_grey, sizeof(k_grey)));
+    /* A packet without the numbers, or with one that is none: no filter. */
+    p = paint(0x80FF0000u);
+    ints_of(p)[P_CFMODE] = CF_MATRIX;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(p), J(sh));
+    CHECK(g_seen.filter_mode == -1 && g_seen.filter_matrix == NULL);
+    p = matrix_paint(0x80FF0000u, k_grey);
+    ints_of(p)[P_COUNT + 7] = 0x7FC00000;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(p), J(0));
+    CHECK_HEX(g_seen.color, 0x80FF0000u);
+    /* A layer's paint: its alpha, its transfer mode and its filter, of either kind; the count before it is answered, as save does. */
+    p = matrix_paint(0x99123456u, k_inverted);
+    ints_of(p)[P_XFER] = 9;
+    n = call("cvSaveLayerPaint", 6, J(cv), F(2), F(3), F(9), F(8), L(p)).i;
+    CHECK_INT(n, 1);
+    CHECK(g_seen.color >> 24 == 0x99 && g_seen.blend == MEGLER_GFX_BLEND_SRC_ATOP && g_seen.filter_mode == -1 && g_seen.filter_matrix != NULL);
+    CHECK(!memcmp(g_seen_matrix, k_inverted, sizeof(k_inverted)));
+    p = paint(0xFF000000u);
+    ints_of(p)[P_CFCOLOR] = (i32)0xFF20C040u;
+    ints_of(p)[P_CFMODE] = 5;
+    call("cvSaveLayerPaint", 6, J(cv), F(0), F(0), F(0), F(0), L(p));
+    CHECK(g_seen.filter_matrix == NULL && g_seen.filter_mode == MEGLER_GFX_BLEND_SRC_IN && g_seen.filter_color == 0xFF20C040u);
+    CHECK_INT(call("cvSaveCount", 1, J(cv)).i, 3);
+    call("cvRestoreTo", 2, J(cv), I(1));
+    /* A shell whose layers know no filter gets the layer without it. */
+    spy.save_layer_paint = NULL;
+    spy.save_layer = spy_layer;
+    mg_java_gfx_set_host(&spy);
+    p = matrix_paint(0x99000000u, k_inverted);
+    ints_of(p)[P_XFER] = 9;
+    call("cvSaveLayerPaint", 6, J(cv), F(2), F(3), F(9), F(8), L(p));
+    CHECK(g_layer_alpha == 0x99 && g_layer_blend == MEGLER_GFX_BLEND_SRC_ATOP);
+    call("cvRestore", 1, J(cv));
+    CHECK_INT(call("cvSaveCount", 1, J(cv)).i, 1);
+    CHECK_INT(call("cvSaveLayerPaint", 6, J(0), F(0), F(0), F(1), F(1), L(p)).i, 1);
+    mg_java_gfx_set_host(mg_gfx_standin());
+
+    /* A picture's pixels: opaque red, white at half, green, nothing. */
+    call("bmSetPixel", 4, J(pic), I(0), I(0), I((i32)0xFFFF0000u));
+    call("bmSetPixel", 4, J(pic), I(1), I(0), I((i32)0x80FFFFFFu));
+    call("bmSetPixel", 4, J(pic), I(2), I(0), I((i32)0xFF00FF00u));
+    call("bmSetPixel", 4, J(pic), I(3), I(0), I(0));
+    erase(bm);
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(0), F(4), F(1), L(matrix_paint(0xFF000000u, k_grey)));
+    CHECK_HEX(word(bm, 0, 0), 0xFF363636u);
+    CHECK_HEX(word(bm, 1, 0), 0x80808080u);
+    CHECK_HEX(word(bm, 2, 0), 0xFFB6B6B6u);
+    CHECK_HEX(word(bm, 3, 0), 0);
+    /* A constant on the alpha: what was transparent has the matrix's colour, blue at half; the paint's alpha comes before the filter. */
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(1), F(4), F(2), L(matrix_paint(0xFF000000u, k_ground)));
+    CHECK_HEX(word(bm, 0, 1), 0xFFFF00FFu);
+    CHECK_HEX(word(bm, 3, 1), 0x80000080u);
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(2), F(4), F(3), L(matrix_paint(0x80000000u, k_inverted)));
+    CHECK_HEX(word(bm, 0, 2), 0x80008080u);
+    CHECK_HEX(word(bm, 3, 2), 0);
+    /* A shader's colours (the stand-in's gradient is its first, black here), and those of a layer, transparent ones in its box too. */
+    call("cvDrawRect", 7, J(cv), F(0), F(4), F(4), F(6), L(matrix_paint(0xFF000000u, k_inverted)), J(sh));
+    CHECK_HEX(word(bm, 1, 5), 0xFFFFFFFFu);
+    call("cvSaveLayerPaint", 6, J(cv), F(8), F(8), F(14), F(14), L(matrix_paint(0xFF000000u, k_ground)));
+    call("cvDrawRect", 7, J(cv), F(9), F(9), F(11), F(11), L(paint(0xFF00FF00u)), J(0));
+    call("cvRestore", 1, J(cv));
+    CHECK_HEX(word(bm, 10, 10), 0xFF00FFFFu);
+    CHECK_HEX(word(bm, 13, 13), 0x80000080u);
+    CHECK_HEX(word(bm, 14, 14), 0);
+    CHECK_HEX(word(bm, 7, 8), 0);
+    /* Text and lines are a plain colour through it. */
+    erase(bm);
+    p = matrix_paint(0xFFFF0000u, k_grey);
+    ints_of(p)[P_TEXTSIZE] = (i32)mg_fb(10);
+    call("cvDrawText", 9, J(cv), L(mg_dvm_new_string("W")), I(0), I(1), F(2), F(12), L(p), J(0), J(0));
+    CHECK_HEX(word(bm, 4, 9), 0xFF363636u);
+    call("shFree", 1, J(sh));
+    call("cvFree", 1, J(cv));
+    call("bmFree", 1, J(pic));
     call("bmFree", 1, J(bm));
     CHECK(thrown()[0] == 0);
 }
@@ -2238,6 +2382,37 @@ static void paint_cases(i64 cv, i64 pic, i64 shader)
         call("cvDrawRect", 7, J(cv), F(x + 1), F(y + 1), F(x + 6), F(y + 6), L(paint(0xFF2080F0u)), J(0));
         call("cvRestore", 1, J(cv));
     }
+    /* Through a colour matrix: each kind of call has a place for its numbers of its own; and a layer, through a mode's filter too. */
+    for (i = 0; i < 3; i++) {
+        mg_jobj *p = matrix_paint(0xC0F0A020u, i == 0 ? k_grey : i == 1 ? k_inverted : k_ground);
+        ints_of(p)[P_TEXTSIZE] = (i32)mg_fb(8);
+        CELL();
+        call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(4), F(x), F(y), F(x + 7), F(y + 7), L(p));
+        CELL();
+        at[2] = x;
+        at[5] = y;
+        call("cvDrawBitmapM", 4, J(cv), J(pic), L(floats(at, 6)), L(p));
+        CELL();
+        call("cvDrawRRect", 9, J(cv), F(x), F(y), F(x + 7), F(y + 7), F(2), F(2), L(p), J(shader));
+        CELL();
+        call("cvDrawText", 9, J(cv), L(mg_dvm_new_string("W")), I(0), I(1), F(x), F(y + 7), L(p), J(0), J(shader));
+        CELL();
+        at[2] = x;
+        at[5] = y;
+        call("cvSave", 1, J(cv));
+        call("cvMatrix", 3, J(cv), L(floats(at, 6)), Z(false));
+        call("cvDrawPath", 6, J(cv), L(floats(tri, 10)), I(10), I(0), L(p), J(shader));
+        call("cvRestore", 1, J(cv));
+        CELL();
+        if (i == 1) {
+            p = paint(0xC0000000u);
+            ints_of(p)[P_CFCOLOR] = (i32)0xFF20C040u;
+            ints_of(p)[P_CFMODE] = 9;
+        }
+        call("cvSaveLayerPaint", 6, J(cv), F(x), F(y), F(x + 7), F(y + 7), L(p));
+        call("cvDrawRect", 7, J(cv), F(x + 1), F(y + 1), F(x + 6), F(y + 6), L(paint(0xFF2080F0u)), J(0));
+        call("cvRestore", 1, J(cv));
+    }
 #undef CELL
 }
 
@@ -2568,8 +2743,42 @@ static void test_walk(void)
     walk_view(0xFF60C060u, true);
     CHECK(walk_frame(sc, screen, whole, true, out) && box_is(out, 9, 19, 211, 121));
     CHECK_INT(differ(screen, whole), 0);
-    call("rnFree", 1, J(g_walk_view));
-    call("rnFree", 1, J(g_walk_bar));
+    /*
+     * What only a colour matrix changes is a change: the bar a picture drawn in grey, the same again, then inverted; and the bar's
+     * layer by a matrix, by the same again, by another.
+     */
+    {
+        const i64 pic = call("bmNew", 2, I(2), I(1)).j;
+        mg_jobj *f = floats(NULL, 20), *k = ints(NULL, 5);
+        int i;
+        call("bmErase", 2, J(pic), I((i32)0xFFE08020u));
+        for (i = 0; i < 6; i++) {
+            const float *m = i % 3 == 2 ? k_inverted : k_grey;
+            bool found;
+            if (i < 3) {
+                const i64 rc = call("cvRecord", 2, I(100), I(10)).j;
+                call("cvDrawBitmap", 11, J(rc), J(pic), F(0), F(0), F(2), F(1), F(0), F(0), F(100), F(10), L(matrix_paint(0xFF000000u, m)));
+                call("rnEnd", 2, J(g_walk_bar), J(rc));
+                call("cvFree", 1, J(rc));
+            } else {
+                floats_of(f)[0] = floats_of(f)[1] = 5;
+                floats_of(f)[2] = 105;
+                floats_of(f)[3] = 15;
+                floats_of(f)[10] = 1;
+                ints_of(k)[0] = RN_IDENTITY | RN_LAYER | RN_LAYER_PAINT;
+                ints_of(k)[2] = 255;
+                call("rnSet", 5, J(g_walk_bar), L(f), L(k), L(NULL), L(matrix_paint(0xFF000000u, m)));
+            }
+            found = walk_frame(sc, screen, whole, true, out);
+            CHECK(found == (i % 3 != 1));
+            CHECK_INT(differ(screen, whole), 0);
+        }
+        /* (Inverted in the list and once more by the layer: the picture's own colour.) */
+        CHECK_HEX(word(whole, 20, 30), 0xFFE08020u);
+        call("rnFree", 1, J(g_walk_view));
+        call("rnFree", 1, J(g_walk_bar));
+        call("bmFree", 1, J(pic));
+    }
     call("rnFree", 1, J(g_walk_far));
     call("cvFree", 1, J(sc));
     call("bmFree", 1, J(screen));
@@ -2776,11 +2985,20 @@ static void test_lists(void)
         CHECK_INT(differ(a, b), 0);
         CHECK_HEX(word(a, 5, 5), 0x80800000u);
         CHECK(exactly(a, 4, 4, 14, 14));
-        /* A colour filter on the layer's paint: drawn through a bitmap of the node with that paint, as before, and the bitmap gone afterwards. */
-        {
-            mg_jobj *lp = paint(0xFF000000u), *f = floats(NULL, 20), *k = ints(NULL, 5);
-            ints_of(lp)[P_CFCOLOR] = (i32)0xFF00FF00u;
-            ints_of(lp)[P_CFMODE] = 5;
+        /*
+         * A colour filter on the layer's paint, a mode's and a matrix's: put on by a layer of the shell's (save_layer_paint), and
+         * for a shell that has none drawn through a bitmap of the node, which is gone afterwards.
+         */
+        for (i = 0; i < 4; i++) {
+            const bool matrix = (i & 1) != 0;
+            megler_gfx_host plain = *mg_gfx_standin();
+            mg_jobj *lp = matrix ? matrix_paint(0xFF000000u, k_grey) : paint(0xFF000000u), *f = floats(NULL, 20), *k = ints(NULL, 5);
+            if (!matrix) {
+                ints_of(lp)[P_CFCOLOR] = (i32)0xFF00FF00u;
+                ints_of(lp)[P_CFMODE] = 5;
+            }
+            plain.save_layer_paint = NULL;
+            if (i & 2) mg_java_gfx_set_host(&plain);
             floats_of(f)[0] = floats_of(f)[1] = 4;
             floats_of(f)[2] = floats_of(f)[3] = 14;
             floats_of(f)[10] = 1;
@@ -2797,7 +3015,9 @@ static void test_lists(void)
             call("cvDrawBitmap", 11, J(cb), J(e), F(0), F(0), F(10), F(10), F(4), F(4), F(14), F(14), L(lp));
             CHECK_INT(differ(a, b), 0);
             CHECK(exactly(a, 4, 4, 14, 14));
-            CHECK((word(a, 5, 5) & 0x00FFFF00u) != 0 && (word(a, 5, 5) & 0x00FF0000u) == 0);
+            if (matrix) CHECK(near_word(word(a, 5, 5), 0xC82A2A2Au, 1));
+            else CHECK((word(a, 5, 5) & 0x00FFFF00u) != 0 && (word(a, 5, 5) & 0x00FF0000u) == 0);
+            mg_java_gfx_set_host(mg_gfx_standin());
         }
         /* Its clip rectangle, and then its outline. */
         node_set(child, 4, 4, 14, 14, NULL, 1, RN_CLIP_BOUNDS | RN_CLIP_RECT, 255, clip, 0, NULL, 0);
@@ -3165,7 +3385,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 90);
+    CHECK_INT(n, 91);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
@@ -3176,6 +3396,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_canvas_raster();
     test_drawing();
     test_paint();
+    test_matrices();
     test_text();
     test_font_files();
     test_shaders();

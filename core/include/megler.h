@@ -1123,6 +1123,16 @@ typedef struct megler_storage_host {
  *                 RenderEffect.createBlurEffect draws comes this way. May be
  *                 left NULL: such a view is then drawn through save_layer,
  *                 sharp.
+ *   save_layer_paint  save_layer for a layer whose paint has a colour filter
+ *                 (Canvas.saveLayer with one: a whole screen shown in grey).
+ *                 Of the paint only the alpha of `color`, `blend` and the
+ *                 filter (filter_mode and filter_color, or filter_matrix)
+ *                 are used, and the layer's pixels are filtered as
+ *                 draw_bitmap's are, transparent ones too, as it is put onto
+ *                 the picture. May be left NULL: such a layer is then
+ *                 save_layer's, unfiltered, and a view's own layer
+ *                 (setLayerType) is drawn into a bitmap and that through
+ *                 draw_bitmap.
  *   set_matrix    the matrix for what is drawn from now on, whole: the layer
  *                 keeps the current matrix and does Android's concatenation
  *                 itself. save and restore do not keep it; after a restore
@@ -1275,7 +1285,17 @@ typedef struct megler_storage_host {
  *   paint->blend. (5, SRC_IN, is the common filter: the picture's shape in
  *   the filter's colour, which is how Android tints icons.) For a plain
  *   colour the layer has done it already, so a filter only arrives in
- *   draw_bitmap and with a shader.
+ *   draw_bitmap, with a shader and in save_layer_paint.
+ *
+ *   The other kind of colour filter is a matrix (Android's
+ *   ColorMatrixColorFilter: pictures in grey, dimmed, inverted):
+ *   filter_matrix, when not NULL, is its 20 numbers, four rows of five, and
+ *   filter_mode is then -1, so that a shell that does not know of it draws
+ *   unfiltered. Each colour C as above, taken apart into red, green, blue and
+ *   alpha from 0 to 255, red to blue not premultiplied, becomes
+ *       R' = m[0] R + m[1] G + m[2] B + m[3] A + m[4]
+ *   and G', B' and A' by the next three rows, each held to 0..255; a
+ *   transparent C is four zeros. The numbers are only good during the call.
  *
  *   A shadow (shadow_radius above 0) is a blurred copy of what the call
  *   draws, in one colour, under it and moved by (shadow_dx, shadow_dy). As
@@ -1530,11 +1550,12 @@ typedef struct megler_gfx_paint {
     float text_skew_x;                 /* 0: upright */
     float letter_spacing;              /* in ems, added to every advance */
     int blend;                         /* MEGLER_GFX_BLEND_*; never DST */
-    int filter_mode;                   /* -1: no colour filter; else a MEGLER_GFX_BLEND_* number */
+    int filter_mode;                   /* -1: no colour filter, or a matrix (filter_matrix); else a MEGLER_GFX_BLEND_* number */
     uint32_t filter_color;             /* 0xAARRGGBB, not premultiplied */
     float shadow_radius;               /* 0: no shadow */
     float shadow_dx, shadow_dy;
     uint32_t shadow_color;             /* 0xAARRGGBB, not premultiplied */
+    const float *filter_matrix;        /* a colour matrix's 20 numbers (THE PAINT, above), or NULL */
 } megler_gfx_paint;
 
 /* Another bitmap's pixels as the source of a drawing call. */
@@ -1632,6 +1653,8 @@ typedef struct megler_gfx_host {
     int blend_max;
     /* Optional: a part of an image file's picture (see IMAGE FILES above). */
     bool (MEGLER_CB *image_decode_part)(void *user, const void *data, size_t size, const int *part, void *pixels, int width, int height, int stride);
+    /* Optional: a layer put onto the picture through a colour filter (save_layer_paint, above). */
+    void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
 } megler_gfx_host;
 
 /*

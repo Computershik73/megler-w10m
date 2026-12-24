@@ -18749,6 +18749,7 @@ public class Main extends Activity {
         // A picture decoded piece by piece (Regions.java).
         step("picture-regions", () -> (detail = Regions.all(getFilesDir())).isEmpty());
         step("shapes", () -> (detail = Shapes.all()).isEmpty());
+        step("colour-filters", () -> (detail = ColorFilters.all(this)).isEmpty());
     }
 
     /*

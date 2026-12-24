@@ -22,8 +22,8 @@ public class Paint {
        the paint's colour (Canvas.meglerMaskPaint). */
     static final int PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64;
 
-    /** The packet. */
-    public final int[] mP = new int[P_COUNT];
+    /** The packet; behind it, once the paint has had a colour filter that is a matrix, room for its numbers (setColorFilter). */
+    public int[] mP = new int[P_COUNT];
     private int mFlags;
     private Typeface mTypeface;
     private Shader mShader;
@@ -67,7 +67,9 @@ public class Paint {
     public void set(Paint p) { copyFrom(p); }
     private void copyFrom(Paint p) {
         if (p == this) return;
-        System.arraycopy(p.mP, 0, mP, 0, P_COUNT);
+        int n = p.mP[P_CFMODE] == ColorFilter.CF_MATRIX ? P_COUNT + ColorFilter.CF_NUMBERS : P_COUNT;
+        if (mP.length < n) mP = new int[n];
+        System.arraycopy(p.mP, 0, mP, 0, n);
         mFlags = p.mFlags; mTypeface = p.mTypeface; mShader = p.mShader; mColorFilter = p.mColorFilter; mXfermode = p.mXfermode;
         mPathEffect = p.mPathEffect; mMaskFilter = p.mMaskFilter; mStyle = p.mStyle; mCap = p.mCap; mJoin = p.mJoin; mAlign = p.mAlign; mLocale = p.mLocale;
     }
@@ -157,6 +159,10 @@ public class Paint {
     public ColorFilter setColorFilter(ColorFilter f) {
         mColorFilter = f;
         mP[P_CFMODE] = f == null ? -1 : f.mode; mP[P_CFCOLOR] = f == null ? 0 : f.color;
+        if (f != null && f.matrix != null) {
+            if (mP.length == P_COUNT) mP = java.util.Arrays.copyOf(mP, P_COUNT + ColorFilter.CF_NUMBERS);
+            for (int i = 0; i < ColorFilter.CF_NUMBERS; i++) mP[P_COUNT + i] = Float.floatToRawIntBits(f.matrix[i]);
+        }
         return f;
     }
     public Xfermode getXfermode() { return mXfermode; }

@@ -79,12 +79,6 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
         }
     };
 #define GFX(name, ...) bind(guest.name, host.name, "@java_gfx_" #name, __VA_ARGS__)
-    const auto paint = [this](Address at) {
-        const auto p = this->memory.read<megler_gfx_paint>(at);
-        if (!p)
-            throw std::runtime_error("unreadable Java paint");
-        return *p;
-    };
     const auto text = [this](Address at, int count) -> const std::uint16_t* {
         if (count < 0)
             throw std::runtime_error("invalid Java text length");
@@ -94,6 +88,14 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
         if (count < 0)
             throw std::runtime_error("invalid Java float array length");
         return at && count ? static_cast<const float*>(input(at, std::uint64_t(count) * sizeof(float))) : nullptr;
+    };
+    const auto paint = [this, floats](Address at) {
+        auto p = this->memory.read<megler_gfx_paint>(at);
+        if (!p)
+            throw std::runtime_error("unreadable Java paint");
+        // The colour matrix it points to is in the guest's memory too.
+        p->filter_matrix = floats(reinterpret_cast<Address>(p->filter_matrix), 20);
+        return *p;
     };
     GFX(canvas_new, [this](const auto& a, const auto&) {
         const int width = integer(a[2]), height = integer(a[3]), stride = integer(a[4]);
@@ -121,6 +123,11 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
     GFX(save_layer_blur, [this, floats](const auto& a, const auto& f) {
         this->host.save_layer_blur(this->host.user, lookup(canvases, a[1]), floats(a[2], 4), integer(a[3]),
                                    fp32(f[0]), fp32(f[1]), (a[4] & 0xff) != 0);
+        return 0;
+    });
+    GFX(save_layer_paint, [this, floats, paint](const auto& a, const auto&) {
+        const auto p = paint(a[3]);
+        this->host.save_layer_paint(this->host.user, lookup(canvases, a[1]), floats(a[2], 4), &p);
         return 0;
     });
     GFX(set_matrix, [this, floats](const auto& a, const auto&) {

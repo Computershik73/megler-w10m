@@ -686,8 +686,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean dispatchNestedPreFling(float vx, float vy) { return false; }
     public int getLayerType() { return mLayerType; }
     // (The layer, its paint, the clip bounds and the outline's clip are put on by drawFromParent: in the parent's list.)
-    public void setLayerType(int t, Paint p) { mLayerType = t; mLayerPaint = p; invalidate(true); invalidateParent(); }
-    public void setLayerPaint(Paint p) { mLayerPaint = p; invalidate(true); invalidateParent(); }
+    public void setLayerType(int t, Paint p) {
+        if (t < LAYER_TYPE_NONE || t > LAYER_TYPE_HARDWARE) throw new IllegalArgumentException("Layer type can only be one of: LAYER_TYPE_NONE, LAYER_TYPE_SOFTWARE or LAYER_TYPE_HARDWARE");
+        mLayerType = t;
+        mLayerPaint = t == LAYER_TYPE_NONE ? null : p;
+        invalidate(true);
+        invalidateParent();
+    }
+    /* (Of a layer there is: a view without one keeps no paint for it, as on Android.) */
+    public void setLayerPaint(Paint p) { if (getLayerType() != LAYER_TYPE_NONE) { mLayerPaint = p; invalidate(true); invalidateParent(); } }
     public void buildLayer() {}
     public void setDrawingCacheEnabled(boolean e) {}
     public boolean isDrawingCacheEnabled() { return false; }
@@ -1571,9 +1578,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             if (mLayerPaint != null) a = a * mLayerPaint.getAlpha() / 255;
             c.meglerSaveLayerBlur(0, 0, w, h, a, mRenderEffect.meglerBlurX(), mRenderEffect.meglerBlurY(), mRenderEffect.meglerClamp());
         } else if (alpha < 0.998f || mLayerType != LAYER_TYPE_NONE) {
-            int a = Math.round(alpha * 255);
-            if (mLayerPaint != null) a = a * mLayerPaint.getAlpha() / 255;
-            c.saveLayerAlpha(0, 0, w, h, a);
+            c.meglerSaveLayer(0, 0, w, h, Math.round(alpha * 255), mLayerPaint);
         }
         if (listed) {
             meglerDrawList(c, w, h);

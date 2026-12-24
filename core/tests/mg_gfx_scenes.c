@@ -199,6 +199,15 @@ static saved save_layer_blur(pic *p, const float *bounds, float radius, bool cla
     return s;
 }
 
+/* A layer put on through a paint's colour filter (save_layer_paint), for a host that has it. */
+static saved save_layer_paint(pic *p, const float *bounds, const megler_gfx_paint *paint)
+{
+    saved s;
+    memcpy(s.m, p->m, sizeof(s.m));
+    p->g->save_layer_paint(p->g->user, p->cv, bounds, paint);
+    return s;
+}
+
 static void restore(pic *p, saved s)
 {
     p->g->restore(p->g->user, p->cv);
@@ -1709,38 +1718,46 @@ static void check_blend_table(void)
     static const float ends[2] = { 0, 1 };
     pic p, s;
     int mode, k, how, worst = 0, wrong = 0;
-    say("  the nineteen transfer modes against megler.h's table, drawn seven ways each on four pairs of colours, and as colour filters");
+    say("  the nineteen transfer modes against megler.h's table, drawn seven ways each on four pairs of colours, and as colour filters of a shape and of a layer");
     pic_make(&p, H, 8, 8);
     pic_make(&s, H, 2, 2);
     for (mode = 0; mode <= MEGLER_GFX_BLEND_MULTIPLY; mode++)
         for (k = 0; k < 4; k++)
-            for (how = 0; how < 8; how++) {
+            for (how = 0; how < (H->save_layer_paint ? 9 : 8); how++) {
                 u32 src = pairs[k][0], dst = pairs[k][1], want = table_pixel(mode, premultiplied(src), premultiplied(dst)), got;
                 megler_gfx_paint paint = paint_of(src);
                 int d;
-                if (mode == MEGLER_GFX_BLEND_DST && how != 3 && how != 5 && how != 7) continue;
-                if (how == 5) {
+                if (mode == MEGLER_GFX_BLEND_DST && how != 3 && how != 5 && how != 7 && how != 8) continue;
+                if (how == 5 || how == 8) {
                     /* A colour filter by the mode, of the source's colour, on a shader that is the destination's colour all
                        along, drawn by SRC: each colour C of the shader becomes the mode of S = the filter's colour and D = C
-                       (megler.h, THE PAINT), which is the table's pixel again. */
-                    u32 two[2];
-                    void *sh;
-                    two[0] = two[1] = dst;
-                    sh = linear(H, 0, 0, 8, 0, two, ends, 2, MEGLER_GFX_TILE_CLAMP);
+                       (megler.h, THE PAINT), which is the table's pixel again. And the same on a layer that holds the
+                       destination's colour. */
                     color(&p, 0xFF808080u, MEGLER_GFX_BLEND_SRC);
                     paint = paint_of(0xFF000000u);
                     paint.blend = MEGLER_GFX_BLEND_SRC;
                     paint.filter_mode = mode;
                     paint.filter_color = src;
-                    rect(&p, 2, 2, 6, 6, &paint, sh);
-                    H->shader_free(H->user, sh);
+                    if (how == 5) {
+                        u32 two[2];
+                        void *sh;
+                        two[0] = two[1] = dst;
+                        sh = linear(H, 0, 0, 8, 0, two, ends, 2, MEGLER_GFX_TILE_CLAMP);
+                        rect(&p, 2, 2, 6, 6, &paint, sh);
+                        H->shader_free(H->user, sh);
+                    } else {
+                        float bounds[4] = { 2, 2, 6, 6 };
+                        saved layer = save_layer_paint(&p, bounds, &paint);
+                        color(&p, dst, MEGLER_GFX_BLEND_SRC);
+                        restore(&p, layer);
+                    }
                     settle(&p);
                     got = at(&p, 3, 3);
                     d = apart(got, want);
                     if (d > worst) worst = d;
                     if (d > 2) {
                         wrong++;
-                        if (wrong <= 6) say("    filter by mode %d, %08x on %08x: %08x, the table says %08x", mode, src, dst, got, want);
+                        if (wrong <= 6) say("    %s filter by mode %d, %08x on %08x: %08x, the table says %08x", how == 5 ? "a shader's" : "a layer's", mode, src, dst, got, want);
                     }
                     if (at(&p, 0, 0) != 0xFF808080u || at(&p, 7, 7) != 0xFF808080u) wrong++;
                     continue;
@@ -2874,6 +2891,233 @@ static void check_shadows(pic *p)
     CHECK(apart(at(p, 458, 225), 0xFF2040C0u) <= 6 && apart(at(p, 282, 225), 0xFFFFFFFFu) <= 6);
 }
 
+/* ------------------------------------------------------------ colour matrices */
+
+/*
+ * What a colour matrix makes of a colour, from megler.h's words (THE PAINT, filter_matrix): Android's rows, which give red,
+ * green, blue and alpha out of red, green, blue, alpha and 1, on numbers of 0..255 that are not premultiplied.
+ */
+static const float k_matrices[][20] = {
+    { .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, 0, 0, 0, 1, 0 },          /* grey: ColorMatrix.setSaturation(0) */
+    { -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0 },                                     /* inverted */
+    { 1.8f, 0, 0, 0, -90, 0, 1.8f, 0, 0, -90, 0, 0, 1.8f, 0, -90, 0, 0, 0, 1, 0 },                               /* more contrast: past both ends of a channel */
+    { 0, 0, 0, 0, 32, 0, 0, 0, 0, 96, 0, 0, 0, 0, 192, .213f, .715f, .072f, 0, 0 },                              /* the lightness as the alpha of a blue */
+    { 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, .5f, 0, 100, 0, 0, 0, .5f, 90 },                                       /* red and green for each other, and a colour where there was none */
+};
+enum { MATRICES = 5, MATRIX_ROWS = 14, MATRIX_CELL = 48 };
+/* What is drawn through them, a quarter of a cell each: opaque, translucent, faint, nothing. */
+static const u32 k_matrix_colours[4] = { 0xFFE06020u, 0xC02080F0u, 0x60F0F0F0u, 0 };
+static const char *const k_matrix_rows[MATRIX_ROWS] = {
+    "a small bitmap", "a large bitmap", "a small bitmap at 60%", "a large bitmap at 60%", "gradients", "a bitmap as the shader", "a layer", "a layer at 60%",
+    "a layer under a path's clip", "another canvas", "a small bitmap by SRC", "a large bitmap by SRC", "a layer by SRC", "gradients by SRC"
+};
+
+static u32 matrix_pixel(const float *m, u32 c, double alpha)
+{
+    double in[4], v[4];
+    int i;
+    in[3] = (c >> 24) * alpha;
+    in[0] = in[3] > 0 ? (c >> 16) & 255 : 0;
+    in[1] = in[3] > 0 ? (c >> 8) & 255 : 0;
+    in[2] = in[3] > 0 ? c & 255 : 0;
+    for (i = 0; i < 4; i++, m += 5) {
+        v[i] = m[0] * in[0] + m[1] * in[1] + m[2] * in[2] + m[3] * in[3] + m[4];
+        v[i] = v[i] < 0 ? 0 : v[i] > 255 ? 255 : v[i];
+    }
+    for (i = 0; i < 3; i++) v[i] = v[i] * v[3] / 255;
+    return (u32)(v[3] + 0.5) << 24 | (u32)(v[0] + 0.5) << 16 | (u32)(v[1] + 0.5) << 8 | (u32)(v[2] + 0.5);
+}
+
+/* The four colours in a picture of n by n. */
+static void quarters_picture(pic *s, const megler_gfx_host *g, int n)
+{
+    int x, y;
+    pic_make(s, g, n, n);
+    for (y = 0; y < n; y++)
+        for (x = 0; x < n; x++) s->px[y * n + x] = premultiplied(k_matrix_colours[(y >= n / 2) * 2 + (x >= n / 2)]);
+    wrote(s);
+}
+
+/*
+ * A cell for each matrix in a row for each way to draw through one, all of it one batch of the host's: a host that hands its
+ * drawing on later (Direct2D's effects are worked out when the batch ends) must still give each call the matrix it came with.
+ */
+static void scene_matrices_filters(pic *p)
+{
+    static const float ends[2] = { 0, 1 };
+    const float side = MATRIX_CELL - 4;
+    const megler_gfx_host *g = p->g;
+    pic small, large, exact, canvases[MATRICES];
+    megler_gfx_image pattern, images[2];
+    int row, i, k;
+    quarters_picture(&small, g, 4);
+    quarters_picture(&large, g, 512);
+    quarters_picture(&exact, g, (int)side);
+    for (i = 0; i < MATRICES; i++) quarters_picture(&canvases[i], g, (int)side);
+    /* (Each picture under one number for all of its drawings, as an app's bitmap is: a host keeps what it made of it by that.) */
+    settle(&small);
+    settle(&large);
+    settle(&exact);
+    image_of(&small, &images[0]);
+    image_of(&large, &images[1]);
+    image_of(&exact, &pattern);
+    color(p, 0, MEGLER_GFX_BLEND_SRC);
+    for (row = 0; row < MATRIX_ROWS; row++)
+        for (i = 0; i < MATRICES; i++) {
+            const float x = (float)(i * MATRIX_CELL + 2), y = (float)(row * MATRIX_CELL + 2);
+            const bool layer = row == 6 || row == 7 || row == 8 || row == 12, shaded = row == 4 || row == 13;
+            megler_gfx_paint paint = paint_of(row == 2 || row == 3 || row == 7 ? 0x99000000u : 0xFF000000u);
+            float bounds[4];
+            saved a;
+            paint.flags = 0;
+            paint.filter_matrix = k_matrices[i];
+            if (row >= 10) {
+                /* By SRC what was there goes, whatever the alpha of what comes. */
+                fill(p, x, y, x + side, y + side, 0xFF208040u);
+                paint.blend = MEGLER_GFX_BLEND_SRC;
+            }
+            bounds[0] = x;
+            bounds[1] = y;
+            bounds[2] = x + side;
+            bounds[3] = y + side;
+            if (row < 4 || row == 10 || row == 11) {
+                const megler_gfx_image *image = &images[row & 1];
+                float src[4] = { 0, 0, 0, 0 };
+                src[2] = src[3] = (float)image->width;
+                g->draw_bitmap(g->user, p->cv, image, src, bounds, &paint);
+            } else if (row == 9) {
+                static const float whole[4] = { 0, 0, MATRIX_CELL - 4, MATRIX_CELL - 4 };
+                if (!g->draw_canvas || !g->draw_canvas(g->user, p->cv, canvases[i].cv, whole, bounds, &paint))
+                    bitmap(p, &canvases[i], 0, 0, side, side, x, y, x + side, y + side, &paint);
+            } else if (row == 5) {
+                void *sh = g->shader_bitmap(g->user, &pattern, MEGLER_GFX_TILE_REPEAT);
+                a = save(p);
+                translate(p, x, y);
+                rect(p, 0, 0, side, side, &paint, sh);
+                restore(p, a);
+                g->shader_free(g->user, sh);
+            } else if (layer || shaded) {
+                saved outer = save(p);
+                if (layer && !g->save_layer_paint) {
+                    restore(p, outer);
+                    continue;
+                }
+                if (row == 8) {
+                    pathbuf square;
+                    memset(&square, 0, sizeof(square));
+                    pb_move(&square, x, y);
+                    pb_line(&square, x + side, y);
+                    pb_line(&square, x + side, y + side);
+                    pb_line(&square, x, y + side);
+                    pb_close(&square);
+                    clip_path(p, square.v, square.n, MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+                }
+                if (layer) a = save_layer_paint(p, row == 8 ? NULL : bounds, &paint);
+                for (k = 0; k < 4; k++) {
+                    const float qx = x + (float)(k & 1) * side / 2, qy = y + (float)(k >> 1) * side / 2;
+                    if (shaded) {
+                        u32 two[2];
+                        void *sh;
+                        two[0] = two[1] = k_matrix_colours[k];
+                        sh = linear(g, qx, 0, qx + side / 2, 0, two, ends, 2, MEGLER_GFX_TILE_CLAMP);
+                        rect(p, qx, qy, qx + side / 2, qy + side / 2, &paint, sh);
+                        g->shader_free(g->user, sh);
+                    } else {
+                        fill(p, qx, qy, qx + side / 2, qy + side / 2, k_matrix_colours[k]);
+                    }
+                }
+                if (layer) restore(p, a);
+                restore(p, outer);
+            }
+        }
+    g->bitmap_gone(g->user, images[0].id);
+    g->bitmap_gone(g->user, images[1].id);
+    pic_done(&small);
+    pic_done(&large);
+    pic_done(&exact);
+    for (i = 0; i < MATRICES; i++) pic_done(&canvases[i]);
+}
+
+static void check_matrices_filters(pic *p)
+{
+    int row, i, k, worst = 0, wrong = 0, beside = 0;
+    for (row = 0; row < MATRIX_ROWS; row++) {
+        const bool layer = row == 6 || row == 7 || row == 8 || row == 12;
+        int least = 0;
+        if (layer && !p->g->save_layer_paint) continue;
+        for (i = 0; i < MATRICES; i++) {
+            const int x = i * MATRIX_CELL, y = row * MATRIX_CELL;
+            for (k = 0; k < 4; k++) {
+                const u32 want = matrix_pixel(k_matrices[i], k_matrix_colours[k], row == 2 || row == 3 || row == 7 ? 0x99 / 255.0 : 1.0);
+                const u32 got = at(p, x + 13 + 22 * (k & 1), y + 13 + 22 * (k >> 1));
+                const int d = apart(got, want);
+                if (d > least) least = d;
+                if (d <= 3) continue;
+                if (++wrong <= 12) say("    %s, matrix %d, of %08x: %08x, not %08x", k_matrix_rows[row], i, k_matrix_colours[k], got, want);
+            }
+            /* The cell's own box alone was drawn on, whatever the matrix makes of nothing. */
+            if (at(p, x, y + 24) || at(p, x + 47, y + 24) || at(p, x + 24, y) || at(p, x + 24, y + 47)) beside++;
+        }
+        if (least > worst) worst = least;
+    }
+    say("    colour matrices, %d ways to draw through %d of them: the furthest from megler.h's words is %d steps of 255; %d cells drawn beside their box", MATRIX_ROWS, MATRICES,
+        worst, beside);
+    CHECK_HEX(wrong, 0);
+    CHECK_HEX(beside, 0);
+}
+
+/* The same for the eye: a photograph in grey, inverted, in sepia, its colours turned, at night, washed out; small, large, and under round corners. */
+static void scene_matrix_photos(pic *p)
+{
+    static const float looks[6][20] = {
+        { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 },
+        { .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, 0, 0, 0, 1, 0 },
+        { -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0 },
+        { .393f, .769f, .189f, 0, 0, .349f, .686f, .168f, 0, 0, .272f, .534f, .131f, 0, 0, 0, 0, 0, 1, 0 },
+        { 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0 },
+        { .3f, 0, 0, 0, 0, 0, .3f, 0, 0, 0, 0, 0, .5f, 0, 20, 0, 0, 0, 1, 0 },
+    };
+    megler_gfx_paint paint = paint_of(0xFF000000u);
+    pic photo, large;
+    int i;
+    photo_picture(&photo, p->g);
+    pic_make(&large, p->g, 320, 320);
+    paint.flags |= MEGLER_GFX_FILTER_BITMAP;
+    bitmap(&large, &photo, 0, 0, 64, 64, 0, 0, 320, 320, &paint);
+    settle(&large);
+    color(p, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+    chequer(p, 0, 0, (float)p->w, (float)p->h);
+    for (i = 0; i < 6; i++) {
+        const float x = 8.0f + 78 * (float)i;
+        pathbuf round;
+        saved a;
+        paint.filter_matrix = looks[i];
+        bitmap(p, &photo, 0, 0, 64, 64, x, 8, x + 70, 78, &paint);
+        bitmap(p, &large, 0, 0, 320, 320, x, 86, x + 70, 156, &paint);
+        a = save(p);
+        memset(&round, 0, sizeof(round));
+        pb_round_rect(&round, x, 164, x + 70, 234, 16);
+        clip_path(p, round.v, round.n, MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+        bitmap(p, &large, 40, 40, 280, 280, x, 164, x + 70, 234, &paint);
+        restore(p, a);
+        if (p->g->save_layer_paint) {
+            float bounds[4];
+            megler_gfx_paint red = paint_of(0xFFE02020u);
+            bounds[0] = x;
+            bounds[1] = 242;
+            bounds[2] = x + 70;
+            bounds[3] = 312;
+            a = save_layer_paint(p, bounds, &paint);
+            oval(p, x + 4, 246, x + 50, 292, &red, NULL);
+            label(p, "a layer", x + 20, 304);
+            restore(p, a);
+        }
+    }
+    label(p, "as it is, grey, inverted, sepia, channels turned, night: 64, 320, rounded, a layer", 8, 330);
+    pic_done(&photo);
+    pic_done(&large);
+}
+
 /* ------------------------------------------- the memory, and several canvases */
 
 static void check_memory(void)
@@ -3491,6 +3735,8 @@ int mg_gfx_scenes_run(const mg_gfx_scenes_config *config, mg_test_sink sink, voi
     alone("24-shadows-filters", scene_shadows_filters, check_shadows, 480, 360);
     alone("25-layer-blur", scene_layer_blur, check_layer_blur, 480, 240);
     alone("26-clips-round", scene_clips_round, check_clips_round, 480, 240);
+    alone("28-matrix-filters", scene_matrices_filters, check_matrices_filters, MATRICES * MATRIX_CELL, MATRIX_ROWS * MATRIX_CELL);
+    alone("29-matrix-photos", scene_matrix_photos, NULL, 480, 340);
     check_odd_values();
     check_threads();
     measure_costs();
