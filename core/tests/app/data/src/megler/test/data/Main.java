@@ -18731,6 +18731,8 @@ public class Main extends Activity {
             detail = "extras " + (e == null ? "null" : e.keySet());
             return e != null && "1".equals(e.getString("megler.first")) && "2".equals(e.getString("megler.more"));
         });
+        // What a notification was given, as its own app reads it back (Notifications.java; report 332).
+        step("notification-fields", () -> (detail = Notifications.all(this)).isEmpty());
     }
 
     /*

@@ -6321,6 +6321,8 @@ static int run_data(void)
                                          "path-approximate",
                                          /* And Notification.Builder's extras past a null (issue #44, Media3's MediaStyle). */
                                          "notification-extras",
+                                         /* And a notification read back by its own app, whole (report 332, Instagram). */
+                                         "notification-fields",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
