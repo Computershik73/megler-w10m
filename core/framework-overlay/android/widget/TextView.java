@@ -62,7 +62,8 @@
 // where no action mode starts.
 //
 // And the tint of the drawables beside the text has a mode, is there for drawables set later, and can be taken away
-// (megler.Tint). Everything else is the original's, unchanged.
+// (megler.Tint). And the text's locales are the paint's (they were one locale kept here, and none in getTextLocales).
+// Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -141,7 +142,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int mShadowColor;
     private float mShadowRadius, mShadowDx, mShadowDy;
     private int mBreakStrategy, mHyphenation, mJustification;
-    private Locale mLocale;
     private int mAutoSizeType;
     private float mAutoMin = -1, mAutoMax = -1, mAutoStep = -1;
     private int[] mAutoSizes;                       /* the sizes autosizing chooses from, ascending, px */
@@ -348,8 +348,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setFontFeatureSettings(String s) { mTextPaint.setFontFeatureSettings(s); }
     public String getFontFeatureSettings() { return mTextPaint.getFontFeatureSettings(); }
     public boolean setFontVariationSettings(String s) { return mTextPaint.setFontVariationSettings(s); }
-    public void setElegantTextHeight(boolean b) {}
-    public boolean isElegantTextHeight() { return false; }
+    public void setElegantTextHeight(boolean b) { mTextPaint.setElegantTextHeight(b); }
+    public boolean isElegantTextHeight() { return mTextPaint.isElegantTextHeight(); }
     public void setFallbackLineSpacing(boolean b) {}
     public boolean isFallbackLineSpacing() { return false; }
     public void setTextColor(int c) { mTextColor = ColorStateList.valueOf(c); updateTextColors(); }
@@ -642,9 +642,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getJustificationMode() { return mJustification; }
     public void setLineBreakStyle(int s) {}
     public void setLineBreakWordStyle(int s) {}
-    public void setTextLocale(Locale l) { mLocale = l; mTextPaint.setTextLocale(l); }
-    public Locale getTextLocale() { return mLocale != null ? mLocale : Locale.getDefault(); }
-    public void setTextLocales(android.os.LocaleList l) {}
+    /* The locales the text is in are the paint's, as Android's, whose defaults they are till an app says others. */
+    public void setTextLocale(Locale l) { mTextPaint.setTextLocale(l); }
+    public Locale getTextLocale() { return mTextPaint.getTextLocale(); }
+    public void setTextLocales(android.os.LocaleList l) { mTextPaint.setTextLocales(l); }
+    public android.os.LocaleList getTextLocales() { return mTextPaint.getTextLocales(); }
     public void setAutoSizeTextTypeWithDefaults(int t) {
         mAutoSizeType = t;
         if (t == AUTO_SIZE_TEXT_TYPE_UNIFORM) setAutoSizeRangePx(-1, -1, -1); else { mAutoSizes = null; mAutoMin = mAutoMax = mAutoStep = -1; }
@@ -1407,7 +1409,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public java.util.Locale getSpellCheckerLocale() { return null; }
     public android.view.inputmethod.TextBoundsInfo getTextBoundsInfo(android.graphics.RectF p0) { return null; }
     public android.text.TextDirectionHeuristic getTextDirectionHeuristic() { return android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR; }
-    public android.os.LocaleList getTextLocales() { return null; }
     public java.util.Locale getTextServicesLocale() { return null; }
     protected int getTopPaddingOffset() { return 0; }
     public int getTypefaceStyle() { return 0; }
