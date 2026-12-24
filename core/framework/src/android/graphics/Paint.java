@@ -50,7 +50,12 @@ public class Paint {
         // ---- end of generated members (FontMetricsInt)
     }
 
-    public Paint() { this(0); }
+    /*
+     * A new paint draws smooth edges (since Android 12) and smooth pictures (since 10, whatever flags it is made with): an app written for
+     * those makes one and draws. It had neither here, and its circles were jagged and its stretched pictures squares.
+     */
+    private static final int ALWAYS = FILTER_BITMAP_FLAG | EMBEDDED_BITMAP_TEXT_FLAG;
+    public Paint() { this(ANTI_ALIAS_FLAG); }
     public Paint(int flags) {
         mP[P_COLOR] = 0xFF000000;
         mP[P_TEXTSIZE] = Float.floatToRawIntBits(12f);
@@ -59,7 +64,7 @@ public class Paint {
         mP[P_XFER] = 3;
         mP[P_CFMODE] = -1;
         mP[P_ALPHA] = 255;
-        setFlags(flags);
+        setFlags(flags | ALWAYS);
     }
     // The copy and reset call no method a subclass can override, as Android's (setClassVariablesFrom is private).
     public Paint(Paint p) { this(0); copyFrom(p); }
