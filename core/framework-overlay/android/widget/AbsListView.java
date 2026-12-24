@@ -476,12 +476,29 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (Math.abs(deltaY) > mTouchSlop) {
             clearPressed();
             mTouchMode = TOUCH_MODE_SCROLL;
-            mLastY = y;
+            /*
+             * Megler: what lies past the slop scrolls with this move, as Android's scrollIfNeeded has it. The whole move was
+             * left out, however long: moves come batched, one event a frame, and a quick finger on a busy phone goes a hundred
+             * pixels in the first -- the list stayed that far behind it, and a drag up and back did not end where it began
+             * (the demos test's thirty moves at once: 32 pixels off, when the way up came as two events and the way back as one).
+             */
+            mLastY = mMotionY + (deltaY > 0 ? mTouchSlop : -mTouchSlop);
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             reportScrollStateChange(OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);
+            dragTo(y);
             return true;
         }
         return false;
+    }
+    /** The rows after the finger at `y`, by whole pixels: the rest of one stays for the next move (it was lost, up to a pixel a move). */
+    private void dragTo(float y) {
+        final int incremental = (int) (y - mLastY);
+        if (incremental == 0) return;
+        if (trackMotionScroll((int) (y - mMotionY), incremental)) {
+            if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight());
+            invalidate();
+        }
+        mLastY += incremental;
     }
     private void clearPressed() {
         removeCallbacks(mPendingCheckForTap); removeCallbacks(mPendingCheckForLongPress);
@@ -526,15 +543,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             final float y = ev.getY(idx);
             switch (mTouchMode) {
             case TOUCH_MODE_DOWN: case TOUCH_MODE_TAP: case TOUCH_MODE_DONE_WAITING: startScrollIfNeeded(y); break;
-            case TOUCH_MODE_SCROLL: {
-                int incremental = (int) (y - mLastY);
-                if (incremental != 0) {
-                    boolean atEdge = trackMotionScroll((int) (y - mMotionY), incremental);
-                    if (atEdge) { if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight()); invalidate(); }
-                    mLastY = y;
-                }
-                break;
-            }
+            case TOUCH_MODE_SCROLL: dragTo(y); break;
             }
             break;
         }

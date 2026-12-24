@@ -2143,6 +2143,48 @@ public class Main extends Activity {
             detail = "rows=" + list.getChildCount() + " took=" + took;
             return took && list.getChildCount() > 0;
         });
+        // A list dragged by a finger whose first move is long (moves come batched, one event a frame): it follows from that
+        // move on, all but the slop, and by every part of a pixel after it -- where its rows take the finger down, and where
+        // the list has it. The first move was left out whole, and up to a pixel of each after it.
+        step("list-drag", () -> {
+            StringBuilder said = new StringBuilder();
+            boolean right = true;
+            for (int k = 0; k < 2; k++) {
+                final boolean rowsTake = k == 1;
+                android.widget.ListView list = new android.widget.ListView(this);
+                list.setDividerHeight(0);
+                list.setAdapter(new android.widget.BaseAdapter() {
+                    @Override public int getCount() { return 40; }
+                    @Override public Object getItem(int p) { return p; }
+                    @Override public long getItemId(int p) { return p; }
+                    @Override public android.view.View getView(int p, android.view.View convert, android.view.ViewGroup parent) {
+                        android.view.View v = new android.view.View(Main.this);
+                        v.setLayoutParams(new android.widget.AbsListView.LayoutParams(300, 60));
+                        if (rowsTake) v.setOnClickListener(x -> { });
+                        return v;
+                    }
+                });
+                list.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY),
+                             android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY));
+                list.layout(0, 0, 300, 300);
+                int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                long t = android.os.SystemClock.uptimeMillis(), down = t;
+                float[] at = { 250, 150, 148.4f, 146.8f, 145.2f, 143.6f, 142, 140.4f, 138.8f, 137.2f, 135.6f, 134, 250, 250 };
+                int[] went = new int[at.length];
+                for (int i = 0; i < at.length; i++) {
+                    t += i == at.length - 1 ? 500 : 16;
+                    int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : i == at.length - 1 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
+                    android.view.MotionEvent e = android.view.MotionEvent.obtain(down, t, action, 20, at[i], 0);
+                    list.dispatchTouchEvent(e);
+                    e.recycle();
+                    went[i] = list.getFirstVisiblePosition() * 60 - list.getChildAt(0).getTop();
+                }
+                said.append(rowsTake ? " rows " : "list ").append(went[1]).append(' ').append(went[11]).append(' ').append(went[13]).append(" of ").append(100 - slop).append(' ').append(116 - slop).append(" 0;");
+                right &= went[0] == 0 && went[1] == 100 - slop && went[11] == 116 - slop && went[13] == 0;
+            }
+            detail = said.toString();
+            return right;
+        });
         // A view animation's listener told as Android tells it once the view is in a window: through the view's handler, after
         // the frame that started or ended the animation -- not inside its parent's drawing (Telegram changes its settings list
         // from such a listener, which done inside a RecyclerView's layout ends the app). Said when the animation has ended.
