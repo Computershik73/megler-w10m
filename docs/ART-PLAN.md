@@ -766,6 +766,10 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   that stay in the APK, stored and aligned as Google Play delivers them, are not quickened any more: it was lost as dex2oat
   ended. One in the vdex is a plain DEX file, not a CompactDex, 5 to 10% larger. Where the DEX is only verified dex2oat goes
   over all files at once too on a phone of 2.5 GB or more (`--megler-dex-files-together`, by `mg_aot_plan_for`).
+* *One by one, with all its classes.* On the other phones, where such files are gone over one by one, nearly every class but
+  the first file's was left for the running app to verify, at each of its starts, Google Play services' with it: dex2oat never
+  let go of the class loader it had made for Megler's framework, and no file but the first found the framework (`parentsreleased`,
+  runtime/class_loader_context.cc). Both ways give the same now, byte for byte, and one by one is half the work it was.
 * *Things looked for once.* Whole DEX caches in the compiler, a table of a DEX file's class definitions, the .bss entries by
   index, which class a name stands for (`include/megler/verifier_memory.h`: the garbage collector sees these classes, and they
   are forgotten with the thread's work, since DEX files compiled one by one have a class loader each), heap locations and live

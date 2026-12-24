@@ -3994,6 +3994,50 @@ patch('compiler/optimizing/optimizing_compiler.cc', [
       allocator->AllocArray<uint8_t>(method_info_size, kArenaAllocStackMaps), method_info_size);
 ''', 'replace'),
 ])
+# Where dex2oat compiles nothing it goes over an app's DEX files one by one, each with class loaders of its own, let go before
+# the next ones are made. Of the ones it makes for the class path, the parents, it let go none: a global reference to each
+# stayed. An Android app's have no DEX files of theirs; here Megler's framework is in one, and stayed registered with the first:
+# for all of an app's DEX files but the first the framework was not found, and most of their classes were left unverified, for
+# each start to verify again. (Google Play services' for every app: 12 of 13 files.)
+patch('runtime/class_loader_context.cc', [
+    ('parentsincludes', '''#include "handle_scope-inl.h"
+''', '''#include "java_vm_ext.h"  // MEGLER: parentsincludes
+''', 'after'),
+    ('parentsreleased', '''    current_parent = class_linker->CreateWellKnownClassLoader(
+        self,
+        class_path_files,
+        GetClassLoaderClass(class_loader_chain_[i].type),
+        current_parent);
+  }
+''', '''    jobject const parent = current_parent;  // MEGLER: parentsreleased -- the one made of it holds it.
+    current_parent = class_linker->CreateWellKnownClassLoader(
+        self,
+        class_path_files,
+        GetClassLoaderClass(class_loader_chain_[i].type),
+        parent);
+    if (parent != nullptr) {
+      soa.Vm()->DeleteGlobalRef(self, parent);
+    }
+  }
+''', 'replace'),
+    ('parentreleased', '''  return class_linker->CreateWellKnownClassLoader(
+      self,
+      first_class_loader_classpath,
+      GetClassLoaderClass(class_loader_chain_[0].type),
+      current_parent);
+}
+''', '''  jobject const class_loader = class_linker->CreateWellKnownClassLoader(  // MEGLER: parentreleased
+      self,
+      first_class_loader_classpath,
+      GetClassLoaderClass(class_loader_chain_[0].type),
+      current_parent);
+  if (current_parent != nullptr) {
+    soa.Vm()->DeleteGlobalRef(self, current_parent);
+  }
+  return class_loader;
+}
+''', 'replace'),
+])
 patch('compiler/driver/compiled_method_storage.cc', [
     ('copybytes', '''  std::copy(array.begin(), array.end(), array_copy->begin());
 ''', '''  if (sizeof(T) == 1u) {  // MEGLER: copybytes
@@ -4764,11 +4808,11 @@ void CompilerDriver::MeglerAskBefore(jobject jclass_loader, verifier::VerifierDe
     Thread::Current()->SetVerifierDeps(nullptr);
     verifier_deps->MeglerForgetMemory();  // (memoryof, verifier_deps.h, says why)
     if (megler_before_asked_ && dex_files.back() == dex_files_for_oat_file_.back()) {  // MEGLER: saysbefore
-      size_t classes = 0u;
+      uint32_t classes = 0u;
       for (const DexFile* dex_file : dex_files_for_oat_file_) {
         classes += dex_file->NumClassDefs();
       }
-      LOG(INFO) << "Verified by the earlier compile: " << megler_verified_before_->NumberTaken() << " of "
+      LOG(INFO) << "Verified by the earlier compile: " << megler_verified_before_->NumberTaken(classes) << " of "
                 << classes << " classes";
     }
 ''', 'replace'),

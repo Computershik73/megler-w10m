@@ -77,7 +77,8 @@ class MeglerVerifiedBefore {
   }
 
   size_t NumberOfFiles() const { return files_.size(); }
-  uint32_t NumberTaken() const { return taken_.load(std::memory_order_relaxed); }
+  // (Of DEX files that are compiled one by one a class may be asked for again with a later one's class loader.)
+  uint32_t NumberTaken(uint32_t of) const { return std::min(taken_.load(std::memory_order_relaxed), of); }
 
   // Asks what was noted for DEX file number `index` again. For each file once, by any thread.
   void Ask(size_t index, Handle<mirror::ClassLoader> class_loader, Thread* self)

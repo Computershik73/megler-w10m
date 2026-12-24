@@ -39,9 +39,11 @@
  * whole), 159 after. dex2oat takes it for 2 DEX files and 20 MB of DEX or more (UseSwap), as on Android, said so by
  * compile_app (artvm/mg_artvm.c, SWAP_DEX).
  * An app's DEX files that are only verified -- Google Play services' for every app, a very large app's without a profile --
- * dex2oat goes over one by one, so that the classes of one are in memory at a time; but the classes that name another
- * file's are then left for the running app to verify, more than a quarter of Google Play services'. Where there is room it
- * goes over all at once: under half the work, and 26 MB more at most (tools/android9-art/patch-art.py, togetherasked).
+ * dex2oat goes over one by one, so that the classes of one are in memory at a time: up to a quarter less memory at the most
+ * (Google Play services' 308 MB for 422 under qemu-arm), for a tenth to a quarter more work. Where there is room it goes over
+ * all at once (tools/android9-art/patch-art.py, togetherasked). It finds the same either way. (Until 2026-12-24 it did not:
+ * for all files but the first it had not found Megler's framework, and left nearly every class for the running app to verify;
+ * "parentsreleased" there.)
  */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out)
 {
