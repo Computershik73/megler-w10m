@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- States.java: a selector with all that a selector may say of itself; one picture is 48 pixels, the other 20 with 5 around it. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:enterFadeDuration="200"
+    android:exitFadeDuration="100"
+    android:constantSize="true"
+    android:variablePadding="true"
+    android:autoMirrored="true">
+    <item android:state_checked="true" android:drawable="@drawable/thumb_icon" />
+    <item><inset android:inset="5px"><shape><size android:width="20px" android:height="20px" /><solid android:color="#ff0000ff" /></shape></inset></item>
+</selector>

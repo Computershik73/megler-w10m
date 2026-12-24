@@ -90,7 +90,7 @@ public final class ResInflate {
         } catch (RuntimeException e) { throw e; } catch (Exception e) { throw new Resources.NotFoundException("color state list: " + e); }
     }
     /** The state_* attributes of an item: positive when true, negative when false. */
-    static int[] stateSpec(AttributeSet set) {
+    public static int[] stateSpec(AttributeSet set) {
         int n = set.getAttributeCount(), k = 0;
         int[] s = new int[n];
         for (int i = 0; i < n; i++) {
@@ -183,7 +183,8 @@ public final class ResInflate {
         String name = p.getName();
         AttributeSet set = as(p);
         switch (name) {
-        case "selector": case "animated-selector": return selector(r, p, t, set);
+        case "selector": return read(new StateListDrawable(), r, p, t, set);
+        case "animated-selector": return read(new AnimatedStateListDrawable(), r, p, t, set);
         case "shape": return shape(r, p, t, set);
         case "layer-list": return layers(r, p, t, set, null);
         case "ripple": {
@@ -291,44 +292,14 @@ public final class ResInflate {
             }
             return chosen != null ? chosen : new ColorDrawable(0);
         }
-        case "level-list": {
-            LevelListDrawable ld = new LevelListDrawable();
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
-                TypedArray a = attrs(r, t, as(p), S.LevelListDrawableItem);
-                int lo = a.getInt(S.LevelListDrawableItem_minLevel, 0), hi = a.getInt(S.LevelListDrawableItem_maxLevel, 0);
-                Drawable d = a.getDrawable(S.LevelListDrawableItem_drawable);
-                a.recycle();
-                if (d == null) d = child(r, p, t);
-                ld.addLevel(lo, hi, d);
-            }
-            return ld;
-        }
+        case "level-list": return read(new LevelListDrawable(), r, p, t, set);
         case "transition": {
             LayerDrawable tmp = layers(r, p, t, set, null);
             Drawable[] ds = new Drawable[tmp.getNumberOfLayers()];
             for (int i = 0; i < ds.length; i++) ds[i] = tmp.getDrawable(i);
             return new TransitionDrawable(ds);
         }
-        case "animation-list": {
-            TypedArray a = attrs(r, t, set, S.AnimationDrawable);
-            boolean one = a.getBoolean(S.AnimationDrawable_oneshot, false);
-            a.recycle();
-            AnimationDrawable ad = new AnimationDrawable();
-            ad.setOneShot(one);
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
-                TypedArray ia = attrs(r, t, as(p), S.AnimationDrawableItem);
-                int dur = ia.getInt(S.AnimationDrawableItem_duration, 100);
-                Drawable d = ia.getDrawable(S.AnimationDrawableItem_drawable);
-                ia.recycle();
-                if (d == null) d = child(r, p, t);
-                ad.addFrame(d, dur);
-            }
-            return ad;
-        }
+        case "animation-list": return read(new AnimationDrawable(), r, p, t, set);
         case "color": {
             TypedArray a = attrs(r, t, set, S.ColorDrawable);
             int c = a.getColor(S.ColorDrawable_color, 0);
@@ -337,11 +308,7 @@ public final class ResInflate {
             return new ColorDrawable(c);
         }
         case "vector": return VectorDrawable.meglerInflate(r, p, t, set);
-        case "animated-vector": {
-            AnimatedVectorDrawable d = new AnimatedVectorDrawable();
-            d.inflate(r, p, set, t);
-            return d;
-        }
+        case "animated-vector": return read(new AnimatedVectorDrawable(), r, p, t, set);
         case "adaptive-icon": case "maskable-icon": {
             Drawable background = null, foreground = null, monochrome = null;
             int depth = p.getDepth() + 1, tt;
@@ -363,16 +330,10 @@ public final class ResInflate {
             // makes it (see the top of the file)
             String cls = set.getAttributeValue(null, "class");
             if (cls == null) throw new android.view.InflateException("<drawable> tag must specify class attribute");
-            Drawable d = (Drawable) drawableClass(r, cls).newInstance();
-            d.inflate(r, p, set, t);
-            return d;
+            return read((Drawable) drawableClass(r, cls).newInstance(), r, p, t, set);
         }
         default:
-            if (name.indexOf('.') > 0) {
-                Drawable d = (Drawable) drawableClass(r, name).newInstance();
-                d.inflate(r, p, set, t);
-                return d;
-            }
+            if (name.indexOf('.') > 0) return read((Drawable) drawableClass(r, name).newInstance(), r, p, t, set);
             android.util.Log.w("Megler", "unknown drawable tag " + name + " " + p.getPositionDescription());
             skip(p);
             return new ColorDrawable(0);
@@ -438,6 +399,19 @@ public final class ResInflate {
         int depth = p.getDepth(), t;
         while ((t = p.next()) != XmlPullParser.END_DOCUMENT && !(t == XmlPullParser.END_TAG && p.getDepth() == depth)) {}
     }
+    /* A drawable that reads its element itself. */
+    private static Drawable read(Drawable d, Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws Exception {
+        d.inflate(r, p, set, t);
+        return d;
+    }
+    /** What an <item> of a list of drawables shows: the drawable its attribute gave, else its element's; nothing where it has neither (Android throws). */
+    public static Drawable item(Resources r, XmlPullParser p, Resources.Theme t, Drawable given) {
+        if (given != null) return given;
+        try {
+            Drawable d = child(r, p, t);
+            return d != null ? d : new ColorDrawable(0);
+        } catch (RuntimeException e) { throw e; } catch (Exception e) { Resources.NotFoundException n = new Resources.NotFoundException(p.getPositionDescription() + ": " + e); n.initCause(e); throw n; }
+    }
     /** The first child element's drawable, then the rest of this element skipped. */
     static Drawable child(Resources r, XmlPullParser p, Resources.Theme t) throws Exception {
         int depth = p.getDepth(), tt;
@@ -446,23 +420,6 @@ public final class ResInflate {
             if (tt == XmlPullParser.START_TAG && d == null) { d = element(r, p, t); }
         }
         return d;
-    }
-
-    private static Drawable selector(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws Exception {
-        StateListDrawable sl = new StateListDrawable();
-        int depth = p.getDepth() + 1, tt;
-        while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-            if (tt != XmlPullParser.START_TAG || p.getDepth() > depth) continue;
-            if (!"item".equals(p.getName())) { skip(p); continue; }
-            AttributeSet is = as(p);
-            int[] spec = stateSpec(is);
-            TypedArray a = attrs(r, t, is, S.StateListDrawableItem);
-            Drawable d = a.getDrawable(S.StateListDrawableItem_drawable);
-            a.recycle();
-            if (d == null) d = child(r, p, t);
-            sl.addState(spec, d);
-        }
-        return sl;
     }
 
     private static LayerDrawable layers(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set, LayerDrawable into) throws Exception {
