@@ -55,6 +55,11 @@
 //
 // And the custom selection and insertion action mode callbacks are kept and given back, and getFontVariationSettings is the
 // paint's, as Android's: their getters answered null to AppCompat's and Material's text views.
+//
+// And a long press starts a floating action mode with the selection's commands (cut, copy, paste, share, select all), or the
+// cursor's, as Android's Editor does (TextActions): the app's own callback adds to them, takes some away or refuses them all.
+// It was a popup menu under the whole view, which knew nothing of the callbacks; that is left for a view in a popup window,
+// where no action mode starts.
 // Everything else is the original's, unchanged.
 package android.widget;
 
@@ -490,8 +495,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         public void onSpanAdded(Spannable t, Object w, int s, int e) {
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
-                if (t == mText && (t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0)
+                if (t == mText && (t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
                     onSelectionChanged(w == Selection.SELECTION_START ? s : Selection.getSelectionStart(t), w == Selection.SELECTION_END ? s : Selection.getSelectionEnd(t));
+                    selectionMoved();
+                }
             }
             else if (w instanceof android.text.style.UpdateAppearance) relayout();
         }
@@ -501,8 +508,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
                 // As Android's spanChange: told once the change is whole, not of an intermediate one (Selection.setSelection's
                 // start), with the end that moved where it now is.
-                if ((t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0)
+                if ((t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
                     onSelectionChanged(w == Selection.SELECTION_START ? ns : Selection.getSelectionStart(t), w == Selection.SELECTION_END ? ns : Selection.getSelectionEnd(t));
+                    if (t == mText) selectionMoved();
+                }
             }
             else if (w instanceof android.text.style.UpdateAppearance) relayout();
         }
@@ -1010,8 +1019,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setShowSoftInputOnFocus(boolean s) {}
     public boolean getShowSoftInputOnFocus() { return true; }
     /* The callbacks are kept and given back, as Android's: AppCompat's text views wrap the one given and unwrap the one they get
-       back (TextViewCompat), and their getters answered null in 98 of 205 apps (stubaudit, 2026-11-23). Megler's text views
-       start no selection or insertion action mode of their own, so neither is called. */
+       back (TextViewCompat), and their getters answered null in 98 of 205 apps (stubaudit, 2026-11-23). TextActions asks them. */
     private ActionMode.Callback mCustomSelectionCallback, mCustomInsertionCallback;
     public void setCustomSelectionActionModeCallback(ActionMode.Callback cb) { mCustomSelectionCallback = cb; }
     public void setCustomInsertionActionModeCallback(ActionMode.Callback cb) { mCustomInsertionCallback = cb; }
@@ -1047,7 +1055,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             selectAll();
         } else if (id == android.R.id.copy && canCopy() || id == android.R.id.cut && canCut()) {
             clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e).toString()));
-            if (id == android.R.id.cut) ((Editable) mText).delete(s, e);
+            if (id == android.R.id.cut) ((Editable) mText).delete(s, e); else stopTextActionMode();
+        } else if (id == android.R.id.shareText && canShare()) {
+            getContext().startActivity(android.content.Intent.createChooser(new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_TEXT, mText.subSequence(s, e).toString()), null));
+            Selection.setSelection((Spannable) mText, e);
         } else if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && isTextEditable()) {
             CharSequence t = clipboard().getText();
             if (t == null || t.length() == 0) return false;
@@ -1106,7 +1118,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 else if (getSelectionStart() < 0) Selection.setSelection((Spannable) mText, mText.length());
                 if (mMovement != null) mMovement.onTakeFocus(this, (Spannable) mText, dir);
             }
-        }
+        } else stopTextActionMode();
         if (mTransformation != null) mTransformation.onFocusChanged(this, mText, focused, dir, prev);
         invalidate();
     }
@@ -1122,6 +1134,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         boolean superResult = super.onTouchEvent(e);
         // ArrowKeyMovementMethod would otherwise collapse the selection on release.
         if (mTextLongPress && a == MotionEvent.ACTION_UP) return true;
+        if (a == MotionEvent.ACTION_UP) stopTextActionMode();
         if ((mMovement != null || onCheckIsTextEditor()) && isEnabled() && mText instanceof Spannable && mLayout != null) {
             boolean handled = false;
             if (mMovement != null) handled |= mMovement.onTouchEvent(this, (Spannable) mText, e);
@@ -1144,8 +1157,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (super.performLongClick()) return true;
         if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
         requestFocus();
-        if (!hasSelection() && mText.length() > 0) {
-            int offset = getOffsetForPosition(mDownX, mDownY);
+        int offset = getOffsetForPosition(mDownX, mDownY);
+        /* (Within what is selected already its commands come back; beside it another word is taken.) */
+        boolean within = hasSelection() && offset >= Math.min(getSelectionStart(), getSelectionEnd()) && offset <= Math.max(getSelectionStart(), getSelectionEnd());
+        if (!within) stopTextActionMode();
+        if (!within && mText.length() > 0) {
             if (offset < 0) selectAll();
             else if (offset == mText.length() || Character.isWhitespace(mText.charAt(offset))) {
                 Selection.setSelection((Spannable) mText, offset);
@@ -1156,9 +1172,114 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             }
         }
         invalidate();
-        mTextLongPress = showTextMenu();
+        mTextLongPress = startTextActionMode();
         if (mTextLongPress) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return mTextLongPress;
+    }
+
+    // ---- the commands of the selection or of the cursor: a floating action mode of the window's, as Android's Editor starts it
+    private ActionMode mTextActionMode;
+    private TextActions mTextActions;
+    private boolean mKeepSelection;
+    /** Started by a long press; false where there is nothing to show (then the press is not taken). */
+    private boolean startTextActionMode() {
+        stopTextActionModeKeepingSelection();
+        TextActions actions = new TextActions(hasSelection());
+        ActionMode mode = startActionMode(actions, ActionMode.TYPE_FLOATING);
+        if (mode == null) return actions.refused || showTextMenu();
+        mTextActions = actions;
+        mTextActionMode = mode;
+        return true;
+    }
+    protected void stopTextActionMode() { if (mTextActionMode != null) mTextActionMode.finish(); }
+    private void stopTextActionModeKeepingSelection() {
+        boolean was = mKeepSelection;
+        mKeepSelection = true;
+        try { stopTextActionMode(); } finally { mKeepSelection = was; }
+    }
+    /* The selection moved, or became a cursor, or a cursor a selection (Editor.refreshTextActionMode): the commands go with it,
+       end with it, or are the other's. Within the change itself the text is not to be touched: done with the next message. */
+    private boolean mSelectionPosted;
+    private void selectionMoved() {
+        if (mTextActionMode == null || mSelectionPosted) return;
+        mSelectionPosted = true;
+        post(() -> {
+            mSelectionPosted = false;
+            if (mTextActionMode == null) return;
+            if (!hasSelection()) stopTextActionMode();
+            else if (!mTextActions.selection) startTextActionMode();
+            else mTextActionMode.invalidate();
+        });
+    }
+    @Override protected void onScrollChanged(int l, int t, int ol, int ot) { super.onScrollChanged(l, t, ol, ot); if (mTextActionMode != null) mTextActionMode.invalidateContentRect(); }
+    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); stopTextActionModeKeepingSelection(); }
+    /** The back key ends them before the keyboard or the activity hears of it. */
+    @Override public boolean onKeyPreIme(int code, KeyEvent e) { return code == KeyEvent.KEYCODE_BACK && handleBackInTextActionModeIfNeeded(e) || super.onKeyPreIme(code, e); }
+    public boolean handleBackInTextActionModeIfNeeded(KeyEvent e) {
+        if (mTextActionMode == null) return false;
+        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) stopTextActionMode();
+        return true;
+    }
+    public boolean canShare() { return canCopy(); }
+
+    private final class TextActions extends ActionMode.Callback2 {
+        final boolean selection;
+        boolean refused;
+        TextActions(boolean selection) { this.selection = selection; }
+        private ActionMode.Callback app() { return selection ? mCustomSelectionCallback : mCustomInsertionCallback; }
+        private void add(Menu m, int id, int order, int title, char key, int show) { m.add(Menu.NONE, id, order, title).setAlphabeticShortcut(key).setShowAsAction(show); }
+        private void selectAll(Menu m) {
+            boolean can = canSelectAllText(), has = m.findItem(android.R.id.selectAll) != null;
+            if (can && !has) add(m, android.R.id.selectAll, 8, android.R.string.selectAll, 'a', MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            else if (!can && has) m.removeItem(android.R.id.selectAll);
+        }
+        @Override public boolean onCreateActionMode(ActionMode mode, Menu m) {
+            mode.setTitleOptionalHint(true);
+            if (canCut()) add(m, android.R.id.cut, 4, android.R.string.cut, 'x', MenuItem.SHOW_AS_ACTION_ALWAYS);
+            if (canCopy()) add(m, android.R.id.copy, 5, android.R.string.copy, 'c', MenuItem.SHOW_AS_ACTION_ALWAYS);
+            if (canPaste()) add(m, android.R.id.paste, 6, android.R.string.paste, 'v', MenuItem.SHOW_AS_ACTION_ALWAYS);
+            if (canShare()) add(m, android.R.id.shareText, 7, megler.IR.string.share, '\0', MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            selectAll(m);
+            ActionMode.Callback app = app();
+            if (app != null && !app.onCreateActionMode(mode, m)) {
+                refused = true;
+                Selection.setSelection((Spannable) mText, getSelectionEnd());
+                return false;
+            }
+            return true;
+        }
+        @Override public boolean onPrepareActionMode(ActionMode mode, Menu m) {
+            selectAll(m);
+            ActionMode.Callback app = app();
+            return app == null || app.onPrepareActionMode(mode, m);
+        }
+        @Override public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+            ActionMode.Callback app = app();
+            return app != null && app.onActionItemClicked(mode, item) || onTextContextMenuItem(item.getItemId());
+        }
+        @Override public void onDestroyActionMode(ActionMode mode) {
+            mTextActionMode = null;
+            ActionMode.Callback app = app();
+            if (app != null) app.onDestroyActionMode(mode);
+            if (!mKeepSelection && mText instanceof Spannable && getSelectionEnd() >= 0) Selection.setSelection((Spannable) mText, getSelectionEnd());
+        }
+        @Override public void onGetContentRect(ActionMode mode, View view, Rect out) {
+            Layout l = getLayout();
+            int s = Math.min(getSelectionStart(), getSelectionEnd()), e = Math.max(getSelectionStart(), getSelectionEnd());
+            if (view != TextView.this || l == null || s < 0) { super.onGetContentRect(mode, view, out); return; }
+            RectF at = new RectF();
+            if (s != e) {
+                Path p = new Path();
+                l.getSelectionPath(s, e, p);
+                p.computeBounds(at, true);
+            } else {
+                int line = l.getLineForOffset(s);
+                float x = l.getPrimaryHorizontal(s);
+                at.set(x, l.getLineTop(line), x, l.getLineBottom(line));
+            }
+            at.offset(getCompoundPaddingLeft() - getScrollX(), getTotalPaddingTop() - getScrollY());
+            out.set((int) Math.floor(at.left), (int) Math.floor(at.top), (int) Math.ceil(at.right), (int) Math.ceil(at.bottom));
+        }
     }
     private boolean showTextMenu() {
         PopupMenu popup = new PopupMenu(getContext(), this);
@@ -1235,7 +1356,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean bringPointIntoView(int p0, boolean p1) { return false; }
     public boolean canRedo() { return false; }
     public boolean canRequestAutofill() { return false; }
-    public boolean canShare() { return false; }
     public boolean canUndo() { return false; }
     public void debug(int p0) {}
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
@@ -1283,7 +1403,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getTypefaceStyle() { return 0; }
     public boolean getUseBoundsForWidth() { return (megler.Fill.get(meglerFill, "UseBoundsForWidth") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "UseBoundsForWidth") : false); }
     public android.text.method.WordIterator getWordIterator() { return null; }
-    public boolean handleBackInTextActionModeIfNeeded(android.view.KeyEvent p0) { return false; }
     public boolean handleClick(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
     public void hideErrorIfUnchanged() {}
     public void hideFloatingToolbar(int p0) {}
@@ -1358,7 +1477,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean showUIForTouchScreen() { return false; }
     protected void startMarquee() {}
     protected void stopMarquee() {}
-    protected void stopTextActionMode() {}
     protected boolean supportsAutoSizeText() { return false; }
     public int transformedToOriginal(int p0, int p1) { return 0; }
     public boolean useDynamicLayout() { return false; }
