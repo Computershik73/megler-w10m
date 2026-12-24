@@ -14,6 +14,10 @@
 #                                                      start, and their process, asked half a minute later, says so
 #   tools/gms-process-apps.sh gone [art]               it has said so, and is not to be had: they run in the client, which
 #                                                      answers there what had waited for their process
+#   tools/gms-process-apps.sh again [art]              their process ends as Windows ends one, and is started again: the client
+#                                                      goes on with the next (its step "again"); then the client ends so and is
+#                                                      started again, and their process, which has let go of what the first had
+#                                                      and taken its channel's file away, answers it as it did the first
 #   tools/gms-process-apps.sh real <GmsCore.apk> [art] Google's own Play services, and gmsclient (their advertising ID),
 #                                                      with how many threads the client has (a census), against the same run
 #                                                      with them hosted in it
@@ -27,7 +31,7 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   WB="${MEGLER_WSL_BUILD:-~/megler-build}"
   MODE="${1:-}"; GMS=""; ART=""
   if [ "$MODE" = real ]; then GMS="$(w "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")"; ART="${3:-}"
-  elif [ "$MODE" = late ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
+  elif [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
   else ART="$MODE"; MODE=stand; fi
   OUT="$ROOT/build/gms-process-$MODE${ART:+-$ART}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/gms-process-apps.sh" "$(w "$ROOT")" "$WB" "$MODE" "$GMS" "$ART" > "$OUT" 2>&1
@@ -94,6 +98,27 @@ elif [ "$MODE" = gone ]; then
   MG_JAVA_BACKGROUND=refused MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   until_said $! "$LOG" "$SAID"
   echo "client exit $?"
+elif [ "$MODE" = again ]; then
+  # (Their process killed when the client says it may end, and started again; then the client killed, its channel open, and
+  # started again against that same process.)
+  touch "$DATA/flags/gms-ends"
+  start_host; until_host_says
+  sleep 3
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  client=$!
+  until grep -aq "GmsUser: again: their process may end now" "$LOG" || ! kill -0 $client 2>/dev/null || grep -aq "GmsUser: FAIL" "$LOG"; do sleep 0.3; done
+  pkill -KILL -P $host; wait $host 2>/dev/null
+  echo "host exit $?"
+  mv "$HOSTLOG" "$HOSTLOG.1"
+  start_host
+  until_said $client "$LOG" "$SAID"
+  echo "client exit $?"
+  rm "$DATA/flags/gms-ends"
+  sleep 1
+  left=$(find "$DATA" -name '*.chan' | wc -l)
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG.2" 2>&1 &
+  until_said $! "$LOG.2" "$SAID"
+  echo "client exit $?"
 elif [ "$MODE" = late ]; then
   # (the client first; their process 15 s after it)
   start_host; until_host_says; kill $host 2>/dev/null; wait $host
@@ -112,11 +137,13 @@ else
 fi
 kill $host 2>/dev/null; wait $host
 echo "host exit $?"
+[ "$MODE" = again ] && { echo '==== the first host'; cat "$HOSTLOG.1"; }
 echo '==== host'; cat "$HOSTLOG"
 echo '==== client'; cat "$LOG"
+[ "$MODE" = again ] && { echo '==== the next client'; cat "$LOG.2"; }
 ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
 # What their process is told of its caller: the client, whose uid there is one of its own (none where they run in the client).
-if [ "$MODE" = stand ] || [ "$MODE" = late ]; then
+if [ "$MODE" = stand ] || [ "$MODE" = late ] || [ "$MODE" = again ]; then
   grep -aq "GmsUser: who: ok" "$LOG" && grep -aq "GmsUser: permission: ok" "$LOG" || { echo "RESULT FAIL (their process does not know its caller)"; exit; }
 elif [ "$MODE" != real ]; then
   grep -aq "GmsUser: who: they run in this app" "$LOG" || { echo "RESULT FAIL (they do not run in the client)"; exit; }
@@ -124,6 +151,10 @@ fi
 if [ "$MODE" = stand ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
+elif [ "$MODE" = again ]; then
+  grep -aq "GmsUser: again: ok" "$LOG" && grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: PASS" "$LOG.2" && [ "$left" = 0 ] \
+    && grep -aqE "gmsuser ended: [1-9][0-9]* of its bindings here undone" "$HOSTLOG" && [ "$ran_here" = 0 ] \
+    && echo "RESULT PASS" || echo "RESULT FAIL (channels' files left: $left; their code ran in the client: $ran_here)"
 elif [ "$MODE" = none ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "asked whether it takes channels: it does" "$LOG" && [ "$ran_here" != 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"

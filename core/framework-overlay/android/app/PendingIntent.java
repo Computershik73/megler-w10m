@@ -11,7 +11,7 @@
 // (isImmutable said so of each). And in getActivities with
 // options, and the forms as a user, which answered null: as the forms without them. The rest is the original's, unchanged.
 // And another app's process's (megler.Ipc, meglerRemote): sent through a binder to where it was made, but for an activity of
-// Google Play services', which runs in the app's process here.
+// Google Play services', which runs in the app's process here; theirs that outlive their process are sent in their next.
 package android.app;
 
 import android.content.Context;
@@ -123,7 +123,7 @@ public final class PendingIntent implements android.os.Parcelable {
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);
         if (mRemote != null && !(mKind == 0 && megler.GooglePackages.GMS.equals(mRemoteCreator) && !megler.GooglePackages.GMS.equals(megler.Native.packageName()))) {
-            if (!megler.Ipc.sendRemote(mRemote, code, fill)) throw new CanceledException("its process says it was canceled, or has ended");
+            if (!megler.Ipc.sendRemote(mRemote, code, fill) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
         }
         else if (mKind == 0) mContext.startActivity(i);
         else if (mKind == 1) { if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }

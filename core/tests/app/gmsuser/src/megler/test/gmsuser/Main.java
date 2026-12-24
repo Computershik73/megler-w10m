@@ -47,12 +47,17 @@ import java.util.concurrent.TimeUnit;
  *   files      a file of the provider's opened (their fonts are), a part of one by its type, the types there are, and what
  *              it throws thrown here: FileNotFoundException with its words, SecurityException
  *   observers  an observer here told of a change their provider tells, and theirs of one told here
+ *   again      with the flag gms-ends: their process ends ("again: their process may end now") and is started again. Its end is
+ *              told, a query made meanwhile waits for the next one, the binding comes again, a PendingIntent of the ended one is
+ *              sent in the next; no request answered before is made again; and the system's bindings there (the account's
+ *              authenticator, the passkeys' provider) are made as they are wanted
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
     private static final String TAG = "GmsUser", GMS = "com.google.android.gms";
     private static final long TOKEN = new java.util.Random().nextLong();
-    private final CountDownLatch pendingHeard = new CountDownLatch(1), started = new CountDownLatch(1), pong = new CountDownLatch(1);
+    private final CountDownLatch pendingHeard = new CountDownLatch(1), started = new CountDownLatch(1);
+    private volatile CountDownLatch pong = new CountDownLatch(1);
     private volatile int pendingCode = -1, pongN = -1;
     private final java.util.List<Integer> pongs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private final CountDownLatch allPongs = new CountDownLatch(20);
@@ -87,11 +92,14 @@ public class Main extends Activity {
             boolean once;
             @Override public void onServiceConnected(ComponentName name, IBinder b) {
                 Log.i(TAG, "connected to " + name.flattenToShortString() + " in " + (SystemClock.uptimeMillis() - began) + " ms: " + b);
-                if (once) return;
+                if (once) { next = b; boundAgain.countDown(); return; }
                 once = true;
                 new Thread(() -> steps(b), "gmsuser-steps").start();
             }
-            @Override public void onServiceDisconnected(ComponentName name) { Log.i(TAG, "disconnected from " + name.flattenToShortString()); }
+            @Override public void onServiceDisconnected(ComponentName name) {
+                Log.i(TAG, "disconnected from " + name.flattenToShortString());
+                unbound = next == null;
+            }
         }, BIND_AUTO_CREATE);
         Log.i(TAG, "bindService: " + asked);
     }
@@ -134,6 +142,52 @@ public class Main extends Activity {
         }
         if (ten.size() != 10 || kept > 3) return "letgo: of " + ten.size() + " connections let go of " + kept + " are kept";
         Log.i(TAG, "letgo: ok, not told of here, destroyed there; of ten more " + kept + " kept");
+        return null;
+    }
+
+    private final CountDownLatch boundAgain = new CountDownLatch(1);
+    private volatile IBinder next;
+    private volatile boolean unbound;
+    private static boolean ends() throws ReflectiveOperationException {
+        return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, "gms-ends");
+    }
+    private String again(IBinder b, long token, PendingIntent theirs, Uri rows) throws Exception {
+        final CountDownLatch died = new CountDownLatch(1);
+        b.linkToDeath(died::countDown, 0);
+        Log.i(TAG, "again: their process may end now");
+        if (!died.await(60, TimeUnit.SECONDS)) return "again: its end is not told";
+        // (asked while nobody is there: answered by the next)
+        Cursor c = getContentResolver().query(rows, null, "sel", null, null);
+        int count = c == null ? -1 : c.getCount();
+        if (c != null) c.close();
+        if (count != 2) return "again: " + count + " rows";
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        boolean dead = false;
+        try { b.transact(1, d, r, 0); } catch (android.os.DeadObjectException e) { dead = true; }
+        d.recycle(); r.recycle();
+        if (!dead || b.isBinderAlive()) return "again: the ended one's binder answers";
+        pongN = -1;
+        pong = new CountDownLatch(1);
+        theirs.send(this, 0, new Intent().putExtra("client", getPackageName()).putExtra("n", 60));
+        if (!pong.await(30, TimeUnit.SECONDS) || pongN != 61) return "again: a PendingIntent of the ended one: " + pongN;
+        if (!boundAgain.await(60, TimeUnit.SECONDS) || !unbound) return "again: bound again " + (next != null) + ", told of the end " + unbound;
+        d = Parcel.obtain(); r = Parcel.obtain();
+        next.transact(1, d, r, 0);
+        r.readInt(); r.readString();
+        long now = r.readLong();
+        d.recycle(); r.recycle();
+        if (now == token) return "again: the same process";
+        // (what was answered is not asked again of the next: 2 s after this app's binding came back, any other would have too)
+        SystemClock.sleep(2000);
+        d = Parcel.obtain(); r = Parcel.obtain();
+        next.transact(6, d, r, 0);
+        int asked = r.readInt();
+        d.recycle(); r.recycle();
+        if (asked != 0) return "again: the next was asked " + asked + " requests of accounts by itself";
+        String wrong = account(true);
+        if (wrong == null) wrong = passkeys(next);
+        if (wrong != null) return "again: " + wrong;
+        Log.i(TAG, "again: ok, their next process answers, bound again; a query, a PendingIntent, an account and a passkey reach it");
         return null;
     }
 
@@ -242,7 +296,16 @@ public class Main extends Activity {
         done.await(wait, TimeUnit.MILLISECONDS);
         return told[0];
     }
+    /* How many requests cancelled their provider's process has heard of, whoever asked. */
+    private static int cancelled(IBinder b) throws android.os.RemoteException {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            b.transact(5, d, r, 0);
+            return r.readInt();
+        } finally { d.recycle(); r.recycle(); }
+    }
     private String passkeys(IBinder b) throws Exception {
+        int before = cancelled(b);
         String one = passkey("one", null, 20000), want = "a passkey for " + getPackageName() + ", asked by " + getPackageName();
         if (!want.equals(one)) return "passkey: " + one;
         String none = passkey("none", null, 20000);
@@ -251,13 +314,7 @@ public class Main extends Activity {
         new Thread(() -> { SystemClock.sleep(1000); cancel.cancel(); }, "gmsuser-cancel").start();
         String late = passkey("late", cancel, 2000);
         int cancelled = 0;
-        for (int k = 0; k < 40 && cancelled == 0; k++) {
-            Parcel d = Parcel.obtain(), r = Parcel.obtain();
-            b.transact(5, d, r, 0);
-            cancelled = r.readInt();
-            d.recycle(); r.recycle();
-            if (cancelled == 0) SystemClock.sleep(100);
-        }
+        for (int k = 0; k < 40 && (cancelled = cancelled(b) - before) == 0; k++) SystemClock.sleep(100);
         if (!"".equals(late) || cancelled != 1) return "passkey: a cancelled one " + late + ", heard " + cancelled + " times";
         Log.i(TAG, "passkey: ok, given on their screen, none, and one cancelled");
         return null;
@@ -417,6 +474,7 @@ public class Main extends Activity {
             Log.i(TAG, "provider: ok, rows of every type and the caller, a call, an insert, an update, a delete and a type");
             String why = files();
             if (why == null) why = observers(rows, v);
+            if (why == null && ends()) why = again(b, token, theirs, rows);
             if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {

@@ -669,6 +669,19 @@ public final class Ipc {
         }
     }
 
+    /**
+     * A PendingIntent whose process has ended (its send found no answer): one of Google Play services' is sent for them all the
+     * same, in the process they have next, as Android keeps a PendingIntent whatever becomes of its maker's process. False
+     * where its process is there (it was canceled), or it is another app's, which is not started for it.
+     */
+    public static boolean sendAfter(android.app.PendingIntent p, Intent filled) {
+        IBinder sender = p.meglerRemoteSender();
+        String pkg = p.getCreatorPackage();
+        if (sender == null || sender.isBinderAlive() || !GooglePackages.GMS.equals(pkg) || pkg.equals(Native.packageName())) return false;
+        oneWay(pkg, p.isBroadcast() ? BROADCAST : START, filled);
+        return true;
+    }
+
     /** A binder this side handed the other: its number, who calls it (Speaker), and how many times it went (the other side's proxies of it). */
     private static final class Export {
         final int id;
@@ -1105,7 +1118,8 @@ public final class Ipc {
             }
             r.name = name != null ? ComponentName.unflattenFromString(name) : new ComponentName(r.pkg, "");
             Log.i(TAG, "bound " + r.name.flattenToShortString() + " of the process of " + r.pkg + " over its channel: " + binder);
-            r.made(c, number, () -> lost(r, again));
+            final long since = SystemClock.uptimeMillis();
+            r.made(c, number, () -> lost(r, SystemClock.uptimeMillis() - since >= LIVED_MS ? 0 : again));
             if (r.unbound) { r.letGo(); return; }   // (let go of while it was made: unbind had nothing to tell the other side)
             sMain.post(() -> {
                 if (r.unbound) return;
@@ -1129,7 +1143,9 @@ public final class Ipc {
     }
 
     /* The process of a bound service ended: the client told, and bound again (Android binds a service of BIND_AUTO_CREATE again
-       once its process is started again). */
+       once its process is started again), a little later each time; one that was there a minute counts as the first time, as
+       Android starts counting a service's restarts again: Windows may end that process as often as it likes. */
+    private static final int LIVED_MS = 60000;
     private static void lost(Remote r, int again) {
         if (r.unbound) return;
         ComponentName name = r.name;
@@ -1138,8 +1154,10 @@ public final class Ipc {
     }
 
     private static void retry(Remote r, int again) {
-        if (r.unbound || again >= 5) {
-            synchronized (sBound) { if (!r.unbound) sBound.remove(r.conn); }
+        if (r.unbound) return;
+        if (again >= 5) {
+            Log.w(TAG, r.intent + " is not bound in the process of " + r.pkg + " again: it has not stayed");
+            synchronized (sBound) { if (sBound.get(r.conn) == r) sBound.remove(r.conn); }
             return;
         }
         sMain.postDelayed(() -> {
@@ -1260,7 +1278,14 @@ public final class Ipc {
         RemoteProvider(String pkg, String authority, boolean own) { this.pkg = pkg; this.authority = authority; this.own = own; }
         @Override public boolean onCreate() { return true; }
 
+        /* A call that only reads, in which their process ended, is made once more, as Android's ContentResolver makes it of the
+           provider's next process; one that writes is not known to have come to nothing. */
         private Parcel ask(int code, android.net.Uri u, Object... values) {
+            boolean[] ended = new boolean[1];
+            Parcel r = askOnce(code, u, values, ended);
+            return ended[0] && (code == P_QUERY || code == P_TYPE || code == P_OPEN || code == P_OPEN_TYPED || code == P_STREAM_TYPES) ? askOnce(code, u, values, ended) : r;
+        }
+        private Parcel askOnce(int code, android.net.Uri u, Object[] values, boolean[] ended) {
             Connection c = connectForCall(pkg, "the provider " + authority);
             if (c == null) { Log.w(TAG, "no channel to " + pkg + " for its provider " + authority); return null; }
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
@@ -1272,6 +1297,7 @@ public final class Ipc {
                 reply.readException();   // (what the provider threw is the caller's, as on Android)
                 return reply;
             } catch (RemoteException e) {
+                ended[0] = c.dead();
                 Log.w(TAG, "the process of " + pkg + " ended in a call of its provider " + authority, e);
                 reply.recycle();
                 return null;

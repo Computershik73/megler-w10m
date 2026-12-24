@@ -15,6 +15,7 @@ import android.util.Log;
  *   3  all this process is told of its caller (Who), who is called back meanwhile
  *   4  a PendingIntent of a screen of its own (SignIn), with objects of its own classes in the intent
  *   5  how many requests for a passkey were cancelled before it answered (Keys)
+ *   6  how many requests the account's authenticator had (Authenticator)
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -29,6 +30,9 @@ public class Api extends Service {
                 return true;
             case 5:
                 reply.writeInt(Keys.cancelled);
+                return true;
+            case 6:
+                reply.writeInt(Authenticator.asked.get());
                 return true;
             case 4:
                 reply.writeParcelable(PendingIntent.getActivity(Api.this, 4, SignIn.intent(Api.this), 0), 0);

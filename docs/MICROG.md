@@ -136,10 +136,17 @@ What there is now:
 - their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
   told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
   calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows
-  may have ended it, or its package may be being updated. `tools/gms-process-apps.sh none` and `gone` run both.
+  may have ended it, or its package may be being updated. `tools/gms-process-apps.sh none` and `gone` run both;
+- Windows may end either process at any time. When it was theirs, the app is told as on Android (its connections of the end,
+  its death recipients, `DeadObjectException` from a proxy) and goes on with their next process, started for its next ask: a
+  binding is made again by itself (after 1 s, and later each time it fails; a minute's life starts the count anew), a
+  provider's reading call in which it ended is made once more, a PendingIntent the ended process made is sent in the next, and
+  the system's bindings there are made again as they are wanted. When it was the app's, their process lets go of what the app
+  had bound and takes its channel's file away. `tools/gms-process-apps.sh again` runs both;
+- what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in.
 
-Not yet: their activities in their own package (they run in the app as before), and a client's process ended and started
-again while their process keeps its state for it. Without the flag they are hosted in each app's process as below.
+Not yet: their activities in their own package (they run in the app as before), and a message or a fix for an app whose
+process is not there. Without the flag they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 
