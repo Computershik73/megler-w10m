@@ -85,6 +85,11 @@
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
         <service android:name=".Main$Plays" android:exported="false" />
+        <service android:name=".MediaBrowsing$Music" android:exported="false">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
         <!-- A translucent activity over Main, as TikTok Lite's consent dialog is (Main's "translucent-over", F11). -->
         <activity android:name=".Main$Clear" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
         <!-- Credential providers as Google Play services declare theirs, each with the types it takes (Main's "credential-providers",

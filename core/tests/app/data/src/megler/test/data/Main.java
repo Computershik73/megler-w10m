@@ -3642,6 +3642,7 @@ public class Main extends Activity {
                 Log.i("DataTest", "quiet-popup-touch FAILED " + e);
             }
             getWindowManager().removeView(root);
+            MediaBrowsing.start(this);
         }, 500);
     }
 
