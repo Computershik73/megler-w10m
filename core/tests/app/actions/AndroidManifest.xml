@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of action modes and menus (tools/build-test-app.sh): the toolbar that floats beside what is selected, in a view
+     and in text fields, the contextual bar in the action bar's place, a list that chooses several rows, and a Toolbar whose menu
+     changes while it is shown. It touches itself as the shell does and says what came of each step; the test on the host takes
+     the pictures and presses Back. No native library. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.actions" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="28" />
+    <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        <activity android:name=".Main" android:label="@string/app_name" android:windowSoftInputMode="adjustPan|stateHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

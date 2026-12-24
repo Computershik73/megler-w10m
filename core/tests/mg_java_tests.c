@@ -7858,6 +7858,51 @@ static int run_wifi(void)
     return g_failed;
 }
 
+/* ----------------------------------------------------------------- actions */
+
+/*
+ * `actions` (core/tests/app/actions): the toolbar that floats beside what is selected, in a view and in text fields, the
+ * contextual bar in the action bar's place, a list that chooses several rows, a Toolbar whose menu changes while it is shown.
+ * The app touches itself as the shell would and looks at what came of it; here its steps are waited for in their order, the
+ * pictures are taken, and Back is pressed as the shell presses it. View.startActionMode answered null before: no text of a
+ * WebView, of Compose or of Firefox could be copied or pasted.
+ */
+static int run_actions(void)
+{
+    static const char *const steps[] = {
+        "floating", "wants picture floating", "floating-click", "floating-more", "wants picture floating-more", "floating-more-click", "floating-less",
+        "floating-invalidate", "floating-menu-changed", "floating-moves", "floating-hides", "floating-returns", "floating-finish", "floating-replaced",
+        "floating-view-gone", "floating-view-back", "refused", "window-own", "group-own", "group-floating", "group-done",
+        "contextual", "wants picture contextual", "contextual-click", "wants back", "contextual-back", "contextual-done", "contextual-close",
+        "list-long-press", "list-release", "list-tap-chooses", "wants picture list", "list-item", "list-tap-leaves", "list-tap-ends", "list-tap-opens",
+        "text-long-press", "text-release", "wants picture text", "text-copy", "text-insert", "text-insert-release", "text-paste", "text-all-press",
+        "text-all-release", "text-all", "text-tap-ends", "text-custom", "text-custom-release", "text-custom-click", "wants back", "text-back",
+        "text-refused", "text-refused-release", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps",
+    };
+    char text[160];
+    int at = -1, i, own = 0;
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        const bool wants = !strncmp(steps[i], "wants ", 6);
+        snprintf(text, sizeof(text), "I/ActionsTest: %s%s", steps[i], wants ? "" : " ok");
+        expect_line(text, &at, i ? 30 : 120);
+        if (!wants) { own++; continue; }
+        if (!strcmp(steps[i], "wants back")) { megler_back(400, 10000); continue; }
+        settle();
+        snprintf(text, sizeof(text), "actions-%s", steps[i] + 14);
+        write_picture(text);
+        megler_key(142, true);
+        megler_key(142, false);
+        snprintf(text, sizeof(text), "I/ActionsTest: %s ok", steps[i] + 6);
+        expect_line(text, &at, 30);
+        own++;
+    }
+    snprintf(text, sizeof(text), "I/ActionsTest: done ok=%d failed=0", own);
+    expect_line(text, &at, 30);
+    CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+    if (g_failed) say_app_lines("/ActionsTest: ");
+    return g_failed;
+}
+
 /*
  * The system's picker and camera (the test app pickers, on the test's stand-in for the shell's, system_pick): each intent an
  * app sends Android's documents UI, photo picker and camera app answered as the app expects -- the files' URIs and ClipData,
@@ -9472,6 +9517,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (g_lvl_client) run_lvlclient();
         else if (!strcmp(which, "screen")) run_screen();
         else if (!strcmp(which, "scroll")) run_scroll();
+        else if (!strcmp(which, "actions")) run_actions();
         else if (!strcmp(which, "bluetooth")) run_bluetooth();
         else if (!strcmp(which, "nfc")) run_nfc();
         else if (!strcmp(which, "wifi")) run_wifi();
