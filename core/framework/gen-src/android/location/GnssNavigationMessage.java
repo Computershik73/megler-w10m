@@ -42,7 +42,13 @@ public final class GnssNavigationMessage implements android.os.Parcelable {
     public void setSvid(int p0) { meglerProps.put("Svid", Integer.valueOf(p0)); }
     public void setType(int p0) { meglerProps.put("Type", Integer.valueOf(p0)); }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
+    // (Written by hand: the generator left out the members of a class with no constructor of its own.)
     public static abstract class Callback {
-        protected Callback() {}
+        public static final int STATUS_NOT_SUPPORTED = 0;
+        public static final int STATUS_READY = 1;
+        public static final int STATUS_LOCATION_DISABLED = 2;
+        public Callback() {}
+        public void onGnssNavigationMessageReceived(GnssNavigationMessage event) {}
+        public void onStatusChanged(int status) {}
     }
 }

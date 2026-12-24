@@ -18742,6 +18742,8 @@ public class Main extends Activity {
         });
         // What a notification was given, as its own app reads it back (Notifications.java; report 332).
         step("notification-fields", () -> (detail = Notifications.all(this)).isEmpty());
+        // Members of Android's classes that real apps' code names (NamedMembers.java).
+        step("named-members", () -> (detail = NamedMembers.all(this, getFilesDir())).isEmpty());
     }
 
     /*

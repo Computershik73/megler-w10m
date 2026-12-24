@@ -84,6 +84,13 @@ public class Intent implements Cloneable, android.os.Parcelable {
         selector = o.selector == null ? null : new Intent(o.selector); sourceBounds = o.sourceBounds == null ? null : new android.graphics.Rect(o.sourceBounds);
     }
     @Override public Object clone() { return new Intent(this); }
+    /** What a parcel has of an intent, in place of all this one had. */
+    public void readFromParcel(android.os.Parcel in) {
+        Intent o = CREATOR.createFromParcel(in);
+        if (o == null) o = new Intent();
+        action = o.action; data = o.data; type = o.type; pkg = o.pkg; identifier = o.identifier; extras = o.extras; flags = o.flags; component = o.component;
+        categories = o.categories; clip = o.clip; selector = o.selector; sourceBounds = o.sourceBounds;
+    }
     public Intent cloneFilter() { Intent i = new Intent(action, data); i.type = type; i.component = component; i.pkg = pkg; i.categories = categories; return i; }
     public static Intent createChooser(Intent target, CharSequence title) { Intent i = new Intent(ACTION_CHOOSER); i.putExtra(EXTRA_INTENT, target); if (title != null) i.putExtra(EXTRA_TITLE, title); return i; }
     public static Intent createChooser(Intent target, CharSequence title, IntentSender s) { return createChooser(target, title); }

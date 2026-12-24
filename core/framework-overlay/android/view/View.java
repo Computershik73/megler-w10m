@@ -643,6 +643,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isLayoutDirectionResolved() { return true; }
     public boolean isPaddingRelative() { return mUserPaddingStart != Integer.MIN_VALUE || mUserPaddingEnd != Integer.MIN_VALUE; }
     public boolean isVerticalScrollBarEnabled() { return mVerticalScrollBar; }
+    public int getVerticalScrollbarWidth() { return 0; }    // (none is drawn beside a view's content: getHorizontalScrollbarHeight)
     public void setVerticalScrollBarEnabled(boolean e) { mVerticalScrollBar = e; }
     public boolean isHorizontalScrollBarEnabled() { return mHorizontalScrollBar; }
     public void setHorizontalScrollBarEnabled(boolean e) { mHorizontalScrollBar = e; }
