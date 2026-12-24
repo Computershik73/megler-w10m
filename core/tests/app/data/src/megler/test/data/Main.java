@@ -2176,6 +2176,7 @@ public class Main extends Activity {
         });
         animationSet();
         animationEnd();
+        animationFrames();
         animationRemoved();
         rowOut();
         waitInterrupt();
@@ -15612,6 +15613,63 @@ public class Main extends Activity {
                     }, 150); }, 150);
                 }
             }, 300);
+        });
+    }
+
+    /*
+     * A frame goes through the window's views once, as Android's does: a view's animation takes one step in it, also where the
+     * display lists above the animated view are recorded in that frame with its parent's -- here a listener asks for all three
+     * before every frame. The parent's list was recorded with theirs and once more after them: the animation went two steps on
+     * in the frame, and one that ended there was over, its view drawn whole, before its listener was told.
+     */
+    private void animationFrames() {
+        step("animation-frames", () -> {
+            final int[] drawn = new int[1], most = new int[1], frames = new int[1], whole = new int[1], rounds = new int[1];
+            final android.view.View fading = new android.view.View(this);
+            fading.setBackgroundColor(0xff664499);
+            final android.view.animation.AlphaAnimation fade = new android.view.animation.AlphaAnimation(1f, 0f);
+            final android.widget.FrameLayout stage = new android.widget.FrameLayout(this) {
+                @Override protected boolean drawChild(android.graphics.Canvas c, android.view.View child, long time) {
+                    boolean more = super.drawChild(c, child, time);
+                    if (++drawn[0] > most[0]) most[0] = drawn[0];
+                    if (fade.hasEnded() && child.getVisibility() == android.view.View.VISIBLE && child.getAnimation() == null) whole[0]++;
+                    return more;
+                }
+            };
+            final android.widget.FrameLayout middle = new android.widget.FrameLayout(this), outer = new android.widget.FrameLayout(this);
+            stage.addView(fading, new android.widget.FrameLayout.LayoutParams(20, 20));
+            middle.addView(stage, new android.widget.FrameLayout.LayoutParams(30, 30));
+            outer.addView(middle, new android.widget.FrameLayout.LayoutParams(40, 40));
+            final android.view.ViewGroup window = (android.view.ViewGroup) text.getParent();
+            window.addView(outer, new android.view.ViewGroup.LayoutParams(40, 40));
+            final android.view.ViewTreeObserver.OnPreDrawListener before = () -> {
+                drawn[0] = 0;
+                frames[0]++;
+                outer.invalidate();
+                middle.invalidate();
+                stage.invalidate();
+                return true;
+            };
+            fade.setDuration(60);
+            fade.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) {}
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) {
+                    if (++rounds[0] < 3) { fading.startAnimation(fade); return; }
+                    fading.setVisibility(android.view.View.GONE);
+                    // (A frame more, for what comes after the end.)
+                    outer.postDelayed(() -> {
+                        outer.getViewTreeObserver().removeOnPreDrawListener(before);
+                        Log.i("DataTest", "animation-frames steps in a frame: " + most[0] + ", drawn whole: " + whole[0] + ", frames seen: " + (frames[0] > 6));
+                        window.removeView(outer);
+                    }, 100);
+                }
+            });
+            outer.post(() -> {
+                outer.getViewTreeObserver().addOnPreDrawListener(before);
+                fading.startAnimation(fade);
+            });
+            return true;
         });
     }
 

@@ -1607,10 +1607,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      *  - a view without a list of its own (a SurfaceView, a TextureView, a WebView, whose pictures come from elsewhere) makes
      *    the list it was recorded into invalid instead;
      *  - a new size: recorded again at it. Detached from the window: the list let go.
+     * A list is recorded once in a frame (meglerRecordNow), as Android's, whose ThreadedRenderer goes through the window's views
+     * once: what its own drawing makes invalid -- a view's animation asks for its next step so -- is for the next frame. Where
+     * a list above it was recorded in the same frame it was recorded with that one and again on the walk after it: the
+     * animation took two steps in the frame, and one that ended there was over before its listener had been told.
      * The flag no-view-lists draws every view again as before.
      */
     private android.graphics.RenderNode mMeglerNode;
     private boolean mMeglerListValid;
+    /** The frame the list was recorded in last (megler.ViewRoot.meglerFrameNumber), 0 outside of one. */
+    private int mMeglerRecordedIn;
     /** A list below this view is invalid: the way down to it, for meglerUpdateLists. */
     boolean mMeglerSubtreeInvalid;
     private static int sMeglerLists = -1;
@@ -1663,14 +1669,21 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             n.meglerSetView();
             mMeglerNode = n;
         }
-        if (!mMeglerListValid || !n.hasDisplayList() || n.getWidth() != w || n.getHeight() != h) meglerRecord(n, w, h);
+        if (meglerRecordNow() || !n.hasDisplayList() || n.getWidth() != w || n.getHeight() != h) meglerRecord(n, w, h);
         c.drawRenderNode(n);
+    }
+    /** Whether the list is to be recorded where it is wanted now: it is invalid, and was not recorded in this frame already. */
+    private boolean meglerRecordNow() {
+        if (mMeglerListValid) return false;
+        int frame = megler.ViewRoot.meglerFrameNumber();
+        return frame == 0 || mMeglerRecordedIn != frame;
     }
 
     private void meglerRecord(android.graphics.RenderNode n, int w, int h) {
         n.setPosition(0, 0, w, h);
         // (Valid before it is recorded: an invalidation while it is, an animation's, makes it invalid again.)
         mMeglerListValid = true;
+        mMeglerRecordedIn = megler.ViewRoot.meglerFrameNumber();
         Canvas rc = n.meglerBeginViewRecording(w, h);
         int save = rc.save();
         try {
@@ -1726,25 +1739,33 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** Whether the view is drawn blurred, through a layer of the shell's (drawFromParent): its RenderEffect's blur. */
     private boolean meglerBlurred() { return mRenderEffect != null && mRenderEffect.meglerBlurs(); }
 
-    /** Megler: before a frame, every invalid list of this view's subtree under a valid one recorded again where it stands. */
-    public void meglerUpdateLists() {
+    /**
+     * Megler: before a frame, every invalid list of this view's subtree under a valid one recorded again where it stands. One
+     * recorded in this frame already is left as it is, for the next: whether this view's is, or one under it, which keeps the
+     * way down to it noted.
+     */
+    public boolean meglerUpdateLists() {
         android.graphics.RenderNode n = mMeglerNode;
-        if (n != null && !mMeglerListValid && n.hasDisplayList() && mVisibility == VISIBLE) {
+        if (n != null && n.hasDisplayList() && mVisibility == VISIBLE && meglerRecordNow()) {
             int w = getWidth(), h = getHeight();
             if (w > 0 && h > 0) meglerRecord(n, w, h);
         }
         if (mMeglerSubtreeInvalid) {
             mMeglerSubtreeInvalid = false;
+            boolean left = false;
             if (this instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) this;
                 for (int i = 0; i < g.getChildCount(); i++) {
                     View ch = g.getChildAt(i);
-                    if (ch != null) ch.meglerUpdateLists();
+                    if (ch != null) left |= ch.meglerUpdateLists();
                 }
                 java.util.ArrayList<?> leaving = g.mDisappearingChildren;
-                if (leaving != null) for (int i = 0; i < leaving.size(); i++) ((View) leaving.get(i)).meglerUpdateLists();
+                if (leaving != null) for (int i = 0; i < leaving.size(); i++) left |= ((View) leaving.get(i)).meglerUpdateLists();
             }
+            if (left) mMeglerSubtreeInvalid = true;
         }
+        // (Left for the next frame; one that is of no size now, or hidden, is recorded when its parent draws it again.)
+        return mMeglerSubtreeInvalid || (n != null && !mMeglerListValid && !meglerRecordNow() && n.hasDisplayList() && mVisibility == VISIBLE);
     }
 
     // ---- scrolling

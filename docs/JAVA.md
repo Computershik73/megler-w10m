@@ -10335,6 +10335,16 @@ on a looper thread of its own and takes it back with `next()`.
   the main thread waited 830 to 870 ms in five seconds for frames it had
   handed over (the HP Elite x3, 0.1.0.877). The flag `no-render-thread` draws
   and shows each frame on the main thread.
+  And a view's list is recorded at most once in a frame
+  (`View.meglerRecordNow`, by the frame's number, `ViewRoot.meglerFrameNumber`),
+  as Android's ThreadedRenderer goes through a window's views once. What the
+  drawing itself invalidates -- a view's animation, which asks for its next
+  step so -- is for the next frame. Before, a view whose parent's list was
+  recorded with an ancestor's in the same frame was recorded with it and once
+  more on the walk after it: its animation went two steps on in that frame, and
+  one that ended there was over, the view whole again for that frame, before
+  `onAnimationEnd` could hide it. The data app's step "animation-frames" has
+  every list above a fading view recorded in every frame.
   And `dispatchDetachedFromWindow` leaves the view's `View.animate()`
   animation running, as Android's does: the framework's own cancelled it,
   which told its listener the animation's end inside whatever took the view
