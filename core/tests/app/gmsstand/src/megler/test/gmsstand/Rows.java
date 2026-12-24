@@ -3,10 +3,13 @@ package megler.test.gmsstand;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.res.AssetFileDescriptor;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -17,11 +20,18 @@ import java.io.OutputStream;
 /**
  * A provider: rows of every type, who asks (getCallingPackage), a call's Bundle, an insert's values and their uri back; a
  * file for ".../file/<words>" (as their fonts: Downloadable Fonts), a part of one by type, a FileNotFoundException for any
- * other, and a SecurityException for ".../secret".
+ * other, and a SecurityException for ".../secret". An update tells the row's observers; what others tell of its rows it
+ * hears itself (the call "heard").
  */
 public class Rows extends ContentProvider {
     private ContentValues last;
-    @Override public boolean onCreate() { return true; }
+    private final java.util.ArrayList<String> heard = new java.util.ArrayList<>();
+    @Override public boolean onCreate() {
+        getContext().getContentResolver().registerContentObserver(Uri.parse("content://com.google.android.gms.standin.rows/told"), true, new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override public void onChange(boolean self, Uri u) { synchronized (heard) { heard.add(u.getLastPathSegment()); heard.notifyAll(); } }
+        });
+        return true;
+    }
     private ParcelFileDescriptor words(String words) throws FileNotFoundException {
         File f = new File(getContext().getCacheDir(), "words.txt");
         try (OutputStream out = new FileOutputStream(f)) { out.write(words.getBytes("UTF-8")); } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
@@ -45,10 +55,21 @@ public class Rows extends ContentProvider {
     }
     @Override public String getType(Uri u) { return "vnd.android.cursor.dir/megler.rows"; }
     @Override public Uri insert(Uri u, ContentValues v) { last = v; return Uri.withAppendedPath(u, String.valueOf(v.getAsInteger("n"))); }
-    @Override public int update(Uri u, ContentValues v, String selection, String[] args) { return last == null ? 0 : 1; }
+    @Override public int update(Uri u, ContentValues v, String selection, String[] args) {
+        getContext().getContentResolver().notifyChange(Uri.withAppendedPath(u, "changed"), null);
+        return last == null ? 0 : 1;
+    }
     @Override public int delete(Uri u, String selection, String[] args) { return 3; }
     @Override public Bundle call(String method, String arg, Bundle extras) {
         Bundle b = new Bundle();
+        if ("heard".equals(method)) {
+            synchronized (heard) {
+                long until = android.os.SystemClock.uptimeMillis() + 5000;
+                while (heard.isEmpty() && android.os.SystemClock.uptimeMillis() < until) try { heard.wait(200); } catch (InterruptedException e) { }
+                b.putStringArrayList("uris", new java.util.ArrayList<>(heard));
+            }
+            return b;
+        }
         if ("window".equals(method)) {
             // (rows as their DataHolder has them: Play Games' lists, a place's likelihoods)
             android.database.CursorWindow w = new android.database.CursorWindow("list");

@@ -216,6 +216,7 @@ public class ContentResolver {
             }
         }
         for (java.util.Map.Entry<ContentObserver, ArrayList<Uri>> t : told.entrySet()) t.getKey().dispatchChange(t.getKey() == observer, t.getValue(), flags);
+        megler.Ipc.changed(uris, flags);   /* (and Google Play services', or the app they serve, in a process of their own) */
     }
     /* A URI's levels in that tree: its authority, then its path's segments. */
     private static java.util.List<String> treeSegments(Uri u) {

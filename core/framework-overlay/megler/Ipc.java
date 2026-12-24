@@ -75,6 +75,8 @@ public final class Ipc {
         P_DELETE = 9, P_TYPE = 10, P_CALL = 11, P_OPEN = 12, P_OPEN_TYPED = 13, P_STREAM_TYPES = 14;
     /* The client's root: what the server's process sends the client's app (a broadcast for it). */
     private static final int DELIVER = 21;
+    /* Either's: a provider's rows changed (changed()). */
+    private static final int CHANGED = 22;
     /* A PendingIntent's sender (Pending): its send. */
     private static final int SEND = 1;
     /* The client's messages: the first 9 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 5. The last of
@@ -1169,6 +1171,7 @@ public final class Ipc {
         private final String pkg;
         ClientRoot(String pkg) { this.pkg = pkg; }
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code == CHANGED) { changedThere(data); return true; }
             if (code != DELIVER) return super.onTransact(code, data, reply, flags);
             Intent i = (Intent) data.readValue(null);
             if (i == null) return true;
@@ -1205,6 +1208,38 @@ public final class Ipc {
         t.setDaemon(true);
         t.start();
         return true;
+    }
+
+    /**
+     * A change of a provider's rows told in this process (ContentResolver.notifyChange), told in the other as well, whose
+     * observers Android's system would tell: Google Play services' own rows to the apps that watch them -- the flags of their
+     * client library (com.google.android.gms.phenotype) -- and what an app says of theirs to them.
+     */
+    public static void changed(java.util.Collection<android.net.Uri> uris, int flags) {
+        if (sTelling.get() != null) return;   // (it came from there)
+        ArrayList<Connection> to = new ArrayList<>(0);
+        synchronized (sServed) { for (Connection c : sServed.values()) if (!c.dead()) to.add(c); }
+        synchronized (sClients) { for (Connection c : sClients.values()) if (!c.dead()) to.add(c); }
+        if (to.isEmpty()) return;
+        ArrayList<String> theirs = new ArrayList<>();
+        for (android.net.Uri u : uris) if (u.getAuthority() != null && u.getAuthority().startsWith("com.google.android.")) theirs.add(u.toString());
+        if (theirs.isEmpty()) return;
+        for (Connection c : to) {
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeStringList(theirs);
+                data.writeInt(flags);
+                c.root().transact(CHANGED, data, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException e) { /* (its process ended, or has more to hear than it can take) */ }
+            finally { data.recycle(); }
+        }
+    }
+    private static final ThreadLocal<Boolean> sTelling = new ThreadLocal<>();
+    private static void changedThere(Parcel data) {
+        ArrayList<android.net.Uri> uris = new ArrayList<>();
+        for (String u : data.createStringArrayList()) uris.add(android.net.Uri.parse(u));
+        sTelling.set(Boolean.TRUE);
+        try { ContextImpl.app().getContentResolver().notifyChange(uris, null, data.readInt()); } finally { sTelling.remove(); }
     }
 
     // ------------------------------------------------------------------------------------------------ the server
@@ -1367,6 +1402,7 @@ public final class Ipc {
             case P_OPEN: case P_OPEN_TYPED: case P_STREAM_TYPES:
                 provide(code, data, reply);
                 return true;
+            case CHANGED: changedThere(data); return true;
             case UNBIND: {
                 ServiceConnection sc;
                 synchronized (bound) { sc = bound.remove(data.readInt()); }

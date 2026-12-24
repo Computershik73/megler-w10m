@@ -88,8 +88,9 @@ What there is now:
   process, started out of sight for the app's channel (the shell's request `megler.Ipc:<file>`), runs them as the app it
   is; the app's bindings (and the system's: Accounts, Geocoder), starts and stops, broadcasts to them and calls to their
   exported providers (rows whole into a MatrixCursor, a call's Bundle, insert, update, delete, type, a file of theirs; the
-  provider's `getCallingPackage` is the app, and what the provider throws is thrown in the app) go there; a broadcast their
-  process sends the app comes back over the channel; a
+  provider's `getCallingPackage` is the app, and what the provider throws is thrown in the app) go there; a change of the
+  rows of a `com.google.android.` provider told in one process is told to the other's observers; a broadcast their process
+  sends the app comes back over the channel; a
   PendingIntent goes across as a binder its sends go through to where it was made (one of their activities' is started in
   the app). Their manifest is still read in the app, to tell what is theirs; none of their code runs there. The test apps
   `gmsstand` (a stand-in of their package) and `gmsuser` (`tools/gms-process-apps.sh`), and Google's own with `gmsclient`

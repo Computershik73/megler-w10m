@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
  *              type
  *   files      a file of the provider's opened (their fonts are), a part of one by its type, the types there are, and what
  *              it throws thrown here: FileNotFoundException with its words, SecurityException
+ *   observers  an observer here told of a change their provider tells, and theirs of one told here
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
@@ -119,6 +120,25 @@ public class Main extends Activity {
         return null;
     }
 
+    private String observers(Uri rows, ContentValues v) throws InterruptedException {
+        final CountDownLatch told = new CountDownLatch(1);
+        final Uri[] what = new Uri[1];
+        android.database.ContentObserver o = new android.database.ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
+            @Override public void onChange(boolean self, Uri u) { what[0] = u; told.countDown(); }
+        };
+        getContentResolver().registerContentObserver(rows, true, o);
+        getContentResolver().update(rows, v, null, null);
+        boolean came = told.await(10, TimeUnit.SECONDS);
+        getContentResolver().unregisterContentObserver(o);
+        if (!came || !rows.buildUpon().appendPath("changed").build().equals(what[0])) return "observers: here " + what[0];
+        getContentResolver().notifyChange(Uri.withAppendedPath(ROWS, "told/here"), null);
+        Bundle heard = getContentResolver().call(ROWS, "heard", null, null);
+        java.util.ArrayList<String> theirs = heard == null ? null : heard.getStringArrayList("uris");
+        if (theirs == null || !theirs.equals(java.util.Collections.singletonList("here"))) return "observers: there " + theirs;
+        Log.i(TAG, "observers: ok, a change told there heard here once, and one told here heard there");
+        return null;
+    }
+
     private void steps(IBinder b) {
         try {
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
@@ -179,6 +199,7 @@ public class Main extends Activity {
             }
             Log.i(TAG, "provider: ok, rows of every type and the caller, a call, an insert, an update, a delete and a type");
             String why = files();
+            if (why == null) why = observers(rows, v);
             if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {
