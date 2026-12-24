@@ -9,11 +9,9 @@
 #   ready/com.google.android.gms/   Google Play services' own code (code.dex, code.vdex, code.notes, stamp), which its package
 #                                   takes at once, as if compiled there (ready_code)
 #   ready/gms-<id>/                 its code for every app, as in <shared>/aot (gms_done_dir)
-#   ready/verified-<rules>-<id>.vdex  what the verifier found of Settings, 64 KB: whose whole code would be 5 MB of the package
-#                                   for the few seconds left to compile it
-#
-# Play Store's and microG's are compiled on each phone: the DEX files are deflated in their APKs and come into the vdex, laid
-# out anew, so that Play Store's whole code would be 49 MB of the package, and dex2oat takes no earlier verification of such.
+#   ready/verified-<rules>-<id>.vdex  what the verifier found of Settings, 64 KB, whose whole code would be 5 MB of the package
+#                                   for the few seconds left to compile it; of Play Store and of microG, whose DEX files are
+#                                   deflated in their APKs and come into the vdex: Play Store's whole code would be 49 MB
 #
 #   tools/android9-art-ready.sh <the package's stage>     (its folders android, bitgapps and platform-apps; from Git Bash;
 #                                   tools/build-appx.sh calls it. After tools/build-tests.sh arm --no-run)
@@ -80,10 +78,11 @@ made() {
 }
 
 GMS=bitgapps/PrebuiltGmsCore.apk GSF=bitgapps/GoogleServicesFramework.apk SETTINGS=platform-apps/AndroidSettings.apk
+PLAY=bitgapps/Phonesky.apk MICROG=bitgapps/MicroGGmsCore.apk
 echo "=== The code of the package's own apps, by Megler's compile under qemu-arm ($CPU) ==="
 root_there
 # Google Play services' own code, then its code for every app (any app but itself has that compiled after its own: a small test
-# app's), which takes what the verifier found at the first; beside it, what the verifier found of Settings.
+# app's), which takes what the verifier found at the first; beside it, what the verifier found of the others.
 FAILED=0
 made gms 'com.google.android.gms/code.dex' $GMS $GSF -- '
     run own $A/PrebuiltGmsCore.apk
@@ -94,9 +93,11 @@ made gms 'com.google.android.gms/code.dex' $GMS $GSF -- '
     run every $A/hello.apk MG_JAVA_GMS_APK=$A/PrebuiltGmsCore.apk MG_JAVA_GSF_APK=$A/GoogleServicesFramework.apk
     grep -q -E "^([0-9]+) of \1 APKs " $W/aot/gms-*/done; rm -f $W/aot/gms-*/tries; cp -r $W/aot/gms-* $W/out/' &
 A=$!
-made settings 'verified-*.vdex' $SETTINGS -- 'run own $A/AndroidSettings.apk; cp $W/aot/verified-*.vdex $W/out/' || FAILED=1
+for part in "settings $SETTINGS" "play $PLAY" "microg $MICROG"; do
+  made ${part%% *} 'verified-*.vdex' ${part#* } -- "run own \$A/$(basename ${part#* }); cp \$W/aot/verified-*.vdex \$W/out/" || FAILED=1
+done
 wait $A || FAILED=1
-for part in "gms $GMS" "settings $SETTINGS"; do
+for part in "gms $GMS" "settings $SETTINGS" "play $PLAY" "microg $MICROG"; do
   d=${part%% *}
   [ -f "$CACHE/$d/.inputs" ] && [ -f "$STAGE/${part#* }" ] || continue
   mkdir -p "$ANDROID/ready"

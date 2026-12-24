@@ -852,7 +852,8 @@ the framework are known where the package is made, and so is what comes of them:
 `tools/build-appx.sh` calls, has Megler's own compile do it under qemu-arm and puts it into the Android root's folder `ready`,
 15 MB, 6 of the package: Google Play services' own code and their code for every app, whole; of Settings, what the verifier
 found. (The Play Store's DEX files are deflated in its APK and so come into its vdex as well: 49 MB of the package. It is
-compiled on the phone.) Nothing is trusted by its name alone: an app's stamp says APK, DEX files, splits, libraries, boot image
+compiled on the phone, and so is microG; what the verifier found of their classes is in the package.) Nothing is trusted by its
+name alone: an app's stamp says APK, DEX files, splits, libraries, boot image
 and framework, and only where the package's has the very same is the code copied to the app's own (`ready_code`,
 "the app's code, N KB, is Megler's package's own"), and that for every app is in a folder named by all of these
 (`gms_done_dir`). Another APK -- once Google Play services has updated itself -- is compiled on the phone as ever.
