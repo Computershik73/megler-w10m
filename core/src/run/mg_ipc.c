@@ -59,7 +59,7 @@ struct mg_ipc {
     mg_lock lock;
     mg_cond freed;
     volatile i32 users;       /* calls under way, and the channel's own reference until it is closed */
-    volatile i32 dead, closing;
+    volatile i32 dead, closing, let_go;
 };
 
 static int my_dir(const mg_ipc *c) { return c->server ? 1 : 0; }
@@ -79,12 +79,13 @@ static void hold(mg_ipc *c) { mg_atomic_add(&c->users, 1); }
 /*
  * The last of the calls under way, the channel closed: its handles and the file's view go (and the client's file). The
  * structure itself stays, its handles NULL: a call that comes after the end (another thread of the caller's, which had the
- * channel before it was closed) finds it closed and touches nothing (each call looks before it uses a handle).
+ * channel before it was closed) finds it closed and touches nothing (each call looks before it uses a handle) -- nor lets
+ * them go a second time as it ends, while the first may still be at it.
  */
 static void unhold(mg_ipc *c)
 {
     int s;
-    if (mg_atomic_add(&c->users, -1) != 0) return;
+    if (mg_atomic_add(&c->users, -1) != 0 || mg_atomic_xchg(&c->let_go, 1)) return;
     for (s = 0; s < MG_IPC_SLOTS; s++) {
         mg_xfile_close(c->s[s].x);
         c->s[s].x = NULL;
