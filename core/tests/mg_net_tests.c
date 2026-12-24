@@ -1586,13 +1586,14 @@ static void test_dns_resolver(void)
 static void test_interfaces(void)
 {
     static const u16 asked[] = { 0x8913, 0x8915, 0x8917, 0x8919, 0x891b, 0x8921, 0x8927, 0x8933 };
-    static const u8 k_mask8[4] = { 255, 0, 0, 0 };
     t_ifaddrs *list = NULL, *f;
     u8 rq[96];                                       /* a struct ifreq: 32 bytes in 32-bit Android, 40 in 64-bit; and what is after it */
     struct { int len; void *buf; } conf;
     const size_t ifreq = MG_GUEST_LP64 ? 40 : 32;
     char name[16];
-    bool lo_link = false, lo_v4 = false;
+    /* The loopback's first IPv4 address and its mask, as the host lists them: what the ioctls answer with (WSL's lo has a second address, 10.255.255.254, which one C library lists first). */
+    u8 lo_first[4] = { 0, 0, 0, 0 }, lo_mask[4] = { 0, 0, 0, 0 };
+    bool lo_link = false, lo_v4 = false, lo_any = false;
     int s, count = 0, i;
     size_t k;
     u32 index;
@@ -1603,12 +1604,17 @@ static void test_interfaces(void)
         if (strcmp(f->ifa_name, "lo")) continue;
         CHECK((f->ifa_flags & (IFF_UP_ | IFF_LOOPBACK_)) == (IFF_UP_ | IFF_LOOPBACK_));
         if (f->ifa_addr && mg_rd16(f->ifa_addr) == 17) lo_link = true;
+        if (!lo_any && f->ifa_addr && f->ifa_netmask && mg_rd16(f->ifa_addr) == AF_INET_) {
+            lo_any = true;
+            memcpy(lo_first, f->ifa_addr + 4, 4);
+            memcpy(lo_mask, f->ifa_netmask + 4, 4);
+        }
         if (f->ifa_addr && mg_rd16(f->ifa_addr) == AF_INET_ && !memcmp(f->ifa_addr + 4, k_lo4, 4)) {
             lo_v4 = true;
             CHECK(f->ifa_netmask && mg_rd16(f->ifa_netmask) == AF_INET_ && f->ifa_netmask[4] == 255 && f->ifa_netmask[5] == 0);
         }
     }
-    CHECK(lo_link && lo_v4);
+    CHECK(lo_link && lo_v4 && lo_any);
     say("  %d entries; the loopback is lo, with 127.0.0.1", count);
     N.freeifaddrs(list);
     index = N.if_nametoindex("lo");
@@ -1627,8 +1633,8 @@ static void test_interfaces(void)
         memset(rq, 0, 16);
         mg_strlcpy((char *)rq, "lo", 16);
         CHECK(N.ioctl(s, asked[i], rq) == 0);
-        if (asked[i] == 0x8915 || asked[i] == 0x8917) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, k_lo4, 4));
-        if (asked[i] == 0x891b) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, k_mask8, 4));
+        if (asked[i] == 0x8915 || asked[i] == 0x8917) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, lo_first, 4));
+        if (asked[i] == 0x891b) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, lo_mask, 4));
         for (k = ifreq; k < sizeof(rq) && rq[k] == 0xA5; k++) { }
         if (k < sizeof(rq)) say("  ioctl 0x%x wrote %d bytes after the start of a struct ifreq of %d", asked[i], (int)k, (int)ifreq);
         CHECK(k == sizeof(rq));
