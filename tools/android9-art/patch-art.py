@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
 Megler's changes to Android 9's ART sources, made in place before the build (tools/android9-art.sh). Each is found by
-the text it goes after, made once (a marker comment says it is there), and refused loudly when that text is not found.
+the text it goes after, says its name in a comment, and is refused loudly when that text is not found.
+
+Every run makes them all on the files as they were fetched, which are kept beside the sources (aosp/.megler-fetched) as each
+is first changed: an edit that is changed here is changed in the tree as well, and one taken away is gone. (Until 2026-12-24
+an edit was left alone where its marker was found: one changed since stayed as it had been, and one whose name begins
+another's was never made.)
 
 class_linker.cc: what an app built for a later Android names that Android 9's boot classes lack, found as Megler's own
 runtime finds it (core/src/dvm/mg_dvm_class.c):
@@ -31,46 +36,43 @@ def write(p, s):
     p.write_bytes(s.encode('utf-8'))
 
 
-def marked(tag, s):
-    """Whether the marker of `tag` is in `s`: as a whole word, as another edit's tag may begin with it."""
-    return re.search(MARK + re.escape(tag) + r'(?!\w)', s) is not None
+FETCHED = art.parent / '.megler-fetched'
+texts = {}  # Of each file changed: its text so far, written at the end (write_patched).
+
+
+def fetched(rel):
+    """The file as it was fetched. That is one with none of Megler's markers, kept for the runs to come."""
+    p, kept = art / rel, FETCHED / rel.replace('../', '')
+    s = p.read_text(encoding='utf-8')
+    if re.search(MARK, s) is None:
+        if not kept.exists() or kept.read_text(encoding='utf-8') != s:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            write(kept, s)
+        return s
+    if not kept.exists():
+        sys.exit(f'patch-art: {rel} was changed by an older patch-art.py, and there is no copy of it as it was fetched. '
+                 f'Fetch the sources again: rm {art.as_posix()}/.whole {art.parent.as_posix()}/external/vixl/.whole, then '
+                 'tools/android9-art-sources.sh')
+    return kept.read_text(encoding='utf-8')
 
 
 def patch(rel, edits):
-    p = art / rel
-    s = p.read_text(encoding='utf-8')
-    changed = False
+    s = texts[rel] if rel in texts else fetched(rel)
     for tag, anchor, text, where in edits:
-        if marked(tag, s):
-            continue
         if s.count(anchor) != 1:
             sys.exit(f'patch-art: {rel}: the text for {tag} is there {s.count(anchor)} times, not once')
         s = s.replace(anchor, text + anchor if where == 'before' else text if where == 'replace' else anchor + text)
-        if not marked(tag, s):
+        if re.search(MARK + re.escape(tag) + r'(?!\w)', s) is None:
             sys.exit(f'patch-art: {rel}: the edit {tag} does not say its own name')
-        changed = True
-    if changed:
-        write(p, s)
-        print(f'patch-art: patched {rel}')
+    texts[rel] = s
 
 
-def unpatch(rel, edits):
-    """Edits made here once and taken back since: where a tree still has one (its marker is there), the text it put in is
-    made the text it replaced again. A tree fetched since never had them; one patched before has them taken out."""
-    p = art / rel
-    s = p.read_text(encoding='utf-8')
-    changed = False
-    for tag, anchor, text, where in edits:
-        if not marked(tag, s):
-            continue
-        made = text + anchor if where == 'before' else text if where == 'replace' else anchor + text
-        if s.count(made) != 1:
-            sys.exit(f'patch-art: {rel}: the retired edit {tag} is there, not as it was made: take it out by hand')
-        s = s.replace(made, anchor)
-        changed = True
-    if changed:
-        write(p, s)
-        print(f'patch-art: retired edits taken out of {rel}')
+def write_patched():
+    for rel, s in texts.items():
+        p = art / rel
+        if p.read_bytes() != s.encode('utf-8'):
+            write(p, s)
+            print(f'patch-art: patched {rel}')
 
 HELPERS = '''
 // MEGLER: fallbacks (tools/android9-art/patch-art.py)
@@ -1431,57 +1433,6 @@ patch('runtime/jit/jit.cc', [
 # (explicitchecks, explicitsetter, jitexplicit, nosodcheck, explicitso): an explicit check's code is a load of the
 # thread's stack end, a compare and a branch at each frame's entry, and a compare and branch to a slow path of its own
 # for each null check.
-# Those five, retired: taken out of a tree patched with them before (unpatch).
-unpatch('dex2oat/dex2oat.cc', [
-    ('explicitchecks', '''      case InstructionSet::kArm:
-      case InstructionSet::kThumb2:
-      case InstructionSet::kArm64:
-      case InstructionSet::kX86:''', '''      case InstructionSet::kArm:
-      case InstructionSet::kThumb2:
-        // MEGLER: explicitchecks
-        compiler_options_->implicit_null_checks_ = false;
-        compiler_options_->implicit_so_checks_ = false;
-        break;
-      case InstructionSet::kArm64:
-      case InstructionSet::kX86:''', 'replace'),
-])
-unpatch('compiler/driver/compiler_options.h', [
-    ('explicitsetter', '''  void SetNonPic() {''', '''  void MeglerExplicitChecks() {  // MEGLER: explicitsetter
-    implicit_null_checks_ = false;
-    implicit_so_checks_ = false;
-    implicit_suspend_checks_ = false;
-  }
-
-  void SetNonPic() {''', 'replace'),
-])
-unpatch('compiler/jit/jit_compiler.cc', [
-    ('jitexplicit', '''  compiler_options_->SetNonPic();
-''', '''  compiler_options_->SetNonPic();
-  compiler_options_->MeglerExplicitChecks();  // MEGLER: jitexplicit
-''', 'replace'),
-])
-unpatch('compiler/optimizing/code_generator_arm_vixl.cc', [
-    ('nosodcheck', '''  DCHECK(GetCompilerOptions().GetImplicitStackOverflowChecks());
-  __ Bind(&frame_entry_label_);''', '''  __ Bind(&frame_entry_label_);  // MEGLER: nosodcheck''', 'replace'),
-    ('explicitso', '''  if (!skip_overflow_check) {
-    // Using r4 instead of IP saves 2 bytes.''', '''  if (!skip_overflow_check && !GetCompilerOptions().GetImplicitStackOverflowChecks()) {  // MEGLER: explicitso
-    UseScratchRegisterScope temps(GetVIXLAssembler());
-    vixl32::Register temp = temps.Acquire();
-    vixl32::Label enough;
-    __ Ldr(temp, MemOperand(tr, Thread::StackEndOffset<kArmPointerSize>().Int32Value()));
-    __ Add(temp, temp, Operand::From(GetStackOverflowReservedBytes(InstructionSet::kArm)));
-    __ Cmp(sp, temp);
-    __ B(hs, &enough, /* far_target */ false);
-    {
-      ExactAssemblyScope aas(GetVIXLAssembler(),
-                             vixl32::kMaxInstructionSizeInBytes,
-                             CodeBufferCheckScope::kMaximumSize);
-      __ ldr(pc, MemOperand(tr, QUICK_ENTRY_POINT(pThrowStackOverflow)));
-    }
-    __ Bind(&enough);
-  } else if (!skip_overflow_check) {
-    // Using r4 instead of IP saves 2 bytes.''', 'replace'),
-])
 
 # dex2oat run by Megler inside the app's own process, at its first launch, before the app's runtime starts
 # (core/src/artvm/mg_artvm.c, compile_app): its runtime is brought down in order, as ART's own tests do, not left for
@@ -6353,4 +6304,5 @@ static bool g_megler_keep_context = false;
 ])
 
 
+write_patched()
 write_rules()

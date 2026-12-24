@@ -275,7 +275,8 @@ libcore's jars in `framework/art`). What it took:
   (`VMDebug.getRuntimeStat`) and a Thread's host thread (`nativePeer` is ART's `art::Thread`, whose fifth word is the
   tid) are answered by ART. `MG_RUNTIME_OBJ` replaces the drivers' `o->dvm` checks.
 - **ART's sources patched** (`tools/android9-art/patch-art.py`, run by `tools/android9-art.sh`, each change marked
-  `MEGLER:`), for what Megler's runtime does when it resolves a member:
+  `MEGLER:` and made anew by each run, on the files as they were fetched), for what Megler's runtime does when it resolves a
+  member:
   - **java.nio's covariant returns** (`ByteBuffer.position(I)Ljava/nio/ByteBuffer;` is Buffer's): codecs and DRM in
     the data test;
   - **megler.members** (core/framework-overlay/megler/members): a *static* method or static field a boot class lacks

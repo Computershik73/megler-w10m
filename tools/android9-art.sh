@@ -95,7 +95,7 @@ die() { echo "android9-art: $*" >&2; exit 1; }
 
 if [ "${1:-}" = clean ]; then rm -rf "$OBJ" "$LIB"; echo "removed $OBJ and $LIB"; exit 0; fi
 mkdir -p "$OBJ/bp" "$OBJ/gen" "$LIB" "$UNSTRIPPED"
-# Megler's changes to ART's sources (each made once; tools/android9-art/patch-art.py says what they are).
+# Megler's changes to ART's sources, made on what was fetched (tools/android9-art/patch-art.py says what they are).
 "${MEGLER_PYTHON:-python3}" -I "$HERE/patch-art.py" "$(cygpath -m "$A/art" 2>/dev/null || echo "$A/art")" || die "patching ART's sources failed"
 
 # bp FILE MODULE PROPERTY: art/build/Android.bp is read with every ART file, for art_defaults.
