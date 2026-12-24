@@ -3277,6 +3277,7 @@ public class Main extends Activity {
         intentMembers();
         intentUris();
         laterBuffers();
+        windowFeatures();
         tzdataVersion();
         memoryStats();
         smallValues();
@@ -18568,6 +18569,36 @@ public class Main extends Activity {
             return "8 4 4030201 3 4; 8 4 4030201 3 4; 5 8 5 true 6; 2 8 2 false 3; bc40".equals(detail);
         });
     }
+
+    /* A window's features, as PhoneWindow has them: asked for until the content is set, the decor there or not (androidx's splash screen looks at it
+       first, Qt then asks for the action bar), and no action bar with no title, whichever is asked for first and whether by the app or its theme. */
+    private void windowFeatures() {
+        step("window-features", () -> {
+            final int bar = android.view.Window.FEATURE_ACTION_BAR, untitled = android.view.Window.FEATURE_NO_TITLE, progress = android.view.Window.FEATURE_PROGRESS;
+            StringBuilder b = new StringBuilder();
+            android.view.Window w = window(android.R.style.Theme_DeviceDefault_NoActionBar);
+            w.getDecorView();
+            b.append("untitled ").append(w.requestFeature(bar)).append(w.hasFeature(bar)).append(w.hasFeature(untitled));
+            w = window(android.R.style.Theme_DeviceDefault_NoActionBar);
+            b.append("; asked ").append(w.requestFeature(bar)).append(w.hasFeature(bar));
+            w.getDecorView();
+            b.append(w.hasFeature(bar));
+            w = window(android.R.style.Theme_DeviceDefault);
+            w.getDecorView();
+            b.append("; barred ").append(w.hasFeature(bar)).append(w.requestFeature(bar)).append(w.requestFeature(untitled)).append(w.hasFeature(bar)).append(w.requestFeature(bar));
+            w = window(android.R.style.Theme_DeviceDefault);
+            w.addContentView(new android.view.View(this), new android.view.ViewGroup.LayoutParams(1, 1));
+            b.append("; added ").append(w.requestFeature(progress));
+            w.setContentView(new android.view.View(this));
+            Object after;
+            try { after = w.requestFeature(progress); } catch (RuntimeException e) { after = e; }
+            b.append("; set ").append(after);
+            detail = b.toString();
+            return ("untitled falsefalsetrue; asked truetruefalse; barred truetruetruefalsefalse; added true; "
+                + "set android.util.AndroidRuntimeException: requestFeature() must be called before adding content").equals(detail);
+        });
+    }
+    private android.view.Window window(int theme) { return new android.app.Dialog(this, theme).getWindow(); }
 
     /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
     private void tzdataVersion() {
