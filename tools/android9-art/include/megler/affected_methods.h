@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/hash_map.h"
 #include "code_before.h"
 #include "dex/dex_file_exception_helpers.h"
 #include "framework_facts.h"
@@ -103,10 +104,8 @@ class AffectedMethods {
       FindClasses();
     }
     run(files_.size(), [this](size_t i) { FindNamed(&files_[i]); });
-    {
-      ScopedObjectAccess soa(Thread::Current());
-      FindBodies();
-    }
+    run(files_.size(), [this](size_t i) { FindBodies(i); });
+    GatherBodies();
     Pieces([](const File& file) { return file.fields.size(); }, run, [this](File* file, uint32_t i) {
       file->fields[i] = FieldIsOther(*file, i);
     });
@@ -159,6 +158,25 @@ class AffectedMethods {
     }
   };
 
+  struct File;
+
+  // A method that may be compiled into its callers, or was asked for, or has something of its own that is not as it was.
+  struct Body {
+    ArtMethod* method;
+    File* file;
+    bool small;
+    bool changed;  // What there is to know of it but for what it names.
+    bool other;    // That, or what it names, or what is compiled into it.
+    bool moved;    // Its place in the vtable.
+    Asks asks;
+    uint32_t calls_end = 0u;  // Of the bodies it calls: they begin where those of the body before it end.
+  };
+
+  struct NoBody {
+    void MakeEmpty(std::pair<uint64_t, int32_t>& item) const { item.first = 0u; }
+    bool IsEmpty(const std::pair<uint64_t, int32_t>& item) const { return item.first == 0u; }
+  };
+
   struct File {
     const DexFile* dex_file = nullptr;
     mirror::DexCache* dex_cache = nullptr;  // Null where nothing of the file was loaded.
@@ -179,22 +197,15 @@ class AffectedMethods {
     // By method index, of the methods the file defines: the body, and whether it is affected.
     std::vector<int32_t> own;
     std::vector<uint8_t> affected;
+    // Its bodies, until they are all in bodies_, and by class and name which of them, counted from the first.
+    std::vector<Body> bodies;
+    HashMap<uint64_t, int32_t, NoBody> by_name;
+    int32_t first = 0;
+    bool names_tell = true;
   };
 
   static constexpr int32_t kNone = -1;  // Nothing need be known of it.
   static constexpr int32_t kGone = -2;  // Nothing can be known of it.
-
-  // A method that may be compiled into its callers, or was asked for, or has something of its own that is not as it was.
-  struct Body {
-    ArtMethod* method;
-    File* file;
-    bool small;
-    bool changed;  // What there is to know of it but for what it names.
-    bool other;    // That, or what it names, or what is compiled into it.
-    bool moved;    // Its place in the vtable.
-    Asks asks;
-    uint32_t calls_end = 0u;  // Of the bodies it calls: they begin where those of the body before it end.
-  };
 
   static bool IsClass(ObjPtr<mirror::Class> klass) REQUIRES_SHARED(Locks::mutator_lock_) {
     return !klass->IsPrimitive() && !klass->IsArrayClass() && !klass->IsProxyClass() && !klass->IsTemp() &&
@@ -273,6 +284,7 @@ class AffectedMethods {
       interfaces.insert(change.second.interfaces.begin(), change.second.interfaces.end());
     }
     const std::vector<mirror::Class*> all = LoadedClasses();
+    about_.reserve(all.size());
     for (mirror::Class* klass : all) {
       if (klass->GetClassLoader() != nullptr) {
         File* const file = &files_[AddFile(&klass->GetDexFile())];
@@ -464,38 +476,60 @@ class AffectedMethods {
     }
   }
 
-  // The methods there is something to know of.
-  void FindBodies() REQUIRES_SHARED(Locks::mutator_lock_) {
-    for (File& file : files_) {
-      const size_t number = &file - files_.data();
-      for (uint32_t i = 0; file.dex_cache != nullptr && i != file.dex_file->NumClassDefs(); ++i) {
-        const DexFile::ClassDef& class_def = file.dex_file->GetClassDef(i);
-        mirror::Class* const klass = file.classes[class_def.class_idx_.index_];
-        if (klass == nullptr || !klass->IsResolved() || &klass->GetDexFile() != file.dex_file) {
-          SayGone(&file, class_def);
-          continue;
-        }
-        const About& about = Of(klass);
-        if (about.kind == kFramework && StateOf(klass) == kNotAsked && !about.state) {
-          continue;
-        }
-        for (ArtMethod& method : klass->GetDeclaredMethods(pointer_size_)) {
-          const uint32_t index = method.GetDexMethodIndex();
-          Body body;
-          body.method = &method;
-          body.file = &file;
-          body.small = MayBeInlined(&method);
-          body.changed = about.type || about.state || !(method.IsAbstract() || method.IsCompilable()) ||
-              (about.kind == kFramework && about.change != nullptr && FrameworkFacts::Has(about.change->code, file.names[index]));
-          body.other = body.changed;
-          body.moved = about.kind == kFile && about.near && PlaceMoved(&method);
-          if (body.small || body.other || body.moved || WasAsked(number, index)) {
-            file.own[index] = static_cast<int32_t>(bodies_.size());
-            names_tell_ &= by_name_.emplace(KeyOf(klass, file.names[index]), static_cast<int32_t>(bodies_.size())).second;
-            bodies_.push_back(body);
+  // The methods of a file there is something to know of.
+  void FindBodies(size_t number) REQUIRES_SHARED(Locks::mutator_lock_) {
+    File& file = files_[number];
+    for (uint32_t i = 0; file.dex_cache != nullptr && i != file.dex_file->NumClassDefs(); ++i) {
+      const DexFile::ClassDef& class_def = file.dex_file->GetClassDef(i);
+      mirror::Class* const klass = file.classes[class_def.class_idx_.index_];
+      if (klass == nullptr || !klass->IsResolved() || &klass->GetDexFile() != file.dex_file) {
+        SayGone(&file, class_def);
+        continue;
+      }
+      const About& about = Of(klass);
+      if (about.kind == kFramework && StateOf(klass) == kNotAsked && !about.state) {
+        continue;
+      }
+      for (ArtMethod& method : klass->GetDeclaredMethods(pointer_size_)) {
+        const uint32_t index = method.GetDexMethodIndex();
+        Body body;
+        body.method = &method;
+        body.file = &file;
+        body.small = MayBeInlined(&method);
+        body.changed = about.type || about.state || !(method.IsAbstract() || method.IsCompilable()) ||
+            (about.kind == kFramework && about.change != nullptr && FrameworkFacts::Has(about.change->code, file.names[index]));
+        body.other = body.changed;
+        body.moved = about.kind == kFile && about.near && PlaceMoved(&method);
+        if (body.small || body.other || body.moved || WasAsked(number, index)) {
+          const int32_t own = static_cast<int32_t>(file.bodies.size());
+          const uint64_t key = KeyOf(klass, file.names[index]);
+          file.own[index] = own;
+          if (file.by_name.Find(key) != file.by_name.end()) {
+            file.names_tell = false;
+          } else {
+            file.by_name.Insert(std::make_pair(key, own));
           }
+          file.bodies.push_back(body);
         }
       }
+    }
+  }
+
+  // Those of all files one after the other, and their numbers so.
+  void GatherBodies() {
+    size_t count = 0u;
+    for (const File& file : files_) {
+      count += file.bodies.size();
+    }
+    bodies_.reserve(count);
+    for (File& file : files_) {
+      file.first = static_cast<int32_t>(bodies_.size());
+      for (int32_t& own : file.own) {
+        own += own >= 0 ? file.first : 0;
+      }
+      bodies_.insert(bodies_.end(), file.bodies.begin(), file.bodies.end());
+      std::vector<Body>().swap(file.bodies);
+      names_tell_ &= file.names_tell;
     }
   }
 
@@ -601,9 +635,13 @@ class AffectedMethods {
   // The body of the method that a class has or has by its superclasses, if there is something to know of it.
   int32_t Find(mirror::Class* klass, Hash name) const REQUIRES_SHARED(Locks::mutator_lock_) {
     for (; klass != nullptr && klass->GetClassLoader() != nullptr; klass = klass->GetSuperClass()) {
-      const auto it = by_name_.find(KeyOf(klass, name));
-      if (it != by_name_.end()) {
-        return it->second;
+      const auto number = numbers_.find(&klass->GetDexFile());
+      if (number != numbers_.end()) {
+        const File& file = files_[number->second];
+        const auto it = file.by_name.Find(KeyOf(klass, name));
+        if (it != file.by_name.end()) {
+          return file.first + it->second;
+        }
       }
     }
     return kNone;
@@ -848,7 +886,6 @@ class AffectedMethods {
   std::unordered_map<Hash, std::vector<mirror::Class*>> others_;
   std::unordered_map<mirror::Class*, std::unordered_set<mirror::Class*>> below_;
   std::vector<Body> bodies_;
-  std::unordered_map<uint64_t, int32_t> by_name_;  // By class and name.
   std::vector<std::vector<int32_t>> calls_;        // By a kPiece of the bodies.
   bool names_tell_ = true;  // Not where two names of one kind have one hash: then all methods are taken for affected.
   size_t passes_ = 0u;
