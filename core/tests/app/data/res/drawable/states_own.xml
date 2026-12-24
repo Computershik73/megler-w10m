@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- States.java: by a state of the app's own. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res/megler.test.data">
+    <item app:ready="true"><shape><solid android:color="#ff00ff00" /></shape></item>
+    <item><shape><solid android:color="#ff0000ff" /></shape></item>
+</selector>

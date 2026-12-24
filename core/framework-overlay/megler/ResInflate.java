@@ -89,7 +89,11 @@ public final class ResInflate {
             return new ColorStateList(s, c);
         } catch (RuntimeException e) { throw e; } catch (Exception e) { throw new Resources.NotFoundException("color state list: " + e); }
     }
-    /** The state_* attributes of an item: positive when true, negative when false. */
+    /**
+     * The states of an item, positive when true and negative when false: Android's state_* attributes, and any of the app's own, which may be
+     * called something else ("cbr_stateApproved": left out, its item was that of no state, and always the one shown). One of the app's that
+     * is no state, such as an alpha, is no true, and nothing has it.
+     */
     public static int[] stateSpec(AttributeSet set) {
         int n = set.getAttributeCount(), k = 0;
         int[] s = new int[n];
@@ -101,7 +105,7 @@ public final class ResInflate {
                 || id == android.R.attr.left || id == android.R.attr.top || id == android.R.attr.right || id == android.R.attr.bottom || id == android.R.attr.gravity
                 || id == android.R.attr.width || id == android.R.attr.height || id == android.R.attr.minLevel || id == android.R.attr.maxLevel) continue;
             try { name = set.getAttributeName(i); } catch (Exception e) {}
-            if (name != null && !name.startsWith("state_")) continue;
+            if (id >>> 24 == 1 && name != null && !name.startsWith("state_")) continue;
             s[k++] = set.getAttributeBooleanValue(i, false) ? id : -id;
         }
         return java.util.Arrays.copyOf(s, k);

@@ -71,6 +71,12 @@ final class States {
         Animations.is(bad, "another level", "true 12", (levels.getCurrent() == high) + " " + high.getLevel());
         levels.setLevel(30);
         Animations.is(bad, "a level that has none", null, levels.getCurrent());
+        ColorStateList own = c.getColorStateList(R.color.states_own);
+        Drawable ownPicture = c.getDrawable(R.drawable.states_own);
+        int[] ready = { R.attr.ready, android.R.attr.state_enabled };
+        String colours = Integer.toHexString(own.getDefaultColor()) + " " + Integer.toHexString(own.getColorForState(ready, 0)) + " " + shown(ownPicture);
+        ownPicture.setState(ready);
+        Animations.is(bad, "states of an app's own", "ff0000ff ff00ff00 off on", colours + " " + shown(ownPicture));
         return bad.toString();
     }
 
