@@ -38,6 +38,8 @@ import java.util.concurrent.TimeUnit;
  *              words; and a request cancelled, which their provider hears
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
+ *   letgo      a service of theirs let go of while it is being bound: not told of here, and destroyed there; and ten bound and
+ *              let go of in turn, whose connections nothing here keeps
  *   start      a service of theirs started: it answers with a broadcast for this app
  *   broadcast  a broadcast to their receiver: it answers with one for this app; and twenty in a row, answered in their order
  *   provider   their provider: rows of every type, who asks (this app), a call's Bundle, an insert, an update, a delete and a
@@ -66,13 +68,14 @@ public class Main extends Activity {
                 Log.i(TAG, "heard " + i.getAction());
                 if ("megler.test.gmsuser.PENDING".equals(i.getAction())) { pendingCode = "the stand-in".equals(i.getStringExtra("from")) ? 7 : 0; pendingHeard.countDown(); }
                 else if ("megler.test.gmsstand.STARTED".equals(i.getAction())) { startedToken = i.getLongExtra("token", 0); started.countDown(); }
+                else if ("megler.test.gmsstand.GONE".equals(i.getAction())) gone.countDown();
                 else if ("megler.test.gmsstand.PONG".equals(i.getAction())) {
                     int n = i.getIntExtra("n", -1);
                     if (n > 100) { pongs.add(n - 101); allPongs.countDown(); }
                     else { pongN = n; pong.countDown(); }
                 }
             }
-        }, filter("megler.test.gmsuser.PENDING", "megler.test.gmsstand.STARTED", "megler.test.gmsstand.PONG"));
+        }, filter("megler.test.gmsuser.PENDING", "megler.test.gmsstand.STARTED", "megler.test.gmsstand.PONG", "megler.test.gmsstand.GONE"));
         // Their provider asked on the main thread as the app starts, as apps do: answered where their process is there by
         // then (asked for at the app's start); not waited for longer than Android lets a main thread stand where it is not.
         long q0 = SystemClock.uptimeMillis();
@@ -91,6 +94,47 @@ public class Main extends Activity {
             @Override public void onServiceDisconnected(ComponentName name) { Log.i(TAG, "disconnected from " + name.flattenToShortString()); }
         }, BIND_AUTO_CREATE);
         Log.i(TAG, "bindService: " + asked);
+    }
+
+    private final CountDownLatch gone = new CountDownLatch(1);
+    private volatile String shortTold;
+    private String letGo() throws Exception {
+        ServiceConnection c = new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder b) { shortTold = "connected"; }
+            @Override public void onServiceDisconnected(ComponentName name) { shortTold = "disconnected"; }
+        };
+        bindService(new Intent("megler.test.gmsstand.SHORT").setPackage(GMS).putExtra("client", getPackageName()), c, BIND_AUTO_CREATE);
+        SystemClock.sleep(400);   // (their onBind takes longer)
+        unbindService(c);
+        if (!gone.await(20, TimeUnit.SECONDS)) return "letgo: their service stays";
+        if (shortTold != null) return "letgo: told that it is " + shortTold + ", let go of before";
+        final java.util.ArrayList<java.lang.ref.WeakReference<ServiceConnection>> ten = new java.util.ArrayList<>();
+        Thread t = new Thread(() -> {   // (on a stack that is gone afterwards)
+            for (int k = 0; k < 10; k++) {
+                final CountDownLatch bound = new CountDownLatch(1);
+                ServiceConnection one = new ServiceConnection() {
+                    @Override public void onServiceConnected(ComponentName name, IBinder b) { bound.countDown(); }
+                    @Override public void onServiceDisconnected(ComponentName name) { }
+                };
+                bindService(new Intent("megler.test.gmsstand.API").setPackage(GMS), one, BIND_AUTO_CREATE);
+                try { if (bound.await(10, TimeUnit.SECONDS)) ten.add(new java.lang.ref.WeakReference<>(one)); } catch (InterruptedException e) { /* (fewer) */ }
+                unbindService(one);
+            }
+        }, "gmsuser-ten");
+        t.start();
+        t.join();
+        int kept = 10;
+        // (Runtime.gc: System.gc alone does nothing on Android. A few may stay for a while: Megler's own VM looks at the threads'
+        // stacks as they are, and an old word there keeps what it was the address of.)
+        for (int k = 0; k < 30 && kept > 3; k++) {
+            Runtime.getRuntime().gc();
+            SystemClock.sleep(100);
+            kept = 0;
+            for (java.lang.ref.WeakReference<ServiceConnection> w : ten) if (w.get() != null) kept++;
+        }
+        if (ten.size() != 10 || kept > 3) return "letgo: of " + ten.size() + " connections let go of " + kept + " are kept";
+        Log.i(TAG, "letgo: ok, not told of here, destroyed there; of ten more " + kept + " kept");
+        return null;
     }
 
     private static IntentFilter filter(String... actions) {
@@ -326,6 +370,9 @@ public class Main extends Activity {
                 fail("pending: they saw " + sawCreator + ", theirs " + (theirs == null ? null : theirs.getCreatorPackage())); return;
             }
             Log.i(TAG, "pending: ok, sent from their process and heard here; theirs made by " + theirs.getCreatorPackage());
+
+            wrong = letGo();
+            if (wrong != null) { fail(wrong); return; }
 
             startService(new Intent("megler.test.gmsstand.START").setPackage(GMS).putExtra("client", getPackageName()));
             if (!started.await(20, TimeUnit.SECONDS) || startedToken != token) { fail("start: " + started.getCount() + " " + startedToken); return; }

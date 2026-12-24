@@ -175,7 +175,10 @@ public final class Credentials {
                 @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) {
                     if (c == CANCELLABLE) {
                         final IBinder cancel = d.readStrongBinder();
-                        if (signal != null) signal.setOnCancelListener(() -> { try { send(cancel, 1, p -> { }); } catch (RemoteException e) { /* (nothing to cancel) */ } });
+                        if (signal != null) signal.setOnCancelListener(() -> {
+                            try { send(cancel, 1, p -> { }); } catch (RemoteException e) { /* (nothing to cancel) */ }
+                            if (answered.compareAndSet(false, true)) there.unlinkToDeath(ended, 0);   // (nobody waits for its answer any more)
+                        });
                         return true;
                     }
                     if (!answered.compareAndSet(false, true)) return true;

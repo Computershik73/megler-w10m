@@ -38,6 +38,11 @@
                 <action android:name="megler.test.gmsstand.API" />
             </intent-filter>
         </service>
+        <service android:name="megler.test.gmsstand.Short" android:exported="true">
+            <intent-filter>
+                <action android:name="megler.test.gmsstand.SHORT" />
+            </intent-filter>
+        </service>
         <service android:name="megler.test.gmsstand.Started" android:exported="true">
             <intent-filter>
                 <action android:name="megler.test.gmsstand.START" />

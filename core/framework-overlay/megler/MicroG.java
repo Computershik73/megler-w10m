@@ -1225,6 +1225,7 @@ public final class MicroG {
         try { return (String) Intent.class.getMethod("getIdentifier").invoke(i); } catch (Throwable t) { return null; }
     }
     public static boolean unbind(ServiceConnection conn) {
+        if (Ipc.unbind(conn)) return true;   // (bound in their own process, as bind does where they run there)
         // (Nothing is bound to GmsCore before it was read: Android System WebView's unbinding of its own service had Aurora
         // Store read it whole, 4.5 s on a Lumia 650.)
         MicroG g = loaded(); if (g == null) return false;

@@ -155,6 +155,8 @@ public final class Ipc {
             }
             r.run();
         }
+        /** No longer: what `r` was for has been let go of. */
+        void forget(Runnable r) { synchronized (lock) { onDeath.remove(r); } }
 
         /** The proxy of the other side's root: what a client asks of the server, the app or (own) Google Play services' own code. */
         IBinder root(boolean own) { return proxy(own ? OWN_ROOT : ROOT, false, own); }
@@ -1030,8 +1032,33 @@ public final class Ipc {
         volatile int number;
         volatile ComponentName name;
         volatile boolean unbound;
+        private Runnable told;   // run when the process it is bound in ends
         Remote(Context from, Intent intent, ServiceConnection conn, String pkg, boolean own) {
             this.from = from; this.intent = intent; this.conn = conn; this.pkg = pkg; this.own = own;
+        }
+
+        /* Bound over a channel, as the number the other side has it by; `ended` is run when that side's process ends. */
+        synchronized void made(Connection c, int number, Runnable ended) {
+            this.channel = c;
+            this.number = number;
+            told = ended;
+            c.onDeath(ended);
+        }
+        /* Let go of there, once (one-way, after what was asked before it), and forgotten here: a channel lives as long as the
+           app, and its bindings come and go. */
+        synchronized void letGo() {
+            Connection c = channel;
+            int n = number;
+            number = 0;
+            if (c == null || n == 0) return;
+            c.forget(told);
+            if (c.dead()) return;
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeInt(n);
+                c.root(false).transact(UNBIND, data, null, IBinder.FLAG_ONEWAY);
+            } catch (RemoteException e) { /* (its process ended) */ }
+            finally { data.recycle(); }
         }
     }
     private static final java.util.IdentityHashMap<ServiceConnection, Remote> sBound = new java.util.IdentityHashMap<>();
@@ -1062,6 +1089,7 @@ public final class Ipc {
             retry(r, again);
             return;
         }
+        if (r.unbound) return;   // (let go of while that process started)
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeValue(r.intent);
@@ -1072,14 +1100,13 @@ public final class Ipc {
             IBinder binder = reply.readStrongBinder();
             if (number == 0) {
                 Log.w(TAG, "the process of " + r.pkg + " binds nothing for " + r.intent);
-                synchronized (sBound) { sBound.remove(r.conn); }
+                synchronized (sBound) { if (sBound.get(r.conn) == r) sBound.remove(r.conn); }
                 return;
             }
-            r.channel = c;
-            r.number = number;
             r.name = name != null ? ComponentName.unflattenFromString(name) : new ComponentName(r.pkg, "");
             Log.i(TAG, "bound " + r.name.flattenToShortString() + " of the process of " + r.pkg + " over its channel: " + binder);
-            c.onDeath(() -> lost(r, again));
+            r.made(c, number, () -> lost(r, again));
+            if (r.unbound) { r.letGo(); return; }   // (let go of while it was made: unbind had nothing to tell the other side)
             sMain.post(() -> {
                 if (r.unbound) return;
                 if (binder == null) r.conn.onNullBinding(r.name); else r.conn.onServiceConnected(r.name, binder);
@@ -1129,20 +1156,7 @@ public final class Ipc {
         synchronized (sBound) { r = sBound.remove(conn); }
         if (r == null) return false;
         r.unbound = true;
-        Connection c = r.channel;
-        int number = r.number;
-        if (c != null && !c.dead() && number != 0) {
-            Thread t = new Thread(() -> {
-                Parcel data = Parcel.obtain();
-                try {
-                    data.writeInt(number);
-                    c.root(false).transact(UNBIND, data, null, IBinder.FLAG_ONEWAY);
-                } catch (RemoteException e) { /* (its process ended) */ }
-                finally { data.recycle(); }
-            }, "ipc-unbind " + r.pkg);
-            t.setDaemon(true);
-            t.start();
-        }
+        r.letGo();
         return true;
     }
 
