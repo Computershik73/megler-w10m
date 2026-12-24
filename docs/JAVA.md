@@ -3663,16 +3663,25 @@ level, or the flag `egl-level-9_3`), an app whose native code has
 `libflutter.so` is told API 28, Android 9 -- the Android of Megler's runtime
 itself -- by a compatibility profile (`drivers/mg_java_compat.c`, "compat:
 Flutter gets the profile of API 28 ..."), and its engine draws with Skia. Not
-where the app's `minSdkVersion` is above 28 (said in the log), not under the
-user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere (feature
-level 10_0 and up, Mesa's freedreno) it is told 34 and draws with Impeller as
-before. On this PC, `mg_tests --java app` with ANGLE itself
-(`MG_JAVA_ANGLE`) and Чтения 8.3.2's x86_64 code showed the same 11 failures
-with the flags `egl-level-9_3` and `no-compat-profile`; with `egl-level-9_3`
-alone it was told API 28, its engine took Skia (its log's "Impeller opt-out
-deprecated", no "Using the Impeller rendering backend") and no shader was
-refused. (That runner shows no picture of this app's `SurfaceView`: the app's
-frames are a phone's to show.)
+under the user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere
+(feature level 10_0 and up, Mesa's freedreno) it is told 34 and draws with
+Impeller as before. An app whose `minSdkVersion` is above 28 -- its own, or that of
+the bundle's variant for Android 10 and later, as Google Play and APKPure give
+Lichess (29) -- is told so too: its Java alone, for the engine's choice is made
+by that; its native code, which may have been built for that minimum and check
+it, is told the framework's level (`mg_java_native_level`), and the log says
+both. (To 0.1.0.980 it was told 34 and kept Impeller: with the flag
+`egl-level-9_3` on the HP Elite x3, Lichess's cards and its menu stood on black
+where a blur or a gradient should have been.) Below API 29 Flutter also gives a
+video or a camera's picture a `SurfaceTexture`, which Megler has; above, an
+`ImageReader` whose pictures are hardware buffers, which it has not.
+
+On this PC, `mg_tests --java app` with ANGLE itself (`MG_JAVA_ANGLE`) and Чтения
+8.3.2's x86_64 code showed the same 11 failures with the flags `egl-level-9_3`
+and `no-compat-profile`; with `egl-level-9_3` alone it was told API 28, its
+engine took Skia (its log's "Impeller opt-out deprecated", no "Using the
+Impeller rendering backend") and no shader was refused. (That runner shows no
+picture of this app's `SurfaceView`: the app's frames are a phone's to show.)
 
 They were not looked at on such a phone before 0.1.0.980 went out, and a
 Lumia 640's owner wrote that Lichess had lost its buttons' backgrounds and drew

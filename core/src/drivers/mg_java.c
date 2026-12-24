@@ -91,6 +91,7 @@ static struct {
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
     int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
+    int framework_sdk;                 /* the framework's own Build.VERSION.SDK_INT, before a profile or the flag sdk-<N> (0: not read) */
     bool flutter;                      /* its native code has Flutter's engine (mg_apk_info.flutter): mg_java_compat_decide */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
@@ -4604,16 +4605,19 @@ static void profile_build_prop(const char *name, const char *value, void *user)
 
 /*
  * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) when its Java is told
- * `java_level`: under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28 (its minSdkVersion), as
- * main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok Lite's profile tells its
- * Java 31; else Java's.
+ * `java_level` (mg_java_native_level): under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28
+ * (its minSdkVersion), as main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok
+ * Lite's profile tells its Java 31; the framework's where Java's is below the app's minSdkVersion -- a Flutter app's of
+ * Android 10 and later, told API 28 for the engine's choice of Skia; else Java's.
  */
 static int native_level(int java_level)
 {
 #if MG_ARCH_ARM32
-    if (mg_artvm_flagged() && java_level > 28 && J.min_sdk <= 28) return 28;
+    const bool art = mg_artvm_flagged();
+#else
+    const bool art = false;
 #endif
-    return java_level;
+    return mg_java_native_level(java_level, J.framework_sdk ? J.framework_sdk : java_level, J.min_sdk, art);
 }
 
 static void apply_profile(void)
@@ -4635,7 +4639,10 @@ static void apply_profile(void)
         if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
             snprintf(level, sizeof(level), "%d", native_level(sdk));
             mg_sysprop_set("ro.build.version.sdk", level);
-            if (native_level(sdk) != sdk)
+            if (native_level(sdk) > sdk)
+                mg_info("java: the app is told it runs on API %d (%s), its native code API %d, the framework's: the app runs on Android API %d "
+                        "and later (its minSdkVersion)", sdk, from, native_level(sdk), J.min_sdk);
+            else if (native_level(sdk) != sdk)
                 mg_info("java: the app is told it runs on API %d (%s), its native code API %d, ART 9's", sdk, from, native_level(sdk));
             else
                 mg_info("java: the app is told it runs on API %d (%s)", sdk, from);
@@ -4872,6 +4879,7 @@ static MG_HOSTCB void main_thread(void *arg)
         sdk.j = 0;
         if (mg_dvm_get_static("android/os/Build$VERSION", "SDK_INT", &sdk) && sdk.i > 0) {
             char level[16];
+            J.framework_sdk = (int)sdk.i;
             snprintf(level, sizeof(level), "%d", (int)sdk.i);
 #if MG_ARCH_ARM32
             /*

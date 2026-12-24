@@ -10418,9 +10418,10 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(NULL);
     /*
      * An app built with Flutter where ANGLE draws at feature level 9_x (the flag egl-level-9_3 holds it there) is told API 28,
-     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses; not one whose minSdkVersion is
-     * above 28, not an app without Flutter, not where ANGLE draws at this machine's own level (no flag: under qemu no
-     * Direct3D at all, on a PC its graphics processor's 10_0 or above), not with the flag no-compat-profile.
+     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses -- one whose minSdkVersion is above
+     * 28 too, its Java alone (mg_java_native_level, below); not an app without Flutter, not where ANGLE draws at this
+     * machine's own level (no flag: under qemu no Direct3D at all, on a PC its graphics processor's 10_0 or above), not with
+     * the flag no-compat-profile.
      */
     say("compatibility profiles: an app built with Flutter is told API 28 where ANGLE draws at feature level 9_x");
     if (mg_egl_angle_level_ahead() >= 0x9300 && mg_egl_angle_level_ahead() < 0xa000) {
@@ -10449,7 +10450,9 @@ static void test_compat_profiles(void)
         mg_java_compat_decide("megler.test.flutter", true, 28);
         CHECK(mg_java_compat_sdk() == 28);
         mg_java_compat_decide("megler.test.flutter", true, 29);
-        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        mg_java_compat_decide("megler.test.flutter", true, 34);
+        CHECK(mg_java_compat_sdk() == 28);
         mg_java_compat_decide("megler.test.other", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         f = fopen(off, "w");
@@ -10462,6 +10465,14 @@ static void test_compat_profiles(void)
     } else {
         say("  (no data folder for the flag egl-level-9_3: not tried)");
     }
+    /* What the app's native code is told then: Java's level; ART 9's under ART where the app runs on it; never one below the app's minimum. */
+    CHECK(mg_java_native_level(34, 34, 21, false) == 34 && mg_java_native_level(34, 34, 21, true) == 28);
+    CHECK(mg_java_native_level(34, 34, 28, true) == 28 && mg_java_native_level(34, 34, 29, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 21, true) == 28 && mg_java_native_level(31, 34, 21, false) == 31);
+    CHECK(mg_java_native_level(28, 34, 0, true) == 28 && mg_java_native_level(28, 34, 28, false) == 28);
+    CHECK(mg_java_native_level(28, 34, 29, true) == 34 && mg_java_native_level(28, 34, 29, false) == 34);
+    CHECK(mg_java_native_level(28, 34, 36, true) == 34 && mg_java_native_level(34, 34, 36, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 30, true) == 31 && mg_java_native_level(31, 34, 33, true) == 34);
 }
 
 /* ---------------------------------------------------------------- cameras */

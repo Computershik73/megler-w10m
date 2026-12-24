@@ -111,12 +111,20 @@ int mg_mcodec_gpu_decodes(int kind);
  * level 9_x). Decided for the app's package -- whether its native code has Flutter's engine, its minSdkVersion (0: none
  * named) -- before its runtime starts, after mg_java_media_set_host and the flags string-swap- (its string swaps follow
  * theirs); said in the log; off with the flag no-compat-profile. Then the name of the one applied (NULL: none), its API
- * level (0: none) and its system properties, the user's props.txt to go over them.
+ * level (0: none; it may be below the app's minSdkVersion: mg_java_native_level) and its system properties, the user's
+ * props.txt to go over them.
  */
 void mg_java_compat_decide(const char *package, bool flutter, int min_sdk);
 const char *mg_java_compat_name(void);
 int mg_java_compat_sdk(void);
 void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
+/*
+ * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) where its Java is told
+ * `java` and the framework's own is `framework` (34). Never an Android older than the app runs on (`min_sdk`, its
+ * minSdkVersion; 0: it names none), which native code built for that minimum may check and end the app: the framework's
+ * then. Under ART on 32-bit ARM (`art`) ART 9's 28, where Java's is later and the app runs on 28. Else Java's.
+ */
+int mg_java_native_level(int java, int framework, int min_sdk, bool art);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
 /* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
