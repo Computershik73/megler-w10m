@@ -2405,7 +2405,9 @@ struct mg_sock {
 static int g_watch_fd = -1;
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 static void watch_body(void *arg)
 {
@@ -2421,7 +2423,10 @@ static void watch_body(void *arg)
             mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
             return;
         }
-        if (n > 0 && g_sock_notify) g_sock_notify();
+        if (n > 0) {
+            if (g_sock_notify_one) g_sock_notify_one(NULL);
+            else if (g_sock_notify) g_sock_notify();
+        }
     }
 }
 

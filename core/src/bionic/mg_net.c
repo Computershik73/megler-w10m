@@ -244,8 +244,13 @@ static int sock_poll(void *obj, int events);
 static int sock_readable(void *obj);
 static void sock_close(void *obj);
 static int sock_ioctl(void *obj, unsigned request, void *arg);
+static const void *sock_wake_key(void *obj)
+{
+    const gsock *s = (const gsock *)obj;
+    return s->host ? (const void *)s->host : (const void *)s;
+}
 
-static const mg_fd_ops k_sock_ops = { sock_read, sock_write, sock_poll, sock_readable, NULL, sock_close, sock_ioctl, G_S_IFSOCK, true };
+static const mg_fd_ops k_sock_ops = { sock_read, sock_write, sock_poll, sock_readable, NULL, sock_close, sock_ioctl, G_S_IFSOCK, true, sock_wake_key };
 
 static int fail(int e)
 {
@@ -312,10 +317,15 @@ static int quietly(const char *what)
     return 0;
 }
 
+static MG_HOSTCB void sock_notify_one(const mg_sock *s) { mg_fd_notify_key(s); }
+
 static void net_start(void)
 {
     static volatile i32 started;
-    if (!started && !mg_atomic_xchg(&started, 1)) mg_sock_set_notify(mg_fd_notify);
+    if (!started && !mg_atomic_xchg(&started, 1)) {
+        mg_sock_set_notify(mg_fd_notify);
+        mg_sock_set_notify_one(sock_notify_one);
+    }
 }
 
 static const char *kind_of(int family, int type)
@@ -830,8 +840,7 @@ static int local_wait(const gsock *s, u64 deadline, u64 timeo)
         if (now >= deadline) return GE_AGAIN;
         left = deadline - now;
     }
-    w = mg_fd_wait_locked(left);
-    (void)s;
+    w = mg_fd_wait_for_locked(s, left);
     if (w == MG_FD_INTERRUPTED || (w == MG_FD_HANDLER_RAN && timeo)) return GE_INTR;
     return 0;
 }
@@ -881,7 +890,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 pass_attach(p, pass);
                 msg_put(p, buf, n);
                 done = n;
-                mg_fd_notify_locked();
+                mg_fd_notify_key_locked(p);
                 break;
             }
         } else {
@@ -891,7 +900,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 ring_put(p, buf + done, take);
                 p->put_at += take;
                 done += take;
-                mg_fd_notify_locked();
+                mg_fd_notify_key_locked(p);
             }
             if (done == n) break;
         }
@@ -899,7 +908,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
             if (!done) e = GE_AGAIN;
             break;
         }
-        if ((e = local_wait(s, deadline, s->sndtimeo)) != 0) {
+        if ((e = local_wait(p, deadline, s->sndtimeo)) != 0) {
             if (done) e = 0;
             break;
         }
@@ -942,7 +951,10 @@ static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonbl
             ring_take(s, buf + done, take, !peek);
             done += take;
             if (!peek) s->taken_at += take;
-            if (!peek) mg_fd_notify_locked();
+            if (!peek) {
+                mg_fd_notify_key_locked(s);
+                if (s->peer) mg_fd_notify_key_locked(s->peer);
+            }
             if (bounded && take == avail) break;          /* descriptors come with what follows */
             if (!all || done == n) break;
             continue;
@@ -956,7 +968,8 @@ static i32 local_recv(gsock *s, u8 *buf, u32 n, int flags, int *said, bool nonbl
                 s->mhead = (s->mhead + 1) % s->mcap;
                 s->mcount--;
                 s->taken_at++;
-                mg_fd_notify_locked();
+                mg_fd_notify_key_locked(s);
+                if (s->peer) mg_fd_notify_key_locked(s->peer);
             }
             if (take < len && said) *said = 1;
             /* (MSG_TRUNC on a netlink socket: how long the datagram is, which is how a reader sizes its buffer, with MSG_PEEK.) */
@@ -992,8 +1005,10 @@ static void local_close(gsock *s)
     dropped = s->passes;
     s->passes = s->passes_tail = NULL;
     if (s->peer) {
-        s->peer->peer = NULL;
-        s->peer->peer_done = s->peer->peer_closed = true;
+        gsock *peer = s->peer;
+        peer->peer = NULL;
+        peer->peer_done = peer->peer_closed = true;
+        mg_fd_notify_key_locked(peer);
     }
     for (at = &g_bound; *at; at = &(*at)->next_bound) {
         if (*at == s) {
@@ -1004,8 +1019,10 @@ static void local_close(gsock *s)
     for (i = 0; i < s->nqueue; i++) {
         gsock *q = s->queue[i];
         if (q->peer) {
-            q->peer->peer = NULL;
-            q->peer->peer_done = q->peer->peer_closed = true;
+            gsock *qpeer = q->peer;
+            qpeer->peer = NULL;
+            qpeer->peer_done = qpeer->peer_closed = true;
+            mg_fd_notify_key_locked(qpeer);
         }
         if (q->passes) {
             q->passes_tail->next = dropped;
@@ -1016,7 +1033,7 @@ static void local_close(gsock *s)
         free(q->name);
         free(q);
     }
-    mg_fd_notify_locked();
+    mg_fd_notify_key_locked(s);
     mg_fd_unlock();
     pass_free(dropped);
     free(s->queue);
@@ -1122,7 +1139,7 @@ static int local_connect(gsock *s, const void *sa, u32 len, bool nonblock)
             }
             l->queue = (gsock **)mg_realloc(l->queue, sizeof(gsock *) * (size_t)(l->nqueue + 1));
             l->queue[l->nqueue++] = q;
-            mg_fd_notify_locked();
+            mg_fd_notify_key_locked(l);
             break;
         }
         if (nonblock) {
@@ -1130,7 +1147,7 @@ static int local_connect(gsock *s, const void *sa, u32 len, bool nonblock)
             break;
         }
         /* (The listener may be gone when this comes back: it is looked for by its name again.) */
-        if ((e = local_wait(s, deadline, s->sndtimeo)) != 0) break;
+        if ((e = local_wait(l, deadline, s->sndtimeo)) != 0) break;
     }
     mg_fd_unlock();
     return e;
@@ -1187,7 +1204,7 @@ static void netlink_put(void *to, const u8 *msg, u32 len)
     gsock *s = (gsock *)to;
     mg_fd_lock();
     msg_put(s, msg, len);
-    mg_fd_notify_locked();
+    mg_fd_notify_key_locked(s);
     mg_fd_unlock();
 }
 
@@ -1252,7 +1269,7 @@ static int sock_wait(gsock *s, int want, u64 deadline, u64 timeo)
         }
         left = deadline - now;
     }
-    w = mg_fd_wait_locked(left);
+    w = mg_fd_wait_for_locked(s->host, left);
     mg_fd_unlock();
     if (w == MG_FD_INTERRUPTED || (w == MG_FD_HANDLER_RAN && timeo)) return GE_INTR;
     return 0;
@@ -1794,6 +1811,7 @@ static int g_accept4(int fd, void *addr, u32 *addrlen, int flags)
         if (!e) {
             n = s->queue[0];
             memmove(s->queue, s->queue + 1, sizeof(gsock *) * (size_t)(--s->nqueue));
+            mg_fd_notify_key_locked(s);
         }
         mg_fd_unlock();
         if (n && addr && addrlen) {
@@ -1926,7 +1944,8 @@ static int g_shutdown(int fd, int how)
                 s->shut_wr = true;
                 if (s->peer) s->peer->peer_done = true;
             }
-            mg_fd_notify_locked();
+            mg_fd_notify_key_locked(s);
+            if (s->peer) mg_fd_notify_key_locked(s->peer);
         }
         mg_fd_unlock();
     } else {
@@ -1935,7 +1954,7 @@ static int g_shutdown(int fd, int how)
         else {
             if (how != 1) s->shut_rd = true;
             if (how != 0) s->shut_wr = true;
-            mg_fd_notify();
+            mg_fd_notify_key(s->host);
         }
     }
     mg_fd_let_go(held);

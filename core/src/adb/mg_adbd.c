@@ -96,10 +96,12 @@ int mg_adbd_port(void) { return (int)D.port; }
 /* ------------------------------------------------------------------------------------------------------ sockets */
 
 /* Waits until the socket says one of `what` (or an error, or its end), or `ns` passed. */
+static MG_HOSTCB void adbd_notify_one(const mg_sock *s) { mg_fd_notify_key(s); }
+
 static void sock_wait(mg_sock *s, int what, u64 ns)
 {
     mg_fd_lock();
-    if (!(mg_sock_ready(s) & (what | MG_SOCK_ERR | MG_SOCK_HUP))) mg_fd_wait_locked(ns);
+    if (!(mg_sock_ready(s) & (what | MG_SOCK_ERR | MG_SOCK_HUP))) mg_fd_wait_for_locked(s, ns);
     mg_fd_unlock();
 }
 
@@ -900,6 +902,7 @@ bool mg_adbd_start(const mg_adbd_options *o)
     mg_lock_release(&D.lock);
     /* The host's notice of a socket's change, which the waits here go by (the layer's sockets start it with their first). */
     mg_sock_set_notify(mg_fd_notify);
+    mg_sock_set_notify_one(adbd_notify_one);
     D.listener = mg_thread_start(listener_main, NULL, 128 * 1024, "adb listener");
     if (!D.listener) {
         mg_lock_acquire(&D.lock);

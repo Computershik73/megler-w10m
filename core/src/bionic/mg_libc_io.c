@@ -2270,10 +2270,11 @@ static u64 io_announced_look_ns(void)
 typedef struct io_waiter {
     struct io_waiter *prev, *next;     /* among g_waiters while it waits */
     mg_cond *cond;
-    const void *watch[IO_WATCH];       /* what it waits on: an object, or for either end of a pipe its buffer */
+    const void *watch[IO_WATCH];       /* what it waits on: an object, its ops' wake_key, or for either end of a pipe its buffer */
     int nwatch;
     bool all;                          /* more than IO_WATCH, or not said: woken by every change */
     bool announced;                    /* among them an object whose module announces its changes (mg_fd_notify) */
+    bool announced_any;                /* untargeted announcing wait (mg_fd_wait_locked): woken by any mg_fd_notify_key */
 } io_waiter;
 static io_waiter *g_waiters;           /* those waiting now */
 static io_waiter *g_looking;           /* the one whose look (wait_ready's check) is under way: ready_locked notes for it */
@@ -2284,6 +2285,10 @@ static const u8 g_signalfd_key = 0;
 static const void *wake_key(const gobj *o)
 {
     if (o->type == OBJ_SIGNAL) return &g_signalfd_key;
+    if (o->type == OBJ_EXT && o->ops && o->ops->wake_key) {
+        const void *k = o->ops->wake_key(o->ext);
+        if (k) return k;
+    }
     return o->pipe ? (const void *)o->pipe : (const void *)o;
 }
 static bool announces(const gobj *o) { return o->type == OBJ_EXT && o->ops && o->ops->announces; }
@@ -2318,6 +2323,22 @@ static void wake_announced(void)
     io_waiter *w;
     for (w = g_waiters; w; w = w->next)
         if (w->all || w->announced) mg_cond_signal(w->cond);
+}
+
+/* Wakes, with the lock held, only waiters watching `k` (or untargeted announcing waits); NULL falls back to wake_announced. */
+static void wake_for_key(const void *k)
+{
+    io_waiter *w;
+    int i;
+    if (!k) {
+        wake_announced();
+        return;
+    }
+    for (w = g_waiters; w; w = w->next) {
+        bool hit = w->all || w->announced_any;
+        for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
+        if (hit) mg_cond_signal(w->cond);
+    }
 }
 
 static void io_init(void)
@@ -2501,6 +2522,13 @@ MG_HOSTCB void mg_fd_notify(void)
 {
     mg_lock_acquire(&g_io_lock);
     wake_announced();
+    mg_lock_release(&g_io_lock);
+}
+
+MG_HOSTCB void mg_fd_notify_key(const void *key)
+{
+    mg_lock_acquire(&g_io_lock);
+    wake_for_key(key);
     mg_lock_release(&g_io_lock);
 }
 
@@ -3053,6 +3081,7 @@ static int io_wait_for(const gobj *o, u64 ns)
     w.nwatch = 0;
     w.all = !o;
     w.announced = false;
+    w.announced_any = false;
     if (o) watch_note(&w, o);
     return io_wait_as(&w, ns);
 }
@@ -3209,17 +3238,21 @@ int mg_libc_io_fork_locks(mg_lock **out, int max)
 }
 void mg_fd_unlock(void) { mg_lock_release(&g_io_lock); }
 void mg_fd_notify_locked(void) { wake_announced(); }
-/* A socket's call waits for a change of a socket (bionic/mg_net.c), which its module announces without saying which. */
-int mg_fd_wait_locked(u64 timeout_ns)
+void mg_fd_notify_key_locked(const void *key) { wake_for_key(key); }
+/* A socket's call waits for a change of `key` (bionic/mg_net.c, adb/mg_adbd.c), or of any socket when `key` is NULL. */
+int mg_fd_wait_for_locked(const void *key, u64 timeout_ns)
 {
     io_waiter w;
     w.nwatch = 0;
     w.all = false;
     w.announced = true;
+    w.announced_any = !key;
+    if (key) w.watch[w.nwatch++] = key;
     const u64 look = io_announced_look_ns();
     if (!timeout_ns || timeout_ns > look) timeout_ns = look;
     return io_wait_as(&w, timeout_ns);
 }
+int mg_fd_wait_locked(u64 timeout_ns) { return mg_fd_wait_for_locked(NULL, timeout_ns); }
 
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
 static i32 ino_read(gobj *o, void *buf, u32 n);
@@ -7295,7 +7328,7 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
         g_timer_wake = 0;
         /* What the look looks at is what the wait is for (who waits for what, above). */
         me.nwatch = 0;
-        me.all = me.announced = false;
+        me.all = me.announced = me.announced_any = false;
         g_looking = &me;
         hits = check(ctx, &looks_itself);
         g_looking = NULL;

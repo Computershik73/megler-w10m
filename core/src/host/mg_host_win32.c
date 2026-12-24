@@ -6711,7 +6711,9 @@ struct mg_sock {
 };
 
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 static bool wsa_start(void)
 {
@@ -6822,6 +6824,7 @@ static VOID CALLBACK sock_event(PTP_CALLBACK_INSTANCE instance, PVOID context, P
 {
     mg_sock *k = (mg_sock *)context;
     void (*notify)(void) = g_sock_notify;
+    void (*notify_one)(const mg_sock *) = g_sock_notify_one;
     WSANETWORKEVENTS ne;
     (void)instance;
     (void)result;
@@ -6847,7 +6850,8 @@ static VOID CALLBACK sock_event(PTP_CALLBACK_INSTANCE instance, PVOID context, P
     } else {
         WSAResetEvent(k->ev);
     }
-    if (notify) notify();
+    if (notify_one) notify_one(k);
+    else if (notify) notify();
     if (!k->closing) SetThreadpoolWait(wait, k->ev, NULL);
 }
 
@@ -6966,7 +6970,12 @@ static VOID CALLBACK ping_work(PTP_CALLBACK_INSTANCE instance, PVOID context, PT
         InterlockedExchange(&p->ready, 1);
     }
     InterlockedExchange(&p->busy, 0);
-    if (ok && g_sock_notify) g_sock_notify();
+    if (ok) {
+        void (*notify_one)(const mg_sock *) = g_sock_notify_one;
+        void (*notify)(void) = g_sock_notify;
+        if (notify_one) notify_one(k);
+        else if (notify) notify();
+    }
 }
 
 static mg_sock *ping_open(int family, int type, int *err)

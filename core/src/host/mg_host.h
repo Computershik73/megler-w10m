@@ -1294,6 +1294,8 @@ MG_HOSTAPI bool mg_sock_get(mg_sock *s, int option, int *value, int *err);
 MG_HOSTAPI bool mg_sock_multicast(mg_sock *s, bool join, const mg_sockaddr *group, const mg_sockaddr *iface, u32 index, int *err);
 /* Who is told that some socket's state may have changed; called on a thread of the host's, never with a lock of the caller's held. */
 MG_HOSTAPI void mg_sock_set_notify(void (MG_HOSTCB *changed)(void));
+/* Like mg_sock_set_notify, naming the specific socket whose state changed (NULL when the host cannot say which). */
+MG_HOSTAPI void mg_sock_set_notify_one(void (MG_HOSTCB *changed)(const mg_sock *s));
 
 /* ---------------------------------------------------- names and interfaces */
 
