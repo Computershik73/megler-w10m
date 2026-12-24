@@ -889,8 +889,8 @@ enum {
     P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_BLUR, P_BLURSTYLE, P_COUNT
 };
 enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64 };
-/* A P_CFMODE of its own for a colour matrix, whose 20 numbers then follow the packet (Paint.setColorFilter): P_ALL ints in all. */
-enum { CF_MATRIX = 100, CF_NUMBERS = 20, P_ALL = P_COUNT + CF_NUMBERS };
+/* A P_CFMODE of its own for a colour matrix, whose 20 numbers then follow the packet (Paint.setColorFilter): P_COUNT_MATRIX ints in all. */
+enum { CF_MATRIX = 100, CF_NUMBERS = 20, P_COUNT_MATRIX = P_COUNT + CF_NUMBERS };
 
 typedef struct gpaint {
     megler_gfx_paint p;
@@ -916,7 +916,7 @@ static int blend_number(i32 mode)
 
 /*
  * The paint of a drawing call, unpacked and made safe to hand on: a packet of
- * `ints` (P_COUNT, or P_ALL with a colour matrix, which stays where it is:
+ * `ints` (P_COUNT, or P_COUNT_MATRIX with a colour matrix, which stays where it is:
  * the paint is good while the packet is). No array is the default paint: what
  * drawBitmap(bitmap, ..., null) draws with.
  */
@@ -958,7 +958,7 @@ static void paint_unpack(const i32 *a, u32 ints, gpaint *out)
     if (a[P_CFMODE] == CF_MATRIX) {
         const float *m = (const float *)(const void *)(a + P_COUNT);
         int i;
-        for (i = 0; i < CF_NUMBERS && ints >= P_ALL && isfinite(m[i]); i++) {}
+        for (i = 0; i < CF_NUMBERS && ints >= P_COUNT_MATRIX && isfinite(m[i]); i++) {}
         if (i == CF_NUMBERS) p->filter_matrix = m;
     } else if (a[P_CFMODE] >= 0) {
         p->filter_mode = blend_number(a[P_CFMODE]);
@@ -1653,7 +1653,7 @@ typedef struct gnode {
     i32 outline_n, outline_fill, outline_kind;
     i32 flags;                         /* RN_* */
     i32 layer_alpha;                   /* 0..255: the alpha a layer of the node is put on with */
-    i32 layer_paint[P_ALL];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
+    i32 layer_paint[P_COUNT_MATRIX];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
     u32 ver;                           /* one more each time rnSet changes a property, and at rnDiscard */
     /*
      * Where the frame walk (Gfx.damage) last found the node drawn: its list then (held), its properties' ver, the matrix
@@ -3935,7 +3935,7 @@ static MG_NOINLINE void node_through_bitmap(gcanvas *v, const gnode *n, gdlist *
     if (!b) return;
     t = cv_make(b);
     list_play(t, l, depth);
-    paint_unpack(n->layer_paint, P_ALL, &p);
+    paint_unpack(n->layer_paint, P_COUNT_MATRIX, &p);
     p.p.color = (p.p.color & 0x00FFFFFFu) | (u32)n->layer_alpha << 24;
     src[0] = src[1] = dst[0] = dst[1] = 0;
     src[2] = dst[2] = (float)b->w;
@@ -3958,7 +3958,7 @@ static MG_NOINLINE void node_through_filter(gcanvas *v, const gnode *n, gdlist *
 {
     gpaint p;
     if (!(bounds[2] > bounds[0]) || !(bounds[3] > bounds[1])) return;
-    paint_unpack(n->layer_paint, P_ALL, &p);
+    paint_unpack(n->layer_paint, P_COUNT_MATRIX, &p);
     p.p.color = (p.p.color & 0x00FFFFFFu) | (u32)n->layer_alpha << 24;
     cv_save_layer(v, bounds, &p.p);
     list_play(v, l, depth);
@@ -4996,7 +4996,7 @@ N(G_rnSet)
     const i32 *k = (const i32 *)elements(c->args[2].l, 'I', 5), *given = (const i32 *)elements(c->args[4].l, 'I', P_COUNT);
     gpath p;
     float *path = NULL, *old_path, m[6], alpha, radius;
-    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha, paint[P_ALL];
+    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha, paint[P_COUNT_MATRIX];
     bool changed;
     int i;
     if (!n || !f || !k) return;
@@ -5020,8 +5020,8 @@ N(G_rnSet)
     memset(paint, 0, sizeof(paint));
     if (given) {
         const bool matrix = given[P_CFMODE] == CF_MATRIX;
-        memcpy(paint, given, sizeof(i32) * (matrix && length_of(c->args[4].l) >= P_ALL ? P_ALL : P_COUNT));
-        if (matrix && length_of(c->args[4].l) < P_ALL) paint[P_CFMODE] = -1;
+        memcpy(paint, given, sizeof(i32) * (matrix && length_of(c->args[4].l) >= P_COUNT_MATRIX ? P_COUNT_MATRIX : P_COUNT));
+        if (matrix && length_of(c->args[4].l) < P_COUNT_MATRIX) paint[P_CFMODE] = -1;
     }
     layer_alpha = k[2] < 0 ? 0 : k[2] > 255 ? 255 : k[2];
     mg_lock_acquire(&g_lock);
