@@ -4217,6 +4217,101 @@ patch('compiler/dex/dex_to_dex_compiler.cc', [
   }
 ''', 'after'),
 ])
+patch('dex2oat/linker/oat_writer.cc', [
+    ('quickenincludes', '''#include "base/file_magic.h"
+''', '''#include "base/hash_map.h"  // MEGLER: quickenincludes
+''', 'after'),
+    ('quickengathered', '''    // Map of offsets for quicken info related to method indices.
+    SafeMap<const uint8_t*, uint32_t> offset_map;
+''', '''    // MEGLER: quickengathered -- which methods have some is asked on all threads, a DEX file on each, and where it was written
+    // is found in a hash table: Spotify has 500,000 methods, and the tree had 200,000 leaves.
+    std::vector<std::vector<ArrayRef<const uint8_t>>> infos(dex_files.size());
+    megler::ParallelFor(dex_files.size(), writer_->megler_threads_, [&](size_t i) {
+      infos[i].resize(dex_files[i]->NumMethodIds());
+      for (uint32_t method_idx = 0; method_idx != infos[i].size(); ++method_idx) {
+        const CompiledMethod* const compiled_method =
+            writer_->compiler_driver_->GetCompiledMethod(MethodReference(dex_files[i], method_idx));
+        if (HasQuickeningInfo(compiled_method)) {
+          infos[i][method_idx] = compiled_method->GetVmapTable();
+        }
+      }
+    });
+    size_t number = 0u;
+    struct NoInfo {
+      void MakeEmpty(std::pair<const uint8_t*, uint32_t>& item) const { item.first = nullptr; }
+      bool IsEmpty(const std::pair<const uint8_t*, uint32_t>& item) const { return item.first == nullptr; }
+    };
+    // Map of offsets for quicken info related to method indices.
+    HashMap<const uint8_t*, uint32_t, NoInfo> offset_map;
+''', 'replace'),
+    ('quickenasked', '''        CompiledMethod* compiled_method = writer_->compiler_driver_->GetCompiledMethod(method_ref);
+        if (compiled_method != nullptr && HasQuickeningInfo(compiled_method)) {
+          ArrayRef<const uint8_t> map = compiled_method->GetVmapTable();
+''', '''        const ArrayRef<const uint8_t> map = infos[number][method_idx];  // MEGLER: quickenasked
+        if (!map.empty()) {
+''', 'replace'),
+    ('quickennext', '''        offsets->push_back(offset);
+      }
+    }
+    return true;
+  }
+
+  size_t GetNumberOfWrittenBytes() const {
+    return written_bytes_;
+  }
+
+  SafeMap<const DexFile*, std::vector<uint32_t>>& GetQuickenInfoOffsetIndicies() {
+''', '''        offsets->push_back(offset);
+      }
+      ++number;  // MEGLER: quickennext
+    }
+    return true;
+  }
+
+  size_t GetNumberOfWrittenBytes() const {
+    return written_bytes_;
+  }
+
+  SafeMap<const DexFile*, std::vector<uint32_t>>& GetQuickenInfoOffsetIndicies() {
+''', 'replace'),
+    ('quickenfound', '''          auto pair = offset_map.emplace(map.data(), written_bytes_ + 1);
+          offset = pair.first->second;
+          // Write out the map if it's not already written.
+          if (pair.second) {
+''', '''          const auto known = offset_map.Find(map.data());  // MEGLER: quickenfound
+          const bool written = known != offset_map.end();
+          offset = written ? known->second : written_bytes_ + 1;
+          // Write out the map if it's not already written.
+          if (!written) {
+            offset_map.Insert(std::make_pair(map.data(), offset));
+''', 'replace'),
+    ('tablesmade', '''        out_table_offsets_(out_table_offsets) {}
+
+  bool VisitDexMethods(const std::vector<const DexFile*>& dex_files) {
+''', '''        out_table_offsets_(out_table_offsets) {}
+
+  size_t megler_threads = 1u;  // MEGLER: tablesmade -- the tables are made side by side, and written one after the other.
+
+  bool VisitDexMethods(const std::vector<const DexFile*>& dex_files) {
+    std::vector<std::vector<uint8_t>> tables(dex_files.size());
+    megler::ParallelFor(dex_files.size(), megler_threads, [&](size_t i) {
+      CompactOffsetTable::Build(quicken_info_offset_indices_->find(dex_files[i])->second, &tables[i]);
+    });
+    size_t number = 0u;
+''', 'replace'),
+    ('tablestaken', '''      const std::vector<uint32_t>* const offsets = &it->second;
+
+      const uint32_t current_offset = start_offset_ + written_bytes_;
+''', '''      const uint32_t current_offset = start_offset_ + written_bytes_;  // MEGLER: tablestaken
+''', 'replace'),
+    ('tableswritten', '''      std::vector<uint8_t> table_data;
+      CompactOffsetTable::Build(*offsets, &table_data);
+''', '''      const std::vector<uint8_t>& table_data = tables[number++];  // MEGLER: tableswritten
+''', 'replace'),
+    ('tablesthreads', '''    if (!table_visitor.VisitDexMethods(*dex_files_)) {
+''', '''    table_visitor.megler_threads = megler_threads_;  // MEGLER: tablesthreads
+''', 'before'),
+])
 patch('runtime/base/mutex.cc', [
     ('briefly', '''Mutex::Mutex(const char* name, LockLevel level, bool recursive)
 ''', '''// MEGLER: briefly -- most of ART's locks are let go of in less time than a wait in the host's kernel and the wake out of it
