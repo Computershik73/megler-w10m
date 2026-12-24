@@ -1095,10 +1095,13 @@ static int g_open_said(const char *path, int flags, int mode);
  * 64 KB of it, mapped read-only and shared (a view of the file) the first time maps is read, and kept: a mapping of the
  * app's own (mg_mmap_files) from then on. Zona looks for the APK's path in such a line to check its signature, and with
  * none ("apkPath = ", "isGoodApk = 0") took itself for tampered.
+ *
+ * Tried again at the next read while there is no such file: ART reads maps as it starts, before the app's folder is there,
+ * and that one try was the only one -- no app on ART had its APK in maps.
  */
 static void maps_apk(void)
 {
-    static volatile i32 state;                     /* 0 not tried, 1 being mapped, 2 done */
+    static volatile i32 state;                     /* 0 not mapped yet, 1 being mapped, 2 done */
     if (mg_atomic_cas(&state, 0, 1) == 0) {
         char *path = mg_sprintf("/data/app/%s-1/base.apk", g_package);
         int fd = g_open(path, 0 /* O_RDONLY */, 0);
@@ -1107,7 +1110,7 @@ static void maps_apk(void)
             g_close(fd);
         }
         free(path);
-        mg_atomic_xchg(&state, 2);
+        mg_atomic_xchg(&state, fd >= 0 ? 2 : 0);
     }
 }
 
