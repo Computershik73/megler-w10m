@@ -1203,9 +1203,18 @@ public final class Ipc {
     /** A broadcast to the other app's receivers. */
     public static void broadcast(String pkg, Intent intent) { oneWay(pkg, BROADCAST, intent); }
 
-    /** A service of Google Play services' bound at once, as the system binds one (Geocoder's provider): its binder, or null.
-     *  (The system has every right there, as they themselves have: called as they call.) */
+    /* The binders of the services the system has bound there (bindNow), by what it bound them for: kept, as it keeps them, while
+       their process is there. */
+    private static final HashMap<Intent.FilterComparison, IBinder> sSystemBound = new HashMap<>();
+
+    /** A service of Google Play services' bound at once, as the system binds one (Geocoder's provider): its binder, or null; the
+     *  same again after. (The system has every right there, as they themselves have: called as they call.) */
     public static IBinder bindNow(String pkg, Intent intent, long timeoutMs) {
+        final Intent.FilterComparison key = new Intent.FilterComparison(new Intent(intent));
+        synchronized (sSystemBound) {
+            IBinder had = sSystemBound.get(key);
+            if (had != null && had.isBinderAlive()) return had;
+        }
         Connection c = Looper.myLooper() == Looper.getMainLooper() ? connectForCall(pkg, "a binding of " + intent) : connect(pkg, (int) Math.min(timeoutMs, OPEN_MS));
         if (c == null) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
@@ -1216,7 +1225,9 @@ public final class Ipc {
             int number = reply.readInt();
             reply.readString();
             IBinder b = reply.readStrongBinder();
-            return number != 0 ? b : null;
+            if (number == 0 || b == null) return null;
+            synchronized (sSystemBound) { sSystemBound.put(key, b); }
+            return b;
         } catch (RemoteException | RuntimeException e) {
             Log.w(TAG, "binding " + intent + " in the process of " + pkg + " at once failed", e);
             return null;
