@@ -357,6 +357,8 @@ the harness pairs them), phoenix's four runs (23, 22, 21, 22) and webview 85 (AO
 (its thread-start timings, its shared DEX files and the DEX files it inflates, its stuck-thread reports, its API-stub
 lines, and its one namespace in which a `DexFile.loadDex` file's classes are any loader's, which on Android and on ART
 they are not) and demos' 2 of 169 (its interpreter's share in the processor profile). gmem is no app of the harness's.
+Since 2026-12-24 the data run asks each machine for what that machine does, and nothing of it fails on ART (858 checks on
+2026-12-25); demos' two are left.
 
 What it took, beyond the steps above:
 - **Megler's framework is the system class loader's under ART**, not the boot class path's: what Megler keyed on "the boot

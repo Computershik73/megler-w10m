@@ -3534,10 +3534,14 @@ loop runs its descriptors' callbacks between messages (`Native.
 nativeLooperPoll`); a message loop nobody's native code asked about has none
 and costs nothing. `AConfiguration` describes the surface the app was started
 on -- density, size in dp, orientation -- and says "en", "US" for the locale
-whatever Java's says. The API level is one number for the app's Java and its
-native code: the framework's `Build.VERSION.SDK_INT` (34) is put into
-`ro.build.version.sdk` when a Java app starts, and
-`android_get_device_api_level` and `AConfiguration_getSdkVersion` read that.
+whatever Java's says. The API level is the framework's
+(`Build.VERSION.SDK_INT`, 34) for the app's Java, and what
+`mg_java_native_level` makes of it for its native code, put into
+`ro.build.version.sdk` when a Java app starts, which
+`android_get_device_api_level` and `AConfiguration_getSdkVersion` read: on
+ART, which is Android 9's, 28 where the app runs on 28 as well; else Java's
+own number, but where a profile or the flag `sdk-<N>` tells Java one below the
+app's minSdkVersion, the framework's.
 `ANativeWindow_fromSurface` gives the window a `Surface` of the engine drivers'
 carries, and for the framework's `Surface` of a `SurfaceView` a window of the
 view's surface (of a `SurfaceTexture`, a window of the texture), which native
