@@ -1585,11 +1585,16 @@ static void test_dns_resolver(void)
 
 static void test_interfaces(void)
 {
+    static const u16 asked[] = { 0x8913, 0x8915, 0x8917, 0x8919, 0x891b, 0x8921, 0x8927, 0x8933 };
+    static const u8 k_mask8[4] = { 255, 0, 0, 0 };
     t_ifaddrs *list = NULL, *f;
-    u8 rq[40];                                       /* a struct ifreq: 32 bytes in 32-bit Android, 40 in 64-bit */
+    u8 rq[96];                                       /* a struct ifreq: 32 bytes in 32-bit Android, 40 in 64-bit; and what is after it */
+    struct { int len; void *buf; } conf;
+    const size_t ifreq = MG_GUEST_LP64 ? 40 : 32;
     char name[16];
     bool lo_link = false, lo_v4 = false;
-    int s, count = 0;
+    int s, count = 0, i;
+    size_t k;
     u32 index;
     say("network: getifaddrs, if_nametoindex and the ioctls that ask about an interface");
     CHECK(N.getifaddrs(&list) == 0 && list);
@@ -1616,6 +1621,25 @@ static void test_interfaces(void)
     CHECK(N.ioctl(s, SIOCGIFINDEX_, rq) == 0 && mg_rd32(rq + 16) == index);
     mg_strlcpy((char *)rq, "no-such0", 16);
     CHECK(N.ioctl(s, SIOCGIFFLAGS_, rq) == -1 && err() == GE_NODEV);
+    /* Its addresses, and nothing written after the structure, whatever is asked: what is there is the app's, often its stack's guard. */
+    for (i = 0; i < (int)(sizeof(asked) / sizeof(asked[0])); i++) {
+        memset(rq, 0xA5, sizeof(rq));
+        memset(rq, 0, 16);
+        mg_strlcpy((char *)rq, "lo", 16);
+        CHECK(N.ioctl(s, asked[i], rq) == 0);
+        if (asked[i] == 0x8915 || asked[i] == 0x8917) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, k_lo4, 4));
+        if (asked[i] == 0x891b) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, k_mask8, 4));
+        for (k = ifreq; k < sizeof(rq) && rq[k] == 0xA5; k++) { }
+        if (k < sizeof(rq)) say("  ioctl 0x%x wrote %d bytes after the start of a struct ifreq of %d", asked[i], (int)k, (int)ifreq);
+        CHECK(k == sizeof(rq));
+    }
+    /* Nor after the room SIOCGIFCONF is given: that of one entry here. */
+    memset(rq, 0xA5, sizeof(rq));
+    conf.len = (int)ifreq;
+    conf.buf = rq;
+    CHECK(N.ioctl(s, 0x8912, &conf) == 0 && conf.len == (int)ifreq && mg_rd16(rq + 16) == AF_INET_);
+    for (k = ifreq; k < sizeof(rq) && rq[k] == 0xA5; k++) { }
+    CHECK(k == sizeof(rq));
     N.close(s);
 }
 

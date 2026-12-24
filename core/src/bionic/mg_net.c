@@ -615,7 +615,8 @@ static void put_port(u8 *p, u16 port)
 u32 mg_net_sockaddr_out(const mg_sockaddr *a, bool v6, u8 *out)
 {
     static const u8 mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
-    memset(out, 0, G_SIN6_LEN);
+    /* (No more than the address itself: where it goes may be the app's own, a struct ifreq on its stack.) */
+    memset(out, 0, v6 ? G_SIN6_LEN : G_SIN_LEN);
     if (v6) {
         mg_wr16(out, G_AF_INET6);
         put_port(out + 2, a->port);
