@@ -4168,6 +4168,55 @@ patch('runtime/class_loader_context.cc', [
 }
 ''', 'replace'),
 ])
+patch('compiler/dex/dex_to_dex_compiler.cc', [
+    ('sharedstd', '''#include <android-base/logging.h>
+#include <android-base/stringprintf.h>
+''', '''#include <algorithm>  // MEGLER: sharedstd
+#include <numeric>
+
+''', 'before'),
+    ('sharedincludes', '''#include "driver/dex_compilation_unit.h"
+''', '''#include "megler/parallel.h"  // MEGLER: sharedincludes
+''', 'after'),
+    ('sharedsorted', '''void DexToDexCompiler::SetDexFiles(const std::vector<const DexFile*>& dex_files) {
+''', '''  // MEGLER: sharedsorted -- a standard DEX file has its methods' code in itself, so what two of them share is found file by
+  // file, side by side, and with no hash set of all the code there is: that was 1 s of Spotify's compile on one thread.
+  if (std::none_of(dex_files.begin(), dex_files.end(), [](const DexFile* dex_file) { return dex_file->IsCompactDexFile(); })) {
+    std::vector<std::vector<uint32_t>> shared(dex_files.size());
+    std::vector<size_t> without_code(dex_files.size());
+    megler::ParallelFor(dex_files.size(), driver_->GetThreadCount(), [&](size_t index) {
+      const DexFile& dex_file = *dex_files[index];
+      std::vector<uint32_t> offsets;
+      offsets.reserve(dex_file.NumMethodIds());
+      for (size_t i = 0; i < dex_file.NumClassDefs(); ++i) {
+        const uint8_t* const class_data = dex_file.GetClassData(dex_file.GetClassDef(i));
+        if (class_data != nullptr) {
+          ClassDataItemIterator it(dex_file, class_data);
+          for (it.SkipAllFields(); it.HasNextMethod(); it.Next()) {
+            offsets.push_back(it.GetMethodCodeItemOffset());
+          }
+        }
+      }
+      std::sort(offsets.begin(), offsets.end());
+      for (size_t i = 1u; i < offsets.size(); ++i) {
+        if (offsets[i] == offsets[i - 1u] && offsets[i] != 0u) {
+          shared[index].push_back(offsets[i]);
+        }
+      }
+      without_code[index] = std::upper_bound(offsets.begin(), offsets.end(), 0u) - offsets.begin();
+    });
+    for (size_t i = 0; i != dex_files.size(); ++i) {
+      for (uint32_t offset : shared[i]) {
+        shared_code_items_.insert(dex_files[i]->GetCodeItem(offset));
+      }
+    }
+    if (std::accumulate(without_code.begin(), without_code.end(), static_cast<size_t>(0u)) > 1u) {
+      shared_code_items_.insert(nullptr);  // (As the hash set had it.)
+    }
+    return;
+  }
+''', 'after'),
+])
 patch('runtime/base/mutex.cc', [
     ('briefly', '''Mutex::Mutex(const char* name, LockLevel level, bool recursive)
 ''', '''// MEGLER: briefly -- most of ART's locks are let go of in less time than a wait in the host's kernel and the wake out of it
