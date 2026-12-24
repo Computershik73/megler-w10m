@@ -908,7 +908,9 @@ public final class Ipc {
     /** At the start of a process whose package others ask over channels, Google Play services' own: said what it takes. */
     static void hostStarted() {
         String me = Native.packageName();
-        if (!GooglePackages.GMS.equals(me) || hostLevel(me) == LEVEL) return;
+        if (!GooglePackages.GMS.equals(me)) return;
+        sweep(me);
+        if (hostLevel(me) == LEVEL) return;
         File f = hostFile(me), t = new File(DIR, me + "." + android.os.Process.myPid() + ".host");
         try {
             f.getParentFile().mkdirs();
@@ -919,6 +921,15 @@ public final class Ipc {
             t.delete();
             Log.w(TAG, "that this process takes channels could not be said in " + f + ": " + e.getMessage());
         }
+    }
+
+    /* The channels to this process that nobody has any more, their files (1.8 MB each) taken away: a client's that ended at the
+       same time as the process it spoke to, or before it came. (One that ends first is swept up by the other, mg_ipc.c.) */
+    private static void sweep(String me) {
+        String[] names = new File(DIR).list();
+        int n = 0;
+        if (names != null) for (String s : names) if (s.startsWith(me + "~") && s.endsWith(".chan") && Native.ipcSweep(DIR + "/" + s)) n++;
+        if (n > 0) Log.i(TAG, n + " channels of processes that are gone taken away");
     }
 
     /** The level of the messages the process of `pkg` takes; 0 where it has not said so, or its channels are of another version. */
@@ -1460,8 +1471,11 @@ public final class Ipc {
         Connection c = new Connection(ch, true, client);
         Host host = new Host(c);
         c.setRoot(host);
-        c.onDeath(host::clientEnded);
         synchronized (sServed) { sServed.put(name, c); }
+        c.onDeath(() -> {
+            host.clientEnded();
+            synchronized (sServed) { if (sServed.get(name) == c) sServed.remove(name); }
+        });
         Log.i(TAG, "the channel of " + client + " (pid " + c.peerPid + ", uid " + c.peerUid + ") taken up: " + name + "; memory "
               + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
         watchServed();
@@ -1505,6 +1519,8 @@ public final class Ipc {
             String prefix = Native.packageName() + "~";
             for (;;) {
                 String[] names = new File(DIR).list();
+                // (a name whose file has gone is a new client's when it comes again)
+                if (names != null) synchronized (sServed) { sTried.keySet().retainAll(java.util.Arrays.asList(names)); }
                 if (names != null) for (String n : names) {
                     if (!n.startsWith(prefix) || !n.endsWith(".chan")) continue;
                     long now = SystemClock.uptimeMillis();

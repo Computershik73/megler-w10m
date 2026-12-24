@@ -1839,6 +1839,12 @@ N(Native_ipcPeer)
     c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : c->args[1].i == 1 ? (i32)mg_ipc_peer_uid(ipc) : (i32)mg_ipc_peer_level(ipc);
 }
 N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
+N(Native_ipcSweep)
+{
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    c->ret.z = host && mg_ipc_sweep(host);
+    free(host);
+}
 /* sharedPath(path): where the file is in the services' folder, which every app's process has at one place; null for one elsewhere. */
 N(Native_sharedPath)
 {
@@ -2490,6 +2496,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
     { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
     { "megler/Native", "ipcClose", NULL, Native_ipcClose },
+    { "megler/Native", "ipcSweep", NULL, Native_ipcSweep },
     { "megler/Native", "sharedPath", NULL, Native_sharedPath },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },

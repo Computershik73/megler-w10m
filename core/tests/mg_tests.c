@@ -17363,6 +17363,17 @@ int mg_tests_ipc_serve(const char *path)
     return 0;
 }
 
+/* A client in a process of its own (mg_tests --ipc-ask <file>), which is ended with its channel open. */
+int mg_tests_ipc_ask(const char *path)
+{
+    int err = 0;
+    mg_ipc *c = mg_ipc_create(path, 10100, 3, &err);
+    if (!c) return 2;
+    mg_sleep_ns(60000000000ull);
+    mg_ipc_close(c);
+    return 0;
+}
+
 static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
@@ -17556,6 +17567,83 @@ static void test_ipc(const char *scratch)
         if (started) waitpid(child, NULL, 0);
 #endif
         if (c2) mg_ipc_close(c2);
+    }
+    /* A client's file is swept up once nobody has it, and not before. */
+    {
+        mg_stat st;
+        mg_ipc *c3 = mg_ipc_create(path2, 10100, 3, &err);
+        mg_xfile *x;
+        CHECK(c3 != NULL && !mg_ipc_sweep(path2) && mg_path_stat(path2, &st, NULL));
+        if (c3) mg_ipc_close(c3);
+        CHECK(!mg_path_stat(path2, &st, NULL));
+        x = mg_xfile_open(path2, 4096, &err);   /* (one left behind: a file that nobody holds a byte of) */
+        CHECK(x != NULL);
+        mg_xfile_close(x);
+        CHECK(mg_path_stat(path2, &st, NULL) && mg_ipc_sweep(path2) && !mg_path_stat(path2, &st, NULL));
+    }
+    /* The client in another process, ended with its channel open: its server takes its file away, and the name is free again. */
+    {
+        mg_ipc *of = NULL, *next;
+        mg_stat st;
+        bool started = false;
+        mg_thread *watch;
+#ifdef _WIN32
+        char *exe = NULL, *qexe = NULL, *qpath = NULL;
+        intptr_t child = -1;
+        if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+        if (exe) {
+            qexe = mg_sprintf("\"%s\"", exe);
+            qpath = mg_sprintf("\"%s\"", path2);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            child = _spawnl(_P_NOWAIT, exe, qexe, "--ipc-ask", qpath, NULL);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            started = child != -1;
+        }
+#elif !defined(MG_CORE_ELF)
+        pid_t child;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) _exit(mg_tests_ipc_ask(path2));
+        started = child > 0;
+#endif
+        for (i = 0; started && !of && i < 2000; i++) {
+            /* (attached only once its client has made it: the look at a file that is not there would make one) */
+            if (mg_path_stat(path2, &st, NULL)) of = mg_ipc_attach(path2, 10050, 2, &err);
+            if (!of) mg_sleep_ns(10000000ull);
+        }
+        if (started) {
+            CHECK(of != NULL);
+            if (of) {
+                watch = mg_thread_start(ipc_watching, of, 0, "ipc-watch");
+                mg_sleep_ns(50000000ull);
+            }
+#ifdef _WIN32
+            TerminateProcess((void *)child, 9);
+#elif !defined(MG_CORE_ELF)
+            kill(child, SIGKILL);
+#endif
+            if (of) {
+                mg_thread_join(watch);
+                CHECK(mg_ipc_dead(of));
+                mg_ipc_close(of);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                next = mg_ipc_create(path2, 10100, 3, &err);
+                CHECK(next != NULL);
+                if (next) mg_ipc_close(next);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                say("  a client ended with its channel open: its file taken away by the server, the name taken again");
+            }
+        }
+#ifdef _WIN32
+        if (child != -1) {
+            int status;
+            _cwait(&status, child, 0);
+        }
+        free(qexe);
+        free(qpath);
+#elif !defined(MG_CORE_ELF)
+        if (started) waitpid(child, NULL, 0);
+#endif
     }
     free(path);
     free(path2);

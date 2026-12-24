@@ -168,7 +168,7 @@
     // LEVEL); 0 where there is none. ipcVersion: the version of the file's layout this core makes, and takes. ipcReady:
     // whether the server attached in time. ipcSlotTake: a slot for a call of this side's, or the one kept for its streams'
     // messages, waited for (-1: the channel is dead); ipcSend and ipcReceive take turns on a slot (null: dead); ipcWatch returns when the other side has ended;
-    // ipcPeer: its pid (0), uid (1) or level (2); ipcClose: this side's end.
+    // ipcPeer: its pid (0), uid (1) or level (2); ipcClose: this side's end; ipcSweep: a file no client has any more taken away.
     public static native int ipcVersion();
     public static native long ipcCreate(String path, int uid, int level);
     public static native long ipcAttach(String path, int uid, int level);
@@ -180,6 +180,7 @@
     public static native void ipcWatch(long channel);
     public static native int ipcPeer(long channel, int what);
     public static native void ipcClose(long channel);
+    public static native boolean ipcSweep(String path);
     /**
      * A file's path in the services' folder, which every app's process has at the same place (/data/megler-services), whatever
      * name of it this process has -- Google Play services' own private files are there; null for a file elsewhere.

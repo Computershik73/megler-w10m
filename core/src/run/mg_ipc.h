@@ -54,8 +54,10 @@ void mg_ipc_slot_give(mg_ipc *c, int slot);
 bool mg_ipc_send(mg_ipc *c, int slot, const void *msg, size_t n);
 /* The other side's message on a slot, waited for (malloc'd, *n bytes); NULL when the channel is dead. */
 u8 *mg_ipc_receive(mg_ipc *c, int slot, size_t *n);
-/* Returns when the other side has ended (or this one is closed). */
+/* Returns when the other side has ended (or this one is closed). A server's takes away the file its client left. */
 void mg_ipc_watch(mg_ipc *c);
+/* The channel's file at the path taken away where its client is gone (and no server was there to do it); false where one has it. */
+bool mg_ipc_sweep(const char *host_path);
 bool mg_ipc_dead(const mg_ipc *c);
 u32 mg_ipc_peer_pid(const mg_ipc *c);
 u32 mg_ipc_peer_uid(const mg_ipc *c);

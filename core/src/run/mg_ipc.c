@@ -137,6 +137,20 @@ fail:
     return NULL;
 }
 
+/* The path's file taken away where no client has it: 1; 0: a client has it; -1: it does not open. */
+static int take_away(const char *path)
+{
+    mg_xfile *x = mg_xfile_open(path, IPC_SIZE, NULL);
+    int left;
+    if (!x) return -1;
+    left = mg_xfile_take(x, ALIVE_CLIENT, 0);
+    if (left) mg_path_remove(path, NULL);   /* (the byte held: a client that opens it now takes another name) */
+    mg_xfile_close(x);
+    return left;
+}
+
+bool mg_ipc_sweep(const char *host_path) { return take_away(host_path) == 1; }
+
 mg_ipc *mg_ipc_create(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, false, err);
@@ -152,6 +166,12 @@ mg_ipc *mg_ipc_create(const char *host_path, u32 uid, u32 level, int *err)
     mg_xfile_give(c->watch, ALIVE_SERVER);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         if (!mg_xfile_take(c->s[s].x, SIGNAL(s, 0, 0), 0)) goto busy;
+    /*
+     * The path still names this file: an ended client's file of that name may have been taken away (mg_ipc_watch, mg_ipc_sweep)
+     * between its opening here and the byte's taking, and no server would find this one. (The look itself makes a file then,
+     * and takes it away.)
+     */
+    if (take_away(host_path) != 0) goto busy;
     memset(c->map, 0, IPC_HEAD);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         for (d = 0; d < 2; d++) {
@@ -373,8 +393,12 @@ out:
 void mg_ipc_watch(mg_ipc *c)
 {
     hold(c);
-    if (!c->dead && !c->closing && mg_xfile_take(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER, MG_XFILE_FOREVER))
+    if (!c->dead && !c->closing && mg_xfile_take(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER, MG_XFILE_FOREVER)) {
+        /* (A client that Windows ended has left its file, 1.8 MB: the server takes it away, the client's byte in its hand, so
+           that a client of that name which starts now takes another.) */
+        if (c->server && c->path) mg_path_remove(c->path, NULL);
         mg_xfile_give(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER);
+    }
     died(c);
     unhold(c);
 }
