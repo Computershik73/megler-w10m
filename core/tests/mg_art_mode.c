@@ -263,6 +263,9 @@ int mg_art_mode(int argc, char **argv)
  *   <natives>       build/android9/lib (libcore's natives, libnativehelper.so)
  *   <android root>  seen by dex2oat as /system: the boot class path's jars are /system/framework/<name>.jar
  *   <data dir>      seen as /data: where what dex2oat writes goes (/data/dalvik-cache/arm, say)
+ *
+ * As a program of its own, which leaves its runtime to the system at its end; with MG_DEX2OAT_IN_PROCESS=1 as Megler runs it
+ * in an app's process (artvm/mg_artvm.c), where all it made is taken down again.
  */
 int mg_dex2oat_mode(int argc, char **argv)
 {
@@ -288,9 +291,9 @@ int mg_dex2oat_mode(int argc, char **argv)
         return 1;
     }
     mg_ld_init(lib);
-    entry = mg_ld_sym(lib, "MeglerDex2oat");
+    entry = mg_ld_sym(lib, getenv("MG_DEX2OAT_IN_PROCESS") ? "MeglerDex2oatInProcess" : "MeglerDex2oat");
     if (!entry) {
-        printf("dex2oat: libdex2oat.so has no MeglerDex2oat\n");
+        printf("dex2oat: libdex2oat.so has no MeglerDex2oat or MeglerDex2oatInProcess\n");
         return 1;
     }
     /* dex2oat's argv: its own name, then what follows <data dir>; NULL at the end, as a program's has. */
