@@ -11459,6 +11459,30 @@ static void test_thermal(void)
     release(other);
 }
 
+/*
+ * A thread's tries at a page another made ready (mg_page_try_again): three, then the fault is its own, and three anew; a
+ * page of another's between them starts them again, as does another thread of the slot -- whose number and page never
+ * stand there beside the first's (threads 666285 and 666349, both slot 45, of a dex2oat that ended for it).
+ */
+static void test_page_try_again(void)
+{
+    volatile mg_addr tries[MG_PAGE_TRY_SLOTS];
+    const u32 a = 666285, b = 666349, c = 666350;
+    const mg_addr p = (mg_addr)0x40FAE000, q = (mg_addr)0x40FAF000;
+    int i, k;
+    memset((void *)tries, 0, sizeof(tries));
+    CHECK_INT(a % MG_PAGE_TRY_SLOTS, b % MG_PAGE_TRY_SLOTS);
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p));
+        CHECK(!mg_page_try_again(tries, a, p));
+    }
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, a, i & 1 ? p : q));
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, i & 1 ? a : b, q));
+    /* (Another slot's thread counts for itself.) */
+    for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p) && mg_page_try_again(tries, c, p));
+    CHECK(!mg_page_try_again(tries, a, p) && !mg_page_try_again(tries, c, p));
+}
+
 #if MG_GUEST_CODE
 
 /*
@@ -13725,30 +13749,6 @@ out:
     free(apk);
     free(dep_path);
     free(basic_path);
-}
-
-/*
- * A thread's tries at a page another made ready (mg_page_try_again): three, then the fault is its own, and three anew; a
- * page of another's between them starts them again, as does another thread of the slot -- whose number and page never
- * stand there beside the first's (threads 666285 and 666349, both slot 45, of a dex2oat that ended for it).
- */
-static void test_page_try_again(void)
-{
-    volatile mg_addr tries[MG_PAGE_TRY_SLOTS];
-    const u32 a = 666285, b = 666349, c = 666350;
-    const mg_addr p = (mg_addr)0x40FAE000, q = (mg_addr)0x40FAF000;
-    int i, k;
-    memset((void *)tries, 0, sizeof(tries));
-    CHECK_INT(a % MG_PAGE_TRY_SLOTS, b % MG_PAGE_TRY_SLOTS);
-    for (k = 0; k < 2; k++) {
-        for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p));
-        CHECK(!mg_page_try_again(tries, a, p));
-    }
-    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, a, i & 1 ? p : q));
-    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, i & 1 ? a : b, q));
-    /* (Another slot's thread counts for itself.) */
-    for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p) && mg_page_try_again(tries, c, p));
-    CHECK(!mg_page_try_again(tries, a, p) && !mg_page_try_again(tries, c, p));
 }
 
 /* What libt_text.so's tx_walk(x) comes to (guest/t_text.c): 96 functions numbered 0..7, 10..17, ... 110..117, each the next's times 3 plus its number. */
