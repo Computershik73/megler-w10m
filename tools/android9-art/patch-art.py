@@ -3994,6 +3994,62 @@ patch('compiler/optimizing/optimizing_compiler.cc', [
       allocator->AllocArray<uint8_t>(method_info_size, kArenaAllocStackMaps), method_info_size);
 ''', 'replace'),
 ])
+# All that is compiled is in the swap file's mappings, where there is one, and at a compile's end each method's was given back
+# there one by one, into sets of what is free, with every method that was only quickened: 506,000 of Spotify's, 4 s of 25 on
+# the HP Elite x3. dex2oat as a program ends without that; inside a process the mappings go as they were made, all at once.
+patch('compiler/utils/swap_space.h', [
+    ('swapmapped', '''  mutable Mutex lock_ DEFAULT_MUTEX_ACQUIRED_AFTER;
+  DISALLOW_COPY_AND_ASSIGN(SwapSpace);
+''', '''  std::vector<SpaceChunk> megler_mapped_ GUARDED_BY(lock_);  // MEGLER: swapmapped -- each mapping, as it was made.
+
+''', 'before'),
+])
+patch('compiler/utils/swap_space.cc', [
+    ('swapmappingkept', '''  SpaceChunk new_chunk = {ptr, next_part};
+''', '''  megler_mapped_.push_back(new_chunk);  // MEGLER: swapmappingkept
+''', 'after'),
+    ('swapunmapped', '''  // Unmap all mmapped chunks. Nothing should be allocated anymore at
+  // this point, so there should be only full size chunks in free_by_start_.
+  for (const SpaceChunk& chunk : free_by_start_) {
+''', '''  // MEGLER: swapunmapped -- whatever is still in them (compiled_method_storage.cc, "leftinswap").
+  for (const SpaceChunk& chunk : megler_mapped_) {
+''', 'replace'),
+])
+patch('compiler/driver/compiled_method_storage.h', [
+    ('storageinswap', '''  SwapAllocator<void> GetSwapSpaceAllocator() {
+''', '''  // MEGLER: storageinswap -- whether all of it goes with the swap file's mappings, and nothing by itself.
+  bool MeglerInSwap() const { return swap_space_ != nullptr; }
+
+''', 'before'),
+])
+patch('compiler/driver/compiled_method_storage.cc', [
+    ('leftinswap', '''  void Destroy(const LengthPrefixedArray<T>* array) {
+    ReleaseArray(swap_space_, array);
+  }
+''', '''  void Destroy(const LengthPrefixedArray<T>* array) {
+    if (swap_space_ == nullptr) {  // MEGLER: leftinswap -- as the set goes, right before the swap file's mappings.
+      ReleaseArray(swap_space_, array);
+    }
+  }
+''', 'replace'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('methodsinswap', '''  compiled_methods_.Visit([this](const DexFileReference& ref ATTRIBUTE_UNUSED,
+                                 CompiledMethod* method) {
+    if (method != nullptr) {
+      CompiledMethod::ReleaseSwapAllocatedCompiledMethod(this, method);
+    }
+  });
+''', '''  if (!compiled_method_storage_.MeglerInSwap()) {  // MEGLER: methodsinswap
+    compiled_methods_.Visit([this](const DexFileReference& ref ATTRIBUTE_UNUSED,
+                                   CompiledMethod* method) {
+      if (method != nullptr) {
+        CompiledMethod::ReleaseSwapAllocatedCompiledMethod(this, method);
+      }
+    });
+  }
+''', 'replace'),
+])
 # Where dex2oat compiles nothing it goes over an app's DEX files one by one, each with class loaders of its own, let go before
 # the next ones are made. Of the ones it makes for the class path, the parents, it let go none: a global reference to each
 # stayed. An Android app's have no DEX files of theirs; here Megler's framework is in one, and stayed registered with the first:
