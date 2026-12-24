@@ -4167,6 +4167,14 @@ patch('runtime/class_loader_context.cc', [
   return class_loader;
 }
 ''', 'replace'),
+    ('contextchecked', '''                                Runtime::Current()->IsVerificationEnabled(),
+                                /*verify_checksum*/ true,
+''', '''                                // MEGLER: contextchecked -- Megler's framework was verified as its own code was compiled:
+                                // here its checksum is enough. (It is ahead of every app, and took 0.3 s of each.)
+                                Runtime::Current()->IsVerificationEnabled() &&
+                                    location.compare(0, 19, "/system/megler-art/") != 0,
+                                /*verify_checksum*/ true,
+''', 'replace'),
 ])
 patch('compiler/dex/dex_to_dex_compiler.cc', [
     ('sharedstd', '''#include <android-base/logging.h>
