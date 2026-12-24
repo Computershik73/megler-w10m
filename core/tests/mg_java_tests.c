@@ -6943,7 +6943,7 @@ static int run_data(void)
  */
 static int run_gc(void)
 {
-    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "pressure", "handles", "bitmaps" };
+    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "pressure", "handles", "bitmaps", "lowered" };
     int at = -1, i, tries, weak_most = -1, released = 0;
     char text[120];
     u64 collections = 0, pause_ns = 0, live;
@@ -6951,7 +6951,20 @@ static int run_gc(void)
     uint32_t bitmaps = 0;
     expect_line("I/GcTest: onCreate", &at, 120);
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
-        snprintf(text, sizeof(text), "I/GcTest: %s ok", steps[i]);
+        if (!strcmp(steps[i], "lowered")) {
+            /*
+             * A block of malloc finds no room: under ART the heap, clamped at its limit, 192 MB, gives what it may do without
+             * at the main thread's next look, which this thread waits for, and is told that there is room.
+             */
+            bool room;
+            expect_line("I/GcTest: lowered ready", &at, 120);
+            room = mg_g_malloc_no_room(17u << 10);
+            if (mg_artvm_routed()) {
+                CHECK(room);
+                expect_line("art: the heap's growth limit lowered from 192 MB to", &at, 60);
+            }
+        }
+        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from 192 MB to" : "");
         expect_line(text, &at, 600);
     }
     snprintf(text, sizeof(text), "I/GcTest: done ok=%d failed=0", (int)MG_COUNT(steps));

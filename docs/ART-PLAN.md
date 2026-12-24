@@ -551,6 +551,12 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   picture, which was then made; hello as largeHeap with a 60 MB limit cleared at its first check. Risk: a burst of more
   than 48 MB of Java objects within 5 s once the heap is past 144 MB is an OutOfMemoryError where 256 MB would have held
   it (an ART patch can make the limit soft: Heap::IsOutOfMemoryOnAllocation clearing it under a Megler hook).
+  Since 2026-12-24 the limit goes down once more where an allocation finds no room with the heap clamped already: to twice
+  the heap's footprint, 96 MB at the least, if that gives 16 MB or more (`heap_lower`; the patch `heaplimit`, whose
+  MeglerHeapLimit clampGrowthLimit takes, holds the allocator to the new limit before the space past it is unmapped). A
+  heap of 88 MB or more keeps its 192. Arknights holds 61 MB and ended, one start in four, with 138 MB of its main space's
+  addresses waiting for a growth that never came: 70 MB of them are the system's now. A thread whose allocation found no
+  room and nothing left to give waits for that, a quarter of a second at the most. Test: the app gc's step "lowered".
 - **The graphics processor's keeps cut while addresses run short** (shell, GfxHost.cpp `gpuTrimForAddresses`):
   Qualcomm's driver maps the GPU's memory in 32 MB write-combined blocks that never go back (Facebook 950: 7, 238 MB).
   With the largest stretch under 32 MB, Direct2D's texture cache goes to 8 MB, the kept bitmaps to 16, no spare canvas

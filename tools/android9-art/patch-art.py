@@ -432,6 +432,59 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
     ('gctotals', 'static jlong VMDebug_countInstancesOfClass(', GC_TOTALS, 'before'),
 ])
 
+# The heap's growth limit lowered further than the one the heap was made with, for an app whose allocations find no addresses
+# (artvm/mg_artvm.c, "the heap's tail"): MeglerHeapLimit says the limit to VMRuntime.clampGrowthLimit's next call and reads,
+# after it, the limit that came to be, whole megabytes, or 0 where nothing was lowered. The allocator is held to it first --
+# its own limit was never lowered in Android, only grown -- and so nothing grows past what is then unmapped, whichever thread
+# allocates meanwhile; never below what it has grown to, nor below what the collector lets the heap grow to until the next
+# collection. In the sources alone: no header changes, and no app is compiled anew for it (compiler_rules).
+patch('runtime/gc/allocator/rosalloc.cc', [
+    ('heaplowers', 'void RosAlloc::SetFootprintLimit(size_t new_capacity) {\n', '''// MEGLER: heaplowers
+extern "C" { __attribute__((visibility("hidden"))) bool MeglerHeapLowers = false; }
+
+''', 'before'),
+    ('heaplowered', '''    VLOG(heap) << "new capacity=" << capacity_;
+  }
+''', '''  // MEGLER: heaplowered
+  if (UNLIKELY(MeglerHeapLowers) && new_capacity < capacity_) {
+    capacity_ = std::max(new_capacity, footprint_);
+  }
+''', 'after'),
+])
+patch('runtime/gc/heap.cc', [
+    ('heaplimit', '''void Heap::ClampGrowthLimit() {
+  // Use heap bitmap lock to guard against races with BindLiveToMarkBitmap.
+  ScopedObjectAccess soa(Thread::Current());
+''', '''// MEGLER: heaplimit
+extern "C" {
+__attribute__((visibility("default"))) size_t MeglerHeapLimit = 0;
+extern bool MeglerHeapLowers;
+}
+
+void Heap::ClampGrowthLimit() {
+  // Use heap bitmap lock to guard against races with BindLiveToMarkBitmap.
+  ScopedObjectAccess soa(Thread::Current());
+  if (MeglerHeapLimit != 0) {
+    size_t limit = RoundUp(std::max(MeglerHeapLimit, max_allowed_footprint_), MB);
+    MeglerHeapLimit = 0;
+    space::MallocSpace* space = main_space_;
+    if (limit < growth_limit_ && space != nullptr && space->IsRosAllocSpace() && space == rosalloc_space_ &&
+        main_space_backup_.get() == nullptr && region_space_ == nullptr) {
+      MeglerHeapLowers = true;
+      space->SetFootprintLimit(limit);
+      MeglerHeapLowers = false;
+      limit = RoundUp(space->GetFootprintLimit(), MB);
+      if (limit < growth_limit_) {
+        growth_limit_ = limit;
+        space->SetGrowthLimit(limit);
+        space->SetFootprintLimit(limit);
+        MeglerHeapLimit = limit;
+      }
+    }
+  }
+''', 'replace'),
+])
+
 # A method that verified without a failure runs without the interpreter's access checks, though its class had soft failures
 # elsewhere, as later ARTs mark each method by its own verification: Android 9 left every method of such a class to the
 # checking interpreter (the switch interpreter, not mterp), slower and with a native frame of some 900 bytes a call, so an app's

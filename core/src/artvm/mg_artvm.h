@@ -162,17 +162,22 @@ void mg_artvm_native_allocation(i64 bytes);
  * clamps it. mg_artvm_heap_short: the addresses run short (any thread, a literal `why`): the next check clamps the heap where
  * it does not need its tail. mg_artvm_heap_tick: that check, on the main thread as frames are drawn (it clears the limit
  * where the heap comes near it). mg_artvm_heap_give: a picture found no room (on its attached thread): the heap clamped now
- * where it does not need its tail, true where it was. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
+ * where it does not need its tail, true where it was. mg_artvm_heap_out: an allocation found no room (any thread, a literal
+ * `why`): as short, and where the heap is clamped already the next check lowers its limit to what it may still want.
+ * mg_artvm_heap_await: for that thread, with nothing left to give it: waits up to a quarter of a second for that check, true
+ * where room was made meanwhile. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
  * line, or "".
  */
 void mg_artvm_heap_bound(bool large_heap);
 void mg_artvm_heap_short(const char *why);
+void mg_artvm_heap_out(const char *why);
+bool mg_artvm_heap_await(void);
 void mg_artvm_heap_tick(void);
 bool mg_artvm_heap_give(const char *why);
 void mg_artvm_heap_said(char *out, size_t cap);
 /*
  * Whether that check has something to do: the limit still undecided, and the addresses said to run short or room made for an
- * allocation that found none (mg_base.h, mg_make_room). For the main thread between its messages: a game's draws no frames.
+ * allocation that found none (mg_base.h, mg_make_room); or the heap clamped, and such an allocation since. For the main thread between its messages: a game's draws no frames.
  */
 bool mg_artvm_heap_wanted(void);
 /* The addresses run short, or no longer: Java threads made meanwhile get a smaller stack (mg_artvm.c, STACK_EXTRA_SHORT_KB). */

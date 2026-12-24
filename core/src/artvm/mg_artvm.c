@@ -1152,10 +1152,21 @@ void mg_artvm_native_allocation(i64 bytes)
  * Arknights ended for want of addresses with its heap's 64 MB kept (0.1.0.974, HP Elite x3). And by a picture that found no
  * room (mg_artvm_heap_give, on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a
  * mapping that finds no room only asks for the next check (mg_artvm_heap_short).
+ *
+ * And once more, where an allocation finds no room with the heap clamped already: the limit goes down to twice what the heap
+ * holds, 96 MB at the least, and what is past it is the system's too (heap_lower; libart's MeglerHeapLimit,
+ * tools/android9-art/patch-art.py). Arknights' heap holds 61 MB, and 138 MB of its main space's addresses waited for a
+ * growth that never came while the game ended for want of them, one start in four (0.1.0.977, HP Elite x3: the heap clamped 9 s
+ * before the first mapping that found no room, both reserves gone within 0.3 s of it, malloc's 17 KB refused 4 s later).
+ * Not for a heap whose double is near the limit as it is: Facebook's keeps what it may grow into, and an app told that its
+ * memory is out by a limit of Megler's making is no better off. A thread whose allocation found no room, with nothing left
+ * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await): its loop looks every 8 ms.
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
 #define HEAP_CLEAR_MARGIN ((u64)48 << 20)
+#define HEAP_LOWEST ((u64)96 << 20)
+#define HEAP_LOWER_LEAST ((u64)16 << 20)       /* what it is to give at the least */
 
 enum { HEAP_OPEN, HEAP_CLEARED, HEAP_CLAMPED };
 
@@ -1166,6 +1177,14 @@ static struct {
     u32 held_most;                 /* the reserves of addresses held at the most so far, MB */
     u64 footprint;                 /* the heap's footprint as it was decided */
     jref m_total, m_clamp, m_clear;
+    /* Once clamped: the limit lowered (heap_lower). */
+    volatile u32 *set;             /* libart's MeglerHeapLimit; NULL in one without it */
+    volatile i32 lowered;          /* 1 once it was: not again */
+    u32 now_mb;                    /* what it was lowered to */
+    u32 given;                     /* mg_room_given as the heap was clamped */
+    const char *volatile out_why;  /* the allocation that found no room since (a literal), NULL while none did */
+    u64 again;                     /* a heap too big for it is looked at again then */
+    u32 main;                      /* the app's main thread, by number */
 } H;
 
 static void heap_limit_flag(const char *rest, void *user)
@@ -1232,7 +1251,10 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
-    if (clamp) mg_room_note();
+    if (clamp) {
+        mg_room_note();
+        H.given = mg_room_given();
+    }
     /* (The addresses as they are now and were, where the host says them: Windows does, POSIX's does not.) */
     addresses[0] = 0;
     if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
@@ -1248,15 +1270,75 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     return true;
 }
 
+/* Why the clamped heap's limit is to be lowered: an allocation found no room since, or found some only as a reserve was given for it. NULL: it is not. */
+static const char *heap_out(void)
+{
+    const char *why = H.out_why;
+    if (!why && mg_room_given() != H.given) why = "room was made for an allocation that found none";
+    return why;
+}
+
+/* The clamped heap's limit lowered to twice its footprint, once for the run; false where that gives too little (looked at again in 5 s: a collection may have made the heap smaller). */
+static bool heap_lower(void *env, const char *why, u64 footprint)
+{
+    const u64 now = mg_time_monotonic_ns();
+    u64 limit = MG_ALIGN_UP(2 * footprint, (u64)1 << 20);
+    u32 free0 = 0, largest0 = 0, free1 = 0, largest1 = 0, reserved = 0, committed = 0, got;
+    char addresses[120];
+    bool said;
+    if (!H.set || H.lowered || now < H.again) return false;
+    if (limit < HEAP_LOWEST) limit = HEAP_LOWEST;
+    H.again = now + 5000000000ull;
+    if (limit + HEAP_LOWER_LEAST > ((u64)H.limit_mb << 20) || mg_atomic_cas(&H.lowered, 0, 1) != 0) return false;
+    said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    *H.set = (u32)limit;
+    call_a(env, A.vmruntime, H.m_clamp, 'V', NULL, false);
+    if (exc(env)) exc_clear(env);
+    got = *H.set;
+    *H.set = 0;
+    if (!got) {
+        mg_info("art: the heap's growth limit not lowered to %u MB (%s): its footprint, %u MB, grew past it", (unsigned)(limit >> 20), why,
+                (unsigned)(footprint >> 20));
+        mg_atomic_xchg(&H.lowered, 0);
+        return false;
+    }
+    H.now_mb = got >> 20;
+    mg_room_note();
+    addresses[0] = 0;
+    if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
+        snprintf(addresses, sizeof(addresses), ": %u MB of addresses free now, the largest stretch %u (were %u and %u)", (unsigned)free1,
+                 (unsigned)largest1, (unsigned)free0, (unsigned)largest0);
+    mg_info("art: the heap's growth limit lowered from %u MB to %u (%s; its footprint %u MB)%s", (unsigned)H.limit_mb, (unsigned)H.now_mb, why,
+            (unsigned)(footprint >> 20), addresses);
+    return true;
+}
+
 void mg_artvm_heap_short(const char *why)
 {
     if (!H.limit_mb || H.decided != HEAP_OPEN || H.short_why) return;
     mg_atomic_cas_ptr((void *volatile *)(void *)&H.short_why, NULL, (void *)why);
 }
 
+void mg_artvm_heap_out(const char *why)
+{
+    if (H.decided != HEAP_CLAMPED) mg_artvm_heap_short(why);
+    else if (!H.out_why) mg_atomic_cas_ptr((void *volatile *)(void *)&H.out_why, NULL, (void *)why);
+}
+
+bool mg_artvm_heap_await(void)
+{
+    static volatile i32 times;
+    const u32 given = mg_room_given();
+    const u64 until = mg_time_monotonic_ns() + 250000000ull;
+    if (!mg_artvm_heap_wanted() || mg_thread_self_id() == H.main || mg_atomic_add(&times, 1) > 16) return false;
+    while (mg_room_given() == given && mg_artvm_heap_wanted() && mg_time_monotonic_ns() < until) mg_sleep_ns(5000000ull);
+    return mg_room_given() != given;
+}
+
 void mg_artvm_heap_bound(bool large_heap)
 {
     void *env = live_env();
+    H.main = mg_thread_self_id();
     if (!H.limit_mb || !A.on || !env || !heap_methods(env)) return;
     /* (The flag art-heap-large: as an app with largeHeap, its tail kept for it -- to try Facebook's way with another app.) */
     if (!large_heap && mg_flag("art-heap-large")) large_heap = true;
@@ -1280,16 +1362,25 @@ static const char *heap_short(void)
     return why;
 }
 
-bool mg_artvm_heap_wanted(void) { return H.limit_mb && H.decided == HEAP_OPEN && (H.short_why || mg_room_given()); }
+bool mg_artvm_heap_wanted(void)
+{
+    if (!H.limit_mb) return false;
+    if (H.decided == HEAP_OPEN) return H.short_why || mg_room_given();
+    return H.decided == HEAP_CLAMPED && H.set && !H.lowered && heap_out() && mg_time_monotonic_ns() >= H.again;
+}
 
 void mg_artvm_heap_tick(void)
 {
     void *env;
     const char *why;
     u64 footprint;
-    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return;
+    if (!H.limit_mb || (H.decided != HEAP_OPEN && !mg_artvm_heap_wanted()) || !A.on || !(env = live_env()) || !heap_methods(env)) return;
     footprint = heap_footprint(env);
     if (!footprint) return;
+    if (H.decided == HEAP_CLAMPED) {
+        if ((why = heap_out()) != NULL) heap_lower(env, why, footprint);
+        return;
+    }
     if (footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
         heap_decide(env, false, "the heap needs it", footprint);
         return;
@@ -1301,8 +1392,9 @@ bool mg_artvm_heap_give(const char *why)
 {
     void *env;
     u64 footprint;
-    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
+    if (!H.limit_mb || H.decided == HEAP_CLEARED || H.lowered || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
     footprint = heap_footprint(env);
+    if (H.decided == HEAP_CLAMPED) return footprint && heap_lower(env, why, footprint);
     /* (A heap that needs its tail keeps it: cleared, the picture is left to the collection.) */
     if (!footprint || footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
         if (footprint) heap_decide(env, false, "the heap needs it", footprint);
@@ -1318,6 +1410,10 @@ void mg_artvm_heap_said(char *out, size_t cap)
     if (!cap) return;
     out[0] = 0;
     if (!H.limit_mb || !A.on) return;
+    if (H.lowered && H.now_mb) {
+        snprintf(out, cap, "; the heap's growth limit lowered to %u MB of %u, the rest the system's", (unsigned)H.now_mb, HEAP_CAPACITY_MB);
+        return;
+    }
     snprintf(out, cap, "; the heap's growth limit %u MB of %u, %s", (unsigned)H.limit_mb, HEAP_CAPACITY_MB,
              H.decided == HEAP_CLEARED ? "cleared" : H.decided == HEAP_CLAMPED ? "clamped, its tail the system's" : "its tail kept as a reserve");
 }
@@ -4005,6 +4101,7 @@ static bool create_vm(void)
         }
     }
     if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");
+    if (art && sizeof(void *) == 4) H.set = (volatile u32 *)mg_ld_sym(art, "MeglerHeapLimit");
     if (art) A.throwable_loader = (mg_addr)mg_ld_sym(art, "MeglerThrowableLoader");
     if (art) {
         void **enter = (void **)mg_ld_sym(art, "MeglerLibraryScopeEnter"), **leave = (void **)mg_ld_sym(art, "MeglerLibraryScopeLeave");
@@ -4288,6 +4385,8 @@ void mg_artvm_run_finalization(void) { }
 void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
 void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
 void mg_artvm_heap_short(const char *why) { (void)why; }
+void mg_artvm_heap_out(const char *why) { (void)why; }
+bool mg_artvm_heap_await(void) { return false; }
 void mg_artvm_heap_tick(void) { }
 bool mg_artvm_heap_wanted(void) { return false; }
 void mg_artvm_stacks_short(bool is_short) { (void)is_short; }

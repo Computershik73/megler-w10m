@@ -645,9 +645,10 @@ static bool no_room(size_t bytes, mg_addr caller)
                 (unsigned)((bytes + 1023) >> 10), who, (unsigned)free_mb, (unsigned)largest, (unsigned)reserved,
                 (unsigned)committed, (unsigned)(mg_g_malloc_bytes() >> 20));
     }
-    /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".) */
-    mg_artvm_heap_short("a block of the app's malloc found no room");
-    return mg_make_room(bytes, "a block of the app's malloc that found no room");
+    /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".
+       With nothing else to give, that is waited for a moment.) */
+    mg_artvm_heap_out("a block of the app's malloc found no room");
+    return mg_make_room(bytes, "a block of the app's malloc that found no room") || mg_artvm_heap_await();
 }
 
 /* For the tests: what a block of `bytes` that found no room does (no_room). */
@@ -3678,11 +3679,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
            need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
         if (!p && reserve <= ((size_t)64 << 20)) {
             static volatile i32 census_said;
-            mg_artvm_heap_short("an app's mapping found no room");
+            mg_artvm_heap_out("an app's mapping found no room");
             /* (Who holds the addresses: out_census.) */
             out_census(&census_said, "an app's mapping");
         }
         if (!p && mg_make_room(reserve, "an app's mapping that found no room")) p = (u8 *)reserve_app(reserve, lasting, !go);
+        if (!p && reserve <= ((size_t)64 << 20) && mg_artvm_heap_await()) p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;
