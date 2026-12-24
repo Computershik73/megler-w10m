@@ -2,7 +2,9 @@
 // generated signature answering null: parseIntent, the intent an XML resource writes (<intent android:targetClass=...>),
 // now does what Android's does. And in normalizeMimeType, toURI and getParcelableArrayExtra of a class, which answered null,
 // in FilterComparison, which was equal to nothing, and in fillIn, which put the other's extras over the intent's own and took
-// neither type, categories, package, flags nor clip data.
+// neither type, categories, package, flags nor clip data. And in toUri, which wrote the data or else the action alone, and
+// parseUri, which read some of the parts of "intent:" and none of "android-app:": an app keeps its shortcuts so, a page opens
+// an app by such a link, and Google Play services refused the address of each app they were to index (seen 2026-12-24).
 //
 // Why. AndroidX's PreferenceInflater makes a preference's <intent> child with parseIntent, and the preference starts it
 // when tapped. With null, no such preference did anything: microG's "Add Google account" (an <intent> naming its
@@ -86,24 +88,118 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public static Intent makeMainActivity(ComponentName c) { Intent i = new Intent(ACTION_MAIN); i.setComponent(c); i.addCategory(CATEGORY_LAUNCHER); return i; }
     public static Intent makeMainSelectorActivity(String action, String category) { Intent i = new Intent(action); i.addCategory(category); return i; }
     public static Intent makeRestartActivityTask(ComponentName c) { Intent i = makeMainActivity(c); i.addFlags(FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK); return i; }
+    /**
+     * The intent a URI writes, as Android's: "intent:<data without its scheme>#Intent;<what toUri writes>;end";
+     * "android-app://<package>/<scheme>/<host>/<path>#Intent;...;end"; and any other address as one to view, its fragment its own.
+     * Grants among the launchFlags are taken with URI_ALLOW_UNSAFE alone: a page may have written the link. (The form of Android
+     * 1.0, "#action(...)", is not read.)
+     */
     public static Intent parseUri(String uri, int flags) throws java.net.URISyntaxException {
-        if (uri.startsWith("intent:") || uri.startsWith("#Intent;")) {
-            Intent i = new Intent(ACTION_VIEW);
-            int h = uri.indexOf("#Intent;");
-            if (h > 7) i.setData(Uri.parse(uri.substring(0, h).replaceFirst("^intent:", "")));
-            if (h >= 0) for (String part : uri.substring(h + 8).split(";")) {
-                int eq = part.indexOf('='); if (eq < 0) continue; String k = part.substring(0, eq), v = Uri.decode(part.substring(eq + 1));
-                if (k.equals("action")) i.setAction(v); else if (k.equals("category")) i.addCategory(v); else if (k.equals("type")) i.type = v; else if (k.equals("package")) i.pkg = v;
-                else if (k.equals("component")) i.setComponent(ComponentName.unflattenFromString(v)); else if (k.equals("scheme") && i.data != null) i.data = Uri.parse(v + ":" + i.data);
-                else if (k.startsWith("S.")) i.putExtra(k.substring(2), v); else if (k.startsWith("i.")) i.putExtra(k.substring(2), Integer.parseInt(v)); else if (k.startsWith("B.")) i.putExtra(k.substring(2), Boolean.parseBoolean(v));
+        boolean app = uri.startsWith("android-app:");
+        int at = uri.lastIndexOf('#');
+        if (at >= 0 && !uri.startsWith("#Intent;", at)) at = -1;
+        if (!app && (at < 0 || ((flags & (URI_INTENT_SCHEME | URI_ANDROID_APP_SCHEME)) != 0 && !uri.startsWith("intent:")))) return new Intent(ACTION_VIEW, Uri.parse(uri));
+        Intent whole = new Intent(ACTION_VIEW), i = whole;
+        String text = at < 0 ? uri : uri.substring(0, at), scheme = null;
+        boolean itsAction = false;
+        if (at >= 0) for (at += 8; !uri.startsWith("end", at); at = uri.indexOf(';', at) + 1) {
+            int semi = uri.indexOf(';', at), eq = uri.indexOf('=', at);
+            if (semi < 0) throw new java.net.URISyntaxException(uri, "illegal Intent URI format", at);
+            String name = uri.substring(at, eq < 0 || eq > semi ? semi : eq), v = eq < 0 || eq > semi ? "" : Uri.decode(uri.substring(eq + 1, semi));
+            switch (name) {
+                case "action": i.action = v; if (i == whole) itsAction = true; break;
+                case "category": i.addCategory(v); break;
+                case "type": i.type = v; break;
+                case "identifier": i.identifier = v; break;
+                case "launchFlags": i.flags = Long.decode(v).intValue(); if ((flags & URI_ALLOW_UNSAFE) == 0) i.flags &= ~GRANTS; break;
+                case "package": i.pkg = v; break;
+                case "component": i.component = ComponentName.unflattenFromString(v); break;
+                case "scheme": if (i == whole) scheme = v; else i.data = Uri.parse(v + ":"); break;
+                case "sourceBounds": i.sourceBounds = android.graphics.Rect.unflattenFromString(v); break;
+                case "SEL": i = new Intent(); break;
+                default:
+                    if (name.length() < 2 || name.charAt(1) != '.') throw new java.net.URISyntaxException(uri, "unknown EXTRA type", at);
+                    String k = Uri.decode(name.substring(2));
+                    switch (name.charAt(0)) {
+                        case 'S': i.putExtra(k, v); break;
+                        case 'B': i.putExtra(k, Boolean.parseBoolean(v)); break;
+                        case 'b': i.putExtra(k, Byte.parseByte(v)); break;
+                        case 'c': if (v.isEmpty()) throw new java.net.URISyntaxException(uri, "illegal Intent URI format", at); i.putExtra(k, v.charAt(0)); break;
+                        case 'd': i.putExtra(k, Double.parseDouble(v)); break;
+                        case 'f': i.putExtra(k, Float.parseFloat(v)); break;
+                        case 'i': i.putExtra(k, Integer.parseInt(v)); break;
+                        case 'l': i.putExtra(k, Long.parseLong(v)); break;
+                        case 's': i.putExtra(k, Short.parseShort(v)); break;
+                        default: throw new java.net.URISyntaxException(uri, "unknown EXTRA type", at);
+                    }
             }
-            return i;
         }
-        return new Intent(ACTION_VIEW, Uri.parse(uri));
+        if (i != whole && whole.pkg == null) whole.selector = i;
+        if (text.startsWith("intent:")) text = (scheme != null ? scheme + ":" : "") + text.substring(7);
+        else if (app) {
+            String[] part = text.startsWith("android-app://") ? text.substring(14).split("/", 4) : null;    // package, scheme, host, the path without its '/'
+            text = "";
+            if (part != null) {
+                whole.pkg = part[0];
+                if (part.length > 1 && !part[1].isEmpty()) text = part[1] + (part.length > 2 && !part[2].isEmpty() ? "://" + part[2] + (part.length > 3 ? "/" + part[3] : "") : ":");
+                else if (!itsAction) whole.action = ACTION_MAIN;
+            }
+        }
+        if (!text.isEmpty()) whole.data = Uri.parse(text);
+        return whole;
     }
+    private static final int GRANTS = FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION | FLAG_GRANT_PREFIX_URI_PERMISSION;
     public static Intent getIntent(String uri) throws java.net.URISyntaxException { return parseUri(uri, 0); }
     public static Intent getIntentOld(String uri) throws java.net.URISyntaxException { return parseUri(uri, 0); }
-    public String toUri(int flags) { return data != null ? data.toString() : "#Intent;" + (action != null ? "action=" + action + ";" : "") + "end"; }
+    /** This intent as a URI that parseUri reads back, as Android's: all but its clip data and the extras that are no plain value. */
+    public String toUri(int flags) {
+        StringBuilder b = new StringBuilder(128);
+        if ((flags & URI_ANDROID_APP_SCHEME) != 0) {
+            if (pkg == null) throw new IllegalArgumentException("Intent must include an explicit package name to build an android-app: " + this);
+            String scheme = data == null ? null : data.getScheme(), s;
+            b.append("android-app://").append(pkg);
+            if (scheme != null) b.append('/').append(scheme);
+            if (scheme != null && (s = data.getEncodedAuthority()) != null) {
+                b.append('/').append(s);
+                if ((s = data.getEncodedPath()) != null) b.append(s);
+                if ((s = data.getEncodedQuery()) != null) b.append('?').append(s);
+                if ((s = data.getEncodedFragment()) != null) b.append('#').append(s);
+            }
+            return uriOf(b, null, scheme == null ? ACTION_MAIN : ACTION_VIEW, pkg);
+        }
+        String scheme = null, text = data == null ? "" : data.toString();
+        if ((flags & URI_INTENT_SCHEME) != 0) {
+            int colon = 0;
+            while (colon < text.length() && (Character.digit(text.charAt(colon), 36) >= 0 && text.charAt(colon) < 128 || ".+-".indexOf(text.charAt(colon)) >= 0)) colon++;
+            if (colon > 0 && colon < text.length() && text.charAt(colon) == ':') { scheme = text.substring(0, colon); text = text.substring(colon + 1); }
+            if (scheme != null || data == null) b.append("intent:");
+        }
+        return uriOf(b.append(text), scheme, ACTION_VIEW, null);
+    }
+    private String uriOf(StringBuilder b, String scheme, String usualAction, String usualPackage) {
+        int none = b.length(), from = b.append("#Intent;").length();
+        partsTo(b, scheme, usualAction, usualPackage);
+        if (selector != null) { b.append("SEL;"); selector.partsTo(b, selector.getScheme(), null, null); }
+        if (b.length() == from) b.setLength(none); else b.append("end");
+        return b.toString();
+    }
+    private void partsTo(StringBuilder b, String scheme, String usualAction, String usualPackage) {
+        if (scheme != null) b.append("scheme=").append(scheme).append(';');
+        if (action != null && !action.equals(usualAction)) b.append("action=").append(Uri.encode(action)).append(';');
+        if (categories != null) for (String c : categories) b.append("category=").append(Uri.encode(c)).append(';');
+        if (type != null) b.append("type=").append(Uri.encode(type, "/")).append(';');
+        if (identifier != null) b.append("identifier=").append(Uri.encode(identifier, "/")).append(';');
+        if (flags != 0) b.append("launchFlags=0x").append(Integer.toHexString(flags)).append(';');
+        if (pkg != null && !pkg.equals(usualPackage)) b.append("package=").append(Uri.encode(pkg)).append(';');
+        if (component != null) b.append("component=").append(Uri.encode(component.flattenToShortString(), "/")).append(';');
+        if (sourceBounds != null) b.append("sourceBounds=").append(Uri.encode(sourceBounds.flattenToString())).append(';');
+        if (extras != null) for (String k : extras.keySet()) {
+            Object v = extras.get(k);
+            char t = v instanceof String ? 'S' : v instanceof Boolean ? 'B' : v instanceof Byte ? 'b' : v instanceof Character ? 'c' : v instanceof Double ? 'd'
+                   : v instanceof Float ? 'f' : v instanceof Integer ? 'i' : v instanceof Long ? 'l' : v instanceof Short ? 's' : 0;
+            if (t != 0) b.append(t).append('.').append(Uri.encode(k)).append('=').append(Uri.encode(v.toString())).append(';');
+        }
+    }
     public String getAction() { return action; }
     public Intent setAction(String a) { action = a; return this; }
     public Uri getData() { return data; }

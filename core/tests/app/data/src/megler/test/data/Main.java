@@ -3275,6 +3275,7 @@ public class Main extends Activity {
         drawableXmlInner();
         pendingActivities();
         intentMembers();
+        intentUris();
         tzdataVersion();
         memoryStats();
         smallValues();
@@ -18495,6 +18496,62 @@ public class Main extends Activity {
                     && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8)).equals(filled);
         });
     }
+
+    /* An intent as a URI, both ways: the three forms, each part of one and what is not taken of a page's. */
+    private void intentUris() {
+        step("intent-uris", () -> {
+            final int INTENT = android.content.Intent.URI_INTENT_SCHEME, APP = android.content.Intent.URI_ANDROID_APP_SCHEME;
+            StringBuilder bad = new StringBuilder();
+            android.net.Uri page = android.net.Uri.parse("https://megler.example/a%20b?c=d#e");
+            android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN), view = new android.content.Intent(android.content.Intent.ACTION_VIEW, page);
+            uri(bad, "main", main.toUri(INTENT), "intent:#Intent;action=android.intent.action.MAIN;end");
+            uri(bad, "main, plain", main.toUri(0), "#Intent;action=android.intent.action.MAIN;end");
+            uri(bad, "nothing", new android.content.Intent().toUri(0), "");
+            uri(bad, "view, plain", view.toUri(0), "https://megler.example/a%20b?c=d#e");
+            uri(bad, "view", view.toUri(INTENT), "intent://megler.example/a%20b?c=d#e#Intent;scheme=https;end");
+            view.setPackage("megler.test.uri");
+            uri(bad, "app", view.toUri(APP), "android-app://megler.test.uri/https/megler.example/a%20b?c=d#e");
+            uri(bad, "app's start", new android.content.Intent(android.content.Intent.ACTION_MAIN).setPackage("megler.test.uri").toUri(APP), "android-app://megler.test.uri");
+            android.content.Intent all = new android.content.Intent("megler.test.A;B=C").setDataAndType(android.net.Uri.parse("megler:x/y"), "text/plain").addCategory("megler.test.CATEGORY")
+                    .setClassName("megler.test.uri", "megler.test.uri.Main").setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | 3);
+            all.setSourceBounds(new android.graphics.Rect(1, -2, 3, 4));
+            uri(bad, "each part", all.toUri(INTENT), "intent:x/y#Intent;scheme=megler;action=megler.test.A%3BB%3DC;category=megler.test.CATEGORY;type=text/plain;launchFlags=0x10000003;"
+                    + "component=megler.test.uri/.Main;sourceBounds=1%20-2%203%204;end");
+            all.putExtra("a;b", "c=d;\u0436").putExtra("yes", true).putExtra("byte", (byte) -1).putExtra("char", '\u0436').putExtra("double", 0.5).putExtra("float", 1.5f).putExtra("int", -7)
+               .putExtra("long", 1L << 40).putExtra("short", (short) 300).putExtra("left", new int[] { 1 });
+            android.content.Intent back = android.content.Intent.parseUri(all.toUri(INTENT), INTENT | android.content.Intent.URI_ALLOW_UNSAFE);
+            android.os.Bundle x = back.getExtras();
+            uri(bad, "read again", back.filterEquals(all) + " " + Integer.toHexString(back.getFlags()) + " " + back.getSourceBounds() + " " + x.size() + " " + x.get("a;b") + " " + x.get("yes") + " " + x.get("byte") + " "
+                    + x.get("char") + " " + x.get("double") + " " + x.get("float") + " " + x.get("int") + " " + x.get("long") + " " + x.get("short") + " " + x.get("byte").getClass().getSimpleName()
+                    + x.get("short").getClass().getSimpleName() + x.get("long").getClass().getSimpleName(),
+                    "true 10000003 " + all.getSourceBounds() + " 9 c=d;\u0436 true -1 \u0436 0.5 1.5 -7 1099511627776 300 ByteShortLong");
+            uri(bad, "no grants", Integer.toHexString(android.content.Intent.parseUri(all.toUri(INTENT), INTENT).getFlags()), "10000000");
+            android.content.Intent mail = new android.content.Intent(android.content.Intent.ACTION_MAIN), what = new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory("megler.test.MAIL");
+            mail.setSelector(what);
+            uri(bad, "selector", mail.toUri(INTENT), "intent:#Intent;action=android.intent.action.MAIN;SEL;action=android.intent.action.MAIN;category=megler.test.MAIL;end");
+            back = android.content.Intent.parseUri(mail.toUri(INTENT), INTENT);
+            uri(bad, "selector read", back.getCategories() + " " + (back.getSelector() == null ? null : back.getSelector().getCategories()), "null [megler.test.MAIL]");
+            for (String[] t : new String[][] {
+                    { "intent://scan/#Intent;scheme=zxing;package=megler.test.uri;S.browser_fallback_url=https%3A%2F%2Fa.example%2F;end", "android.intent.action.VIEW zxing://scan/ megler.test.uri" },
+                    { "android-app://megler.test.uri", "android.intent.action.MAIN null megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example/a/b?c=d", "android.intent.action.VIEW https://megler.example/a/b?c=d megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example#Intent;action=megler.test.A;end", "megler.test.A https://megler.example megler.test.uri" },
+                    { "android-app://megler.test.uri/megler", "android.intent.action.VIEW megler: megler.test.uri" },
+                    { "https://megler.example/#part", "android.intent.action.VIEW https://megler.example/#part null" },
+                    { "market://details?id=a#Intent;package=megler.test.uri;end", "android.intent.action.VIEW market://details?id=a#Intent;package=megler.test.uri;end null" } }) {
+                android.content.Intent i = android.content.Intent.parseUri(t[0], INTENT);
+                uri(bad, t[0], i.getAction() + " " + i.getData() + " " + i.getPackage(), t[1]);
+            }
+            uri(bad, "without the scheme asked", String.valueOf(android.content.Intent.parseUri("market://details?id=a#Intent;package=megler.test.uri;end", 0).getPackage()), "megler.test.uri");
+            for (String t : new String[] { "intent:#Intent;action=a", "intent:#Intent;what=a;end", "intent:#Intent;X.a=b;end" }) {
+                try { android.content.Intent.parseUri(t, INTENT); bad.append("; taken: ").append(t); } catch (java.net.URISyntaxException e) { /* as Android */ }
+            }
+            try { new android.content.Intent().toUri(APP); bad.append("; an app's address without a package"); } catch (IllegalArgumentException e) { /* as Android */ }
+            detail = bad.length() == 0 ? "as Android writes and reads them" : bad.substring(2);
+            return bad.length() == 0;
+        });
+    }
+    private static void uri(StringBuilder bad, String what, String got, String wanted) { if (!wanted.equals(got)) bad.append("; ").append(what).append(": ").append(got).append(", not ").append(wanted); }
 
     /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
     private void tzdataVersion() {

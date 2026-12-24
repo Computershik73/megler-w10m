@@ -6340,6 +6340,7 @@ static int run_data(void)
                                          "pending-activities",
                                          /* And Intent.normalizeMimeType, toURI and the typed array extra. */
                                          "intent-members",
+                                         "intent-uris",
                                          /* And the time zone data's version (Google's libraries as they start). */
                                          "tzdata-version",
                                          /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
