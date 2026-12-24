@@ -51,6 +51,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 
 public final class Ipc {
@@ -81,6 +82,8 @@ public final class Ipc {
     private static final int DELIVER = 21;
     /* Either's: a provider's rows changed (changed()); the accounts did (accountsChanged). */
     private static final int CHANGED = 22, ACCOUNTS = 23;
+    /* What the client listens for of the server's broadcasts to all and to its own package, and one of them (toListeners). */
+    private static final int LISTENS = 17, HEAR = 24;
     /* A PendingIntent's sender (Pending): its send. */
     private static final int SEND = 1;
     /* The client's messages: the first 9 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 5. The last of
@@ -874,6 +877,7 @@ public final class Ipc {
             }
             o.done.countDown();
         }
+        if (o.result != null) listen(o.result);
     }
 
     private static Connection openNow(String pkg, int timeoutMs) {
@@ -909,6 +913,47 @@ public final class Ipc {
         c.start();
         Peers.introduce(c);
         return c;
+    }
+
+    /*
+     * On Android a broadcast sent to all, or to Google Play services' package, reaches the receivers of it in whichever process
+     * they are. Their screens run in the app that starts them, and register receivers here for what their services say
+     * (Broadcasts.packageOf); and an app may listen for what they tell everyone. So the app tells their process which of
+     * their actions it has receivers for -- as it opens the channel, and as another is registered --, and that process sends it
+     * those. (The system's own broadcasts each process makes for itself.)
+     */
+    private static boolean theirAction(String a) { return a != null && a.startsWith("com.google."); }
+    private static final HashSet<String> sListened = new HashSet<>();
+    /** A receiver was registered in this process: of an action of theirs their process does not know of yet. */
+    static void listens(android.content.IntentFilter f) {
+        ArrayList<String> more = null;
+        for (int k = 0; k < f.countActions(); k++) {
+            String a = f.getAction(k);
+            if (!theirAction(a) || GooglePackages.GMS.equals(Native.packageName())) continue;
+            synchronized (sListened) { if (!sListened.add(a)) continue; }
+            if (more == null) more = new ArrayList<>();
+            more.add(a);
+        }
+        // (told as the channel is opened where there is none yet: listen)
+        if (more == null || !MicroG.remote()) return;
+        final ArrayList<String> all = more;
+        for (Connection c : connected(false)) if (GooglePackages.GMS.equals(c.peerPackage)) sender(c.peerPackage).execute(() -> tell(c, LISTENS, "what this app listens for", d -> d.writeStringList(all)));
+    }
+    private static void listen(Connection c) {
+        if (!GooglePackages.GMS.equals(c.peerPackage)) return;
+        ArrayList<String> all = Broadcasts.heard(Ipc::theirAction);
+        if (!all.isEmpty()) tell(c, LISTENS, "what this app listens for", d -> d.writeStringList(all));
+    }
+    /* The client whose broadcast is being sent here. */
+    private static final ThreadLocal<Host> sSends = new ThreadLocal<>();
+    /** A broadcast this process sends to all, or to its own package: to the apps it serves that listen for it, too. */
+    static void toListeners(Intent i) {
+        if (!theirAction(i.getAction()) || i.getComponent() != null || (i.getPackage() != null && !i.getPackage().equals(Native.packageName()))) return;
+        ArrayList<Host> to = new ArrayList<>(0);
+        final Host from = sSends.get();
+        synchronized (sServed) { for (Host h : sHosts) if (h != from && !h.conn.dead() && h.listens.contains(i.getAction())) to.add(h); }
+        final Intent copy = to.isEmpty() ? null : new Intent(i);
+        for (Host h : to) tell(h.conn, HEAR, i, d -> d.writeValue(copy));
     }
 
     /*
@@ -1460,6 +1505,11 @@ public final class Ipc {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code == CHANGED) { changedThere(data); return true; }
             if (code == ACCOUNTS) { accountsThere(data, conn); return true; }
+            if (code == HEAR) {
+                Intent i = (Intent) data.readValue(null);
+                if (i != null) sMain.post(() -> Broadcasts.heardThere(i));
+                return true;
+            }
             if (code != DELIVER) return super.onTransact(code, data, reply, flags);
             Intent i = (Intent) data.readValue(null);
             if (i == null) return true;
@@ -1530,6 +1580,7 @@ public final class Ipc {
 
     /* The channels this process serves, by their file's name. */
     private static final HashMap<String, Connection> sServed = new HashMap<>();
+    private static final ArrayList<Host> sHosts = new ArrayList<>();
     /* Files the scan could not take up, by when it first tried: one is tried again for 15 s (a client may not have made it
        whole yet when the scan finds it), then left. */
     private static final HashMap<String, Long> sTried = new HashMap<>();
@@ -1562,10 +1613,10 @@ public final class Ipc {
         Connection c = new Connection(ch, true, client);
         Host host = new Host(c);
         c.setRoot(host);
-        synchronized (sServed) { sServed.put(name, c); }
+        synchronized (sServed) { sServed.put(name, c); sHosts.add(host); }
         c.onDeath(() -> {
             host.clientEnded();
-            synchronized (sServed) { if (sServed.get(name) == c) sServed.remove(name); }
+            synchronized (sServed) { if (sServed.get(name) == c) sServed.remove(name); sHosts.remove(host); }
         });
         Log.i(TAG, "the channel of " + client + " (pid " + c.peerPid + ", uid " + c.peerUid + ") taken up: " + name + "; memory "
               + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
@@ -1634,6 +1685,8 @@ public final class Ipc {
     private static final class Host extends Binder {
         private final Connection conn;
         private final HashMap<Integer, ServiceConnection> bound = new HashMap<>();
+        /* The actions the client has receivers of (LISTENS); under sServed's lock. */
+        final HashSet<String> listens = new HashSet<>();
         private int next = 1;
         Host(Connection conn) { this.conn = conn; }
 
@@ -1684,7 +1737,11 @@ public final class Ipc {
                 sMain.post(() -> {
                     if (code == START) app.startService(intent);
                     else if (code == STOP) app.stopService(intent);
-                    else app.sendBroadcast(intent);
+                    else {
+                        // (its own receivers have heard it there: toListeners)
+                        sSends.set(this);
+                        try { app.sendBroadcast(intent); } finally { sSends.remove(); }
+                    }
                 });
                 return true;
             }
@@ -1694,6 +1751,11 @@ public final class Ipc {
                 return true;
             case CHANGED: changedThere(data); return true;
             case ACCOUNTS: accountsThere(data, conn); return true;
+            case LISTENS: {
+                ArrayList<String> more = data.createStringArrayList();
+                synchronized (sServed) { if (more != null) listens.addAll(more); }
+                return true;
+            }
             case INTRODUCE:
                 Peers.introduced(conn, (android.content.pm.PackageInfo) data.readValue(null), data.readString());
                 reply.writeNoException();

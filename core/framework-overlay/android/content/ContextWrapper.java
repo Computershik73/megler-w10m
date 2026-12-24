@@ -67,6 +67,8 @@ public class ContextWrapper extends Context {
     @Override public boolean bindService(Intent s, ServiceConnection c, BindServiceFlags flags) { return b().bindService(s, c, flags); }
     @Override public boolean bindService(Intent s, BindServiceFlags flags, java.util.concurrent.Executor e, ServiceConnection c) { return b().bindService(s, flags, e, c); }
     @Override public void unbindService(ServiceConnection c) { b().unbindService(c); }
+    @Override public String getBasePackageName() { return b().getBasePackageName(); }
+    @Override public String getOpPackageName() { return b().getOpPackageName(); }
     @Override public int checkPermission(String p, int pid, int uid) { return b().checkPermission(p, pid, uid); }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException { return b().createPackageContext(pkg, flags); }
     @Override public Context createConfigurationContext(Configuration c) { return b().createConfigurationContext(c); }

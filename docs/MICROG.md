@@ -146,7 +146,10 @@ What there is now:
   provider's reading call in which it ended is made once more, a PendingIntent the ended process made is sent in the next, and
   the system's bindings there are made again as they are wanted. When it was the app's, their process lets go of what the app
   had bound and takes its channel's file away. `tools/gms-process-apps.sh again` runs both;
-- what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in.
+- what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
+- a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
+  their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions
+  (`com.google.`...) it has receivers for, as it opens the channel and as another is registered (`megler.Ipc.toListeners`).
 
 Not yet: their activities in their own package (they run in the app as before), and a message or a fix for an app whose
 process is not there. Without the flag they are hosted in each app's process as below.
@@ -155,6 +158,11 @@ process is not there. Without the flag they are hosted in each app's process as 
 
 `megler.MicroG` reads microG's receivers and routes a broadcast that names
 microG's package or one of its receivers to them (`megler.Broadcasts.send`).
+One that names a package also reaches the receivers registered at run time for
+that package, and those alone, whichever process's code registered them: a
+receiver's package is its context's (`Context.getBasePackageName`). Up to
+0.1.0.980 the Play services' own registered receivers heard nothing sent to
+their package, and heard what an app sent to its own.
 When microG's code first runs in an app (its Application is created), its
 receivers that list `BOOT_COMPLETED` hear it once in that process, as after
 Android's boot. microG's check-in trigger then checks in when device

@@ -18,6 +18,7 @@ import android.util.Log;
  *   6  how many requests the account's authenticator had (Authenticator)
  *   7  what this process was told of the accounts (Told)
  *   8  the account of that name added here, or removed where there is one
+ *   9  the broadcast Screen.SAID sent from here, to this package and to all
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -35,6 +36,10 @@ public class Api extends Service {
                 return true;
             case 6:
                 reply.writeInt(Authenticator.asked.get());
+                return true;
+            case 9:
+                sendBroadcast(new Intent(Screen.SAID).setPackage(getPackageName()).putExtra("what", "theirs"));
+                sendBroadcast(new Intent(Screen.SAID).putExtra("what", "all"));
                 return true;
             case 7:
                 reply.writeStringList(new java.util.ArrayList<>(Told.told));

@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit;
  *              meta-data, the permissions it holds and no others; and this app of theirs, as they call it back. (Where they
  *              run in this app: that they do.)
  *   permission the location, asked of the user here: their process knows it held as soon as the app does
- *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app
+ *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app; it hears what is
+ *              broadcast to their package, and this app what their services broadcast to all, alone
  *   ticket     a screen of theirs by a PendingIntent their process made: the objects of their classes in its intent are there,
  *              though this app has another class of the name
  *   account    an account of a type of theirs added on their screen, a token for it, told to this app by name, its label, its
@@ -90,6 +91,9 @@ public class Main extends Activity {
                 accountsTold.add(s.length() == 0 ? "none" : s.toString());
             }
         }, filter("android.accounts.LOGIN_ACCOUNTS_CHANGED"));
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) { said.add(i.getStringExtra("what")); }
+        }, filter("com.google.android.gms.standin.SAID"));
         // Their provider asked on the main thread as the app starts, as apps do: answered where their process is there by
         // then (asked for at the app's start); not waited for longer than Android lets a main thread stand where it is not.
         long q0 = SystemClock.uptimeMillis();
@@ -154,6 +158,7 @@ public class Main extends Activity {
         return null;
     }
 
+    private final java.util.List<String> said = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private final CountDownLatch boundAgain = new CountDownLatch(1);
     private volatile IBinder next;
     private volatile boolean unbound;
@@ -457,7 +462,8 @@ public class Main extends Activity {
                 if (why != null) { fail("who: " + why); return; }
             }
             startActivityForResult(new Intent().setClassName(GMS, "megler.test.gmsstand.Screen"), 5);
-            if (!screenDone.await(20, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
+            if (!screenDone.await(30, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
+            if (!said.equals(java.util.Collections.singletonList("all"))) { fail("screen: broadcasts heard by this app: " + said); return; }
             Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
             String wrong = ticket(b);
             if (wrong == null) wrong = account(b, uid != android.os.Process.myUid());

@@ -960,6 +960,7 @@ public final class MicroG {
         "com.google.android.checkin.CHECKIN_COMPLETE", "com.google.gservices.intent.action.GSERVICES_CHANGED",
         "com.google.gservices.intent.action.GSERVICES_OVERRIDE", "com.google.android.c2dm.intent.RECEIVE",
         "com.google.android.onetimeinitializer.ONE_TIME_INITIALIZED"));
+    static boolean implicit(String action) { return IMPLICIT.contains(action); }
     /** One of those broadcasts, naming no package nor component, to microG's receivers too: from microG, to all that take it; from the app, to the exported ones. */
     public static void sendImplicit(Context from, Intent intent) {
         if (intent == null || intent.getComponent() != null || intent.getPackage() != null || !IMPLICIT.contains(intent.getAction())) return;

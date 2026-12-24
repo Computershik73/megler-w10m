@@ -653,6 +653,7 @@ public final class HostedApps {
             }
             @Override public String getPackageName() { return pkg; }
             @Override public String getOpPackageName() { return pkg; }
+            @Override public String getBasePackageName() { return pkg; }
             @Override public ApplicationInfo getApplicationInfo() { return info; }
             @Override public String getPackageCodePath() { return apk; }
             @Override public String getPackageResourcePath() { return apk; }
