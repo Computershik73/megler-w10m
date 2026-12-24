@@ -467,12 +467,14 @@ public final class Ipc {
         String request;
         final java.util.concurrent.atomic.AtomicInteger waits = new java.util.concurrent.atomic.AtomicInteger();
         volatile long waitsSince;
-        /* (keep's own: the starts since it was last seen running, the next one's time, the last start's and request's.) */
-        int starts;
+        /* (keep's own: the starts since it was last seen running, by how often this app had been hidden then (AppRunner.hides),
+           the next one's time, the last start's and request's.) */
+        int starts, hides;
         long startNext, startedAt, askedAt;
         private void waiting(int n) {
-            waitsSince = SystemClock.uptimeMillis();
-            if (waits.getAndAdd(n) == 0 && n > 0 && request != null && AppRunner.pausedByHost()) keepNow(false);
+            final boolean first = waits.getAndAdd(n) == 0;
+            if (first || n < 0) waitsSince = SystemClock.uptimeMillis();
+            if (first && request != null && AppRunner.pausedByHost()) keepNow(false);
         }
 
         // ---- the other side's calls
@@ -950,8 +952,11 @@ public final class Ipc {
      * held, and an app that is in front again would wait for its answers for good. So the connection is looked after: once a
      * second while this app is in front, or a call of its waits; and one that is gone is opened again for the same channel.
      * The process goes on where it stood, and answers what was asked meanwhile. A call that has waited ten seconds over a
-     * connection that looks open has the request handed over once more: the shell closes one that does not answer.
+     * connection that looks open has the request handed over once more: the shell closes one that does not answer. And one
+     * that Windows refuses START_TIMES times, some half a minute, with this app in front, is given up: the calls that wait
+     * throw as if the process had ended, and the next ask opens a channel anew -- or has them run here (open).
      */
+    private static final int START_TIMES = 5;
     private static final Object sKeep = new Object();
     private static boolean sKeeping, sKeepNow;
     private static long sFrontAt;
@@ -995,7 +1000,14 @@ public final class Ipc {
             final long now = SystemClock.uptimeMillis();
             final int state = Native.backgroundApp(c.peerPackage, c.request, 2);
             if (state <= 0) {
+                if (front && c.hides != AppRunner.hides()) { c.hides = AppRunner.hides(); c.starts = 0; }
                 if (c.starts > 0 && now < c.startNext) continue;
+                if (front && c.starts >= START_TIMES) {
+                    Log.w(TAG, "the process of " + c.peerPackage + " could not be started again, asked for " + c.starts + " times: its channel is given up, with "
+                               + c.waits.get() + " calls that wait");
+                    c.close();
+                    continue;
+                }
                 if (c.starts == 0) Log.i(TAG, "what keeps the process of " + c.peerPackage + " running was ended by Windows: started again"
                                          + (waits ? ", " + c.waits.get() + " calls wait for it" : ""));
                 Native.backgroundApp(c.peerPackage, c.request, 1);

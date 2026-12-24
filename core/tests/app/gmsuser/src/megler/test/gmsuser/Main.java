@@ -56,6 +56,7 @@ import java.util.concurrent.TimeUnit;
  *              meanwhile
  *   asleep     with the flag gms-sleeps: Windows suspends their process, its connection to this app ended ("asleep: their
  *              process may be suspended now"); a call made meanwhile is answered, by the same process, started again for this app
+ *   stuck      with the flag gms-stuck: the same, but Windows does not let it run again; the call ends as if it were dead
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
@@ -167,19 +168,25 @@ public class Main extends Activity {
     private static boolean flag(String name) throws ReflectiveOperationException {
         return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name);
     }
-    /* A call every tenth of a second, until one had to wait for the process to go on. */
-    private String asleep(IBinder b, long token) throws Exception {
+    /* A call every tenth of a second, until one had to wait for the process to go on -- or (stuck) for its channel's end. */
+    private String asleep(IBinder b, long token, boolean stuck) throws Exception {
         Log.i(TAG, "asleep: their process may be suspended now");
         final long from = SystemClock.uptimeMillis();
         for (;;) {
             final long began = SystemClock.uptimeMillis();
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
-            b.transact(1, d, r, 0);
+            try {
+                b.transact(1, d, r, 0);
+            } catch (android.os.DeadObjectException e) {
+                if (!stuck) throw e;
+                Log.i(TAG, "stuck: ok, given up after " + (SystemClock.uptimeMillis() - began) + " ms");
+                return b.isBinderAlive() ? "stuck: the binder is alive" : null;
+            }
             r.readInt(); r.readString();
             final long theirs = r.readLong(), ms = SystemClock.uptimeMillis() - began;
             d.recycle(); r.recycle();
             if (theirs != token) return "asleep: another process answers";
-            if (ms >= 900) {
+            if (ms >= 900 && !stuck) {
                 Log.i(TAG, "asleep: ok, their process went on for a call that waited " + ms + " ms");
                 return null;
             }
@@ -555,7 +562,7 @@ public class Main extends Activity {
             String why = files();
             if (why == null) why = observers(rows, v);
             if (why == null && flag("gms-ends")) why = again(b, token, theirs, rows);
-            if (why == null && flag("gms-sleeps")) why = asleep(b, token);
+            if (why == null && (flag("gms-sleeps") || flag("gms-stuck"))) why = asleep(b, token, flag("gms-stuck"));
             if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {

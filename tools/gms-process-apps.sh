@@ -21,6 +21,8 @@
 #   tools/gms-process-apps.sh asleep [art]             Windows suspends their process, the client's connection to it ended (as it does
 #                                                      while the client is out of sight): the client has it started again, and it
 #                                                      goes on where it stood
+#   tools/gms-process-apps.sh stuck [art]              the same, but Windows does not let their process run again: the client gives
+#                                                      the channel up, and its call ends
 #   tools/gms-process-apps.sh real <GmsCore.apk> [art] Google's own Play services, and gmsclient (their advertising ID),
 #                                                      with how many threads the client has (a census), against the same run
 #                                                      with them hosted in it
@@ -34,7 +36,7 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   WB="${MEGLER_WSL_BUILD:-~/megler-build}"
   MODE="${1:-}"; GMS=""; ART=""
   if [ "$MODE" = real ]; then GMS="$(w "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")"; ART="${3:-}"
-  elif [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
+  elif [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
   else ART="$MODE"; MODE=stand; fi
   OUT="$ROOT/build/gms-process-$MODE${ART:+-$ART}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/gms-process-apps.sh" "$(w "$ROOT")" "$WB" "$MODE" "$GMS" "$ART" > "$OUT" 2>&1
@@ -122,10 +124,10 @@ elif [ "$MODE" = again ]; then
   MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG.2" 2>&1 &
   until_said $! "$LOG.2" "$SAID"
   echo "client exit $?"
-elif [ "$MODE" = asleep ]; then
+elif [ "$MODE" = asleep ] || [ "$MODE" = stuck ]; then
   # (This script is Windows: their process stopped where it stands when the client says it may be, the client's connection to it
-  # ended; and running on, the connection open, a second after the client has it started again.)
-  touch "$DATA/flags/gms-sleeps"
+  # ended; and running on, the connection open, a second after the client has it started again. Stuck: never.)
+  touch "$DATA/flags/gms-$([ "$MODE" = asleep ] && echo sleeps || echo stuck)"
   start_host; until_host_says
   sleep 3
   rm "$DATA/flags/ipc-host-scan"
@@ -139,8 +141,9 @@ elif [ "$MODE" = asleep ]; then
   restarted=$(cat "$WINDOWS/start" 2>/dev/null)
   echo "started again for: ${restarted:-nothing: the client did not ask}"
   sleep 1
-  pkill -CONT -P $host; echo 2 > "$WINDOWS/state"
+  [ "$MODE" = stuck ] || { pkill -CONT -P $host; echo 2 > "$WINDOWS/state"; }
   until_said $client "$LOG" "$SAID"
+  [ "$MODE" = stuck ] && pkill -CONT -P $host
   echo "client exit $?"
 elif [ "$MODE" = late ]; then
   # (the client first; their process 15 s after it)
@@ -166,7 +169,7 @@ echo '==== client'; cat "$LOG"
 [ "$MODE" = again ] && { echo '==== the next client'; cat "$LOG.2"; }
 ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
 # What their process is told of its caller: the client, whose uid there is one of its own (none where they run in the client).
-if [ "$MODE" = stand ] || [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ]; then
+if [ "$MODE" = stand ] || [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ]; then
   grep -aq "GmsUser: who: ok" "$LOG" && grep -aq "GmsUser: permission: ok" "$LOG" || { echo "RESULT FAIL (their process does not know its caller)"; exit; }
 elif [ "$MODE" != real ]; then
   grep -aq "GmsUser: who: they run in this app" "$LOG" || { echo "RESULT FAIL (they do not run in the client)"; exit; }
@@ -181,6 +184,9 @@ elif [ "$MODE" = again ]; then
 elif [ "$MODE" = asleep ]; then
   [ -n "$restarted" ] && grep -aq "GmsUser: asleep: ok" "$LOG" && grep -aq "GmsUser: PASS" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (started again for: ${restarted:-nothing}; their code ran in the client: $ran_here)"
+elif [ "$MODE" = stuck ]; then
+  [ -n "$restarted" ] && grep -aq "could not be started again, asked for 5 times: its channel is given up" "$LOG" && grep -aq "GmsUser: stuck: ok" "$LOG" \
+    && grep -aq "GmsUser: PASS" "$LOG" && echo "RESULT PASS" || echo "RESULT FAIL (started again for: ${restarted:-nothing})"
 elif [ "$MODE" = none ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "asked whether it takes channels: it does" "$LOG" && [ "$ran_here" != 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"

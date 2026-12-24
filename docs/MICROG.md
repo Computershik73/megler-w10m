@@ -154,8 +154,9 @@ What there is now:
   looks after the connection while it is in front, or a call of its waits (`megler.Ipc.keep`), and opens it again for the
   same channel once it is gone: their process goes on, the databases it was held off from as it was suspended are let go of
   (`App::OnBackgroundActivated`), and it answers what was asked meanwhile. An opening that Windows gave up as the app went
-  is made anew as the app comes back, and is no reason to run them in the app. `tools/gms-process-apps.sh asleep` suspends
-  their process so;
+  is made anew as the app comes back, and is no reason to run them in the app. Where Windows refuses five times in half a
+  minute, with the app in front, the channel is given up as if their process had ended, so that no call waits for good.
+  `tools/gms-process-apps.sh asleep` and `stuck` suspend their process so;
 - what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
 - a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
   their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions
