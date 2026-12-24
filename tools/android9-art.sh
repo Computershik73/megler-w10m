@@ -222,6 +222,10 @@ MOD_FLAGS=("${ART_DEFS[@]}"); objects art-stubs; archive art-stubs
 SRCS=($HERE/sigchain.cc)
 MOD_FLAGS=("${ART_DEFS[@]}"); objects sigchain; archive sigchain
 
+# (Every library's divisions, by the processor's own instruction where it has one: divide.S says why.)
+SRCS=($HERE/divide.S $HERE/divides.cc)
+MOD_FLAGS=(); objects divide
+
 echo "=== libartbase ==="
 mapfile -t SRCS < <(bp art/libartbase/Android.bp libartbase_defaults srcs | sed "s|^|$A/art/libartbase/|")
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/libartbase/Android.bp art_libartbase_operator_srcs art/libartbase)
@@ -249,7 +253,8 @@ MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}" "-I$HERE" -DBUILDING_LIBART=1); obje
 
 LDFLAGS=(-shared -fuse-ld=lld -nodefaultlibs -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now
          -Wl,-z,noexecstack -Wl,-z,max-page-size=4096 -Wl,--hash-style=both -Wl,--pack-dyn-relocs=none
-         -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL)
+         -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL
+         -Wl,--wrap=__aeabi_uidiv -Wl,--wrap=__aeabi_idiv -Wl,--wrap=__aeabi_uidivmod -Wl,--wrap=__aeabi_idivmod)
 # liblog and libdl: what ART links against is a stub of the NDK's names and the platform's few (tools/android9-natives/stub.py).
 STUBS=$OBJ/stubs
 mkdir -p "$STUBS"
@@ -265,7 +270,7 @@ link_so() {
   local so="$1" module="$2" out="$UNSTRIPPED/$1"
   shift 2
   echo "=== linking $so ==="
-  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${LTO_LINK[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
+  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${LTO_LINK[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "@$OBJ/divide/objects.rsp" "$@" \
       -lc++_static -lc++abi "${COMPILER_RT[@]}" -L"$STUBS" -L"$LIB" -L"$NATIVES" -llog -lz -lc -lm -ldl \
       > "$OBJ/link-$so.log" 2>&1 || {
     echo "android9-art: $so did not link (all of it: $OBJ/link-$so.log):" >&2

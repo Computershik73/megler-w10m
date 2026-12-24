@@ -795,6 +795,9 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   have code (506,000 and 3,000 of Spotify's), the verifier's earlier questions, the methods of the framework's changed classes,
   the framework's DEX files checked as if they were not Megler's own (their checksum still is). It is done file by file on all
   threads now, or once, and a method that is only quickened is not noted for the next compile.
+* *Divisions by the processor.* ART is compiled for every ARMv7 there is, and a Tegra 3 has no instruction for a division:
+  each was a call of some forty instructions, and a hash table divides at every look. The processor is asked once now, and does
+  them itself where it can (`tools/android9-art/divide.S`): a repeated compile executes 5% less, a whole one 1%.
 * *A look before a wait.* Android 9's locks wait in the kernel as soon as they are held, and most are free again before the
   thread sleeps: compiling Spotify was 148,000 waits and 488,000 wakes. A thread looks at the lock for a few microseconds first
   (`MeglerFreeSoon`, runtime/base/mutex.cc), as Android does since version 11: 14,000 waits, and a fifth less time.
