@@ -125,6 +125,10 @@ What there is now:
   stays as the bytes it came as (`megler.Flat.Unread`) until the screen starts, whose class loader makes it
   (`megler.Processes.forLoader`): an intent that is never sent does not bring their classes into the app. An answer to their own
   code there is read with their classes at once;
+- a module of theirs that an app loads into itself (Dynamite: Maps, Firebase's measurement) it finds by the path their
+  process says. That path is in their own data folder, `/data/data/com.google.android.gms`, which an app's process knows only
+  as a part of the shared folder: so the modules' (`device_protected/app_chimera`) has its name there as well
+  (`mg_run_files` in `core/src/run/mg_run.c`);
 - an account request (`android.accounts.AccountManager`) reaches the authenticator in their process as Android's service
   reaches one: by a one-way transaction with a response, to which the answer or the error comes back
   (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as
