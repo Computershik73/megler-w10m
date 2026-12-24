@@ -8506,7 +8506,10 @@ keeps a local reference in a local, which is what local references are for.
       waits or blocked in a socket's read, kept 9.6 MB int[] by stale words on
       their C stacks: 209 MB, until a `new[]` of Rive's found no room.
     The natives test app's steps `attached-decodes` and `loose-words` check
-    this.
+    this, up to three times with new arrays: a stack also holds random
+    numbers (under Linux the stack guard, and the registers `setjmp`
+    scrambles), and about once in a hundred runs one is an address in an array
+    and keeps it.
   - Every thread's frame stack, the interpreter's registers, from its base to
     its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
     untyped here: an int that looks like an address keeps an object a little
