@@ -9,6 +9,7 @@ public class StatusBarNotification implements android.os.Parcelable { public int
     public StatusBarNotification(java.lang.String p0, java.lang.String p1, int p2, java.lang.String p3, int p4, int p5, android.app.Notification p6, android.os.UserHandle p7, java.lang.String p8, long p9) { this(); }
     public static java.lang.String getPkgFromKey(java.lang.String p0) { return null; }
     public static int getUidFromKey(java.lang.String p0) { return 0; }
+    @Override public StatusBarNotification clone() { return this; }   // (nothing sets anything in one)
     public void clearPackageContext() {}
     public android.service.notification.StatusBarNotification cloneLight() { return this; }
     public android.service.notification.StatusBarNotification cloneShallow(android.app.Notification p0) { return this; }

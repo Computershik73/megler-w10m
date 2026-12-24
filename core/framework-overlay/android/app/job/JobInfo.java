@@ -20,6 +20,8 @@
 // Android's does. setRequiredNetwork's request was dropped for NETWORK_TYPE_ANY: an unmetered network asked for that way was
 // any network. The scheduler runs a job once the phone's network satisfies it (JobScheduler, megler.Connectivity).
 //
+// And it goes into a parcel and comes out of one, as any of Android's (megler.Parcels): it had no CREATOR and wrote nothing.
+//
 // Everything else is the original's, unchanged.
 package android.app.job;
 public class JobInfo implements android.os.Parcelable {
@@ -82,6 +84,8 @@ public class JobInfo implements android.os.Parcelable {
     @Override public String toString() { return "(job:" + mId + "/" + (mService != null ? mService.flattenToShortString() : "?") + ")"; }
     public static long getMinPeriodMillis() { return 900000; } public static long getMinFlexMillis() { return 300000; }
     public int describeContents() { return 0; }
+    public static final android.os.Parcelable.Creator<JobInfo> CREATOR = megler.Parcels.kept(JobInfo.class);
+    public void writeToParcel(android.os.Parcel p, int flags) { megler.Parcels.write(p, this); }
     public static final class Builder {
         private final int id; private final android.content.ComponentName service;
         private android.os.PersistableBundle extras = new android.os.PersistableBundle(); private android.os.Bundle transientExtras = android.os.Bundle.EMPTY;

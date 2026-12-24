@@ -6946,6 +6946,41 @@ public class Main extends Activity {
             detail += ", read only " + readOnly;
             return name.startsWith("games ") && r.getStartPosition() == 3 && "after".equals(after) && cells && readOnly;
         });
+        /*
+         * A notification through a parcel as an AIDL stub passes one (AndroidX's INotificationSideChannel): writeToParcel, and
+         * Notification.CREATOR at the other end -- another object, with the same in it. And its copy, clone(), whose extras are its
+         * own; a job's description, JobInfo.CREATOR; and the shapes' clone() by the types Android declares.
+         */
+        step("notification-parcel", () -> {
+            android.app.Notification.Action act = new android.app.Notification.Action(7, "Reply", null);
+            android.app.Notification n = new android.app.Notification.Builder(this, "games").setSmallIcon(5).setContentTitle("Your move").setContentText("Player 3 waits").build();
+            n.actions = new android.app.Notification.Action[] { act };
+            android.app.job.JobInfo job = new android.app.job.JobInfo.Builder(41, new android.content.ComponentName(this, Main.class)).setMinimumLatency(1500).build();
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeInt(1);
+            n.writeToParcel(p, 0);
+            p.writeInt(1);
+            job.writeToParcel(p, 0);
+            p.writeString("after");
+            p.setDataPosition(0);
+            p.readInt();
+            android.app.Notification r = android.app.Notification.CREATOR.createFromParcel(p);
+            p.readInt();
+            android.app.job.JobInfo j = android.app.job.JobInfo.CREATOR.createFromParcel(p);
+            String after = p.readString();
+            p.recycle();
+            android.app.Notification c = n.clone();
+            c.extras.putString("own", "copy's");
+            android.graphics.drawable.shapes.ArcShape arc = new android.graphics.drawable.shapes.ArcShape(30, 90).clone();
+            android.graphics.drawable.shapes.PathShape path = new android.graphics.drawable.shapes.PathShape(new android.graphics.Path(), 10, 10).clone();
+            String title = r == null || r.extras == null ? null : r.extras.getString(android.app.Notification.EXTRA_TITLE);
+            detail = "title " + title + ", icon " + (r == null ? 0 : r.icon) + ", action " + (r == null || r.actions == null ? null : r.actions[0].title) + ", its own " + (r != n)
+                + "; job " + (j == null ? null : j.getId() + " after " + j.getMinLatencyMillis() + " ms of " + j.getService().getShortClassName()) + ", then " + after
+                + "; a copy of " + c.actions[0].clone().title + ", the first's extras kept " + !n.extras.containsKey("own") + "; an arc from " + arc.getStartAngle() + " over " + arc.getSweepAngle();
+            return "Your move".equals(title) && r != n && r.icon == 5 && "Reply".contentEquals(r.actions[0].title) && j != null && j.getId() == 41 && j.getMinLatencyMillis() == 1500
+                && "after".equals(after) && c != n && "Your move".equals(c.extras.getString(android.app.Notification.EXTRA_TITLE)) && !n.extras.containsKey("own")
+                && "Reply".contentEquals(c.actions[0].clone().title) && arc.getStartAngle() == 30f && arc.getSweepAngle() == 90f && path != null;
+        });
     }
 
     private static android.os.Bundle bundleOf(android.os.ParcelFileDescriptor fd) {
