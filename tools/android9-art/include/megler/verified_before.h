@@ -15,7 +15,7 @@
  * The vdex has nothing of what the verifier asked about the app's own classes, which are what they were -- but for one the
  * class path has now as well, which is found there from now on, or no longer has; for one that cannot be loaded any more, as
  * what it extends has become final; and for those that extend or implement a class that is not what it was. They and whatever
- * names one of them are verified again.
+ * names one of them are verified again, be it of another DEX file, which matters where they are verified one by one.
  *
  * For that the compiler has to find the classes loaded that the verifier would have loaded for the methods it reads: the
  * type of an expression is known only where its class is there (ReferenceTypePropagation, LookupResolvedType). They are
@@ -56,6 +56,7 @@
 #include "mirror/class-inl.h"
 #include "mirror/class_loader.h"
 #include "mirror/dex_cache-inl.h"
+#include "oat_file.h"
 #include "scoped_thread_state_change-inl.h"
 #include "thread.h"
 #include "verifier/verifier_deps.h"
@@ -101,15 +102,19 @@ class MeglerVerifiedBefore {
         AskNoted(index, class_loader);
       });
       GiveOver(now);
-    }
-    std::vector<std::pair<const DexFile*, uint32_t>> pieces;
-    for (const DexFile* dex_file : dex_files) {
-      for (uint32_t i = 0; i < dex_file->NumClassDefs(); i += kPiece) {
-        pieces.emplace_back(dex_file, i);
+      if (dex_files.size() != files_.size()) {
+        FindOthers(run);
       }
     }
-    lost_.clear();
-    run(pieces.size(), [&](size_t i) { AskOwn(*pieces[i].first, pieces[i].second, class_loader); });
+    std::vector<const char*> own;
+    for (const DexFile* dex_file : dex_files) {
+      for (uint32_t i = 0; i != dex_file->NumClassDefs(); ++i) {
+        own.push_back(dex_file->StringByTypeIdx(dex_file->GetClassDef(i).class_idx_));
+      }
+      const std::vector<const char*>& others = by_dex_file_.find(dex_file)->second->others;
+      own.insert(own.end(), others.begin(), others.end());
+    }
+    run((own.size() + kPiece - 1u) / kPiece, [&](size_t i) { AskOwn(own, i * kPiece, class_loader); });
     run(dex_files.size(), [&](size_t i) {
       File& file = *by_dex_file_.find(dex_files[i])->second;
       if (file.holds) {
@@ -175,6 +180,7 @@ class MeglerVerifiedBefore {
     bool look = false;            // Something did change.
     std::vector<bool> verified;   // By class definition: verified by the earlier compile.
     std::vector<const char*> hidden;  // Classes it defines that the class path has now and had not.
+    std::vector<const char*> others;  // Classes of later files to ask for with its own (FindOthers).
     verifier::VerifierDeps::MeglerChanged changed;
     std::vector<bool> types, fields, methods;  // By index in the file: not what it was (where `look`).
     Bits loaded_types, loaded_fields, loaded_methods;  // By index in the file: loaded already (where `compiles_`).
@@ -190,6 +196,7 @@ class MeglerVerifiedBefore {
   using Descriptors = std::unordered_set<const char*, HashDescriptor, SameDescriptor>;
 
   static constexpr uint32_t kPiece = 256u;  // Classes asked for at a time.
+  static constexpr uint32_t kSafe = 0xfffffffeu, kAhead = 0xffffffffu;  // NumberOf(): nothing can be wrong with it.
 
   // Asks what was noted for DEX file number `index` again. For each file once, by any thread.
   void AskNoted(size_t index, jobject jclass_loader) REQUIRES(!Locks::mutator_lock_) {
@@ -236,18 +243,101 @@ class MeglerVerifiedBefore {
     deps_.reset();
   }
 
-  // Which of the DEX file's classes from number `begin` on cannot be loaded: goes to `lost_`.
-  void AskOwn(const DexFile& dex_file, uint32_t begin, jobject jclass_loader) REQUIRES(!Locks::mutator_lock_) {
+  // Where the DEX files are verified one by one, which is in their order: the later files' classes each names that may not be
+  // loaded any more. Those are the ones that extend or implement a class of the class path, be it through others of the app's.
+  // Each is asked for once, with the first file that names it: `lost_` keeps what was found.
+  void FindOthers(const Runner& run) {
+    std::vector<uint32_t> first(1u, 0u);  // The number of each file's first class, and how many there are.
+    for (const File& file : files_) {
+      first.push_back(first.back() + file.dex_file->NumClassDefs());
+    }
+    std::vector<std::vector<uint32_t>> numbers(files_.size());  // By file and type: NumberOf() it, or what it is an array of.
+    run(files_.size(), [&](size_t index) {
+      const DexFile& dex_file = *files_[index].dex_file;
+      numbers[index].resize(dex_file.NumTypeIds());
+      for (uint32_t i = 0; i != dex_file.NumTypeIds(); ++i) {
+        numbers[index][i] = NumberOf(ElementOf(dex_file, i), first);
+      }
+    });
+    std::vector<bool> such(first.back());
+    std::vector<bool> asked(first.back());
+    for (bool more = true; more; ) {
+      more = false;
+      for (size_t index = 0; index != files_.size(); ++index) {
+        const DexFile& dex_file = *files_[index].dex_file;
+        for (uint32_t i = 0; i != dex_file.NumClassDefs(); ++i) {
+          if (!such[first[index] + i] &&
+              ExtendsOne(dex_file, dex_file.GetClassDef(i), [&](dex::TypeIndex type_idx) -> bool {
+                const uint32_t number = numbers[index][type_idx.index_];
+                return number == kAhead || (number != kSafe && such[number]);
+              })) {
+            such[first[index] + i] = true;
+            more = true;
+          }
+        }
+      }
+    }
+    for (size_t index = 0; index != files_.size(); ++index) {
+      for (uint32_t i = 0; i != numbers[index].size(); ++i) {
+        const uint32_t number = numbers[index][i];
+        if (number >= first[index + 1u] && number < first.back() && such[number] && !asked[number]) {
+          asked[number] = true;
+          files_[index].others.push_back(ElementOf(*files_[index].dex_file, i));
+        }
+      }
+    }
+  }
+
+  static const char* ElementOf(const DexFile& dex_file, uint32_t type) {
+    const char* const descriptor = dex_file.StringByTypeIdx(dex::TypeIndex(type));
+    return descriptor + strspn(descriptor, "[");
+  }
+
+  // Which of the app's classes it is, counted through the DEX files; kAhead: none, but one of the class path or of nowhere.
+  uint32_t NumberOf(const char* descriptor, const std::vector<uint32_t>& first) const {
+    if (descriptor[0] != 'L' || strcmp(descriptor, "Ljava/lang/Object;") == 0) {
+      return kSafe;
+    }
+    if (ahead_.find(descriptor) != ahead_.end()) {
+      return kAhead;
+    }
+    const size_t hash = ComputeModifiedUtf8Hash(descriptor);
+    for (size_t i = 0; i != files_.size(); ++i) {
+      const DexFile& dex_file = *files_[i].dex_file;
+      const DexFile::ClassDef* const class_def = OatDexFile::FindClassDef(dex_file, descriptor, hash);
+      if (class_def != nullptr) {
+        return first[i] + dex_file.GetIndexForClassDef(*class_def);
+      }
+    }
+    return kAhead;
+  }
+
+  // Whether `such` says so of what the class extends or implements itself.
+  template <typename Such>
+  static bool ExtendsOne(const DexFile& dex_file, const DexFile::ClassDef& class_def, const Such& such) {
+    if (class_def.superclass_idx_.IsValid() && such(class_def.superclass_idx_)) {
+      return true;
+    }
+    const DexFile::TypeList* const interfaces = dex_file.GetInterfacesList(class_def);
+    for (uint32_t i = 0, n = interfaces == nullptr ? 0u : interfaces->Size(); i != n; ++i) {
+      if (such(interfaces->GetTypeItem(i).type_idx_)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Which of the classes from number `begin` on cannot be loaded: goes to `lost_`.
+  void AskOwn(const std::vector<const char*>& own, size_t begin, jobject jclass_loader) REQUIRES(!Locks::mutator_lock_) {
     ScopedObjectAccess soa(Thread::Current());
     StackHandleScope<1> hs(soa.Self());
     Handle<mirror::ClassLoader> class_loader(hs.NewHandle(soa.Decode<mirror::ClassLoader>(jclass_loader)));
     ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
-    for (uint32_t i = begin, end = std::min(begin + kPiece, dex_file.NumClassDefs()); i != end; ++i) {
-      const char* const descriptor = dex_file.StringByTypeIdx(dex_file.GetClassDef(i).class_idx_);
-      if (class_linker->FindClass(soa.Self(), descriptor, class_loader) == nullptr) {
+    for (size_t i = begin, end = std::min<size_t>(begin + kPiece, own.size()); i != end; ++i) {
+      if (class_linker->FindClass(soa.Self(), own[i], class_loader) == nullptr) {
         soa.Self()->ClearException();
         std::lock_guard<std::mutex> hold(lock_);
-        lost_.insert(descriptor);
+        lost_.insert(own[i]);
       }
     }
   }
@@ -323,12 +413,7 @@ class MeglerVerifiedBefore {
         const std::vector<bool> types = TypesOf(dex_file, changed);
         for (uint32_t i = 0; i != dex_file.NumClassDefs(); ++i) {
           const DexFile::ClassDef& class_def = dex_file.GetClassDef(i);
-          bool of_one = class_def.superclass_idx_.IsValid() && types[class_def.superclass_idx_.index_];
-          const DexFile::TypeList* interfaces = dex_file.GetInterfacesList(class_def);
-          for (uint32_t k = 0, n = interfaces == nullptr ? 0u : interfaces->Size(); k != n && !of_one; ++k) {
-            of_one = types[interfaces->GetTypeItem(k).type_idx_.index_];
-          }
-          if (of_one) {
+          if (ExtendsOne(dex_file, class_def, [&](dex::TypeIndex type_idx) -> bool { return types[type_idx.index_]; })) {
             changed.insert(dex_file.StringByTypeIdx(class_def.class_idx_));
           }
         }
@@ -621,7 +706,7 @@ class MeglerVerifiedBefore {
   Descriptors ahead_;    // The classes ahead of the app's.
   Descriptors changed_;  // NotWhatTheyWere().
   std::mutex lock_;
-  Descriptors lost_;     // Of the DEX files verified next, the classes that cannot be loaded.
+  Descriptors lost_;     // Of the DEX files asked about so far and of what they name, the app's classes that cannot be loaded.
   std::vector<File> files_;
   std::unordered_map<const DexFile*, File*> by_dex_file_;
   std::atomic<uint32_t> taken_;

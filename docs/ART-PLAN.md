@@ -826,7 +826,9 @@ and what makes it verify a DEX file whole). Megler gives it where the app's stam
 same rules of the verifier's (`gMeglerVerifierRules`, a hash of its sources) and has the sum written there: `...; verifier
 <rules> <base> <splits>`. Google Play services', which are compiled twice, are kept beside their shared code
 (`<shared>/aot/verified-<rules>-<dex>.vdex`). The log says "what the verifier found of the app's classes at its last compile is
-taken where it still holds" and "Verified by the earlier compile: N of M classes".
+taken where it still holds" and "Verified by the earlier compile: N of M classes". On a phone of less than 2.5 GB the DEX files
+are verified one by one, and a class of a later one that this one names is asked for with this one's own: where it cannot be
+loaded any more, what names it is verified again as well.
 
 An APK that holds its DEX files compressed has them in the vdex, quickened, and there the verifier says one thing more: which
 casts of a method cannot fail, for those are taken out. dex2oat leaves a file for the next compile then (`....checks` beside the
@@ -882,7 +884,8 @@ the app in front, and the Library and an app's page say how far it is (`gMeglerD
 An app opened during its compile starts at once and runs by the JIT; its compile is left and done later, and not counted as
 one cut off.
 
-*To compare a change:* the same oat file by SHA-256 for these apps, and the same vdex but for the verifier's notes in it: the
+*To compare a change:* the DEX files all together and one by one (`--megler-dex-files-together` or not), over the same framework
+and over ones changed at random: the same oat file by SHA-256 for these apps, and the same vdex but for the verifier's notes in it: the
 strings that are in no DEX file have their numbers by which thread came first, and a whole compile may note an assignment or two
 more than one that took the last one's verification, where a class of the framework has an interface now that it had not (Icon is
 Parcelable since 0.1.0.968: two branches that give one or the other meet in a Parcelable now, and met in an Object before). What
