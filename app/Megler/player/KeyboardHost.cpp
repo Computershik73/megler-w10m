@@ -2,6 +2,7 @@
 
 #include "player/KeyboardHost.h"
 
+#include "shell/Clipboard.h"
 #include "shell/ShellLog.h"
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <future>
@@ -51,19 +52,9 @@ void KeyboardHost::writeClipboard(void* user, const uint16_t* text, int length) 
                 Clipboard::Clear();
                 return;
             }
-            DataPackage data;
-            data.SetText(value);
-            Clipboard::SetContent(data);
+            clipboard::put(value);
         } catch (const winrt::hresult_error&) {
             shellLog::write("clipboard: Windows refused the write");
-            return;
-        }
-        // SetContent alone leaves the text in this process's DataPackage: once Megler closes (Back out of the app on a
-        // phone, or the window closed) Windows' clipboard is empty again. Flush hands the text to Windows itself.
-        try {
-            Clipboard::Flush();
-        } catch (const winrt::hresult_error&) {
-            shellLog::write("clipboard: Windows kept the text only while Megler runs (Flush refused)");
         }
     });
 }

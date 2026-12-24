@@ -13,6 +13,7 @@
 #include "player/Session.h"
 #include "shell/AppPackage.h"
 #include "shell/Arm64Runtime.h"
+#include "shell/Clipboard.h"
 #include "shell/Files.h"
 #include "shell/PickedFile.h"
 #include "shell/Platform.h"
@@ -27,7 +28,6 @@
 #include "ui/SeparateApps.h"
 
 #include <atomic>
-#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Storage.Pickers.h>
 
@@ -650,12 +650,9 @@ private:
     }
 
     void copyTrustCommand() {
-        using namespace winrt::Windows::ApplicationModel::DataTransfer;
         const std::string command = appPackage::trustCommand();
         try {
-            DataPackage data;
-            data.SetText(hs(command));
-            Clipboard::SetContent(data);
+            clipboard::put(widen(command));
             opened_ = t("app.trust.copied", {{"command", command}});
         } catch (const hresult_error& e) {
             shellLog::write("ui: the command could not be copied: " + narrow(e.message()));

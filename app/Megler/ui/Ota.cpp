@@ -3,6 +3,7 @@
 #include "ui/Ota.h"
 
 #include "shell/AppPackage.h"
+#include "shell/Clipboard.h"
 #include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/HttpRange.h"
@@ -15,7 +16,6 @@
 #include "shell/Text.h"
 #include "ui/AppShell.h"
 
-#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Security.Cryptography.Core.h>
 #include <winrt/Windows.Security.Cryptography.h>
@@ -832,10 +832,7 @@ void showBrowser(AppShell& shell, std::string did = {}) {
             }
         } else {
             try {
-                using namespace winrt::Windows::ApplicationModel::DataTransfer;
-                DataPackage data;
-                data.SetText(hs(f.url));
-                Clipboard::SetContent(data);
+                clipboard::put(widen(f.url));
                 did = [] { return t("ota.browser.copied"); };
             } catch (hresult_error const& e) {
                 const std::string why = format("0x%08x %s", unsigned(e.code()), said(e).c_str());
