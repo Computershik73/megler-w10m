@@ -27,7 +27,12 @@ WB="$2"
 # (wsl.exe's own shell may have made "~/..." the home's path already)
 case "$WB" in "~"*) WB="$HOME${WB#\~}" ;; esac
 ART="${3:-}"
-for a in ipchost ipcclient; do cp -u "$R/build/guest/java/$a.apk" "$WB/" || exit 1; done
+# An app of the build brought in: whole, and only where another is there (runs side by side bring the same ones, and one may be running).
+bring() {
+  local from="$R/build/guest/java/$1.apk" to="$WB/$1.apk"
+  cmp -s "$from" "$to" || { cp "$from" "$to.$$" && mv "$to.$$" "$to"; }
+}
+for a in ipchost ipcclient; do bring $a || exit 1; done
 if [ "$ART" = art ]; then
   mkdir -p "$WB/android-root/lib-art" "$WB/android-root/framework/art"
   cp -u "$R/build/android9/lib-art/"*.so "$WB/android-root/lib-art/"
