@@ -70,10 +70,24 @@ public class ImageView extends View {
     }
     public void setImageURI(Uri uri) {
         mResource = 0; mUri = uri;
-        Drawable d = null;
-        if (uri != null) { try (java.io.InputStream in = getContext().getContentResolver().openInputStream(uri)) { d = Drawable.createFromStream(in, null); } catch (Exception e) { android.util.Log.w("ImageView", "Unable to open content: " + uri, e); } }
-        updateDrawable(d);
+        updateDrawable(uri == null ? null : drawableOf(uri));
         requestLayout(); invalidate();
+    }
+    /* As Android's: a resource's drawable whatever it is made of, a file by its bare path, and what a provider or a file gives, its pixels as they are. */
+    private Drawable drawableOf(Uri uri) {
+        String scheme = uri.getScheme();
+        android.content.ContentResolver cr = getContext().getContentResolver();
+        try {
+            if ("android.resource".equals(scheme)) {
+                android.content.ContentResolver.OpenResourceIdResult r = cr.getResourceId(uri);
+                return r.r.getDrawable(r.id, getContext().getTheme());
+            }
+            if (!"content".equals(scheme) && !"file".equals(scheme)) return Drawable.createFromPath(uri.toString());
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(cr, uri, getResources()));
+        } catch (Exception e) {
+            android.util.Log.w("ImageView", "Unable to open content: " + uri, e);
+            return null;
+        }
     }
     public void setImageDrawable(Drawable d) {
         if (mDrawable != d) {

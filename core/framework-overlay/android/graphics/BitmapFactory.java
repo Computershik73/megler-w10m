@@ -8,6 +8,8 @@
 // comes back is another one: no avatar, photo or preview of theirs was ever shown (Facebook's log: "onProducerFinishWithFailure
 // ... stage: DecodeProducer ... java.lang.IllegalStateException"). And a JPEG asked for as RGB_565 is RGB_565, as on Android.
 // (mime, configOf and reusable are BitmapRegionDecoder's too.)
+// And in what a picture says beside its pixels: a compiled nine-patch's parts, padding and insets go with the bitmap (NinePatch.Parts), scaled as
+// the picture is; the padding asked for is given; a bitmap has the density its options say; decodeResourceStream scales by the value's density.
 package android.graphics;
 
 import java.io.InputStream;
@@ -53,7 +55,11 @@ public class BitmapFactory {
         }
         return b;
     }
-    public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options o) {
+    public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options o) { return decode(data, offset, length, null, o); }
+    /** Megler: decodeStream of a file's bytes, which its reader has (megler.ResInflate's pictures). */
+    public static Bitmap meglerDecode(byte[] data, Rect outPadding, Options o) { return decode(data, 0, data.length, outPadding, o); }
+    /* outPadding: a nine-patch's padding, four times -1 for any other picture; left as it is where there is no bitmap (Android's). */
+    private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding, Options o) {
         if (data == null) return null;
         int[] wh = new int[2];
         int sample = o != null && o.inSampleSize > 1 ? Integer.highestOneBit(o.inSampleSize) : 1;
@@ -74,17 +80,24 @@ public class BitmapFactory {
         Bitmap.Config config = configOf(o, mime);
         Bitmap b = new Bitmap(n, wh[0], wh[1], config, reuse != null || (o != null && o.inMutable));
         if (config == Bitmap.Config.RGB_565) b.setHasAlpha(false);
+        NinePatch.Parts nine = NinePatch.Parts.of(data, offset, length);
+        float scale = 1;
         if (o != null) {
             o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = config;
-            // density scaling, as resources ask for it
-            if (o.inScaled && o.inDensity > 0 && o.inTargetDensity > 0 && o.inDensity != o.inTargetDensity) {
-                float s = o.inTargetDensity / (float) o.inDensity;
-                Bitmap sc = Bitmap.createScaledBitmap(b, Math.max(1, (int) (wh[0] * s + 0.5f)), Math.max(1, (int) (wh[1] * s + 0.5f)), true);
-                if (sc != b) { b.recycle(); b = sc; }
-                b.setDensity(o.inTargetDensity);
+            // density scaling, as resources ask for it (a picture made for the screen's own density stays as it is)
+            if (o.inScaled && o.inDensity > 0 && o.inTargetDensity > 0 && o.inDensity != o.inTargetDensity && o.inDensity != o.inScreenDensity) {
+                scale = o.inTargetDensity / (float) o.inDensity;
+                Bitmap sc = Bitmap.createScaledBitmap(b, Math.max(1, (int) (wh[0] * scale + 0.5f)), Math.max(1, (int) (wh[1] * scale + 0.5f)), true);
+                if (sc != b) { sc.setHasAlpha(b.hasAlpha()); b.recycle(); b = sc; }
                 o.outWidth = b.getWidth(); o.outHeight = b.getHeight();
+                if (nine != null) nine.scale(b.getWidth() / (float) wh[0], b.getHeight() / (float) wh[1], b.getWidth(), b.getHeight());
+            }
+            if (o.inDensity != 0) {   /* (a nine-patch not scaled for it is said to be of the target's density all the same: Android's word) */
+                boolean other = o.inTargetDensity != 0 && o.inTargetDensity != o.inDensity && o.inDensity != o.inScreenDensity;
+                b.setDensity(other && (o.inScaled || (nine != null && nine.isPatch())) ? o.inTargetDensity : o.inDensity);
             }
         }
+        NinePatch.Parts.give(nine, b, scale, outPadding);
         if (reuse != null) {
             // Into the bitmap given, which has to hold the picture in what it was made with, as on Android.
             if ((long) b.getByteCount() > reuse.getAllocationByteCount()) {
@@ -110,7 +123,7 @@ public class BitmapFactory {
                 if (n == d.length) d = java.util.Arrays.copyOf(d, d.length > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE - 8 : d.length * 2);
                 if ((r = in.read(d, n, d.length - n)) <= 0) break;
             }
-            return decodeByteArray(d, 0, n, o);
+            return decode(d, 0, n, pad, o);
         } catch (java.io.IOException e) { return null; }
     }
     public static Bitmap decodeStream(InputStream in) { return decodeStream(in, null, null); }
@@ -125,13 +138,21 @@ public class BitmapFactory {
     }
     public static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd) { return decodeFileDescriptor(fd, null, null); }
     public static Bitmap decodeResource(android.content.res.Resources res, int id, Options o) {
-        try (InputStream in = res.openRawResource(id)) {
-            if (o == null) o = new Options();
-            if (o.inDensity == 0) o.inDensity = res.meglerDrawableDensity(id);
-            if (o.inTargetDensity == 0) o.inTargetDensity = res.getDisplayMetrics().densityDpi;
-            return decodeStream(in, null, o);
-        } catch (Exception e) { return null; }
+        android.util.TypedValue v = new android.util.TypedValue();
+        Bitmap b = null;
+        try (InputStream in = res.openRawResource(id, v)) { b = decodeResourceStream(res, v, in, null, o); } catch (Exception e) { /* no bitmap */ }
+        if (b == null && o != null && o.inBitmap != null) throw new IllegalArgumentException("Problem decoding into existing bitmap");
+        return b;
     }
     public static Bitmap decodeResource(android.content.res.Resources res, int id) { return decodeResource(res, id, null); }
-    public static Bitmap decodeResourceStream(android.content.res.Resources res, android.util.TypedValue v, InputStream in, Rect pad, Options o) { return decodeStream(in, pad, o); }
+    /* A picture out of resources read by the app itself: made for the density the value says (none said: the default's), shown at the resources'. */
+    public static Bitmap decodeResourceStream(android.content.res.Resources res, android.util.TypedValue v, InputStream in, Rect pad, Options o) {
+        if (o == null) o = new Options();
+        if (o.inDensity == 0 && v != null) {
+            if (v.density == android.util.TypedValue.DENSITY_DEFAULT) o.inDensity = android.util.DisplayMetrics.DENSITY_DEFAULT;
+            else if (v.density != android.util.TypedValue.DENSITY_NONE) o.inDensity = v.density;
+        }
+        if (o.inTargetDensity == 0 && res != null) o.inTargetDensity = res.getDisplayMetrics().densityDpi;
+        return decodeStream(in, pad, o);
+    }
 }

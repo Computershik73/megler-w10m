@@ -4,6 +4,7 @@
 // And in copying its pixels, where they take four bytes each, as they are into a buffer of the Java heap and out of one, as
 // into a direct one: there they went one by one through colours not premultiplied, each time cut to a whole number, so that a
 // picture copied out and in again was darker wherever it is half clear, and a large one took its time.
+// And in keeping the nine-patch a decoded picture is (getNinePatchChunk, getNinePatchInsets) and in the sizes at a density.
 // Everything else is the original's.
 package android.graphics;
 
@@ -40,6 +41,9 @@ public final class Bitmap implements android.os.Parcelable {
     private boolean mMutable, mRecycled, mHasAlpha = true, mPremultiplied = true;
     private int mDensity = android.util.DisplayMetrics.DENSITY_DEVICE_STABLE;
     private int mGeneration;
+    /* A compiled nine-patch's chunk, as it lies in memory, and what the picture says of its edges (NinePatch.Parts): a decoded picture's own. */
+    private byte[] mNinePatchChunk;
+    private NinePatch.InsetStruct mNinePatchInsets;
     /* The bytes the bitmap was made with, in its config's form: what reconfigure and a decode into it (inBitmap) may use. */
     private long mAllocation;
 
@@ -134,10 +138,11 @@ public final class Bitmap implements android.os.Parcelable {
     public final void setPremultiplied(boolean b) { mPremultiplied = b; }
     public int getDensity() { return mDensity; }
     public void setDensity(int d) { mDensity = d; }
-    public int getScaledWidth(int density) { return mDensity == 0 || density == 0 ? mWidth : (mWidth * density + mDensity / 2) / mDensity; }
-    public int getScaledHeight(int density) { return mDensity == 0 || density == 0 ? mHeight : (mHeight * density + mDensity / 2) / mDensity; }
-    public int getScaledWidth(Canvas c) { return mWidth; }
-    public int getScaledHeight(Canvas c) { return mHeight; }
+    public static int scaleFromDensity(int size, int from, int to) { return from == 0 || to == 0 || from == to ? size : (size * to + (from >> 1)) / from; }
+    public int getScaledWidth(int density) { return scaleFromDensity(mWidth, mDensity, density); }
+    public int getScaledHeight(int density) { return scaleFromDensity(mHeight, mDensity, density); }
+    public int getScaledWidth(Canvas c) { return getScaledWidth(c.getDensity()); }
+    public int getScaledHeight(Canvas c) { return getScaledHeight(c.getDensity()); }
     public int getScaledWidth(android.util.DisplayMetrics m) { return getScaledWidth(m.densityDpi); }
     public int getScaledHeight(android.util.DisplayMetrics m) { return getScaledHeight(m.densityDpi); }
     /** Bytes a pixel in the config's form. */
@@ -193,6 +198,7 @@ public final class Bitmap implements android.os.Parcelable {
         meglerReplace(n, from.mWidth, from.mHeight, from.mConfig);
         mHasAlpha = from.mHasAlpha;
         mDensity = from.mDensity;
+        meglerNinePatch(from.mNinePatchChunk, from.mNinePatchInsets);
     }
     public void setConfig(Config c) { reconfigure(mWidth, mHeight, c); }
     public void setWidth(int w) { reconfigure(w, mHeight, mConfig); }
@@ -336,7 +342,15 @@ public final class Bitmap implements android.os.Parcelable {
         if (d == null) return false;
         try { out.write(d); return true; } catch (java.io.IOException e) { return false; }
     }
-    public byte[] getNinePatchChunk() { return null; }
+    /*
+     * The nine-patch a decoded picture is (BitmapFactory), as Android's: apps make a NinePatchDrawable of a downloaded or an own picture with it, and
+     * Chrome gives its native code the parts of its toolbar's and shadows' pictures by it. It was null for every picture.
+     */
+    public byte[] getNinePatchChunk() { return mNinePatchChunk; }
+    public void setNinePatchChunk(byte[] chunk) { mNinePatchChunk = chunk; }
+    public NinePatch.InsetStruct getNinePatchInsets() { return mNinePatchInsets; }
+    public void getOpticalInsets(Rect out) { if (mNinePatchInsets == null) out.setEmpty(); else out.set(mNinePatchInsets.opticalRect); }
+    void meglerNinePatch(byte[] chunk, NinePatch.InsetStruct insets) { mNinePatchChunk = chunk; mNinePatchInsets = insets; }
     public Bitmap asShared() { return this; }
     public int describeContents() { return 0; }
     /*
@@ -367,15 +381,12 @@ public final class Bitmap implements android.os.Parcelable {
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     public static void dumpAll(android.util.proto.ProtoOutputStream p0, java.lang.String p1) {}
     public static void dumpAll(java.lang.String p0) {}
-    public static int scaleFromDensity(int p0, int p1, int p2) { return 0; }
     public static void setDefaultDensity(int p0) {}
     public android.graphics.Bitmap createAshmemBitmap() { return this; }
     public android.graphics.Color getColor(int p0, int p1) { return null; }
     public android.graphics.Gainmap getGainmap() { return (android.graphics.Gainmap) megler.Fill.get(meglerFill, "Gainmap"); }
     public android.hardware.HardwareBuffer getHardwareBuffer() { return null; }
     public long getNativeInstance() { return 0L; }
-    public android.graphics.NinePatch.InsetStruct getNinePatchInsets() { return null; }
-    public void getOpticalInsets(android.graphics.Rect p0) {}
     public android.os.SharedMemory getSharedMemory() { return null; }
     public boolean hasGainmap() { return false; }
     public void setColorSpace(android.graphics.ColorSpace p0) {}

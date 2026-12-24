@@ -12056,7 +12056,7 @@ public class Main extends Activity {
             c.putInt(1).putInt(2).putInt(3).putInt(4).putInt(0);
             c.putInt(3).putInt(6).putInt(3).putInt(6);
             for (int i = 0; i < 9; i++) c.putInt(1);
-            android.graphics.drawable.NinePatchDrawable nine = new android.graphics.drawable.NinePatchDrawable(getResources(), new android.graphics.NinePatch(b, c.array(), null));
+            android.graphics.drawable.NinePatchDrawable nine = new android.graphics.drawable.NinePatchDrawable(getResources(), b, c.array(), new android.graphics.Rect(1, 3, 2, 4), null);
             android.graphics.drawable.Drawable nc = nine.getConstantState() != null ? nine.getConstantState().newDrawable(getResources()) : null;
             android.graphics.Rect pad = new android.graphics.Rect(), padCopy = new android.graphics.Rect();
             boolean patched = false;
@@ -18761,6 +18761,7 @@ public class Main extends Activity {
         step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
+        step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
     }
 
     /*

@@ -6,7 +6,7 @@
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
 // original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
 // (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion; and in
-// drawTextOnPath (TextOnPath), which drew the text straight. Everything else is the original's.
+// drawTextOnPath (TextOnPath), which drew the text straight; and in drawPatch, which draws. Everything else is the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -341,6 +341,8 @@ public class Canvas {
     }
     public void drawBitmap(int[] colors, int offset, int stride, int x, int y, int w, int h, boolean alpha, Paint p) { drawBitmap(colors, offset, stride, (float) x, (float) y, w, h, alpha, p); }
     public void drawBitmapMesh(Bitmap b, int mw, int mh, float[] verts, int vo, int[] colors, int co, Paint p) { drawBitmap(b, 0, 0, p); }
+    public void drawPatch(NinePatch patch, Rect dst, Paint p) { patch.meglerDraw(this, dst.left, dst.top, dst.right, dst.bottom, p); }
+    public void drawPatch(NinePatch patch, RectF dst, Paint p) { patch.meglerDraw(this, dst.left, dst.top, dst.right, dst.bottom, p); }
     public void drawPicture(Picture pic) { if (pic != null) pic.draw(this); }
     public void drawPicture(Picture pic, RectF dst) { save(); translate(dst.left, dst.top); if (pic.getWidth() > 0 && pic.getHeight() > 0) scale(dst.width() / pic.getWidth(), dst.height() / pic.getHeight()); drawPicture(pic); restore(); }
     public void drawPicture(Picture pic, Rect dst) { drawPicture(pic, new RectF(dst)); }
@@ -406,8 +408,6 @@ public class Canvas {
             android.util.Log.w("Canvas", "a android.graphics.Mesh is not drawn here (its AGSL program is not run): what it covers is left out (said once)");
         }
     }
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {}
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {}
     public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {}
     public long getNativeCanvasWrapper() { return 0L; }
     public boolean isHighContrastTextEnabled() { return false; }

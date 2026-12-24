@@ -135,10 +135,46 @@ public abstract class Drawable {
     public void inflate(Resources r, org.xmlpull.v1.XmlPullParser p, android.util.AttributeSet a, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {}
 
     public static int resolveOpacity(int a, int b) { if (a == b) return a; if (a == PixelFormat.UNKNOWN || b == PixelFormat.UNKNOWN) return PixelFormat.UNKNOWN; if (a == PixelFormat.TRANSLUCENT || b == PixelFormat.TRANSLUCENT) return PixelFormat.TRANSLUCENT; if (a == PixelFormat.TRANSPARENT || b == PixelFormat.TRANSPARENT) return PixelFormat.TRANSPARENT; return PixelFormat.OPAQUE; }
-    public static Drawable createFromStream(java.io.InputStream in, String src) { Bitmap b = BitmapFactory.decodeStream(in); return b == null ? null : new BitmapDrawable(null, b); }
-    public static Drawable createFromPath(String path) { Bitmap b = BitmapFactory.decodeFile(path); return b == null ? null : new BitmapDrawable(null, b); }
-    public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src) { return createFromStream(in, src); }
-    public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src, BitmapFactory.Options o) { return createFromStream(in, src); }
+    /*
+     * A picture read by the app itself, as Android's: a nine-patch where the picture is one, scaled from the density its value says. Without resources
+     * there is no density to show it at but the default's: it is as large as its pixels at 160 dots an inch.
+     */
+    public static Drawable createFromStream(java.io.InputStream in, String src) { return createFromResourceStream(null, null, in, src); }
+    public static Drawable createFromPath(String path) {
+        if (path == null) return null;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(path)) { return createFromStream(in, path); } catch (java.io.IOException e) { return null; }
+    }
+    public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src) { return createFromResourceStream(res, v, in, src, null); }
+    public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src, BitmapFactory.Options o) {
+        if (in == null) return null;
+        if (o == null) o = new BitmapFactory.Options();
+        o.inScreenDensity = resolveDensity(res, 0);
+        Rect pad = new Rect();
+        Bitmap b = BitmapFactory.decodeResourceStream(res, v, in, pad, o);
+        return b == null ? null : meglerOf(res, b, pad, src);
+    }
+    /** Megler: a decoded picture as a drawable: a nine-patch where it is one (padding: BitmapFactory's outPadding), otherwise a bitmap's. */
+    public static Drawable meglerOf(Resources res, Bitmap b, Rect padding, String src) {
+        byte[] chunk = b.getNinePatchChunk();
+        if (!NinePatch.isNinePatchChunk(chunk)) return new BitmapDrawable(res, b);
+        Rect insets = new Rect();
+        b.getOpticalInsets(insets);
+        return new NinePatchDrawable(res, b, chunk, padding, insets, src);
+    }
+    /* The density something is shown at: the resources', or the one given, or the default. */
+    static int resolveDensity(Resources r, int density) {
+        if (r != null) density = r.getDisplayMetrics().densityDpi;
+        return density == 0 ? android.util.DisplayMetrics.DENSITY_DEFAULT : density;
+    }
+    static float scaleFromDensity(float size, int from, int to) { return size * to / from; }
+    /* (A size -- `size` -- is rounded, and never to nothing; an offset is cut.) */
+    static int scaleFromDensity(int pixels, int from, int to, boolean size) {
+        if (pixels == 0 || from == to) return pixels;
+        float v = pixels * to / (float) from;
+        if (!size) return (int) v;
+        int r = Math.round(v);
+        return r != 0 ? r : pixels > 0 ? 1 : -1;
+    }
     public static Drawable createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return createFromXml(r, p, null); }
     public static Drawable createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return r.meglerInflateDrawable(p, t); }
     /*

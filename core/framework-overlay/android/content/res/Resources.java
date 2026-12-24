@@ -930,8 +930,6 @@ public class Resources {
         try { java.lang.reflect.Field f = java.io.FileDescriptor.class.getDeclaredField("descriptor"); f.setAccessible(true); f.setInt(fd, (int) (fdoff >>> 40)); } catch (Exception e) {}
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
-    /** The density a drawable resource's image was made for. */
-    public int meglerDrawableDensity(int id) { TypedValue v = new TypedValue(); return meglerValue(id, v, true) ? (v.density == 0 ? 160 : v.density == 0xffff ? mResourcesImpl.mMetrics.densityDpi : v.density) : 160; }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);

@@ -112,60 +112,18 @@ public final class ResInflate {
     }
 
     // =============================================================== images
-    /** A PNG, JPEG or WebP resource: a BitmapDrawable, or a NinePatchDrawable when the PNG has a compiled nine-patch chunk. */
+    /**
+     * A PNG, JPEG or WebP resource: a BitmapDrawable, or a NinePatchDrawable when the PNG has a compiled nine-patch chunk, whatever the file is called (an app's
+     * packer may have given it another name than .9.png). It is scaled to the screen's density as it is read, a nine-patch's parts with it.
+     */
     public static Drawable image(Resources r, byte[] data, String path, int density) {
         BitmapFactory.Options o = new BitmapFactory.Options();
-        o.inDensity = density == 0 ? 160 : density == 0xffff ? r.getDisplayMetrics().densityDpi : density;
         o.inTargetDensity = r.getDisplayMetrics().densityDpi;
-        o.inScaled = density != 0xffff;
-        byte[] chunk = path.endsWith(".9.png") ? ninePatchChunk(data) : null;
-        if (chunk != null) o.inScaled = false;
-        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        o.inDensity = density == 0 ? 160 : density == 0xffff ? o.inTargetDensity : density;
+        Rect pad = new Rect();
+        Bitmap b = BitmapFactory.meglerDecode(data, pad, o);
         if (b == null) throw new Resources.NotFoundException("cannot decode " + path);
-        b.setDensity(chunk != null ? o.inDensity : o.inTargetDensity);
-        if (chunk != null) {
-            Rect pad = new Rect();
-            NinePatchDrawable np = new NinePatchDrawable(r, scaleNine(b, o.inDensity, o.inTargetDensity), scaleChunk(chunk, o.inDensity, o.inTargetDensity, pad), pad, path);
-            return np;
-        }
-        return new BitmapDrawable(r, b);
-    }
-    /** aapt's compiled nine-patch: the npTc chunk of the PNG (big-endian), turned into the in-memory layout NinePatch reads (native order). */
-    static byte[] ninePatchChunk(byte[] png) {
-        int off = 8;
-        while (off + 8 <= png.length) {
-            int len = ((png[off] & 255) << 24) | ((png[off + 1] & 255) << 16) | ((png[off + 2] & 255) << 8) | (png[off + 3] & 255);
-            String type = new String(png, off + 4, 4, java.nio.charset.StandardCharsets.US_ASCII);
-            if ("npTc".equals(type) && off + 8 + len <= png.length) {
-                java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(png, off + 8, len).order(java.nio.ByteOrder.BIG_ENDIAN);
-                java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(len).order(java.nio.ByteOrder.nativeOrder());
-                byte w = in.get(); byte nx = in.get(); byte ny = in.get(); byte nc = in.get();
-                out.put((byte) 1).put(nx).put(ny).put(nc);
-                out.putInt(in.getInt()); out.putInt(in.getInt());
-                for (int i = 0; i < 4; i++) out.putInt(in.getInt());     // padding left right top bottom
-                out.putInt(in.getInt());                                  // colors offset
-                while (in.remaining() >= 4 && out.remaining() >= 4) out.putInt(in.getInt());
-                return out.array();
-            }
-            if ("IEND".equals(type)) break;
-            off += 12 + len;
-        }
-        return null;
-    }
-    private static Bitmap scaleNine(Bitmap b, int from, int to) {
-        if (from == to || from <= 0) return b;
-        float s = to / (float) from;
-        return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * s)), Math.max(1, Math.round(b.getHeight() * s)), true);
-    }
-    private static byte[] scaleChunk(byte[] c, int from, int to, Rect padOut) {
-        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(c).order(java.nio.ByteOrder.nativeOrder());
-        float s = from == to || from <= 0 ? 1 : to / (float) from;
-        int nx = b.get(1) & 255, ny = b.get(2) & 255;
-        int[] pad = new int[4];
-        for (int i = 0; i < 4; i++) { pad[i] = Math.round(b.getInt(12 + 4 * i) * s); b.putInt(12 + 4 * i, pad[i]); }
-        padOut.set(pad[0], pad[2], pad[1], pad[3]);
-        for (int i = 0; i < nx + ny; i++) { int o = 32 + 4 * i; if (o + 4 <= c.length) b.putInt(o, Math.round(b.getInt(o) * s)); }
-        return c;
+        return Drawable.meglerOf(r, b, pad, path);
     }
 
     // =============================================================== drawables
