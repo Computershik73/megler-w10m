@@ -332,7 +332,7 @@ public final class Ipc {
                 java.lang.ref.WeakReference<android.app.PendingIntent> had = pendings.get(sender);
                 android.app.PendingIntent p = had == null ? null : had.get();
                 if (p != null) return p;
-                p = android.app.PendingIntent.meglerRemote(creator, kind, request, flags, Flat.intent(intent, ContextImpl.app().getClassLoader()), sender);
+                p = android.app.PendingIntent.meglerRemote(creator, kind, request, flags, Flat.intent(intent, reader(own)), sender);
                 pendings.put(sender, new java.lang.ref.WeakReference<>(p));
                 return p;
             }
@@ -445,7 +445,7 @@ public final class Ipc {
                     byte[] m = Native.ipcReceive(ch, slot);
                     if (m == null || m.length == 0) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
                     if (m[0] == REPLY || m[0] == ACK) {
-                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, Thread.currentThread().getContextClassLoader(), as);
+                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, as ? null : Thread.currentThread().getContextClassLoader(), as);
                         return m;
                     }
                     served(slot, m);
@@ -583,15 +583,17 @@ public final class Ipc {
             byte[] bytes = java.util.Arrays.copyOfRange(m, at + 4, at + 4 + n);
             int tn = int32(m, at + 4 + n);
             // (A class of the framework's own, as this side's root is, says nothing of the app's.)
-            if (l == null || Fields.boot(l)) l = appLoader();
+            if (l == null || Fields.boot(l)) l = reader(own);
             IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made = new IdentityHashMap<>();
             Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, own ? theirs : app, made);
             p.meglerRestore(bytes, table, made.isEmpty() ? null : made);
         }
     }
 
-    /* The app's classes, for what a call brings. (A channel is taken up before the app's class loader is made: waited for.) */
-    private static ClassLoader appLoader() {
+    /* The classes for what a call or its answer brings: the app's -- a channel is taken up before the app's class loader is
+       made: waited for -- or, where it is Google Play services' own code's in an app's process (Speaker), theirs. */
+    private static ClassLoader reader(boolean own) {
+        if (own && !GooglePackages.GMS.equals(Native.packageName())) return Flat.THEIRS;
         AppRunner.awaitClassLoader(30000);
         return ContextImpl.app().getClassLoader();
     }
@@ -1273,10 +1275,10 @@ public final class Ipc {
                 android.database.MatrixCursor m = new android.database.MatrixCursor(columns, rows);
                 for (int k = 0; k < rows; k++) {
                     Object[] row = new Object[columns.length];
-                    for (int j = 0; j < columns.length; j++) row[j] = r.readValue(appLoader());
+                    for (int j = 0; j < columns.length; j++) row[j] = r.readValue(own ? null : reader(false));
                     m.addRow(row);
                 }
-                Bundle extras = r.readBundle(appLoader());
+                Bundle extras = r.readBundle(own ? null : reader(false));
                 if (extras != null) m.setExtras(extras);
                 return m;
             } finally { r.recycle(); }
@@ -1309,7 +1311,7 @@ public final class Ipc {
         @Override public Bundle call(String method, String arg, Bundle extras) {
             Parcel r = ask(P_CALL, null, method, arg, extras);
             if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.call(method, arg, extras); }
-            try { return r.readBundle(appLoader()); } finally { r.recycle(); }
+            try { return r.readBundle(own ? null : reader(false)); } finally { r.recycle(); }
         }
         @Override public Bundle call(String authority, String method, String arg, Bundle extras) { return call(method, arg, extras); }
     }

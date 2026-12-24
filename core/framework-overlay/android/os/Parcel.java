@@ -618,6 +618,7 @@ public final class Parcel {
     /** The object as the reader's creator makes it: itself when it is of the creator's class already. */
     private static Object adapt(Object o, Parcelable.Creator<?> c) {
         if (!(o instanceof Parcelable) || c == null) return o;
+        if (o instanceof megler.Flat.Unread) return ((megler.Flat.Unread) o).by(c);
         Class<?> want = c.newArray(0).getClass().getComponentType();
         if (want == null || want.isInstance(o)) return o;
         Parcel p = obtain();
@@ -629,6 +630,7 @@ public final class Parcel {
     }
     /** The object as the class loader's class of its name makes it, when that is another class than its own. */
     private static Object adapt(Object o, ClassLoader l) {
+        if (o instanceof megler.Flat.Unread) return ((megler.Flat.Unread) o).by(l);
         if (!(o instanceof Parcelable)) return adaptSerializable(o, l);
         if (l == null) return o;
         Class<?> have = o.getClass();

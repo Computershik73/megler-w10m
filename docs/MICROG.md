@@ -118,6 +118,11 @@ What there is now:
   its bindings and provider calls go to a root of their own, and every binder that comes back or goes there with such a call
   is theirs too (`Ipc.Connection.Speaker`). Their package's context an app makes for itself (`createPackageContext`, their
   client library's modules) is lent to it, and what is asked through that one is the app's, as on a phone;
+- an intent for one of their screens that their process made (a PendingIntent's, a sign-in's) holds objects of their classes,
+  which the app has not, or has others of the same short name. What is the platform's in it is read as it comes; what is theirs
+  stays as the bytes it came as (`megler.Flat.Unread`) until the screen starts, whose class loader makes it
+  (`megler.Processes.forLoader`): an intent that is never sent does not bring their classes into the app. An answer to their own
+  code there is read with their classes at once;
 - their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
   told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
   calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows

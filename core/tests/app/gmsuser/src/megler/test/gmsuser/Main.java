@@ -30,6 +30,8 @@ import java.util.concurrent.TimeUnit;
  *              run in this app: that they do.)
  *   permission the location, asked of the user here: their process knows it held as soon as the app does
  *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app
+ *   ticket     a screen of theirs by a PendingIntent their process made: the objects of their classes in its intent are there,
+ *              though this app has another class of the name
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -144,11 +146,25 @@ public class Main extends Activity {
         return null;
     }
 
-    private final CountDownLatch screenDone = new CountDownLatch(1), permissionDone = new CountDownLatch(1);
-    private volatile String screenSaid = "nothing";
+    private final CountDownLatch screenDone = new CountDownLatch(1), permissionDone = new CountDownLatch(1), ticketDone = new CountDownLatch(1);
+    private volatile String screenSaid = "nothing", ticketSaid = "nothing";
     @Override protected void onActivityResult(int request, int result, Intent data) {
         if (request == 5) { screenSaid = data == null ? "no result" : data.getStringExtra("said"); screenDone.countDown(); }
+        if (request == 6) { ticketSaid = data == null ? "no result" : data.getStringExtra("said"); ticketDone.countDown(); }
     }
+
+    private String ticket(IBinder b) throws Exception {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        b.transact(4, d, r, 0);
+        PendingIntent p = r.readParcelable(PendingIntent.class.getClassLoader());
+        d.recycle(); r.recycle();
+        startIntentSenderForResult(p.getIntentSender(), 6, null, 0, 0, 0);
+        if (!ticketDone.await(20, TimeUnit.SECONDS) || !"ok".equals(ticketSaid)) return "ticket: " + ticketSaid;
+        if (megler.test.same.Ticket.made != 0) return "ticket: " + megler.test.same.Ticket.made + " made by this app's class";
+        Log.i(TAG, "ticket: ok, their screen read its intent's objects");
+        return null;
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) { permissionDone.countDown(); }
 
     /* What they see of this app, and this app of them as they call it back; null where all of it is as it should be. */
@@ -217,6 +233,8 @@ public class Main extends Activity {
             startActivityForResult(new Intent().setClassName(GMS, "megler.test.gmsstand.Screen"), 5);
             if (!screenDone.await(20, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
             Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
+            String wrong = ticket(b);
+            if (wrong != null) { fail(wrong); return; }
 
             PendingIntent mine = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsuser.PENDING").setPackage(getPackageName()), 0);
             d = Parcel.obtain(); r = Parcel.obtain();

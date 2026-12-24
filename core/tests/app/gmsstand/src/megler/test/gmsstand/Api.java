@@ -13,6 +13,7 @@ import android.util.Log;
  *   1  the caller as this process sees it: its uid (Binder.getCallingUid), and this process's package and a number it chose
  *   2  a PendingIntent of the client's sent from here (the client hears its broadcast), and one of this process's given back
  *   3  all this process is told of its caller (Who), who is called back meanwhile
+ *   4  a PendingIntent of a screen of its own (SignIn), with objects of its own classes in the intent
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -24,6 +25,9 @@ public class Api extends Service {
                 reply.writeInt(Binder.getCallingUid());
                 reply.writeString(getPackageName());
                 reply.writeLong(TOKEN);
+                return true;
+            case 4:
+                reply.writeParcelable(PendingIntent.getActivity(Api.this, 4, SignIn.intent(Api.this), 0), 0);
                 return true;
             case 3:
                 try { reply.writeBundle(Who.of(Api.this, data.readStrongBinder())); } catch (android.os.RemoteException e) { throw new IllegalStateException(e); }

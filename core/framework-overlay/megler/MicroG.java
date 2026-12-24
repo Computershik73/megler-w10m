@@ -690,6 +690,11 @@ public final class MicroG {
         MicroG g = get();
         try { return g != null ? g.loader() : null; } catch (RuntimeException e) { return null; }
     }
+    /** Whether an intent is for one of their components in an app's process: a screen of theirs runs there. */
+    static boolean runsHere(Intent i) {
+        return !GooglePackages.GMS.equals(Native.packageName())
+            && GooglePackages.GMS.equals(i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage());
+    }
     /**
      * Whether `l` is GmsCore's class loader or one under it (a module of its own), GmsCore as read and loaded already: never
      * reads or loads it for this. megler.LocationService tells Google Play services' own location requests from the app's so;

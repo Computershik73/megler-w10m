@@ -81,6 +81,65 @@ public final class Flat {
         }
         Log.w(TAG, "parcel: a " + cls + " in marshalled bytes is this process's alone (" + why + "): read in another process or run, it is null");
     }
+    /*
+     * What an intent for a screen of Google Play services' holds, read from their process in an app's: the screen runs in the
+     * app (megler.MicroG.activity), and its classes make what is theirs in the intent. The app has none of them, or another
+     * under the same short name; and their class loader is made as the first of their screens starts, not for an intent that may
+     * never be sent (their classes take 119 MB of the app's addresses). So an object that is not of the platform's classes stays
+     * as it came, Unread, until the screen's class loader makes it (megler.Processes.forLoader, Parcel.readParcelable).
+     */
+    private static final ClassLoader LATER = new ClassLoader(Flat.class.getClassLoader()) { };
+    /**
+     * For what Google Play services' own code in an app's process is given (megler.Ipc.Speaker): the platform's classes, and
+     * theirs (MicroG.gmsLoader), whose loader is made only as one of them is met -- the account manager is answered so too,
+     * with plain values as a rule. A name for this class alone, no loader to look anything up with.
+     */
+    static final ClassLoader THEIRS = new ClassLoader(Flat.class.getClassLoader()) { };
+    private static Class<?> named(String cls, boolean init, ClassLoader l) throws ClassNotFoundException {
+        if (l != THEIRS) return Class.forName(cls, init, l);
+        Class<?> k = platforms(cls);
+        if (k != null) return k;
+        ClassLoader theirs = MicroG.gmsLoader();
+        if (theirs == null) throw new ClassNotFoundException(cls);
+        return Class.forName(cls, init, theirs);
+    }
+    public static final class Unread implements Parcelable {
+        private final String cls;       /* null: a Serializable, whose bytes these are */
+        private final byte[] bytes;
+        private final Object[] table;
+        private Unread(String cls, byte[] bytes, Object[] table) { this.cls = cls; this.bytes = bytes; this.table = table; }
+        /** The object, made by `l`'s class of its name; null where it has none, or it cannot be read. */
+        public Object by(ClassLoader l) {
+            if (l == null || l == LATER) return null;
+            Object o = cls == null ? serializable(bytes, l) : create(cls, bytes, table, l);
+            return o == DROPPED ? null : o;
+        }
+        /** The same by the class whose CREATOR that is. */
+        public Object by(Parcelable.Creator<?> c) {
+            if (cls == null) return null;
+            Parcel p = Parcel.obtain();
+            try {
+                p.meglerRestore(bytes, table);
+                return c.createFromParcel(p);
+            } finally {
+                p.recycle();
+            }
+        }
+        @Override public int describeContents() { return 0; }
+        @Override public void writeToParcel(Parcel out, int flags) { Parcels.write(out, this); }   // (itself, as what holds it is in a parcel of this process's)
+        public static final Creator<Unread> CREATOR = Parcels.kept(Unread.class);
+        @Override public String toString() { return "Unread{" + (cls == null ? "a Serializable" : cls) + "}"; }
+    }
+    /** The platform's class of that name, or null. (Its loader finds the app's classes too: what it finds is asked whose it is.) */
+    static Class<?> platforms(String cls) {
+        try {
+            Class<?> k = Class.forName(cls, false, Flat.class.getClassLoader());
+            return Fields.boot(k) ? k : null;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return null;
+        }
+    }
+
     /* Written: a value that cannot go to another process. */
     static final class NotFlat extends Exception {
         NotFlat(String why) { super(why, null, false, false); }
@@ -300,6 +359,8 @@ public final class Flat {
         i.setPackage(str(in));
         String component = str(in);
         if (component != null) i.setComponent(ComponentName.unflattenFromString(component));
+        // (Read by Google Play services' own code there, or by the account manager, which starts it, it is their classes' at once.)
+        if (live() != null && l != THEIRS && MicroG.runsHere(i)) l = LATER;
         i.setFlags(in.readInt());
         for (int n = count(in); n > 0; n--) i.addCategory(str(in));
         String identifier = str(in);
@@ -430,6 +491,15 @@ public final class Flat {
         // (text with spans goes as its characters)
         else if (v instanceof CharSequence) { out.writeByte(STRING); str(out, v.toString()); }
         else if (v instanceof Bundle) { out.writeByte(BUNDLE); writeBundle(out, (Bundle) v, depth + 1); }
+        else if (v instanceof Unread) {
+            Unread u = (Unread) v;
+            if (u.cls == null) { out.writeByte(SERIALIZABLE); out.writeInt(u.bytes.length); out.write(u.bytes); return; }
+            out.writeByte(PARCELABLE);
+            str(out, u.cls);
+            out.writeInt(u.bytes.length); out.write(u.bytes);
+            out.writeInt(u.table.length);
+            for (Object o : u.table) writeValue(out, o, depth + 1);
+        }
         else if (v instanceof PersistableBundle) { out.writeByte(PERSISTABLE); writeBundle(out, (PersistableBundle) v, depth + 1); }
         else if (v instanceof Intent) { out.writeByte(INTENT); writeIntent(out, (Intent) v, depth + 1); }
         else if (v instanceof ComponentName) { out.writeByte(COMPONENT); str(out, ((ComponentName) v).flattenToString()); }
@@ -746,25 +816,30 @@ public final class Flat {
         }
         case SERIALIZABLE: {
             byte[] b = bytes(in);
-            try (java.io.ObjectInputStream o = new java.io.ObjectInputStream(new ByteArrayInputStream(b)) {
-                @Override protected Class<?> resolveClass(java.io.ObjectStreamClass d) throws IOException, ClassNotFoundException {
-                    try { return Class.forName(d.getName(), false, l); } catch (ClassNotFoundException e) { return super.resolveClass(d); }
-                }
-            }) {
-                return o.readObject();
-            } catch (Exception | LinkageError e) {
-                Log.w(TAG, from() + ": a Serializable of it cannot be read here (" + e + ")");
-                return DROPPED;
-            }
+            return l == LATER ? new Unread(null, b, null) : serializable(b, l);
         }
         case PARCELABLE: {
             String cls = str(in);
             byte[] b = bytes(in);
             Object[] table = new Object[count(in)];
             for (int k = 0; k < table.length; k++) { Object x = readValue(in, l, depth + 1); table[k] = x == DROPPED ? null : x; }
-            return create(cls, b, table, l);
+            return l == LATER && platforms(cls) == null ? new Unread(cls, b, table) : create(cls, b, table, l);
         }
         default: throw new IOException("an unknown value, " + tag);
+        }
+    }
+
+    /* A Serializable of the reader's classes, or DROPPED. */
+    private static Object serializable(byte[] b, ClassLoader l) {
+        try (java.io.ObjectInputStream o = new java.io.ObjectInputStream(new ByteArrayInputStream(b)) {
+            @Override protected Class<?> resolveClass(java.io.ObjectStreamClass d) throws IOException, ClassNotFoundException {
+                try { return named(d.getName(), false, l); } catch (ClassNotFoundException e) { return super.resolveClass(d); }
+            }
+        }) {
+            return o.readObject();
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, from() + ": a Serializable of it cannot be read here (" + e + ")");
+            return DROPPED;
         }
     }
 
@@ -772,10 +847,11 @@ public final class Flat {
     private static Object create(String cls, byte[] bytes, Object[] table, ClassLoader l) {
         Parcel p = Parcel.obtain();
         try {
-            Object creator = Class.forName(cls, true, l).getField("CREATOR").get(null);
+            Class<?> k = named(cls, true, l);
+            Object creator = k.getField("CREATOR").get(null);
             if (!(creator instanceof Parcelable.Creator)) throw new IllegalStateException("it has no CREATOR");
             p.meglerRestore(bytes, table);
-            return creator instanceof Parcelable.ClassLoaderCreator ? ((Parcelable.ClassLoaderCreator<?>) creator).createFromParcel(p, l)
+            return creator instanceof Parcelable.ClassLoaderCreator ? ((Parcelable.ClassLoaderCreator<?>) creator).createFromParcel(p, l == THEIRS ? k.getClassLoader() : l)
                 : ((Parcelable.Creator<?>) creator).createFromParcel(p);
         } catch (Throwable t) {
             // (as on Android, where the receiver's unparcelling of a class it lacks fails)

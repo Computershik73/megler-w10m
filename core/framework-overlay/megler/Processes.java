@@ -840,6 +840,8 @@ public final class Processes {
     }
 
     private static Object adaptValue(Object v, ClassLoader l) {
+        // (what came from Google Play services' process for a screen of theirs: megler.Flat.Unread)
+        if (v instanceof Flat.Unread) { Object made = ((Flat.Unread) v).by(l); return made != null ? made : v; }
         if (v instanceof android.os.Bundle) return adapt((android.os.Bundle) v, l);
         if (v instanceof android.os.Parcelable) return foreign(v, l) ? adaptParcelable((android.os.Parcelable) v, l) : v;
         if (v instanceof android.os.Parcelable[]) {
@@ -890,6 +892,7 @@ public final class Processes {
         else if (v instanceof android.os.Parcelable) b.putParcelable(key, (android.os.Parcelable) v);
         else if (v instanceof android.os.Parcelable[]) b.putParcelableArray(key, (android.os.Parcelable[]) v);
         else if (v instanceof java.util.ArrayList) b.putParcelableArrayList(key, (java.util.ArrayList<android.os.Parcelable>) v);
+        else b.putObject(key, v);   // (a Serializable that was unread)
     }
 
     /** The context of a process's scope: the app's (or an activity's base, Scope.activityBase), but for the class loader, the
