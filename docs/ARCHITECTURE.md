@@ -1657,9 +1657,18 @@ Not told so: Chromium's code -- the WebView's (`libwebviewchromium.so`) and Chro
 `libmonochrome.so`) -- whose GPU code and ANGLE choose their ways and their driver bug workarounds by these strings and
 were made to work on what they say now (a Qualcomm driver's workarounds would be taken for ANGLE over Direct3D 11);
 which code called is told by where the call returns to, as for the extensions the WebView is not told at feature level
-9_3. Nor the core's own drawing and logs (the shell's Direct2D, the device probe's and `mesa-probe`'s `gles-renderer`
-lines, the `stand-in` the probe looks for), which ask the host's OpenGL directly. And an app with the flag
-`gpu-host-name` is told the host's strings, as before, said once in its log.
+9_3. Nor Flutter's engine (`libflutter.so`), whose Skia does the same: `GrGLUtil` reads out of `GL_RENDERER` that it is
+ANGLE and over which Direct3D, and `GrGLCaps` picks its ways by that -- or, told "Adreno (TM) 304" by "Qualcomm", those
+for Qualcomm's own OpenGL ES (vertices from the app's own memory at each draw, no `gl_FragCoord`, no buffer mapped, and
+none of what it does for ANGLE over Direct3D 11). On a Lumia 650 with 0.1.0.980 Lichess's buttons, cards and sheets had
+no backgrounds then, or their left half alone, and the text of one lay over another's; told ANGLE's name (the flag
+`gpu-host-name`) every one was there, and with an engine that knew the vendor but not the model they were missing still.
+Older Flutter apps draw with Skia everywhere, so it must have been wrong for them on such phones since the names came
+(2026-11-30), and it was for the newer ones since the profile that gives them Skia there (docs/JAVA.md, "A Flutter
+app"). Impeller asks the renderer's name only for a few (Mali, SwiftShader) and knows ANGLE by `GL_VERSION`, never
+changed: on the HP Elite x3 it draws the same either way. Nor the core's own drawing and logs (the shell's Direct2D,
+the device probe's and `mesa-probe`'s `gles-renderer` lines, the `stand-in` the probe looks for), which ask the host's
+OpenGL directly. And an app with the flag `gpu-host-name` is told the host's strings, as before, said once in its log.
 
 *Proven* under qemu and on the PC: the names from ANGLE's, Mesa's and Windows' (`test_gpu_names`); glGetString through a
 guest library's import, an app's told "Adreno (TM) 530" by "Qualcomm" with the host's version strings and one named as

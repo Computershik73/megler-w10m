@@ -1646,13 +1646,15 @@ static void test_gpu_names(void)
         say("  (no data folder for the flag gpu-host-name: not tried)");
     }
 
-    /* Whose code: everyone's but Chromium's. */
+    /* Whose code: everyone's but Chromium's and Flutter's engine's (whose Skia picks its driver's ways by ANGLE's own name). */
     CHECK(mg_gpu_told_to_library(NULL) && mg_gpu_told_to_library("libunity.so") && mg_gpu_told_to_library("libgame.so"));
     CHECK(mg_gpu_told_to_library("/data/app/com.gameloft.android.ANMP.GloftA9HM/lib/arm/libAsphalt9.so"));
     CHECK(mg_gpu_told_to_library("libchromaprint.so") && mg_gpu_told_to_library("libchrome_crashpad.so"));
     CHECK(!mg_gpu_told_to_library("libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("/system/app/webview/webview.apk!/lib/armeabi-v7a/libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("libchrome.so") && !mg_gpu_told_to_library("libmonochrome.so") && !mg_gpu_told_to_library("libmonochrome_64.so"));
+    CHECK(!mg_gpu_told_to_library("libflutter.so") && !mg_gpu_told_to_library("/data/app/org.lichess.mobileV2/base.apk!/lib/armeabi-v7a/libflutter.so"));
+    CHECK(mg_gpu_told_to_library("libflutter_soloud_plugin.so") && mg_gpu_told_to_library("libapp.so"));
     g_gpu_renderer = k_x3_angle;
     g_gpu_vendor = "Google Inc. (Qualcomm)";
 }

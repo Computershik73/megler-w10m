@@ -4371,13 +4371,20 @@ static const u8 *webview_extensions(const u8 *all)
 
 /*
  * Whether the code a guest's call came from (`pc`, its return address) is told of the graphics processor as Android names
- * it (mg_gpuname.c): everyone's but Chromium's -- the WebView's and Chrome's GPU code and their ANGLE choose their ways and
- * their driver's workarounds by the host's strings -- and code of no guest library's.
+ * it (mg_gpuname.c): everyone's but Chromium's and Flutter's engine's -- the WebView's and Chrome's GPU code and their
+ * ANGLE, and the engine's Skia, choose their ways and their driver's workarounds by the host's strings -- and code of no
+ * guest library's.
  */
 static bool gpu_named_for(const void *pc)
 {
+    static volatile i32 said;
     mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
-    return mg_gpu_told_to_library(lib ? mg_ld_lib_name(lib) : NULL);
+    const char *name = lib ? mg_ld_lib_name(lib) : NULL;
+    if (mg_gpu_told_to_library(name)) return true;
+    if (!mg_atomic_xchg(&said, 1))
+        mg_info("gl: %s is told of the graphics processor as the host's OpenGL ES names it, not as Android does: it chooses its driver's "
+                "workarounds by that name", name);
+    return false;
 }
 
 static const u8 *w_get_string(u32 name)

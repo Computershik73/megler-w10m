@@ -3674,6 +3674,17 @@ deprecated", no "Using the Impeller rendering backend") and no shader was
 refused. (That runner shows no picture of this app's `SurfaceView`: the app's
 frames are a phone's to show.)
 
+They were not looked at on such a phone before 0.1.0.980 went out, and a
+Lumia 640's owner wrote that Lichess had lost its buttons' backgrounds and drew
+one layer's text over another's. A Lumia 650 (Adreno 304, 9_3) with 0.1.0.980
+drew Lichess 0.32.4 so: Skia was told "Adreno (TM) 304" by "Qualcomm", as every
+app is, and took its ways for Qualcomm's own OpenGL ES over ANGLE. Told ANGLE's
+own name, the engine draws every one of them there (the home screen, the menu
+and the puzzles were looked at), so `libflutter.so` is told it now ("What an app
+is told of the graphics processor" in ARCHITECTURE.md). The HP Elite x3 held at
+9_3 by the flag `egl-level-9_3` draws right with either name: what a phone of 9_3
+draws, only such a phone shows.
+
 ### A SurfaceView drawn by native code
 
 A game whose activity is Java and whose engine is native hands the engine the
