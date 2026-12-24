@@ -42,6 +42,13 @@ public class BitmapDrawable extends Drawable {
     private int scaled(int v) { if (mBitmap == null) return -1; int d = mBitmap.getDensity(); return d == 0 || d == mTargetDensity ? v : (v * mTargetDensity + d / 2) / d; }
     @Override public int getIntrinsicWidth() { return mBitmap == null ? -1 : scaled(mBitmap.getWidth()); }
     @Override public int getIntrinsicHeight() { return mBitmap == null ? -1 : scaled(mBitmap.getHeight()); }
+    /* Where it is drawn, and whether something under it shows through. */
+    @Override public void getOutline(Outline o) {
+        if (mTileX == null && mTileY == null) android.view.Gravity.apply(mGravity, getIntrinsicWidth(), getIntrinsicHeight(), getBounds(), mDst);
+        else mDst.set(getBounds());
+        o.setRect(mDst);
+        o.setAlpha(mBitmap != null && !mBitmap.hasAlpha() ? mPaint.getAlpha() / 255f : 0f);
+    }
     @Override public int getOpacity() { return mBitmap == null || mBitmap.hasAlpha() || mPaint.getAlpha() < 255 ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE; }
     @Override public void draw(Canvas c) {
         if (mBitmap == null || mBitmap.isRecycled()) return;

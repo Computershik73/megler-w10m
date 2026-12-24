@@ -1604,11 +1604,18 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (getClipToOutline() && mOutlineProvider != null && (!listed || meglerBlurred())) {
             if (mBackground != null) mBackground.setBounds(0, 0, w, h);
             Outline o = new Outline();
+            o.setAlpha(1f);
             mOutlineProvider.getOutline(this, o);
-            if (o.mRect != null) {
+            if (o.mMode == Outline.MODE_ROUND_RECT) {
                 if (o.mRadius > 0) { Path p = new Path(); p.addRoundRect(new RectF(o.mRect), o.mRadius, o.mRadius, Path.Direction.CW); c.clipPath(p); }
                 else c.clipRect(o.mRect);
-            } else if (o.mPath != null) c.clipPath(o.mPath);
+            } else if (o.mMode == Outline.MODE_PATH) {
+                c.clipPath(o.mPath);
+            } else {
+                // (Clipped to an outline of nothing, nothing of it is left, as Android's node draws nothing then.)
+                c.restoreToCount(save);
+                return;
+            }
         }
         if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, null);
         /* a view with a layer (software or hardware) draws into one of its own, as Android's: its blending (a DST_IN mask, a CLEAR)

@@ -1,7 +1,8 @@
 // Overlay of core/framework/src/android/graphics/drawable/LayerDrawable.java (tools/build-framework.sh).
 // It differs in having a constant state (getConstantState, meglerNewEmpty, meglerCopy, LayerState, before the generated
 // members): the original had none, as the base Drawable, and Android's has one. Why and what a copy is: the comment
-// there. And its layers are given the tint's mode, as its colours. Everything else is the original's.
+// there. And its layers are given the tint's mode, as its colours, and its outline
+// is its first layer's that has one. Everything else is the original's.
 package android.graphics.drawable;
 
 import android.graphics.*;
@@ -75,6 +76,14 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
        are one (MigProfileImage's user tile: the picture's round shape, a badge and the initials, in Litho's MatrixDrawable),
        and so are ripples with their content (RippleDrawable), a view's background told it is not shown. */
     @Override public void draw(Canvas c) { for (Layer y : mLayers) if (y.d != null) y.d.draw(c); }
+    /* The first layer's that has one. */
+    @Override public void getOutline(Outline o) {
+        for (Layer y : mLayers) {
+            if (y.d == null) continue;
+            y.d.getOutline(o);
+            if (!o.isEmpty()) return;
+        }
+    }
     /* The largest of the layers' sizes with their insets; a layer of no size of its own (a shape without <size>, a colour)
        counts for nothing, its insets neither, as Android's: they made a shape layer inset by 30 pixels each side 59 wide. */
     @Override public int getIntrinsicWidth() {
