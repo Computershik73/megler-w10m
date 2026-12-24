@@ -17,14 +17,14 @@ import android.view.View;
 final class Vectors {
     private Vectors() {}
 
-    private static Bitmap picture(Drawable d) {
+    static Bitmap picture(Drawable d) {
         Bitmap b = Bitmap.createBitmap(100, 60, Bitmap.Config.ARGB_8888);
         d.setBounds(0, 0, 100, 60);
         d.draw(new Canvas(b));
         return b;
     }
     /* A row of it, looked at in the middle of each ten pixels: # where something is drawn. */
-    private static String row(Bitmap b, int y) {
+    static String row(Bitmap b, int y) {
         StringBuilder s = new StringBuilder();
         for (int x = 5; x < 100; x += 10) s.append(Color.alpha(b.getPixel(x, y)) != 0 ? '#' : '.');
         return s.toString();

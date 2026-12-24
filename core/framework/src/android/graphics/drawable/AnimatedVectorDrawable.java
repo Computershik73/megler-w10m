@@ -161,13 +161,15 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2, Dra
         });
         return mSet;
     }
-    @Override public void start() { set().start(); invalidateSelf(); }
-    @Override public void stop() { if (mSet != null) mSet.end(); }
+    /* On a thread without frames, where a view may be made, it is at its end at once: as it is when that view is attached. */
+    private static boolean frames() { return android.os.Looper.myLooper() != null; }
+    @Override public void start() { if (frames()) set().start(); else set().meglerPlace(true); invalidateSelf(); }
+    @Override public void stop() { if (mSet != null && mSet.isStarted()) mSet.end(); }
     @Override public boolean isRunning() { return mSet != null && mSet.isStarted(); }
-    public void reset() { set().meglerReset(); invalidateSelf(); }
+    public void reset() { set().meglerPlace(false); invalidateSelf(); }
     public void reverse() {
         if (!canReverse()) { Log.w(TAG, "AnimatedVectorDrawable can't reverse()"); return; }
-        set().reverse();
+        if (frames()) set().reverse(); else set().meglerPlace(false);
         invalidateSelf();
     }
     public boolean canReverse() { return set().canReverse(); }

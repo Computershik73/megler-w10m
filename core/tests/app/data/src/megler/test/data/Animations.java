@@ -55,10 +55,11 @@ final class Animations {
                 setsMoved(bad);
                 setsOdd(bad);
                 times(bad);
-                small(bad);
                 xml(bad, c);
                 curves(bad, c);
                 Vectors.moved(bad, c);
+                States.played(bad, c);
+                small(bad);         /* the last: it lets the animations' clock go, which does not come back to our times */
             } catch (Throwable e) {
                 bad.append(e);
                 for (StackTraceElement s : e.getStackTrace()) bad.append(" < ").append(s);

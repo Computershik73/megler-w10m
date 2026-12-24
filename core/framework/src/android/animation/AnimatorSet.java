@@ -81,8 +81,8 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         s.playTogether(all);
         return s;
     }
-    /** (Hidden, likewise.) At rest, and at the first values. */
-    public void meglerReset() { if (mStarted) cancel(); skipTo(false); }
+    /** (Hidden, likewise.) At rest, and at the first values or at the last. */
+    public void meglerPlace(boolean end) { if (mStarted) cancel(); skipTo(end); }
 
     /*
      * A null child is no child: Chrome's WindowAndroid started a set one of whose children was null, and the set ended the

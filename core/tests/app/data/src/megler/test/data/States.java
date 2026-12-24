@@ -2,6 +2,7 @@ package megler.test.data;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -9,7 +10,9 @@ import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.drawable.AnimatedStateListDrawable;
 import android.graphics.drawable.AnimationDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableContainer;
 import android.graphics.drawable.LevelListDrawable;
@@ -18,7 +21,7 @@ import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Drawables that show one of several: what they tell the one they show, and how they fade from one to another. */
+/** Drawables that show one of several: what they tell the one they show, how they fade and play from one to another. */
 final class States {
     private States() {}
     private static final int[] ON = { android.R.attr.state_checked }, OFF = {}, PRESSED = { android.R.attr.state_pressed };
@@ -166,5 +169,91 @@ final class States {
         film.start();
         Animations.is(bad, "and plays again", "true 1", (film.getCurrent() == frames[0]) + " " + view.what.size());
         film.stop();
+    }
+
+    /* What a switch of res/drawable/states_switch.xml shows: its picture, or where the square of the transition is. */
+    private static String shown(Drawable d) {
+        Bitmap b = Vectors.picture(d);
+        int c = b.getPixel(50, 35);
+        return c == 0xff00ff00 ? "on" : c == 0xff0000ff ? "off" : c == 0xffff0000 ? "pressed" : c == 0 ? Vectors.row(b, 5) : Integer.toHexString(c);
+    }
+    /* By Animations' frames. */
+    static void played(StringBuilder bad, Context c) {
+        Drawable d = c.getDrawable(R.drawable.states_switch), other = d.getConstantState().newDrawable();
+        Animations.is(bad, "a switch as it comes", "true off", (d instanceof AnimatedStateListDrawable) + " " + shown(d));
+        Animations.clock(0);
+        d.setState(ON);
+        Animations.frame(0);
+        Animations.is(bad, "switched on", "#.........", shown(d));
+        Animations.frame(500);
+        Animations.is(bad, "on its way", "....#..... off", shown(d) + " " + shown(other));
+        d.setState(OFF);
+        Animations.frame(500);
+        Animations.frame(750);
+        Animations.is(bad, "switched off on its way", "..#.......", shown(d));
+        d.setState(ON);
+        Animations.frame(750);
+        Animations.frame(1000);
+        Animations.is(bad, "and on, all the same", "....#.....", shown(d));
+        d.setState(OFF);
+        Animations.frame(1000);
+        Animations.frame(1600);
+        Animations.is(bad, "back", "#.........", shown(d));
+        d.setState(ON);
+        Animations.frame(2000);
+        Animations.frame(2500);
+        Animations.is(bad, "switched on again", "....#.....", shown(d));
+        Animations.frame(3000);
+        Animations.is(bad, "there, the transition stays", "........#.", shown(d));
+        d.setState(PRESSED);
+        Animations.is(bad, "no transition", "pressed", shown(d));
+        d.setState(ON);
+        Animations.is(bad, "nor from there", "on", shown(d));
+        d.setState(OFF);
+        Animations.frame(4000);
+        Animations.frame(4500);
+        Animations.is(bad, "backwards from its end", "....#.....", shown(d));
+        d.jumpToCurrentState();
+        Animations.is(bad, "cut short", "off", shown(d));
+        d.setState(ON);
+        Animations.frame(5000);
+        Animations.frame(5500);
+        d.setVisible(false, false);
+        Animations.is(bad, "not seen", "on", shown(d));
+        other.setState(ON);
+        Animations.frame(6000);
+        Animations.frame(6500);
+        Animations.is(bad, "a copy", "....#.....", shown(other));
+        other.jumpToCurrentState();
+
+        AnimatedStateListDrawable f = new AnimatedStateListDrawable();
+        AnimationDrawable film = new AnimationDrawable();
+        film.addFrame(new ColorDrawable(0xff000001), 100);
+        film.addFrame(new ColorDrawable(0xff000002), 200);
+        film.addFrame(new ColorDrawable(0xff000003), 100);
+        f.addState(ON, new ColorDrawable(Color.GREEN), 1);
+        f.addState(OFF, new ColorDrawable(Color.BLUE), 2);
+        f.addTransition(2, 1, film, true);
+        StringBuilder seen = new StringBuilder(shown(f));
+        long at = 7000;
+        for (int[] state : new int[][] { ON, OFF }) {
+            f.setState(state);
+            for (int ms : new int[] { 0, 150, 350, 450 }) { Animations.frame(at + ms); seen.append(' ').append(shown(f).substring(7)); }
+            at += 1000;
+        }
+        Animations.is(bad, "a film between two states", "off 1 2 3 3 3 2 1 1", seen);
+        seen = new StringBuilder();
+        for (int ms : new int[] { 150, 100, 60 }) {
+            f.setState(ms == 100 ? OFF : ON);
+            Animations.frame(at);
+            seen.append(shown(f).substring(7)).append(' ');
+            Animations.frame(at += ms);
+            seen.append(shown(f).substring(7)).append(' ');
+        }
+        f.setVisible(true, true);
+        Animations.frame(at);
+        Animations.is(bad, "turned twice on its way, and begun again", "1 2 2 1 1 2 1", seen.append(shown(f).substring(7)));
+        f.jumpToCurrentState();
+        Animations.is(bad, "at last", "on", shown(f));
     }
 }
