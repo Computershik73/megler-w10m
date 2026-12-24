@@ -2670,10 +2670,20 @@ public class Main extends Activity {
                     finished.countDown();
                 }, null);
             }
-            boolean told = finished.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            // (And by its IntentSender: it tells its own OnFinished, and says whose it is.)
+            final android.content.IntentSender sender = p.getIntentSender();
+            final java.util.concurrent.CountDownLatch by = new java.util.concurrent.CountDownLatch(1);
+            final boolean[] same = new boolean[1];
+            sender.sendIntent(this, 0, new android.content.Intent().putExtra("v", 10), (s, intent, code, data, extras) -> {
+                same[0] = s == sender && intent.getIntExtra("v", 0) == 10;
+                by.countDown();
+            }, on, null);
+            boolean told = finished.await(10, java.util.concurrent.TimeUnit.SECONDS) && by.await(10, java.util.concurrent.TimeUnit.SECONDS);
             thread.quitSafely();
-            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1] + ", kept " + kept[0] + ", immutable " + kept[1];
-            return told && heard[0] == 105 && heard[1] == 6 && "7/9".equals(kept[0]) && "7/0".equals(kept[1]);
+            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1] + ", kept " + kept[0] + ", immutable " + kept[1] + ", by its sender " + same[0] + " of " + sender.getCreatorPackage()
+                    + " " + sender.getCreatorUid();
+            return told && heard[0] == 105 && heard[1] == 6 && "7/9".equals(kept[0]) && "7/0".equals(kept[1]) && same[0] && getPackageName().equals(sender.getCreatorPackage())
+                    && sender.getCreatorUid() == android.os.Process.myUid();
         });
         // Alarms as Android keeps them: one for a PendingIntent, which setting it again moves and cancel takes away, and a
         // repeating one goes off each interval until it is cancelled (GmsCore's watchdog of its module setup is one).
