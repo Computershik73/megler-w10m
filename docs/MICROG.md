@@ -128,7 +128,10 @@ What there is now:
   (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as
   long as the network does and a channel's one-way calls run one after another. Who asks is written into its options by what
   the channel knows of him (`megler.Peers.callerOf`); an app that names another's package is refused. The accounts themselves
-  are in the shared file (Accounts below), which every process reads;
+  are in the shared file (Accounts below), which every process reads. Whichever process changes them tells the one at the other
+  end, and each tells its own app, once (`LOGIN_ACCOUNTS_CHANGED`, `ACTION_ACCOUNT_REMOVED`). Their process keeps what it was
+  told last (`accounts/told-com.google.android.gms.json`), and hears of what changed while it did not run as it serves its first
+  app; an app that comes back in front looks at the file;
 - a passkey request (`megler.Credentials`) asks their credential providers over the channel by the requests of Android's
   `ICredentialProviderService` (get, create, clear), each run on their main thread; the answer, the exception by its type and
   words, and the app's cancelling go back and forth, and the entry chosen opens their screen in the app. The providers are bound

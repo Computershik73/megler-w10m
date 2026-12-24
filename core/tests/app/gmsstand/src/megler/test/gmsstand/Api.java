@@ -16,6 +16,8 @@ import android.util.Log;
  *   4  a PendingIntent of a screen of its own (SignIn), with objects of its own classes in the intent
  *   5  how many requests for a passkey were cancelled before it answered (Keys)
  *   6  how many requests the account's authenticator had (Authenticator)
+ *   7  what this process was told of the accounts (Told)
+ *   8  the account of that name added here, or removed where there is one
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -34,6 +36,15 @@ public class Api extends Service {
             case 6:
                 reply.writeInt(Authenticator.asked.get());
                 return true;
+            case 7:
+                reply.writeStringList(new java.util.ArrayList<>(Told.told));
+                return true;
+            case 8: {
+                android.accounts.AccountManager am = android.accounts.AccountManager.get(Api.this);
+                android.accounts.Account a = new android.accounts.Account(data.readString(), SignIn.TYPE);
+                if (!am.removeAccountExplicitly(a)) am.addAccountExplicitly(a, "theirs", null);
+                return true;
+            }
             case 4:
                 reply.writeParcelable(PendingIntent.getActivity(Api.this, 4, SignIn.intent(Api.this), 0), 0);
                 return true;

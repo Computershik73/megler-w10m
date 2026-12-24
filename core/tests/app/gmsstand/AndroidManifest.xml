@@ -53,6 +53,12 @@
                 <action android:name="megler.test.gmsstand.PING" />
             </intent-filter>
         </receiver>
+        <!-- (told of the accounts, as theirs are) -->
+        <receiver android:name="megler.test.gmsstand.Told" android:exported="false">
+            <intent-filter>
+                <action android:name="android.accounts.LOGIN_ACCOUNTS_CHANGED" />
+            </intent-filter>
+        </receiver>
         <provider android:name="megler.test.gmsstand.Rows" android:authorities="com.google.android.gms.standin.rows" android:exported="true" />
     </application>
 </manifest>

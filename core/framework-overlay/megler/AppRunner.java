@@ -1715,7 +1715,7 @@ public final class AppRunner {
         // (and a request to turn the Bluetooth radio on that showed the phone's settings: the radio as it is now)
         if (!pause) Bluetooth.resumed();
         // and what the shell said of the permission groups is asked again: the user may have changed Windows' settings meanwhile
-        if (!pause) Permissions.forget();
+        if (!pause) { Permissions.forget(); Accounts.again(); }
         // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
         if (!pause) Look.check();
         // and the phone's own settings another process changed meanwhile (auto-rotate)

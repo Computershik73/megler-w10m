@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
  *   ticket     a screen of theirs by a PendingIntent their process made: the objects of their classes in its intent are there,
  *              though this app has another class of the name
  *   account    an account of a type of theirs added on their screen, a token for it, told to this app by name, its label, its
- *              features, and what the authenticator throws
+ *              features, and what the authenticator throws; their process is told of the accounts this app changes, once, and
+ *              this app of the ones they change
  *   passkey    a passkey asked of the credential manager, which asks their provider: given on their screen; none, in their
  *              words; and a request cancelled, which their provider hears
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
@@ -50,7 +51,8 @@ import java.util.concurrent.TimeUnit;
  *   again      with the flag gms-ends: their process ends ("again: their process may end now") and is started again. Its end is
  *              told, a query made meanwhile waits for the next one, the binding comes again, a PendingIntent of the ended one is
  *              sent in the next; no request answered before is made again; and the system's bindings there (the account's
- *              authenticator, the passkeys' provider) are made as they are wanted
+ *              authenticator, the passkeys' provider) are made as they are wanted; the next is told of an account added
+ *              meanwhile
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
@@ -81,6 +83,13 @@ public class Main extends Activity {
                 }
             }
         }, filter("megler.test.gmsuser.PENDING", "megler.test.gmsstand.STARTED", "megler.test.gmsstand.PONG", "megler.test.gmsstand.GONE"));
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                StringBuilder s = new StringBuilder();
+                for (android.accounts.Account a : android.accounts.AccountManager.get(c).getAccountsByType("megler.test.account")) s.append(s.length() == 0 ? "" : "+").append(a.name);
+                accountsTold.add(s.length() == 0 ? "none" : s.toString());
+            }
+        }, filter("android.accounts.LOGIN_ACCOUNTS_CHANGED"));
         // Their provider asked on the main thread as the app starts, as apps do: answered where their process is there by
         // then (asked for at the app's start); not waited for longer than Android lets a main thread stand where it is not.
         long q0 = SystemClock.uptimeMillis();
@@ -156,6 +165,7 @@ public class Main extends Activity {
         b.linkToDeath(died::countDown, 0);
         Log.i(TAG, "again: their process may end now");
         if (!died.await(60, TimeUnit.SECONDS)) return "again: its end is not told";
+        android.accounts.AccountManager.get(this).addAccountExplicitly(new android.accounts.Account("meanwhile", "megler.test.account"), null, null);
         // (asked while nobody is there: answered by the next)
         Cursor c = getContentResolver().query(rows, null, "sel", null, null);
         int count = c == null ? -1 : c.getCount();
@@ -184,7 +194,11 @@ public class Main extends Activity {
         int asked = r.readInt();
         d.recycle(); r.recycle();
         if (asked != 0) return "again: the next was asked " + asked + " requests of accounts by itself";
-        String wrong = account(true);
+        java.util.List<String> told = told(next, 0);
+        if (!told.equals(java.util.Collections.singletonList("meanwhile"))) return "again: the next was told of the accounts " + told;
+        android.accounts.AccountManager.get(this).removeAccountExplicitly(new android.accounts.Account("meanwhile", "megler.test.account"));
+        told(next, 1);
+        String wrong = account(next, true);
         if (wrong == null) wrong = passkeys(next);
         if (wrong != null) return "again: " + wrong;
         Log.i(TAG, "again: ok, their next process answers, bound again; a query, a PendingIntent, an account and a passkey reach it");
@@ -320,8 +334,36 @@ public class Main extends Activity {
         return null;
     }
 
-    private String account(boolean apart) throws Exception {
+    /* What their process was told of the accounts, once it was told more often than `than` times. */
+    private static java.util.List<String> told(IBinder b, int than) throws android.os.RemoteException {
+        for (int k = 0; ; k++) {
+            Parcel d = Parcel.obtain(), r = Parcel.obtain();
+            b.transact(7, d, r, 0);
+            java.util.List<String> l = r.createStringArrayList();
+            d.recycle(); r.recycle();
+            if (l.size() > than || k == 100) return l;
+            SystemClock.sleep(100);
+        }
+    }
+    private final java.util.List<String> accountsTold = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    /* Whether this app was told of the accounts once more than `than` times. */
+    private boolean toldHere(int than) {
+        for (int k = 0; k < 100 && accountsTold.size() <= than; k++) SystemClock.sleep(100);
+        return accountsTold.size() == than + 1;
+    }
+    /* The account of that name added there, or removed there, and heard here. */
+    private boolean changedThere(IBinder b, String name) throws android.os.RemoteException {
+        int before = accountsTold.size();
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        d.writeString(name);
+        b.transact(8, d, r, 0);
+        d.recycle(); r.recycle();
+        return toldHere(before);
+    }
+
+    private String account(IBinder b, boolean apart) throws Exception {
         final String type = "megler.test.account", me = getPackageName();
+        int before = told(b, -1).size(), here = accountsTold.size();
         android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
         android.accounts.Account a = new android.accounts.Account("someone", type);
         Bundle added = am.addAccount(type, "a scope", null, null, this, null, null).getResult(30, TimeUnit.SECONDS);
@@ -338,7 +380,14 @@ public class Main extends Activity {
         try { am.confirmCredentials(a, null, this, null, null).getResult(20, TimeUnit.SECONDS); } catch (java.io.IOException e) { network = e.getMessage(); }
         try { am.updateCredentials(a, "a scope", null, this, null, null).getResult(20, TimeUnit.SECONDS); } catch (UnsupportedOperationException e) { other = e.getMessage(); }
         if (!"no network".equals(network) || other == null) return "account: thrown " + network + ", " + other;
+        java.util.List<String> there = told(b, before);
+        if (there.size() != before + 1 || !"someone".equals(there.get(before)) || !toldHere(here))
+            return "account: told there " + there + ", here " + accountsTold;
+        if (!changedThere(b, "another") || !"someone+another".equals(accountsTold.get(here + 1)) || !changedThere(b, "another") || !"someone".equals(accountsTold.get(here + 2)))
+            return "account: theirs, told here " + accountsTold;
         if (!am.removeAccountExplicitly(a) || am.getAccountsByType(type).length != 0) return "account: not removed";
+        there = told(b, before + 3);
+        if (!there.subList(before, there.size()).equals(java.util.Arrays.asList("someone", "someone+another", "someone", "none"))) return "account: told there " + there;
         Log.i(TAG, "account: ok, added on their screen, a token told to this app, uid " + token.getInt("uid") + ", its label, features and failures");
         return null;
     }
@@ -411,7 +460,7 @@ public class Main extends Activity {
             if (!screenDone.await(20, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
             Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
             String wrong = ticket(b);
-            if (wrong == null) wrong = account(uid != android.os.Process.myUid());
+            if (wrong == null) wrong = account(b, uid != android.os.Process.myUid());
             if (wrong == null) wrong = passkeys(b);
             if (wrong != null) { fail(wrong); return; }
 

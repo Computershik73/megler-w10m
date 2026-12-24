@@ -356,7 +356,10 @@ public final class Accounts {
         for (Entry e : sEntries) now.add(new Account(e.name, e.type));
         return now;
     }
-    private static void changed() {
+    private static void changed() { changed(null, true); }
+    /* `from`: the process that told this one of the change, over a channel (changedThere); null where it was seen here. `others`:
+       told on to the processes at the other ends of this one's channels. */
+    private static void changed(final Ipc.Connection from, final boolean others) {
         ArrayList<Runnable> all;
         final ArrayList<Account> gone = new ArrayList<>(), came = new ArrayList<>();
         synchronized (Accounts.class) {
@@ -373,6 +376,7 @@ public final class Accounts {
             if (sTold != null) for (Account a : now) if (!sTold.contains(a)) came.add(a);
             sTold = now;
             sToldPasswords = passwords;
+            keepTold();
         }
         synchronized (sListeners) { all = new ArrayList<>(sListeners); }
         for (Runnable r : all) MAIN.post(r);
@@ -385,18 +389,91 @@ public final class Accounts {
             /*
              * And to Google Play services, as Android's system sends them there. GmsCore's receiver of LOGIN_ACCOUNTS_CHANGED
              * tells apps which Google account came or went (GOOGLE_ACCOUNT_CHANGE): that is how Play Store hears its account
-             * was removed. Without it Play Store went back to the removed account and ended (MainActivity.x).
+             * was removed. Without it Play Store went back to the removed account and ended (MainActivity.x). In a process of their
+             * own (gms-process) they are told there, by that process.
              */
-            MicroG.sendAsSystem(new Intent(android.accounts.AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION));
+            if (!others || !Ipc.accountsChanged(came, gone, from)) tellServices(gone);
             // Each account removed, as Android 8 and later tell it: to the app, and to Google Play services.
-            for (Account a : gone) {
-                Intent removed = new Intent(android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED)
-                        .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, a.name)
-                        .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, a.type);
-                Broadcasts.send(app, new Intent(removed).setPackage(app.getPackageName()));
-                MicroG.sendAsSystem(removed);
-            }
+            for (Account a : gone) Broadcasts.send(app, removed(a).setPackage(app.getPackageName()));
         });
+    }
+    private static Intent removed(Account a) {
+        return new Intent(android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED)
+            .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, a.name)
+            .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, a.type);
+    }
+    /** The accounts' change told to Google Play services where they run in this process. */
+    static void tellServices(java.util.List<Account> gone) {
+        MicroG.sendAsSystem(new Intent(android.accounts.AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION));
+        for (Account a : gone) MicroG.sendAsSystem(removed(a));
+    }
+
+    /*
+     * On Android the account manager is one for the phone, and tells every app of a change. Here each process tells its own app:
+     * it sees a change as it reads the accounts' file. Google Play services in a process of their own (gms-process) change them
+     * for the apps they serve and an app does for them, so the one says so to the other (megler.Ipc.accountsChanged). And
+     * Windows suspends an app out of sight: it looks at the file as it is in front again.
+     */
+    /** The accounts changed in the process at the other end of a channel -- these came, these went, or a password was set --: told
+     *  here too, unless they were already. */
+    static void changedThere(java.util.List<Account> came, java.util.List<Account> gone, Ipc.Connection from) {
+        synchronized (Accounts.class) {
+            final boolean first = sTold == null;
+            sTime = -1;   // (read again, whatever the file's time says)
+            refresh();
+            if (first && sTold != null) {
+                // (read here for the first time: as they were before that change)
+                sTold.removeAll(came);
+                for (Account a : gone) if (!sTold.contains(a)) sTold.add(a);
+                sToldPasswords = null;
+            }
+        }
+        changed(from, true);
+    }
+    /** The app is in front again: what changed in other apps' processes meanwhile is told, where this one knows the accounts. */
+    static void again() {
+        if (sTold != null) watch().post(() -> {
+            synchronized (Accounts.class) { refresh(); }
+            changed();
+        });
+    }
+    /*
+     * What Google Play services' own process was told last, kept in a file: Android's system starts an app to tell it of a change,
+     * and here the accounts may change while that process does not run. Null in any other process.
+     */
+    private static File sToldFile;
+    /** This process serves others' channels from now on: told of what changed since it was told last. Not on the main thread. */
+    static void serving() {
+        synchronized (Accounts.class) {
+            if (sToldFile != null) return;
+            sToldFile = new File(file().getParentFile(), "told-" + Native.packageName() + ".json");
+            refresh();
+            try (FileInputStream in = new FileInputStream(sToldFile)) {
+                byte[] b = new byte[(int) sToldFile.length()];
+                int n = 0, got;
+                while (n < b.length && (got = in.read(b, n, b.length - n)) > 0) n += got;
+                JSONObject o = new JSONObject(new String(b, 0, n, "UTF-8"));
+                JSONArray list = o.getJSONArray("accounts");
+                ArrayList<Account> told = new ArrayList<>();
+                for (int i = 0; i + 1 < list.length(); i += 2) told.add(new Account(list.getString(i), list.getString(i + 1)));
+                sTold = told;
+                sToldPasswords = o.getString("passwords");
+            } catch (Exception e) {
+                keepTold();   // (none yet: what there is now is what it knows)
+            }
+        }
+        // (its clients know, or were told by who changed them)
+        if (AppRunner.awaitCreated(60000)) changed(null, false);
+    }
+    private static void keepTold() {
+        if (sToldFile == null || sTold == null) return;
+        try (FileOutputStream out = new FileOutputStream(sToldFile)) {
+            JSONArray list = new JSONArray();
+            for (Account a : sTold) list.put(a.name).put(a.type);
+            out.write(new JSONObject().put("accounts", list).put("passwords", sToldPasswords).toString().getBytes("UTF-8"));
+        } catch (Exception e) {
+            android.util.Log.w("Megler", "accounts: what this process was told cannot be kept in " + sToldFile + ": " + e);
+        }
     }
 
     // ---- the authenticators

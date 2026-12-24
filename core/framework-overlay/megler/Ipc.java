@@ -79,8 +79,8 @@ public final class Ipc {
     static final int INTRODUCE = 15, PERMISSIONS = 16;
     /* The client's root: what the server's process sends the client's app (a broadcast for it). */
     private static final int DELIVER = 21;
-    /* Either's: a provider's rows changed (changed()). */
-    private static final int CHANGED = 22;
+    /* Either's: a provider's rows changed (changed()); the accounts did (accountsChanged). */
+    private static final int CHANGED = 22, ACCOUNTS = 23;
     /* A PendingIntent's sender (Pending): its send. */
     private static final int SEND = 1;
     /* The client's messages: the first 9 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 5. The last of
@@ -902,7 +902,7 @@ public final class Ipc {
             return null;
         }
         Connection c = new Connection(ch, false, pkg);
-        c.setRoot(new ClientRoot(pkg));
+        c.setRoot(new ClientRoot(c));
         Log.i(TAG, "a channel to " + pkg + " (pid " + c.peerPid + ", uid " + c.peerUid + ") in " + (SystemClock.uptimeMillis() - began) + " ms: " + name);
         final String request = MARKER + name;
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
@@ -1196,23 +1196,57 @@ public final class Ipc {
      */
     private static void oneWay(String pkg, int code, Intent intent) {
         final Intent copy = new Intent(intent);   // (as it is now: the caller may go on with his)
+        oneWay(pkg, code, copy, data -> data.writeValue(copy), () -> {
+            if (code == START) MicroG.start(ContextImpl.app(), copy);
+            else if (code == STOP) MicroG.stop(copy);
+            else MicroG.sendAsSystem(copy);
+        });
+    }
+    private interface Says { void in(Parcel data); }
+    /* `here`: what is done instead where Google Play services run in this app's process after all. */
+    private static void oneWay(String pkg, int code, Object what, Says says, Runnable here) {
         sender(pkg).execute(() -> {
             Connection c = connect(pkg, OPEN_MS);
-            if (c == null && hostedHere(pkg)) {
-                if (code == START) MicroG.start(ContextImpl.app(), copy);
-                else if (code == STOP) MicroG.stop(copy);
-                else MicroG.sendAsSystem(copy);
-                return;
-            }
-            if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + copy + " is not sent"); return; }
-            Parcel data = Parcel.obtain();
-            try {
-                data.writeValue(copy);
-                c.root(false).transact(code, data, null, IBinder.FLAG_ONEWAY);
-            } catch (RemoteException e) {
-                Log.w(TAG, "the process of " + pkg + " ended before " + copy + " reached it");
-            } finally { data.recycle(); }
+            if (c == null && hostedHere(pkg)) { here.run(); return; }
+            if (c == null) { Log.w(TAG, "no channel to " + pkg + ": " + what + " is not sent"); return; }
+            tell(c, code, what, says);
         });
+    }
+    private static void tell(Connection c, int code, Object what, Says says) {
+        Parcel data = Parcel.obtain();
+        try {
+            says.in(data);
+            c.root(false).transact(code, data, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException e) {
+            Log.w(TAG, "the process of " + c.peerPackage + " ended before " + what + " reached it");
+        } finally { data.recycle(); }
+    }
+
+    /**
+     * The accounts changed (megler.Accounts): the apps this process serves are told, and Google Play services where they run in a
+     * process of their own -- but the one at the end of `from`, which said so. True where they do: that process tells them.
+     */
+    static boolean accountsChanged(java.util.List<android.accounts.Account> came, java.util.List<android.accounts.Account> gone, Connection from) {
+        final Says says = data -> { data.writeStringList(words(came)); data.writeStringList(words(gone)); };
+        for (Connection c : connected(true)) if (c != from) tell(c, ACCOUNTS, "that the accounts changed", says);
+        if (!MicroG.remote()) return false;
+        if (from == null || !GooglePackages.GMS.equals(from.peerPackage))
+            oneWay(GooglePackages.GMS, ACCOUNTS, "that the accounts changed", says, () -> Accounts.tellServices(gone));
+        return true;
+    }
+    private static ArrayList<String> words(java.util.List<android.accounts.Account> all) {
+        ArrayList<String> l = new ArrayList<>();
+        for (android.accounts.Account a : all) { l.add(a.name); l.add(a.type); }
+        return l;
+    }
+    private static ArrayList<android.accounts.Account> accounts(java.util.List<String> words) {
+        ArrayList<android.accounts.Account> l = new ArrayList<>();
+        for (int i = 0; words != null && i + 1 < words.size(); i += 2) l.add(new android.accounts.Account(words.get(i), words.get(i + 1)));
+        return l;
+    }
+    private static void accountsThere(Parcel data, Connection from) {
+        final ArrayList<android.accounts.Account> came = accounts(data.createStringArrayList()), gone = accounts(data.createStringArrayList());
+        Accounts.changedThere(came, gone, from);
     }
     /** startService of a service of the other app's process. */
     public static void start(String pkg, Intent intent) { oneWay(pkg, START, intent); }
@@ -1421,16 +1455,17 @@ public final class Ipc {
 
     /** The client's root: what the other app's process sends this app -- a broadcast for it (deliverToClient). */
     private static final class ClientRoot extends Binder {
-        private final String pkg;
-        ClientRoot(String pkg) { this.pkg = pkg; }
+        private final Connection conn;
+        ClientRoot(Connection conn) { this.conn = conn; }
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (code == CHANGED) { changedThere(data); return true; }
+            if (code == ACCOUNTS) { accountsThere(data, conn); return true; }
             if (code != DELIVER) return super.onTransact(code, data, reply, flags);
             Intent i = (Intent) data.readValue(null);
             if (i == null) return true;
             Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
             sMain.post(() -> app.sendBroadcast(i));
-            Log.i(TAG, "a broadcast from the process of " + pkg + " for this app: " + i);
+            Log.i(TAG, "a broadcast from the process of " + conn.peerPackage + " for this app: " + i);
             return true;
         }
     }
@@ -1536,6 +1571,7 @@ public final class Ipc {
               + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
         watchServed();
         c.start();
+        new Thread(Accounts::serving, "ipc-accounts").start();
         return true;
     }
 
@@ -1657,6 +1693,7 @@ public final class Ipc {
                 provide(code, data, reply);
                 return true;
             case CHANGED: changedThere(data); return true;
+            case ACCOUNTS: accountsThere(data, conn); return true;
             case INTRODUCE:
                 Peers.introduced(conn, (android.content.pm.PackageInfo) data.readValue(null), data.readString());
                 reply.writeNoException();
