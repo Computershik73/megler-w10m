@@ -14,6 +14,7 @@ import android.util.Log;
  *   2  a PendingIntent of the client's sent from here (the client hears its broadcast), and one of this process's given back
  *   3  all this process is told of its caller (Who), who is called back meanwhile
  *   4  a PendingIntent of a screen of its own (SignIn), with objects of its own classes in the intent
+ *   5  how many requests for a passkey were cancelled before it answered (Keys)
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -25,6 +26,9 @@ public class Api extends Service {
                 reply.writeInt(Binder.getCallingUid());
                 reply.writeString(getPackageName());
                 reply.writeLong(TOKEN);
+                return true;
+            case 5:
+                reply.writeInt(Keys.cancelled);
                 return true;
             case 4:
                 reply.writeParcelable(PendingIntent.getActivity(Api.this, 4, SignIn.intent(Api.this), 0), 0);

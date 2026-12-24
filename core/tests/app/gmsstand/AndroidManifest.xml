@@ -20,6 +20,13 @@
         <activity android:name="megler.test.gmsstand.Screen" android:exported="true" />
         <!-- (one whose intent their process makes: an account's sign-in) -->
         <activity android:name="megler.test.gmsstand.SignIn" android:exported="true" />
+        <activity android:name="megler.test.gmsstand.Keys$Key" android:exported="true" />
+        <service android:name="megler.test.gmsstand.Keys" android:exported="true" android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/passkeys" />
+        </service>
         <service android:name="megler.test.gmsstand.Authenticator" android:exported="true">
             <intent-filter>
                 <action android:name="android.accounts.AccountAuthenticator" />

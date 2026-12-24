@@ -34,6 +34,8 @@ import java.util.concurrent.TimeUnit;
  *              though this app has another class of the name
  *   account    an account of a type of theirs added on their screen, a token for it, told to this app by name, its label, its
  *              features, and what the authenticator throws
+ *   passkey    a passkey asked of the credential manager, which asks their provider: given on their screen; none, in their
+ *              words; and a request cancelled, which their provider hears
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -167,6 +169,50 @@ public class Main extends Activity {
         return null;
     }
 
+    /* A passkey asked for, `how` their provider is to answer: what the app was told, "" for nothing in `wait` ms. */
+    private String passkey(String how, android.os.CancellationSignal cancel, long wait) throws Exception {
+        Bundle query = new Bundle(), data = new Bundle();
+        query.putString("how", how);
+        data.putString("say", "a passkey");
+        android.credentials.GetCredentialRequest request = new android.credentials.GetCredentialRequest.Builder(new Bundle())
+            .addCredentialOption(new android.credentials.CredentialOption.Builder("androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL", data, query).build()).build();
+        final String[] told = { "" };
+        final CountDownLatch done = new CountDownLatch(1);
+        Class<?> cm = Class.forName("android.credentials.CredentialManager"), receiver = Class.forName("android.os.OutcomeReceiver");
+        Object callback = java.lang.reflect.Proxy.newProxyInstance(receiver.getClassLoader(), new Class<?>[] { receiver }, (proxy, m, a) -> {
+            if ("onResult".equals(m.getName()))
+                told[0] = ((android.credentials.GetCredentialResponse) a[0]).getCredential().getData().getString("androidx.credentials.BUNDLE_KEY_AUTHENTICATION_RESPONSE_JSON");
+            else if ("onError".equals(m.getName())) told[0] = ((android.credentials.GetCredentialException) a[0]).getType();
+            else return null;
+            done.countDown();
+            return null;
+        });
+        cm.getMethod("getCredential", Context.class, android.credentials.GetCredentialRequest.class, android.os.CancellationSignal.class, java.util.concurrent.Executor.class, receiver)
+            .invoke(getSystemService(cm), this, request, cancel, (java.util.concurrent.Executor) Runnable::run, callback);
+        done.await(wait, TimeUnit.MILLISECONDS);
+        return told[0];
+    }
+    private String passkeys(IBinder b) throws Exception {
+        String one = passkey("one", null, 20000), want = "a passkey for " + getPackageName() + ", asked by " + getPackageName();
+        if (!want.equals(one)) return "passkey: " + one;
+        String none = passkey("none", null, 20000);
+        if (!"android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL".equals(none)) return "passkey: none is " + none;
+        android.os.CancellationSignal cancel = new android.os.CancellationSignal();
+        new Thread(() -> { SystemClock.sleep(1000); cancel.cancel(); }, "gmsuser-cancel").start();
+        String late = passkey("late", cancel, 2000);
+        int cancelled = 0;
+        for (int k = 0; k < 40 && cancelled == 0; k++) {
+            Parcel d = Parcel.obtain(), r = Parcel.obtain();
+            b.transact(5, d, r, 0);
+            cancelled = r.readInt();
+            d.recycle(); r.recycle();
+            if (cancelled == 0) SystemClock.sleep(100);
+        }
+        if (!"".equals(late) || cancelled != 1) return "passkey: a cancelled one " + late + ", heard " + cancelled + " times";
+        Log.i(TAG, "passkey: ok, given on their screen, none, and one cancelled");
+        return null;
+    }
+
     private String account(boolean apart) throws Exception {
         final String type = "megler.test.account", me = getPackageName();
         android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
@@ -259,6 +305,7 @@ public class Main extends Activity {
             Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
             String wrong = ticket(b);
             if (wrong == null) wrong = account(uid != android.os.Process.myUid());
+            if (wrong == null) wrong = passkeys(b);
             if (wrong != null) { fail(wrong); return; }
 
             PendingIntent mine = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsuser.PENDING").setPackage(getPackageName()), 0);

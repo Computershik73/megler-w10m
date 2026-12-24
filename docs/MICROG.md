@@ -129,6 +129,10 @@ What there is now:
   long as the network does and a channel's one-way calls run one after another. Who asks is written into its options by what
   the channel knows of him (`megler.Peers.callerOf`); an app that names another's package is refused. The accounts themselves
   are in the shared file (Accounts below), which every process reads;
+- a passkey request (`megler.Credentials`) asks their credential providers over the channel by the requests of Android's
+  `ICredentialProviderService` (get, create, clear), each run on their main thread; the answer, the exception by its type and
+  words, and the app's cancelling go back and forth, and the entry chosen opens their screen in the app. The providers are bound
+  off the main thread, 30 s at most: their process may have to start first;
 - their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
   told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
   calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows

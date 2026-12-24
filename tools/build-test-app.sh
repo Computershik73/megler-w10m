@@ -49,7 +49,8 @@
 # later Android has them, for code that calls what android.jar has not (the data
 # app's step icu-number calls Android 13's android.icu.number), as an app built
 # against that Android's SDK does. A class there takes the place of android.jar's
-# whole for the compiler: it declares what the app calls of it.
+# whole for the compiler: it declares what the app calls of it. A file stubs-of
+# names another app, whose stubs/ folder is used.
 #
 # The one picture among the resources (res/drawable/mark.png of `hello`) is
 # written by this script the first time, so that the tests know every pixel of
@@ -107,8 +108,10 @@ fi
 # Each app is built by a process of its own, MEGLER_JOBS at once (each in its own folder, build/guest/java/<name>.tmp); what
 # each says is printed when it is done, in the apps' order, and the script fails if any failed.
 build_app() {
-  local app="$1" name
+  local app="$1" name stubs of
   name="$(basename "$app")"
+  stubs="$app/stubs"
+  if [ -f "$app/stubs-of" ]; then read -r of < "$app/stubs-of"; stubs="$APPS/${of%$'\r'}/stubs"; fi
   if [ -f "$app/built-by" ]; then
     echo "(the test app $name is built by $(head -1 "$app/built-by"))"
     return 0
@@ -131,7 +134,7 @@ build_app() {
     return 0
   fi
   apk="$OUT/$name.apk"
-  if [ "$FORCE" = 0 ] && [ -f "$apk" ] && [ -z "$(find "$app" "$0" -newer "$apk" -type f -print -quit)" ]; then
+  if [ "$FORCE" = 0 ] && [ -f "$apk" ] && [ -z "$(find "$app" "$stubs" "$0" -newer "$apk" -type f -print -quit 2> /dev/null)" ]; then
     echo "build/guest/java/$name.apk is newer than its sources"
     return 0
   fi
@@ -171,9 +174,9 @@ build_app() {
   # (android.jar has no java.lang.invoke.LambdaMetafactory, which javac wants to see before it will compile a lambda; the build tools carry it apart.)
   find "$app/src" "$W/gen" -name '*.java' | sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|' > "$W/sources.arg"
   BOOT="$(m "$JAR");$(m "$BT/core-lambda-stubs.jar")"
-  if [ -d "$app/stubs" ]; then
+  if [ -d "$stubs" ]; then
     mkdir -p "$W/stubs"
-    find "$app/stubs" -name '*.java' | sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|' > "$W/stubs.arg"
+    find "$stubs" -name '*.java' | sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|' > "$W/stubs.arg"
     "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$(m "$JAR")" -d "$(m "$W/stubs")" "@$(m "$W/stubs.arg")" 2> "$W/javac.log" \
       || { grep -v '^Note:\|^warning:' "$W/javac.log" | head -40 >&2; echo "javac failed for $name's stubs" >&2; exit 1; }
     BOOT="$(m "$W/stubs");$BOOT"
@@ -269,11 +272,14 @@ declare -A FRESH=()
 if [ "$FORCE" = 0 ]; then
   while read -r name; do FRESH[$name]=1; done < <(
     { find "$APPS" -type f -printf 'S %T@ %P\n'; find "$0" "$ROOT/tools/build-split-app.py" -printf 'T %T@ -\n'
+      for f in "$APPS"/*/stubs-of; do [ -f "$f" ] && read -r of < "$f" && f="${f%/stubs-of}" && echo "U ${f##*/} ${of%$'\r'}"; done
       find "$OUT" -maxdepth 1 -type f \( -name '*.apk' -o -name '*.xapk' \) -printf 'O %T@ %f\n'; } |
-    awk '$1 == "S" { split($3, p, "/"); if ($2 > src[p[1]]) src[p[1]] = $2 }
+    awk '$1 == "S" { split($3, p, "/"); if ($2 > src[p[1]]) src[p[1]] = $2; if (p[2] == "stubs" && $2 > stubs[p[1]]) stubs[p[1]] = $2 }
+         $1 == "U" { of[$2] = $3 }
          $1 == "T" { if ($2 > tool) tool = $2 }
          $1 == "O" { out[$3] = $2 }
          END { for (a in src) { o = out[a ".apk"]; if (a ".xapk" in out) o = out[a ".xapk"]
+                                if (a in of && stubs[of[a]] > src[a]) src[a] = stubs[of[a]]
                                 if (o != "" && o > src[a] && o > tool) print a } }')
 fi
 for app in "$APPS"/*/; do
