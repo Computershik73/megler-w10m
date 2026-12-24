@@ -4153,8 +4153,31 @@ Ref<ID2D1Bitmap1> backBitmapFor(const GpuDevice* d, ID3D11Texture2D* texture, bo
     return targetBitmapFor(d, texture, fresh, s.backBitmap, s.backTexture, s.backDev);
 }
 
-/// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's).
+/// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's and
+/// showComposed's, under windowMutex).
 Box gDirectParts[2];
+
+Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    Box draw = part;
+    if (age < 3 || fresh || !s.windowDirect.load()) {
+        draw = all;
+    } else {
+        draw.include(gDirectParts[0]);
+        draw.include(gDirectParts[1]);
+    }
+    gDirectParts[1] = gDirectParts[0];
+    gDirectParts[0] = part;
+    return draw;
+}
+
+void noteDirectWhole(const Box& all) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    gDirectParts[1] = gDirectParts[0];
+    gDirectParts[0] = all;
+}
 
 /// The bitmap over the swap chain's back buffer let go of (no context keeps it as its target between pictures, present):
 /// resizing the buffers wants every reference to them gone.
@@ -4502,6 +4525,10 @@ ID2D1Bitmap1* translucentFrame(Composition::Layer& layer, const GpuDevice* d) {
 /// views (MEGLER_GL_ABOVE), opaque or, with MEGLER_GL_TRANSLUCENT, their
 /// premultiplied colours over what is there, as Android's compositor puts a
 /// surface on top of the window. An unchanged frame costs this and nothing else.
+bool boxCovers(const Box& outer, const Box& inner) {
+    return outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
+}
+
 bool composeWindow(ID2D1Bitmap1* onto, Box part) {
     State& s = G();
     Composition& c = composition();
@@ -4519,6 +4546,37 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
             return false;
         }
     }
+    struct VideoDraw {
+        Composition::Video v;
+        Ref<ID2D1Bitmap1> frame;
+    };
+    std::vector<VideoDraw> videos;
+    bool covered = false;
+    for (const Composition::Layer& layer : c.layers) {
+        if (layer.frame && !(layer.flags & MEGLER_GL_ABOVE) && boxCovers(layer.rect, part)) {
+            covered = true;
+            break;
+        }
+    }
+    if (!c.videos.empty()) {
+        std::vector<Composition::Video> sorted = c.videos;
+        std::sort(sorted.begin(), sorted.end(), [](const Composition::Video& a, const Composition::Video& b) { return a.order < b.order; });
+        videos.reserve(sorted.size());
+        {
+            KeptTextures& k = keptTextures();
+            std::lock_guard<std::mutex> lock(k.mutex);
+            for (const Composition::Video& v : sorted) {
+                Box b = v.clip;
+                b.intersect(part);
+                if (b.empty()) continue;
+                Ref<ID2D1Bitmap1> frame;
+                const auto found = k.byId.find(v.id);
+                if (k.dev == c.dev && found != k.byId.end() && found->second.have && found->second.topFirst) frame = found->second.frame;
+                if (frame && boxCovers(v.clip, part) && boxCovers(v.rect, part)) covered = true;
+                videos.push_back({v, std::move(frame)});
+            }
+        }
+    }
     ID2D1DeviceContext* dc = c.dc.get();
     const float h = float(c.height);
     const Matrix3x2F turned(1, 0, 0, -1, 0, h);
@@ -4526,8 +4584,12 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
     dc->BeginDraw();
     dc->SetTransform(turned);
     dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-    const D2D1_RECT_F whole = D2D1::RectF(float(part.l), float(part.t), float(part.r), float(part.b));
-    dc->DrawBitmap(c.views.get(), &whole, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &whole, nullptr);
+    // Skip the background copy of the views when an opaque under-layer or video overwrites every pixel of `part` with COPY
+    // right after: on Adreno 305 (Lumia 830) a full-screen video (TikTok) otherwise pays a wasted 720x1280 pass every frame.
+    if (!covered) {
+        const D2D1_RECT_F whole = D2D1::RectF(float(part.l), float(part.t), float(part.r), float(part.b));
+        dc->DrawBitmap(c.views.get(), &whole, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &whole, nullptr);
+    }
     for (int pass = 0; pass < 2; pass++)
         for (Composition::Layer& layer : c.layers) {
             if (!layer.frame || layer.rect.empty() || (layer.flags & MEGLER_GL_ABOVE) || ((layer.flags & MEGLER_GL_OVERLAY) != 0) != (pass == 1)) continue;
@@ -4553,34 +4615,23 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         }
     // And the videos under the views: each newest picture (rows top first, so drawn turned as the views are), smoothly
     // scaled to its rectangle, in the part the views left open, then the views over it there.
-    if (!c.videos.empty()) {
-        std::vector<Composition::Video> videos = c.videos;
-        std::sort(videos.begin(), videos.end(), [](const Composition::Video& a, const Composition::Video& b) { return a.order < b.order; });
-        for (const Composition::Video& v : videos) {
-            Box b = v.clip;
-            b.intersect(part);
-            if (b.empty()) continue;
-            Ref<ID2D1Bitmap1> frame;
-            {
-                KeptTextures& k = keptTextures();
-                std::lock_guard<std::mutex> lock(k.mutex);
-                const auto found = k.byId.find(v.id);
-                if (k.dev == c.dev && found != k.byId.end() && found->second.have && found->second.topFirst) frame = found->second.frame;
-            }
-            if (!frame) {
-                ++s.videoCount[State::videoEmpty];
-                continue;
-            }
-            dc->SetTransform(turned);
-            const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
-            dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
-            const D2D1_RECT_F at = D2D1::RectF(float(v.rect.l), float(v.rect.t), float(v.rect.r), float(v.rect.b));
-            dc->DrawBitmap(frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-            dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-            dc->PopAxisAlignedClip();
+    for (const VideoDraw& vd : videos) {
+        if (!vd.frame) {
+            ++s.videoCount[State::videoEmpty];
+            continue;
         }
+        Box b = vd.v.clip;
+        b.intersect(part);
+        if (b.empty()) continue;
+        dc->SetTransform(turned);
+        const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
+        dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
+        const D2D1_RECT_F at = D2D1::RectF(float(vd.v.rect.l), float(vd.v.rect.t), float(vd.v.rect.r), float(vd.v.rect.b));
+        dc->DrawBitmap(vd.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        dc->PopAxisAlignedClip();
     }
     // And the layers over the views, in their order: a surface on top of the window (Flutter's whole interface, over a map).
     for (Composition::Layer& layer : c.layers) {
@@ -4803,6 +4854,7 @@ bool showStraight(const GfxHost::Window& window) {
         gpuFailed("ID2D1DeviceContext::EndDraw", hr, c.dev);
         return false;
     }
+    noteDirectWhole(all);
     s.windowDirect = true;
     c.pending = Box();
     if (!c.straight) {
@@ -4835,34 +4887,54 @@ bool showComposed(Box part, bool fresh) {
             (unsigned long long)c.straightShown.load());
     }
     ++c.composedShown;
-#if MG_MOBILE_GRAPHICS
-    ID3D11Texture2D* texture = window.target(window.user, c.width, c.height);
-    if (!texture) return false;
+    // Compose straight into the swap chain's back buffer where the window host has one of this size (WindowHost::backTarget),
+    // tracking the 3-buffer damage ring as present() does: avoids a full-screen CopyResource on every video or GL frame.
+    const Box all = boxOf(0, 0, c.width, c.height);
+    int age = 0;
+    ID3D11Texture2D* back = window.back && window.showBack ? window.back(window.user, c.width, c.height, &age) : nullptr;
+    if (!back) releaseBack();
+    const bool direct = back != nullptr;
     bool newTexture = false;
-    Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture, &newTexture);
-#else
+    Ref<ID2D1Bitmap1> onto;
+#if !MG_MOBILE_GRAPHICS
     Ref<ID3D11Texture2D> texture;
-    texture.attach(window.target(window.user, c.width, c.height));
-    if (!texture) return false;
-    bool newTexture = false;
-    Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture.get(), &newTexture);
 #endif
-    if (!onto) return false;
-    // (Pictures that went straight into the swap chain's buffers are not in the target: it is composed whole.)
-    if (s.windowDirect.exchange(false)) newTexture = true;
-    if (fresh || newTexture) {
-        part.l = part.t = 0;
-        part.r = c.width;
-        part.b = c.height;
+    if (direct) {
+        onto = backBitmapFor(c.dev, back, &newTexture);
+    } else {
+#if MG_MOBILE_GRAPHICS
+        ID3D11Texture2D* texture = window.target(window.user, c.width, c.height);
+        if (!texture) return false;
+        onto = windowBitmapFor(c.dev, texture, &newTexture);
+#else
+        texture.attach(window.target(window.user, c.width, c.height));
+        if (!texture) return false;
+        onto = windowBitmapFor(c.dev, texture.get(), &newTexture);
+#endif
+        // (Pictures that went straight into the swap chain's buffers are not in the target: it is composed whole.)
+        if (s.windowDirect.exchange(false)) newTexture = true;
     }
+    if (!onto) return false;
+    if (fresh || newTexture) part = all;
     part.include(c.pending);
     c.pending = Box();
-    if (!composeWindow(onto.get(), part)) return false;
+    const Box draw = direct ? directDamage(part, all, age, fresh || newTexture) : part;
+    if (!composeWindow(onto.get(), draw)) {
+        if (direct && c.dc) c.dc->SetTarget(nullptr);
+        return false;
+    }
+    if (direct) {
+        // No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.
+        if (c.dc) c.dc->SetTarget(nullptr);
+        s.windowDirect = true;
+        window.showBack(window.user);
+    } else {
 #if MG_MOBILE_GRAPHICS
-    window.show(window.user);
+        window.show(window.user);
 #else
-    window.show(window.user, texture.get());
+        window.show(window.user, texture.get());
 #endif
+    }
     return true;
 }
 
@@ -5405,6 +5477,7 @@ bool windowFrame(void*, void* handle, int width, int height) {
             say("a %dx%d window of native code's OpenGL ES is shown from its shared textures (window_frame): nothing read back", width, height);
         if (back) {
             if (n.straight++ == 0) say("its frames go straight into the swap chain's buffers");
+            noteDirectWhole(boxOf(0, 0, width, height));
             s.windowDirect = true;
             window.showBack(window.user);
         } else {
@@ -5849,20 +5922,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             s.windowCanvas = cv->serial;
         }
         if (fresh) part = base.bounds();
-        Box draw = part;
-        if (direct) {
-            // What the buffer lacks. The swap chain's three buffers take turns, so this one has the picture three back once
-            // three in a row have gone straight in (age): the parts the two since changed are drawn with this one's. Before
-            // that, or after anything else was shown, the whole picture.
-            if (age < 3 || fresh || !s.windowDirect.load()) {
-                draw = base.bounds();
-            } else {
-                draw.include(gDirectParts[0]);
-                draw.include(gDirectParts[1]);
-            }
-            gDirectParts[1] = gDirectParts[0];
-            gDirectParts[0] = part;
-        }
+        const Box draw = direct ? directDamage(part, base.bounds(), age, fresh) : part;
         GpuContext& g = *cv->gc;
         // The copy joins the frame's own drawing (a context's target can change while it draws), which is ended once, here.
         if (g.owner) g.owner->detach();
