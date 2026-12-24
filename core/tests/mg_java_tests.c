@@ -1879,19 +1879,35 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
  * "background-end=<package>/<request>;"; the start open, but refused in the licensing client's run `refused` (Windows could
  * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it. An app
  * run by --java app with MG_JAVA_BACKGROUND=refused is told that whatever it started did not take its request
- * (tools/gms-process-apps.sh gone).
+ * (tools/gms-process-apps.sh gone); and with MG_JAVA_BACKGROUND=<folder> a script plays Windows' part (asleep): "state" in it
+ * says how the start stands (MEGLER_BACKGROUND_...), and "start" is written with the request at each start.
  */
 static u64 g_background_at;
+static int background_by_script(const char *folder, const char *request, int what)
+{
+    char path[420], said[16] = "";
+    FILE *f;
+    snprintf(path, sizeof(path), "%s/%s", folder, what == MEGLER_BACKGROUND_START ? "start" : "state");
+    if (what == MEGLER_BACKGROUND_END) return 0;
+    f = fopen(path, what == MEGLER_BACKGROUND_START ? "w" : "r");
+    if (!f) return 0;
+    if (what == MEGLER_BACKGROUND_START) fputs(request, f);
+    else if (!fgets(said, sizeof(said), f)) said[0] = 0;
+    fclose(f);
+    return what == MEGLER_BACKGROUND_START ? 1 : atoi(said);
+}
 static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
 {
     char t[420];
+    const char *by = getenv("MG_JAVA_BACKGROUND");
     (void)user;
+    if (by && strchr(by, '/')) return background_by_script(by, request, what);
     if (what == MEGLER_BACKGROUND_STATE) {
         /* (Play Feature Delivery's runs with no Play Store to take the request, 1 and 4: Windows could not start it, as an
            OpenAsync says that waited for a process it could not start -- here 20 s after the start.) */
         if (g_play_client && (g_play_phase == 1 || g_play_phase == 4))
             return mg_time_monotonic_ns() - g_background_at < 20000000000ull ? MEGLER_BACKGROUND_OPENING : MEGLER_BACKGROUND_FAILED;
-        if (getenv("MG_JAVA_BACKGROUND") && !strcmp(getenv("MG_JAVA_BACKGROUND"), "refused")) return MEGLER_BACKGROUND_FAILED;
+        if (by && !strcmp(by, "refused")) return MEGLER_BACKGROUND_FAILED;
         return MEGLER_BACKGROUND_OPEN;
     }
     if (what == MEGLER_BACKGROUND_START) g_background_at = mg_time_monotonic_ns();

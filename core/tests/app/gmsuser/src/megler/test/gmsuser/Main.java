@@ -54,6 +54,8 @@ import java.util.concurrent.TimeUnit;
  *              sent in the next; no request answered before is made again; and the system's bindings there (the account's
  *              authenticator, the passkeys' provider) are made as they are wanted; the next is told of an account added
  *              meanwhile
+ *   asleep     with the flag gms-sleeps: Windows suspends their process, its connection to this app ended ("asleep: their
+ *              process may be suspended now"); a call made meanwhile is answered, by the same process, started again for this app
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
 public class Main extends Activity {
@@ -162,8 +164,28 @@ public class Main extends Activity {
     private final CountDownLatch boundAgain = new CountDownLatch(1);
     private volatile IBinder next;
     private volatile boolean unbound;
-    private static boolean ends() throws ReflectiveOperationException {
-        return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, "gms-ends");
+    private static boolean flag(String name) throws ReflectiveOperationException {
+        return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name);
+    }
+    /* A call every tenth of a second, until one had to wait for the process to go on. */
+    private String asleep(IBinder b, long token) throws Exception {
+        Log.i(TAG, "asleep: their process may be suspended now");
+        final long from = SystemClock.uptimeMillis();
+        for (;;) {
+            final long began = SystemClock.uptimeMillis();
+            Parcel d = Parcel.obtain(), r = Parcel.obtain();
+            b.transact(1, d, r, 0);
+            r.readInt(); r.readString();
+            final long theirs = r.readLong(), ms = SystemClock.uptimeMillis() - began;
+            d.recycle(); r.recycle();
+            if (theirs != token) return "asleep: another process answers";
+            if (ms >= 900) {
+                Log.i(TAG, "asleep: ok, their process went on for a call that waited " + ms + " ms");
+                return null;
+            }
+            if (began - from > 60000) return "asleep: no call waited";
+            Thread.sleep(100);
+        }
     }
     private String again(IBinder b, long token, PendingIntent theirs, Uri rows) throws Exception {
         final CountDownLatch died = new CountDownLatch(1);
@@ -532,7 +554,8 @@ public class Main extends Activity {
             Log.i(TAG, "provider: ok, rows of every type and the caller, a call, an insert, an update, a delete and a type");
             String why = files();
             if (why == null) why = observers(rows, v);
-            if (why == null && ends()) why = again(b, token, theirs, rows);
+            if (why == null && flag("gms-ends")) why = again(b, token, theirs, rows);
+            if (why == null && flag("gms-sleeps")) why = asleep(b, token);
             if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {

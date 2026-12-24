@@ -445,6 +445,7 @@ public final class Ipc {
             boolean own = here == null || here.conn != this || here.slot < 0;
             int slot = own ? Native.ipcSlotTake(ch, false) : here.slot;
             if (slot < 0) throw new DeadObjectException("the process of " + peerPackage + " has ended");
+            if (own) waiting(1);
             try {
                 if (!Native.ipcSend(ch, slot, msg, msg.length)) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
                 for (;;) {
@@ -457,8 +458,21 @@ public final class Ipc {
                     served(slot, m);
                 }
             } finally {
-                if (own) Native.ipcSlotGive(ch, slot);
+                if (own) { waiting(-1); Native.ipcSlotGive(ch, slot); }
             }
+        }
+
+        /* What the other process is started and kept running for (Native.backgroundApp's request): a client's, where a shell
+           starts it; and the calls of this side's that wait for it, and since when none was answered (keep). */
+        String request;
+        final java.util.concurrent.atomic.AtomicInteger waits = new java.util.concurrent.atomic.AtomicInteger();
+        volatile long waitsSince;
+        /* (keep's own: the starts since it was last seen running, the next one's time, the last start's and request's.) */
+        int starts;
+        long startNext, startedAt, askedAt;
+        private void waiting(int n) {
+            waitsSince = SystemClock.uptimeMillis();
+            if (waits.getAndAdd(n) == 0 && n > 0 && request != null && AppRunner.pausedByHost()) keepNow(false);
         }
 
         // ---- the other side's calls
@@ -860,7 +874,10 @@ public final class Ipc {
 
     private static void open(String pkg, Opening o) {
         try {
+            final int hides = AppRunner.hides();
             o.result = openNow(pkg, OPEN_MS);
+            // (One that came to nothing while this app was out of sight says nothing of the package.)
+            if (o.result == null && (AppRunner.pausedByHost() || AppRunner.hides() != hides)) return;
             boolean leave;
             synchronized (sClients) {
                 Integer n = sFailures.get(pkg);
@@ -895,10 +912,18 @@ public final class Ipc {
         // (The tests' other process finds the file by itself, and no shell starts it.)
         final boolean finds = Native.flag("ipc-host-scan");
         String why = Native.backgroundApp(pkg, MARKER + name, 1) == 0 && !finds ? "nothing here can start it" : null;
+        // (By the time this app runs: Windows suspends it out of sight, and gives up a start under way with it -- made anew as
+        // this app is in front again.)
+        int turns = timeoutMs / 500, hides = AppRunner.hides();
         while (why == null && !Native.ipcReady(ch, 500)) {
-            if (SystemClock.uptimeMillis() - began >= timeoutMs) why = "it did not take the channel";
+            final boolean front = !AppRunner.pausedByHost();
+            if (!finds && front && AppRunner.hides() != hides) {
+                hides = AppRunner.hides();
+                turns = timeoutMs / 500;
+                Native.backgroundApp(pkg, MARKER + name, 1);
+            } else if (--turns <= 0) why = "it did not take the channel";
             // (refused, or ended before it came to it: the shell's log says which)
-            else if (!finds && Native.backgroundApp(pkg, MARKER + name, 2) <= 0) why = "it is not to be had now";
+            else if (!finds && front && Native.backgroundApp(pkg, MARKER + name, 2) <= 0) why = "it is not to be had now";
         }
         if (why != null) {
             Log.w(TAG, "no channel to the process of " + pkg + ", after " + (SystemClock.uptimeMillis() - began) + " ms: " + why + " (" + name + ")");
@@ -911,9 +936,83 @@ public final class Ipc {
         Log.i(TAG, "a channel to " + pkg + " (pid " + c.peerPid + ", uid " + c.peerUid + ") in " + (SystemClock.uptimeMillis() - began) + " ms: " + name);
         final String request = MARKER + name;
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
+        if (!finds) c.request = request;
         c.start();
         Peers.introduce(c);
+        if (!finds) startKeeping();
         return c;
+    }
+
+    /*
+     * Windows lets another package's process run out of sight for as long as this app's connection to its app service is there
+     * (megler.play), which it ends as this app goes out of sight itself, minimized or with the screen off: "Windows canceled
+     * the task (SystemPolicy)", "app: suspending", the HP's log says. The process stands then as it is, its end of the channel
+     * held, and an app that is in front again would wait for its answers for good. So the connection is looked after: once a
+     * second while this app is in front, or a call of its waits; and one that is gone is opened again for the same channel.
+     * The process goes on where it stood, and answers what was asked meanwhile. A call that has waited ten seconds over a
+     * connection that looks open has the request handed over once more: the shell closes one that does not answer.
+     */
+    private static final Object sKeep = new Object();
+    private static boolean sKeeping, sKeepNow;
+    private static long sFrontAt;
+    /** The connections looked at now: this app is in front again (`front`), or a call waits. */
+    static void keepNow(boolean front) {
+        synchronized (sKeep) {
+            sKeepNow = true;
+            // (That Windows ended a connection meanwhile is told in the first moments after it: looked at more often then.)
+            if (front) sFrontAt = SystemClock.uptimeMillis();
+            sKeep.notifyAll();
+        }
+    }
+    private static void startKeeping() {
+        synchronized (sKeep) {
+            if (sKeeping) return;
+            sKeeping = true;
+        }
+        Thread t = new Thread(() -> {
+            for (;;) {
+                final boolean busy = keep();
+                synchronized (sKeep) {
+                    try {
+                        if (!sKeepNow && busy) sKeep.wait(SystemClock.uptimeMillis() - sFrontAt < 3000 ? 100 : 1000);
+                        else if (!sKeepNow) sKeep.wait();
+                    } catch (InterruptedException e) { /* (on) */ }
+                    sKeepNow = false;
+                }
+            }
+        }, "ipc-keep");
+        t.setDaemon(true);
+        t.start();
+    }
+    /* Whether there is one to look after. */
+    private static boolean keep() {
+        final boolean front = !AppRunner.pausedByHost();
+        boolean any = false;
+        for (Connection c : connected(false)) {
+            final boolean waits = c.waits.get() > 0;
+            if (c.request == null || !front && !waits) continue;
+            any = true;
+            final long now = SystemClock.uptimeMillis();
+            final int state = Native.backgroundApp(c.peerPackage, c.request, 2);
+            if (state <= 0) {
+                if (c.starts > 0 && now < c.startNext) continue;
+                if (c.starts == 0) Log.i(TAG, "what keeps the process of " + c.peerPackage + " running was ended by Windows: started again"
+                                         + (waits ? ", " + c.waits.get() + " calls wait for it" : ""));
+                Native.backgroundApp(c.peerPackage, c.request, 1);
+                c.startedAt = now;
+                c.startNext = now + Math.min(30000, 1000L << Math.min(c.starts, 5));
+                c.starts++;
+            } else if (state == 2) {
+                // (One that lasts: its next end is a new one. One that Windows ends at once is started ever more rarely.)
+                if (c.starts > 0 && now - c.startedAt > 10000) c.starts = 0;
+                if (waits && now - c.waitsSince > 10000 && now - c.askedAt > 10000) {
+                    c.askedAt = now;
+                    Log.i(TAG, c.waits.get() + " calls to the process of " + c.peerPackage + " wait, none answered for " + (now - c.waitsSince) + " ms: it is asked again");
+                    Native.backgroundApp(c.peerPackage, c.request, 1);
+                }
+            }
+        }
+        return any;
     }
 
     /*

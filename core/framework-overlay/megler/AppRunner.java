@@ -189,7 +189,8 @@ public final class AppRunner {
     private static final float[] xs = new float[16], ys = new float[16];
     private static int down;
     private static long downTime;
-    private static boolean sPausedByHost;
+    private static volatile boolean sPausedByHost;
+    private static volatile int sHides;
 
     private static ClassLoader sLoader;
     /** The app's class loader, as Android gives every app: a PathClassLoader over its APK and splits. Its classes say they come from
@@ -1641,6 +1642,8 @@ public final class AppRunner {
     }
     /** Whether the shell's window is hidden now (hostPause): what comes for the app waits for it to be in front again (megler.Pickers). */
     static boolean pausedByHost() { return sPausedByHost; }
+    /** How often it was hidden so far. */
+    static int hides() { return sHides; }
     /**
      * The answer of Windows' location settings to an activity that opened them for a result: RESULT_CANCELED, as Android's
      * Settings answers its Back, when the app is in front again (hostPause) -- or after five seconds when the page never hid
@@ -1706,7 +1709,10 @@ public final class AppRunner {
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
+        if (pause) sHides++;
         sPausedByHost = pause;
+        // (The other packages' processes this app speaks to run on with it: megler.Ipc.keep.)
+        if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.
         ViewRoot.hostHidden(pause);
         // a result another app's activity left for this one comes first, as onActivityResult comes before onResume

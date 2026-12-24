@@ -148,6 +148,14 @@ What there is now:
   provider's reading call in which it ended is made once more, a PendingIntent the ended process made is sent in the next, and
   the system's bindings there are made again as they are wanted. When it was the app's, their process lets go of what the app
   had bound and takes its channel's file away. `tools/gms-process-apps.sh again` runs both;
+- Windows runs their process out of sight only while an app in front holds a connection to its app service. As the app goes,
+  minimized or with the screen off, Windows ends the connection and suspends their process where it stands, its end of the
+  channel held ("Windows canceled the task (BackgroundTaskCancellationReason 7, SystemPolicy)", "app: suspending"). So the app
+  looks after the connection while it is in front, or a call of its waits (`megler.Ipc.keep`), and opens it again for the
+  same channel once it is gone: their process goes on, the databases it was held off from as it was suspended are let go of
+  (`App::OnBackgroundActivated`), and it answers what was asked meanwhile. An opening that Windows gave up as the app went
+  is made anew as the app comes back, and is no reason to run them in the app. `tools/gms-process-apps.sh asleep` suspends
+  their process so;
 - what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
 - a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
   their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions
