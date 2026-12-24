@@ -2537,6 +2537,22 @@ public class Main extends Activity {
                 return t != null && open;
             }
         });
+        // Typeface.Builder(String path), added in Android 8: loads the same font face as Builder(File), throws on null,
+        // and falls back when the file is absent.
+        step("typeface-path", () -> {
+            java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
+            android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();
+            android.graphics.Typeface byFile = new android.graphics.Typeface.Builder(font).build();
+            boolean nullThrew = false;
+            try {
+                new android.graphics.Typeface.Builder((String) null);
+            } catch (NullPointerException e) {
+                nullThrew = true;
+            }
+            android.graphics.Typeface missing = new android.graphics.Typeface.Builder("/system/fonts/does-not-exist.ttf").setFallback("sans-serif").build();
+            detail = "same=" + (byPath != null && byPath.equals(byFile)) + " nullThrew=" + nullThrew + " missing=" + (missing != null);
+            return byPath != null && byPath.equals(byFile) && nullThrew && missing != null;
+        });
         // The phone is set up (device_provisioned, user_setup_complete), as it is once its first-use setup is done: Play Store
         // runs no install until it is.
         step("device-provisioned", () -> {
