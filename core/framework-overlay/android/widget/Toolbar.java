@@ -13,7 +13,8 @@
 // toolbar's click starts the search (SearchFeatureProvider.initSearchToolbar), did nothing when tapped. And in its menu: a
 // change of the items is on the bar by itself (MenuImpl.meglerOnChange), and the buttons stay where only what they say has
 // changed; an item's own listener is asked before the toolbar's, and an item with a menu of its own opens it. An app that hid
-// an item, or gave it another icon, once the bar was there saw no difference. Everything else is the original's.
+// an item, or gave it another icon, once the bar was there saw no difference. An item's icon comes tinted (MenuImpl).
+// Everything else is the original's.
 package android.widget;
 
 import android.content.Context;
@@ -276,7 +277,6 @@ public class Toolbar extends ViewGroup {
                 ImageButton b = (ImageButton) v;
                 if (b.getDrawable() != it.getIcon()) b.setImageDrawable(it.getIcon());
                 b.clearColorFilter();
-                if (it.getIconTintList() != null) { b.setImageTintList(it.getIconTintList()); if (it.getIconTintMode() != null) b.setImageTintMode(it.getIconTintMode()); }
                 b.setContentDescription(says);
             } else if (as.get(i) == Button.class) {
                 if (!android.text.TextUtils.equals(((Button) v).getText(), it.getTitle())) ((Button) v).setText(it.getTitle());

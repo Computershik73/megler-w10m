@@ -27,7 +27,6 @@ public class VectorDrawable extends Drawable {
     private int mW, mH, mAlpha = 255;
     private static final boolean TRACE = System.getenv("TL_VD_TRACE") != null;
     private ColorStateList mTint;
-    private PorterDuff.Mode mTintMode = PorterDuff.Mode.SRC_IN;
     private ColorFilter mFilter;
     private boolean mMirror;
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,7 +38,6 @@ public class VectorDrawable extends Drawable {
     @Override public int getAlpha() { return mAlpha; }
     @Override public void setColorFilter(ColorFilter f) { mFilter = f; invalidateSelf(); }
     @Override public void setTintList(ColorStateList t) { mTint = t; invalidateSelf(); }
-    @Override public void setTintMode(PorterDuff.Mode m) { mTintMode = m; invalidateSelf(); }
     @Override public boolean isStateful() { return (mTint != null && mTint.isStateful()) || anyStateful(mRoot); }
     private static boolean anyStateful(Group g) { for (Node n : g.kids) { if (n instanceof Group && anyStateful((Group) n)) return true; if (n instanceof PathNode) { PathNode p = (PathNode) n; if ((p.fill != null && p.fill.isStateful()) || (p.stroke != null && p.stroke.isStateful())) return true; } } return false; }
     @Override protected boolean onStateChange(int[] s) { invalidateSelf(); return true; }
@@ -69,7 +67,7 @@ public class VectorDrawable extends Drawable {
         Rect b = getBounds();
         if (b.width() <= 0 || b.height() <= 0 || mVw <= 0 || mVh <= 0) return;
         ColorFilter cf = mFilter;
-        if (cf == null && mTint != null) cf = new PorterDuffColorFilter(mTint.getColorForState(getState(), mTint.getDefaultColor()), mTintMode);
+        if (cf == null && mTint != null) cf = new BlendModeColorFilter(mTint.getColorForState(getState(), mTint.getDefaultColor()), mTintMode);
         mDrawFilter = cf;
         if (TRACE) android.util.Log.d("VectorDrawable", "draw " + b + " vp " + mVw + "x" + mVh + " alpha " + mAlpha + " tint " + mTint + " mode " + mTintMode + " filter " + mFilter + " kids " + mRoot.kids.size() + " canvas " + c.getWidth() + "x" + c.getHeight());
         int save = c.save();
@@ -127,8 +125,7 @@ public class VectorDrawable extends Drawable {
         v.mVw = a.getFloat(megler.S.VectorDrawable_viewportWidth, v.mW);
         v.mVh = a.getFloat(megler.S.VectorDrawable_viewportHeight, v.mH);
         v.mTint = a.getColorStateList(megler.S.VectorDrawable_tint);
-        int tm = a.getInt(megler.S.VectorDrawable_tintMode, -1);
-        if (tm == 3) v.mTintMode = PorterDuff.Mode.SRC_OVER; else if (tm == 9) v.mTintMode = PorterDuff.Mode.SRC_ATOP; else if (tm == 14) v.mTintMode = PorterDuff.Mode.MULTIPLY; else if (tm == 15) v.mTintMode = PorterDuff.Mode.SCREEN;
+        v.mTintMode = parseBlendMode(a.getInt(megler.S.VectorDrawable_tintMode, -1), v.mTintMode);
         v.mAlpha = Math.round(a.getFloat(megler.S.VectorDrawable_alpha, 1) * 255);
         v.mMirror = a.getBoolean(megler.S.VectorDrawable_autoMirrored, false);
         a.recycle();

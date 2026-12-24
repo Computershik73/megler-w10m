@@ -18750,6 +18750,7 @@ public class Main extends Activity {
         step("picture-regions", () -> (detail = Regions.all(getFilesDir())).isEmpty());
         step("shapes", () -> (detail = Shapes.all()).isEmpty());
         step("colour-filters", () -> (detail = ColorFilters.all(this)).isEmpty());
+        step("tints", () -> (detail = Tints.all(this)).isEmpty());
     }
 
     /*

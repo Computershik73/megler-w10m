@@ -60,7 +60,9 @@
 // cursor's, as Android's Editor does (TextActions): the app's own callback adds to them, takes some away or refuses them all.
 // It was a popup menu under the whole view, which knew nothing of the callbacks; that is left for a view in a popup window,
 // where no action mode starts.
-// Everything else is the original's, unchanged.
+//
+// And the tint of the drawables beside the text has a mode, is there for drawables set later, and can be taken away
+// (megler.Tint). Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -112,8 +114,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int mLineHeight = -1;
     private Drawable[] mDrawables = new Drawable[4];   /* left top right bottom */
     private int mDrawablePadding;
-    private ColorStateList mDrawableTint;
-    private PorterDuff.Mode mDrawableTintMode;
+    private megler.Tint mDrawableTint;
     private ArrayList<TextWatcher> mListeners;
     private OnEditorActionListener mEditorAction;
     private int mInputType = EditorInfo.TYPE_NULL, mImeOptions = EditorInfo.IME_NULL, mImeActionId;
@@ -197,7 +198,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             case megler.S.TextView_drawableStart: ds = ta.getDrawable(at); break;
             case megler.S.TextView_drawableEnd: de = ta.getDrawable(at); break;
             case megler.S.TextView_drawablePadding: mDrawablePadding = ta.getDimensionPixelSize(at, 0); break;
-            case megler.S.TextView_drawableTint: mDrawableTint = ta.getColorStateList(at); break;
+            case megler.S.TextView_drawableTint: drawableTint().colours(ta.getColorStateList(at)); break;
+            case megler.S.TextView_drawableTintMode: drawableTint().mode(Drawable.parseBlendMode(ta.getInt(at, -1), null)); break;
             case megler.S.TextView_lineSpacingExtra: mSpacingAdd = ta.getDimensionPixelSize(at, 0); break;
             case megler.S.TextView_lineSpacingMultiplier: mSpacingMult = ta.getFloat(at, 1); break;
             case megler.S.TextView_lineHeight: mLineHeight = ta.getDimensionPixelSize(at, -1); break;
@@ -717,8 +719,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setCompoundDrawables(Drawable l, Drawable t, Drawable r, Drawable b) {
         Drawable[] d = { l, t, r, b };
         for (Drawable o : mDrawables) if (o != null) o.setCallback(null);
-        for (Drawable x : d) if (x != null) { x.setCallback(this); if (x.isStateful()) x.setState(getDrawableState()); if (mDrawableTint != null) x.setTintList(mDrawableTint); }
+        for (Drawable x : d) if (x != null) { x.setCallback(this); if (x.isStateful()) x.setState(getDrawableState()); }
         mDrawables = d;
+        applyDrawableTint();
         relayout();
     }
     public void setCompoundDrawablesWithIntrinsicBounds(Drawable l, Drawable t, Drawable r, Drawable b) {
@@ -736,10 +739,18 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public Drawable[] getCompoundDrawablesRelative() { return mDrawables.clone(); }
     public void setCompoundDrawablePadding(int p) { mDrawablePadding = p; relayout(); }
     public int getCompoundDrawablePadding() { return mDrawablePadding; }
-    public void setCompoundDrawableTintList(ColorStateList t) { mDrawableTint = t; for (Drawable d : mDrawables) if (d != null) d.setTintList(t); invalidate(); }
-    public ColorStateList getCompoundDrawableTintList() { return mDrawableTint; }
-    public void setCompoundDrawableTintMode(PorterDuff.Mode m) { mDrawableTintMode = m; for (Drawable d : mDrawables) if (d != null) d.setTintMode(m); }
-    public PorterDuff.Mode getCompoundDrawableTintMode() { return mDrawableTintMode; }
+    private megler.Tint drawableTint() { if (mDrawableTint == null) mDrawableTint = new megler.Tint(); return mDrawableTint; }
+    public void setCompoundDrawableTintList(ColorStateList t) { drawableTint().colours(t); applyDrawableTint(); }
+    public ColorStateList getCompoundDrawableTintList() { return megler.Tint.colours(mDrawableTint); }
+    public void setCompoundDrawableTintMode(PorterDuff.Mode m) { setCompoundDrawableTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getCompoundDrawableTintMode() { return megler.Tint.porterDuff(mDrawableTint); }
+    public void setCompoundDrawableTintBlendMode(BlendMode m) { drawableTint().mode(m); applyDrawableTint(); }
+    public BlendMode getCompoundDrawableTintBlendMode() { return megler.Tint.mode(mDrawableTint); }
+    private void applyDrawableTint() {
+        if (mDrawableTint == null) return;
+        for (int i = 0; i < mDrawables.length; i++) mDrawables[i] = megler.Tint.apply(mDrawableTint, mDrawables[i], getDrawableState());
+        invalidate();
+    }
     /* called from View's constructor too (a tinted background invalidates itself) before this class's fields are set */
     @Override protected boolean verifyDrawable(Drawable who) { if (mDrawables != null) for (Drawable d : mDrawables) if (d == who) return true; return super.verifyDrawable(who); }
     private int dw(int i) { Drawable d = mDrawables[i]; return d == null ? 0 : d.getBounds().width(); }
@@ -1368,7 +1379,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public java.lang.String[] getAutofillHints() { return null; }
     public android.view.autofill.AutofillValue getAutofillValue() { return null; }
     protected int getBottomPaddingOffset() { return 0; }
-    public android.graphics.BlendMode getCompoundDrawableTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "CompoundDrawableTintBlendMode"); }
     public android.view.inputmethod.CursorAnchorInfo getCursorAnchorInfo(int p0, android.view.inputmethod.CursorAnchorInfo.Builder p1, android.graphics.Matrix p2) { return null; }
     protected int getFadeHeight(boolean p0) { return 0; }
     protected int getFadeTop(boolean p0) { return 0; }
@@ -1454,7 +1464,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     protected void resetResolvedDrawables() {}
     public void sendAccessibilityEventInternal(int p0) {}
     public void setAccessibilitySelection(int p0, int p1) {}
-    public void setCompoundDrawableTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "CompoundDrawableTintBlendMode", p0); }
     public void setEnforceImePolicyUser(android.os.UserHandle p0) {}
     public void setExtracting(android.view.inputmethod.ExtractedTextRequest p0) {}
     public void setFocusedSearchResultHighlightColor(int p0) { meglerFill = megler.Fill.put(meglerFill, "FocusedSearchResultHighlightColor", Integer.valueOf(p0)); }

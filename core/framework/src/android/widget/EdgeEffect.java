@@ -26,8 +26,10 @@ public class EdgeEffect {
     public void onAbsorb(int v) { mGlow = Math.min(1, Math.abs(v) / 8000f + 0.2f); mReleasing = true; mReleaseStart = android.os.SystemClock.uptimeMillis(); }
     public void setColor(int c) { mColor = c; }
     public int getColor() { return mColor; }
-    public void setBlendMode(BlendMode m) {}
-    public BlendMode getBlendMode() { return DEFAULT_BLEND_MODE; }
+    /* (The usual mode lays the glow over what is there: on a window, where nothing is transparent, that is drawing it.) */
+    private BlendMode mBlendMode = DEFAULT_BLEND_MODE;
+    public void setBlendMode(BlendMode m) { mBlendMode = m; mPaint.setBlendMode(m == DEFAULT_BLEND_MODE ? null : m); }
+    public BlendMode getBlendMode() { return mBlendMode; }
     public int getMaxHeight() { return mHeight; }
     public boolean draw(Canvas c) {
         if (mReleasing) { float t = (android.os.SystemClock.uptimeMillis() - mReleaseStart) / 300f; if (t >= 1) { finish(); return false; } mGlow *= 1 - t * 0.5f; }

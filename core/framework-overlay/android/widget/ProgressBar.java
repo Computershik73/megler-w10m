@@ -12,7 +12,7 @@
 // that animates itself (Animatable: Material's) is drawn as it is, not turned as the original turns one that does not.
 // And the theme's accent, when it is a colour file, is read from the value the theme gives (Resources.loadColorStateList),
 // not asked for by its number, for which a platform colour of Android 12's would be given in its stead.
-// Everything else is the original's, unchanged.
+// And the tints (megler.Tint): see setIndeterminateTintList. Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -33,7 +33,7 @@ public class ProgressBar extends View {
     private int mProgress, mSecondaryProgress, mMax = 100, mMin;
     private boolean mIndeterminate, mOnlyIndeterminate, mHorizontal, mAppDrawable, mAppIndeterminate;
     private Drawable mProgressDrawable, mIndeterminateDrawable, mCurrentDrawable;
-    private ColorStateList mProgressTint, mProgressBgTint, mIndeterminateTint;
+    private megler.Tint mProgressTint, mProgressBgTint, mSecondaryTint, mIndeterminateTint;
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private long mStart = android.os.SystemClock.uptimeMillis();
     private boolean mAnimating;
@@ -67,11 +67,14 @@ public class ProgressBar extends View {
         mSecondaryProgress = a.getInt(megler.S.ProgressBar_secondaryProgress, 0);
         mOnlyIndeterminate = a.getBoolean(megler.S.ProgressBar_indeterminateOnly, false);
         mIndeterminate = mOnlyIndeterminate || a.getBoolean(megler.S.ProgressBar_indeterminate, !mHorizontal);
-        mProgressTint = a.getColorStateList(megler.S.ProgressBar_progressTint);
-        mProgressBgTint = a.getColorStateList(megler.S.ProgressBar_progressBackgroundTint);
-        mIndeterminateTint = a.getColorStateList(megler.S.ProgressBar_indeterminateTint);
+        mProgressTint = megler.Tint.of(a, megler.S.ProgressBar_progressTint, megler.S.ProgressBar_progressTintMode);
+        mProgressBgTint = megler.Tint.of(a, megler.S.ProgressBar_progressBackgroundTint, megler.S.ProgressBar_progressBackgroundTintMode);
+        mSecondaryTint = megler.Tint.of(a, megler.S.ProgressBar_secondaryProgressTint, megler.S.ProgressBar_secondaryProgressTintMode);
+        mIndeterminateTint = megler.Tint.of(a, megler.S.ProgressBar_indeterminateTint, megler.S.ProgressBar_indeterminateTintMode);
         a.recycle();
         if (!mHorizontal) mIndeterminate = true;
+        applyProgressTints();
+        applyIndeterminateTint();
         refreshProgress();
     }
     private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
@@ -94,30 +97,67 @@ public class ProgressBar extends View {
         }
         return o;
     }
-    public void setIndeterminateDrawable(Drawable d) { if (mIndeterminateDrawable != null) mIndeterminateDrawable.setCallback(null); mAppIndeterminate = d != null && d != mSpinner; mIndeterminateDrawable = d != null ? d : mSpinner; mIndeterminateDrawable.setCallback(this); requestLayout(); invalidate(); }
+    public void setIndeterminateDrawable(Drawable d) { if (mIndeterminateDrawable != null) mIndeterminateDrawable.setCallback(null); mAppIndeterminate = d != null && d != mSpinner; mIndeterminateDrawable = d != null ? d : mSpinner; mIndeterminateDrawable.setCallback(this); applyIndeterminateTint(); requestLayout(); }
     public void setIndeterminateDrawableTiled(Drawable d) { setIndeterminateDrawable(d); }
-    public void setIndeterminateTintList(ColorStateList t) { mIndeterminateTint = t; invalidate(); }
-    public ColorStateList getIndeterminateTintList() { return mIndeterminateTint; }
-    public void setIndeterminateTintMode(PorterDuff.Mode m) {}
+    /*
+     * The tints, each of the drawable's layer of its own, as Android's ProgressTintInfo keeps them: put on what is there and on what is set
+     * later, taken off by a null. (The modes did nothing, nor did the secondary progress' tint; a bar whose drawable came after its tint, or
+     * was no list of layers, had none.) The spinner drawn here where the app gave no drawable takes its colours alone.
+     */
+    private static megler.Tint tint(megler.Tint t) { return t != null ? t : new megler.Tint(); }
+    public void setIndeterminateTintList(ColorStateList t) { mIndeterminateTint = tint(mIndeterminateTint).colours(t); applyIndeterminateTint(); }
+    public ColorStateList getIndeterminateTintList() { return megler.Tint.colours(mIndeterminateTint); }
+    public void setIndeterminateTintMode(PorterDuff.Mode m) { setIndeterminateTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getIndeterminateTintMode() { return megler.Tint.porterDuff(mIndeterminateTint); }
+    public void setIndeterminateTintBlendMode(BlendMode m) { mIndeterminateTint = tint(mIndeterminateTint).mode(m); applyIndeterminateTint(); }
+    public BlendMode getIndeterminateTintBlendMode() { return megler.Tint.mode(mIndeterminateTint); }
+    private void applyIndeterminateTint() {
+        if (mIndeterminateDrawable != null && mIndeterminateDrawable != mSpinner) mIndeterminateDrawable = megler.Tint.apply(mIndeterminateTint, mIndeterminateDrawable, getDrawableState());
+        invalidate();
+    }
+    private void applyProgressTints() {
+        applyProgressTint(mProgressTint, android.R.id.progress, true);
+        applyProgressTint(mProgressBgTint, android.R.id.background, false);
+        applyProgressTint(mSecondaryTint, android.R.id.secondaryProgress, false);
+    }
+    /* (The progress' tint is the whole drawable's where that has no such layer.) */
+    private void applyProgressTint(megler.Tint t, int id, boolean whole) {
+        if (t != null && mProgressDrawable != null) {
+            mProgressDrawable = mProgressDrawable.mutate();
+            Drawable on = layer(id);
+            megler.Tint.apply(t, on == null && whole ? mProgressDrawable : on, getDrawableState());
+        }
+        invalidate();
+    }
     public Drawable getProgressDrawable() { return mProgressDrawable; }
     public void setProgressDrawable(Drawable d) {
         if (mProgressDrawable == d) return;
         if (mProgressDrawable != null) mProgressDrawable.setCallback(null);
         mProgressDrawable = d; mAppDrawable = d != null;
-        if (d != null) { d.setCallback(this); if (d.isStateful()) d.setState(getDrawableState()); int h = d.getMinimumHeight(); if (mMaxHeight < h) { mMaxHeight = h; requestLayout(); } }
+        if (d != null) { d.setCallback(this); if (d.isStateful()) d.setState(getDrawableState()); int h = d.getMinimumHeight(); if (mMaxHeight < h) { mMaxHeight = h; requestLayout(); } applyProgressTints(); }
         updateDrawableBounds(getWidth(), getHeight());
         refreshProgress();
     }
     public void setProgressDrawableTiled(Drawable d) { setProgressDrawable(d); }
     public Drawable getCurrentDrawable() { return mIndeterminate ? mIndeterminateDrawable : mProgressDrawable; }
-    public void setProgressTintList(ColorStateList t) { mProgressTint = t; if (mProgressDrawable != null) { Drawable l = layer(android.R.id.progress); if (l != null) l.setTintList(t); } invalidate(); }
-    public ColorStateList getProgressTintList() { return mProgressTint; }
-    public void setProgressTintMode(PorterDuff.Mode m) {}
-    public void setProgressBackgroundTintList(ColorStateList t) { mProgressBgTint = t; if (mProgressDrawable != null) { Drawable l = layer(android.R.id.background); if (l != null) l.setTintList(t); } invalidate(); }
-    public ColorStateList getProgressBackgroundTintList() { return mProgressBgTint; }
-    public void setProgressBackgroundTintMode(PorterDuff.Mode m) {}
-    public void setSecondaryProgressTintList(ColorStateList t) {}
-    public void setSecondaryProgressTintMode(PorterDuff.Mode m) {}
+    public void setProgressTintList(ColorStateList t) { mProgressTint = tint(mProgressTint).colours(t); applyProgressTint(mProgressTint, android.R.id.progress, true); }
+    public ColorStateList getProgressTintList() { return megler.Tint.colours(mProgressTint); }
+    public void setProgressTintMode(PorterDuff.Mode m) { setProgressTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getProgressTintMode() { return megler.Tint.porterDuff(mProgressTint); }
+    public void setProgressTintBlendMode(BlendMode m) { mProgressTint = tint(mProgressTint).mode(m); applyProgressTint(mProgressTint, android.R.id.progress, true); }
+    public BlendMode getProgressTintBlendMode() { return megler.Tint.mode(mProgressTint); }
+    public void setProgressBackgroundTintList(ColorStateList t) { mProgressBgTint = tint(mProgressBgTint).colours(t); applyProgressTint(mProgressBgTint, android.R.id.background, false); }
+    public ColorStateList getProgressBackgroundTintList() { return megler.Tint.colours(mProgressBgTint); }
+    public void setProgressBackgroundTintMode(PorterDuff.Mode m) { setProgressBackgroundTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getProgressBackgroundTintMode() { return megler.Tint.porterDuff(mProgressBgTint); }
+    public void setProgressBackgroundTintBlendMode(BlendMode m) { mProgressBgTint = tint(mProgressBgTint).mode(m); applyProgressTint(mProgressBgTint, android.R.id.background, false); }
+    public BlendMode getProgressBackgroundTintBlendMode() { return megler.Tint.mode(mProgressBgTint); }
+    public void setSecondaryProgressTintList(ColorStateList t) { mSecondaryTint = tint(mSecondaryTint).colours(t); applyProgressTint(mSecondaryTint, android.R.id.secondaryProgress, false); }
+    public ColorStateList getSecondaryProgressTintList() { return megler.Tint.colours(mSecondaryTint); }
+    public void setSecondaryProgressTintMode(PorterDuff.Mode m) { setSecondaryProgressTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getSecondaryProgressTintMode() { return megler.Tint.porterDuff(mSecondaryTint); }
+    public void setSecondaryProgressTintBlendMode(BlendMode m) { mSecondaryTint = tint(mSecondaryTint).mode(m); applyProgressTint(mSecondaryTint, android.R.id.secondaryProgress, false); }
+    public BlendMode getSecondaryProgressTintBlendMode() { return megler.Tint.mode(mSecondaryTint); }
     public void setInterpolator(Context c, int r) {}
     public void setInterpolator(android.view.animation.Interpolator i) {}
     public android.view.animation.Interpolator getInterpolator() { return null; }
@@ -201,13 +241,13 @@ public class ProgressBar extends View {
         } else if (mProgressDrawable != null) {
             mProgressDrawable.draw(c);
         } else {
-            int col = tint(mProgressTint, accent());
-            int bg = tint(mProgressBgTint, (col & 0xFFFFFF) | 0x40000000);
+            int col = tint(getProgressTintList(), accent());
+            int bg = tint(getProgressBackgroundTintList(), (col & 0xFFFFFF) | 0x40000000);
             float th = Math.min(h, dp(4)), top = (h - th) / 2;
             mPaint.setStyle(Paint.Style.FILL);
             mPaint.setColor(bg); c.drawRect(0, top, w, top + th, mPaint);
             int range = mMax - mMin;
-            if (range > 0 && mSecondaryProgress > mMin) { mPaint.setColor((col & 0xFFFFFF) | 0x80000000); c.drawRect(0, top, w * (mSecondaryProgress - mMin) / (float) range, top + th, mPaint); }
+            if (range > 0 && mSecondaryProgress > mMin) { mPaint.setColor(tint(getSecondaryProgressTintList(), (col & 0xFFFFFF) | 0x80000000)); c.drawRect(0, top, w * (mSecondaryProgress - mMin) / (float) range, top + th, mPaint); }
             mPaint.setColor(col);
             c.drawRect(0, top, w * getScale(), top + th, mPaint);
         }
@@ -215,7 +255,7 @@ public class ProgressBar extends View {
     }
     /* The original's own spinner, w by h: a Material arc, or a sweep for a horizontal bar; in the colour filter or tint set on Spinner, if any. */
     private void drawSpinner(Canvas c, int w, int h, long t) {
-        int col = tint(mIndeterminateTint, accent());
+        int col = tint(getIndeterminateTintList(), accent());
         mPaint.setColorFilter(mSpinner.filter());
         if (mHorizontal) {
             mPaint.setStyle(Paint.Style.FILL);
@@ -262,25 +302,11 @@ public class ProgressBar extends View {
     boolean isHorizontalMegler() { return mHorizontal; }
     @Override public CharSequence getAccessibilityClassName() { return ProgressBar.class.getName(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
-    public android.graphics.BlendMode getIndeterminateTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "IndeterminateTintBlendMode"); }
-    public android.graphics.PorterDuff.Mode getIndeterminateTintMode() { return null; }
     public boolean getMirrorForRtl() { return false; }
-    public android.graphics.BlendMode getProgressBackgroundTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "ProgressBackgroundTintBlendMode"); }
-    public android.graphics.PorterDuff.Mode getProgressBackgroundTintMode() { return null; }
-    public android.graphics.BlendMode getProgressTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "ProgressTintBlendMode"); }
-    public android.graphics.PorterDuff.Mode getProgressTintMode() { return null; }
-    public android.graphics.BlendMode getSecondaryProgressTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "SecondaryProgressTintBlendMode"); }
-    public android.content.res.ColorStateList getSecondaryProgressTintList() { return null; }
-    public android.graphics.PorterDuff.Mode getSecondaryProgressTintMode() { return null; }
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public void onResolveDrawables(int p0) {}
-    public void setIndeterminateTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "IndeterminateTintBlendMode", p0); }
-    public void setProgressBackgroundTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "ProgressBackgroundTintBlendMode", p0); }
-    public void setProgressTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "ProgressTintBlendMode", p0); }
-    public void setSecondaryProgressTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "SecondaryProgressTintBlendMode", p0); }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

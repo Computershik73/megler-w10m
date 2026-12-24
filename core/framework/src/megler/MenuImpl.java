@@ -29,16 +29,20 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     public class Item implements MenuItem {
         int id, group, order; CharSequence title, condensed; Drawable icon; Intent intent; boolean checkable, checked, visible = true, enabled = true;
         char numeric, alpha; OnMenuItemClickListener click; View actionView; ActionProvider provider; MenuImpl sub; int showAs; OnActionExpandListener expand;
-        android.content.res.ColorStateList tint; android.graphics.PorterDuff.Mode tintMode; CharSequence description, tooltip;
-        @Override public MenuItem setIconTintList(android.content.res.ColorStateList t) { tint = t; changed(); return this; } @Override public android.content.res.ColorStateList getIconTintList() { return tint; }
-        @Override public MenuItem setIconTintMode(android.graphics.PorterDuff.Mode m) { tintMode = m; changed(); return this; } @Override public android.graphics.PorterDuff.Mode getIconTintMode() { return tintMode; }
+        Tint tint; CharSequence description, tooltip;
+        private Tint tint() { if (tint == null) tint = new Tint(); return tint; }
+        @Override public MenuItem setIconTintList(android.content.res.ColorStateList t) { tint().colours(t); return iconTinted(); } @Override public android.content.res.ColorStateList getIconTintList() { return Tint.colours(tint); }
+        @Override public MenuItem setIconTintMode(android.graphics.PorterDuff.Mode m) { return setIconTintBlendMode(Tint.blend(m)); } @Override public android.graphics.PorterDuff.Mode getIconTintMode() { return Tint.porterDuff(tint); }
+        @Override public MenuItem setIconTintBlendMode(android.graphics.BlendMode m) { tint().mode(m); return iconTinted(); } @Override public android.graphics.BlendMode getIconTintBlendMode() { return Tint.mode(tint); }
+        /* The item's icon is tinted itself, as Android's MenuItemImpl gives it, for whoever shows it: a bar, a list of the rest, the app. */
+        private MenuItem iconTinted() { if (icon != null) icon = Tint.apply(tint, icon, icon.getState()); changed(); return this; }
         @Override public MenuItem setContentDescription(CharSequence d) { description = d; changed(); return this; } @Override public CharSequence getContentDescription() { return description; }
         @Override public MenuItem setTooltipText(CharSequence t) { tooltip = t; return this; } @Override public CharSequence getTooltipText() { return tooltip; }
         public SubMenu meglerSubMenu() { if (sub == null) { sub = new MenuImpl(mContext); sub.mParent = this; } return sub; }
         public int getItemId() { return id; } public int getGroupId() { return group; } public int getOrder() { return order; }
         public MenuItem setTitle(CharSequence t) { title = t; changed(); return this; } public MenuItem setTitle(int r) { return setTitle(mContext.getText(r)); } public CharSequence getTitle() { return title; }
         public MenuItem setTitleCondensed(CharSequence t) { condensed = t; return this; } public CharSequence getTitleCondensed() { return condensed != null ? condensed : title; }
-        public MenuItem setIcon(Drawable d) { icon = d; changed(); return this; } public MenuItem setIcon(int r) { return setIcon(r == 0 ? null : mContext.getDrawable(r)); } public Drawable getIcon() { return icon; }
+        public MenuItem setIcon(Drawable d) { icon = d; return iconTinted(); } public MenuItem setIcon(int r) { return setIcon(r == 0 ? null : mContext.getDrawable(r)); } public Drawable getIcon() { return icon; }
         public MenuItem setIntent(Intent i) { intent = i; return this; } public Intent getIntent() { return intent; }
         public MenuItem setShortcut(char n, char a) { numeric = n; alpha = a; return this; } public MenuItem setNumericShortcut(char c) { numeric = c; return this; } public char getNumericShortcut() { return numeric; }
         public MenuItem setAlphabeticShortcut(char c) { alpha = c; return this; } public char getAlphabeticShortcut() { return alpha; }

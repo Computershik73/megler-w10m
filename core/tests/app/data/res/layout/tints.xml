@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tints by XML (Tints.java). A picture's android:tint is laid over it (SRC_ATOP) where it names no mode, which is what an app that dims a
+  photograph by a half transparent black counts on; a background's and a foreground's take its colours' place (SRC_IN) where they name none.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="wrap_content" android:layout_height="wrap_content">
+    <ImageView android:id="@+id/tint_picture" android:layout_width="8dp" android:layout_height="8dp" android:src="#FFE06020" android:tint="#80000000" />
+    <ImageView android:id="@+id/tint_picture_mode" android:layout_width="8dp" android:layout_height="8dp" android:src="#FFE06020" android:tint="#80000000" android:tintMode="src_in" />
+    <ImageView android:id="@+id/tint_picture_shape" android:layout_width="8dp" android:layout_height="8dp" android:src="@drawable/tint_shape" />
+    <View android:id="@+id/tint_ground" android:layout_width="8dp" android:layout_height="8dp" android:background="#FFE06020" android:backgroundTint="#FF20C060" />
+    <View android:id="@+id/tint_ground_mode" android:layout_width="8dp" android:layout_height="8dp" android:background="#FFE06020" android:backgroundTint="#80000000" android:backgroundTintMode="src_atop" />
+    <FrameLayout android:id="@+id/tint_over" android:layout_width="8dp" android:layout_height="8dp" android:foreground="#FFE06020" android:foregroundTint="#80000000" android:foregroundTintMode="src_atop" />
+    <ProgressBar android:id="@+id/tint_progress" style="?android:attr/progressBarStyleHorizontal" android:layout_width="8dp" android:layout_height="8dp" android:progressDrawable="@drawable/tint_progress"
+        android:progressTint="#80000000" android:progressTintMode="src_atop" android:secondaryProgressTint="#FF20C060" android:progressBackgroundTint="#80000000" android:progressBackgroundTintMode="src_atop" />
+</FrameLayout>

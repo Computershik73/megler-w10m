@@ -24,7 +24,7 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2, Dra
     @Override public void setColorFilter(ColorFilter f) { if (mVector != null) mVector.setColorFilter(f); }
     @Override public ColorFilter getColorFilter() { return mVector == null ? null : mVector.getColorFilter(); }
     @Override public void setTintList(android.content.res.ColorStateList t) { if (mVector != null) mVector.setTintList(t); }
-    @Override public void setTintMode(PorterDuff.Mode m) { if (mVector != null) mVector.setTintMode(m); }
+    @Override public void setTintBlendMode(BlendMode m) { if (mVector != null) mVector.setTintBlendMode(m); }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     @Override public boolean isStateful() { return mVector != null && mVector.isStateful(); }
     @Override protected boolean onStateChange(int[] s) { return mVector != null && mVector.setState(s); }

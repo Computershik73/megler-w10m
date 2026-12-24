@@ -30,6 +30,7 @@ public class DrawableContainer extends Drawable implements Drawable.Callback {
     @Override public int getAlpha() { return mAlpha; }
     @Override public void setColorFilter(ColorFilter f) { mFilter = f; for (Drawable d : mChildren) if (d != null) d.setColorFilter(f); }
     @Override public void setTintList(android.content.res.ColorStateList t) { for (Drawable d : mChildren) if (d != null) d.setTintList(t); }
+    @Override public void setTintBlendMode(BlendMode m) { for (Drawable d : mChildren) if (d != null) d.setTintBlendMode(m); }
     @Override protected boolean onLevelChange(int l) { Drawable d = getCurrent(); return d != null && d.setLevel(l); }
     @Override protected boolean onStateChange(int[] s) { Drawable d = getCurrent(); return d != null && d.setState(s); }
     @Override public boolean isStateful() { return true; }

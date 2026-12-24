@@ -21,6 +21,7 @@
 // never saw its attributes (one named by its tag was inflated already), and one without the attribute was null.
 // And the class such an element names is found as DrawableInflater finds it, with the Resources' class loader, and in
 // the loaders of the app's isolated splits (drawableClass): the original looked with its own loader alone.
+// And the tint of a <bitmap>, a <nine-patch> and a <shape> has the mode the XML names (tintMode).
 // Everything else is the original's, unchanged.
 //
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
@@ -200,7 +201,7 @@ public final class ResInflate {
             Drawable src = a.getDrawable(S.BitmapDrawable_src);
             int gravity = a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL);
             int tile = a.getInt(S.BitmapDrawable_tileMode, -1);
-            ColorStateList tint = a.getColorStateList(S.BitmapDrawable_tint);
+            Tint tint = Tint.of(a, S.BitmapDrawable_tint, S.BitmapDrawable_tintMode);
             float alpha = a.getFloat(S.BitmapDrawable_alpha, 1f);
             boolean aa = a.getBoolean(S.BitmapDrawable_antialias, false);
             a.recycle();
@@ -210,12 +211,10 @@ public final class ResInflate {
                 bd.setGravity(gravity);
                 bd.setAntiAlias(aa);
                 if (tile >= 0) { Shader.TileMode m = tile == 1 ? Shader.TileMode.REPEAT : tile == 2 ? Shader.TileMode.MIRROR : Shader.TileMode.CLAMP; bd.setTileModeXY(m, m); }
-                if (tint != null) bd.setTintList(tint);
                 if (alpha != 1f) bd.setAlpha(Math.round(alpha * 255));
-                return bd;
+                return Tint.apply(tint, bd, bd.getState());
             }
-            if (src != null && tint != null) src.setTintList(tint);
-            return src;
+            return src == null ? null : Tint.apply(tint, src, src.getState());
         }
         case "inset": {
             TypedArray a = attrs(r, t, set, S.InsetDrawable);
@@ -506,7 +505,7 @@ public final class ResInflate {
         g.setInnerRadiusRatio(a.getFloat(S.GradientDrawable_innerRadiusRatio, 3));
         if (a.hasValue(S.GradientDrawable_thickness)) g.setThickness(a.getDimensionPixelSize(S.GradientDrawable_thickness, -1));
         g.setThicknessRatio(a.getFloat(S.GradientDrawable_thicknessRatio, 9));
-        ColorStateList tint = a.getColorStateList(S.GradientDrawable_tint);
+        Tint tint = Tint.of(a, S.GradientDrawable_tint, S.GradientDrawable_tintMode);
         a.recycle();
         int depth = p.getDepth() + 1, tt;
         while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
@@ -570,8 +569,7 @@ public final class ResInflate {
             }
             }
         }
-        if (tint != null) g.setTintList(tint);
-        return g;
+        return Tint.apply(tint, g, g.getState());
     }
 
     // =============================================================== view animations and interpolators

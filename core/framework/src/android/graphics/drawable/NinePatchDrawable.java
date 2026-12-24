@@ -10,23 +10,34 @@ public class NinePatchDrawable extends Drawable {
     public NinePatchDrawable(Resources r, Bitmap b, byte[] chunk, Rect padding, String src) { mPatch = new NinePatch(b, chunk, src); mPadding = padding != null ? new Rect(padding) : new Rect(mPatch.padding); }
     public NinePatchDrawable(NinePatch p) { mPatch = p; mPadding = new Rect(p.padding); }
     /*
-     * Megler: the constant state, which Android's has: the nine-patch and its padding, and nothing a drawable can change
-     * (its alpha, colour filter and tint are each copy's own, as BitmapDrawable's state is its bitmap). Apps copy a
+     * Megler: the constant state, which Android's has: the nine-patch and its padding, the alpha and the tint as they are
+     * when the state is asked for (BitmapDrawable's says why then; a colour filter is each copy's own). Apps copy a
      * drawable through its state without asking whether there is one (DrawableWrapper has an instance), and Resources
      * keeps an image's state and gives every later asker a copy (loadDrawable), so the image of a nine-patch is read and
      * kept once, not once for each view that has it as a background.
      */
     private NinePatchDrawable(NinePatch p, Rect padding) { mPatch = p; mPadding = new Rect(padding); }
-    private ConstantState mMeglerState;
+    private NinePatchState mMeglerState;
+    /* (The state it gave last, as long as nothing has changed: asked twice it is the same one, as Android's is.) */
     @Override public ConstantState getConstantState() {
-        if (mMeglerState == null) {
-            final NinePatch patch = mPatch;
-            final Rect padding = new Rect(mPadding);
-            mMeglerState = new ConstantState() {
-                @Override public Drawable newDrawable() { return new NinePatchDrawable(patch, padding); }
-            };
+        NinePatchState s = mMeglerState;
+        if (s == null || s.mAlpha != getAlpha() || s.mTint != mTintList || s.mTintMode != mTintMode) mMeglerState = s = new NinePatchState(this);
+        return s;
+    }
+    static final class NinePatchState extends ConstantState {
+        private final NinePatch mPatch;
+        private final Rect mPadding;
+        private final int mAlpha;
+        private final android.content.res.ColorStateList mTint;
+        private final BlendMode mTintMode;
+        NinePatchState(NinePatchDrawable d) { mPatch = d.mPatch; mPadding = d.mPadding; mAlpha = d.getAlpha(); mTint = d.mTintList; mTintMode = d.mTintMode; }
+        @Override public Drawable newDrawable() {
+            NinePatchDrawable d = new NinePatchDrawable(mPatch, mPadding);
+            d.mPaint.setAlpha(mAlpha);
+            d.mTintList = mTint;
+            d.mTintMode = mTintMode;
+            return d;
         }
-        return mMeglerState;
     }
     @Override public void draw(Canvas c) { mPaint.setColorFilter(meglerTintFilter()); mPatch.draw(c, getBounds(), mPaint); }
     @Override public boolean getPadding(Rect p) { p.set(mPadding); return (p.left | p.top | p.right | p.bottom) != 0; }

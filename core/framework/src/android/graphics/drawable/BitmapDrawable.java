@@ -72,7 +72,7 @@ public class BitmapDrawable extends Drawable {
         private final Shader.TileMode mTileX, mTileY;
         private final boolean mAntiAlias, mFilter, mDither;
         private final android.content.res.ColorStateList mTint;
-        private final PorterDuff.Mode mTintMode;
+        private final BlendMode mTintMode;
         BitmapState(BitmapDrawable d) {
             mBitmap = d.mBitmap; mGravity = d.mGravity; mDensity = d.mTargetDensity; mAlpha = d.mPaint.getAlpha();
             mTileX = d.mTileX; mTileY = d.mTileY;

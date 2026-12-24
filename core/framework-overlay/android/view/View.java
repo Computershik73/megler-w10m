@@ -106,7 +106,10 @@
 //
 // And a tap that begins while the one before it still looks pressed is a tap: the view is held pressed for 64 ms after a
 // finger has left it, and the end of that came into the second tap, which then clicked nothing and, held, was no long press.
-// Two quick taps on a key of a calculator or a PIN pad were one. Everything else is the original's, unchanged.
+// Two quick taps on a key of a calculator or a PIN pad were one.
+//
+// And the tints of the background and the foreground have modes, are there for drawables set later, and can be taken away
+// (megler.Tint). Everything else is the original's, unchanged.
 package android.view;
 
 import android.animation.StateListAnimator;
@@ -253,8 +256,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private boolean mEnabled = true, mClickable, mLongClickable, mContextClickable, mFocusable, mFocusableInTouchMode, mHapticEnabled = true, mSoundEnabled = true,
         mKeepScreenOn, mFitsSystemWindows, mHasPerformedLongPress, mInLayout, mIgnoreNextUp;
     private Drawable mBackground, mForeground;
-    private ColorStateList mBackgroundTint;
-    private PorterDuff.Mode mBackgroundTintMode;
+    private megler.Tint mBackgroundTint, mForegroundTint;
     private int mForegroundGravity = Gravity.FILL;
     private float mAlpha = 1, mTranslationX, mTranslationY, mTranslationZ, mElevation, mScaleX = 1, mScaleY = 1, mRotation, mRotationX, mRotationY, mPivotX, mPivotY;
     private Matrix mMatrix, mInverse;
@@ -364,8 +366,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_tooltipText: mTooltip = a.getText(at); break;
             case megler.S.View_foreground: mForeground = a.getDrawable(at); break;
             case megler.S.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
-            case megler.S.View_backgroundTint: mBackgroundTint = a.getColorStateList(at); break;
-            case megler.S.View_backgroundTintMode: mBackgroundTintMode = parseTintMode(a.getInt(at, -1)); break;
+            case megler.S.View_foregroundTint: foregroundTint().colours(a.getColorStateList(at)); break;
+            case megler.S.View_foregroundTintMode: foregroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
+            case megler.S.View_backgroundTint: backgroundTint().colours(a.getColorStateList(at)); break;
+            case megler.S.View_backgroundTintMode: backgroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
             case megler.S.View_fitsSystemWindows: mFitsSystemWindows = a.getBoolean(at, false); break;
             case megler.S.View_clipToOutline: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_CLIP_TO_OUTLINE; break;
             case megler.S.View_keepScreenOn: mKeepScreenOn = a.getBoolean(at, false); break;
@@ -414,13 +418,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             applyBackgroundTint();
             mBackground.setCallback(this);
         }
-        if (mForeground != null) mForeground.setCallback(this);
+        if (mForeground != null) { applyForegroundTint(); mForeground.setCallback(this); }
         mTranslationX = tx; mTranslationY = ty; mTranslationZ = tz; mRotation = rot; mRotationX = rx; mRotationY = ry; mScaleX = sx; mScaleY = sy;
         mMatrixDirty = true;
-    }
-    static PorterDuff.Mode parseTintMode(int v) {
-        switch (v) { case 3: return PorterDuff.Mode.SRC_OVER; case 5: return PorterDuff.Mode.SRC_IN; case 9: return PorterDuff.Mode.SRC_ATOP;
-        case 14: return PorterDuff.Mode.MULTIPLY; case 15: return PorterDuff.Mode.SCREEN; case 16: return PorterDuff.Mode.ADD; default: return null; }
     }
     private static final class DeclaredOnClickListener implements OnClickListener {
         private final View mHost; private final String mName; private java.lang.reflect.Method mMethod; private Context mCtx;
@@ -872,30 +872,39 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         else setBackground(new android.graphics.drawable.ColorDrawable(c));
     }
     public void setBackgroundResource(int id) { setBackground(id == 0 ? null : mContext.getDrawable(id)); }
-    public void setBackgroundTintList(ColorStateList t) { mBackgroundTint = t; applyBackgroundTint(); }
-    public ColorStateList getBackgroundTintList() { return mBackgroundTint; }
-    public void setBackgroundTintMode(PorterDuff.Mode m) { mBackgroundTintMode = m; applyBackgroundTint(); }
-    public PorterDuff.Mode getBackgroundTintMode() { return mBackgroundTintMode; }
-    public void setBackgroundTintBlendMode(BlendMode m) {}
+    private megler.Tint backgroundTint() { if (mBackgroundTint == null) mBackgroundTint = new megler.Tint(); return mBackgroundTint; }
+    public void setBackgroundTintList(ColorStateList t) { backgroundTint().colours(t); applyBackgroundTint(); }
+    public ColorStateList getBackgroundTintList() { return megler.Tint.colours(mBackgroundTint); }
+    public void setBackgroundTintMode(PorterDuff.Mode m) { setBackgroundTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getBackgroundTintMode() { return megler.Tint.porterDuff(mBackgroundTint); }
+    public void setBackgroundTintBlendMode(BlendMode m) { backgroundTint().mode(m); applyBackgroundTint(); }
+    public BlendMode getBackgroundTintBlendMode() { return megler.Tint.mode(mBackgroundTint); }
     private void applyBackgroundTint() {
-        if (mBackground != null && (mBackgroundTint != null || mBackgroundTintMode != null)) {
-            mBackground = mBackground.mutate();
-            if (mBackgroundTint != null) mBackground.setTintList(mBackgroundTint);
-            if (mBackgroundTintMode != null) mBackground.setTintMode(mBackgroundTintMode);
-            if (mBackground.isStateful()) mBackground.setState(getDrawableState());
-            invalidate(true);
-        }
+        if (mBackground == null || mBackgroundTint == null) return;
+        mBackground = megler.Tint.apply(mBackgroundTint, mBackground, getDrawableState());
+        invalidate(true);
     }
     public Drawable getForeground() { return mForeground; }
     public void setForeground(Drawable d) {
         if (mForeground != null) mForeground.setCallback(null);
         mForeground = d;
-        if (d != null) { if (d.isStateful()) d.setState(getDrawableState()); d.setCallback(this); }
+        if (d != null) { if (d.isStateful()) d.setState(getDrawableState()); applyForegroundTint(); mForeground.setCallback(this); }
         invalidate();
     }
     public int getForegroundGravity() { return mForegroundGravity; }
     public void setForegroundGravity(int g) { mForegroundGravity = g; invalidate(true); }
-    public void setForegroundTintList(ColorStateList t) { if (mForeground != null) mForeground.setTintList(t); }
+    private megler.Tint foregroundTint() { if (mForegroundTint == null) mForegroundTint = new megler.Tint(); return mForegroundTint; }
+    public void setForegroundTintList(ColorStateList t) { foregroundTint().colours(t); applyForegroundTint(); }
+    public ColorStateList getForegroundTintList() { return megler.Tint.colours(mForegroundTint); }
+    public void setForegroundTintMode(PorterDuff.Mode m) { setForegroundTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getForegroundTintMode() { return megler.Tint.porterDuff(mForegroundTint); }
+    public void setForegroundTintBlendMode(BlendMode m) { foregroundTint().mode(m); applyForegroundTint(); }
+    public BlendMode getForegroundTintBlendMode() { return megler.Tint.mode(mForegroundTint); }
+    private void applyForegroundTint() {
+        if (mForeground == null || mForegroundTint == null) return;
+        mForeground = megler.Tint.apply(mForegroundTint, mForeground, getDrawableState());
+        invalidate();
+    }
 
     // ---- padding
     public void setPadding(int l, int t, int r, int b) {
@@ -2399,7 +2408,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public java.lang.String[] getAutofillHints() { return null; }
     public android.view.autofill.AutofillValue getAutofillValue() { return null; }
     public int getAutofillViewId() { return 0; }
-    public android.graphics.BlendMode getBackgroundTintBlendMode() { return null; }
     protected int getBottomPaddingOffset() { return 0; }
     public void getBoundsInWindow(android.graphics.Rect p0, boolean p1) {}
     public void getBoundsOnScreen(android.graphics.Rect p0) {}
@@ -2416,9 +2424,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getFadingEdgeLength() { return 0; }
     public boolean getFilterTouchesWhenObscured() { return (megler.Fill.get(meglerFill, "FilterTouchesWhenObscured") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "FilterTouchesWhenObscured") : false); }
     public void getFocusedRect(android.graphics.Rect p0) {}
-    public android.graphics.BlendMode getForegroundTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "ForegroundTintBlendMode"); }
-    public android.content.res.ColorStateList getForegroundTintList() { return null; }
-    public android.graphics.PorterDuff.Mode getForegroundTintMode() { return (android.graphics.PorterDuff.Mode) megler.Fill.get(meglerFill, "ForegroundTintMode"); }
     public float getFrameContentVelocity() { return (megler.Fill.get(meglerFill, "FrameContentVelocity") instanceof Float ? (Float) megler.Fill.get(meglerFill, "FrameContentVelocity") : 0f); }
     public android.graphics.Rect getHandwritingArea() { return (android.graphics.Rect) megler.Fill.get(meglerFill, "HandwritingArea"); }
     public float getHandwritingBoundsOffsetBottom() { return 0f; }
@@ -2616,8 +2621,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected void setDetached(boolean p0) {}
     public void setDisabledSystemUiVisibility(int p0) {}
     public void setFilterTouchesWhenObscured(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "FilterTouchesWhenObscured", Boolean.valueOf(p0)); }
-    public void setForegroundTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "ForegroundTintBlendMode", p0); }
-    public void setForegroundTintMode(android.graphics.PorterDuff.Mode p0) { meglerFill = megler.Fill.put(meglerFill, "ForegroundTintMode", p0); }
     public void setFrameContentVelocity(float p0) { meglerFill = megler.Fill.put(meglerFill, "FrameContentVelocity", Float.valueOf(p0)); }
     public void setHandwritingArea(android.graphics.Rect p0) { meglerFill = megler.Fill.put(meglerFill, "HandwritingArea", p0); }
     public void setHandwritingBoundsOffsets(float p0, float p1, float p2, float p3) {}

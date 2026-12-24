@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What a tint is laid over (Tints.java). -->
+    <color name="tint_red">#FFE06020</color>
+</resources>

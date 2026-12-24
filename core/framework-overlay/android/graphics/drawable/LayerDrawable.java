@@ -1,7 +1,7 @@
 // Overlay of core/framework/src/android/graphics/drawable/LayerDrawable.java (tools/build-framework.sh).
 // It differs in having a constant state (getConstantState, meglerNewEmpty, meglerCopy, LayerState, before the generated
 // members): the original had none, as the base Drawable, and Android's has one. Why and what a copy is: the comment
-// there. Everything else is the original's.
+// there. And its layers are given the tint's mode, as its colours. Everything else is the original's.
 package android.graphics.drawable;
 
 import android.graphics.*;
@@ -109,6 +109,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     @Override public int getAlpha() { return mAlpha; }
     @Override public void setColorFilter(ColorFilter f) { for (Layer y : mLayers) if (y.d != null) y.d.setColorFilter(f); }
     @Override public void setTintList(android.content.res.ColorStateList t) { for (Layer y : mLayers) if (y.d != null) y.d.setTintList(t); }
+    @Override public void setTintBlendMode(BlendMode m) { for (Layer y : mLayers) if (y.d != null) y.d.setTintBlendMode(m); }
     @Override public void setHotspot(float x, float y) { for (Layer l : mLayers) if (l.d != null) l.d.setHotspot(x, y); }
     @Override public void jumpToCurrentState() { for (Layer y : mLayers) if (y.d != null) y.d.jumpToCurrentState(); }
     @Override public Drawable mutate() { for (Layer y : mLayers) if (y.d != null) y.d.mutate(); return this; }
