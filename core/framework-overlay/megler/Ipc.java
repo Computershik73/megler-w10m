@@ -1146,14 +1146,25 @@ public final class Ipc {
         return true;
     }
 
+    /* One thread for each process asked: what goes there gets there in the order it was asked in, as on Android -- a service
+       started and stopped, one started twice --, also while that process starts. */
+    private static final HashMap<String, java.util.concurrent.Executor> sSenders = new HashMap<>();
+    private static java.util.concurrent.Executor sender(String pkg) {
+        synchronized (sSenders) {
+            java.util.concurrent.Executor e = sSenders.get(pkg);
+            if (e == null) sSenders.put(pkg, e = Connection.inOrder("ipc-send " + pkg));
+            return e;
+        }
+    }
+
     /*
      * The client's other asks of the other app's process, through its root: a service started or stopped, a broadcast sent
-     * there (each one-way, on a thread of its own: Android's are not waited for either), a binding made at once (bindNow), and
+     * there (each one-way, on that process's sender: Android's are not waited for either), a binding made at once (bindNow), and
      * that process's providers (RemoteProvider).
      */
     private static void oneWay(String pkg, int code, Intent intent) {
         final Intent copy = new Intent(intent);   // (as it is now: the caller may go on with his)
-        Thread t = new Thread(() -> {
+        sender(pkg).execute(() -> {
             Connection c = connect(pkg, OPEN_MS);
             if (c == null && hostedHere(pkg)) {
                 if (code == START) MicroG.start(ContextImpl.app(), copy);
@@ -1169,9 +1180,7 @@ public final class Ipc {
             } catch (RemoteException e) {
                 Log.w(TAG, "the process of " + pkg + " ended before " + copy + " reached it");
             } finally { data.recycle(); }
-        }, "ipc-send " + pkg);
-        t.setDaemon(true);
-        t.start();
+        });
     }
     /** startService of a service of the other app's process. */
     public static void start(String pkg, Intent intent) { oneWay(pkg, START, intent); }
@@ -1388,18 +1397,14 @@ public final class Ipc {
             for (Connection s : sServed.values()) if (!s.dead() && pkg.equals(s.peerPackage)) c = s;
         }
         if (c == null) return false;
-        final Connection to = c;
-        final Intent copy = new Intent(i);
-        Thread t = new Thread(() -> {
-            Parcel data = Parcel.obtain();
-            try {
-                data.writeValue(copy);
-                to.root(false).transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
-            } catch (RemoteException e) { Log.w(TAG, "the process of " + pkg + " ended before a broadcast for it reached it"); }
-            finally { data.recycle(); }
-        }, "ipc-deliver " + pkg);
-        t.setDaemon(true);
-        t.start();
+        // (One-way, and in the order they were sent: the channel's own queue, Connection.post.)
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeValue(i);
+            c.root(false).transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException e) {
+            Log.w(TAG, "the process of " + pkg + " did not hear a broadcast for it (" + e.getMessage() + "): " + i);
+        } finally { data.recycle(); }
         return true;
     }
 

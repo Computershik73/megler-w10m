@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
  *   start      a service of theirs started: it answers with a broadcast for this app
- *   broadcast  a broadcast to their receiver: it answers with one for this app
+ *   broadcast  a broadcast to their receiver: it answers with one for this app; and twenty in a row, answered in their order
  *   provider   their provider: rows of every type, who asks (this app), a call's Bundle, an insert, an update, a delete and a
  *              type
  *   files      a file of the provider's opened (their fonts are), a part of one by its type, the types there are, and what
@@ -52,6 +52,8 @@ public class Main extends Activity {
     private static final long TOKEN = new java.util.Random().nextLong();
     private final CountDownLatch pendingHeard = new CountDownLatch(1), started = new CountDownLatch(1), pong = new CountDownLatch(1);
     private volatile int pendingCode = -1, pongN = -1;
+    private final java.util.List<Integer> pongs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    private final CountDownLatch allPongs = new CountDownLatch(20);
     private volatile long startedToken;
 
     @Override public void onCreate(Bundle state) {
@@ -64,7 +66,11 @@ public class Main extends Activity {
                 Log.i(TAG, "heard " + i.getAction());
                 if ("megler.test.gmsuser.PENDING".equals(i.getAction())) { pendingCode = "the stand-in".equals(i.getStringExtra("from")) ? 7 : 0; pendingHeard.countDown(); }
                 else if ("megler.test.gmsstand.STARTED".equals(i.getAction())) { startedToken = i.getLongExtra("token", 0); started.countDown(); }
-                else if ("megler.test.gmsstand.PONG".equals(i.getAction())) { pongN = i.getIntExtra("n", -1); pong.countDown(); }
+                else if ("megler.test.gmsstand.PONG".equals(i.getAction())) {
+                    int n = i.getIntExtra("n", -1);
+                    if (n > 100) { pongs.add(n - 101); allPongs.countDown(); }
+                    else { pongN = n; pong.countDown(); }
+                }
             }
         }, filter("megler.test.gmsuser.PENDING", "megler.test.gmsstand.STARTED", "megler.test.gmsstand.PONG"));
         // Their provider asked on the main thread as the app starts, as apps do: answered where their process is there by
@@ -327,7 +333,13 @@ public class Main extends Activity {
 
             sendBroadcast(new Intent("megler.test.gmsstand.PING").setPackage(GMS).putExtra("client", getPackageName()).putExtra("n", 41));
             if (!pong.await(20, TimeUnit.SECONDS) || pongN != 42) { fail("broadcast: " + pongN); return; }
-            Log.i(TAG, "broadcast: ok, their receiver answered");
+            java.util.List<Integer> order = new java.util.ArrayList<>();
+            for (int k = 0; k < 20; k++) {
+                order.add(k);
+                sendBroadcast(new Intent("megler.test.gmsstand.PING").setPackage(GMS).putExtra("client", getPackageName()).putExtra("n", 100 + k));
+            }
+            if (!allPongs.await(20, TimeUnit.SECONDS) || !order.equals(pongs)) { fail("broadcast: twenty in the order " + pongs); return; }
+            Log.i(TAG, "broadcast: ok, their receiver answered, and twenty in a row in their order");
 
             Uri rows = Uri.parse("content://com.google.android.gms.standin.rows/x");
             Cursor c = getContentResolver().query(rows, null, "sel", null, null);
