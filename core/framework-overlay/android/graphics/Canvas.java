@@ -5,8 +5,8 @@
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
 // original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
-// (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion. Everything
-// else is the original's.
+// (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion; and in
+// drawTextOnPath (TextOnPath), which drew the text straight. Everything else is the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -366,8 +366,24 @@ public class Canvas {
     public void drawText(char[] t, int index, int count, float x, float y, Paint p) { drawText(new String(t, index, count), x, y, p); }
     public void drawTextRun(CharSequence s, int start, int end, int cs, int ce, float x, float y, boolean rtl, Paint p) { drawText(s.toString(), start, end, x, y, p); }
     public void drawTextRun(char[] t, int index, int count, int cs, int cc, float x, float y, boolean rtl, Paint p) { drawText(t, index, count, x, y, p); }
-    public void drawTextOnPath(String s, Path path, float h, float v, Paint p) { drawText(s, h, v, p); }
-    public void drawTextOnPath(char[] t, int index, int count, Path path, float h, float v, Paint p) { drawText(t, index, count, h, v, p); }
+    public void drawTextOnPath(String s, Path path, float h, float v, Paint p) { TextOnPath.draw(this, s, path, h, v, p); }
+    public void drawTextOnPath(char[] t, int index, int count, Path path, float h, float v, Paint p) {
+        if ((index | count) < 0 || index + count > t.length) throw new ArrayIndexOutOfBoundsException();
+        TextOnPath.draw(this, new String(t, index, count), path, h, v, p);
+    }
+    /* For TextOnPath: outlines of glyphs (megler.Gfx.txPath's stream) drawn with the paint, and text with a packet that is not the paint's own. */
+    void meglerDrawOutlines(float[] outlines, Paint p) {
+        Path glyphs = new Path();
+        glyphs.meglerSetOutlines(outlines);
+        if (glyphs.n == 0 || (p.getPathEffect() != null && meglerEffect(glyphs, p))) return;
+        long shader = meglerShaderOver(p, glyphs);
+        megler.Gfx.cvDrawPath(mNative, glyphs.ops, glyphs.n, glyphs.meglerFill(), p.mP, shader);
+        touched();
+    }
+    void meglerDrawText(String s, int start, int end, float x, float y, int[] packet, Paint p) {
+        megler.Gfx.cvDrawText(mNative, s, start, end, x, y, packet, p.meglerFace(), p.meglerShader(this, Float.NaN, Float.NaN, Float.NaN, Float.NaN));
+        touched();
+    }
     public void drawPosText(char[] t, int index, int count, float[] pos, Paint p) { for (int i = 0; i < count; i++) drawText(t, index + i, 1, pos[2 * i], pos[2 * i + 1], p); }
     public void drawPosText(String s, float[] pos, Paint p) { drawPosText(s.toCharArray(), 0, s.length(), pos, p); }
     public void drawGlyphs(int[] ids, int io, float[] pos, int po, int n, android.graphics.fonts.Font font, Paint p) {}

@@ -18,12 +18,13 @@ import android.graphics.SumPathEffect;
 import android.os.Parcel;
 import java.util.Random;
 
-/** What a path effect makes of what is drawn, what a stroke covers (Paint.getFillPath), and areas of pixels (Region). */
+/** What a path effect makes of what is drawn, what a stroke covers (Paint.getFillPath), text along a path, and areas of pixels (Region). */
 final class Shapes {
     static String all() {
         StringBuilder bad = new StringBuilder();
         effects(bad);
         strokes(bad);
+        texts(bad);
         regions(bad);
         return bad.toString();
     }
@@ -140,6 +141,43 @@ final class Shapes {
         arc.cubicTo(0, 60, 100, 60, 100, 0);
         r = stroke(arc, 6, Paint.Cap.BUTT, Paint.Join.MITER, b);
         same(bad, "a curve's stroke", "true true false", r.contains(50, 45) + " " + r.contains(1, 5) + " " + r.contains(50, 20));
+    }
+
+    private static Bitmap along(String s, Path path, float h, float v, Paint p) {
+        Bitmap b = Bitmap.createBitmap(140, 140, Bitmap.Config.ARGB_8888);
+        new Canvas(b).drawTextOnPath(s, path, h, v, p);
+        return b;
+    }
+    /* (A glyph of the tests' drawing host is a box half the text's size wide and 0.7 of it high, on the baseline, and goes 0.6 of it on.) */
+    private static void texts(StringBuilder bad) {
+        Paint p = new Paint();
+        p.setTextSize(20);
+        Path down = new Path();
+        down.moveTo(50, 10);
+        down.lineTo(50, 110);
+        int[] at = { 57, 15, 57, 21, 57, 27, 45, 15, 57, 40 };
+        same(bad, "text down a line", "10100", drawn(along("AB", down, 0, 0, p), at));
+        same(bad, "of joined letters", "10100", drawn(along("\u0627\u0628", down, 0, 0, p), at));
+        same(bad, "below the line", "00010", drawn(along("AB", down, 0, 10, p), at));
+        same(bad, "further along it", "01010", drawn(along("AB", down, 5, 0, p), 57, 12, 57, 17, 57, 26, 57, 30, 57, 40));
+        same(bad, "chars of a longer text", "10000", drawn(chars("xAy", 1, 1, down, p), at));
+        p.setTextAlign(Paint.Align.CENTER);
+        same(bad, "in the middle of the line", "0110", drawn(along("AB", down, 0, 0, p), 57, 45, 57, 50, 57, 65, 57, 74));
+        Path over = new Path();
+        over.addArc(20, 20, 120, 120, 180, 180);
+        same(bad, "over an arc", "1001", drawn(along("A", over, 0, 0, p), 69, 12, 69, 24, 60, 12, 72, 17));
+        p.setTextAlign(Paint.Align.RIGHT);
+        same(bad, "at the line's end", "0110", drawn(along("AB", down, 0, 0, p), 57, 80, 57, 90, 57, 102, 57, 109));
+        p.setTextAlign(Paint.Align.LEFT);
+        same(bad, "with a path of nothing", "10", drawn(along("A", new Path(), 0, 30, p), 5, 25, 5, 35));
+        p.setStyle(Paint.Style.STROKE);
+        p.setPathEffect(new DashPathEffect(new float[] { 1, 1000 }, 0));
+        same(bad, "outlined, with a path effect", "00", drawn(along("AB", down, 0, 0, p), 57, 15, 57, 27));
+    }
+    private static Bitmap chars(String s, int index, int count, Path path, Paint p) {
+        Bitmap b = Bitmap.createBitmap(140, 140, Bitmap.Config.ARGB_8888);
+        new Canvas(b).drawTextOnPath(s.toCharArray(), index, count, path, 0, 0, p);
+        return b;
     }
 
     private static int area(Region region) {
