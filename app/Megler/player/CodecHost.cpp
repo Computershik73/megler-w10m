@@ -1708,10 +1708,23 @@ bool CodecHost::supportsThunk(void*, int kind) {
     auto there = std::make_shared<bool>(false);
     serviceWorker().run([kind, there] {
         const Found found = decodersFor(kind);
-        *there = !found.activates.empty();
         std::string names;
-        for (const std::string& n : found.names) names += (names.empty() ? "" : ", ") + n;
-        shellLog::write(format("codec: %s decoders: %s", kindName(kind), *there ? names.c_str() : "none"));
+        for (size_t i = 0; i < found.activates.size(); i++) {
+            std::string refused;
+            if (kind == MEGLER_CODEC_H265) {
+                // Being listed is not being there: on a Lumia 830 with Windows 10 Mobile 15254 MFTEnumEx lists Microsoft's H.265
+                // decoder and ActivateObject answers 0xC004F011 (no licence installed). An app that was told of it took it, and
+                // showed no picture. So it is made once here, and let go again.
+                winrt::com_ptr<IMFTransform> transform;
+                const HRESULT hr = found.activates[i]->ActivateObject(__uuidof(IMFTransform), transform.put_void());
+                if (FAILED(hr)) refused = format(" (cannot be made, 0x%08X)", unsigned(hr));
+                transform = nullptr;
+                found.activates[i]->ShutdownObject();
+            }
+            if (refused.empty()) *there = true;
+            names += (names.empty() ? "" : ", ") + found.names[i] + refused;
+        }
+        shellLog::write(format("codec: %s decoders: %s", kindName(kind), names.empty() ? "none" : names.c_str()));
     });
     std::lock_guard<std::mutex> lock(mutex);
     known[kind] = *there ? 1 : -1;
@@ -1911,6 +1924,11 @@ bool CodecHost::readPictureThunk(void*, void* picture, megler_codec_picture* out
         DeviceLock lock(true);
         std::lock_guard<std::mutex> staging(p->pool->mutex);
         winrt::com_ptr<ID3D11Texture2D>& s = p->pool->staging;
+        const HRESULT removed = g.device->GetDeviceRemovedReason();
+        if (FAILED(removed)) {
+            videoFailed(&g, "preparing a decoded frame readback", removed);
+            return false;
+        }
         D3D11_TEXTURE2D_DESC desc = {};
         if (s) s->GetDesc(&desc);
         if (!s || int(desc.Width) != w || int(desc.Height) != h) {
@@ -1924,19 +1942,28 @@ bool CodecHost::readPictureThunk(void*, void* picture, megler_codec_picture* out
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(g.device->CreateTexture2D(&desc, nullptr, s.put()))) s = nullptr;
-        }
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (s) {
-            g.immediate->CopyResource(s.get(), p->slot.texture.get());
-            if (SUCCEEDED(g.immediate->Map(s.get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
-                p->copy.resize(size_t(w) * size_t(h) * 4);
-                for (int y = 0; y < h; y++)
-                    memcpy(p->copy.data() + size_t(y) * size_t(w) * 4, static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, size_t(w) * 4);
-                g.immediate->Unmap(s.get(), 0);
-                ok = true;
+            const HRESULT hr = g.device->CreateTexture2D(&desc, nullptr, s.put());
+            if (FAILED(hr)) {
+                s = nullptr;
+                videoFailed(&g, "allocating a decoded frame readback texture", hr);
+                return false;
             }
         }
+        const size_t rowBytes = size_t(w) * 4;
+        p->copy.resize(rowBytes * size_t(h));
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        g.immediate->CopyResource(s.get(), p->slot.texture.get());
+        const HRESULT hr = g.immediate->Map(s.get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(hr)) {
+            videoFailed(&g, "mapping a decoded frame readback texture", hr);
+            return false;
+        }
+        if (mapped.pData && mapped.RowPitch >= rowBytes) {
+            for (int y = 0; y < h; y++)
+                memcpy(p->copy.data() + size_t(y) * rowBytes, static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, rowBytes);
+            ok = true;
+        }
+        g.immediate->Unmap(s.get(), 0);
     }
     if (!ok) return false;
     p->read = p->info;

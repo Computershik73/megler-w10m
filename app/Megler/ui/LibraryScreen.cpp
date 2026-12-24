@@ -65,7 +65,8 @@ UIElement apkRow(const ApkEntry& entry) {
         color = p.primary;
     } else if (phone.installed == separateApps::Installed::yes) {
         // (To update: made by another Megler, or its Graphics no longer what its package was made with -- shell/Graphics.h.)
-        onPhone = !phone.outdated                                         ? t("library.installed")
+        onPhone = !phone.outdated && phone.compiling                      ? t("library.installed.compiling")
+                  : !phone.outdated                                       ? t("library.installed")
                   : phone.graphics == separateApps::Graphics::asMade ? t("library.installed.otherMegler", {{"version", phone.version}})
                                                                           : t("library.installed.graphicsChanged");
         color = phone.outdated ? p.orange : p.green;
@@ -176,14 +177,14 @@ public:
         // every poll, whatever the list.
         workText_ = text("", font::bodyMedium, weightNormal(), p.onSurface);
         workText_.TextWrapping(TextWrapping::Wrap);
-        ProgressBar workBar;
-        workBar.IsIndeterminate(true);
-        workBar.Foreground(brush(p.primary));
-        workBar.Background(brush(p.secondaryContainer));
-        workBar.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
+        workBar_ = ProgressBar();
+        workBar_.IsIndeterminate(true);
+        workBar_.Foreground(brush(p.primary));
+        workBar_.Background(brush(p.secondaryContainer));
+        workBar_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
         auto workColumn = vstack(0);
         add(workColumn, workText_);
-        add(workColumn, workBar);
+        add(workColumn, workBar_);
         workCard_ = card(workColumn, 12, 16);
         workCard_.Margin(ThicknessHelper::FromLengths(0, 8, 0, 8));
         setVisible(workCard_, false);
@@ -267,8 +268,13 @@ public:
                 otaDetail_.Text(hs(detail));
             }
         }
-        const std::string working = separateApps::working();
+        // An install, an update; or, with none, the compile ahead of time of an app installed (it can be opened meanwhile).
+        std::string working = separateApps::working();
+        const int percent = working.empty() ? separateApps::compiling().percent : -1;
+        if (working.empty()) working = separateApps::compilingLine();
         setVisible(workCard_, !working.empty());
+        workBar_.IsIndeterminate(percent < 0);
+        if (percent >= 0) workBar_.Value(percent);
         if (!working.empty() && narrow(std::wstring(workText_.Text())) != working) workText_.Text(hs(working));
 
         const unsigned generation = Library::instance().generation(), phone = separateApps::generation();
@@ -456,6 +462,7 @@ private:
     TextBlock bundledDetail_{nullptr};
     ContentControl listHost_{nullptr};
     Border workCard_{nullptr};
+    ProgressBar workBar_{nullptr};
     Border updateCard_{nullptr};
     TextBlock updateText_{nullptr};
     ProgressBar updateBar_{nullptr};

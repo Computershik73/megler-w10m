@@ -7,7 +7,7 @@ package android.view.inputmethod;
  * URI and description back from it, in 126 of 205 apps (stubaudit, 2026-11-23). Requesting and releasing the permission to
  * read the URI do nothing: the app reads what is its own or what Megler's keyboard gives it.
  */
-public class InputContentInfo {
+public class InputContentInfo implements android.os.Parcelable {
     private android.net.Uri mContentUri;
     private android.content.ClipDescription mDescription;
     private android.net.Uri mLinkUri;

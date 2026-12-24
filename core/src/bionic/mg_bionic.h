@@ -105,6 +105,9 @@ bool mg_bionic_art_runtime(void);
  * of its name, as it was. `other` (or NULL): whether the APK has a library of that name that the file is known not to be.
  */
 char *mg_dl_own_library(const char *path, bool *other);
+/* A stored entry of a ZIP file named by a path into it, "<zip>!/<entry>", written out to a file of the app's own to be loaded,
+   as Android's linker loads it from the archive: that file's host path, malloc'd; NULL, `why` said when it is a reason (mg_libdl.c). */
+char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size);
 
 /* The tables, one per file; each ends with MG_END. */
 extern const mg_sym mg_tab_mem[], mg_tab_str[], mg_tab_wchar[], mg_tab_stdio[], mg_tab_io[], mg_tab_misc[], mg_tab_time[], mg_tab_math[],
@@ -187,7 +190,15 @@ int mg_errno_of(int host_err);
 
 /* ----------------------------------------------------------- guest threads */
 
-#define MG_PTHREAD_KEYS 160
+/*
+ * pthread keys: one table for every process of the app (they all live in this one), and each process -- a linker scope,
+ * mg_ld_scope -- may hold MG_PTHREAD_KEYS_PROCESS of them at once, as each of Android's processes has bionic's table of its own
+ * (BIONIC_PTHREAD_KEY_COUNT, 142 on Android 9). With 160 for the whole app, Firefox's fourth copy of libxul (its main
+ * process, the GPU process and two tabs) found none left: "js::jit::InitializeJit() failed" in a tab and "fatal runtime
+ * error: out of TLS keys" in its Rust code, and the app ended (report #267).
+ */
+#define MG_PTHREAD_KEYS 512
+#define MG_PTHREAD_KEYS_PROCESS 160
 
 typedef struct mg_gthread {
     /*
@@ -260,6 +271,10 @@ typedef struct mg_gthread {
      */
     volatile int *scope_now;
     volatile i32 park, parked, waiting;
+    /* Stopped with the rest of the process's threads, for a tracer or SIGSTOP, where it looked (mg_proc.c). */
+    volatile i32 proc_stopped;
+    /* Its end begun (mg_signals_thread_gone, under the signals' pump's lock): no signal's pump or kick reaches it any more. */
+    volatile i32 sig_gone;
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
@@ -273,6 +288,8 @@ typedef struct mg_gthread {
     void *volatile region;
     /* What its stack asked for in KB where it was made smaller (mg_pthread.c, stack_capped), 0 where not: a fault report says it. */
     u32 stack_asked_kb;
+    /* Its stack to be committed as it grows, from its top this many KB (mg_pthread.c, stack_lazy_kb: ART's threads), 0 whole. */
+    u32 stack_lazy_kb;
     struct mg_gthread *next;
 } mg_gthread;
 
@@ -290,6 +307,12 @@ MG_NORETURN void mg_gthread_exit(mg_gthread *t);
  */
 void mg_pthread_set_stack_cap(u32 kb);
 u32 mg_pthread_stack_cap(void);
+/*
+ * ART's threads' stacks committed as they grow, their top `kb` KB at first (mg_thread_stack_lazy; the flags
+ * stack-commit-kb-<N>, stack-commit-whole), 0 whole as every other thread's; 256 on Windows.
+ */
+void mg_pthread_set_stack_lazy(u32 kb);
+u32 mg_pthread_stack_lazy(void);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
@@ -363,9 +386,13 @@ bool mg_signal_illegal(mg_fault *f);
 void mg_signal_set_runtime_handler(mg_addr fn);
 bool mg_signal_runtime_fault(mg_fault *f);
 void mg_signal_runtime_counts(u32 *nulls, u32 *others);
+/* (mg_proc.c's: the app's threads are to stop where they look, for a tracer or SIGSTOP.) */
+extern volatile i32 mg_proc_stop_all;
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
-    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked);
+    /* (A stop is for a thread that runs: one in a wait of the layer's is as good as stopped, and stops where the wait ends.) */
+    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked) ||
+           (mg_proc_stop_all && !t->proc_stopped && !t->waiting);
 }
 /*
  * signalfd's side of the signals (mg_libc_io.c reads them, mg_libc_misc.c keeps them). Masks are of signals 1 to 64, bit
@@ -426,10 +453,12 @@ void mg_bionic_stacks_now(void);
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
 void mg_bionic_fast_cores_start(void);
-/* memcpy, memmove and memset as the app's code has them (mg_libc_str.c): small copies with NEON on the phone. */
+/* memcpy, memmove, memset, strlen and strcmp as the app's code has them (mg_libc_str.c): small copies and strings with NEON on the phone. */
 void *mg_guest_memcpy(void *d, const void *s, size_t n);
 void *mg_guest_memmove(void *d, const void *s, size_t n);
 void *mg_guest_memset(void *d, int c, size_t n);
+size_t mg_guest_strlen(const char *s);
+int mg_guest_strcmp(const char *a, const char *b);
 /* The flag trace-waits: each thread's sleeps and futex waits, asked and taken, every ten seconds. */
 void mg_bionic_waits_start(void);
 /* The thread is ending: nothing more is sent its way. */
@@ -453,6 +482,10 @@ bool mg_g_malloc_no_room(size_t bytes);
  * `least` bytes were made.
  */
 bool mg_g_malloc_made(char *out, size_t cap, u64 least);
+/* The pieces of 64 KB that hold the blocks the host's heap had no room for (mg_libc_mem.c, gap_block), and how many blocks those
+   are; and for the tests: whether it is to have room for none from now on. */
+u32 mg_g_malloc_gaps(u32 *blocks);
+void mg_g_malloc_host_out(bool out);
 /* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
 void mg_g_malloc_map_from(i32 bytes);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
@@ -572,6 +605,10 @@ void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name
 void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
+/* The process's argument area, which __progname points into (mg_libc_misc.c): named as zygote names an app's process; what
+   the process wrote there itself, NULL while it has not. */
+void mg_bionic_set_argv0(const char *name);
+const char *mg_bionic_argv0_written(void);
 
 /* Writes what an app wrote into shared file mappings back to their files (mg_libc_mem.c); at the app's end. */
 void mg_mem_write_back(void);
@@ -605,8 +642,16 @@ u32 mg_mmap_code_change_lookups(void);
 void mg_mmap_usage(u64 *anon, u64 *files);
 /* The app's mappings by file (a copy or a view) and anonymous ones by the library that made them, the largest first, into `out` (mg_libc_mem.c). */
 void mg_mmap_census(char *out, size_t cap);
+/* The addresses and the app's largest mappings in one line of the log, at a moment `when` names ("as process X starts"; mg_libc_mem.c). */
+void mg_mmap_census_line(const char *when);
 /* The tests': a private mapping of a regular file by any code a copy-on-write view (mg_libc_mem.c, region.cow), not the runtime's alone. */
 void mg_mmap_set_cow_any(int on);
+/* How many private mappings of a file were given the copy-on-write view of its bytes there was (mg_libc_mem.c, cow_again). */
+u32 mg_mmap_cow_again(void);
+/* This thread maps what it will write (dex2oat, artvm/mg_artvm.c): no view of the same bytes is shared with its mappings while on. */
+void mg_mmap_cow_writer(bool on);
+/* The tests': 1, a view of its own for each such mapping, as the flag mmap-cow-own-views; 0, one shared; -1, as the flag says. */
+void mg_mmap_set_cow_own(int on);
 /*
  * The tests': a writable shared mapping of a regular file opened for reading and writing, by any code, a view of the file
  * (mg_libc_mem.c, mmap: the runtime's alone otherwise); and how many such views were made so far.
@@ -622,6 +667,14 @@ void mg_mmap_set_zero_lazy(int on);
 void mg_mmap_zero_lazy(u64 *mapped, u64 *touched);
 /* The addresses the app's views take: of shared memory, and of files (read-only, a view shared by mappings counted once). */
 void mg_mmap_view_usage(u64 *shm, u64 *files);
+/*
+ * ART's compiled code mapped as views of its files, not copies (mg_libc_mem.c, "oat views"): how many such views there are
+ * now and their bytes, and how many were made so far. The tests' switches: the views on or off (-1: as the flag oat-copies
+ * says), and made for any code's mappings, not the runtime's alone.
+ */
+void mg_mmap_oat_views(u32 *count, u64 *bytes, u32 *made);
+void mg_mmap_set_oat_views(int on);
+void mg_mmap_set_oat_any(int on);
 /* How many of the app's mappings (of 32 MB or less, not Go's up-front reservations) found no room so far: told to it as memory running short (drivers/mg_java.c). */
 u32 mg_mmap_refused(void);
 /* Go's runtime's reservations up front refused on a 32-bit host (mg_libc_mem.c, go_up_front_refused): how many, and their bytes. */
@@ -754,6 +807,68 @@ void mg_mem_scope_usage(int scope, u64 *own, u64 *views);
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user);
 /* The threads' stacks by how deep each has been used, the deepest first, into `out` (mg_bionic.c). */
 void mg_stacks_census(char *out, size_t cap);
+/*
+ * The app's processes (mg_proc.c): fork's copies of the process, the table of them all, waits, signals between them,
+ * ptrace. Each returns -1 with errno where libc's call would.
+ */
+int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
+bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit);   /* in what the app may use (mg_proc.c) */
+int mg_proc_wait(int sel, int options, int *status, int *si_code);
+/* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
+int mg_proc_kill(int pid, int sig);
+/* kill of a group (0: the caller's; -1: every process but the caller): the others signalled; *self whether the caller is in it. */
+int mg_proc_kill_group(int pgid, int sig, bool *self);
+long mg_proc_ptrace(int req, int pid, mg_addr addr, mg_addr data);
+long mg_proc_vm(int pid, const gulong *local, unsigned long nl, const gulong *remote, unsigned long nr, bool write);
+/* prctl's options of the process (dumpable, ptracer, pdeathsig): *answered false for any other. */
+int mg_proc_prctl(int option, unsigned long a, bool *answered);
+int mg_proc_register_atfork(void *prepare, void *parent, void *child);
+int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const char *how);
+/* Whether `path` is a program exec can run here: 0, or the errno it would give (said in the log). */
+int mg_proc_exec_check(const char *path, const char *how);
+/* The process ends with Linux's wait status: the table told; a fork's child ends there and then. */
+void mg_proc_exit(int status);
+int mg_proc_pid(void);
+/* This process's slot in the processes' table, -1 while there is none (mg_proc.c). */
+int mg_proc_slot(void);
+/* At an exec (mg_proc.c): the signals' handlers back to their defaults; the environment the new image is given. */
+void mg_signals_reset_for_exec(void);
+void mg_bionic_exit_fns_clear(void);
+void mg_bionic_env_replace(char *const *envp);
+int mg_proc_ppid(void);
+int mg_proc_tracer(int pid);
+/* Process groups and sessions of the app's processes (mg_proc.c): -1, false where none of the table's. */
+int mg_proc_pgid(int pid);
+bool mg_proc_set_pgid(int pid, int pgid);
+int mg_proc_setsid(void);
+bool mg_proc_describe(int pid, char *state, int *ppid, int *tracer, char *comm, size_t comm_size);
+/* A guest thread stops at its look while mg_proc_stop_all says so (mg_signals_check), until the process goes on. */
+void mg_proc_thread_stop(mg_gthread *t);
+/* A fault in the app's code of a traced process: a stop for the tracer; true when the thread goes on at the fault's registers. */
+bool mg_proc_fault(mg_fault *f);
+/* A fork's copy that faulted and nothing took it: ended by the fault's signal, quietly (returns in the app's own process). */
+void mg_proc_fault_end(const mg_fault *f);
+/* A signal a traced process sends itself: a stop for its tracer, the signal delivered on its CONT; false when not traced. */
+bool mg_proc_raise_traced(int sig);
+/* /proc/<pid>/<leaf> of another of the app's processes, as it says it of itself; NULL when not had (mg_proc.c). */
+char *mg_proc_file(int pid, const char *leaf, size_t *size);
+/* /proc/self/<leaf> of this process, malloc'd (mg_libc_io.c): what another process is told of this one. */
+char *mg_proc_self_file(const char *leaf, size_t *size);
+/* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
+mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
+/* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */
+void mg_bionic_after_fork_child(int pid);
+void mg_signals_after_fork_child(void);
+/* Each file's locks a fork's child must not find held (mg_proc.c): put in `out`, how many. */
+int mg_bionic_fork_locks(mg_lock **out, int max);
+int mg_libc_misc_fork_locks(mg_lock **out, int max);
+int mg_net_fork_locks(mg_lock **out, int max);
+int mg_libc_io_fork_locks(mg_lock **out, int max);
+int mg_libc_mem_fork_locks(mg_lock **out, int max);
+/* Around a fork: the files of the mappings filled as touched (mg_libc_mem.c's lazy ones) handed down to the copy, or not. */
+void mg_mmap_fork_inherit(bool on);
+/* A guest thread told to look at its signals at once, and again until it has (mg_proc.c: a stop). */
+void mg_signals_kick(mg_gthread *t);
 
 #ifdef __cplusplus
 }

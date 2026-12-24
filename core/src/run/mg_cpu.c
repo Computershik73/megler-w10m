@@ -30,7 +30,9 @@
  *
  * What it costs: a store or two where a thread changes what it does (the runtime's), the waits' depth kept by the host, a
  * system call per thread not waiting at each round, and a stop of one found outside Java on Windows. The line says the
- * sampler's own share of a core and how long threads were stopped. The flag cpu-profile (or MEGLER_CPU=dense) samples five
+ * sampler's own share of a core and how long threads were stopped. In a process started to compile an app's code alone
+ * (mg_compile_only) a round is every 200 ms: its few threads are all of them always in a library's code, and each round
+ * stopped each of them (3 to 14% of the time, on the HP Elite x3). The flag cpu-profile (or MEGLER_CPU=dense) samples five
  * times as often, every 10 s says more methods and modules, and writes LocalState\cpu-profile.txt: every method sampled
  * and every native pc, in the form tools/profile-names.py reads; the flag no-cpu (MEGLER_CPU=off) leaves it all off.
  */
@@ -1196,9 +1198,17 @@ static void close_window(void)
              * figures beside them: a limit under the highest may be the phone holding them back (heat, the battery), or
              * only the power scheme's lowest allowed, which some phones give as the clock now.
              */
-            char clocks[1600];
+            char clocks[1600], power[200], busy[400];
             if (mg_host_core_clocks(clocks, sizeof(clocks)))
                 mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
+            /*
+             * And what holds them back: the battery, Windows' battery saver, the cores Windows has parked, and each core's
+             * busy share of the window, every process's (Windows says which core ran how much, not whose). At 15-17 % the HP
+             * Elite x3 had its fast cores parked all morning and Spotify's compile took twice as long (0.1.0.954, 957).
+             */
+            if (mg_host_power_state(power, sizeof(power)) | mg_host_core_busy(busy, sizeof(busy)))
+                mg_info("cpu: Windows' power: %s%s%s", power[0] ? power : "not known", busy[0] ? "; the cores busy in the window (every process): " : "",
+                        busy);
         }
         say_main();
     } else {
@@ -1257,6 +1267,8 @@ void mg_cpu_mark(int step)
                 (unsigned)s.classes_initialised, (unsigned)j.methods);
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
+    /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
+    mg_mmap_census_line("at the app's first frame");
 }
 
 /* ------------------------------------------------------------------ the sampler */
@@ -1344,7 +1356,7 @@ void mg_cpu_start(void)
         return;
     }
     C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
-    C.period_ns = C.dense ? 5000000ull : 25000000ull;
+    C.period_ns = C.dense ? 5000000ull : mg_compile_only() ? 200000000ull : 25000000ull;
     C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);

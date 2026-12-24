@@ -163,15 +163,16 @@ export MSYS2_ARG_CONV_EXCL="*"
 # (mg_kmt_trace.c: the graphics kernel's trace is the phone's alone; on a desktop it is the stub that says so, which
 # mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0. And
 # mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
-# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls.)
-HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
+# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls; and mg_host_fork_win32.c, fork's copy of the process.)
+HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
            core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
-           core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "$GLUE")
+           core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
 COFF_FLAGS=(--target=$WIN /nologo /c /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_ELF_HOST=1
             /Icore/src /Icore/third_party/zlib -Wno-microsoft-anon-tag -Wno-unused-parameter)
 COFF_OUT="$OUT/coff"
+COFF_EDGE=0
 if [ "$WHAT" = app ]; then
   # As the phone's package compiles the core: for an app container, whose headers show what an app may call.
   COFF_FLAGS+=(/DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG /Z7)
@@ -179,20 +180,14 @@ if [ "$WHAT" = app ]; then
   if [ "$XBOX_BUILD" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
   # (Microsoft Edge's identity for the apps' own packages made on the console, core/src/appx/mg_appx_manifest.c: only
   # when asked for, tools/build-appx.sh's MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md.)
-  if [ "$XBOX_BUILD" = 1 ] && [ "${MEGLER_XBOX_EDGE_IDENTITY:-0}" = 1 ]; then COFF_FLAGS+=(/DMEGLER_XBOX_EDGE_IDENTITY=1); fi
+  if [ "$XBOX_BUILD" = 1 ] && [ "${MEGLER_XBOX_EDGE_IDENTITY:-0}" = 1 ]; then COFF_EDGE=1; fi
 fi
-rm -f "$COFF_OUT/"*.obj
+coff_win="$(w "$COFF_OUT")"
+python tools/build-coff.py "$(w "$LLVM/clang-cl.exe")" "$coff_win" "${MEGLER_COFF_CLEAN:-0}" "$COFF_EDGE" \
+  "${COFF_FLAGS[@]}" -- "${HOST_SRCS[@]}" "${ZSRCS[@]}"
+if [ "$WHAT" = app ]; then exit 0; fi
 objs=()
-for s in "${HOST_SRCS[@]}" "${ZSRCS[@]}"; do
-  case "$s" in /*) src="$s" ;; *) src="$ROOT/$s" ;; esac
-  obj="$COFF_OUT/$(basename "$(dirname "$s")")_$(basename "${s%.c}").obj"
-  "$LLVM/clang-cl.exe" "${COFF_FLAGS[@]}" "/Fo$(w "$obj")" "$(w "$src")" || { echo "FAILED: $s" >&2; exit 1; }
-  objs+=("$(w "$obj")")
-done
-if [ "$WHAT" = app ]; then
-  echo "built ${#objs[@]} objects of Megler.exe's half of the core in $COFF_OUT"
-  exit 0
-fi
+while IFS= read -r name; do objs+=("$coff_win\\$name"); done < "$COFF_OUT/objects.list"
 "$LLVM/lld-link.exe" /nologo /machine:$MACHINE /subsystem:console "/out:$(w "$OUT/mg_tests.exe")" "${objs[@]}" \
   bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib
 echo "built $OUT/mg_tests.exe"

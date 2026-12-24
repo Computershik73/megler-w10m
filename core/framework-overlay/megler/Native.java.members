@@ -146,10 +146,16 @@
     /** The phone's accent colour, ARGB, or 0 when the shell told none (megler_set_theme): the platform's accent, Material You's seed. */
     public static native int accentColor();
     /**
-     * An APK the app wants installed (or a folder of one app's APKs: a PackageInstaller session's), by its path among the app's
-     * own files: Megler's installer has it (megler_system_host.install_apk). True when the shell took it.
+     * An APK or a bundle of APKs the app wants installed, by its path among the app's own files: Megler's installer has it
+     * (megler_system_host.install_apk), and the file stays. True when the shell took it.
      */
     public static native boolean installApk(String path, String name);
+    /**
+     * The folder of a PackageInstaller session's APKs, in the app's part of the shared storage, for Megler to take as it is
+     * (megler_system_host.install_folder): true when it has, and the folder or its file is gone from there; false when it took
+     * nothing, and installApk is to be asked.
+     */
+    public static native boolean installFolder(String path, String name);
     /** Another app the phone has, started: its package, and its activity's class or null for its launcher activity. */
     public static native boolean launchApp(String packageName, String activity);
     /**
@@ -291,6 +297,16 @@
      *  Settings, an app's App info). False when it could not be asked. */
     public static native boolean askClearDataOf(String packageName);
     public static native boolean askClearCacheOf(String packageName);
+    /** What a package takes of the storage (megler.StorageUse): { its APK, code, data, cache, when its private files were
+     *  measured in milliseconds since 1970 (0: never), its part of the shared storage, and of code, data and cache what is in
+     *  its private files, 1 where those are on another volume }; null when nothing is known of it. Walks folders. */
+    public static native long[] storageUse(String packageName);
+    /** Whether an ask to clear a package waits still: 1 its cache's, 2 its data's, 3 both. */
+    public static native int storageAsked(String packageName);
+    /** This app's cache cleared now where that is asked, from under it, and the app measured. False: an ask still waits. */
+    public static native boolean settleStorage();
+    /** Whether a folder of the shared storage is known to be on another volume than it (the pictures on a memory card). */
+    public static native boolean onOtherVolume(String path);
     /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
      *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
     public static native void windowKeepsScreenOn(boolean on);

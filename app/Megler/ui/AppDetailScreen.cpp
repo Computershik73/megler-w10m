@@ -13,6 +13,7 @@
 #include "player/Session.h"
 #include "shell/AppPackage.h"
 #include "shell/Arm64Runtime.h"
+#include "shell/Clipboard.h"
 #include "shell/Files.h"
 #include "shell/PickedFile.h"
 #include "shell/Platform.h"
@@ -27,7 +28,6 @@
 #include "ui/SeparateApps.h"
 
 #include <atomic>
-#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Storage.Pickers.h>
 
@@ -266,6 +266,17 @@ public:
     void appeared() override { separateApps::refresh(shell_); }
 
     void refresh() override {
+        // How far the compile of its code is: told where it stands, and moved on without the page being built again.
+        if (compileText_) {
+            const separateApps::Compiling now = separateApps::compiling();
+            const bool here = !now.package.empty() && now.package == compilePackage_;
+            const std::string line = here ? separateApps::compilingLine() : std::string();
+            if (here && !line.empty() && narrow(std::wstring(compileText_.Text())) != line) {
+                compileText_.Text(hs(line));
+                compileBar_.IsIndeterminate(now.percent < 0);
+                if (now.percent >= 0) compileBar_.Value(now.percent);
+            }
+        }
         // Rebuilt when the library changes (the report arriving) or what is known of the app on the phone does.
         const unsigned generation = Library::instance().generation(), phone = separateApps::generation();
         if (generation == generation_ && phone == phoneGeneration_) return;
@@ -373,9 +384,9 @@ private:
         // The copy of a running app is open in the core.
         remove.IsEnabled(session::snapshot().apkId != id_ || !session::spent());
         add(column, remove);
-        auto note = text(t(!entry.installedPackage.empty() ? "app.remove.note.list"
-                           : entry.splitsDir.empty()         ? "app.remove.note.apk"
-                                                             : "app.remove.note.apks") +
+        auto note = text(t(!entry.ownCopy()            ? "app.remove.note.list"
+                           : entry.splitsDir.empty() ? "app.remove.note.apk"
+                                                     : "app.remove.note.apks") +
                              " " + t("app.remove.note.stays"),
                          font::bodySmall, weightNormal(), p.onSurfaceVariant);
         note.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
@@ -447,6 +458,30 @@ private:
                 bar.Foreground(brush(p.primary));
                 bar.Background(brush(p.secondaryContainer));
                 add(progress, bar);
+            }
+            add(column, card(progress, 12, 16));
+        }
+        // Its code compiled ahead of time now, or once its turn comes (separateApps::compiling): the app can be opened meanwhile.
+        compileText_ = nullptr;
+        compileBar_ = nullptr;
+        if (installed && s.compiling && !s.queued) {
+            const separateApps::Compiling now = separateApps::compiling();
+            const bool here = now.package == package;
+            const std::string line = here ? separateApps::compilingLine() : std::string();
+            auto progress = vstack(8);
+            auto said = text(line.empty() ? t("app.state.toCompile") : line, font::bodyMedium, weightNormal(), p.onSurface);
+            said.TextWrapping(TextWrapping::Wrap);
+            add(progress, said);
+            if (here) {
+                ProgressBar bar;
+                bar.IsIndeterminate(now.percent < 0);
+                if (now.percent >= 0) bar.Value(now.percent);
+                bar.Foreground(brush(p.primary));
+                bar.Background(brush(p.secondaryContainer));
+                add(progress, bar);
+                compilePackage_ = package;
+                compileText_ = said;
+                compileBar_ = bar;
             }
             add(column, card(progress, 12, 16));
         }
@@ -574,10 +609,25 @@ private:
     /// Clear Cache likewise, in the folder clear-cache: what is in the app's cache folders goes at its next start, and nothing
     /// else -- its permissions stay.
     void askClearCache(const std::string& package, const std::string& title) {
-        const bool asked = askAtStart(megler_ask_clear_cache(package.c_str()), L"clear-cache", package);
+        const bool asked = askClearCacheOf(package);
         shellLog::write("app page: clear the cache of " + package + (asked ? ", asked" : ", could not be asked"));
-        shell_.alert(asked ? t("app.clearCache.asked.title") : t("app.clearCache.failed"),
-                     asked ? t("app.clearCache.asked", {{"app", title}}) : t("app.clear.notWritten"));
+        if (!asked) {
+            shell_.alert(t("app.clearCache.failed"), t("app.clear.notWritten"));
+            return;
+        }
+        // At once, by the app's own package started out of sight for it; where that cannot be, when the app next starts.
+        opened_ = t("free.clearing", {{"app", title}});
+        rebuild();
+        auto cleared = std::make_shared<bool>(false);
+        const std::weak_ptr<Page> weak = shared_from_this();
+        shell_.runInBackground([package, cleared] { *cleared = clearCacheNow(package); }, [this, weak, package, title, cleared] {
+            if (!weak.lock()) return;
+            shellLog::write("app page: the cache of " + package + (*cleared ? " is cleared" : " goes when it next starts"));
+            opened_.clear();
+            rebuild();
+            shell_.alert(t(*cleared ? "app.clearCache.done.title" : "app.clearCache.asked.title"),
+                         t(*cleared ? "app.clearCache.done" : "app.clearCache.asked", {{"app", title}}));
+        });
     }
 
     /// An ask the core wrote (`asked`) in Megler's storage, written in the shared folder too while Megler's storage is not it.
@@ -600,12 +650,9 @@ private:
     }
 
     void copyTrustCommand() {
-        using namespace winrt::Windows::ApplicationModel::DataTransfer;
         const std::string command = appPackage::trustCommand();
         try {
-            DataPackage data;
-            data.SetText(hs(command));
-            Clipboard::SetContent(data);
+            clipboard::put(widen(command));
             opened_ = t("app.trust.copied", {{"command", command}});
         } catch (const hresult_error& e) {
             shellLog::write("ui: the command could not be copied: " + narrow(e.message()));
@@ -639,6 +686,9 @@ private:
     ContentControl host_{nullptr};
     unsigned generation_ = 0, phoneGeneration_ = 0;
     std::string opened_; // what Windows did with a file handed to it
+    TextBlock compileText_{nullptr}; // how far the compile of its code is (phoneSection), of the app compilePackage_
+    ProgressBar compileBar_{nullptr};
+    std::string compilePackage_;
 };
 
 } // namespace

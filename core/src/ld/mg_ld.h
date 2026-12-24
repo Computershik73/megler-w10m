@@ -50,6 +50,10 @@ bool mg_ld_add_apk(const char *path);
 bool mg_ld_add_service_apk(const char *path, int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);
+/* The linker's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
+struct mg_lock;
+int mg_ld_fork_locks(struct mg_lock **out, int max);
+struct mg_lock *mg_tls_fork_lock(void);
 /* The calling thread's own scope variable, which another thread may read to know whose code it runs now (mg_gthread.scope_now). */
 volatile int *mg_ld_scope_ptr(void);
 /*
@@ -117,6 +121,15 @@ void mg_ld_interpose(const char *name, void *fn);
  * system is the shims, not a library this linker owns.
  */
 mg_lib *mg_ld_load(const char *name);
+/*
+ * A library of the app's that the library, or one it needs, needs and that the app has nowhere (no APK, folder or runtime
+ * library of the name): its name, or NULL. Android's linker loads no such library ("dlopen failed: library "<it>" not found"),
+ * and an app's loader that tries one engine and then another goes by that: React Native's ReactInstanceManagerBuilder loads
+ * libjscexecutor.so, falling back to Hermes when it does not load, and an APK of Hermes alone has no libjsc.so (Discord 233,
+ * report #260: loaded here with its JavaScriptCore imports unbound, a call through a null pointer at its start). The flag
+ * ld-absent-needed-loads loads it as before.
+ */
+const char *mg_ld_absent_needed(const mg_lib *lib);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
 /*
@@ -400,6 +413,10 @@ bool mg_ld_text_page_in(const void *p, size_t size);
 size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, char *out, size_t cap);
 /* With the flag ld-demand-audit: the pages of the texts filled as touched that have their access, compared with what they are to hold. */
 void mg_ld_text_audit(void);
+/* Around a fork (bionic/mg_proc.c): the texts' files and sections handed down to the copy (`on`) or not; in the copy (`child`)
+   their fill locks made anew. And the texts' list locks a fork's child must not find held. */
+void mg_ld_text_fork(bool on, bool child);
+int mg_ld_text_fork_locks(struct mg_lock **out, int max);
 /* The bytes of the libraries' reservations reserved and not committed (the gaps between and after their segments). */
 u64 mg_ld_reserved_bytes(void);
 /* Whether a thread's stack for system calls (mg_tls.c, MG_TCB_SYSCALL) lies in [base, base + size): the census of the addresses asks. */

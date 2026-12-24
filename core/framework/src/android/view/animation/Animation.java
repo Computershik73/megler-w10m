@@ -9,12 +9,26 @@ public abstract class Animation implements Cloneable {
     long mStartTime = -1, mStartOffset, mDuration;
     int mRepeatCount, mRepeated, mRepeatMode = RESTART;
     boolean mFillBefore = true, mFillAfter, mFillEnabled, mStarted, mEnded, mInitialized, mCycleFlip;
+    private boolean mMore = true, mOneMoreTime = true;
     protected Interpolator mInterpolator;
     private AnimationListener mListener;
     public Animation() { mInterpolator = new AccelerateDecelerateInterpolator(); }
     public Animation(android.content.Context c, android.util.AttributeSet a) { this(); }
-    public void reset() { mInitialized = false; mStarted = false; mEnded = false; mRepeated = 0; mCycleFlip = false; mStartTime = -1; }
-    public void cancel() { if (mStarted && !mEnded) { mEnded = true; if (mListener != null) mListener.onAnimationEnd(this); } mStartTime = Long.MIN_VALUE; }
+    /*
+     * A new round, as Android's: initialized again as its view next draws, with one more frame to give at its end. Whether it
+     * has started or ended, and when, is setStartTime's to change: an animation given a start time keeps it.
+     */
+    public void reset() { mInitialized = false; mCycleFlip = false; mRepeated = 0; mMore = mOneMoreTime = true; mListenerHandler = null; }
+    public void cancel() {
+        if (mStarted && !mEnded) { fireEnd(); mEnded = true; }
+        mStartTime = Long.MIN_VALUE;                                /* at its end, whenever it is asked next */
+        mMore = mOneMoreTime = false;
+    }
+    /*
+     * Its view lets go of it (View.clearAnimation): the end told, if it had started and not ended. A set has not ended yet, by
+     * this, while it tells its listener that it has (AnimationSet.getTransformation).
+     */
+    public void detach() { if (mStarted && !mEnded) { mEnded = true; fireEnd(); } }
     public boolean isInitialized() { return mInitialized; }
     public void initialize(int w, int h, int pw, int ph) { reset(); mInitialized = true; }
     public void setInterpolator(android.content.Context c, int id) { setInterpolator(AnimationUtils.loadInterpolator(c, id)); }
@@ -27,7 +41,7 @@ public abstract class Animation implements Cloneable {
     public long computeDurationHint() { return (mStartOffset + mDuration) * (mRepeatCount < 0 ? 1 : mRepeatCount + 1); }
     public void restrictDuration(long d) {}
     public void scaleCurrentDuration(float s) { mDuration = (long) (mDuration * s); }
-    public void setStartTime(long t) { mStartTime = t; mStarted = mEnded = false; mRepeated = 0; mCycleFlip = false; }
+    public void setStartTime(long t) { mStartTime = t; mStarted = mEnded = false; mRepeated = 0; mCycleFlip = false; mMore = true; }
     public long getStartTime() { return mStartTime; }
     public void start() { setStartTime(-1); }
     public void startNow() { setStartTime(AnimationUtils.currentAnimationTimeMillis()); }
@@ -52,19 +66,23 @@ public abstract class Animation implements Cloneable {
     protected void applyTransformation(float t, Transformation out) {}
     protected float resolveSize(int type, float value, int size, int parentSize) { return type == RELATIVE_TO_SELF ? size * value : type == RELATIVE_TO_PARENT ? parentSize * value : value; }
     protected void ensureInterpolator() { if (mInterpolator == null) mInterpolator = new AccelerateDecelerateInterpolator(); }
-    /** True while it still has frames to give. */
+    /**
+     * True while it still has frames to give -- and, as Android's, once more as it ends (mOneMoreTime): its view keeps it, at
+     * its last transformation, for the frame its end came in, and lets go of it with the frame after. A listener told of the
+     * end after that frame, which hides the view or starts its next animation, is in time: a view that had faded out was
+     * drawn whole for a frame otherwise, and an animation started from a set's listener was cleared with the set.
+     */
     public boolean getTransformation(long now, Transformation out) {
         if (mStartTime == -1) mStartTime = now;
-        long start = mStartTime + mStartOffset;
-        float t = mDuration != 0 ? (float) (now - start) / mDuration : now < start ? 0 : 1;
+        float t = mDuration != 0 ? (float) (now - (mStartTime + getStartOffset())) / mDuration : now < mStartTime ? 0 : 1;
         boolean expired = t >= 1 || mStartTime == Long.MIN_VALUE;
-        boolean more = !expired;
+        mMore = !expired;
         if (!mFillEnabled) t = Math.max(Math.min(t, 1), 0);
         if ((t >= 0 || mFillBefore) && (t <= 1 || mFillAfter)) {
-            if (!mStarted) { mStarted = true; fireStart(); }
+            if (!mStarted) { fireStart(); mStarted = true; }
             if (mFillEnabled) t = Math.max(Math.min(t, 1), 0);
             if (mCycleFlip) t = 1 - t;
-            applyTransformation(mInterpolator.getInterpolation(t), out);
+            getTransformationAt(t, out);
         }
         if (expired) {
             if (mRepeatCount == mRepeated || mStartTime == Long.MIN_VALUE) {
@@ -72,12 +90,15 @@ public abstract class Animation implements Cloneable {
             } else {
                 if (mRepeatCount > 0) mRepeated++;
                 if (mRepeatMode == REVERSE) mCycleFlip = !mCycleFlip;
-                mStartTime = -1; more = true;
+                mStartTime = -1; mMore = true;
                 fireRepeat();
             }
         }
-        return more;
+        if (!mMore && mOneMoreTime) { mOneMoreTime = false; return true; }
+        return mMore;
     }
+    /** What it does to its view at t of its way, 0 to 1. */
+    public void getTransformationAt(float t, Transformation out) { applyTransformation(mInterpolator.getInterpolation(t), out); }
     /** As a view or a set asks it (Android's View.applyLegacyAnimation, AnimationSet.getTransformation): the scale kept for getScaleFactor. */
     public boolean getTransformation(long now, Transformation out, float scale) { mScaleFactor = scale; return getTransformation(now, out); }
     private float mScaleFactor = 1f;
@@ -113,7 +134,6 @@ public abstract class Animation implements Cloneable {
     @Override protected Animation clone() throws CloneNotSupportedException { return (Animation) super.clone(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
-    public void detach() {}
     public int getBackdropColor() { return (megler.Fill.get(meglerFill, "BackdropColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "BackdropColor") : 0); }
     public int getBackgroundColor() { return 0; }
     public boolean getDetachWallpaper() { return false; }
@@ -121,7 +141,6 @@ public abstract class Animation implements Cloneable {
     public void getInvalidateRegion(int p0, int p1, int p2, int p3, android.graphics.RectF p4, android.view.animation.Transformation p5) {}
     public boolean getShowBackdrop() { return (megler.Fill.get(meglerFill, "ShowBackdrop") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ShowBackdrop") : false); }
     public boolean getShowWallpaper() { return (megler.Fill.get(meglerFill, "ShowWallpaper") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ShowWallpaper") : false); }
-    public void getTransformationAt(float p0, android.view.animation.Transformation p1) {}
     public int getZAdjustment() { return 0; }
     public boolean hasAlpha() { return false; }
     public boolean hasRoundedCorners() { return false; }

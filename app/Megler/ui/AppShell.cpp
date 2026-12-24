@@ -14,11 +14,13 @@
 #include "shell/PickedFile.h"
 #include "shell/Placement.h"
 #include "shell/Relaunch.h"
+#include "shell/SharedApks.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
 #include "ui/AfterUpdate.h"
+#include "ui/Components.h"
 #include "ui/AndroidSettings.h"
 #include "ui/GooglePlay.h"
 #include "ui/Ota.h"
@@ -32,7 +34,6 @@
 
 #include "megler.h"
 
-#include <winrt/Windows.System.UserProfile.h>
 
 #include <cmath>
 
@@ -204,6 +205,10 @@ UIElement AppShell::root() {
             spec.message = message;
             spec.buttons = buttons;
             self->dialogWhenFree(std::move(spec), [done](int button, std::string) { done(button); });
+        };
+        // Android's "free up space", asked for by an app that runs in Megler itself.
+        hooks.freeSpace = [weak] {
+            if (auto self = weak.lock()) self->push(makeFreeSpaceScreen(*self));
         };
         systemHost::attach(std::move(hooks));
     }
@@ -622,7 +627,8 @@ void AppShell::updateDisplayRequest() {
     // Update All's, and Megler's own update from Pictures\Megler or GitHub, its download too (ui/Ota.h). A phone that locks
     // meanwhile suspends Megler, and an install ends with no result (the owner asked for it, 2026-11-02, when the Device
     // Portal's upload took minutes), and the download stops.
-    const bool installing = !separateApps::working().empty() || appPackage::selfUpdating() || ota::busy();
+    // (And an app's code compiled ahead of time after its install, which the suspension would cut off.)
+    const bool installing = !separateApps::working().empty() || !separateApps::compiling().package.empty() || appPackage::selfUpdating() || ota::busy();
     // And always, while Megler is in front, under the flag keep-screen-on (LocalState\flags): a phone left waiting for the
     // next package, which is copied to it and installed from it, or for a test, is not to lock meanwhile.
     // An app runs: on until it says the screen may turn off (Android's Sleep timeout and Stay awake, decided by the
@@ -675,6 +681,7 @@ void AppShell::watchInput() {
     }
     // Megler out of sight: no saver, nothing of it running; on a PC, another window in front: not Megler's idle time.
     Window::Current().VisibilityChanged([this](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
+        if (e.Visible() && !windowVisible_) separateApps::shownAgain();
         windowVisible_ = e.Visible();
         if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
         // (Seen again: its screens have been looked at only from now.)
@@ -797,7 +804,7 @@ void AppShell::dialog(DialogSpec spec, std::function<void(int, std::string)> don
         t.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
         add(column, t);
     }
-    if (!spec.message.empty()) add(column, text(spec.message, font::bodyMedium, weightNormal(), p.onSurfaceVariant));
+    if (!spec.message.empty()) add(column, noticeText(spec.message, p.onSurfaceVariant));
     // The choices: rows of a radio button (the primary colour's ring, filled for the one chosen) and the choice's title and
     // line, each closing the dialog with its index after the buttons'. The rows reach out over the dialog's margin, as a list's.
     if (!spec.choices.empty()) {
@@ -1038,34 +1045,6 @@ void AppShell::confirm(std::string title, std::string message, std::string confi
 
 namespace {
 
-/// The languages whose splits a bundle's unpacking keeps: English, in which an
-/// app's default strings are as a rule, and the languages the phone's owner
-/// prefers (Windows' list, the first three), by their codes: "en,ru".
-std::string bundleLanguages() {
-    std::string list = "en";
-    int added = 0;
-    try {
-        for (auto const& tag : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
-            std::string code = narrow(tag);
-            const size_t dash = code.find('-');
-            if (dash != std::string::npos) code.resize(dash);
-            for (auto& ch : code) ch = char(tolower((unsigned char)ch));
-            if (code.empty() || ("," + list + ",").find("," + code + ",") != std::string::npos) continue;
-            list += "," + code;
-            if (++added == 3) break;
-        }
-    } catch (const hresult_error&) {
-    }
-    return list;
-}
-
-/// megler_bundle_unpack's progress: from the worker thread, read by the poll.
-void unpackProgress(void* user, uint64_t done, uint64_t total) {
-    auto* progress = static_cast<ImportProgress*>(user);
-    progress->total = total;
-    progress->copied = done;
-}
-
 /// The old way, where the picked file can't be read where it is: a copy into the library by streaming rather than
 /// StorageFile::CopyAsync (on the phone CopyAsync of a large file failed at once with E_FAIL; podium-w10m met it with an
 /// 850 MB IPSW), under a .part name until it is whole. Empty, or why not. Off the UI thread.
@@ -1102,90 +1081,82 @@ std::string streamCopy(winrt::Windows::Storage::StorageFile const& file, const s
 /// The picker, then the app installed (ui/SeparateApps.h): an APK straight from where it is, read through the broker's
 /// handles (shell/PickedFile.h) with no copy unless Megler has to keep one; a bundle unpacked from where it is into its
 /// base and splits, then installed from them.
-/// Where an APK (or a bundle of split APKs) comes from: a file the picker or the phone's file manager gave, or a file of
-/// Megler's own at `path` (an APK an Android app asked to install, handed over in its data or the shared folder).
+/// Where an APK (or a bundle of split APKs) comes from: a file the picker or the phone's file manager gave, or one at `path`
+/// that an Android app asked to install, in its data or handed over in the shared folder (there a folder may stand for a
+/// bundle: an installer session's, sharedApks::handFolder).
 struct ApkSource {
     winrt::Windows::Storage::StorageFile file{nullptr};
     std::wstring path;
     std::string name;
+    bool handed = false; // `path` was put in the shared folder for Megler, which may take the file itself
 };
 
 /// The APK into the library and installed as an app of the phone's own (ui/SeparateApps.h): read where it is when the
-/// broker gives its handle, else copied; a bundle unpacked into its base and the splits this phone can use.
+/// broker gives its handle, else copied; a bundle unpacked into its base and the splits this phone can use. What is written is
+/// written once, into a folder of the shared folder that its package's app reads later (shell/SharedApks.h: receive), or into
+/// the library where there is no shared folder.
 winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::shared_ptr<ImportProgress> progress, ApkSource source,
                                    std::function<void(std::string, std::string)> done) {
     std::string id, error;
-    // What a bundle is unpacked for, asked here on the UI thread: the density a Java app is told the screen has (160 for
-    // each of Windows' view pixels: player/PlayerScreen), and the phone's languages.
-    double scale = 1.0;
-    try {
-        scale = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
-    } catch (const hresult_error&) {
-    }
-    const int density = std::max(120, std::min(640, int(160.0 * (scale > 0 ? scale : 1.0) + 0.5)));
-    const std::string languages = bundleLanguages();
+    const BundleFor what = BundleFor::thisPhone(); // (asked here, on the UI thread)
+    const std::wstring shared = appPackage::sharedFolder();
+    std::wstring folder; // of the shared folder, where it is written: "received\<token>"
     winrt::apartment_context ui;
     try {
         const std::string name = source.file ? narrow(source.file.Name()) : source.name;
         const std::string target = Library::idFor(name);
         const bool bundle = Library::isBundle(name);
-        const std::wstring finalPath = Library::instance().directory() + L"\\" + widen(target);
+        const std::wstring own = Library::instance().directory() + L"\\" + widen(target);
+        const auto place = [&] {
+            folder = sharedApks::receive(shared);
+            return folder.empty() ? own : shared + L"\\" + folder + L"\\app.apk";
+        };
         progress->name = name;
         co_await winrt::resume_background();
         std::shared_ptr<PickedFile> picked;
         std::wstring bundlePath;
         if (source.file) {
-            // Read where it is, under a path of Megler's that is no file (the copy's, if one is made, is finalPath).
-            picked = std::make_shared<PickedFile>(source.file, finalPath + (bundle ? L".bundle.picked" : L".picked"));
+            // Read where it is, under a path of Megler's that is no file.
+            picked = std::make_shared<PickedFile>(source.file, own + (bundle ? L".bundle.picked" : L".picked"));
             progress->total = picked->size();
             if (picked->ok()) {
                 bundlePath = picked->path();
             } else if (bundle) {
-                bundlePath = finalPath + L".bundle";
+                bundlePath = own + L".bundle";
                 shellLog::write(format("import: copying %s (%llu bytes) to unpack it", name.c_str(), (unsigned long long)picked->size()));
                 error = streamCopy(source.file, bundlePath, *progress);
             } else {
-                shellLog::write(format("import: copying %s (%llu bytes) into the library as %s", name.c_str(),
-                                       (unsigned long long)picked->size(), target.c_str()));
-                error = streamCopy(source.file, finalPath, *progress);
+                const std::wstring to = place();
+                shellLog::write(format("import: copying %s (%llu bytes) for the library, as %s", name.c_str(), (unsigned long long)picked->size(),
+                                       folder.empty() ? target.c_str() : narrow(folder).c_str()));
+                error = streamCopy(source.file, to, *progress);
             }
         } else if (bundle) {
             bundlePath = source.path;
         } else {
-            shellLog::write(format("import: copying %s into the library as %s", narrow(source.path).c_str(), target.c_str()));
-            if (!files::copy(source.path, finalPath)) error = "the APK could not be copied into Megler's library";
+            const std::wstring to = place();
+            const std::string as = folder.empty() ? target : narrow(folder);
+            if (source.handed && !folder.empty() && files::move(source.path, to)) {
+                shellLog::write("import: " + narrow(source.path) + " taken as it is, as " + as + ": nothing copied");
+            } else {
+                shellLog::write("import: copying " + narrow(source.path) + " for the library, as " + as);
+                if (!files::copy(source.path, to)) error = "the APK could not be copied into Megler's library";
+            }
         }
         const bool inPlace = picked && picked->ok();
         if (error.empty() && bundle) {
             progress->unpacking = true;
             progress->copied = 0;
             progress->total = 0;
-            const std::string apkPath = narrow(finalPath), splitsPath = narrow(Library::splitsDirFor(finalPath));
-            shellLog::write(format("import: unpacking %s for %d dpi, languages %s", name.c_str(), density, languages.c_str()));
-            std::string answer;
-            if (char* json = megler_bundle_unpack(narrow(bundlePath).c_str(), apkPath.c_str(), splitsPath.c_str(), density, languages.c_str(),
-                                                &unpackProgress, progress.get())) {
-                answer = json;
-                megler_free(json);
-            }
+            // (Its progress comes from this worker thread and is read by the poll.)
+            error = Library::unpackBundle(name, bundlePath, place(), what, [&progress](uint64_t done, uint64_t total) {
+                progress->total = total;
+                progress->copied = done;
+            });
             if (picked && !inPlace) files::remove(bundlePath);
-            winrt::Windows::Data::Json::JsonObject o{nullptr};
-            if (!winrt::Windows::Data::Json::JsonObject::TryParse(hs(answer), o) || !o || !o.HasKey(L"ok")) {
-                error = "the bundle could not be unpacked";
-            } else if (!o.GetNamedBoolean(L"ok", false)) {
-                error = narrow(o.GetNamedString(L"error", L"the bundle could not be unpacked"));
-            } else {
-                const auto count = [&](const wchar_t* key) {
-                    return o.HasKey(key) && o.GetNamedValue(key).ValueType() == winrt::Windows::Data::Json::JsonValueType::Array
-                               ? unsigned(o.GetNamedArray(key).Size())
-                               : 0u;
-                };
-                shellLog::write(format("import: %s unpacked: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
-                                       count(L"splits"), count(L"leftOut"), count(L"expansions")));
-            }
-        } else if (error.empty() && !inPlace) {
+        } else if (error.empty() && !inPlace && folder.empty()) {
             // An app in one APK has no splits: a folder of them left by a bundle of the same name is another app's.
-            files::removeTree(Library::splitsDirFor(finalPath));
+            files::removeTree(Library::splitsDirFor(own));
         }
         co_await ui;
         if (error.empty()) {
@@ -1194,15 +1165,21 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
             if (!bundle && inPlace) {
                 // Straight from where it is: the library has it once it is installed (or kept).
                 if (shell) separateApps::installPicked(*shell, picked, id);
+            } else if (!folder.empty() && !Library::instance().addFromShared(id, folder)) {
+                id.clear();
+                error = "the library could not write down where the APK is";
             } else {
-                Library::instance().added(id);
+                if (folder.empty()) Library::instance().added(id);
                 if (shell) separateApps::install(*shell, id, true);
             }
         }
     } catch (const hresult_error& e) {
         error = format("0x%08X %s", unsigned(e.code()), narrow(e.message()).c_str());
     }
-    if (!error.empty()) shellLog::write("import: failed: " + error);
+    if (!error.empty()) {
+        shellLog::write("import: failed: " + error);
+        if (!folder.empty()) files::removeTree(shared + L"\\" + folder);
+    }
     *progress = ImportProgress();
     done(std::move(id), std::move(error));
 }
@@ -1280,13 +1257,12 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
     if (!listAsked) shellLog::write("import: " + from + " asks to install " + name + " (" + narrow(path) + ")");
     /*
      * An APK an app's own package handed over (the shared folder's incoming\, player/SystemHost.cpp) goes once its request is
-     * answered, whatever the answer: the library has a copy of its own (or its base and splits) by then, and an app that
+     * answered, whatever the answer: the library has taken it (or its base and splits) by then, and an app that
      * asks again hands it over again. None ever went, and they added up (499 MB on 2026-10-30).
      */
-    const std::wstring shared = appPackage::sharedFolder(), incoming = shared + L"\\incoming\\";
-    const bool handed = !shared.empty() && path.size() > incoming.size() && _wcsnicmp(path.c_str(), incoming.c_str(), incoming.size()) == 0;
+    const bool handed = sharedApks::isHanded(appPackage::sharedFolder(), path);
     const auto drop = [path, handed] {
-        if (handed) files::remove(path);
+        if (handed) sharedApks::dropHanded(path);
     };
     /*
      * Nothing is installed while Megler does not know which of its apps are installed. Megler started or woken by an app's
@@ -1321,7 +1297,7 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
     }
     std::weak_ptr<AppShell> weak = weak_from_this();
     confirm(t("install.confirm.title", {{"name", name}}), t("install.confirm.asked", {{"app", shownFrom(from)}}), t("install.button"), false,
-            [this, weak, path, name, drop] {
+            [this, weak, path, name, handed, drop] {
                 if (!weak.lock()) return;
                 if (import_->active) {
                     phoneAppsList::installOutcome(name, "busy", "Megler is installing another APK. Ask again when it is done.");
@@ -1333,6 +1309,7 @@ void AppShell::installApkPath(const std::wstring& path, const std::string& name,
                 ApkSource source;
                 source.path = path;
                 source.name = name;
+                source.handed = handed;
                 installFrom(weak, import_, std::move(source), [weak, name, drop](std::string id, std::string error) {
                     drop();
                     auto self = weak.lock();
@@ -1415,8 +1392,12 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
     std::wstring what = std::wstring(uri.Path());
     if (what.empty()) what = std::wstring(uri.Host());
     while (!what.empty() && what.front() == L'/') what.erase(what.begin());
-    winrt::Windows::Foundation::WwwFormUrlDecoder decoder(uri.Query());
+    // (A link with nothing to take apart, megler:storage and megler:library, has no decoder: Windows' answers the empty string
+    // with E_POINTER, and the link opened Megler and did nothing more.)
+    winrt::Windows::Foundation::WwwFormUrlDecoder decoder{nullptr};
+    if (const auto query = uri.Query(); !query.empty()) decoder = winrt::Windows::Foundation::WwwFormUrlDecoder(query);
     auto value = [&decoder](const wchar_t* key) {
+        if (!decoder) return std::string();
         try {
             return narrow(std::wstring(decoder.GetFirstValueByName(key)));
         } catch (const hresult_error&) {
@@ -1431,8 +1412,8 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
             return;
         }
         /*
-         * The app's own package put the APK in the shared folder's incoming\ (player/SystemHost.cpp, a copy), which is Megler's
-         * wherever either is installed (shell/Placement.h): one not there was not copied whole, or is gone since.
+         * The app's own package put the APK, or the folder of its APKs, in the shared folder's incoming\ (player/SystemHost.cpp),
+         * which is Megler's wherever either is installed (shell/Placement.h): one not there was not copied whole, or is gone since.
          */
         const std::wstring shared = appPackage::sharedFolder(), path = shared.empty() ? std::wstring() : shared + L"\\incoming\\" + widen(name);
         if (path.empty() || !files::exists(path)) {
@@ -1472,6 +1453,11 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
     } else if (what == L"library") {
         // (Google Play Store's own package sends the owner here to install Google Play services: the Library in front.)
         if (selectedTab_ != 0) selectTab(0);
+    } else if (what == L"storage") {
+        // Android's Settings' own package sends the user here from its Storage's "Free up space" (player/SystemHost.cpp).
+        if (appPackage::isSingleApp()) return;
+        if (session::snapshot().state == session::State::idle && selectedTab_ != 0) selectTab(0);
+        push(makeFreeSpaceScreen(*this));
     } else if (what == L"relaunch") {
         /*
          * An app's own package ends to be started again (megler_restart_asked: ProcessPhoenix's way; shell/Relaunch.h), and its

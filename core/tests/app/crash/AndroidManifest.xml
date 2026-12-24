@@ -6,10 +6,11 @@
      And it is the one test app written for an old Android (targetSdkVersion 23): what Android keeps as it was for apps of that age is tested here.
      And the first Activity starts a third one for a result from its first onResume, as Asphalt 9 starts its data installer: its own window
      waits for the result, and has no focus to lose before then.
-     And two activities of a task affinity of their own, the top one finishing that affinity (Activity.finishAffinity). -->
+     And two activities of a task affinity of their own, the top one finishing that affinity (Activity.finishAffinity).
+     And it says it is a game, both ways, which the shell tells the other apps (megler_apk_describe_activities). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.crash" android:versionCode="1" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="23" />
-    <application android:label="@string/app_name">
+    <application android:label="@string/app_name" android:isGame="true" android:appCategory="game">
         <activity android:name=".First" android:label="@string/app_name" />
         <activity-alias android:name=".IconDark" android:enabled="false" android:targetActivity=".Second">
             <intent-filter>

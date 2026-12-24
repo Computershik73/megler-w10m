@@ -611,40 +611,25 @@ static int page_in(mg_lib *lib, size_t pi)
 }
 
 /*
- * A thread that faults again on a page another thread gave its access meanwhile goes on and tries again; one that faults
- * twice running at the same page is not such a race (a write to code, a jump into data, where the host does not say a
- * page's access): the fault is not the loader's. A word per thread, hashed by its number: a slot two threads share costs
- * at most a try more.
+ * A thread that faults on a page another thread gave its access meanwhile goes on and tries again; one that faults there on
+ * and on (a write to code, a jump into data, where the host does not say a page's access): the fault is not the loader's.
  */
-static volatile mg_addr g_retry[64][2];
-
-static bool retry_once(mg_addr page)
-{
-    u32 me = mg_thread_self_id();
-    volatile mg_addr *slot = g_retry[me & 63];
-    if (slot[0] == (mg_addr)me && slot[1] == page) {
-        slot[1] = 0;
-        return false;
-    }
-    slot[0] = (mg_addr)me;
-    slot[1] = page;
-    return true;
-}
+static volatile mg_addr g_tries[MG_PAGE_TRY_SLOTS];
 
 /*
  * The last fault the loader's part did not take at an address of a span in its list, for the report that follows it
  * (mg_ld_text_explain): the address, page_in's answer (0 not the loader's, 2 given already, -1 not read), what the host said
- * of the page then, whether it was a second fault running there. Words a reader cannot see half written, but for the
+ * of the page then, whether it was one try too many running there. Words a reader cannot see half written, but for the
  * whole, which a report made at once does not mind.
  */
 static volatile mg_addr g_declined_at;
-static volatile i32 g_declined_r, g_declined_prot, g_declined_twice;
+static volatile i32 g_declined_r, g_declined_prot, g_declined_again;
 
-static bool declined(mg_addr address, int r, int prot, bool twice)
+static bool declined(mg_addr address, int r, int prot, bool again)
 {
     g_declined_r = r;
     g_declined_prot = prot;
-    g_declined_twice = twice;
+    g_declined_again = again;
     g_declined_at = address;
     return false;
 }
@@ -670,7 +655,7 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
         if (prot == MG_PROT_RX || prot == MG_PROT_RWX || (!exec && (prot == MG_PROT_R || prot == MG_PROT_RW))) return true;
         return declined(address, r, prot, false);
     }
-    return retry_once(page) || declined(address, r, prot, true);
+    return mg_page_try_again(g_tries, mg_thread_self_id(), page) || declined(address, r, prot, true);
 }
 
 /*
@@ -774,6 +759,33 @@ void mg_ld_text_audit(void)
 static MG_HOSTCB void before_system_read(const void *p, size_t size) { pages_in(p, size, false); }
 
 void mg_ld_text_settle(void *p, size_t size) { pages_in(p, size, true); }
+
+/*
+ * Around a fork (bionic/mg_proc.c): `on`, before the copy is made, each text's file and section handed down to it, by the
+ * same handles -- a fork's child runs the same libraries' code, and a page of it not filled yet is filled there as here,
+ * from the file into the section both share (Clash of Clans' protection runs in its child from a library 576 KB of whose
+ * 4288 KB were filled); after it, no longer. `child`: in the copy, on its one thread, each text's fill lock anew -- one a
+ * thread of the parent's held as the copy was made would be held there for good, and a fill is the same bytes again.
+ */
+void mg_ld_text_fork(bool on, bool child)
+{
+    mg_ld_text *t;
+    if (!child) mg_lock_acquire(&g_texts_lock);
+    for (t = g_texts; t; t = t->next) {
+        if (t->file) mg_file_set_inherit(t->file, on);
+        if (t->sec) mg_section_set_inherit(t->sec, on);
+        if (child && t->demand) mg_lock_init(&t->lock);
+    }
+    if (!child) mg_lock_release(&g_texts_lock);
+}
+
+int mg_ld_text_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_texts_lock;
+    if (n < max) out[n++] = &g_ranges_lock;
+    return n;
+}
 
 bool mg_ld_text_page_in(const void *p, size_t size) { return pages_in(p, size, false); }
 
@@ -927,6 +939,60 @@ fail:
  */
 static volatile i32 g_test_own;
 void mg_ld_text_test_own(bool on) { g_test_own = on ? 1 : 0; }
+
+/* Tests: spans taken in the moment they are given back (mg_ld_text_make), as another thread's allocation takes one. */
+enum { TEST_TAKEN = 8 };
+static volatile i32 g_test_take;
+static struct {
+    u8 *at;
+    size_t size;
+} g_test_taken[TEST_TAKEN];
+static int g_test_ntaken, g_test_taken_total;
+
+void mg_ld_text_test_take_spans(int times) { g_test_take = times; }
+int mg_ld_text_test_spans_taken(void) { return g_test_taken_total; }
+
+void mg_ld_text_test_spans_free(void)
+{
+    while (g_test_ntaken > 0) {
+        g_test_ntaken--;
+        mg_mem_release(g_test_taken[g_test_ntaken].at, g_test_taken[g_test_ntaken].size);
+    }
+    g_test_take = 0;
+}
+
+/*
+ * And on a device, to see it there: under the flag ld-span-taken, the span of a library named by a flag
+ * ld-span-taken-<its file's name> (ld-span-taken-libreact_codegen_RNCSlider.so) is taken so once, its first time; the
+ * reservation is kept, as another thread's allocation would be.
+ */
+static volatile i32 g_span_flags = -1;
+static volatile i32 g_span_flag_used;
+
+static bool span_flag(const mg_lib *lib)
+{
+    char name[160];
+    if (g_span_flags < 0) g_span_flags = mg_flag("ld-span-taken") ? 1 : 0;
+    if (g_span_flags <= 0 || mg_atomic_add(&g_span_flag_used, 0)) return false;
+    snprintf(name, sizeof(name), "ld-span-taken-%s", lib->name);
+    return mg_flag(name) && !mg_atomic_xchg(&g_span_flag_used, 1);
+}
+
+static void test_take_span(const mg_lib *lib, u8 *span, size_t size)
+{
+    if (g_test_take <= 0) {
+        if (span_flag(lib) && mg_mem_reserve_at(span, size) == span)
+            mg_warn("ld: %s: its span (%u KB at %p) taken in the moment it is given back for its text's views, as the flag "
+                    "ld-span-taken-%s asks", lib->name, (unsigned)(size >> 10), (void *)span, lib->name);
+        return;
+    }
+    if (g_test_ntaken == TEST_TAKEN || mg_mem_reserve_at(span, size) != span) return;
+    g_test_take--;
+    g_test_taken[g_test_ntaken].at = span;
+    g_test_taken[g_test_ntaken].size = size;
+    g_test_ntaken++;
+    g_test_taken_total++;
+}
 
 /* The first copy's patch and islands as a text keeps them: its traps, counts, edits, the words of addresses of its own. */
 static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
@@ -1161,14 +1227,37 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     lib->text = t;
     mg_mem_release(span, size);
     lib->parts[i] = lib->parts[--lib->nparts];
+    test_take_span(lib, span, size);
     if (!map_span(lib, t, span)) {
-        /* Taken meanwhile: its span again as its own, the patched bytes from the file and the edits, if it can still be had. */
+        /*
+         * Taken meanwhile: its span again as its own, the patched bytes from the file and the edits, if it can still be had.
+         *
+         * Where it cannot, the load does not fail: the library is mapped again, at other addresses (load_lib_as). bionic's
+         * linker never meets this -- it reserves a library's range and maps the segments over the reservation, MAP_FIXED,
+         * which takes the place without giving it back. Windows 10 Mobile has no placeholders (VirtualAlloc2 and
+         * MapViewOfFile3 came with 1803): a view goes only where nothing is, and for the moment between the span given back
+         * and its views mapped, any thread's allocation may land there. The app's mappings and views go to the highest
+         * stretch that holds them on a 32-bit host (bionic/mg_libc_mem.c), and a library just mapped at the top is that
+         * stretch. Discord 359.20 on a Lumia 950 XL (0.1.0.957), React Native's new architecture starting with Google Play
+         * services' code in its process: libreact_codegen_RNCSlider.so lost its span so and did not load,
+         * libappmodules.so was linked without it, its import of RNCSliderProps's VTT bound to 0, and Fabric's registry
+         * ended the app reading the VTT's third word, at address 8, as it made the slider's component descriptor.
+         */
+        bool added;
         lib->text = NULL;
         if (t->demand) pages_drop(lib);
+        if (mg_mem_reserve_at(span, size) != span) {
+            mg_warn("ld: %s: its code's addresses were taken by another allocation as it was being loaded (in the moment they were given "
+                    "back for its text's views): it is mapped again, at other addresses", lib->name);
+            own_free(own_bytes, t->granules);
+            text_free(t);
+            return false;
+        }
         mg_warn("ld: %s: the views of its code could not be put where its copy was: a private copy of it", lib->name);
-        if (mg_mem_reserve_at(span, size) != span || !part_add(lib, span, size, false) || !mg_mem_commit(span, size, MG_PROT_RW) ||
-            !read_span(t, src, t->tlo, span, size)) {
-            mg_err("ld: %s: its code's addresses were taken by another allocation as it was being loaded", lib->name);
+        added = part_add(lib, span, size, false);
+        if (!added) mg_mem_release(span, size);
+        if (!added || !mg_mem_commit(span, size, MG_PROT_RW) || !read_span(t, src, t->tlo, span, size)) {
+            mg_warn("ld: %s: its private copy could not be made where its code was: it is mapped again, at other addresses", lib->name);
             own_free(own_bytes, t->granules);
             text_free(t);
             return false;
@@ -1388,7 +1477,7 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
                                                     : g_declined_r < 0 ? "its bytes could not be read or given their access"
                                                     : g_declined_prot >= -1 ? "given its access already, which does not allow the access"
                                                                             : "given its access already, an access its segment does not allow",
-            g_declined_twice ? " (a second fault running at it)" : "");
+            g_declined_again ? " (one fault too many running at it)" : "");
 #undef SAY
     return used;
 }

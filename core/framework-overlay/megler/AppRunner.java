@@ -38,7 +38,8 @@
 // told the location is off) open Windows' page of them (ms-settings:privacy-location), where the phone's location is switched
 // on; a caller that asked for a result hears RESULT_CANCELED once it is in front again, as from Android's Settings' Back. They
 // had opened nothing. Android's screens of the phone's lock (SET_NEW_PASSWORD, the security settings, enrolling a fingerprint)
-// open Windows' sign-in options (ms-settings:signinoptions) so.
+// open Windows' sign-in options (ms-settings:signinoptions) so, and Android's "free up space"
+// (StorageManager.ACTION_MANAGE_STORAGE) Megler's page Free Up Space (megler:storage).
 //
 // And the app's network security configuration is put in place before its Application is made, where Android 9's
 // handleBindApplication does it (android.security.net.config.NetworkSecurityConfigProvider says why): the authorities its
@@ -137,6 +138,51 @@ public final class AppRunner {
     private static final java.util.Set<String> LOCK_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.app.action.SET_NEW_PASSWORD", "android.settings.SECURITY_SETTINGS", "android.settings.BIOMETRIC_ENROLL",
         "android.settings.FINGERPRINT_ENROLL", "android.settings.FACE_ENROLL"));
+    /*
+     * What PackageManager answers for one of LOCK_SCREENS, as on a phone, where Android's Settings has every one of them: its
+     * activity, a system app's (and starting it opens Windows' sign-in options, as the action does). Google Play services'
+     * Password Manager checks resolveActivity(SET_NEW_PASSWORD) as it opens and, with no answer, sent the user to
+     * passwords.google.com in the browser and finished ("Need to start password manager in browser", 0.1.0.957: its entry in
+     * the Credential Manager's chooser closed at once).
+     */
+    public static android.content.pm.ResolveInfo lockScreenResolveInfo(Intent i) {
+        if (!isLockScreen(i)) return null;
+        String action = i.getAction();
+        String cls = "android.app.action.SET_NEW_PASSWORD".equals(action) ? "com.android.settings.password.SetNewPasswordActivity"
+            : "android.settings.SECURITY_SETTINGS".equals(action) ? "com.android.settings.Settings$SecurityDashboardActivity"
+            : "android.settings.BIOMETRIC_ENROLL".equals(action) ? "com.android.settings.biometrics.BiometricEnrollActivity"
+            : "android.settings.FINGERPRINT_ENROLL".equals(action) ? "com.android.settings.biometrics.fingerprint.FingerprintEnrollIntroduction"
+            : "com.android.settings.biometrics.face.FaceEnrollIntroduction";
+        android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.packageName = SETTINGS;
+        app.processName = SETTINGS;
+        app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_INSTALLED
+            | android.content.pm.ApplicationInfo.FLAG_HAS_CODE;
+        app.enabled = true;
+        app.nonLocalizedLabel = "Settings";
+        android.content.pm.ActivityInfo a = new android.content.pm.ActivityInfo();
+        a.packageName = SETTINGS;
+        a.name = cls;
+        a.processName = SETTINGS;
+        a.exported = true;
+        a.enabled = true;
+        a.nonLocalizedLabel = "Settings";
+        a.applicationInfo = app;
+        android.content.pm.ResolveInfo r = new android.content.pm.ResolveInfo();
+        r.activityInfo = a;
+        r.nonLocalizedLabel = "Settings";
+        r.system = true;
+        r.isDefault = true;
+        r.match = 0x00108000;   /* IntentFilter.MATCH_CATEGORY_EMPTY | MATCH_ADJUSTMENT_NORMAL */
+        return r;
+    }
+    private static final String SETTINGS = "com.android.settings";
+    /** One of LOCK_SCREENS, for no component or Android's Settings' (what PackageManager answered for it). */
+    static boolean isLockScreen(Intent i) {
+        if (i == null || !LOCK_SCREENS.contains(i.getAction())) return false;
+        String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        return pkg == null || SETTINGS.equals(pkg);
+    }
     private static Application sApp;
     private static Handler sHandler;
     private static final int[] ids = new int[16];
@@ -486,13 +532,23 @@ public final class AppRunner {
             Manifest.Component p = null;
             for (Manifest.Component c : Manifest.providers) if (info.name.equals(c.name)) { p = c; break; }
             if (p != null && !p.enabled) continue;
-            try {
-                ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
-                cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
-                ContentResolver.register(info.authority, cp);
-            } catch (Throwable t) {
-                android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
-            }
+            // (One of another of the app's processes: made in that process's scope, when that process starts or the provider is
+            // first asked for, as Android starts the process for it -- megler.Processes.deferProvider.)
+            if (Processes.deferProvider(p, info)) continue;
+            installProvider(context, info, p);
+        }
+    }
+
+    /** One provider made by the app's component factory and attached in the app's own scope, as installProviders makes each. */
+    static ContentProvider installProvider(Context context, ProviderInfo info, Manifest.Component p) {
+        try {
+            ContentProvider cp = sFactory.instantiateProvider(p != null ? Splits.loaderOf(p) : context.getClassLoader(), info.name);
+            cp.attachInfo(p != null ? Splits.contextOf(context, p) : context, info);
+            ContentResolver.register(info.authority, cp);
+            return cp;
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "content provider " + info.name + " did not start", t);
+            return null;
         }
     }
 
@@ -899,7 +955,9 @@ public final class AppRunner {
         // An activity of another app the phone has (a launcher's tap, an app opening another): the shell starts that app
         // (megler.PhoneApps), as Android starts another app's activity in its own process. Asked for a result, the caller
         // has it when it is in front again (megler.AppResults).
-        String[] other = megler.PhoneApps.target(i);
+        // (Android's screens of the phone's lock, also as the component PackageManager answered for them, Android's Settings':
+        // Windows' sign-in options below, not Android's Settings app where the phone has it, whose lock is not Windows'.)
+        String[] other = isLockScreen(i) ? null : megler.PhoneApps.target(i);
         if (other != null) {
             if (request >= 0) AppResults.await(from instanceof Activity ? (Activity) from : top(), request, other[0], other[1]);
             megler.PhoneApps.start(i);
@@ -979,9 +1037,19 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
+        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Megler's own page
+        // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
+        // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
+        // space" and ended on the ActivityNotFoundException below (report #278).
+        if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
+            android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what can be freed (megler:storage)");
+            Native.openUrl("megler:storage");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
         // Android's screens of the phone's lock (LOCK_SCREENS): Windows' sign-in options; a caller that asked for a result hears
         // RESULT_CANCELED once it is in front again, as from Android's Settings' Back, and asks KeyguardManager again.
-        if (LOCK_SCREENS.contains(action)) {
+        if (isLockScreen(i)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Windows' sign-in options (ms-settings:signinoptions)");
             Native.openUrl("ms-settings:signinoptions");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
@@ -1234,7 +1302,7 @@ public final class AppRunner {
     }
 
     // ---- input from Megler
-    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below) */
+    /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below); 17 every window drawn again whole (megler_redraw) */
     private static void deliver(int[] ev) {
         int n = ev[0];
         for (int k = 0; k < n; k++) {
@@ -1255,6 +1323,7 @@ public final class AppRunner {
                 if (phase == 14) { PhoneSettings.input(); mouse(id, x, y); continue; }
                 if (phase == 15) { android.view.InputDevice.meglerDevicesChanged(); continue; }
                 if (phase == 16) { PhoneSettings.input(); joystick(id); continue; }
+                if (phase == 17) { ViewRoot.redrawEverything("the shell asked"); continue; }
                 if (phase == 4) {
                     PhoneSettings.input();
                     key(id, ev[3 + 4 * k], ev[4 + 4 * k]);

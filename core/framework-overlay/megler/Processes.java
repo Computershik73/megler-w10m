@@ -26,7 +26,13 @@
 // An activity of another process than the own scope's runs in that process's scope, with its Application, as its services
 // do (megler.AppRunner.make; activityBase): the Google app's ":googleapp" opens activities of ":search". The providers of
 // every process are made in the app's own scope as it starts, as before, and a receiver of the manifest's in another process
-// is not run (megler.Broadcasts). Google Play services' own package, run as an app, keeps its processes one (apart), as in
+// is not run (megler.Broadcasts) -- but for a provider of a process other than the package's own and the own scope's
+// (deferProvider), made in that process's scope as the process starts, or as the provider is first asked for, which starts
+// it, as Android does. Yandex Passport keeps its InternalProvider in ":passport" and takes the process whose provider was
+// created for the passport's own: made in the app's scope, it told Yandex Market's main activity it was not in the main
+// process ("You must init passport api only on main application process", reports #269 #270 #281), and Yandex Smart Home's
+// ":passport" sign-in waited a minute for its graph and ended ("Dagger init timeout", report #284). Google Play services'
+// own package, run as an app, keeps its processes one (apart), as in
 // every app that hosts them (megler.MicroG). A process whose Application throws as it is made ends, as it crashes on
 // Android: its components are not made from then on (Ended), and the app's other processes go on. A process whose code calls
 // System.exit ends alone too, and a component of it made later starts it again (exiting, end).
@@ -137,6 +143,13 @@ public final class Processes {
         return scoped != null ? scoped : own();
     }
 
+    /** Whether a call into `binder` crosses from the calling code's process (current) to another: the binder's class is of
+     *  another scope (nameOf; the own scope's where none). Asked by Binder.transact as the callee threw. */
+    public static boolean otherProcess(Object binder) {
+        String callee = nameOf(binder.getClass().getClassLoader());
+        return !(callee != null ? callee : own()).equals(current());
+    }
+
     /** The scope of the process an activity of the app's runs in (megler.AppRunner.make): null for the own scope's, and for
      *  Google Play services' own package. */
     public static Scope ofActivity(Manifest.Component c) { return apart() ? of(c) : null; }
@@ -224,6 +237,32 @@ public final class Processes {
     static boolean endForUncaught(int scope, String thread) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
         return s != null && s.pid != 0 && end(s, "its thread " + thread + " ended with an uncaught exception");
+    }
+
+    /**
+     * An exception nothing caught on the main thread (android.os.Looper.loop), which runs every process's messages here: when
+     * the code that threw is that of another of the app's processes, one with a pid of its own (Native.thrownInService,
+     * ownPid) and no activity -- a process of services, receivers or providers alone, whose main thread on Android is its own
+     * --, that process ends alone (endForUncaught), as Android ends a process whose main thread throws, and true: the main
+     * thread goes on with the rest. exteraGram's ":widgets" process posts its Crashlytics start to its main thread, where
+     * FirebaseApp has never been made (its FirebaseInitProvider is the app's process's): the IllegalStateException ended the
+     * whole app at its start (report #240). False for anything else, which ends the app as before: an exception of the app's
+     * own process, or of a process with activities, whose window would stay on the screen with its process gone.
+     */
+    public static boolean endForMainThread(Throwable t) {
+        int scope;
+        try {
+            scope = Native.thrownInService(t);
+        } catch (Throwable e) {
+            return false;
+        }
+        if (scope == 0 || !ownPid(scope)) return false;
+        Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
+        if (s == null || s.dead) return false;
+        for (Manifest.Component a : Manifest.activities)
+            if (s.name.equals(Manifest.processOf(a))) return false;
+        android.util.Log.e("Megler", threadsOf(scope) + " code on the main thread ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", t);
+        return endForUncaught(scope, "main");
     }
 
     /**
@@ -623,6 +662,8 @@ public final class Processes {
             final Scope made = s;
             keepDefaultHandler(made, () -> a.meglerAttach(made.context));
             s.app = a;
+            // (Its providers after its Application's attach and before its onCreate, as handleBindApplication installs them.)
+            if (!isolated && appInfo == null) installDeferred(s);
             android.util.Log.i("Megler", "process " + process + ": a class scope of its own, and its Application, " + cls);
             keepDefaultHandler(made, a::onCreate);
         } catch (Throwable t) {
@@ -644,6 +685,117 @@ public final class Processes {
             thread.setContextClassLoader(context);
         }
         return s;
+    }
+
+    /* A provider of another of the app's processes (deferProvider): its manifest's entry, what installProvider is given, and
+       the provider once made, in its process's scope (or in the app's, where that process could have none). */
+    private static final class Deferred {
+        final Manifest.Component c;
+        final android.content.pm.ProviderInfo info;
+        final String process;
+        volatile android.content.ContentProvider made;
+        volatile boolean done;
+        Deferred(Manifest.Component c, android.content.pm.ProviderInfo info, String process) { this.c = c; this.info = info; this.process = process; }
+    }
+    /* By authority. */
+    private static final HashMap<String, Deferred> sDeferred = new HashMap<>();
+
+    /**
+     * Whether provider `c` is one of a process other than the package's own and the own scope's (android:process), which the
+     * app's start leaves (megler.AppRunner.installProviders): it is made in that process's scope -- as the process starts for
+     * a component of it (make), or as the provider is first asked for (providerElsewhere), which starts the process -- as
+     * Android makes a process's providers in that process alone. Not for Google Play services' own package (apart).
+     */
+    public static boolean deferProvider(Manifest.Component c, android.content.pm.ProviderInfo info) {
+        if (c == null || info == null || info.authority == null || !apart()) return false;
+        String process = Manifest.processOf(c);
+        if (process.equals(own()) || process.equals(Native.packageName())) return false;
+        Deferred d = new Deferred(c, info, process);
+        synchronized (sDeferred) { for (String a : info.authority.split(";")) sDeferred.put(a.trim(), d); }
+        android.util.Log.i("Megler", "content provider " + c.name + " is of process " + process + ": made there, as that process"
+            + " starts or as the provider is first asked for");
+        return true;
+    }
+
+    /* The providers of process `s` (deferProvider), made by its class loader on its context, between its Application's attach
+       and its onCreate; again in a process made again after it ended. */
+    private static void installDeferred(Scope s) {
+        java.util.LinkedHashSet<Deferred> mine = new java.util.LinkedHashSet<>();
+        synchronized (sDeferred) { for (Deferred d : sDeferred.values()) if (d.process.equals(s.name)) mine.add(d); }
+        for (Deferred d : mine) {
+            try (InScope in = new InScope(s.loader)) {
+                android.content.ContentProvider cp = (android.content.ContentProvider) s.loader.loadClass(d.c.name).getDeclaredConstructor().newInstance();
+                cp.attachInfo(s.context, d.info);
+                android.content.ContentResolver.register(d.info.authority, cp);
+                d.made = cp;
+                android.util.Log.i("Megler", "process " + s.name + ": content provider " + d.c.name + " made there");
+            } catch (Throwable t) {
+                android.util.Log.w("Megler", "process " + s.name + ": content provider " + d.c.name + " did not start", t);
+            }
+            d.done = true;
+        }
+    }
+
+    /**
+     * The provider of `authority` when it is one of another of the app's processes (deferProvider), that process started for
+     * it now if it was not yet (of, on the main thread, as every process's Application is made); null for any other authority,
+     * and for a process that ended as its Application was made (its provider is never published, as on Android). Asked on
+     * another thread, the main thread makes it, and the caller waits for it as Android's acquireProvider waits for the
+     * process to publish it -- up to 5 seconds, after which (the main thread busy, maybe waiting for this one) it is made on
+     * this thread.
+     */
+    public static android.content.ContentProvider providerElsewhere(String authority) {
+        Deferred d;
+        synchronized (sDeferred) { d = authority == null || sDeferred.isEmpty() ? null : sDeferred.get(authority); }
+        if (d == null) return null;
+        if (d.done) return d.made;
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            final Deferred w = d;
+            final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { try { start(w); } finally { started.countDown(); } });
+            try {
+                if (started.await(5, java.util.concurrent.TimeUnit.SECONDS)) return d.made;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            android.util.Log.w("Megler", "content provider " + d.c.name + ": the main thread did not start process " + d.process
+                + " for it in 5 s; started on " + Thread.currentThread().getName());
+        }
+        start(d);
+        return d.made;
+    }
+
+    /* Provider `d`'s process started (of), which makes it there (installDeferred); where that process has no scope of its own,
+       or had one before the provider was left for it, the provider is made now, in it or in the app's own scope. */
+    private static synchronized void start(Deferred d) {
+        if (d.done) return;
+        Scope s;
+        try {
+            s = of(d.c);
+        } catch (Ended e) {
+            android.util.Log.w("Megler", "content provider " + d.c.name + " is not made: " + e.getMessage());
+            d.done = true;
+            return;
+        }
+        if (d.done) return;
+        if (s != null) {
+            installDeferred(s);
+            return;
+        }
+        d.made = AppRunner.installProvider(ContextImpl.app(), d.info, d.c);
+        d.done = true;
+    }
+
+    /**
+     * A provider's answer to call(), as the caller's code has it: where the provider and the code that called are of two of the
+     * app's processes, the bundle's objects of the provider's scope made again by the caller's classes (adaptBundle), as the
+     * answer comes through a Parcel between two processes on Android.
+     */
+    public static android.os.Bundle answerFor(android.os.Bundle answer, android.content.ContentProvider p) {
+        if (answer == null || p == null || sNamed.length == 0) return answer;
+        ClassLoader caller = dalvik.system.VMStack.getClosestUserClassLoader();
+        if (caller != null && scopeOf(caller) != scopeOf(p.getClass().getClassLoader())) adaptBundle(answer, caller);
+        return answer;
     }
 
     /**

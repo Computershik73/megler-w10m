@@ -1125,7 +1125,7 @@ static u8 *meta_chunk_new(void)
         c = (u8 *)mg_mem_alloc(META_CHUNK);
     }
     /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
-    if (!c && mg_host_reserve_free_for(META_CHUNK, "a chunk of the runtime's tables that found no room")) c = (u8 *)mg_mem_alloc(META_CHUNK);
+    if (!c && mg_make_room(META_CHUNK, "a chunk of the runtime's tables that found no room")) c = (u8 *)mg_mem_alloc(META_CHUNK);
     if (!c) return NULL;
     for (at = g_meta_nchunks; at > 0 && g_meta_chunks[at - 1] > c; at--) g_meta_chunks[at] = g_meta_chunks[at - 1];
     g_meta_chunks[at] = c;

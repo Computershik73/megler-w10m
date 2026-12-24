@@ -3,7 +3,7 @@
  * name and its functions looked up, as Spotify's native core does; and the
  * OpenSL ES way its Oboe takes where AAudio is not chosen. Run by
  * core/tests/mg_tests.c, which reads the results t_aaudio_run and
- * t_opensl_oboe_run fill in.
+ * t_opensl_oboe_run fill in; and SoLoud's own way of OpenSL ES, t_opensl_soloud_run.
  */
 #include <stdint.h>
 
@@ -202,6 +202,8 @@ struct SLPlayItf_ {
     uint32_t (*GetPlayState)(SLPlayItf, uint32_t *);
     uint32_t (*GetDuration)(SLPlayItf, uint32_t *);
     uint32_t (*GetPosition)(SLPlayItf, uint32_t *);
+    uint32_t (*RegisterCallback)(SLPlayItf, void (*)(SLPlayItf, void *, uint32_t), void *);
+    uint32_t (*SetCallbackEventsMask)(SLPlayItf, uint32_t);
 };
 typedef const struct SLQueueItf_ *const *SLQueueItf;
 typedef struct { uint32_t count, index; } sl_queue_state;
@@ -343,6 +345,86 @@ int t_opensl_oboe_run(int *r)
     usleep(100000);
     r[15] = g_sl_calls - before - (r[14] ? 1 : 0);
     g_sl_slow = 0;
+    (*mix)->Destroy(mix);
+    (*engine_object)->Destroy(engine_object);
+    return 1;
+}
+
+/*
+ * OpenSL ES as SoLoud drives it (soloud_opensles.cpp: Mindustry's sound): no callback of the queue; one buffer of 1024 frames
+ * queued at a time, the next given when the play interface has told of the end (SL_PLAYEVENT_HEADATEND), which a loop looks
+ * for every millisecond. `buffers` of them, each frame 0.25, then none.
+ *
+ * r[0]  the step that failed (0)      r[1]  ends told when the last buffer has been played (each buffer's)
+ * r[2]  buffers not taken (0)         r[3]  ends told in the 100 ms after that (0)
+ */
+enum { SOLOUD_FRAMES = 1024 };
+static int16_t g_soloud_buf[2][SOLOUD_FRAMES * 2];
+static volatile int g_soloud_queued, g_soloud_ends;
+
+static void soloud_end(SLPlayItf play, void *context, uint32_t event)
+{
+    (void)play; (void)context;
+    if (event & 1) {                   /* SL_PLAYEVENT_HEADATEND */
+        g_soloud_ends++;
+        if (g_soloud_queued > 0) g_soloud_queued--;
+    }
+}
+
+#define SOLOUD_STEP(n, ok) do { if (!r[0] && !(ok)) r[0] = (n); } while (0)
+int t_opensl_soloud_run(int *r, int buffers)
+{
+    void *lib = dlopen("libOpenSLES.so", 2);
+    uint32_t (*create)(SLObjectItf *, uint32_t, const void *, uint32_t, const void *, const uint32_t *) = 0;
+    const void *const *iid_engine = 0, *const *iid_play = 0, *const *iid_simple = 0;
+    SLObjectItf engine_object = 0, mix = 0, player = 0;
+    SLEngineItf engine = 0;
+    SLPlayItf play = 0;
+    SLQueueItf queue = 0;
+    /* SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE of two; SL_DATAFORMAT_PCM: stereo, 44.1 kHz in millihertz, 16 bits in 16, front
+       left and right, little-endian */
+    uint32_t locator[2] = { 0x800007BDu, 2 }, format[7] = { 2, 2, 44100000, 16, 16, 3, 2 }, required[1] = { 1 };
+    struct { uint32_t type; SLObjectItf mix; } out_locator = { 4, 0 };
+    const void *ids[1];
+    void *source[2], *sink[2];
+    int i, given = 0, waited;
+    for (i = 0; i < 4; i++) r[i] = 0;
+    SOLOUD_STEP(100, LOOK(create, "slCreateEngine") && LOOK(iid_engine, "SL_IID_ENGINE") && LOOK(iid_play, "SL_IID_PLAY") &&
+                         LOOK(iid_simple, "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"));
+    if (r[0]) return 0;
+    for (i = 0; i < SOLOUD_FRAMES * 2; i++) g_soloud_buf[0][i] = g_soloud_buf[1][i] = 0x2000;
+    ids[0] = *iid_simple;
+    source[0] = locator;
+    source[1] = format;
+    sink[0] = &out_locator;
+    sink[1] = 0;
+    SOLOUD_STEP(1, create(&engine_object, 0, 0, 0, 0, 0) == 0 && engine_object);
+    SOLOUD_STEP(2, (*engine_object)->Realize(engine_object, 0) == 0);
+    SOLOUD_STEP(3, (*engine_object)->GetInterface(engine_object, *iid_engine, &engine) == 0 && engine);
+    SOLOUD_STEP(4, (*engine)->CreateOutputMix(engine, &mix, 0, 0, 0) == 0 && mix);
+    SOLOUD_STEP(5, (*mix)->Realize(mix, 0) == 0);
+    out_locator.mix = mix;
+    SOLOUD_STEP(6, (*engine)->CreateAudioPlayer(engine, &player, source, sink, 1, ids, required) == 0 && player);
+    SOLOUD_STEP(7, (*player)->Realize(player, 0) == 0);
+    SOLOUD_STEP(8, (*player)->GetInterface(player, *iid_play, &play) == 0 && play);
+    SOLOUD_STEP(9, (*player)->GetInterface(player, *iid_simple, &queue) == 0 && queue);
+    SOLOUD_STEP(10, (*play)->RegisterCallback(play, soloud_end, 0) == 0);
+    SOLOUD_STEP(11, (*play)->SetCallbackEventsMask(play, 1) == 0);
+    SOLOUD_STEP(12, (*play)->SetPlayState(play, 3) == 0);
+    if (r[0]) return 0;
+    g_soloud_queued = g_soloud_ends = 0;
+    for (waited = 0; waited < 20000 && (given < buffers || g_soloud_queued); waited++) {
+        if (g_soloud_queued == 0) {
+            if ((*queue)->Enqueue(queue, g_soloud_buf[given & 1], sizeof(g_soloud_buf[0])) != 0) r[2]++;
+            g_soloud_queued++;
+            given++;
+        }
+        usleep(1000);
+    }
+    r[1] = g_soloud_ends;
+    usleep(100000);
+    r[3] = g_soloud_ends - r[1];
+    (*player)->Destroy(player);
     (*mix)->Destroy(mix);
     (*engine_object)->Destroy(engine_object);
     return 1;

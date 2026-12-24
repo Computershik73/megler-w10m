@@ -558,6 +558,8 @@ private:
         // Migrate), or installed while Megler had another library, and the APKs put in Pictures\Megler\apks.
         rows.push_back(button(listItem(t("settings.storage.rescan"), t("settings.storage.rescan.detail"), glyphs::refresh),
                               [this] { separateApps::rescanLibrary(shell_); }, ButtonKind::plain, t("settings.storage.rescan")));
+        rows.push_back(button(listItem(t("free.title"), t("free.entry.detail"), glyphs::trash), [this] { shell_.push(makeFreeSpaceScreen(shell_)); },
+                              ButtonKind::plain, t("free.title")));
         // What is being moved or installed now (refresh keeps it).
         const std::string now = separateApps::working();
         storageNow_ = text(now, font::bodyMedium, weightNormal(), p.primary);
@@ -679,9 +681,8 @@ private:
     }
 
     /// An app's own package: what its files take, as Android's Storage & cache page says it -- the app (its APK), its data and
-    /// its cache, measured on a thread of their own the first time the settings are shown -- and Clear Cache, which its next
-    /// start carries out (megler_ask_clear_cache). What was measured is kept in the shared folder for its page in Megler,
-    /// which cannot read this package's files (appStorageSizes).
+    /// its cache, measured on a thread of their own the first time the settings are shown (megler_settle_storage, which keeps
+    /// it in the shared folder for Megler's pages and Android's Settings) -- and Clear Cache, done at once.
     UIElement storageSizesSection() {
         if (!measuring_ && !measured_) measureStorage();
         std::optional<ApkEntry> entry;
@@ -689,16 +690,22 @@ private:
             if (e.report.package == scope_.package) entry = e;
         const std::string measuring = t("settings.sizes.measuring");
         std::vector<UIElement> rows;
-        rows.push_back(labeledContent(t("app.title"), entry ? formattedByteCount(entry->size) : std::string("—")));
+        rows.push_back(labeledContent(t("app.title"), measured_ ? formattedByteCount(code_) : entry ? formattedByteCount(entry->size) : std::string("—")));
         rows.push_back(labeledContent(t("settings.sizes.data"), measured_ ? formattedByteCount(sizes_.data) : measuring));
         rows.push_back(labeledContent(t("settings.sizes.cache"), measured_ ? formattedByteCount(sizes_.cache) : measuring));
         const std::string package = scope_.package;
         rows.push_back(button(listItem(t("app.clearCache"), t("settings.sizes.clearCache.detail"), glyphs::trash), [this, package] {
             shell_.confirm(t("settings.sizes.clearCache.title"), t("settings.sizes.clearCache.message"), t("app.clearCache"), false, [this, package] {
-                const bool asked = megler_ask_clear_cache(package.c_str());
+                const bool asked = askClearCacheOf(package);
                 shellLog::write("settings: clear the cache of " + package + (asked ? ", asked" : ", could not be asked"));
-                shell_.alert(asked ? t("app.clearCache.asked.title") : t("app.clearCache.failed"),
-                             asked ? t("settings.sizes.clearCache.asked") : t("app.clear.notWritten"));
+                if (!asked) {
+                    shell_.alert(t("app.clearCache.failed"), t("app.clear.notWritten"));
+                    return;
+                }
+                // (measureStorage carries it out, and shows what is left.)
+                measured_ = false;
+                if (!measuring_) measureStorage();
+                rebuild();
             });
         }, ButtonKind::plain, t("app.clearCache")));
         return listSection(t("settings.sizes"), rows, t("settings.sizes.footer"));
@@ -708,30 +715,25 @@ private:
     void measureStorage() {
         measuring_ = true;
         const std::string package = scope_.package;
-        auto sizes = std::make_shared<AppStorageSizes>();
+        std::string apk;
+        for (const auto& e : Library::instance().entries())
+            if (e.report.package == package) apk = narrow(e.path);
+        auto sizes = std::make_shared<megler_storage_use>();
         const std::weak_ptr<SettingsBody> weak = shared_from_this();
         shell_.runInBackground(
-            [package, sizes] {
-                const std::wstring pkg = widen(package), shared = appPackage::sharedFolder();
-                const std::wstring own = platform::localStateDirectory() + L"\\apps\\" + pkg + L"\\data";
-                const std::wstring external = shared.empty() ? std::wstring() : shared + L"\\apps\\" + pkg + L"\\sdcard\\Android\\data\\" + pkg;
-                const uint64_t cache = files::treeSize(own + L"\\cache") + files::treeSize(own + L"\\code_cache") +
-                                       (external.empty() ? 0 : files::treeSize(external + L"\\cache"));
-                const uint64_t all = files::treeSize(own) + (external.empty() ? 0 : files::treeSize(external));
-                sizes->cache = cache;
-                sizes->data = all > cache ? all - cache : 0;
-                sizes->at = localDateTime();
-                if (!shared.empty())
-                    files::write(shared + L"\\apps\\" + pkg + L"\\storage.txt",
-                                 format("data=%llu\r\ncache=%llu\r\nat=%s\r\n", (unsigned long long)sizes->data, (unsigned long long)sizes->cache,
-                                        sizes->at.c_str()));
-                shellLog::write(format("settings: %s's storage: data %llu bytes, cache %llu bytes", package.c_str(), (unsigned long long)sizes->data,
-                                       (unsigned long long)sizes->cache));
+            [package, apk, sizes] {
+                const char* path = apk.empty() ? nullptr : apk.c_str();
+                megler_settle_storage(package.c_str(), path);
+                megler_storage_used(package.c_str(), path, sizes.get());
+                shellLog::write(format("settings: %s's storage: the app %llu bytes, data %llu, cache %llu", package.c_str(), (unsigned long long)sizes->code,
+                                       (unsigned long long)sizes->data, (unsigned long long)sizes->cache));
             },
             [weak, sizes] {
                 auto self = weak.lock();
                 if (!self) return;
-                self->sizes_ = *sizes;
+                self->code_ = sizes->code;
+                self->sizes_.data = sizes->data;
+                self->sizes_.cache = sizes->cache;
                 self->measured_ = true;
                 self->measuring_ = false;
                 self->rebuild();
@@ -1118,6 +1120,7 @@ private:
                                      listItem("mayconus", t("settings.thanks.mayconus")),
                                      listItem("zemonkamin (WinArchive)", t("settings.thanks.zemonkamin")),
                                      listItem("a7ex-turcan", t("settings.thanks.a7ex")),
+                                     listItem("Pedro1234-code", t("settings.thanks.pedro")),
                                      listItem("airisu-dev", t("settings.thanks.airisu")),
                                      listItem("Starkka15", t("settings.thanks.starkka")),
                                      listItem(t("settings.thanks.testers"), t("settings.thanks.testers.names", {{"names", "wukenadela, DimaSWE, JOHN-decm, Jevil7452, Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x"}}))}));
@@ -1138,6 +1141,7 @@ private:
     ContentControl host_{nullptr};
     std::shared_ptr<SettingsView> sub_; // the app's App Permissions, open in place of these (an app's own package)
     StackPanel subPage_{nullptr};       // ... with the line back over them
+    uint64_t code_ = 0;                 // ... and its code (its APK, native libraries, compiled code)
     AppStorageSizes sizes_;             // an app's own package: what its files take (storageSizesSection)
     bool measuring_ = false, measured_ = false;
     Grid memory_{nullptr};
@@ -1199,8 +1203,8 @@ AppStorageSizes appStorageSizes(const std::string& package) {
             sizes.data = strtoull(line.c_str() + 5, nullptr, 10);
         else if (line.compare(0, 6, "cache=") == 0)
             sizes.cache = strtoull(line.c_str() + 6, nullptr, 10);
-        else if (line.compare(0, 3, "at=") == 0)
-            sizes.at = line.substr(3);
+        else if (line.compare(0, 5, "time=") == 0)
+            sizes.at = localDateTimeOf(strtoll(line.c_str() + 5, nullptr, 10));
     }
     return sizes;
 }

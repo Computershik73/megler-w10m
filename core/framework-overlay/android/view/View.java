@@ -89,8 +89,12 @@
 // tells its listener inside that call (AnimationSet). A listener that ended the view's transition there -- androidx's
 // fragments and react-native-screens end a leaving view's so, ViewGroup.endViewTransition -- has taken the view from its
 // parent and from the window: it is not drawn into that parent's list any more, and no list of its own is recorded for it.
-// (An animation such a listener starts on the view at the set's end is cleared with the set, as Android's
-// finishAnimatingView clears whatever the view has then.)
+// The view keeps its animation, at its last transformation, for one frame more than it runs (Animation.getTransformation's
+// mOneMoreTime) and lets go of it once that frame is drawn (ViewGroup.meglerFinishAnimating, Android's finishAnimatingView): what a
+// listener does at the end comes before that. clearAnimation lets go of it by Animation.detach, a detach from the window
+// without a word to it, and an animation draws its view whatever the view's visibility, as there: 4PDA hides a tab from the
+// second call of its set's listener (AnimationSet), which came from none of this, and its settings stayed over what was
+// opened next (megler-w10m's issue 138).
 //
 // And dispatchAttachedToWindow does nothing for a view attached to that window already, and detaches one attached to another
 // first: each onAttachedToWindow is followed by an onDetachedFromWindow before the next, as views that set something up there
@@ -120,7 +124,7 @@ import java.util.ArrayList;
  * A view, as Android has it: measured, laid out and drawn by its window's root (megler.ViewRoot), which draws the whole tree into one
  * bitmap with a Canvas each frame something changed. Transforms, alpha and clipping are applied by the parent as it draws its children.
  */
-public class View implements Drawable.Callback, KeyEvent.Callback {
+public class View implements Drawable.Callback, KeyEvent.Callback, android.view.accessibility.AccessibilityEventSource {
     public static final int VISIBLE = 0, INVISIBLE = 4, GONE = 8, NO_ID = -1, FOCUSABLE = 1, NOT_FOCUSABLE = 0, FOCUSABLE_AUTO = 16;
     public static final int SYSTEM_UI_FLAG_VISIBLE = 0, SYSTEM_UI_FLAG_LOW_PROFILE = 1, SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2, SYSTEM_UI_FLAG_FULLSCREEN = 4,
         SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR = 16, SYSTEM_UI_FLAG_LAYOUT_STABLE = 256, SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512,
@@ -255,6 +259,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     private boolean mVerticalScrollBar, mHorizontalScrollBar;
     int mWindowAttachCount;
     private Animation mAnimation;
+    boolean mAnimationStarted;                      /* (Android's PFLAG_ANIMATION_STARTED: from onAnimationStart to onAnimationEnd) */
+    /** Megler: the group this view was taken out of, which draws it still (ViewGroup.mDisappearingChildren); null for any other. */
+    ViewGroup mMeglerLeaves;
     private final Transformation mAnimTx = new Transformation();
     private ViewPropertyAnimator mAnimator;
     private StateListAnimator mStateListAnimator;
@@ -520,9 +527,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         onWindowVisibilityChanged(GONE);
         if (isShown()) onVisibilityAggregated(false);
         onDetachedFromWindow();
+        mAnimation = null;                          /* (as Android's onDetachedFromWindowInternal: its listener hears nothing) */
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
         if (mRoot != null && mRoot.focused() == this) mRoot.setFocused(null);
         mRoot = null;
+        mRtlResolved = false;               /* (resolved again before its next measure, as Android's resetRtlProperties at a detach) */
     }
     protected void onAttachedToWindow() {}
     protected void onDetachedFromWindow() {}
@@ -740,10 +749,25 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void setAutofillHints(String... h) { mAutofillHints = h; }
     public int getAutofillType() { return AUTOFILL_TYPE_NONE; }
     public void setImportantForContentCapture(int m) {}
-    public void setLayoutDirection(int d) { if (mLayoutDirection != d) { mLayoutDirection = d; requestLayout(); } }
+    public void setLayoutDirection(int d) { if (mLayoutDirection != d) { mLayoutDirection = d; mRtlResolved = false; requestLayout(); } }
     public int getLayoutDirection() { return mLayoutDirection == LAYOUT_DIRECTION_RTL ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR; }
     public int getRawLayoutDirection() { return mLayoutDirection; }
     public void onRtlPropertiesChanged(int d) {}
+    /*
+     * The view's direction resolved and the view told, onRtlPropertiesChanged, as Android's resolveRtlPropertiesIfNeeded does
+     * before a view's first measure, and again after its direction changed or it was detached: true when it was told now. No
+     * view was ever told: Jetpack Compose sets its focus owner's layout direction there (AndroidComposeView), and an app's first
+     * key that moved focus -- Back, which Megler hands the window as a key -- ended it with "lateinit property layoutDirection
+     * has not been initialized" in FocusOwnerImpl (report #199). (The direction itself stays what getLayoutDirection says.)
+     */
+    public boolean resolveRtlPropertiesIfNeeded() {
+        if (mRtlResolved) return false;
+        mRtlResolved = true;
+        onRtlPropertiesChanged(getLayoutDirection());
+        return true;
+    }
+    public void resetRtlProperties() { mRtlResolved = false; }
+    private boolean mRtlResolved;
     public boolean canResolveLayoutDirection() { return true; }
     public void setTextAlignment(int a) { mTextAlignment = a; }
     public int getTextAlignment() { return mTextAlignment; }
@@ -1083,9 +1107,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void startAnimation(Animation a) { a.setStartTime(Animation.START_ON_FIRST_FRAME); setAnimation(a); invalidateParent(); }
     public void setAnimation(Animation a) { mAnimation = a; if (a != null) { a.reset(); } }
     public Animation getAnimation() { return mAnimation; }
-    public void clearAnimation() { if (mAnimation != null) { mAnimation.cancel(); mAnimation = null; invalidateParent(); } }
-    protected void onAnimationStart() {}
-    protected void onAnimationEnd() {}
+    public void clearAnimation() { if (mAnimation != null) { mAnimation.detach(); mAnimation = null; invalidateParent(); } }
+    /** Megler: one it had, back as it is after a detach (ViewGroup.meglerLetGo). */
+    final void meglerKeepAnimation(Animation a) { mAnimation = a; }
+    protected void onAnimationStart() { mAnimationStarted = true; }
+    protected void onAnimationEnd() { mAnimationStarted = false; }
     public boolean hasTransientState() { return false; }
     public void setHasTransientState(boolean t) {}
 
@@ -1120,6 +1146,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         boolean force = (mPrivateFlags & PFLAG_FORCE_LAYOUT) != 0;
         boolean changed = ws != mOldWidthSpec || hs != mOldHeightSpec;
         if (force || changed) {
+            resolveRtlPropertiesIfNeeded();
             // layout params resolve start/end against the direction, as Android does before measuring (ConstraintLayout's need it)
             if (mLayoutParams != null) mLayoutParams.resolveLayoutDirection(getLayoutDirection());
             onMeasure(ws, hs);
@@ -1170,7 +1197,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
             mPrivateFlags |= PFLAG_FORCE_LAYOUT;
             mOldWidthSpec = Integer.MIN_VALUE;
             if (mParent != null && !mParent.isLayoutRequested()) mParent.requestLayout();
-            else if (mParent == null && mRoot != null) mRoot.requestLayout();
+            else if (mParent == null && mRoot != null && mMeglerLeaves == null) mRoot.requestLayout();
         } finally {
             if (first) sRequestingLayout = null;
         }
@@ -1362,6 +1389,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         // Megler: the list that draws what changed is to be recorded again -- this view's own, or its parent's for its place
         if (self) meglerListInvalid();
         else if (mParent != null) mParent.meglerListInvalid();
+        else if (mMeglerLeaves != null) mMeglerLeaves.meglerListInvalid();
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
@@ -1476,9 +1504,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     }
     /** As a parent draws a child: its position, transform, alpha and clip, then draw(). */
     void drawFromParent(Canvas c, ViewGroup parent) {
-        boolean animating = false;
-        if (mAnimation != null) {
-            Animation a = mAnimation;
+        final Animation a = mAnimation;
+        boolean more = false;
+        if (a != null) {
             if (!a.isInitialized()) {
                 a.initialize(getWidth(), getHeight(), parent.getWidth(), parent.getHeight());
                 // its listener told through the view's handler, as Android's applyLegacyAnimation has it (Animation.fireStart)
@@ -1488,18 +1516,21 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
             }
             mAnimTx.clear();
             ViewGroup mine = mParent;
-            animating = a.getTransformation(android.view.animation.AnimationUtils.currentAnimationTimeMillis(), mAnimTx, 1f);
-            if (animating) invalidateParent();
-            else if (!a.getFillAfter()) { mAnimation = null; onAnimationEnd(); }
+            more = a.getTransformation(android.view.animation.AnimationUtils.currentAnimationTimeMillis(), mAnimTx, 1f);
+            if (more) invalidateParent();
             // Megler: a set's listener, told inside that, took the view from its parent (see the top of this file)
             if (mParent != mine) return;
         }
-        if (mVisibility != VISIBLE && !animating) return;
+        if (mVisibility == VISIBLE || a != null) meglerDrawIn(c, parent, a != null ? mAnimTx : null);
+        if (a != null && !more) parent.meglerFinishAnimating(this, a);
+    }
+    /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
+    private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
         int save = c.save();
         c.translate(mLeft, mTop);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         float alpha = mAlpha;
-        if (mAnimation != null) { if (!mAnimTx.getMatrix().isIdentity()) c.concat(mAnimTx.getMatrix()); alpha *= mAnimTx.getAlpha(); }
+        if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
         if (alpha <= 0.002f) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
             c.restoreToCount(save);
@@ -1599,13 +1630,29 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     /** Whether this is a WebView whose page is drawn on the graphics processor, through its draw functor (megler.WebFunctors). */
     final boolean meglerWebOnGpu() { return this instanceof android.webkit.WebView && megler.WebFunctors.on(); }
 
+    /** The group whose list draws this view's: its parent, or the one it is on its way out of. */
+    private View meglerDrawnBy() { return mParent != null ? mParent : mMeglerLeaves; }
+
     /** The list of the nearest view at or above this one that keeps one made invalid, and the way down to it noted. */
     final void meglerListInvalid() {
         View v = this;
-        while (v != null && !v.meglerListable()) v = v.mParent;
+        while (v != null && !v.meglerListable()) v = v.meglerDrawnBy();
         if (v == null) return;
         v.mMeglerListValid = false;
-        for (View p = v.mParent; p != null && !p.mMeglerSubtreeInvalid; p = p.mParent) p.mMeglerSubtreeInvalid = true;
+        View by = v.meglerDrawnBy();
+        if (by != null) by.meglerSubtreeInvalid();
+    }
+    /** A list below this view is invalid: noted here and up to the window, as far as it is not. */
+    private void meglerSubtreeInvalid() {
+        for (View p = this; p != null && !p.mMeglerSubtreeInvalid; p = p.meglerDrawnBy()) p.mMeglerSubtreeInvalid = true;
+    }
+    /**
+     * `child` is this view's from now on, whose list draws it. The way down to what was made invalid in it while it was no
+     * one's ends at the child, and every later one would stop there too, as noted already: it goes on from here.
+     */
+    final void meglerJoined(View child) {
+        meglerListInvalid();
+        if (child.mMeglerSubtreeInvalid) meglerSubtreeInvalid();
     }
 
     private void meglerDrawList(Canvas c, int w, int h) {
@@ -1694,6 +1741,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
                     View ch = g.getChildAt(i);
                     if (ch != null) ch.meglerUpdateLists();
                 }
+                java.util.ArrayList<?> leaving = g.mDisappearingChildren;
+                if (leaving != null) for (int i = 0; i < leaving.size(); i++) ((View) leaving.get(i)).meglerUpdateLists();
             }
         }
     }
@@ -2501,13 +2550,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     public void resetResolvedPadding() {}
     public void resetResolvedTextAlignment() {}
     public void resetResolvedTextDirection() {}
-    public void resetRtlProperties() {}
     public void resetSubtreeAutofillIds() {}
     protected void resolveDrawables() {}
     public boolean resolveLayoutDirection() { return false; }
     public void resolveLayoutParams() {}
     public void resolvePadding() {}
-    public boolean resolveRtlPropertiesIfNeeded() { return false; }
     public boolean resolveTextAlignment() { return false; }
     public boolean resolveTextDirection() { return false; }
     public boolean restoreFocusInCluster(int p0) { return false; }

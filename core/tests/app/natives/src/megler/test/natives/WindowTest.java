@@ -59,6 +59,18 @@ final class WindowTest {
                    is the view's. */
                 Surface child = new Surface(new android.view.SurfaceControl.Builder().setParent(lockView.getSurfaceControl()).setName("child").build());
                 Log.i(T, "child-window " + w + "x" + ht + " " + Windows.windowSize(child) + " valid=" + child.isValid());
+                /* The view's Surface, the child's and the view's control through a parcel, as an AIDL call hands them to another
+                   of the app's processes (Firefox's GPU process, reports #196 #267): what is read back is on the same view. */
+                android.os.Parcel parcel = android.os.Parcel.obtain();
+                h.getSurface().writeToParcel(parcel, 0);
+                child.writeToParcel(parcel, 0);
+                lockView.getSurfaceControl().writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                Surface own = Surface.CREATOR.createFromParcel(parcel), ofChild = Surface.CREATOR.createFromParcel(parcel);
+                Surface onControl = new Surface(android.view.SurfaceControl.CREATOR.createFromParcel(parcel));
+                parcel.recycle();
+                Log.i(T, "parcel-window " + w + "x" + ht + " own=" + Windows.windowSize(own) + " child=" + Windows.windowSize(ofChild) + " control="
+                         + Windows.windowSize(onControl) + " valid=" + own.isValid());
                 /* A control of no parent, a Surface on it handed out, and the control put under the view's afterwards, as
                    Facebook's full-screen video does (GrootControlSurfaceView): no window before the reparent is applied, the
                    view's once it is, none when the control is taken out again. */

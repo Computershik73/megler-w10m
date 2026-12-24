@@ -48,11 +48,22 @@
 // (TabsContainer) ended the mount of its React Native screen with "ColorSchemeCoordinator's setup method must not be called
 // again without calling teardown() first" (issue #22).
 //
+// And a row taken out of its parent and put back in one layout (RecyclerView's scrap, bound anew meanwhile) is drawn as it is
+// then: what changed in it while it was out was noted up to the row alone (View.meglerListInvalid), and the frame's walk, which
+// goes by those notes from the window down, never came there again. A text two groups deep in such a row stayed what it was,
+// for as long as the row did, whatever it was set to later.
+//
 // And the order a pointer finds the children in (touches, hovering, a mouse's other events): by Z where a child is raised
 // (elevation, translationZ), children of one Z in their drawing order, getChildDrawingOrder's where the group has one -- as
 // Android's buildTouchDispatchChildList and buildOrderedChildList, and as dispatchDraw already drew them. The original went
 // by the children's index alone (and hovering and the mouse's events by it even where a drawing order was given): a child
 // raised over a later sibling was drawn over it but its touches went to the sibling underneath.
+//
+// And a child taken out while its animation runs (View.startAnimation) leaves the group's children at once but not the
+// screen: it is drawn, attached to the window still, until the animation is at its end, whose listener is told then, and only
+// then detached (Android's mDisappearingChildren). The original detached it there and then: what an app fades or slides out
+// so -- startAnimation, then removeView -- was gone in one frame, and an onAnimationEnd that has something to do was never
+// heard. One in a view transition is out at its animation's end too, not drawn whole until endViewTransition comes.
 //
 // Everything else is the original's, unchanged.
 package android.view;
@@ -206,6 +217,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected boolean addViewInLayout(View v, int index, LayoutParams p, boolean preventRequestLayout) { addViewInner(v, index, p, preventRequestLayout); return true; }
     private void addViewInner(View child, int index, LayoutParams p, boolean preventRequestLayout) {
         if (child.mParent != null) throw new IllegalStateException("The specified child already has a parent. You must call removeView() on the child's parent first.");
+        if (child.mMeglerLeaves != null) child.mMeglerLeaves.meglerLetGo(child);
         if (!checkLayoutParams(p)) p = generateLayoutParams(p);
         /* Android's: the child's own setLayoutParams, which a view may override (and which asks for its layout) */
         if (preventRequestLayout) child.mLayoutParams = p;
@@ -216,7 +228,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         mChildren[index] = child;
         mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
+        meglerJoined(child);
         if (child.hasFocus()) requestChildFocus(child, child.findFocus());
         /* (Not while this group's own onAttachedToWindow runs: dispatchAttachedToWindow attaches the child after it.) */
         if (mRoot != null && !mMeglerAttaching) {
@@ -230,13 +242,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void onViewAdded(View child) {}
     public void onViewRemoved(View child) {}
     protected void attachViewToParent(View child, int index, LayoutParams p) {
+        if (child.mMeglerLeaves != null) child.mMeglerLeaves.meglerLetGo(child);
         child.mLayoutParams = p;
         if (index < 0) index = mChildrenCount;
         if (mChildrenCount == mChildren.length) mChildren = java.util.Arrays.copyOf(mChildren, mChildrenCount * 2 + 4);
         System.arraycopy(mChildren, index, mChildren, index + 1, mChildrenCount - index);
         mChildren[index] = child; mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
+        meglerJoined(child);
         /* a child detached from its parent stays attached to the window; one that never was joins it now, so the tree stays consistent */
         if (mRoot != null && !mMeglerAttaching && !child.isAttachedToWindow()) child.dispatchAttachedToWindow(mRoot, getVisibility());
         /* Android's (7 and later): this group and its visible children told whether they are shown -- a row RecyclerView puts
@@ -246,7 +259,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected void detachViewFromParent(View child) { int i = indexOfChild(child); if (i >= 0) detachViewFromParent(i); }
     protected void detachViewFromParent(int index) { View c = mChildren[index]; removeFromArray(index); if (c != null) c.mParent = null; }
     protected void detachAllViewsFromParent() { for (int i = mChildrenCount - 1; i >= 0; i--) detachViewFromParent(i); }
-    protected void removeDetachedView(View child, boolean animate) { if (child.isAttachedToWindow()) child.dispatchDetachedFromWindow(); onViewRemoved(child); }
+    protected void removeDetachedView(View child, boolean animate) { meglerLeave(child, animate && child.getAnimation() != null); onViewRemoved(child); }
     private void removeFromArray(int index) {
         System.arraycopy(mChildren, index + 1, mChildren, index, mChildrenCount - index - 1);
         mChildren[--mChildrenCount] = null;
@@ -264,30 +277,67 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (v == null) return;
         if (v == mFocused) { v.unFocus(null); clearChildFocus(v); }
         for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); }
-        /* a child in a view transition (a fragment animating out) leaves the list but stays attached, parented and drawn until endViewTransition */
-        boolean transitioning = mTransitioningViews != null && mTransitioningViews.contains(v);
-        if (transitioning) { if (mDisappearingChildren == null) mDisappearingChildren = new java.util.ArrayList(); if (!mDisappearingChildren.contains(v)) mDisappearingChildren.add(v); }
-        else if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
+        meglerLeave(v, v.getAnimation() != null);
         removeFromArray(index);
-        if (!transitioning) v.mParent = null;
+        if (!meglerTransitioning(v)) v.mParent = null;
         onViewRemoved(v);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewRemoved(this, v);
     }
     private java.util.ArrayList<View> mTransitioningViews;
+    private boolean meglerTransitioning(View v) { return mTransitioningViews != null && mTransitioningViews.contains(v); }
+    /*
+     * A child on its way out of the group: detached from the window, unless it is drawn on, attached -- in a view transition
+     * (a fragment animating out; it keeps its parent too) until endViewTransition, `animating` until its animation is at its
+     * end, whichever is first (meglerFinishAnimating).
+     */
+    private void meglerLeave(View v, boolean animating) {
+        if (!meglerTransitioning(v) && !(animating && v.isAttachedToWindow())) {
+            if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
+            return;
+        }
+        if (mDisappearingChildren == null) mDisappearingChildren = new java.util.ArrayList();
+        if (!mDisappearingChildren.contains(v)) mDisappearingChildren.add(v);
+        v.mMeglerLeaves = this;
+    }
+    /** ... and out now, if it was still drawn. */
+    private boolean meglerGone(View v) {
+        if (mDisappearingChildren == null || !mDisappearingChildren.remove(v)) return false;
+        v.mMeglerLeaves = null;
+        if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
+        return true;
+    }
+    /*
+     * As Android's finishAnimatingView, after the frame that found a child's animation at its end: one on its way out is gone;
+     * the view lets go of the animation, unless it is to stay as that left it, and is told.
+     */
+    final void meglerFinishAnimating(View v, android.view.animation.Animation a) {
+        if (meglerGone(v)) { v.clearAnimation(); invalidate(true); }
+        if (!a.getFillAfter()) v.clearAnimation();
+        if (v.mAnimationStarted) { v.onAnimationEnd(); v.mAnimationStarted = false; }
+    }
+    /*
+     * A view on its way out of this group added to one (or to this one again): it hears that it left and that it is there, as
+     * one with no animation does, and its animation goes on where it is now. (Android's group draws it on here as well, and
+     * detaches it at the end from the window where it is another's child by then.)
+     */
+    private void meglerLetGo(View v) {
+        android.view.animation.Animation a = v.getAnimation();
+        if (!meglerGone(v)) return;
+        v.meglerKeepAnimation(a);
+        invalidate(true);
+    }
     public void startViewTransition(View v) { if (v.mParent == this) { if (mTransitioningViews == null) mTransitioningViews = new java.util.ArrayList<>(); mTransitioningViews.add(v); } }
     public void endViewTransition(View v) {
         if (mTransitioningViews == null) return;
         mTransitioningViews.remove(v);
-        if (mDisappearingChildren != null && mDisappearingChildren.remove(v)) {
-            if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
-            if (v.mParent == this) v.mParent = null;
-            invalidate();
-        }
+        if (meglerGone(v)) invalidate();
+        /* (No child of this group's: gone now, or at its animation's end before.) */
+        if (v.mParent == this && indexOfChild(v) < 0) v.mParent = null;
     }
     public void clearDisappearingChildren() {
         if (mDisappearingChildren == null) return;
         java.util.ArrayList<?> l = new java.util.ArrayList<>(mDisappearingChildren); mDisappearingChildren.clear();
-        for (Object o : l) { View v = (View) o; if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow(); if (v.mParent == this) v.mParent = null; }
+        for (Object o : l) { View v = (View) o; v.mMeglerLeaves = null; if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow(); if (v.mParent == this) v.mParent = null; }
         invalidate();
     }
     public void setOnHierarchyChangeListener(OnHierarchyChangeListener l) { mOnHierarchy = l; }
@@ -595,8 +645,19 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             if (child == null) continue;
             if (child.getVisibility() == VISIBLE || child.getAnimation() != null) drawChild(c, child, getDrawingTime());
         }
-        if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty())
-            for (Object o : mDisappearingChildren.toArray()) drawChild(c, (View) o, getDrawingTime());
+        if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty()) {
+            /* (From the last to the first, as Android's: they go as their animations end.) */
+            Object[] leaving = mDisappearingChildren.toArray();
+            for (int i = leaving.length - 1; i >= 0; i--) {
+                View v = (View) leaving[i];
+                if (v.mMeglerLeaves != this) continue;                     // (gone meanwhile, by a listener)
+                if (v.getAnimation() == null && !meglerTransitioning(v)) { // (its animation cleared: nothing would end it)
+                    meglerGone(v);
+                    continue;
+                }
+                drawChild(c, v, getDrawingTime());
+            }
+        }
         c.restoreToCount(save);
         // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
         if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
@@ -949,7 +1010,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean resolveLayoutDirection() { return false; }
     public void resolveLayoutParams() {}
     public void resolvePadding() {}
-    public boolean resolveRtlPropertiesIfNeeded() { return false; }
     public boolean resolveTextAlignment() { return false; }
     public boolean resolveTextDirection() { return false; }
     public boolean restoreFocusInCluster(int p0) { return false; }

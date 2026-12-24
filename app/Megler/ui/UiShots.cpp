@@ -15,6 +15,8 @@
 #include "ui/SeparateApps.h"
 
 #include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <winrt/Windows.UI.Xaml.Automation.Provider.h>
 
 #include <set>
 
@@ -142,6 +144,74 @@ void scrollSample(bool upward) {
     timer.Start();
 }
 
+/// The first text under an element, as a button of a grid of texts has it; empty where there is none.
+std::string textUnder(const DependencyObject& of) {
+    if (const auto text = of.try_as<Controls::TextBlock>()) return narrow(std::wstring(text.Text()));
+    const int n = Media::VisualTreeHelper::GetChildrenCount(of);
+    for (int i = 0; i < n; ++i) {
+        const std::string text = textUnder(Media::VisualTreeHelper::GetChild(of, i));
+        if (!text.empty()) return text;
+    }
+    return {};
+}
+
+/// The buttons and switches under an element that take room on the screen, in the order the tree has them.
+void collectButtons(const DependencyObject& of, std::vector<Controls::Control>& into) {
+    if (const auto element = of.try_as<UIElement>(); element && element.Visibility() != Visibility::Visible) return;
+    const auto control = of.try_as<Controls::Control>();
+    if (control && (control.try_as<Controls::Primitives::ButtonBase>() || control.try_as<Controls::ToggleSwitch>())) {
+        if (control.ActualWidth() > 0 && control.ActualHeight() > 0) into.push_back(control);
+        return;
+    }
+    const int n = Media::VisualTreeHelper::GetChildrenCount(of);
+    for (int i = 0; i < n; ++i) collectButtons(Media::VisualTreeHelper::GetChild(of, i), into);
+}
+
+std::vector<Controls::Control> buttonsShown() {
+    std::vector<Controls::Control> found;
+    if (const auto content = Window::Current().Content()) collectButtons(content, found);
+    return found;
+}
+
+/// "Clear 12 MB" at 16,480 328x48, for the log; its place in the window's own units.
+std::string buttonSaid(const Controls::Control& button) {
+    const auto at = button.TransformToVisual(nullptr).TransformPoint({0, 0});
+    std::string text = textUnder(button);
+    if (text.empty()) text = narrow(std::wstring(Automation::AutomationProperties::GetName(button)));
+    return format("\"%s\" at %d,%d %dx%d%s", text.c_str(), int(at.X), int(at.Y), int(button.ActualWidth()), int(button.ActualHeight()),
+                  button.IsEnabled() ? "" : ", disabled");
+}
+
+void sayButtons() {
+    const auto buttons = buttonsShown();
+    shellLog::write(format("ui: %u buttons on the page", unsigned(buttons.size())));
+    for (size_t i = 0; i < buttons.size(); ++i) shellLog::write(format("ui: button %u: ", unsigned(i)) + buttonSaid(buttons[i]));
+}
+
+/// The button n of that list pressed through its automation peer, as a screen reader presses it: its Click handler runs.
+void pressButton(int n) {
+    namespace Peers = Automation::Peers;
+    namespace Provider = Automation::Provider;
+    const auto buttons = buttonsShown();
+    if (n < 0 || size_t(n) >= buttons.size()) {
+        shellLog::write(format("ui: no button %d on the page, which has %u", n, unsigned(buttons.size())));
+        return;
+    }
+    const auto& button = buttons[size_t(n)];
+    const auto peer = Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+    bool pressed = false;
+    if (peer && button.IsEnabled()) {
+        if (const auto invoke = peer.GetPattern(Peers::PatternInterface::Invoke).try_as<Provider::IInvokeProvider>()) {
+            invoke.Invoke();
+            pressed = true;
+        } else if (const auto toggle = peer.GetPattern(Peers::PatternInterface::Toggle).try_as<Provider::IToggleProvider>()) {
+            toggle.Toggle();
+            pressed = true;
+        }
+    }
+    shellLog::write(format("ui: button %d %s: ", n, pressed ? "pressed" : "not to be pressed") + buttonSaid(button));
+}
+
 } // namespace
 
 void poll(AppShell& shell) {
@@ -155,7 +225,8 @@ void poll(AppShell& shell) {
         // is up goes first (ui-back's Back takes it away and does nothing more, as the phone's button). Those that only
         // look -- a picture of the window or of the app's, the saver itself, a probe -- leave it as it is.
         const bool looks = flag.rfind(L"ui-shot-", 0) == 0 || flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-saver", 0) == 0 ||
-                           flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints" || flag.rfind(L"ui-stacks-", 0) == 0;
+                           flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints" || flag.rfind(L"ui-stacks-", 0) == 0 ||
+                           flag.rfind(L"ui-buttons-", 0) == 0;
         if (!looks) shell.flagActed(flag.rfind(L"ui-back-", 0) != 0, "the flag " + narrow(flag));
         if (flag == L"ui-saver" || flag.rfind(L"ui-saver-", 0) == 0) {
             shell.showScreenSaver("by the flag " + narrow(flag));
@@ -207,8 +278,11 @@ void poll(AppShell& shell) {
             megler_probe_breakpoints(out, sizeof(out));
             shellLog::write(std::string("ui: breakpoints: ") + out);
         } else if (flag.rfind(L"ui-frame-", 0) == 0) {
-            if (auto window = session::window())
+            if (auto window = session::window()) {
                 window->requestScreenshot(platform::localStateDirectory() + L"\\shot-" + flag.substr(3) + L".bmp");
+                // It is written as the app shows its next picture, which a page where nothing moves has none of: drawn again for it.
+                megler_redraw();
+            }
         } else if (flag.rfind(L"ui-tab-", 0) == 0) {
             const int tab = lastNumber(flag);
             if (tab >= 0 && tab <= 3) shell.selectTab(tab);
@@ -227,6 +301,13 @@ void poll(AppShell& shell) {
             const int n = lastNumber(flag);
             shellLog::write(shell.dialogShown() ? format("ui: the dialog answered with its button %d", n) : std::string("ui: no dialog to answer"));
             if (n >= 0) shell.pressDialog(n);
+        } else if (flag.rfind(L"ui-buttons-", 0) == 0 || flag.rfind(L"ui-press-", 0) == 0) {
+            try {
+                if (flag.rfind(L"ui-buttons-", 0) == 0) sayButtons();
+                else pressButton(lastNumber(flag));
+            } catch (const hresult_error& e) {
+                shellLog::write(format("ui: the page's buttons are not to be had (0x%08X)", unsigned(e.code().value)));
+            }
         } else if (flag.rfind(L"ui-checks-probe", 0) == 0) {
             // The device checks' probe, as its button on the Device tab starts it (shell/Checks.h): its lines in
             // LocalState\megler-probe.log and megler-probe-steps.log -- the latter written out before each step, so that a

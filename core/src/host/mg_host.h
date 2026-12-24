@@ -73,6 +73,12 @@ MG_HOSTAPI void *mg_mem_reserve_largest(size_t size, size_t keep);
 /* Back reserved pages with zeroed memory: MG_PROT_R or MG_PROT_RW. */
 MG_HOSTAPI bool mg_mem_commit(void *p, size_t size, int prot);
 MG_HOSTAPI bool mg_mem_protect(void *p, size_t size, int prot);
+/*
+ * Pages of a copy-on-write view (mg_file_map_cow, mg_section_map_private) made writable, each a copy of its own once
+ * written: what mg_mem_protect with MG_PROT_RW does for them, asked straight. Windows refuses such a page the access
+ * mg_mem_protect asks first, and is then asked four times what the page is (VirtualQuery, which walks the pages after it).
+ */
+MG_HOSTAPI bool mg_mem_protect_copies(void *p, size_t size);
 MG_HOSTAPI bool mg_mem_decommit(void *p, size_t size);
 /* mg_mem_protect for the committed pages of [p, p + size) alone, the others left reserved (Windows); mg_mem_protect elsewhere. */
 MG_HOSTAPI bool mg_mem_protect_committed(void *p, size_t size, int prot);
@@ -192,6 +198,30 @@ MG_HOSTAPI void *mg_section_map_code(mg_section *s, u64 offset, size_t size, voi
  * Unmapped by mg_section_unmap(at, size). A library's code that its copies share (ld/mg_ld_text.c).
  */
 MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at);
+/*
+ * A section of a file, for private views of it at exact addresses (mg_section_map_private): the file at `path` (a host
+ * path), whose views may be read and run where `exec` (Windows: the file opened to be run, its section PAGE_EXECUTE_READ),
+ * read only otherwise. Such a view is the file's pages until a page of it is written -- which Windows charges to no
+ * process's commit, where a copy of the bytes is the process's own -- and holds the file while it is mapped
+ * (mg_view_holds_file). Views go no further than the file's end. NULL where the file cannot be had so (Windows: one the
+ * app may not run, or another package's) or the host makes none (Darwin). Closed by mg_section_close; its views stay.
+ * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
+ */
+MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
+/*
+ * Such a view of [offset, offset + size) of `s` (mg_section_map_private's: its pages no-access) put at `at` in place of the
+ * reservation of `whole` bytes there -- one allocation of the host's (mg_mem_reserve*), nothing of it committed that is
+ * needed --, the rest of which, [at + size, at + whole), stays reserved, one allocation of its own. 1 when so; 0 where the
+ * view could not be put there, the reservation as it was (whole and reserved); -1 where some of the addresses could not be
+ * had again: *head and *tail say whether [at, at + size) and the rest are still reserved (each one allocation), and what
+ * is not is somebody else's now. POSIX maps the view over the reservation at once (MAP_FIXED). Windows 10 Mobile has no
+ * placeholders: the reservation is given back and the view and the rest made at once in its place, while the host's own
+ * allocations at the top of what is free (the app's mappings and views) wait; what the system allocates from the bottom
+ * up could still take some of it, where nothing below has room. All multiples of MG_VIEW_GRANULE.
+ */
+MG_HOSTAPI int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail);
+/* Such a view (mg_section_map_private's, at `base`) unmapped and its place reserved again at once, as above: `base`, or NULL where it could not be had again. */
+MG_HOSTAPI void *mg_section_unmap_reserve(void *base, size_t size);
 /* Whether such views run code here: probed once (Windows: an app container may refuse executable views), and said. */
 MG_HOSTAPI bool mg_section_code_views(void);
 /* What a view's address, offset and size are multiples of: Windows' allocation granularity, a page elsewhere. */
@@ -351,6 +381,16 @@ MG_HOSTAPI bool mg_host_has_fast_cores(void);
  * flag fast-cores-hard. False where there is no such mask (one class of cores, or no affinity on the host).
  */
 MG_HOSTAPI bool mg_host_fast_cores_hard(void);
+/*
+ * Whether the fastest cores are worth choosing now, as Windows has them this moment: not where Windows has parked every one
+ * of them, nor where it limits their clock to the others' or below (the battery, heat). In `why` (may be NULL) what it
+ * found, for the log. True where nothing says otherwise, and on a host without such cores.
+ */
+MG_HOSTAPI bool mg_host_fast_cores_now(char *why, size_t size);
+/* The battery, Windows' battery saver and the cores parked now, for the log ("battery 16 %, ..., battery saver on; parked now: 2, 3"). */
+MG_HOSTAPI bool mg_host_power_state(char *out, size_t size);
+/* Each core's busy share since the last call, every process's ("core 0 71 %, core 1 64 %, ..."); false at the first call or where unknown. */
+MG_HOSTAPI bool mg_host_core_busy(char *out, size_t size);
 /* The processor time the process has used, all its threads, in nanoseconds; 0 when unknown. */
 MG_HOSTAPI u64 mg_process_cpu_ns(void);
 /*
@@ -375,6 +415,11 @@ MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
  * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
  */
 MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
+/*
+ * While the calling thread runs the function an interruption sent it to (from mg_signals_check down): the registers of the
+ * code it interrupted, MG_REG_COUNT of them in mg_fault's order, and its flags. False on a thread in no interruption.
+ */
+MG_HOSTAPI bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -434,6 +479,11 @@ typedef struct mg_thread_regs {
     int kernel;
 } mg_thread_regs;
 MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
+/*
+ * Whether the host's thread of the record still runs. One the layer did not start (mg_thread_current made its record) ends
+ * without a word, and its record stays.
+ */
+MG_HOSTAPI bool mg_thread_there(mg_thread *t);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
  * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
@@ -506,6 +556,11 @@ MG_HOSTAPI bool mg_thread_wait_of(const mg_thread *t, mg_thread_wait *w);
 MG_HOSTAPI void mg_thread_wait_say(const char *what);
 /* The name of `t` (mg_thread_name) copied into `out`, if it is a thread of the list (mg_thread_each) now; false if not. */
 MG_HOSTAPI bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap);
+/*
+ * mg_thread_interrupt_on, only if `t` is a thread of the list (mg_thread_each) now -- looked for and interrupted under the
+ * list's lock, so that it cannot leave and go meanwhile. False if it is not (ended, or never one mg_thread_start started).
+ */
+MG_HOSTAPI bool mg_thread_interrupt_live(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 MG_HOSTAPI void *volatile *mg_thread_note(mg_thread *t);
 MG_HOSTAPI bool mg_thread_cpu_parts(mg_thread *t, u64 *user, u64 *kernel);
 /*
@@ -643,6 +698,16 @@ MG_HOSTAPI void mg_thread_stack_untell(const mg_stack_told *was);
  * decoder on the graphics thread, 0.7 s into the first scene.)
  */
 MG_HOSTAPI void mg_thread_whole_stack(void);
+/*
+ * The calling thread's stack laid out to be committed as it grows, before any Android code runs on it (Windows: its top
+ * `top` bytes committed and its bottom 64 KB, a guard page under each, the rest reserved; an access below the top's guard
+ * is committed down to there and 64 KB more by the exception handler), and mg_thread_whole_stack leaves it so. Where the
+ * stack is too small for that, or on a host that commits as touched anyway, nothing. ART's own threads, which run Java
+ * code: their stacks of 832 KB held some 190 MB of the Play Store's commit while each used 32 KB or so (0.1.0.957).
+ */
+MG_HOSTAPI void mg_thread_stack_lazy(size_t top);
+/* How many stacks were laid out so, and how many times one grew past its guard by more than a page. */
+MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
 
 /* Thread-local slots of the host's own. */
 MG_HOSTAPI u32 mg_tls_alloc(void);
@@ -1045,6 +1110,8 @@ MG_HOSTAPI void mg_name_from_host(char *name);
 #endif
 /* The whole file, malloc'd (a NUL follows the bytes, not counted in *size); NULL when it cannot be read. */
 MG_HOSTAPI u8 *mg_file_read_all(const char *path, size_t *size);
+/* One file's bytes into a new file; false, and nothing kept, when either could not be opened or the writing stopped short. */
+MG_HOSTAPI bool mg_file_copy(const char *from, const char *to);
 MG_HOSTAPI bool mg_file_write_all(const char *path, const void *data, size_t size);
 
 /* A read-only view of a whole file (for APKs: nothing is copied until it is read). */
@@ -1058,6 +1125,8 @@ MG_HOSTAPI void mg_map_close(mg_map *m);
 
 /* How much the volume a folder is on holds and how much of that this process may still fill, in bytes; false where it cannot be asked (of a foreign path: never). */
 MG_HOSTAPI bool mg_path_space(const char *path, u64 *total, u64 *available);
+/* Which volume a folder is on, a foreign one's too: its serial number (Windows) or device (POSIX), the same for two paths on one volume; 0 where it cannot be told. */
+MG_HOSTAPI u64 mg_path_volume(const char *path);
 
 /* ---------------------------------------------------------- foreign paths
  *
@@ -1373,6 +1442,69 @@ MG_HOSTAPI bool mg_host_module_stamp(mg_addr address, u32 *stamp);
 MG_HOSTAPI bool mg_host_module_dump(const char *name, const char *path, mg_addr *base, size_t *size);
 /* Whether the system stops a thread at a hardware breakpoint set through its context: a probe, said in `out` (megler_probe_breakpoints). */
 MG_HOSTAPI bool mg_host_probe_breakpoints(char *out, size_t size);
+/*
+ * The probe of a copy of the process (the flag fork-probe, mg_api.c): whether the system lets this process be cloned
+ * (RtlCloneUserProcess, else what refused it and what the other ways say), and what works in the copy -- memory, a
+ * section, the parent's memory through a handle, threads, the thread pool, a wait, the heap, a socket, a file in `dir` and
+ * in `shared_dir` -- with the commit charge and the app's memory before and after. Said in `out`, line by line; true when a
+ * copy was made. Windows only (false elsewhere, saying so).
+ */
+MG_HOSTAPI bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size);
+
+/*
+ * The app's processes (bionic/mg_proc.c): copies of this one that fork(2) makes, each a process of the host's own.
+ *
+ * mg_hproc is the host's name for another of them: a process handle this process holds on Windows, the pid on POSIX; 0
+ * none. Handles are each process's own: one is never put where another process would read it.
+ */
+typedef u64 mg_hproc;
+/*
+ * Memory this process shares with every copy it makes from now on, and they with theirs: the same pages, not copies
+ * (Windows: a view of a pagefile-backed section, handed down as ViewShare; POSIX: MAP_SHARED | MAP_ANONYMOUS). Zeroed;
+ * NULL when not had. Never given back.
+ */
+MG_HOSTAPI void *mg_shared_alloc(size_t size);
+/*
+ * Waking another of the app's processes: `n` counters every copy made from now on has too (mg_proc_events_make, before
+ * the first fork; Windows: n inheritable events, POSIX: futex words in shared memory). mg_proc_event_seq is read before
+ * looking at what a wake would be about, and mg_proc_event_wait waits for a wake after it, up to timeout_ns (false: not
+ * woken). Any process may wake any of them.
+ */
+MG_HOSTAPI bool mg_proc_events_make(int n);
+MG_HOSTAPI u32 mg_proc_event_seq(int i);
+MG_HOSTAPI void mg_proc_event_set(int i);
+MG_HOSTAPI bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns);
+/*
+ * The calling process copied, as fork(2) copies it: the copy has this thread alone; each page of private memory is a copy
+ * (copy-on-write), each view of shared memory (mg_shared_alloc, sections, the views of files) the same pages; the handles
+ * the host was asked to hand down (mg_file_set_inherit, mg_section_set_inherit) are the copy's too, by the same values.
+ * The core's own locks are the caller's to hold across it. Returns 1 in the parent, the copy's handle in *child and its
+ * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said).
+ */
+MG_HOSTAPI int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size);
+/* Said by a copy once it runs as a process of its own: one killed before it said so hung in its fork, and the log says where. */
+MG_HOSTAPI void mg_host_fork_started(void);
+/* The parent's handle as a copy has it, given it before the clone (0 in a process no fork made); this process's host id. */
+MG_HOSTAPI mg_hproc mg_host_parent(void);
+MG_HOSTAPI u32 mg_host_pid(void);
+/* Another process's memory read or written through its handle: false when not done (POSIX has no way under qemu). */
+MG_HOSTAPI bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n);
+MG_HOSTAPI bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n);
+/*
+ * Whether a process has ended, waiting up to timeout_ns: true and *status as Linux's wait status says how (an exit's code,
+ * or the signal that ended it -- on Windows a fault's status read as SIGSEGV, SIGILL, SIGBUS...).
+ */
+MG_HOSTAPI bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status);
+/* Ended at once, with Linux's wait status `status` (a signal's: SIGKILL's 9) as near as the host can say it. */
+MG_HOSTAPI bool mg_hproc_kill(mg_hproc p, int status);
+MG_HOSTAPI void mg_hproc_close(mg_hproc p);
+/* Another process of the app's opened by its host id: 0 where it cannot be (refused, or not this host's way). */
+MG_HOSTAPI mg_hproc mg_hproc_open(u32 host_id);
+/* The process ends now, with Linux's exit code (or a signal's status), nothing more of it run: no DLL's end, no atexit. */
+MG_HOSTAPI MG_NORETURN void mg_host_exit_now(int status);
+/* An open file's or a section's handle handed down to the copies fork makes (on), or not (off). */
+MG_HOSTAPI void mg_file_set_inherit(mg_file *f, bool on);
+MG_HOSTAPI void mg_section_set_inherit(mg_section *s, bool on);
 
 /* ------------------------------------------------------------------- misc */
 
@@ -1473,6 +1605,13 @@ typedef struct mg_host_address_kinds {
      * never gives back; what is freed in them is decommitted and stays its own (mg_libc_mem.c, no_room).
      */
     u32 others_1mb, others_1mb_reserved_mb;
+    /*
+     * The stacks of the size the program's header gives a thread that asks for none (1 MB), grown a page at a time, that no
+     * owner has: the threads the core did not make -- Windows' own pools', the graphics driver's, XAML's. How many, the
+     * kilobytes committed of all of them and of the one that went deepest: what a smaller size in the header would spare, and
+     * whether it would do. 0 on other hosts.
+     */
+    u32 program_stacks, program_stack_kb, program_stacks_committed_kb, program_stacks_most_kb;
     int nsizes;
     struct {
         u32 kb, count;

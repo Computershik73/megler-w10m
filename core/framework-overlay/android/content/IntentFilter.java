@@ -17,7 +17,7 @@ public class IntentFilter implements android.os.Parcelable {
     public static final int SYSTEM_HIGH_PRIORITY = 1000, SYSTEM_LOW_PRIORITY = -1000, MATCH_CATEGORY_MASK = 0xfff0000, MATCH_ADJUSTMENT_MASK = 0xffff,
         MATCH_CATEGORY_EMPTY = 0x100000, MATCH_CATEGORY_SCHEME = 0x200000, MATCH_CATEGORY_HOST = 0x300000, MATCH_CATEGORY_PATH = 0x500000,
         MATCH_CATEGORY_TYPE = 0x600000, NO_MATCH_TYPE = -1, NO_MATCH_DATA = -2, NO_MATCH_ACTION = -3, NO_MATCH_CATEGORY = -4;
-    public static class MalformedMimeTypeException extends Exception { public MalformedMimeTypeException() {} public MalformedMimeTypeException(String s) { super(s); } }
+    public static class MalformedMimeTypeException extends android.util.AndroidException { public MalformedMimeTypeException() {} public MalformedMimeTypeException(String s) { super(s); } }
     private final ArrayList<String> mActions = new ArrayList<>(), mCategories = new ArrayList<>(), mSchemes = new ArrayList<>(), mTypes = new ArrayList<>();
     private final ArrayList<AuthorityEntry> mAuthorities = new ArrayList<>();
     private final ArrayList<android.os.PatternMatcher> mPaths = new ArrayList<>(), mSsps = new ArrayList<>();

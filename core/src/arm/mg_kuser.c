@@ -155,6 +155,16 @@ bool mg_kuser_swp(const u8 *insn, u32 *regs, u32 cpsr)
     return true;
 }
 
+bool mg_kuser_cp15_barrier(const u8 *insn, u32 cpsr)
+{
+    u32 w32 = (u32)insn[0] | ((u32)insn[1] << 8) | ((u32)insn[2] << 16) | ((u32)insn[3] << 24), op = w32 & 0x0fff0fffu;
+    /* mcr p15, 0, Rt, c7, c10, 5 (DMB); c7, c10, 4 (DSB); c7, c5, 4 (ISB) -- Rt's value is not read */
+    if ((op != 0x0e070fbau && op != 0x0e070f9au && op != 0x0e070f95u) || (w32 >> 28) == 15) return false;
+    if (!cond_holds(w32 >> 28, cpsr)) return true;
+    mg_atomic_add(&g_fence, 0);    /* an interlocked operation: a full barrier (and the fault's way back synchronizes) */
+    return true;
+}
+
 /* ------------------------------------------------- loads and stores of several words not aligned */
 
 static u32 rd_word(u32 at)

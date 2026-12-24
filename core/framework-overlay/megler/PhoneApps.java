@@ -239,17 +239,21 @@ public final class PhoneApps {
         return s != null ? s.clone() : null;
     }
 
-    /* What the shell described of the app, read again for another version: { version, activities, signatures }. */
+    /* What the shell described of the app, read again for another version: { version, activities, signatures, category, game }. */
     private static Object[] described(App a) {
         synchronized (sActivities) {
             Object[] had = sActivities.get(a.packageName);
             if (had != null && (Long) had[0] == a.versionCode) return had;
             java.util.List<Activity> list = null;
             android.content.pm.Signature[] sigs = null;
+            int category = ApplicationInfo.CATEGORY_UNDEFINED;
+            boolean game = false;
             byte[] json = Native.appActivities(a.packageName);
             if (json != null) {
                 try {
                     org.json.JSONObject d = new org.json.JSONObject(new String(json, java.nio.charset.StandardCharsets.UTF_8));
+                    category = d.optInt("category", ApplicationInfo.CATEGORY_UNDEFINED);
+                    game = d.optBoolean("game", false);
                     org.json.JSONArray certs = d.optJSONArray("certificates");
                     if (certs != null && certs.length() > 0) {
                         sigs = new android.content.pm.Signature[certs.length()];
@@ -270,7 +274,7 @@ public final class PhoneApps {
                     list = null;
                 }
             }
-            Object[] d = new Object[] { a.versionCode, list, sigs };
+            Object[] d = new Object[] { a.versionCode, list, sigs, category, game };
             sActivities.put(a.packageName, d);
             return d;
         }
@@ -417,6 +421,11 @@ public final class PhoneApps {
         i.uid = a.uid;
         i.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_HAS_CODE;
         i.targetSdkVersion = i.minSdkVersion = android.os.Build.VERSION.SDK_INT;
+        // The kind of app its manifest says it is: Android's Settings sums the storage of the games, the music and the video
+        // apps by it, and had every game among the other apps.
+        Object[] said = described(a);
+        i.category = (Integer) said[3];
+        if ((Boolean) said[4]) i.flags |= ApplicationInfo.FLAG_IS_GAME;
         // Where Android has an installed app's APK and its folders, as the running app's own are named: an app that lists
         // the others takes one with no sourceDir for no app at all (LibChecker showed itself alone, issue #9). The APK is
         // there to be read when this package can see the other's (mg_fs_other_apks); its data is its own.

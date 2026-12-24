@@ -162,6 +162,7 @@ static char *g_app_libraries, *g_app_library_hosts;
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    bool fill_standins;                /* an app of the platform's own: Megler's stand-ins give their names to Android 9's */
     char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
     char **paths;                  /* guest paths of the class path, in order */
@@ -595,8 +596,27 @@ void mg_artvm_add_root(mg_jobj **slot)
  * Java calling each other 150 levels deep, as Meta's FlexLayout measures a layout -- takes 3008 bytes a level under ART
  * (ART's own frames: the interpreter's, JNI's), 451 KB, and ended in StackOverflowError at 384 KB ("stack size 412KB").
  * 768 KB is that and two thirds again. The flag art-stack-kb-<N> (64 to 1024), or art-stack-1m.
+ *
+ * And 512 KB for those made while the addresses run short (under 384 MB of them free, until 512 are again: drivers/mg_java.c,
+ * memory_look): still more than those 451, and 256 KB less of the addresses each. Arknights ended for want of them on the HP
+ * Elite x3 with 141 such stacks, 115 MB, Subway Surfers with 338 threads and some 310 MB of stacks; in all the logs of that
+ * evening, up to 200 threads an app, the deepest Java thread went 120 KB. Not where a flag chose the size.
  */
 #define STACK_EXTRA_KB 768u
+#define STACK_EXTRA_SHORT_KB 512u
+static mg_addr g_set_stack_extra;           /* ART's MeglerSetNativeStackExtra; 0: none, or a flag chose the size */
+static volatile i32 g_stacks_short;
+
+void mg_artvm_stacks_short(bool is_short)
+{
+    static i32 said;
+    if (!g_set_stack_extra || g_stacks_short == (is_short ? 1 : 0)) return;
+    if (mg_atomic_xchg(&g_stacks_short, is_short ? 1 : 0) == (is_short ? 1 : 0)) return;
+    MG_GFN(void (*)(u32), g_set_stack_extra)((is_short ? STACK_EXTRA_SHORT_KB : STACK_EXTRA_KB) << 10);
+    if (mg_atomic_add(&said, 1) < 6)
+        mg_info("art: a Java thread made from now on gets %u KB more than it asks for: the addresses %s", (unsigned)(is_short ? STACK_EXTRA_SHORT_KB : STACK_EXTRA_KB),
+                is_short ? "run short" : "are there again");
+}
 static void stack_kb_flag(const char *rest, void *user)
 {
     const int n = atoi(rest);
@@ -882,6 +902,66 @@ void mg_artvm_detach(void)
     t_env = NULL;
 }
 
+/*
+ * Where the app's main thread is under ART (tools/android9-art/patch-art.py, "hotsampler"): Megler's own sampler of it
+ * (drivers/mg_java.c, hot_main) reads the method its runtime's interpreter writes, which ART never writes -- under ART it
+ * said "outside Java 100%" every ten seconds, while the Play Store's main thread left frames undrawn for 12 s (0.1.0.957).
+ * A thread of ART's own takes the main thread's state and the top frames of its Java stack every HOT_MS ms (at its next
+ * suspend point while it runs Java, at once while it does not); hot_main says the ten seconds' lines (mg_artvm_hot_say) and
+ * rests it while the app rests (mg_artvm_hot_rest). The flag no-hot-art leaves it off, hot-art-ms-<N> samples every N ms.
+ */
+#define HOT_MS 10
+static struct {
+    mg_addr start, report, interval;   /* libart's MeglerHotStart, MeglerHotReport, MeglerHotInterval, or 0 */
+    u32 ms;                            /* its interval once started, 0 before */
+} HS;
+
+static void hot_ms_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 1 && n <= 1000) *(u32 *)user = (u32)n;
+}
+
+bool mg_artvm_hot_start(void)
+{
+    u32 ms = HOT_MS;
+    if (!A.on || !HS.start || HS.ms) return false;
+    if (mg_flag("no-hot-art")) {
+        mg_info("hot: the main thread is not sampled (the flag no-hot-art)");
+        return false;
+    }
+    mg_flags_each("hot-art-ms-", hot_ms_flag, &ms);
+    if (!MG_GFN(u32 (*)(u32), HS.start)(ms)) return false;
+    HS.ms = ms;
+    mg_info("hot: the main thread is sampled by ART every %u ms: its state and the top 8 frames of its Java stack, taken at its "
+            "next suspend point while it runs Java and at once while it does not; while it waits for a message, every %u ms, "
+            "each sample counting 4; a line every 10 s (the flags no-hot-art, hot-art-ms-<N>)", (unsigned)ms, (unsigned)(ms * 4));
+    return true;
+}
+
+bool mg_artvm_hot_say(void)
+{
+    static char text[3200];            /* (hot_main's alone) */
+    u32 n;
+    char *p, *next;
+    if (!HS.ms || !HS.report || mg_run_over()) return false;
+    n = MG_GFN(u32 (*)(void *, u32), HS.report)(text, (u32)sizeof(text));
+    if (n >= sizeof(text)) n = sizeof(text) - 1;
+    text[n] = 0;
+    for (p = text; p && *p; p = next) {
+        next = strchr(p, '\n');
+        if (next) *next++ = 0;
+        if (*p) mg_info("%s", p);
+    }
+    return true;
+}
+
+void mg_artvm_hot_rest(bool rest)
+{
+    if (!HS.ms || !HS.interval) return;
+    MG_GFN(void (*)(u32), HS.interval)(rest ? 0 : HS.ms);
+}
+
 /* ART's own counts of its collections and the time they took (VMDebug.getRuntimeStat, milliseconds there). */
 /*
  * Around ART's opening of a class loader's native library (OpenNativeLibrary, tools/android9-art/stubs.cc): the linker's
@@ -1065,17 +1145,37 @@ void mg_artvm_native_allocation(i64 bytes)
  * Spotify -- the tail is a reserve of the heap's own: cleared, the whole capacity the heap's, once the heap's footprint
  * comes within 48 MB of the limit (Facebook's reached 155 MB on 0.1.0.939, 139 of it live; Spotify's 173 on 0.1.0.934,
  * before the handles' leak was mended); clamped, its 64 MB the system's, once the addresses run short first: a reserve
- * of addresses given back, a mapping, a block of malloc or a picture that found no room, or the largest free stretch
- * under 24 MB (drivers/mg_java.c's memory line). Whichever comes first stands for the rest of the run. Checked on the
- * main thread as frames are drawn (mg_artvm_heap_tick, every 5 s) and by a picture that found no room (mg_artvm_heap_give,
- * on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a mapping that finds no room
- * only asks for the next check (mg_artvm_heap_short).
+ * of addresses given back, a mapping, a block of malloc or a picture that found no room, under 160 MB free or the largest
+ * free stretch under 24 MB (drivers/mg_java.c, memory_look and the memory line). Whichever comes first stands for the rest of
+ * the run. Checked on the main thread as frames are drawn (mg_artvm_heap_tick, every 5 s), and between its messages once one
+ * of those was said (mg_artvm_heap_wanted, drivers/mg_java.c's pollInput): a game's main thread draws no frames, and
+ * Arknights ended for want of addresses with its heap's 64 MB kept (0.1.0.974, HP Elite x3). And by a picture that found no
+ * room (mg_artvm_heap_give, on its own thread) -- never by a thread ART does not know, nor one inside ART's own code: a
+ * mapping that finds no room only asks for the next check (mg_artvm_heap_short).
+ *
+ * And once more, where an allocation finds no room with the heap clamped already: the limit goes down to twice what the heap
+ * holds, 96 MB at the least, and what is past it is the system's too (heap_lower; libart's MeglerHeapLimit,
+ * tools/android9-art/patch-art.py). Arknights' heap holds 61 MB, and 138 MB of its main space's addresses waited for a
+ * growth that never came while the game ended for want of them, one start in four (0.1.0.977, HP Elite x3: the heap clamped 9 s
+ * before the first mapping that found no room, both reserves gone within 0.3 s of it, malloc's 17 KB refused 4 s later).
+ * Not for a heap whose double is near the limit as it is: Facebook's keeps what it may grow into, and an app told that its
+ * memory is out by a limit of Megler's making is no better off. A thread whose allocation found no room, with nothing left
+ * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await): its loop looks every 8 ms.
+ *
+ * A first step of it comes before that: with fewer than 160 MB of addresses free the clamped heap's limit goes down to twice
+ * what it holds, 128 MB at the least (mg_artvm_heap_low, drivers/mg_java.c's memory_look). On 0.1.0.978 Arknights' heap gave
+ * what it did without 8 s after the first mapping that found no room, and 6 s after the game had ended for it, though the
+ * addresses had been said to run short 18 s before that mapping.
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
 #define HEAP_CLEAR_MARGIN ((u64)48 << 20)
+#define HEAP_LOWEST ((u64)96 << 20)            /* the lowered limit at the least, once an allocation found no room */
+#define HEAP_LOWEST_EARLY ((u64)128 << 20)     /* and while the addresses only run short */
+#define HEAP_LOWER_LEAST ((u64)16 << 20)       /* what it is to give at the least */
 
 enum { HEAP_OPEN, HEAP_CLEARED, HEAP_CLAMPED };
+enum { HEAP_AS_CLAMPED, HEAP_LOWER_EARLY, HEAP_LOWER_OUT };
 
 static struct {
     u32 limit_mb;                  /* -XX:HeapGrowthLimit, below HEAP_CAPACITY_MB; 0: none */
@@ -1084,6 +1184,15 @@ static struct {
     u32 held_most;                 /* the reserves of addresses held at the most so far, MB */
     u64 footprint;                 /* the heap's footprint as it was decided */
     jref m_total, m_clamp, m_clear;
+    /* Once clamped: the limit lowered (heap_lower). */
+    volatile u32 *set;             /* libart's MeglerHeapLimit; NULL in one without it */
+    volatile i32 lowered;          /* HEAP_AS_CLAMPED; HEAP_LOWER_EARLY as the addresses ran short; HEAP_LOWER_OUT: not again */
+    u32 now_mb;                    /* what it was lowered to */
+    u32 given;                     /* mg_room_given as the heap was clamped, or lowered early */
+    const char *volatile low_why;  /* the addresses said to be few (a literal), NULL while they were not */
+    const char *volatile out_why;  /* the allocation that found no room since (a literal), NULL while none did */
+    u64 again;                     /* a heap too big for it is looked at again then */
+    u32 main;                      /* the app's main thread, by number */
 } H;
 
 static void heap_limit_flag(const char *rest, void *user)
@@ -1150,6 +1259,10 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
+    if (clamp) {
+        mg_room_note();
+        H.given = mg_room_given();
+    }
     /* (The addresses as they are now and were, where the host says them: Windows does, POSIX's does not.) */
     addresses[0] = 0;
     if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
@@ -1165,15 +1278,104 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     return true;
 }
 
+/*
+ * Why the clamped heap's limit is to be lowered, and what it is to keep at the least: an allocation found no room since, or
+ * found some only as a reserve was given for it; or the addresses are few, for the first step alone. NULL: it is not.
+ */
+static const char *heap_out(u64 *least)
+{
+    const char *why = H.out_why;
+    *least = HEAP_LOWEST;
+    if (H.lowered == HEAP_LOWER_OUT) return NULL;
+    if (!why && mg_room_given() != H.given) why = "room was made for an allocation that found none";
+    if (!why && H.low_why && H.lowered == HEAP_AS_CLAMPED) {
+        why = H.low_why;
+        *least = HEAP_LOWEST_EARLY;
+    }
+    return why;
+}
+
+/* The clamped heap's limit lowered to twice its footprint, each step once for the run; false where that gives too little (looked at again in 5 s: a collection may have made the heap smaller). */
+static bool heap_lower_step(void *env, const char *why, u64 least, u64 footprint)
+{
+    const u64 now = mg_time_monotonic_ns();
+    const i32 was = H.lowered, step = least < HEAP_LOWEST_EARLY ? HEAP_LOWER_OUT : HEAP_LOWER_EARLY;
+    const u32 from = H.now_mb ? H.now_mb : H.limit_mb;
+    u64 limit = MG_ALIGN_UP(2 * footprint, (u64)1 << 20);
+    u32 free0 = 0, largest0 = 0, free1 = 0, largest1 = 0, reserved = 0, committed = 0, got;
+    char addresses[120];
+    bool said;
+    if (!H.set || was >= step || now < H.again) return false;
+    if (limit < least) limit = least;
+    H.again = now + 5000000000ull;
+    if (limit + HEAP_LOWER_LEAST > ((u64)from << 20) || mg_atomic_cas(&H.lowered, was, step) != was) return false;
+    said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    *H.set = (u32)limit;
+    call_a(env, A.vmruntime, H.m_clamp, 'V', NULL, false);
+    if (exc(env)) exc_clear(env);
+    got = *H.set;
+    *H.set = 0;
+    if (!got) {
+        mg_info("art: the heap's growth limit not lowered to %u MB (%s): its footprint, %u MB, grew past it", (unsigned)(limit >> 20), why,
+                (unsigned)(footprint >> 20));
+        mg_atomic_xchg(&H.lowered, was);
+        return false;
+    }
+    H.now_mb = got >> 20;
+    H.again = 0;
+    mg_room_note();
+    H.given = mg_room_given();
+    addresses[0] = 0;
+    if (said && mg_host_address_space(&free1, &largest1, &reserved, &committed))
+        snprintf(addresses, sizeof(addresses), ": %u MB of addresses free now, the largest stretch %u (were %u and %u)", (unsigned)free1,
+                 (unsigned)largest1, (unsigned)free0, (unsigned)largest0);
+    mg_info("art: the heap's growth limit lowered from %u MB to %u (%s; its footprint %u MB)%s", (unsigned)from, (unsigned)H.now_mb, why,
+            (unsigned)(footprint >> 20), addresses);
+    return true;
+}
+
+static bool heap_lower(void *env, const char *why, u64 least, u64 footprint)
+{
+    static volatile i32 busy;      /* the main thread's look and a picture's thread may come to it at once */
+    bool given;
+    if (mg_atomic_cas(&busy, 0, 1) != 0) return false;
+    given = heap_lower_step(env, why, least, footprint);
+    mg_atomic_xchg(&busy, 0);
+    return given;
+}
+
 void mg_artvm_heap_short(const char *why)
 {
     if (!H.limit_mb || H.decided != HEAP_OPEN || H.short_why) return;
     mg_atomic_cas_ptr((void *volatile *)(void *)&H.short_why, NULL, (void *)why);
 }
 
+void mg_artvm_heap_out(const char *why)
+{
+    if (H.decided != HEAP_CLAMPED) mg_artvm_heap_short(why);
+    else if (!H.out_why) mg_atomic_cas_ptr((void *volatile *)(void *)&H.out_why, NULL, (void *)why);
+}
+
+void mg_artvm_heap_low(const char *why)
+{
+    if (H.decided != HEAP_CLAMPED) mg_artvm_heap_short(why);
+    else if (!H.low_why) mg_atomic_cas_ptr((void *volatile *)(void *)&H.low_why, NULL, (void *)why);
+}
+
+bool mg_artvm_heap_await(void)
+{
+    static volatile i32 times;
+    const u32 given = mg_room_given();
+    const u64 until = mg_time_monotonic_ns() + 250000000ull;
+    if (!mg_artvm_heap_wanted() || mg_thread_self_id() == H.main || mg_atomic_add(&times, 1) > 16) return false;
+    while (mg_room_given() == given && mg_artvm_heap_wanted() && mg_time_monotonic_ns() < until) mg_sleep_ns(5000000ull);
+    return mg_room_given() != given;
+}
+
 void mg_artvm_heap_bound(bool large_heap)
 {
     void *env = live_env();
+    H.main = mg_thread_self_id();
     if (!H.limit_mb || !A.on || !env || !heap_methods(env)) return;
     /* (The flag art-heap-large: as an app with largeHeap, its tail kept for it -- to try Facebook's way with another app.) */
     if (!large_heap && mg_flag("art-heap-large")) large_heap = true;
@@ -1186,24 +1388,37 @@ void mg_artvm_heap_bound(bool large_heap)
             (unsigned)H.limit_mb, HEAP_CAPACITY_MB, (unsigned)(HEAP_CAPACITY_MB - H.limit_mb), (unsigned)(HEAP_CLEAR_MARGIN >> 20));
 }
 
-/* Whether the addresses run short (and why): said so, or a reserve of addresses given back since the most were held. */
+/* Whether the addresses run short (and why): said so, or room made for an allocation that found none, or a reserve of addresses given back since the most were held. */
 static const char *heap_short(void)
 {
     const char *why = H.short_why;
     u32 held = mg_host_reserve_held(NULL);
     if (held > H.held_most) H.held_most = held;
     if (!why && held < H.held_most) why = "a reserve of addresses was given back";
+    if (!why && mg_room_given()) why = "room was made for an allocation that found none";
     return why;
+}
+
+bool mg_artvm_heap_wanted(void)
+{
+    u64 least;
+    if (!H.limit_mb) return false;
+    if (H.decided == HEAP_OPEN) return H.short_why || mg_room_given();
+    return H.decided == HEAP_CLAMPED && H.set && heap_out(&least) && mg_time_monotonic_ns() >= H.again;
 }
 
 void mg_artvm_heap_tick(void)
 {
     void *env;
     const char *why;
-    u64 footprint;
-    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return;
+    u64 footprint, least;
+    if (!H.limit_mb || (H.decided != HEAP_OPEN && !mg_artvm_heap_wanted()) || !A.on || !(env = live_env()) || !heap_methods(env)) return;
     footprint = heap_footprint(env);
     if (!footprint) return;
+    if (H.decided == HEAP_CLAMPED) {
+        if ((why = heap_out(&least)) != NULL) heap_lower(env, why, least, footprint);
+        return;
+    }
     if (footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
         heap_decide(env, false, "the heap needs it", footprint);
         return;
@@ -1215,8 +1430,9 @@ bool mg_artvm_heap_give(const char *why)
 {
     void *env;
     u64 footprint;
-    if (!H.limit_mb || H.decided != HEAP_OPEN || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
+    if (!H.limit_mb || H.decided == HEAP_CLEARED || H.lowered == HEAP_LOWER_OUT || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
     footprint = heap_footprint(env);
+    if (H.decided == HEAP_CLAMPED) return footprint && heap_lower(env, why, HEAP_LOWEST, footprint);
     /* (A heap that needs its tail keeps it: cleared, the picture is left to the collection.) */
     if (!footprint || footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
         if (footprint) heap_decide(env, false, "the heap needs it", footprint);
@@ -1232,6 +1448,10 @@ void mg_artvm_heap_said(char *out, size_t cap)
     if (!cap) return;
     out[0] = 0;
     if (!H.limit_mb || !A.on) return;
+    if (H.lowered && H.now_mb) {
+        snprintf(out, cap, "; the heap's growth limit lowered to %u MB of %u, the rest the system's", (unsigned)H.now_mb, HEAP_CAPACITY_MB);
+        return;
+    }
     snprintf(out, cap, "; the heap's growth limit %u MB of %u, %s", (unsigned)H.limit_mb, HEAP_CAPACITY_MB,
              H.decided == HEAP_CLEARED ? "cleared" : H.decided == HEAP_CLAMPED ? "clamped, its tail the system's" : "its tail kept as a reserve");
 }
@@ -2142,16 +2362,68 @@ static bool compact_dex_wanted(const char *pkg, const char **why)
     return false;
 }
 
+static void fill_standins_to_art(mg_lib *lib);
+static u64 gms_work(void);
+static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules);
+static bool gms_own_package(const char *pkg);
+static char *gms_verified_had(const char *host_apk, const char *rules);
+static char *ready_verified(const char *host_apk, const char *rules);
+
+/*
+ * Where an app's odex keeps no room for its vdex (tools/android9-art/patch-art.py, "novdexroom": the libdex2oat.so of
+ * Megler's ART): ART maps the vdex on its own, read-only and shared, which the layer makes a view of the file -- no memory
+ * of the app's, one view for every class loader over the APK (bionic/mg_libc_mem.c, view_again) -- where over the odex's
+ * room, at a page's boundary no view can be put at, it was a copy: all of a DEX the APK keeps deflated (Facebook 583's
+ * 156 MB, Instagram 453's 174 MB) in each process. The flag art-vdex-in-oat keeps the room, as before. A libdex2oat.so
+ * without MeglerDex2oatVdexInOat keeps it in any case.
+ */
+static void vdex_room(mg_lib *lib)
+{
+    void *set = mg_ld_sym(lib, "MeglerDex2oatVdexInOat");
+    if (set) MG_GFN(void (*)(i32), (mg_addr)set)(mg_flag("art-vdex-in-oat") ? 1 : 0);
+}
+
+/* A run of dex2oat of `work` begins (mg_aot.h, mg_aot_progress_one): how far it is, libdex2oat counts itself. */
+static void dex2oat_begins(mg_lib *lib, u64 work)
+{
+    volatile u32 *permille = (volatile u32 *)mg_ld_sym(lib, "gMeglerDex2oatProgress");
+    if (permille) *permille = 0;
+    mg_aot_progress_one(permille, work);
+}
+
+/*
+ * What dex2oat is given of the last compile of the same APK and what it leaves for the next (mg_aot.h), as the paths it opens
+ * them by; each NULL where there is none.
+ */
+typedef struct aot_files {
+    char *verified;                          /* what the last compile's verifier found, in its vdex or beside it */
+    char *checks;                            /* where this one's goes, if its vdex has the APK's DEX files too */
+    char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
+    char *notes;                             /* where this one's notes go */
+    bool more;                               /* another of the app's splits follows, with this one's context and this one */
+} aot_files;
+
+static void aot_files_free(aot_files *f)
+{
+    free(f->verified); free(f->checks); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes);
+    memset(f, 0, sizeof(*f));
+}
+
+/* The facts of the framework in the Android root, as dex2oat opens them, and the folder of older ones' (mg_aot_facts_path). */
+#define FACTS_GUEST "/system/framework/arm/framework.facts"
+#define FACTS_FOLDER_GUEST "/data/megler-facts"
+
 /*
  * dex2oat inside this process (MeglerDex2oatInProcess, `entry`) on one APK: `dex_file` where it reads it, `location` the path
  * the app's class loader opens it by, into `oat` (the dalvik cache's), with the class loader context `ctx` and, for a
  * relative one, `classpath_dir`; by the app's own profile `profile` (a path dex2oat reads, app_profile) where one
  * is given; its DEX copied into the vdex as CompactDex where `compact` (k_compact_dex_apps); with the threads and the heap
- * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none). Its status.
+ * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); of the last compile what
+ * `files` says, and what it says left for the next. Its status.
  */
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
-                       const mg_aot_plan *plan, int swap_fd)
+                       const mg_aot_plan *plan, int swap_fd, const aot_files *files)
 {
     char *apk_arg = mg_sprintf("--dex-file=%s", dex_file), *loc_arg = mg_sprintf("--dex-location=%s", location);
     char *oat_arg = mg_sprintf("--oat-file=%s", oat), *dir_arg = classpath_dir ? mg_sprintf("--classpath-dir=%s", classpath_dir) : NULL;
@@ -2159,7 +2431,13 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *large_arg = mg_sprintf("--very-large-app-threshold=%u", VERY_LARGE_DEX);
     char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
     char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
-    char *argv[40];
+    char *verified_arg = files->verified ? mg_sprintf("--megler-verified-before=%s", files->verified) : NULL;
+    char *checks_arg = files->checks ? mg_sprintf("--megler-verified=%s", files->checks) : NULL;
+    char *code_arg = files->code ? mg_sprintf("--megler-compiled-before=%s", files->code) : NULL;
+    char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
+    char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
+    char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
+    char *argv[48];
     int argc = 0;
     i32 rc;
     argv[argc++] = (char *)"/system/bin/dex2oat";
@@ -2173,6 +2451,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
     argv[argc++] = threads_arg;
+    if (plan->together) argv[argc++] = (char *)"--megler-dex-files-together";
     /* (The code it compiles kept in the swap file's view to the end, not in its memory: mg_aot.c, mg_aot_plan_for.) */
     if (swap_arg) argv[argc++] = swap_arg;
     if (swap_arg && plan->swap_always) {
@@ -2180,11 +2459,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
         argv[argc++] = (char *)"--swap-dex-size-threshold=0";
     }
     /* The DEX kept as it is, not made CompactDex: native code reads an app's DEX in memory (AppGuard, Ark ReCode's
-       protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (By a profile dex2oat makes a DEX it
-       copies into the vdex -- one stored packed in the APK -- CompactDex all the same: OatWriter's constructor raises
-       "none" to its default level there.) An app that takes it (k_compact_dex_apps) has its DEX copied into the vdex as
-       CompactDex even where the APK stores it unpacked, which dex2oat would otherwise leave in the APK
-       (--copy-dex-files's default, OatWriter::WriteDexFiles). */
+       protection: the test app natives, "art-dexfile") and knows "dex\n" alone. (So too by a profile, by which Android's
+       dex2oat makes it CompactDex whatever it is told: tools/android9-art/patch-art.py, "plaindex".) An app that takes
+       it (k_compact_dex_apps) has its DEX copied into the vdex as CompactDex even where the APK stores it unpacked, which
+       dex2oat would otherwise leave in the APK (--copy-dex-files's default, OatWriter::WriteDexFiles). */
     if (compact) {
         argv[argc++] = (char *)"--compact-dex-level=fast";
         argv[argc++] = (char *)"--copy-dex-files=always";
@@ -2210,11 +2488,184 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--runtime-arg";
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
+    if (verified_arg) argv[argc++] = verified_arg;
+    if (checks_arg) argv[argc++] = checks_arg;
+    if (code_arg) {
+        argv[argc++] = code_arg;
+        argv[argc++] = code_notes_arg;
+        argv[argc++] = code_facts_arg;
+        /* (All compiled, and said of which methods the last compile's code would not have been the same.) */
+        if (mg_flag("art-aot-check-taken")) argv[argc++] = (char *)"--megler-check-taken";
+    }
+    if (notes_arg) argv[argc++] = notes_arg;
+    if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
+    if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
+    /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
+    mg_mmap_cow_writer(true);
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
+    mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
-    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg);
+    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg);
     return rc;
+}
+
+/* The verifier's rules libdex2oat was built with (mg_aot.h, mg_aot_verifier_same); empty where it does not say. */
+static const char *verifier_rules(mg_lib *lib)
+{
+    const char *rules = (const char *)mg_ld_sym(lib, "gMeglerVerifierRules");
+    return rules ? rules : "";
+}
+
+/* The file beside the code at `oat` ("....dex" or "....odex", a path of the host's or the guest's) with the end `what`. */
+static char *beside_oat(const char *oat, const char *what)
+{
+    return mg_sprintf("%.*s.%s", (int)(strrchr(oat, '.') - oat), oat, what);
+}
+
+/* What the verifier found of an APK's classes, beside its code at `host_oat`: the vdex, or, where the APK's DEX files are in
+   that, the file dex2oat left for it ("....checks"; mg_aot.h). */
+static char *verified_file(const char *host_oat)
+{
+    char *checks = beside_oat(host_oat, "checks");
+    mg_stat st;
+    if (mg_path_stat(checks, &st, NULL)) return checks;
+    free(checks);
+    return beside_oat(host_oat, "vdex");
+}
+
+static void checks_gone(const char *host_oat)
+{
+    char *checks = beside_oat(host_oat, "checks");
+    mg_path_remove(checks, NULL);
+    free(checks);
+}
+
+/*
+ * That file put aside for the compile that is to write the code at `host_oat` anew ("....verified"), or with `left` the one
+ * put aside before for a compile that was left. Its sum is to be `sum` (0: nothing is taken). What else may lie there goes.
+ * True where there is one.
+ */
+static bool verified_aside(const char *host_oat, bool left, u64 sum)
+{
+    char *now = verified_file(host_oat), *aside = beside_oat(host_oat, "verified");
+    bool have = sum && mg_aot_vdex_sum(left ? aside : now) == sum;
+    if (have && !left) {
+        mg_path_remove(aside, NULL);
+        have = mg_path_rename(now, aside, NULL);
+    }
+    if (!have) mg_path_remove(aside, NULL);
+    checks_gone(host_oat);
+    free(now);
+    free(aside);
+    return have;
+}
+
+static void verified_done(const char *host_oat)
+{
+    char *aside = beside_oat(host_oat, "verified");
+    mg_path_remove(aside, NULL);
+    free(aside);
+}
+
+/* Room on the disk beside two codes of an app's: its vdex, dex2oat's swap file. */
+#define CODE_ROOM (64ull << 20)
+
+/*
+ * The code the last compile made, put aside with its notes for the compile that is to write the code at `host_oat` anew
+ * ("....before", "....before.notes"; mg_aot.h) -- what is beside that path, or with `left` what was put aside for a compile
+ * that was left --, if it is `same`: of the same DEX files. Not where the facts of the framework it is of are gone from
+ * `aot`, or the disk has no room for it and the new code. What else may lie there goes. True where there is some.
+ */
+static bool code_aside(const char *host_oat, const char *aot, bool same, bool left)
+{
+    char *notes = beside_oat(host_oat, "notes"), *aside = beside_oat(host_oat, "before"), *aside_notes = beside_oat(host_oat, "before.notes");
+    const u64 id = same && aot ? mg_aot_framework_of(left ? aside_notes : notes) : 0;
+    char *facts = id ? mg_aot_facts_path(aot, id) : NULL;
+    mg_stat st;
+    bool have = facts && mg_aot_framework_of(facts) == id && mg_path_stat(left ? aside : host_oat, &st, NULL) && st.size;
+    if (have && !left) {
+        const char *slash = strrchr(host_oat, '/'), *back = strrchr(host_oat, '\\');
+        char *folder = mg_sprintf("%.*s", (int)((back > slash ? back : slash) - host_oat), host_oat);
+        u64 all = 0, room = 0;
+        if (mg_path_space(folder, &all, &room) && room < 2 * (u64)st.size + CODE_ROOM) {
+            mg_info("art: the last compile's code (%llu MB) is not kept for this one: %llu MB of the disk are free", (unsigned long long)(st.size >> 20),
+                    (unsigned long long)(room >> 20));
+            have = false;
+        } else {
+            mg_path_remove(aside, NULL);
+            mg_path_remove(aside_notes, NULL);
+            have = mg_path_rename(notes, aside_notes, NULL) && mg_path_rename(host_oat, aside, NULL);
+        }
+        free(folder);
+    }
+    if (!have) {
+        mg_path_remove(aside, NULL);
+        mg_path_remove(aside_notes, NULL);
+    }
+    mg_path_remove(notes, NULL); /* (another code's than the one to come) */
+    free(notes); free(aside); free(aside_notes); free(facts);
+    return have;
+}
+
+/* That code, for dex2oat to write the one at `oat` (`host_oat`) by it, and where the notes of the new one go. */
+static void code_files(const char *oat, const char *host_oat, bool aside, aot_files *files)
+{
+    if (aside) {
+        char *notes = beside_oat(host_oat, "before.notes");
+        files->code = beside_oat(oat, "before");
+        files->code_notes = beside_oat(oat, "before.notes");
+        files->code_facts = mg_aot_facts_path(FACTS_FOLDER_GUEST, mg_aot_framework_of(notes));
+        free(notes);
+    }
+    files->notes = beside_oat(oat, "notes");
+}
+
+static void code_done(const char *host_oat)
+{
+    char *aside = beside_oat(host_oat, "before"), *notes = beside_oat(host_oat, "before.notes");
+    mg_path_remove(aside, NULL);
+    mg_path_remove(notes, NULL);
+    free(aside);
+    free(notes);
+}
+
+/* The compiled code of the app's split `k`, for ART. */
+static char *split_oat_path(const char *pkg, int k)
+{
+    return mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
+}
+
+/* The sum of what the verifier found of split `k`'s classes, beside its code or with `aside` put aside. */
+static u64 split_sum(const char *pkg, int k, bool aside)
+{
+    char *oat = split_oat_path(pkg, k), *host = mg_fs_host_path(oat);
+    char *path = !host ? NULL : aside ? beside_oat(host, "verified") : verified_file(host);
+    const u64 sum = mg_aot_vdex_sum(path);
+    free(path);
+    free(host);
+    free(oat);
+    return sum;
+}
+
+/* And of all of them as one; 0: the app has no splits. */
+static u64 splits_sum(const char *pkg, bool aside)
+{
+    u64 h = 0xcbf29ce484222325ull;
+    int k;
+    for (k = 0; k < P.nsplits; k++) {
+        const u64 one = split_sum(pkg, k, aside);
+        h = fnv64(h, &one, sizeof(one));
+    }
+    return P.nsplits ? h : 0;
+}
+
+/* The end of an app's stamp that says by which rules its classes were verified and what that is found in (mg_aot.h). */
+static char *verifier_words(const char *rules, u64 base, u64 splits)
+{
+    if (!rules[0] || (!base && !splits)) return mg_strdup("");
+    return mg_sprintf("; verifier %s %016llx %016llx", rules, (unsigned long long)base, (unsigned long long)splits);
 }
 
 static u64 apk_dex_id(const char *host_apk)
@@ -2233,12 +2684,18 @@ static void remove_split_oats(const char *pkg)
 {
     int k;
     for (k = 0; k < P.nsplits; k++) {
-        char *oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
+        char *oat = split_oat_path(pkg, k);
         char *host = mg_fs_host_path(oat);
         if (host) {
-            char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host) - 4), host);
+            char *vdex = beside_oat(host, "vdex");
+            char *notes = beside_oat(host, "notes");
             mg_path_remove(host, NULL);
             mg_path_remove(vdex, NULL);
+            mg_path_remove(notes, NULL);
+            checks_gone(host);
+            verified_done(host);
+            code_done(host);
+            free(notes);
             free(vdex);
             free(host);
         }
@@ -2277,6 +2734,58 @@ static u64 app_libraries_id(void)
         at = end ? end + 1 : at + n;
     }
     return h;
+}
+
+/*
+ * The code of an app Megler's package brings, made with the package (tools/android9-art-ready.sh): <root>/ready/<package> has
+ * what a compile of it leaves in the dalvik cache -- its code, vdex and notes -- and the stamp of that compile. Where that is
+ * of this APK, its splits and libraries, this boot image and framework (`stamp` up to the filter: a phone that would compile
+ * the app light, or not at all any more, has it whole), they are copied to the app's own, and it is as if compiled here, from
+ * the app's first start on. How large the code is; 0: there is none, or it could not be copied.
+ */
+static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, const char *stamp_path)
+{
+    static const struct { const char *from, *to; } files[] = { { "code.vdex", "vdex" }, { "code.notes", "notes" }, { "code.dex", NULL } };
+    char *dir = mg_sprintf("%s/ready/%s", P.root, pkg), *path = mg_sprintf("%s/stamp", dir), *text, *made = NULL, *end = NULL;
+    const char *filter = strstr(stamp, " filter ");
+    const size_t head = filter ? (size_t)(filter - stamp) + 8 : 0;
+    size_t size = 0, i;
+    u64 bytes = 0;
+    bool ok;
+    text = (char *)mg_file_read_all(path, &size);
+    free(path);
+    /* (Its own words of the compile, "compiled in 26.1 s", are that of the machine that made the package.) */
+    ok = text && head && size > head && !memcmp(text, stamp, head) && (made = strstr(text, ": compiled in ")) != NULL && (end = strstr(made, " s")) != NULL;
+    if (ok) {
+        mg_path_remove(stamp_path, NULL);
+        remove_swap(host_oat);
+        checks_gone(host_oat);
+        verified_done(host_oat);
+        code_done(host_oat);
+        remove_split_oats(pkg);
+    }
+    for (i = 0; ok && i < MG_COUNT(files); i++) {
+        /* (Beside its name until it is whole: another of the app's processes may be doing the same.) */
+        char *from = mg_sprintf("%s/%s", dir, files[i].from), *to = files[i].to ? beside_oat(host_oat, files[i].to) : mg_strdup(host_oat);
+        char *part = mg_sprintf("%s.%u", to, (unsigned)mg_host_pid());
+        mg_stat st;
+        ok = mg_file_copy(from, part) && mg_path_rename(part, to, NULL) && mg_path_stat(to, &st, NULL) && st.size;
+        if (!ok) {
+            mg_path_remove(part, NULL);
+            mg_warn("art: the app's code brought with Megler's package could not be copied (%s)", from);
+        } else if (!files[i].to) bytes = st.size;
+        free(from);
+        free(to);
+        free(part);
+    }
+    if (ok) {
+        char *line = mg_sprintf("%.*s: compiled with Megler's package%s", (int)(made - text), text, end + 2);
+        ok = mg_file_write_all(stamp_path, line, strlen(line));
+        free(line);
+    }
+    free(text);
+    free(dir);
+    return ok ? bytes : 0;
 }
 
 /* The app's code wanted compiled ahead of time by the shell (its next look: ui/SeparateApps.cpp, compileWanted). */
@@ -2318,6 +2827,12 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     char plan_said[320];
     int swap_fd = -1;
     bool retry = false, suspended = false;
+    const char *rules;
+    char *verifier_said = NULL, *facts = NULL, *aot = NULL;
+    aot_files files = { 0 };
+    u32 verified_splits = 0, code_splits = 0;
+    u64 verified_sum = 0;
+    bool keeps = false; /* the code and its notes, for the next compile */
     const char *pkg = mg_fs_package();
     u8 *profile = NULL;
     size_t profile_size = 0;
@@ -2532,6 +3047,20 @@ stamped:
         /* (Begun and cut off, counted above: compiled again now, light where it was cut off too often.) */
         retry = true;
     }
+    /* An app Megler's package brings, with its code (ready_code): nothing to compile. */
+    if (!mg_flag("art-aot-anew")) {
+        const u64 bytes = ready_code(pkg, stamp, host_oat, stamp_path);
+        if (bytes) {
+            facts = mg_sprintf("%s/framework/arm/framework.facts", P.root);
+            aot = aot_folder();
+            if (aot && !mg_aot_facts_keep(facts, aot, pkg)) mg_aot_facts_drop(aot, pkg);
+            if (cutoffs) mg_aot_cutoffs_write(cut_path, 0, NULL);
+            mg_info("art: the app's code, %llu KB, is Megler's package's own, compiled with it", (unsigned long long)(bytes >> 10));
+            snprintf(said, said_size, "compiled with Megler's package, %llu KB", (unsigned long long)(bytes >> 10));
+            result = MEGLER_COMPILED;
+            goto out;
+        }
+    }
     /*
      * Not compiled at all any more: its compiles were cut off too often (mg_aot_level_for). Said so in the stamp, which the
      * next look finds as it is (above); the app runs interpreted and by the JIT.
@@ -2539,12 +3068,23 @@ stamped:
     if (level == MG_AOT_NONE) {
         if (here) {
             char *vdex = mg_sprintf("%.*s.vdex", (int)(strlen(host_oat) - 4), host_oat);
+            char *notes = beside_oat(host_oat, "notes"), *dir = aot_folder();
             char *line = mg_sprintf("%s: ended unfinished, run interpreted and by the JIT\n", stamp);
             mg_path_remove(host_oat, NULL);
             mg_path_remove(vdex, NULL);
+            mg_path_remove(notes, NULL);
             remove_swap(host_oat);
+            /* (And what the compiles that were cut off had put aside of the one before them; its splits' code, which is of
+               that one's framework.) */
+            checks_gone(host_oat);
+            verified_done(host_oat);
+            code_done(host_oat);
+            remove_split_oats(pkg);
+            mg_aot_facts_drop(dir, pkg);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(vdex);
+            free(notes);
+            free(dir);
             free(line);
         }
         mg_warn("art: the app's code is not compiled ahead of time any more: %s; it runs interpreted and by the JIT (the flags "
@@ -2573,6 +3113,9 @@ stamped:
         result = MEGLER_COMPILE_FAILED;
         goto out;
     }
+    vdex_room(lib);
+    /* (An app of the platform's own is compiled with the classes it runs with.) */
+    fill_standins_to_art(lib);
     /* The context the app's class loader gives its base at run time: its shared libraries ahead of it (absolute, as the
        loader names them: android.test.base, Apache's HTTP client), then Megler's framework, its parent's. Without the
        libraries ART took the code for another context's and ran the app's DEX without it (the test app splits). */
@@ -2605,10 +3148,72 @@ stamped:
         }
         apk_arg = mg_sprintf("--dex-file=/data/megler-aot/%s", slash + 1);
     }
+    /*
+     * What the last compile's verifier found of the same APK, and of the same splits, taken by this one (mg_aot.h): their
+     * vdexes put aside, all of them now -- this compile's stamp takes the place of the one that says what they are. Not
+     * after a compile that its process's own end cut off, whatever ended it.
+     */
+    rules = verifier_rules(lib);
+    {
+        const char *was = (const char *)before;
+        const bool cut = mg_aot_stamp_cut(was, before_size), left = cut && suspended;
+        u64 base = 0, splits = 0;
+        int k;
+        if (!cut || left) {
+            mg_aot_verifier_same(was, before_size, stamp, rules, false, &base);
+            mg_aot_verifier_same(was, before_size, stamp, rules, true, &splits);
+        }
+        if (verified_aside(host_oat, left, base)) files.verified = beside_oat(oat, "verified");
+        else base = 0;
+        files.checks = beside_oat(oat, "checks");
+        if (splits && splits_sum(pkg, left) != splits) splits = 0;
+        for (k = 0; k < P.nsplits; k++) {
+            char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
+            if (host && verified_aside(host, left, splits ? split_sum(pkg, k, left) : 0)) verified_splits |= 1u << k;
+            free(host);
+            free(split);
+        }
+        if (files.verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
+        /* (Or what was found of these very DEX files elsewhere: with Megler's package, which brings the app; or, of Google Play
+           services', at the compile of their code for every app, compile_gms.) */
+        else {
+            char *kept = gms_own_package(pkg) && (!cut || left) ? gms_verified_had(host_apk, rules) : ready_verified(host_apk, rules);
+            if (kept) {
+                files.verified = mg_strdup("/data/megler-aot/verified.vdex");
+                mg_fs_mount(files.verified, kept);
+                mg_info("art: what the verifier found of these classes before is taken (%s)", kept);
+            }
+            free(kept);
+        }
+        verifier_said = verifier_words(rules, base, splits);
+        /*
+         * And the code that compile made, by its notes, for the methods that what changed in the framework does not come to
+         * (mg_aot.h). A light compile makes none worth it, and with the DEX made CompactDex it is not known to fit. The flag
+         * art-aot-anew: all compiled.
+         */
+        facts = mg_sprintf("%s/framework/arm/framework.facts", P.root);
+        aot = aot_folder();
+        keeps = aot && level == MG_AOT_FULL && !compact && mg_aot_framework_of(facts);
+        {
+            const bool taken = keeps && (!cut || left) && !mg_flag("art-aot-anew");
+            const bool code = code_aside(host_oat, aot, taken && mg_aot_same_dex(was, before_size, stamp, false), left);
+            for (k = 0; k < P.nsplits; k++) {
+                char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
+                if (host && code_aside(host, aot, taken && mg_aot_same_dex(was, before_size, stamp, true), left)) code_splits |= 1u << k;
+                free(host);
+                free(split);
+            }
+            if (keeps) {
+                mg_fs_mount(FACTS_FOLDER_GUEST, aot);
+                code_files(oat, host_oat, code, &files);
+            }
+            if (code || code_splits) mg_info("art: the code of the app's last compile is taken for the methods that Megler's new framework does not come to");
+        }
+    }
     {
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
-            char *line = mg_sprintf("%s: started%s", stamp, !only ? "" : retry ? " out of sight again" : " out of sight");
+            char *line = mg_sprintf("%s%s: started%s", stamp, verifier_said, !only ? "" : retry ? " out of sight again" : " out of sight");
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
@@ -2648,6 +3253,7 @@ stamped:
                 level == MG_AOT_LIGHT ? ", light (quickened only): " : "", level == MG_AOT_LIGHT ? level_why : "");
         /* dex2oat's threads, heap and swap file by the phone's memory (mg_aot.c, mg_aot_plan_for). */
         mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        if (level != MG_AOT_FULL) plan.together = false; /* (light: with little memory) */
         mg_info("art: dex2oat by %s", plan_said);
         /*
          * (The swap file for an app of 20 MB of DEX or more, as installd's dex2oat takes it, said by Megler: dex2oat's own
@@ -2667,10 +3273,22 @@ stamped:
             swap_fd = mg_guest_open(swap_guest, 02 | 0100 | 01000 | 02000000, 0600);
             if (swap_fd < 0) mg_warn("art: dex2oat's swap file %s could not be made: it keeps the code it compiles in its memory", swap_guest);
         }
+        /* How far it all is, for who waits for it: the base, its splits and Google Play services' part, if that is to come. */
+        {
+            const u64 base_dex = dex_bytes ? dex_bytes : apk_dex_bytes(host_apk);
+            const u64 base = mg_aot_work(base_dex, !profile_guest && base_dex >= VERY_LARGE_DEX ? quicken : filter);
+            u64 whole = base + (only ? gms_work() : 0);
+            int k;
+            for (k = 0; k < P.nsplits; k++) whole += mg_aot_work(apk_dex_bytes(P.split_hosts[k]), level != MG_AOT_FULL ? quicken : speed);
+            mg_aot_progress_plan(whole);
+            dex2oat_begins(lib, base);
+        }
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
-        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd);
+        rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
+        verified_done(host_oat);
+        code_done(host_oat);
         if (profile_host) mg_path_remove(profile_host, NULL);
         if (swap_fd >= 0) {
             /* (dex2oat closes it as it ends, or as it takes no swap -- a small app; closed here where it did not.) */
@@ -2683,8 +3301,13 @@ stamped:
     {
         mg_stat oat_st;
         bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
-        char *line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
-                                made ? "" : ", run interpreted and by the JIT");
+        char *line, *verified_now = verified_file(host_oat);
+        verified_sum = made ? mg_aot_vdex_sum(verified_now) : 0;
+        free(verified_now);
+        free(verifier_said);
+        verifier_said = verifier_words(rules, verified_sum, 0);
+        line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
+                          made ? verifier_said : ", run interpreted and by the JIT");
         /* (And the vdex's size where the DEX went into it as CompactDex: the addresses the app's DEX takes at its start now.) */
         char vdex_kb[64] = "";
         if (made && compact) {
@@ -2701,6 +3324,12 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
+        if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
+            char *found = verified_file(host_oat);
+            keep_gms_verified(found, host_apk, rules);
+            free(found);
+        }
         /* (Compiled whole after one cut off, or by the flag art-aot-full: none counted from now on.) */
         if (made && level == MG_AOT_FULL && cutoffs) {
             mg_aot_cutoffs_write(cut_path, 0, NULL);
@@ -2730,28 +3359,47 @@ stamped:
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
         free(base_line);
         for (k = 0; k < P.nsplits; k++) {
-            char *file, *guest, *location, *split_oat, *split_ctx;
+            char *file, *guest, *location, *split_oat, *split_ctx, *split_host;
+            aot_files split_files = { 0 };
             i32 split_rc;
+            int next;
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
             guest = mg_strdup(location);
-            split_oat = mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@%s@classes.dex", pkg, file);
+            split_oat = split_oat_path(pkg, k);
+            split_host = mg_fs_host_path(split_oat);
+            if (verified_splits & (1u << k)) split_files.verified = beside_oat(split_oat, "verified");
+            split_files.checks = beside_oat(split_oat, "checks");
+            if (keeps && split_host) code_files(split_oat, split_host, (code_splits & (1u << k)) != 0, &split_files);
+            for (next = k + 1; next < P.nsplits && !apk_has_dex(P.split_hosts[next]); next++) {}
+            split_files.more = next < P.nsplits;
             split_ctx = mg_sprintf("--class-loader-context=PCL[%s];%s", on_loader, strchr(ctx, ';') + 1);
             mg_fs_mount(guest, P.split_hosts[k]);
             tried++;
+            dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(P.split_hosts[k]), level != MG_AOT_FULL ? quicken : speed));
             /* (As CompactDex a very large split is only verified, as the base is.) */
             split_rc = dex2oat_one(entry, guest, location, split_oat, split_ctx, NULL, NULL,
                                    level != MG_AOT_FULL ? quicken : compact && apk_dex_bytes(P.split_hosts[k]) >= VERY_LARGE_DEX ? "--compiler-filter=verify" : speed,
-                                   boot_option, locations_option, compact, &plan, -1);
+                                   boot_option, locations_option, compact, &plan, -1, &split_files);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
+            if (split_host) {
+                verified_done(split_host);
+                code_done(split_host);
+                if (split_rc == 0 && gms_own_package(pkg)) {
+                    char *found = verified_file(split_host);
+                    keep_gms_verified(found, P.split_hosts[k], rules);
+                    free(found);
+                }
+            }
             {
                 char *more = mg_sprintf("%s:%s", on_loader, location);
                 free(on_loader);
                 on_loader = more;
             }
-            free(file); free(guest); free(location); free(split_oat); free(split_ctx);
+            free(file); free(guest); free(location); free(split_oat); free(split_ctx); free(split_host);
+            aot_files_free(&split_files);
         }
         if (tried) {
             mg_info("art: %d of the app's %d splits with code compiled ahead of time in %.1f s", compiled, tried, (double)(mg_time_monotonic_ns() - ts) / 1e9);
@@ -2761,19 +3409,26 @@ stamped:
             }
         }
         {
-            char *line = mg_sprintf("%s: %s\n", stamp, said);
+            /* (Where not every split was compiled, one's vdex may be another APK's: nothing said of them.) */
+            char *line;
+            free(verifier_said);
+            verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, false) : 0);
+            line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
         free(on_loader);
     }
+    /* (Once nothing here needs the last framework's any more: no other app's code may be of that.) */
+    if (aot && !(keeps && result == MEGLER_COMPILED && mg_aot_facts_keep(facts, aot, pkg))) mg_aot_facts_drop(aot, pkg);
     mg_aot_watch_end();
     /* The boot image's addresses, given up by dex2oat's runtime, held again for the app's. */
     mg_mmap_hold_for_art_again();
 out:
     free(loc); free(host_apk); free(oat); free(host_oat); free(stamp_path); free(stamp); free(ctx); free(boot_oat);
     free(oat_arg); free(apk_arg); free(loc_arg); free(before); free(profile); free(profile_guest); free(profile_host);
-    free(cut_path); free(swap_guest); free(swap_host);
+    free(cut_path); free(swap_guest); free(swap_host); free(verifier_said); free(facts); free(aot);
+    aot_files_free(&files);
     return result;
 }
 
@@ -2818,26 +3473,31 @@ static void gms_split_name(const char *path, char *name, size_t cap)
     if (len > 4 && !strcmp(name + len - 4, ".apk")) name[len - 4] = 0;
 }
 
+/* The root's boot image and framework, by content (framework/arm/boot.id, tools/android9-art-image.sh); 0: it does not say. */
+static u64 image_id(void)
+{
+    char *path = mg_sprintf("%s/framework/arm/boot.id", P.root);
+    size_t size = 0;
+    u8 *id = mg_file_read_all(path, &size);
+    const u64 h = id ? fnv64(0xcbf29ce484222325ull, id, size) : 0;
+    free(id);
+    free(path);
+    return h;
+}
+
 /* The folder of Google Play services' compiled code for these APKs, boot image and framework; NULL where none is had. */
 static char *gms_oat_dir(void)
 {
-    char *aot, *id_path, **paths = NULL, *dir;
-    u8 *id;
-    size_t id_size = 0;
+    char *aot, **paths = NULL, *dir;
     u64 h, one;
     int n, i;
     if (!g_gms_apk || !P.root || !(aot = aot_folder())) return NULL;
-    id_path = mg_sprintf("%s/framework/arm/boot.id", P.root);
-    id = mg_file_read_all(id_path, &id_size);
-    free(id_path);
-    one = id ? apk_dex_id(g_gms_apk) : 0;
-    if (!id || !one) {
-        free(id);
+    h = image_id();
+    one = h ? apk_dex_id(g_gms_apk) : 0;
+    if (!one) {
         free(aot);
         return NULL;
     }
-    h = fnv64(0xcbf29ce484222325ull, id, id_size);
-    free(id);
     h = fnv64(h, &one, sizeof(one));
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -2858,28 +3518,57 @@ static char *gms_oat_dir(void)
     return dir;
 }
 
+/*
+ * Made with Megler's package already for the APKs it brings itself (tools/android9-art-ready.sh): the same files by the same
+ * names -- each names what it is of, by content -- in the Android root's folder ready. An app has the code from its first
+ * start on, and the phone compiles it only for other APKs: once Google Play services has updated itself.
+ */
+static char *ready_path(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    return mg_sprintf("%s/ready/%s", P.root, slash ? slash + 1 : path);
+}
+
+/* The folder that has the code whole: the root's, or `dir` (gms_oat_dir); NULL: neither. */
+static char *gms_done_dir(const char *dir)
+{
+    char *found = ready_path(dir);
+    int i;
+    for (i = 0; i < 2; i++) {
+        char *done = mg_sprintf("%s/done", found);
+        mg_stat st;
+        const bool whole = mg_path_stat(done, &st, NULL);
+        free(done);
+        if (whole) return found;
+        free(found);
+        found = i ? NULL : mg_strdup(dir);
+    }
+    return NULL;
+}
+
 void mg_artvm_gms_mount(void)
 {
-    char *dir = gms_oat_dir(), *done, *oat;
-    mg_stat st;
-    if (!dir) return;
-    done = mg_sprintf("%s/done", dir);
-    oat = mg_sprintf("%s/oat", dir);
-    if (mg_path_stat(done, &st, NULL)) {
-        char *gsf = mg_sprintf("%s/gsf/oat", dir);
+    char *dir = gms_oat_dir(), *done = dir ? gms_done_dir(dir) : NULL;
+    if (done) {
+        char *oat = mg_sprintf("%s/oat", done), *gsf = mg_sprintf("%s/gsf/oat", done);
+        mg_stat st;
         mg_fs_mount("/system/priv-app/GmsCore/oat", oat);
         if (g_gsf_apk && mg_path_stat(gsf, &st, NULL)) mg_fs_mount("/system/priv-app/GoogleServicesFramework/oat", gsf);
         mg_info("art: Google Play services' code compiled ahead of time is taken from %s", oat);
         free(gsf);
+        free(oat);
     }
     free(done);
-    free(oat);
     free(dir);
 }
 
-/* The other ids' folders, once one is compiled: older Google Play services, or another boot image or framework. */
+/*
+ * The other ids' folders, once one is compiled: older Google Play services, or another boot image or framework. With `image`
+ * (where an app's is the root's, and nothing was compiled) those of another boot image or framework alone, as `done` says: one
+ * of this image may be the code of other apps', which run with other services (Google's or microG's).
+ */
 struct gms_old {
-    const char *aot, *keep;
+    const char *aot, *keep, *image;
 };
 
 /* A folder's files and folders taken away, and then the folder (the depth of a gms-<id> folder's: two). */
@@ -2905,27 +3594,212 @@ static MG_HOSTCB void gms_old_one(const char *name, bool is_dir, void *user)
     char *path;
     if (!is_dir || strncmp(name, "gms-", 4) || !strcmp(name, o->keep)) return;
     path = mg_sprintf("%s/%s", o->aot, name);
+    if (o->image) {
+        char *done = mg_sprintf("%s/done", path);
+        size_t size = 0;
+        u8 *text = mg_file_read_all(done, &size);
+        const bool other = !text || !has_text((const char *)text, size, o->image);
+        free(text);
+        free(done);
+        if (!other) {
+            free(path);
+            return;
+        }
+    }
     remove_tree(path);
     mg_info("art: Google Play services' compiled code for other APKs, or another boot image or framework, removed (%s)", name);
     free(path);
 }
 
+/* The work compile_gms has before it (mg_aot_work); 0 where it has none: compiled already, tried twice, or no such APKs. */
+static u64 gms_work(void)
+{
+    static const char quicken[] = "--compiler-filter=quicken";
+    char *dir = gms_oat_dir(), *done, *tries, **paths = NULL;
+    u8 *text;
+    size_t size = 0;
+    u64 work = 0;
+    int n, i;
+    if (!dir) return 0;
+    done = gms_done_dir(dir);
+    tries = mg_sprintf("%s/tries", dir);
+    text = mg_file_read_all(tries, &size);
+    if (!done && !(text && size && atoi((const char *)text) >= 2)) {
+        work = mg_aot_work(apk_dex_bytes(g_gms_apk), quicken);
+        n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
+        for (i = 0; i < n; i++) work += mg_aot_work(apk_dex_bytes(paths[i]), quicken);
+        mg_apk_free_list(paths, n);
+        if (g_gsf_apk) work += mg_aot_work(apk_dex_bytes(g_gsf_apk), quicken);
+    }
+    free(text);
+    free(tries);
+    free(done);
+    free(dir);
+    return work;
+}
+
+/*
+ * What the verifier found of an APK of Google Play services' (mg_aot.h), kept for the next compile of the same APK: each is
+ * compiled as an app of its own, in a package whose files no other can read, and as every app has it (compile_gms), and
+ * both again after an update of Megler's. <shared>/aot/verified-<the rules>-<the APK's DEX files' id>.vdex; NULL: no place.
+ */
+static char *gms_verified_path(const char *host_apk, const char *rules)
+{
+    char *aot = rules[0] ? aot_folder() : NULL, *path = NULL;
+    const u64 dex = aot ? apk_dex_id(host_apk) : 0;
+    if (dex) path = mg_sprintf("%s/verified-%s-%016llx.vdex", aot, rules, (unsigned long long)dex);
+    free(aot);
+    return path;
+}
+
+/* The file of any APK's brought with Megler's package (ready_path), whole; NULL: none. */
+static char *ready_verified(const char *host_apk, const char *rules)
+{
+    char *kept = gms_verified_path(host_apk, rules), *ready = kept ? ready_path(kept) : NULL;
+    free(kept);
+    if (ready && !mg_aot_vdex_kept(ready)) {
+        free(ready);
+        ready = NULL;
+    }
+    return ready;
+}
+
+/* That, or the one kept here; NULL: neither. */
+static char *gms_verified_had(const char *host_apk, const char *rules)
+{
+    char *had = ready_verified(host_apk, rules);
+    if (!had && (had = gms_verified_path(host_apk, rules)) != NULL && !mg_aot_vdex_kept(had)) {
+        free(had);
+        had = NULL;
+    }
+    return had;
+}
+
+/* An app of Google Play services', whose code every app has. */
+static bool gms_own_package(const char *pkg)
+{
+    return pkg && (!strcmp(pkg, "com.google.android.gms") || !strcmp(pkg, "com.google.android.gsf"));
+}
+
+/* Files kept by an earlier Megler's rules, which nothing takes any more. */
+struct gms_rules {
+    const char *aot, *rules;
+};
+
+static MG_HOSTCB void gms_other_rules_one(const char *name, bool is_dir, void *user)
+{
+    const struct gms_rules *r = (const struct gms_rules *)user;
+    const size_t n = strlen(r->rules);
+    char *path;
+    if (is_dir || strncmp(name, "verified-", 9) || (!strncmp(name + 9, r->rules, n) && name[9 + n] == '-')) return;
+    path = mg_sprintf("%s/%s", r->aot, name);
+    mg_path_remove(path, NULL);
+    free(path);
+}
+
+/* The vdex at `host_vdex`, just written for `host_apk`, kept so. (The folder is the shell's to make before it asks for a
+   compile, player/PlayService.cpp; a run with no shell, by the flag art-compile-only, may be the first to need it.) */
+static void keep_gms_verified(const char *host_vdex, const char *host_apk, const char *rules)
+{
+    char *path = gms_verified_path(host_apk, rules), *aot = path ? aot_folder() : NULL, *ready = path ? ready_verified(host_apk, rules) : NULL;
+    if (aot) {
+        struct gms_rules r = { aot, rules };
+        /* (Not beside the root's own.) */
+        if (!ready && !(mg_path_mkdirs(aot) && mg_aot_vdex_keep(host_vdex, path)))
+            mg_warn("art: what the verifier found of Google Play services' classes could not be kept for their code in every app (%s)", path);
+        mg_path_list(aot, gms_other_rules_one, &r, NULL);
+    }
+    free(ready);
+    free(aot);
+    free(path);
+}
+
+/* The ones kept of APKs that are Google Play services' no more, or by other rules, taken away: all but `keep`. */
+struct gms_verified {
+    const char *aot;
+    char **keep;
+    int n;
+};
+
+static MG_HOSTCB void gms_verified_old_one(const char *name, bool is_dir, void *user)
+{
+    const struct gms_verified *g = (const struct gms_verified *)user;
+    char *path;
+    int i;
+    if (is_dir || strncmp(name, "verified-", 9)) return;
+    path = mg_sprintf("%s/%s", g->aot, name);
+    for (i = 0; i < g->n && strcmp(g->keep[i], path); i++) { }
+    if (i == g->n) mg_path_remove(path, NULL);
+    free(path);
+}
+
+/*
+ * One of their APKs compiled for every app: `host_apk`, which dex2oat reads as `dex_file` and apps have at `location`, into
+ * `oat` (guest paths); what the verifier found of it before taken where `take`, and what it finds kept. 1 where it went.
+ */
+static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char *dex_file, const char *location, const char *oat, const char *ctx,
+                   const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take)
+{
+    static int number;
+    const char *rules = verifier_rules(lib);
+    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat;
+    aot_files files = { 0 };
+    i32 rc;
+    if (kept) {
+        files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
+        mg_fs_mount(files.verified, kept);
+    }
+    dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
+    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, &files);
+    if (rc == 0 && (host_oat = mg_fs_host_path(oat)) != NULL) {
+        char *vdex = beside_oat(host_oat, "vdex");
+        keep_gms_verified(vdex, host_apk, rules);
+        free(vdex);
+        free(host_oat);
+    }
+    free(kept);
+    aot_files_free(&files);
+    return rc == 0;
+}
+
+/* compile_gms's count of tries as it was before the one under way: its file (NULL: none under way) and the number. */
+static char *volatile g_gms_tries;
+static int g_gms_tries_before;
+
+/* The compile here is ended by Megler or the app's user, not by itself (megler_compile_left): that try is not counted. */
+void mg_artvm_compile_left(void)
+{
+    char line[16];
+    if (!g_gms_tries) return;
+    snprintf(line, sizeof(line), "%d", g_gms_tries_before);
+    mg_file_write_all(g_gms_tries, line, strlen(line));
+}
+
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
-    char *dir = gms_oat_dir(), *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL;
+    char *dir = gms_oat_dir(), *had = dir ? gms_done_dir(dir) : NULL, *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
     mg_lib *lib;
     mg_addr entry;
     u8 *tries_text = NULL;
     size_t tries_size = 0, n_said;
-    int tries = 0, n = 0, i, made = 0, tried = 0;
-    mg_stat st;
+    int tries = 0, n = 0, i, made = 0, tried = 0, nkeep = 0;
     mg_aot_plan plan;
     char plan_said[320];
     u64 t0 = mg_time_monotonic_ns();
     if (!dir) return;
+    if (had) {
+        /* (The root's own: what an earlier Megler compiled for its image has no use any more.) */
+        if (strcmp(had, dir)) {
+            char *aot = aot_folder(), image[24];
+            struct gms_old o = { aot, "", image };
+            snprintf(image, sizeof(image), "image %016llx", (unsigned long long)image_id());
+            if (aot) mg_path_list(aot, gms_old_one, &o, NULL);
+            free(aot);
+        }
+        goto out;
+    }
     done = mg_sprintf("%s/done", dir);
-    if (mg_path_stat(done, &st, NULL)) goto out;
     tries_path = mg_sprintf("%s/tries", dir);
     tries_text = mg_file_read_all(tries_path, &tries_size);
     if (tries_text && tries_size) tries = atoi((const char *)tries_text);
@@ -2936,6 +3810,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     arm = mg_sprintf("%s/oat/arm", dir);
     if (!mg_path_mkdirs(arm)) goto out;
     if (!(lib = mg_ld_load_runtime("libdex2oat.so")) || !mg_ld_init(lib) || !(entry = (mg_addr)mg_ld_sym(lib, "MeglerDex2oatInProcess"))) goto out;
+    vdex_room(lib);
     /* (Megler's framework as the class loader's parent, as for an app's base: GmsCore's classes extend its.) */
     ctx = mg_strdup("--class-loader-context=PCL[];PCL[");
     for (i = 0; i < P.npaths; i++) {
@@ -2952,6 +3827,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         char line[16];
         snprintf(line, sizeof(line), "%d", tries + 1);
         mg_file_write_all(tries_path, line, strlen(line));
+        g_gms_tries_before = tries;
+        g_gms_tries = tries_path;
     }
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
@@ -2960,11 +3837,14 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
     plan.swap = false;
     mg_info("art: dex2oat by %s", plan_said);
+    /* (The app itself was compiled already: this is all there is to do.) */
+    if (mg_aot_progress() < 0) mg_aot_progress_plan(gms_work());
     mg_aot_watch_begin("Google Play services");
+    /* (What the verifier found of these APKs before is taken at the first try alone: whatever ended it, the second goes without.) */
     tried++;
-    if (dex2oat_one(entry, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk", "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx,
-                    NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0)
-        made++;
+    made += gms_one(lib, entry, g_gms_apk, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk",
+                    "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+    if ((keep[nkeep] = gms_verified_path(g_gms_apk, verifier_rules(lib))) != NULL) nkeep++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
         char name[96], *guest, *location, *oat;
@@ -2975,7 +3855,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
         tried++;
-        if (dex2oat_one(entry, guest, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, &plan, -1) == 0) made++;
+        made += gms_one(lib, entry, paths[i], guest, location, oat, ctx, filter, boot_option, locations_option, &plan, tries == 0);
+        if (nkeep < (int)MG_COUNT(keep) - 1 && (keep[nkeep] = gms_verified_path(paths[i], verifier_rules(lib))) != NULL) nkeep++;
         free(guest);
         free(location);
         free(oat);
@@ -2987,10 +3868,10 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         if (mg_path_mkdirs(gsf)) {
             mg_fs_mount("/data/megler-aot/GoogleServicesFramework.apk", g_gsf_apk);
             tried++;
-            if (dex2oat_one(entry, "/data/megler-aot/GoogleServicesFramework.apk", "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, NULL, NULL, filter, boot_option, locations_option, false,
-                            &plan, -1) == 0)
-                made++;
+            made += gms_one(lib, entry, g_gsf_apk, "/data/megler-aot/GoogleServicesFramework.apk",
+                            "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+            if ((keep[nkeep] = gms_verified_path(g_gsf_apk, verifier_rules(lib))) != NULL) nkeep++;
         }
         free(gsf);
     }
@@ -3000,11 +3881,19 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         if (made) {
             const char *slash = strrchr(dir, '/');
             struct gms_old o;
-            char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir);
-            mg_file_write_all(done, line, strlen(line));
+            struct gms_verified v;
+            char *aot = mg_sprintf("%.*s", (int)(slash - dir), dir), *text = mg_sprintf("%simage %016llx\n", line, (unsigned long long)image_id());
+            g_gms_tries = NULL;
+            mg_file_write_all(done, text, strlen(text));
+            free(text);
             o.aot = aot;
             o.keep = slash + 1;
+            o.image = NULL;
             mg_path_list(aot, gms_old_one, &o, NULL);
+            v.aot = aot;
+            v.keep = keep;
+            v.n = nkeep;
+            mg_path_list(aot, gms_verified_old_one, &v, NULL);
             free(aot);
         }
         n_said = strlen(said);
@@ -3015,6 +3904,9 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     /* The boot image's addresses, given up by dex2oat's runtime, held again (as after compile_app). */
     mg_mmap_hold_for_art_again();
 out:
+    g_gms_tries = NULL;
+    while (nkeep) free(keep[--nkeep]);
+    free(had);
     free(dir);
     free(done);
     free(tries_path);
@@ -3105,6 +3997,31 @@ bool mg_artvm_add_path(const char *host_path)
 }
 
 void mg_artvm_app_follows(void) { P.app = true; }
+
+void mg_artvm_fill_standins(void) { P.fill_standins = true; }
+
+/*
+ * For an app of the platform's own (mg_artvm_fill_standins): ART's class path lookups give the name of one of Megler's
+ * generated stand-ins -- an interface with no method, an abstract class with no instance field (core/framework/gen-src) --
+ * to Android 9's whole definition in a later file of the class path (platform-framework*.dex), as Megler's own runtime does
+ * (mg_dvm_fill_empty_interfaces). libart's MeglerFillStandIns (tools/android9-art/patch-art.py, "fillstandinsfind"); `lib`
+ * is libart, or libdex2oat, which needs it, for such an app's compile (compile_app).
+ */
+static void fill_standins_to_art(mg_lib *lib)
+{
+    int *fill;
+    if (!P.fill_standins) return;
+    fill = (int *)mg_ld_sym_deep(lib, "MeglerFillStandIns", NULL);
+    if (fill) {
+        *fill = 1;
+        mg_info("art: an app of the platform's own: Megler's empty stand-ins of the platform's interfaces and classes give their "
+                "names to Android 9's own (IOverlayManager, IConnectivityManager...)");
+    } else {
+        mg_warn("art: an app of the platform's own, and this ART takes Megler's empty stand-ins of the platform's interfaces for "
+                "Android 9's (no MeglerFillStandIns: tools/android9-art/patch-art.py, \"fillstandinsfind\"): its calls through "
+                "them end in NoSuchMethodError");
+    }
+}
 
 /*
  * A shared library of the app's (org.apache.http.legacy, android.test.base): on the app's own class loader, ahead of its
@@ -3216,11 +4133,13 @@ static bool create_vm(void)
         mg_flags_each("art-stack-kb-", stack_kb_flag, &kb);
         if (set) {
             MG_GFN(void (*)(u32), set)(kb << 10);
+            if (kb == STACK_EXTRA_KB) g_set_stack_extra = set;
             mg_info("art: a Java thread's stack is what it asks for and %u KB more%s", (unsigned)kb,
                     kb >= 1024 ? "" : "; one the app sized itself, a GL or render thread, 1024 KB more");
         }
     }
     if (art) A.gc_totals = (mg_addr)mg_ld_sym(art, "MeglerGcTotals");
+    if (art && sizeof(void *) == 4) H.set = (volatile u32 *)mg_ld_sym(art, "MeglerHeapLimit");
     if (art) A.throwable_loader = (mg_addr)mg_ld_sym(art, "MeglerThrowableLoader");
     if (art) {
         void **enter = (void **)mg_ld_sym(art, "MeglerLibraryScopeEnter"), **leave = (void **)mg_ld_sym(art, "MeglerLibraryScopeLeave");
@@ -3247,6 +4166,7 @@ static bool create_vm(void)
         return false;
     }
     string_swaps_to_art(art);
+    fill_standins_to_art(art);
     /* The boot class path: Megler's libcore overlay first (its classes win), then libcore's own -- as a jar with its
        resources where the root has one (framework/art/<name>.jar, ICU's and Xalan's resources are read out of it). */
     boot_path = mg_strdup("-Xbootclasspath:");
@@ -3288,6 +4208,12 @@ static bool create_vm(void)
     options[n++].option = boot_path;
     options[n++].option = boot_locations;
     options[n++].option = class_path;
+    /* (A weak phone's code cache and heap, below: weak as the compiler's plan has it, so the flag art-aot-memory-<MB> tries
+       them on any phone.) */
+    mg_aot_plan plan;
+    char plan_said[256];
+    mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+    const bool weak_phone = plan.weak;
     /* The boot image, where the root has one (framework/arm/boot.art: tools/android9-art-image.sh): the boot class path's
        classes as the heap has them and their code compiled ahead of time, run as compiled code. The flag art-no-image:
        without it, from the boot class path's DEX alone; the flag art-int: with it, but interpreted. */
@@ -3313,17 +4239,18 @@ static bool create_vm(void)
             /* ART's JIT (milestone 6): the app's methods that run often compiled as they run, by the compiler libdex2oat.so
                holds (patch-art.py, "jitlibrary"), with explicit null and stack checks ("jitexplicit"). Its code cache grows
                to 32 MB at most, half ART's default: the whole range is reserved up front, and the 950's apps are short of
-               addresses before they are short of memory. */
+               addresses before they are short of memory. On a weak phone (MG_AOT_WEAK_PHONE_MB or less, where Windows gives
+               each app a 390 MB commit limit and apps are compiled ahead of time), 8 MB saves 24 MB of committed memory. */
             options[n++].option = "-Xusejit:true";
-            options[n++].option = "-Xjitmaxsize:32m";
-            mg_info("art: the JIT on");
+            options[n++].option = weak_phone ? "-Xjitmaxsize:8m" : "-Xjitmaxsize:32m";
+            mg_info("art: the JIT on%s", weak_phone ? " (8 MB cache on a weak phone)" : "");
         }
     }
     /* A collector that never moves objects, in the foreground or the back (tools/android9-art.sh says why). */
     options[n++].option = "-Xgc:CMS";
     options[n++].option = "-XX:BackgroundGC=CMS";
     options[n++].option = "-XX:DisableHSpaceCompactForOOM";
-    options[n++].option = "-Xms16m";
+    options[n++].option = weak_phone ? "-Xms8m" : "-Xms16m";
     options[n++].option = "-Xmx256m";
     /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
     {
@@ -3336,10 +4263,10 @@ static bool create_vm(void)
     /* A phone's heap settings, not ART's own defaults: ART alone leaves at most 2 MB free after a
        collection, so a busy app (TikTok Lite: 63 collections in 70 s, a heap 4% free) collects
        every second. Phones set more room than that through dalvik.vm.heap*; these are the 2 GB
-       phones' values, with more free room at the top, which costs little at Megler's heap sizes. */
+       phones' values (halved on a weak phone), with more free room at the top, which costs little at Megler's heap sizes. */
     options[n++].option = "-XX:HeapTargetUtilization=0.75";
     options[n++].option = "-XX:HeapMinFree=2m";
-    options[n++].option = "-XX:HeapMaxFree=16m";
+    options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=16m";
     /* No dex2oat of ART's own for a DEX the app loads with none compiled (a plug-in's, a split Megler did not compile): it
        forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
        its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
@@ -3366,14 +4293,17 @@ static bool create_vm(void)
         char said[200];
         int compiled = MEGLER_COMPILE_NONE;
         snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
+        if (mg_compile_only()) mg_thread_runs_app_code(); /* (below normal: mg_app_threads_give_way) */
         if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compiled = compile_app(boot_path, boot_locations, said, sizeof(said));
         /* Started for that alone (megler_compile_ahead_only): Google Play services' code too where no app compiled it yet
            (compile_gms); the app's runtime is not made; the process ends. */
         if (mg_compile_only()) {
             if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
                 compile_gms(boot_path, boot_locations, said, sizeof(said));
+            mg_aot_progress_end();
             mg_compile_only_done(compiled, said);
         }
+        mg_aot_progress_end();
     }
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
@@ -3385,6 +4315,10 @@ static bool create_vm(void)
         return false;
     }
     mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
+    HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
+    HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
+    HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
     /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
     if (mg_flag("trace-stacks")) {
         mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
@@ -3425,11 +4359,13 @@ bool mg_artvm_prepare(const char *root) { (void)root; mg_warn("art: ART runs onl
 /* The rest of the layer: never reached where nothing is routed to ART (MG_ART_ROUTE), there for the linker. */
 bool mg_artvm_add_path(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_app_follows(void) { }
+void mg_artvm_fill_standins(void) { }
 bool mg_artvm_add_apk(const char *host_path) { (void)host_path; return false; }
 void mg_artvm_note_split(const char *host_path, const char *name) { (void)host_path; (void)name; }
 void mg_artvm_note_gms(const char *host_apk, const char *splits_dir) { (void)host_apk; (void)splits_dir; }
 void mg_artvm_note_gsf(const char *host_apk) { (void)host_apk; }
 void mg_artvm_gms_mount(void) { }
+void mg_artvm_compile_left(void) { }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
 void *mg_artvm_env(void) { return NULL; }
@@ -3465,6 +4401,9 @@ void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
 bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+bool mg_artvm_hot_start(void) { return false; }
+bool mg_artvm_hot_say(void) { return false; }
+void mg_artvm_hot_rest(bool rest) { (void)rest; }
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)
@@ -3484,7 +4423,12 @@ void mg_artvm_run_finalization(void) { }
 void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
 void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
 void mg_artvm_heap_short(const char *why) { (void)why; }
+void mg_artvm_heap_out(const char *why) { (void)why; }
+void mg_artvm_heap_low(const char *why) { (void)why; }
+bool mg_artvm_heap_await(void) { return false; }
 void mg_artvm_heap_tick(void) { }
+bool mg_artvm_heap_wanted(void) { return false; }
+void mg_artvm_stacks_short(bool is_short) { (void)is_short; }
 u32 mg_artvm_heap_limit_mb(void) { return 0; }
 bool mg_artvm_heap_give(const char *why) { (void)why; return false; }
 void mg_artvm_heap_said(char *out, size_t cap)

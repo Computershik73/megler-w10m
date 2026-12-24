@@ -81,6 +81,8 @@ typedef struct mg_apk_info {
      */
     bool microg_components;
     char engine[32];
+    /* Whether the app's native code of its ABI (abi, in the APKs read) has Flutter's engine, libflutter.so. */
+    bool flutter;
     bool supported, runnable;
     char reason[240];
     char icon_path[200];           /* the icon's entry, when one was found ... */

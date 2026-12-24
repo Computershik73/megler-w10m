@@ -71,9 +71,28 @@ public class Binder implements IBinder {
     public void dump(java.io.FileDescriptor fd, String[] args) {}
     public void dumpAsync(java.io.FileDescriptor fd, String[] args) {}
     protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter fout, String[] args) {}
+    /*
+     * The call made at once, onTransact on the caller's thread. Into a binder of another of the app's processes (megler.Processes:
+     * a class scope of its own) a RuntimeException the callee throws ends as Android's Binder.execTransact ends it there: one of
+     * the kinds a reply carries (Parcel.getExceptionCode) goes on to the caller, as readException throws it again; any other,
+     * and any at all in a one-way call, is the callee's process's to log ("Uncaught remote exception") and the call fails, false
+     * and an empty reply, which the caller's proxy reads as no exception and nothing. WeChat's web pages (its ":tools" process)
+     * ask the main process's WebViewStubService for the account through its proxy; before sign-in the stub throws WeChat's own
+     * NoResetUinStack, which reached the web page's main thread here and ended the app halfway through signing in (reports
+     * #200, #202). In one process, as on Android, the exception reaches the caller.
+     */
     public final boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (data != null) data.setDataPosition(0);
-        boolean r = onTransact(code, data, reply, flags);
+        boolean r;
+        try {
+            r = onTransact(code, data, reply, flags);
+        } catch (RuntimeException e) {
+            boolean oneway = (flags & FLAG_ONEWAY) != 0;
+            if (!oneway && Parcel.getExceptionCode(e) != 0 || !megler.Processes.otherProcess(this)) throw e;
+            android.util.Log.w("Binder", "*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)", e);
+            if (reply != null) reply.setDataSize(0);
+            r = false;
+        }
         if (reply != null) reply.setDataPosition(0);
         return r;
     }

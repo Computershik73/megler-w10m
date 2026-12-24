@@ -8,20 +8,34 @@
 //     no drive's or volume's root removed whole;
 //   - files::same; files::copyWhole through Windows's cache and past it (COPY_FILE_NO_BUFFERING, from 8 MB), with what
 //     its progress is told; files::mend of a copy with a byte wrong; files::treeSize of a folder with folders in it;
+//   - files::link, a second name of a file in the place of a copy: one file, each name removed on its own, what is in the
+//     way or not there refused, and a copy where Windows makes none (refused here as a memory card's file system does);
 //   - the log: the core's word on a process about to end ("host: ..." at the error level) and writeNow's line are in the
 //     file the moment they are said, not at the writer's next turn; a write of the file made to stand holds up no other
 //     thread's line, and what was said meanwhile follows it in the file;
 //   - the start's steps and its watch (shell/Startup.h): a step said at once, the watch's lines while the window is not
 //     shown, and none after it is;
-//   - bundledApks::plan on a library and a shared folder in each state a phone's can be in (a first start's, all copied,
-//     the stamp missing, a copy that is not the package's, microG's of another size, an installed app whose package
-//     is gone), and bundledApks::start's copies made on their thread, each said in the log before it begins and after,
-//     then the once-a-build check, which leaves out the copies just made;
+//   - bundledApks::plan on a shared folder in each state a phone's can be in (a first start's, all copied, microG's of another
+//     size), and bundledApks::start's copies made on their thread, each said in the log before it begins and after, then the
+//     once-a-build check, which leaves out the copies just made; bundledApks::settleLibrary, the library's entries of the
+//     package's APKs, nothing copied: a first start's, one the user removed, an earlier Megler's own copies -- whole, never
+//     finished, another build's --, an installed app whose package is gone, a package that brings none;
+//   - the library itself (library/Library.cpp) on the APKs' ways through it: an app's copy, installed (adopt: its APK in the
+//     shared folder is the entry's, the copy goes), uninstalled (restore: the entry reads that same APK on, nothing copied),
+//     removed, its folder gone, each as the next start lists it (load); Megler's package's own apps likewise, and put back
+//     (addFromPackage); one whose APK is in its package (before 645) copied back, as it goes with it;
 //   - which folders of the shared folder's apks an installed package reads and which go (shell/SharedApks.h): a package
 //     installed by Windows's own installer (Open the Package) or by Windows after Megler gave up on it, one waiting for
 //     Windows's installer, Megler's own installs, Update All, Google Play services from Megler's newer APK, packages made
 //     before Megler wrote down which folder a package reads; and on the disk, make's records, a listing read, decided and
 //     carried out, a folder whose APK an app has open left whole, each decision said once;
+//   - what an app of the phone's own hands Megler to install (shell/SharedApks.h, handCopy): there under a name the link to Megler
+//     takes, until its request is answered, and an hour from the hand-over at most, however long ago the APK was written; and an
+//     installer session's folder of APKs, moved there as it is (handFolder), with what is refused left where it was;
+//   - what can be taken away to make room (shell/FreeSpace.h): old logs, the files of apps not installed, what those left in
+//     the shared storage; what is chosen at first; nothing of an app's while the list of packages is missing or a package is
+//     being installed; and the deletion, which looks again: an APK folder an installed package, the library, a package that
+//     waits or one begun within the hour reads stays, and so does all of an app installed since the page looked;
 //   - an app's permissions (player/PermissionRules.cpp): the user's answers kept in its settings and forgotten, what the app
 //     is told of each kind of group -- a refused group Megler has nothing behind, Megler's no over Windows' yes, a group
 //     asked every time --, the groups a manifest asks for, and Google Play services' own location in Megler's settings;
@@ -91,11 +105,13 @@
 #include "shell/BundledApks.h"
 #include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
+#include "shell/FreeSpace.h"
 #include "shell/Graphics.h"
 #include "shell/HttpRange.h"
 #include "shell/OwnDelta.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
+#include "shell/PickedFile.h"
 #include "shell/Placement.h"
 #include "shell/Platform.h"
 #include "shell/Relaunch.h"
@@ -127,16 +143,8 @@ namespace {
 std::wstring gLocal, gInstall, gShared;
 } // namespace
 
-// What the copies' code asks of the rest of the shell: the folders, the tests' own; no app's own package; no report of an
-// APK (the core is not in this program), and what a report says of a permission as library/Library.cpp says it.
-ApkReport ApkReport::parse(const std::string&) { return ApkReport(); }
-bool ApkReport::asks(const std::string& permission) const {
-    if (!permissionsKnown) return true;
-    for (size_t i = 0; i < permissions.size(); ++i)
-        if (permissions[i] == permission) return i >= permissionMaxSdk.size() || permissionMaxSdk[i] == 0 || permissionMaxSdk[i] >= 34;
-    return false;
-}
-
+// What the copies' code and the library ask of the rest of the shell: the folders, the tests' own; no app's own package; and of
+// an installed package's own folder (packages made before 645 had the APK in it) one of the tests', <install>\installed\<name>.
 namespace platform {
 const std::wstring& localStateDirectory() { return gLocal; }
 const std::wstring& installDirectory() { return gInstall; }
@@ -150,12 +158,100 @@ const SingleApp& single() {
     static const SingleApp none;
     return none;
 }
+std::wstring installedApk(const std::string& fullName) { return gInstall + L"\\installed\\" + widen(fullName) + L"\\app\\app.apk"; }
+bool canRead(const std::wstring& apk) { return files::exists(apk); }
+std::vector<std::wstring> reportedSplits(const std::wstring&) { return {}; }
+bool inSharedApks(const std::wstring& path) {
+    const std::wstring apks = gShared + L"\\apks\\";
+    return !gShared.empty() && path.size() > apks.size() && _wcsnicmp(path.c_str(), apks.c_str(), apks.size()) == 0;
+}
+bool gmsName(const std::string& package) { return package == "com.google.android.gms"; }
+bool registerServiceApk(const ApkEntry&, const std::string&, bool) { return true; }
 } // namespace appPackage
 
 } // namespace megler::app
 
+// The core is not in this program. An APK's report, for the tests: a file that begins "APK <package> <version code>" is that
+// app's, any other none; its icon, the package's name. How often one was read, for what is not to be read again.
+namespace {
+std::atomic<int> gReportsMade{0};
+/// The first line's words of the file at `path` (UTF-8).
+std::vector<std::string> apkWords(const char* path) {
+    std::vector<std::string> words;
+    char line[256] = {};
+    FILE* f = _wfsopen(megler::app::widen(path).c_str(), L"rb", _SH_DENYNO);
+    if (!f) return words;
+    const size_t n = fread(line, 1, sizeof(line) - 1, f);
+    fclose(f);
+    std::string text(line, n);
+    text = text.substr(0, text.find('\n'));
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find(' ', at);
+        if (end == std::string::npos) end = text.size();
+        words.push_back(text.substr(at, end - at));
+        at = end + 1;
+    }
+    if (words.size() != 3 || words[0] != "APK") words.clear();
+    return words;
+}
+} // namespace
 extern "C" char* megler_apk_report(const char*) { return nullptr; }
-extern "C" void megler_free(void*) {}
+extern "C" char* megler_apk_report_splits(const char* path, const char*) {
+    const std::vector<std::string> words = apkWords(path);
+    gReportsMade++;
+    if (words.empty()) return nullptr;
+    return _strdup(("{\"ok\":true,\"package\":\"" + words[1] + "\",\"label\":\"" + words[1] + "\",\"versionCode\":" + words[2] +
+                    ",\"runnable\":true,\"supported\":true,\"engine\":\"java\"}").c_str());
+}
+extern "C" bool megler_apk_icon_splits(const char* path, const char*, uint8_t** data, size_t* size) {
+    const std::vector<std::string> words = apkWords(path);
+    if (words.empty()) return false;
+    *data = reinterpret_cast<uint8_t*>(_strdup(words[1].c_str()));
+    *size = words[1].size();
+    return *data != nullptr;
+}
+// The core's unpacking of a bundle, for the tests: a file (one given by its handle is read by it) that begins
+// "BUNDLE <package> <version code>" is that app's, its base and one split written; any other is refused with a sentence, and one
+// that begins "SILENT" is answered by nothing at all. What it was asked for last is kept: "<density> <languages>".
+namespace {
+std::string gUnpackedFor;
+std::function<HANDLE()> gPickedOpen; // the handle of the file the core was last given (megler_file_by_handle)
+}
+extern "C" char* megler_bundle_unpack(const char*, const char* apk, const char* splits, int density, const char* languages,
+                                      void(MEGLER_CB* progress)(void*, uint64_t, uint64_t), void* user) {
+    using namespace megler::app;
+    gUnpackedFor = std::to_string(density) + " " + languages;
+    char text[256] = {};
+    DWORD n = 0;
+    const HANDLE h = gPickedOpen ? gPickedOpen() : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
+        ReadFile(h, text, sizeof(text) - 1, &n, nullptr);
+        CloseHandle(h);
+    }
+    char package[128] = {};
+    int version = 0;
+    if (strncmp(text, "SILENT", 6) == 0) return nullptr;
+    if (sscanf_s(text, "BUNDLE %127s %d", package, unsigned(sizeof(package)), &version) != 2) return _strdup("{\"ok\":false,\"error\":\"it is no bundle\"}");
+    progress(user, 1, 2);
+    files::makeDirectories(widen(splits));
+    files::write(widen(apk), "APK " + std::string(package) + " " + std::to_string(version) + "\n");
+    files::write(widen(splits) + L"\\split_config.ru.apk", "split");
+    progress(user, 2, 2);
+    return _strdup("{\"ok\":true,\"splits\":[{\"name\":\"config.ru\"}],\"leftOut\":[],\"expansions\":[]}");
+}
+// The core's list of the files it is given by handles (shell/PickedFile.cpp): how many there are.
+namespace {
+std::atomic<int> gByHandle{0};
+}
+extern "C" bool megler_file_by_handle(const char*, megler_handle_opener open, void* user) {
+    gByHandle += open ? 1 : -1;
+    gPickedOpen = nullptr;
+    if (open) gPickedOpen = [open, user] { return HANDLE(open(user)); };
+    return true;
+}
+extern "C" const char* megler_version(void) { return "tests"; }
+extern "C" unsigned megler_appx_capabilities(const char* const*, int, bool) { return 0; }
+extern "C" void megler_free(void* p) { free(p); }
 
 // The core's side of the picker (player/PickerHost.cpp answers it): each answer kept for the tests, from whatever thread.
 namespace {
@@ -543,6 +639,57 @@ void testFiles(const std::wstring& root) {
               "copyFilesWhole: one of another size copied again");
         check(files::copyFilesWhole(dir + L"\\no-splits", dir + L"\\no-splits-beside", L".apk", copied) && copied == 0 && !files::exists(dir + L"\\no-splits-beside"),
               "copyFilesWhole: no folder, nothing to copy: no failure, and no folder made");
+    }
+
+    // A second name in the place of a copy, as the services' copy of Google Play services is of the APK its own package reads
+    // (appPackage::registerServiceApk), and its splits likewise.
+    {
+        const std::wstring own = dir + L"\\apks", services = dir + L"\\services", app = own + L"\\app.apk", service = services + L"\\GmsCore.apk";
+        files::makeDirectories(own + L"\\app.apk.splits");
+        files::makeDirectories(services);
+        check(makeFile(app, 200 * 1024 + 11, 21) && files::link(app, service) && files::same(app, service) && files::size(service) == 200 * 1024 + 11,
+              "link: a second name of an APK, nothing copied");
+        const std::string file = files::identity(app);
+        check(!file.empty() && files::identity(service) == file && files::identity(a) != file && !files::identity(a).empty() &&
+                  files::identity(dir + L"\\none.bin").empty(),
+              "identity: the same for a file's two names, another for another file, none for none: " + file);
+        check(spoil(service, 77 * 1024) && files::same(app, service), "link: one file: what is written by one name is read by the other");
+        check(makeFile(dir + L"\\taken.apk", 5000, 22) && !files::link(app, dir + L"\\taken.apk") && GetLastError() == ERROR_ALREADY_EXISTS &&
+                  files::size(dir + L"\\taken.apk") == 5000,
+              "link: a file already of that name is left as it is");
+        check(!files::link(dir + L"\\none.bin", dir + L"\\none.second") && !files::exists(dir + L"\\none.second") &&
+                  !files::link(app, L"second.apk") && GetLastError() == ERROR_BAD_PATHNAME,
+              "link: no second name of what is not there, nor one that is not a whole path");
+        check(count(writtenLog(), "files: Windows makes no second name") == 0, "link: none of that is said of Windows");
+
+        // The app's folder goes when a later APK of it is installed, the services' when no record names it: neither takes the
+        // other's file along.
+        files::remove(app);
+        check(!files::exists(app) && files::size(service) == 200 * 1024 + 11 && files::identity(service) == file, "link: the first name removed, the file is there by the second");
+        check(files::link(service, app) && files::identity(app) == file, "link: and gets it again");
+
+        check(makeFile(own + L"\\app.apk.splits\\split_config.xhdpi.apk", 40 * 1024 + 1, 23) && makeFile(own + L"\\app.apk.splits\\split_config.ru.apk", 3000, 24),
+              "an app's two splits made");
+        const std::wstring splits = own + L"\\app.apk.splits", beside = services + L"\\GmsCore.apk.splits";
+        files::makeDirectories(beside);
+        files::write(beside + L"\\split_config.ru.apk.part", "torn");
+        int copied = -1;
+        check(files::copyFilesWhole(splits, beside, L".apk", copied, true) && copied == 2 &&
+                  files::identity(splits + L"\\split_config.xhdpi.apk") == files::identity(beside + L"\\split_config.xhdpi.apk") &&
+                  files::identity(splits + L"\\split_config.ru.apk") == files::identity(beside + L"\\split_config.ru.apk") && files::list(beside, L"*").size() == 2,
+              "copyFilesWhole with links: second names of the splits, over a .part left there too");
+        check(files::copyFilesWhole(splits, beside, L".apk", copied, true) && copied == 0, "copyFilesWhole with links: again, those there kept");
+
+        // Where Windows makes none, the bytes are copied, and it is said once.
+        files::testing::refuseLinks(ERROR_INVALID_FUNCTION);
+        const std::wstring copies = services + L"\\copies";
+        check(!files::link(app, services + L"\\refused.apk") && GetLastError() == ERROR_INVALID_FUNCTION && !files::exists(services + L"\\refused.apk"),
+              "link: refused by a file system that has none, with its error, and nothing made");
+        check(files::copyFilesWhole(splits, copies, L".apk", copied, true) && copied == 2 && files::same(splits + L"\\split_config.xhdpi.apk", copies + L"\\split_config.xhdpi.apk") &&
+                  files::identity(splits + L"\\split_config.xhdpi.apk") != files::identity(copies + L"\\split_config.xhdpi.apk") && files::list(copies, L"*").size() == 2,
+              "copyFilesWhole with links refused: copies, whole");
+        files::testing::refuseLinks(0);
+        check(count(writtenLog(), "files: Windows makes no second name (hard link) of") == 1, "link: that Windows makes none is said once");
     }
 
     // A memory card's file system, as CopyFile2 is refused there for what it copies besides the bytes (ERROR_NOT_SUPPORTED,
@@ -968,41 +1115,195 @@ void testSharedApks(const std::wstring& root) {
     }
 }
 
-using Kind = bundledApks::Task::Kind;
+/// What can be taken away to make room, and what never is (shell/FreeSpace.h), on a shared folder and a LocalState made here.
+void testFreeSpace(const std::wstring& root) {
+    printf("what can be taken away to make room\n");
+    using namespace shared;
+    namespace fs = freeSpace;
+    const std::wstring disk = root + L"\\free-shared", local = root + L"\\free-local", apks = disk + L"\\apks";
+    files::removeTree(disk);
+    files::removeTree(local);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const uint64_t now = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const auto identityOf = [](const std::string& package) { return "MeglerApp." + package + ".0123456789abcdef"; };
+    const std::string here = "com.example.here", gone = "com.example.gone", waits = "com.example.waits", kept = "com.example.library";
+    const auto fullOf = [&](const std::string& package) { return full(widen(identityOf(package)), "0.1.0.960"); };
+    const auto put = [](const std::wstring& path, uint64_t n) {
+        return files::makeDirectories(path.substr(0, path.find_last_of(L'\\'))) && makeFile(path, n, 5);
+    };
+    const auto apkOf = [&](const std::string& package, const std::wstring& token) { return apks + L"\\" + widen(identityOf(package)) + L"\\" + token; };
+
+    // An app installed, with the folder its package reads and an older one; one that is gone; one whose package waits for
+    // Windows's installer; one whose folder is being copied now; one that runs in Megler, its APK read by the library.
+    const std::wstring reads = tokenAt(now - 5 * kHour), older = tokenAt(now - 9 * kDay), fresh = tokenAt(now - 5 * kMinute);
+    bool made = put(apkOf(here, reads) + L"\\app.apk", 50000) && put(apkOf(here, older) + L"\\app.apk", 40000) && put(apkOf(gone, older) + L"\\app.apk", 30000) &&
+                put(apkOf(waits, reads) + L"\\app.apk", 20000) && put(apkOf(gone, fresh) + L"\\app.apk", 9000) && put(apkOf(kept, older) + L"\\app.apk", 8000);
+    made = sharedApks::recordMade(apkOf(here, reads), fullOf(here)) && sharedApks::recordMade(apkOf(here, older), full(widen(identityOf(here)), "0.1.0.900")) &&
+           sharedApks::recordMade(apkOf(gone, older), fullOf(gone)) && sharedApks::recordMade(apkOf(waits, reads), fullOf(waits)) && made;
+    const std::wstring appx = local + L"\\packages\\" + widen(identityOf(waits)) + L".appx";
+    made = put(appx, 100) && sharedApks::recordWaiting(appx, L"apks\\" + widen(identityOf(waits)) + L"\\" + reads, fullOf(waits)) && made;
+    for (const std::string& p : {here, gone, waits, kept, std::string("com.google.android.gms")}) {
+        const std::wstring w = widen(p);
+        made = put(disk + L"\\apps\\" + w + L"\\storage.txt", 10) && put(disk + L"\\apps\\" + w + L"\\settings.ini", 20) &&
+               put(disk + L"\\apps\\" + w + L"\\sdcard\\Android\\data\\" + w + L"\\files\\save.dat", 7000) && put(disk + L"\\aot\\" + w + L".result", 30) &&
+               put(disk + L"\\aot\\" + w + L".framework", 16) &&
+               put(disk + L"\\phone-apps\\" + w + L"\\source.txt", 40) && put(disk + L"\\phone-apps\\" + w + L".png", 50) && put(disk + L"\\clear-cache\\" + w, 1) && made;
+    }
+    // What the user has in the shared storage, and a folder that is no app's.
+    const std::wstring photo = disk + L"\\sdcard\\DCIM\\photo.jpg", odd = disk + L"\\apps\\notes\\sdcard\\mine.txt";
+    made = put(photo, 60000) && put(odd, 500) && made;
+    // And what every app's next compile takes: the facts of a framework, what the verifier found of Google Play services.
+    const std::wstring facts = disk + L"\\aot\\framework-3089e8051daf5a7b.facts", verified = disk + L"\\aot\\verified-9f92abf7eccfb5b0-0243cfa845185aa5.vdex";
+    made = put(facts, 1500) && put(verified, 900) && made;
+    for (const std::wstring& folder : {local, disk + L"\\logs\\Megler", disk + L"\\logs\\" + widen(identityOf(here))})
+        made = put(folder + L"\\megler.log", 1000) && put(folder + L"\\megler.prev.log", 2000) && put(folder + L"\\megler.prev2.log", 3000) && made;
+    made = put(local + L"\\hang.prev.txt", 100) && put(local + L"\\fdkmt_hang_1.bin", 400) && put(local + L"\\settings.ini", 50) && put(local + L"\\logs\\megler-logs-1.zip", 700) && made;
+    check(made, "the folders made");
+
+    const fs::Places places{disk, local};
+    fs::Phone phone;
+    phone.listed = true;
+    phone.installed = {{identityOf(here), fullOf(here)}};
+    phone.library = {kept};
+    phone.read = {apkOf(kept, older)};
+    phone.identityOf = identityOf;
+    phone.now = now;
+    const auto thing = [](const std::vector<fs::Thing>& all, fs::Kind kind) {
+        for (const auto& t : all)
+            if (t.kind == kind) return t;
+        return fs::Thing{};
+    };
+    const auto named = [](const fs::Thing& t, const std::wstring& path) { return std::find(t.paths.begin(), t.paths.end(), path) != t.paths.end(); };
+
+    const std::vector<fs::Thing> found = fs::look(places, phone);
+    const fs::Thing logs = thing(found, fs::Kind::logs), left = thing(found, fs::Kind::leftovers), data = thing(found, fs::Kind::leftData);
+    check(found.size() == 3, format("look: three things (%zu)", found.size()));
+    check(logs.paths.size() == 8 && logs.bytes == 15500 && !named(logs, local + L"\\megler.log"),
+          format("the logs of the runs before and what a crash left, in Megler's folder and the packages' copies; not the last run's (%zu, %llu bytes)",
+                 logs.paths.size(), (unsigned long long)logs.bytes));
+    check(named(left, apkOf(here, older)) && named(left, apkOf(gone, older)) && left.apks == 2 && left.paths.size() == 8,
+          format("the APK folders nothing reads and the records of the app that is gone (%zu)", left.paths.size()));
+    check(!named(left, apkOf(here, reads)) && !named(left, apkOf(waits, reads)) && !named(left, apkOf(gone, fresh)) && !named(left, apkOf(kept, older)),
+          "an APK folder is not offered that an installed package, a package that waits, a copy begun within the hour or the library reads");
+    check(data.package == gone && data.bytes == 7020 && data.paths.size() == 2, "what the app that is gone left in the shared storage, by its name");
+    check(fs::chosenAtFirst(fs::Kind::logs) && fs::chosenAtFirst(fs::Kind::leftovers) && !fs::chosenAtFirst(fs::Kind::leftData),
+          "chosen at first: the logs and the leftovers, never an app's data");
+
+    // Without the list, or while something is being installed, only the logs: an app not known to be gone is not gone.
+    fs::Phone unknown = phone;
+    unknown.listed = false;
+    unknown.installed.clear();
+    fs::Phone busy = phone;
+    busy.busy = true;
+    for (const fs::Phone& p : {unknown, busy}) {
+        const auto some = fs::look(places, p);
+        check(some.size() == 1 && some[0].kind == fs::Kind::logs, p.listed ? "while a package is being installed: the logs alone" : "no list of the packages: the logs alone");
+        const fs::Removed none = fs::remove({left, data}, places, p);
+        check(none.files == 0 && none.bytes == 0 && files::exists(apkOf(gone, older) + L"\\app.apk"), "... and nothing chosen before goes then");
+    }
+
+    // The app that was gone is installed while the page is open, its package made with the folder found: all of it stays. A
+    // path not found by look is not removed, whatever was passed.
+    fs::Phone since = phone;
+    since.installed.push_back({identityOf(gone), fullOf(gone)});
+    fs::Thing forged = left;
+    forged.paths.push_back(apkOf(here, reads));
+    forged.paths.push_back(photo);
+    const fs::Removed first = fs::remove({forged, data}, places, since);
+    check(first.files == 1 && first.failed == 0 && !files::exists(apkOf(here, older)) && files::exists(apkOf(gone, older) + L"\\app.apk") &&
+              files::exists(apkOf(here, reads) + L"\\app.apk") && files::exists(photo) &&
+              files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard") && files::exists(disk + L"\\apps\\" + widen(gone) + L"\\storage.txt"),
+          format("installed since the page looked: its APK, records and data stay, the installed app's older APK goes (%u)", first.files));
+
+    // Now for good, one APK open in an app: that folder stays whole.
+    const HANDLE held = CreateFile2((apkOf(gone, older) + L"\\app.apk").c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+    const fs::Removed second = fs::remove({left, logs}, places, phone);
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    check(second.failed == 1 && files::exists(apkOf(gone, older) + L"\\app.apk") && files::exists(apkOf(gone, older) + L"\\made.txt"),
+          "an APK an app has open keeps its folder whole, and the count says one could not go");
+    check(!files::exists(local + L"\\megler.prev.log") && files::exists(local + L"\\megler.log") && files::exists(local + L"\\settings.ini") &&
+              files::exists(local + L"\\logs\\megler-logs-1.zip") && !files::exists(disk + L"\\aot\\" + widen(gone) + L".result") &&
+              !files::exists(disk + L"\\aot\\" + widen(gone) + L".framework") &&
+              !files::exists(disk + L"\\phone-apps\\" + widen(gone)),
+          "the old logs and the records are gone; the last log, the settings and the user's ZIP are there");
+    check(files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard"), "data not chosen stays");
+    check(files::exists(facts) && files::exists(verified), "what every app's next compile takes stays");
+    for (const std::string& p : {here, waits, kept, std::string("com.google.android.gms")})
+        check(files::exists(disk + L"\\apps\\" + widen(p) + L"\\sdcard\\Android\\data") && files::exists(disk + L"\\apps\\" + widen(p) + L"\\storage.txt") &&
+                  files::exists(disk + L"\\aot\\" + widen(p) + L".result") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L".png") && files::exists(disk + L"\\phone-apps\\" + widen(p) + L"\\source.txt"),
+              p + ": everything stays");
+    const fs::Removed third = fs::remove({data}, places, phone);
+    check(third.bytes == 7020 && !files::exists(disk + L"\\apps\\" + widen(gone) + L"\\sdcard") && files::exists(photo) && files::exists(odd),
+          "data chosen goes, with its size said; the user's files and a folder that is no app's stay");
+    const std::vector<fs::Thing> after = fs::look(places, phone);
+    check(after.size() == 1 && after[0].kind == fs::Kind::leftovers && after[0].paths.size() == 1, "a look again: only the folder that was open is left to go");
+
+    check(fs::oldPackage("Megler_0.1.0.953_ARM.appx", "0.1.0.957") && fs::oldPackage("Megler_0.1.0.957_ARM (1).appx", "0.1.0.957") &&
+              fs::oldPackage("Megler_0.1.0.700_RT_ARM.appx", "0.1.0.957") && fs::oldPackage("Megler_0.1.0.956_x64.msix", "0.1.0.957"),
+          "Megler's packages of this version and older ones are installed already");
+    check(!fs::oldPackage("Megler_0.1.0.958_ARM.appx", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.appx.part", "0.1.0.957") &&
+              !fs::oldPackage("holiday.jpg", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.zip", "0.1.0.957") && !fs::oldPackage("Megler_0.1.0.953_ARM.appx", ""),
+          "a newer one, one still coming and any other file are not");
+    files::removeTree(disk);
+    files::removeTree(local);
+}
 
 std::string describe(const std::vector<bundledApks::Task>& tasks) {
     std::string text;
-    for (const auto& t : tasks) {
-        const char* kind = t.kind == Kind::service ? "service" : t.kind == Kind::offer ? "offer" : t.kind == Kind::again ? "again" : "recover";
-        text += (text.empty() ? "" : ", ") + std::string(kind) + " " + (t.id.empty() ? narrow(t.target.substr(t.target.find_last_of(L'\\') + 1)) : t.id);
-    }
+    for (const auto& t : tasks) text += (text.empty() ? "" : ", ") + narrow(t.target.substr(t.target.find_last_of(L'\\') + 1));
     return text.empty() ? "none" : text;
+}
+
+/// What is in `folder`, by name, the files of `but` left out: "a, b".
+std::string listing(const std::wstring& folder, const std::vector<std::wstring>& but = {}) {
+    std::vector<std::wstring> names = files::list(folder, L"*");
+    for (const auto& name : files::listFolders(folder, L"*")) names.push_back(name + L"\\");
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (const auto& name : names)
+        if (std::find(but.begin(), but.end(), name) == but.end()) text += (text.empty() ? "" : ", ") + narrow(name);
+    return text.empty() ? "none" : text;
+}
+
+std::string textOf(const std::wstring& path) {
+    std::string text;
+    files::read(path, text);
+    return text;
+}
+
+/// An APK of the tests' own at `path` (megler_apk_report_splits, above): its first line says whose, the rest is `n` bytes of `seed`.
+bool makeApk(const std::wstring& path, const std::string& package, int version, uint64_t n, uint32_t seed) {
+    if (!makeFile(path, n, seed)) return false;
+    std::string data = textOf(path);
+    const std::string head = "APK " + package + " " + std::to_string(version) + "\n";
+    return data.size() >= head.size() && files::write(path, head + data.substr(head.size()));
 }
 
 void testBundled() {
     printf("bundled apks\n");
     const std::wstring bitgapps = gInstall + L"\\bitgapps", library = gLocal + L"\\apks";
     files::makeDirectories(bitgapps);
+    files::makeDirectories(gInstall + L"\\platform-apps");
     files::makeDirectories(library);
     files::makeDirectories(gShared);
     const struct {
-        const wchar_t* name;
+        const wchar_t* file;
+        const char* package;
         uint64_t size;
-    } apks[] = {{L"GoogleServicesFramework.apk", 200 * 1024 + 3},
-                {L"PrebuiltGmsCore.apk", files::unbufferedFrom + 2 * 1024 * 1024 + 4567},
-                {L"Phonesky.apk", 3 * 1024 * 1024 + 89},
-                {L"MicroGGmsCore.apk", files::unbufferedFrom + 123}};
+    } apks[] = {{L"bitgapps\\GoogleServicesFramework.apk", "com.google.android.gsf", 200 * 1024 + 3},
+                {L"bitgapps\\PrebuiltGmsCore.apk", "com.google.android.gms", files::unbufferedFrom + 2 * 1024 * 1024 + 4567},
+                {L"bitgapps\\Phonesky.apk", "com.android.vending", 3 * 1024 * 1024 + 89},
+                {L"bitgapps\\MicroGGmsCore.apk", "com.google.android.gms", files::unbufferedFrom + 123},
+                {L"platform-apps\\AndroidSettings.apk", "com.android.settings", 700 * 1024 + 11}};
     bool made = true;
     uint32_t seed = 10;
-    for (const auto& apk : apks) made = makeFile(bitgapps + L"\\" + apk.name, apk.size, seed++) && made;
-    check(made, "the package's four Google APKs made");
-    const auto never = [](const std::string&) { return false; };
+    for (const auto& apk : apks) made = makeApk(gInstall + L"\\" + apk.file, apk.package, 1, apk.size, seed++) && made;
+    check(made, "the package's four Google APKs and Android's Settings made");
 
-    // A first start: everything to copy, Google Services Framework first and microG's last.
-    std::vector<bundledApks::Task> tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "service GoogleServicesFramework.apk, offer bitgapps-PrebuiltGmsCore.apk, offer bitgapps-Phonesky.apk, service GmsCore.apk",
-          "plan at a first start: " + describe(tasks));
-    check(!files::exists(library + L"\\bitgapps.added"), "plan at a first start: the offers' stamp is not written before they are made");
+    // A first start: the services' two to copy, Google Services Framework first and microG's last; nothing of the library's.
+    std::vector<bundledApks::Task> tasks = bundledApks::plan(gShared);
+    check(describe(tasks) == "GoogleServicesFramework.apk, GmsCore.apk", "plan at a first start: " + describe(tasks));
 
     // Made on their own thread, each said before it begins and after it ends.
     std::vector<std::pair<std::string, bool>> done;
@@ -1012,15 +1313,11 @@ void testBundled() {
         done.emplace_back(task.what, copied);
     });
     check(bundledApks::copying(), "start: the copies are being made when it returns");
-    bool sawProgress = false;
-    for (int i = 0; i < 1200 && bundledApks::copying(); i++) {
-        sawProgress = sawProgress || bundledApks::progress().active;
-        Sleep(50);
-    }
+    for (int i = 0; i < 1200 && bundledApks::copying(); i++) Sleep(50);
     check(!bundledApks::copying(), "start: the copies are made within a minute");
     {
         std::lock_guard<std::mutex> lock(doneMutex);
-        bool all = done.size() == 4;
+        bool all = done.size() == 2;
         for (const auto& d : done) all = all && d.second;
         check(all && done.front().first == "Google Services Framework" && done.back().first == "microG's Google Play services",
               format("start: each copy told, in order, made (%u told)", unsigned(done.size())));
@@ -1030,11 +1327,11 @@ void testBundled() {
     check(alike, "start: each copy is its source byte for byte, and no .part is left");
     check(!bundledApks::progress().active, "start: no copy is in progress once they are made");
     const std::string log = writtenLog();
-    const size_t before = log.find("bundled apks: copying Google Play services, package\\bitgapps\\PrebuiltGmsCore.apk"),
-                 after = log.find("bundled apks: Google Play services copied to LocalState\\apks\\bitgapps-PrebuiltGmsCore.apk in ");
+    const size_t before = log.find("bundled apks: copying microG's Google Play services, package\\bitgapps\\MicroGGmsCore.apk"),
+                 after = log.find("bundled apks: microG's Google Play services copied to shared\\services\\microg\\GmsCore.apk in ");
     check(before != std::string::npos && after != std::string::npos && before < after,
           "the log says a copy before it begins and after it ends, with its times");
-    check(log.find("bundled apks: 4 of 4 copies made in ") != std::string::npos, "the log says all four were made");
+    check(log.find("bundled apks: 2 of 2 copies made in ") != std::string::npos, "the log says both were made");
     // Then the once-a-build check, which leaves out the copies just made.
     bool checked = false;
     for (int i = 0; i < 600 && !checked; i++) {
@@ -1043,42 +1340,575 @@ void testBundled() {
         if (!checked) Sleep(50);
     }
     check(checked, "the once-a-build check ran after the copies, and wrote its stamp");
-    check(writtenLog().find("(4 made at this start, and compared then, left out)") != std::string::npos, "the check left out the four copies just made");
+    check(writtenLog().find("(2 made at this start, and compared then, left out)") != std::string::npos, "the check left out the two copies just made");
 
-    // All there, the stamp not: nothing to copy, and the stamp written.
-    tasks = bundledApks::plan(library, gShared, never);
-    check(tasks.empty() && files::exists(library + L"\\bitgapps.added"), "plan with every copy there: " + describe(tasks) + ", and the offers' stamp written");
-    tasks = bundledApks::plan(library, gShared, never);
-    check(tasks.empty(), "plan again: " + describe(tasks));
-
-    // A library's copy that is not the package's (its end differs), and microG's of another size.
-    spoil(library + L"\\bitgapps-Phonesky.apk", files::size(library + L"\\bitgapps-Phonesky.apk") - 10);
+    tasks = bundledApks::plan(gShared);
+    check(tasks.empty(), "plan with both there: " + describe(tasks));
     files::append(gShared + L"\\services\\microg\\GmsCore.apk", "x");
-    tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, service GmsCore.apk", "plan with a copy not the package's and microG's of another size: " + describe(tasks));
+    tasks = bundledApks::plan(gShared);
+    check(describe(tasks) == "GmsCore.apk", "plan with microG's of another size: " + describe(tasks));
+    // (Windows gives a Megler on a memory card no shared folder: no service copied anywhere.)
+    tasks = bundledApks::plan(std::wstring());
+    check(tasks.empty(), "plan with no shared folder: " + describe(tasks));
 
-    // An app installed from the library's copy whose package is gone, and one whose package is there.
-    files::remove(library + L"\\bitgapps-PrebuiltGmsCore.apk");
-    files::write(library + L"\\bitgapps-PrebuiltGmsCore.apk.installed", "MeglerApp.com.google.android.gms_1.0.0.0_arm__x\r\n");
-    tasks = bundledApks::plan(library, gShared, [](const std::string& marker) { return marker.find("MeglerApp.com.google.android.gms") == 0; });
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, recover bitgapps-PrebuiltGmsCore.apk, service GmsCore.apk",
-          "plan with an installed app's package gone: " + describe(tasks));
-    tasks = bundledApks::plan(library, gShared, never);
-    check(describe(tasks) == "again bitgapps-Phonesky.apk, service GmsCore.apk", "plan with that package there: " + describe(tasks));
+    // The library's entries of the package's APKs, listed where the package has them. A first start's: Google Play services and
+    // Google Play Store.
+    const auto never = [](const std::string&) { return false; };
+    const std::wstring gms = library + L"\\bitgapps-PrebuiltGmsCore.apk", store = library + L"\\bitgapps-Phonesky.apk",
+                       settings = library + L"\\platform-AndroidSettings.apk";
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-Phonesky.apk.at, bitgapps-PrebuiltGmsCore.apk.at, bitgapps.added", "a first start: both listed, nothing copied: " + listing(library));
+    check(textOf(gms + L".at") == "package=bitgapps\\PrebuiltGmsCore.apk\r\n" && textOf(store + L".at") == "package=bitgapps\\Phonesky.apk\r\n",
+          "each says where in Megler's package its APK is, by a path that the next version's package has too");
+    check(count(writtenLog(), "library: offered locally bundled BiTGApps APKs: bitgapps-PrebuiltGmsCore.apk, bitgapps-Phonesky.apk") == 1, "the log says so");
+    // Removed by the user: not put back at the next start.
+    files::remove(store + L".at");
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-PrebuiltGmsCore.apk.at, bitgapps.added", "one the user removed is not listed again: " + listing(library));
 
-    // No shared folder (Windows gives a Megler on a memory card none): the library's offers alone, no service copied anywhere.
+    // An earlier Megler's library: its own copies, whole (Google Play services', Android's Settings') and not (Google Play
+    // Store's: another build's, or one that never finished), each with its report and icon.
+    files::remove(gms + L".at");
+    bool copied = files::copy(bitgapps + L"\\PrebuiltGmsCore.apk", gms) && files::copy(gInstall + L"\\platform-apps\\AndroidSettings.apk", settings) &&
+                  files::copy(bitgapps + L"\\Phonesky.apk", store) && spoil(store, files::size(store) - 10);
+    for (const auto& apk : {gms, store, settings}) copied = copied && files::write(apk + L".json", "{}") && files::write(apk + L".icon", "x");
+    check(copied, "an earlier Megler's library made: a copy of each");
+    bundledApks::settleLibrary(library, never);
+    check(listing(library) == "bitgapps-Phonesky.apk.at, bitgapps-PrebuiltGmsCore.apk.at, bitgapps-PrebuiltGmsCore.apk.icon, bitgapps-PrebuiltGmsCore.apk.json, "
+                              "bitgapps.added, platform-AndroidSettings.apk.at, platform-AndroidSettings.apk.icon, platform-AndroidSettings.apk.json",
+          "its copies are let go of for the package's APKs, the report and icon kept of those that are the package's: " + listing(library));
+    check(textOf(settings + L".at") == "package=platform-apps\\AndroidSettings.apk\r\n", "Android's Settings are where the package has them");
+    check(writtenLog().find("library: bitgapps-PrebuiltGmsCore.apk is read in Megler's package from now on: Megler's copy, ") != std::string::npos &&
+              writtenLog().find(", another build's or one that never finished, removed") != std::string::npos,
+          "the log says what went");
+
+    // An app installed from one, its package there; and gone.
+    files::remove(gms + L".at");
+    files::write(gms + L".installed", "MeglerApp.com.google.android.gms_1.0.0.0_arm__x\r\n");
+    bundledApks::settleLibrary(library, never);
+    check(files::exists(gms + L".installed") && !files::exists(gms + L".at"), "an installed one stays its package's");
+    bundledApks::settleLibrary(library, [](const std::string& marker) { return marker.find("MeglerApp.com.google.android.gms") == 0; });
+    check(!files::exists(gms + L".installed") && files::exists(gms + L".at") && !files::exists(gms + L".json"),
+          "one whose package Windows took away is the package's again");
+    check(writtenLog().find("library: recovered bitgapps-PrebuiltGmsCore.apk from this Megler's package") != std::string::npos, "the log says so");
+
+    // Refused: an entry that is none of the package's, and a library that cannot be written; nothing is lost then.
+    check(!bundledApks::listPackaged(library, "Game.apk") && bundledApks::packagedFile("Game.apk").empty(), "no other APK is the package's");
+    check(!bundledApks::listPackaged(gLocal + L"\\no-such-folder", "bitgapps-Phonesky.apk"), "listPackaged: a marker that cannot be written is said");
+    check(writtenLog().find("library: bitgapps-Phonesky.apk could not be listed from Megler's package (error ") != std::string::npos, "the log says why not");
+    // A package that brings none (a build without --bitgapps): nothing offered, nothing touched.
     {
-        const std::wstring lone = gLocal + L"\\apks-no-shared";
+        const std::wstring install = gInstall, lone = gLocal + L"\\apks-none";
+        gInstall = install + L"\\nothing-in-it";
         files::makeDirectories(lone);
-        tasks = bundledApks::plan(lone, std::wstring(), never);
-        check(describe(tasks) == "offer bitgapps-PrebuiltGmsCore.apk, offer bitgapps-Phonesky.apk", "plan with no shared folder: " + describe(tasks));
+        files::write(lone + L"\\bitgapps-Phonesky.apk", "an earlier build's");
+        bundledApks::settleLibrary(lone, never);
+        check(listing(lone) == "bitgapps-Phonesky.apk" && bundledApks::plan(gShared).empty(), "a package that brings none: nothing offered, a copy left: " + listing(lone));
+        gInstall = install;
     }
+    // The package's APK is its own original (what an app's folder of the shared folder is copied from: AppPackage.cpp).
+    check(bundledApks::originalOf(bitgapps + L"\\Phonesky.apk") == bitgapps + L"\\Phonesky.apk" &&
+              bundledApks::originalOf(gInstall + L"\\platform-apps\\AndroidSettings.apk").empty() && bundledApks::originalOf(library + L"\\none.apk").empty(),
+          "originalOf: the package's own Google APK, and no other's");
 
     // A copy of what is not there: refused, said, and nothing left.
     check(!bundledApks::copy(bitgapps + L"\\None.apk", library + L"\\bitgapps-None.apk", "an APK the tests have not") &&
               !files::exists(library + L"\\bitgapps-None.apk") && !files::exists(library + L"\\bitgapps-None.apk.part"),
           "copy: an APK that is not there is not copied, and nothing is left");
     check(writtenLog().find("bundled apks: an APK the tests have not could not be copied to") != std::string::npos, "copy: the log says why not");
+}
+
+/// The library's entry `id` once it is read; none after half a minute.
+std::optional<ApkEntry> readEntry(const std::string& id) {
+    std::optional<ApkEntry> entry;
+    for (int i = 0; i < 600; i++) {
+        entry = Library::instance().find(id);
+        if (!entry || !entry->analysing) break;
+        Sleep(50);
+    }
+    return entry;
+}
+
+/// Every entry read, and the stamp written that the reports are this build's (which the reading's thread does last).
+void readAll() {
+    for (const ApkEntry& e : Library::instance().entries()) readEntry(e.id);
+    for (int i = 0; i < 600 && !files::exists(Library::instance().directory() + L"\\reports.version"); i++) Sleep(50);
+}
+
+/// An app's folder of the shared folder as its package's making leaves it (AppPackage.cpp, keepInShared): the APK `from`, its
+/// splits, its report and icon.
+void keepAs(const std::wstring& folder, const ApkEntry& from) {
+    files::makeDirectories(folder);
+    files::copy(from.path, folder + L"\\app.apk");
+    if (!from.splitsDir.empty()) {
+        files::makeDirectories(folder + L"\\app.apk.splits");
+        for (const auto& name : files::list(from.splitsDir, L"*")) files::copy(from.splitsDir + L"\\" + name, folder + L"\\app.apk.splits\\" + name);
+    }
+    const std::wstring own = Library::instance().directory() + L"\\" + widen(from.id);
+    files::copy(own + L".json", folder + L"\\app.apk.json");
+    files::copy(own + L".icon", folder + L"\\app.apk.icon");
+}
+
+void testLibrary() {
+    printf("the library\n");
+    Library& library = Library::instance();
+    const std::wstring apks = gLocal + L"\\apks", bitgapps = gInstall + L"\\bitgapps";
+    const std::string gmsId = "bitgapps-PrebuiltGmsCore.apk", storeId = "bitgapps-Phonesky.apk", settingsId = "platform-AndroidSettings.apk";
+    files::removeTree(apks);
+
+    // A first start: Megler's package's Google Play services and Google Play Store, read where they are.
+    library.load();
+    readAll();
+    std::optional<ApkEntry> gms = readEntry(gmsId), store = readEntry(storeId);
+    check(library.entries().size() == 2 && gms && store, format("load at a first start: %u entries", unsigned(library.entries().size())));
+    if (!gms || !store) return;
+    check(gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->at == "package=bitgapps\\PrebuiltGmsCore.apk" && gms->installedPackage.empty() &&
+              gms->size == files::size(gms->path) && gms->analysed && gms->report.package == "com.google.android.gms" && gms->report.ready(),
+          "an entry of Megler's package's APK: where it is, its size, its report: " + narrow(gms->path));
+    check(gms->iconPath == apks + L"\\" + widen(gmsId) + L".icon" && textOf(gms->iconPath) == "com.google.android.gms", "its icon is cached in the library");
+    check(listing(apks) == "bitgapps-Phonesky.apk.at, bitgapps-Phonesky.apk.icon, bitgapps-Phonesky.apk.json, bitgapps-PrebuiltGmsCore.apk.at, "
+                           "bitgapps-PrebuiltGmsCore.apk.icon, bitgapps-PrebuiltGmsCore.apk.json, bitgapps.added, reports.version",
+          "and no APK is: " + listing(apks));
+    // The next start: listed from the cache, nothing read again.
+    int read = gReportsMade;
+    library.load();
+    check(library.entries().size() == 2 && library.find(gmsId)->analysed && !library.find(gmsId)->analysing && gReportsMade == read,
+          "the next start: listed from the cache, nothing read");
+
+    // Installed as an app of its own: its APK in the shared folder is the entry's.
+    const std::wstring gmsFolder = L"apks\\MeglerApp.gms\\01", gameFolder = L"apks\\MeglerApp.game\\01";
+    keepAs(gShared + L"\\" + gmsFolder, *gms);
+    library.adopt(gmsId, "MeglerApp.gms_1.0_arm__x", gmsFolder);
+    gms = library.find(gmsId);
+    check(gms && gms->installedPackage == "MeglerApp.gms_1.0_arm__x" && gms->at.empty() && gms->path == gShared + L"\\" + gmsFolder + L"\\app.apk" &&
+              !files::exists(apks + L"\\" + widen(gmsId) + L".at"),
+          "adopt: the installed package's APK is the entry's, and Megler's package's no more");
+    library.load();
+    gms = library.find(gmsId);
+    check(gms && gms->installedPackage == "MeglerApp.gms_1.0_arm__x" && gms->analysed, "and so at the next start");
+    // Uninstalled: Megler's package's APK again, which it is a copy of. Nothing is copied, nor read again.
+    read = gReportsMade;
+    std::string error = library.restore(gmsId);
+    gms = library.find(gmsId);
+    check(error.empty() && gms && gms->installedPackage.empty() && gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->analysed && !gms->analysing &&
+              gReportsMade == read && !files::exists(apks + L"\\" + widen(gmsId)) && !files::exists(apks + L"\\" + widen(gmsId) + L".installed"),
+          "restore: Megler's package's APK is read again, nothing copied" + (error.empty() ? "" : ": " + error));
+    // Installed from an earlier Megler's, whose APK was another: what this one brings is listed, and read.
+    library.adopt(gmsId, "MeglerApp.gms_1.0_arm__x", gmsFolder);
+    makeApk(gShared + L"\\" + gmsFolder + L"\\app.apk", "com.google.android.gms", 0, 5000, 77);
+    error = library.restore(gmsId);
+    gms = readEntry(gmsId);
+    check(error.empty() && gms && gms->path == bitgapps + L"\\PrebuiltGmsCore.apk" && gms->report.versionCode == 1 && gReportsMade == read + 1,
+          "restore of an earlier Megler's: this one's is listed, and read");
+
+    // Removed by the user: Megler's package keeps its APK, and the entry is put back when Google Play is wanted.
+    library.remove(storeId);
+    check(!library.find(storeId) && files::exists(bitgapps + L"\\Phonesky.apk") && !files::exists(apks + L"\\" + widen(storeId) + L".at"),
+          "remove: the entry goes, Megler's package's APK stays");
+    library.load();
+    check(!library.find(storeId), "and does not come back by itself");
+    check(library.addFromPackage(storeId) && readEntry(storeId)->report.package == "com.android.vending" && library.addFromPackage(settingsId) &&
+              readEntry(settingsId)->path == gInstall + L"\\platform-apps\\AndroidSettings.apk" && !library.addFromPackage("Game.apk"),
+          "addFromPackage: listed and read; what the package has not is refused");
+
+    // An app of the user's, in several APKs: its copy, installed, and its copy goes.
+    makeApk(apks + L"\\Game.apk", "org.example.game", 7, 300 * 1024, 5);
+    files::makeDirectories(apks + L"\\Game.apk.splits");
+    makeFile(apks + L"\\Game.apk.splits\\split_config.xhdpi.apk", 4000, 6);
+    library.added("Game.apk");
+    std::optional<ApkEntry> game = readEntry("Game.apk");
+    check(game && game->path == apks + L"\\Game.apk" && game->splitsDir == apks + L"\\Game.apk.splits" && game->size == 300 * 1024 + 4000 &&
+              game->report.package == "org.example.game",
+          "added: Megler's copy of an app in two APKs");
+    if (!game) return;
+    keepAs(gShared + L"\\" + gameFolder, *game);
+    library.adopt("Game.apk", "MeglerApp.game_1.0_arm__x", gameFolder);
+    check(!files::exists(apks + L"\\Game.apk") && !files::exists(apks + L"\\Game.apk.splits"), "adopt: Megler's copy goes, with its splits");
+    // Uninstalled: the entry reads the same APK in the shared folder, for the app's next package.
+    read = gReportsMade;
+    error = library.restore("Game.apk");
+    game = library.find("Game.apk");
+    const std::wstring inShared = gShared + L"\\" + gameFolder + L"\\app.apk";
+    check(error.empty() && game && game->installedPackage.empty() && game->at == "shared=" + narrow(gameFolder) && game->path == inShared &&
+              game->splitsDir == inShared + L".splits" && game->analysed && gReportsMade == read && !files::exists(apks + L"\\Game.apk") &&
+              textOf(apks + L"\\Game.apk.at") == "shared=" + narrow(gameFolder) + "\r\n" && !files::exists(apks + L"\\Game.apk.installed"),
+          "restore: the entry reads the same APK in the shared folder, nothing copied" + (error.empty() ? "" : ": " + error));
+    library.load();
+    game = library.find("Game.apk");
+    check(game && game->path == inShared && game->analysed && !game->iconPath.empty(), "and so at the next start");
+    // Installed again from there, and an uninstall that failed: the package's again.
+    library.adopt("Game.apk", "MeglerApp.game_1.1_arm__x", gameFolder);
+    game = library.find("Game.apk");
+    check(game && game->installedPackage == "MeglerApp.game_1.1_arm__x" && game->at.empty() && !files::exists(apks + L"\\Game.apk.at"), "adopt again, of the same folder");
+    library.restore("Game.apk");
+    // No shared folder this time (Windows gives none): the entry waits for it.
+    {
+        const std::wstring shared = gShared;
+        gShared.clear();
+        library.load();
+        game = library.find("Game.apk");
+        check(game && game->path.empty() && files::exists(apks + L"\\Game.apk.at"), "with no shared folder, the entry stays, its APK nowhere for now");
+        gShared = shared;
+        library.load();
+    }
+    // Another APK of that name picked: Megler's copy is the entry's, and the shared folder's not.
+    makeApk(apks + L"\\Game.apk", "org.example.game", 8, 100 * 1024, 8);
+    library.added("Game.apk");
+    game = readEntry("Game.apk");
+    check(game && game->path == apks + L"\\Game.apk" && game->at.empty() && game->report.versionCode == 8 && !files::exists(apks + L"\\Game.apk.at") && files::exists(inShared),
+          "added over it: Megler's copy is the entry's, the shared folder's APK left to its sweep");
+    library.remove("Game.apk");
+    check(!library.find("Game.apk") && listing(apks).find("Game") == std::string::npos, "remove: a copy goes with all of its own");
+    // Uninstalled, then its folder gone from the shared folder: so is the entry, at the next start.
+    files::write(apks + L"\\Game.apk.at", "shared=" + narrow(gameFolder) + "\r\n");
+    library.load();
+    check(readEntry("Game.apk")->report.versionCode == 7, "an entry of the shared folder's without a report: read");
+    library.remove("Game.apk");
+    check(!library.find("Game.apk") && files::exists(inShared) && listing(apks).find("Game") == std::string::npos,
+          "remove: an entry of the shared folder's leaves the APK there to its sweep");
+    files::write(apks + L"\\Game.apk.at", "shared=" + narrow(gameFolder) + "\r\n");
+    files::write(apks + L"\\Game.apk.json", "{}");
+    files::removeTree(gShared + L"\\" + gameFolder);
+    library.load();
+    check(!library.find("Game.apk") && listing(apks).find("Game") == std::string::npos &&
+              writtenLog().find("library: Game.apk is gone: no APK where it was (shared=" + narrow(gameFolder) + ")") != std::string::npos,
+          "load: an entry whose APK is nowhere goes, with its report, and the log says so");
+
+    // A package made before 645, its APK in it: copied back before the package goes, as it goes with it.
+    const std::string old = "MeglerApp.old_1.0_arm__x";
+    files::makeDirectories(gInstall + L"\\installed\\" + widen(old) + L"\\app");
+    makeApk(gInstall + L"\\installed\\" + widen(old) + L"\\app\\app.apk", "org.example.old", 3, 60 * 1024, 9);
+    files::write(apks + L"\\Old.apk.installed", old);
+    library.load();
+    std::optional<ApkEntry> oldEntry = readEntry("Old.apk");
+    check(oldEntry && oldEntry->installedPackage == old && oldEntry->report.versionCode == 3, "an app whose APK is in its package");
+    error = library.restore("Old.apk");
+    oldEntry = library.find("Old.apk");
+    check(error.empty() && oldEntry && oldEntry->installedPackage.empty() && oldEntry->path == apks + L"\\Old.apk" && oldEntry->analysed &&
+              files::same(apks + L"\\Old.apk", gInstall + L"\\installed\\" + widen(old) + L"\\app\\app.apk"),
+          "restore: copied back into the library" + (error.empty() ? "" : ": " + error));
+    readAll();
+}
+
+/// What comes in, written once: into received\<token> of the shared folder, which the library's entry reads and which becomes a
+/// folder of its app's by its name (shell/SharedApks.h: receive, keep; library/Library.h: addFromShared, moved).
+void testReceived() {
+    printf("what comes in, written once\n");
+    Library& library = Library::instance();
+    const std::wstring apks = gLocal + L"\\apks", all = gShared + L"\\received";
+    FILETIME time;
+    GetSystemTimeAsFileTime(&time);
+    const uint64_t now = (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime, hour = 36000000000ull;
+    const auto fill = [&](const std::wstring& folder, const std::string& package, int version, uint32_t seed) {
+        files::makeDirectories(gShared + L"\\" + folder + L"\\app.apk.splits");
+        makeApk(gShared + L"\\" + folder + L"\\app.apk", package, version, 200 * 1024, seed);
+        makeFile(gShared + L"\\" + folder + L"\\app.apk.splits\\split_config.en.apk", 3000, seed + 1);
+    };
+
+    const std::wstring a = sharedApks::receive(gShared), b = sharedApks::receive(gShared);
+    const uint64_t begun = sharedApks::begunAt(a.substr(std::min<size_t>(a.size(), 9)));
+    check(a.compare(0, 9, L"received\\") == 0 && b.compare(0, 9, L"received\\") == 0 && a != b && files::exists(gShared + L"\\" + a) &&
+              files::exists(gShared + L"\\" + b) && begun >= now && begun - now < hour,
+          "receive: a folder of its own each time, its name the time it was begun at: " + narrow(a) + ", " + narrow(b));
+    check(sharedApks::receive(L"").empty() && sharedApks::newFolder(L"", L"x").empty(), "with no shared folder: none");
+    check(sharedApks::receivedFolder(gShared, gShared + L"\\" + a + L"\\app.apk") == a &&
+              sharedApks::receivedFolder(gShared, gShared + L"\\Received\\t\\app.apk.splits\\x.apk") == L"Received\\t" &&
+              sharedApks::receivedFolder(gShared, gShared + L"\\apks\\i\\t\\app.apk").empty() && sharedApks::receivedFolder(gShared, all).empty() &&
+              sharedApks::receivedFolder(gShared, all + L"\\").empty() && sharedApks::receivedFolder(gShared, all + L"\\loose.apk").empty() &&
+              sharedApks::receivedFolder(gShared, all + L"\\\\app.apk").empty() && sharedApks::receivedFolder(L"", L"\\received\\t\\app.apk").empty() &&
+              sharedApks::receivedFolder(gShared, L"").empty(),
+          "receivedFolder: the folder a file of received\\ is in, and no other's");
+
+    // A bundle unpacked there: the library's entry reads it where it is.
+    const std::wstring place = gShared + L"\\" + a;
+    fill(a, "org.example.bundle", 3, 21);
+    int read = gReportsMade;
+    check(library.addFromShared("Bundle.apk", a), "addFromShared: written down");
+    std::optional<ApkEntry> bundle = readEntry("Bundle.apk");
+    check(bundle && bundle->path == place + L"\\app.apk" && bundle->splitsDir == place + L"\\app.apk.splits" && bundle->size == 200 * 1024 + 3000 &&
+              bundle->report.package == "org.example.bundle" && bundle->at == "shared=" + narrow(a) && bundle->ownCopy() && gReportsMade == read + 1 &&
+              !files::exists(apks + L"\\Bundle.apk"),
+          "a bundle unpacked into the shared folder is read there, and is the entry's own");
+    // The next start: listed from the cache. What nothing names is another Megler's while it is young, and goes after an hour.
+    const std::wstring old = L"received\\" + shared::tokenAt(now - 2 * hour), odd = L"received\\odd";
+    fill(old, "org.example.left", 1, 23);
+    fill(odd, "org.example.left", 1, 25);
+    readAll();
+    read = gReportsMade;
+    library.load();
+    bundle = library.find("Bundle.apk");
+    check(bundle && bundle->path == place + L"\\app.apk" && bundle->analysed && gReportsMade == read && files::exists(place + L"\\app.apk") &&
+              files::exists(gShared + L"\\" + b) && !files::exists(gShared + L"\\" + old) && !files::exists(gShared + L"\\" + odd) &&
+              writtenLog().find("app package: " + narrow(old) + " removed (203 KB): no entry of the library reads it") != std::string::npos,
+          "load: an entry's folder stays, and one begun within the hour; what an install that never finished left goes: " + listing(all));
+    // One the library names stays however old it is.
+    fill(old, "org.example.old", 1, 27);
+    library.addFromShared("Old.apk", old);
+    readEntry("Old.apk");
+    readAll();
+    library.load();
+    check(library.find("Old.apk") && files::exists(gShared + L"\\" + old + L"\\app.apk"), "load: an entry's folder stays however old");
+    library.remove("Old.apk");
+    check(!library.find("Old.apk") && !files::exists(gShared + L"\\" + old) && listing(apks).find("Old") == std::string::npos,
+          "remove: what came in and was not installed goes with its entry");
+
+    // Its package is made: the folder is the app's by its name. Not while a file in it is open.
+    const std::wstring identity = L"MeglerApp.org.example.bundle.0123";
+    CREATEFILE2_EXTENDED_PARAMETERS params = {};
+    params.dwSize = sizeof(params);
+    HANDLE held = CreateFile2((place + L"\\app.apk").c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &params);
+    const std::wstring refused = sharedApks::keep(gShared, a, identity);
+    check(held != INVALID_HANDLE_VALUE && refused.empty() && files::exists(place + L"\\app.apk") && writtenLog().find("app package: " + narrow(a) + " could not be made apks\\") != std::string::npos,
+          "keep: refused while the APK is open, and left where it was");
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    read = gReportsMade;
+    const std::wstring kept = sharedApks::keep(gShared, a, identity);
+    check(kept.compare(0, 6 + identity.size(), L"apks\\" + identity + L"\\") == 0 && sharedApks::begunAt(kept.substr(std::min(kept.size(), 6 + identity.size()))) >= now &&
+              files::exists(gShared + L"\\" + kept + L"\\app.apk") && files::exists(gShared + L"\\" + kept + L"\\app.apk.splits\\split_config.en.apk") && !files::exists(place),
+          "keep: a folder of the app's, by its name alone: " + narrow(kept));
+    if (kept.empty()) return;
+    library.moved("Bundle.apk", b, kept);
+    check(library.find("Bundle.apk")->path == place + L"\\app.apk", "moved: an entry that reads another folder is left as it is");
+    library.moved("Bundle.apk", a, kept);
+    bundle = library.find("Bundle.apk");
+    check(bundle && bundle->path == gShared + L"\\" + kept + L"\\app.apk" && bundle->splitsDir == bundle->path + L".splits" && bundle->analysed && !bundle->analysing &&
+              bundle->report.versionCode == 3 && !bundle->ownCopy() && gReportsMade == read && textOf(apks + L"\\Bundle.apk.at") == "shared=" + narrow(kept) + "\r\n",
+          "moved: the entry reads it there, and nothing is read again");
+    // (Megler ended before the package was installed.)
+    library.load();
+    check(library.find("Bundle.apk") && library.find("Bundle.apk")->path == gShared + L"\\" + kept + L"\\app.apk", "and so at the next start");
+    library.adopt("Bundle.apk", "MeglerApp.bundle_1.0_arm__x", kept);
+    bundle = library.find("Bundle.apk");
+    check(bundle && bundle->installedPackage == "MeglerApp.bundle_1.0_arm__x" && bundle->at.empty() && !bundle->ownCopy() && files::exists(bundle->path) &&
+              !files::exists(apks + L"\\Bundle.apk.at"),
+          "installed: the same folder, the package's now");
+
+    // Another of it comes in for the installed app: the entry's from now on, at the next start too.
+    fill(b, "org.example.bundle", 4, 29);
+    library.addFromShared("Bundle.apk", b);
+    bundle = readEntry("Bundle.apk");
+    check(bundle && bundle->installedPackage.empty() && bundle->report.versionCode == 4 && files::exists(gShared + L"\\" + kept + L"\\app.apk"),
+          "another APK of an installed app: the entry's, the installed one left");
+    readAll();
+    library.load();
+    bundle = library.find("Bundle.apk");
+    check(bundle && bundle->path == gShared + L"\\" + b + L"\\app.apk" && bundle->report.versionCode == 4, "and so at the next start");
+    // Its package made from a copy, where the folder could not be renamed: what came in goes once it is installed.
+    const std::wstring copied = L"apks\\" + identity + L"\\02";
+    keepAs(gShared + L"\\" + copied, *bundle);
+    library.adopt("Bundle.apk", "MeglerApp.bundle_1.1_arm__x", copied);
+    check(library.find("Bundle.apk")->path == gShared + L"\\" + copied + L"\\app.apk" && !files::exists(gShared + L"\\" + b), "adopt: what came in goes where the package has a copy of it");
+
+    // The same name again before it is installed: the one before goes; and Megler's own copy over it, as before.
+    const std::wstring c = sharedApks::receive(gShared), d = sharedApks::receive(gShared);
+    fill(c, "org.example.twice", 1, 31);
+    fill(d, "org.example.twice", 2, 33);
+    library.addFromShared("Twice.apk", c);
+    readEntry("Twice.apk");
+    library.addFromShared("Twice.apk", d);
+    std::optional<ApkEntry> twice = readEntry("Twice.apk");
+    check(twice && twice->report.versionCode == 2 && !files::exists(gShared + L"\\" + c) && files::exists(gShared + L"\\" + d), "the same name again: what came in before goes");
+    makeApk(apks + L"\\Twice.apk", "org.example.twice", 5, 9000, 35);
+    library.added("Twice.apk");
+    twice = readEntry("Twice.apk");
+    check(twice && twice->report.versionCode == 5 && twice->ownCopy() && !files::exists(gShared + L"\\" + d) && !files::exists(apks + L"\\Twice.apk.at"), "Megler's own copy over it: likewise");
+    library.remove("Twice.apk");
+
+    // A file the user picked, by the broker's handle, written there and nowhere else.
+    std::thread([&] {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        const std::wstring picked = gLocal + L"\\Picked.apk", folder = sharedApks::receive(gShared), to = gShared + L"\\" + folder + L"\\app.apk";
+        makeApk(picked, "org.example.picked", 6, 1500 * 1024, 37);
+        uint64_t told = 0;
+        try {
+            const PickedFile file(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(picked).get(), apks + L"\\Picked.apk.picked");
+            check(file.ok() && gByHandle == 1 && file.size() == 1500 * 1024 && file.name() == "Picked.apk", "a picked file is read by its handle");
+            const std::string error = file.copyTo(to, [&](uint64_t n) { told = n; });
+            check(error.empty() && files::same(picked, to) && told == 1500 * 1024 && listing(gShared + L"\\" + folder) == "app.apk",
+                  "copyTo: the whole of it, once" + (error.empty() ? "" : ": " + error));
+        } catch (const winrt::hresult_error& e) {
+            check(false, "a picked file: " + narrow(e.message()));
+        }
+        check(gByHandle == 0, "and the core is told when it goes");
+        library.addFromShared("Picked.apk", folder);
+    }).join();
+    check(readEntry("Picked.apk") && readEntry("Picked.apk")->report.versionCode == 6, "and the library has it");
+    library.remove("Picked.apk");
+
+    // What a PC put in Pictures\Megler\apks (Library::take): an APK copied, a bundle of APKs unpacked, each then gone from where it
+    // was; a bundle that cannot be unpacked stays there with nothing of it in the shared folder, and what is neither is not touched.
+    std::thread([&] {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        const std::wstring usb = gLocal + L"\\usb";
+        files::makeDirectories(usb);
+        BundleFor what;
+        what.density = 480;
+        what.languages = "en,ru";
+        makeApk(usb + L"\\Plain.apk", "org.example.plain", 7, 300 * 1024, 39);
+        files::write(usb + L"\\Whats App (1).apks", "BUNDLE org.example.whats 8\n");
+        files::write(usb + L"\\Fb.XAPK", "BUNDLE org.example.fb 9\n");
+        files::write(usb + L"\\Half.apkm", "PK half of one");
+        files::write(usb + L"\\None.apks", "SILENT");
+        files::write(usb + L"\\Notes.txt", "APK org.example.notes 1\n");
+        const auto take = [&](const wchar_t* name) {
+            try {
+                return library.take(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(usb + L"\\" + name).get(), what);
+            } catch (const winrt::hresult_error& e) {
+                check(false, "take " + narrow(name) + ": " + narrow(e.message()));
+                return false;
+            }
+        };
+        check(take(L"Plain.apk") && gUnpackedFor.empty(), "take: an APK");
+        check(take(L"Whats App (1).apks") && gUnpackedFor == "480 en,ru", "take: a bundle, unpacked for this phone: " + gUnpackedFor);
+        check(take(L"Fb.XAPK"), "take: a bundle by another extension");
+        const std::string before = listing(all);
+        check(!take(L"Half.apkm") && !take(L"None.apks") && !take(L"Notes.txt") && listing(all) == before &&
+                  writtenLog().find("Half.apkm in Pictures\\Megler\\apks could not be unpacked into the shared folder (it is no bundle): left where it is") != std::string::npos,
+              "take: refused, with nothing of them left in the shared folder: " + listing(all));
+        check(listing(usb) == "Half.apkm, None.apks, Notes.txt", "take: what was taken is gone from there, the rest stays: " + listing(usb));
+        check(gByHandle == 0, "take: each handle given back");
+        files::removeTree(usb);
+    }).join();
+    {
+        const std::optional<ApkEntry> plain = readEntry("Plain.apk"), whats = readEntry("Whats_App__1_.apk"), fb = readEntry("Fb.apk");
+        check(plain && plain->report.versionCode == 7 && plain->splitsDir.empty() && plain->at.rfind("shared=received\\", 0) == 0, "take: the APK's entry");
+        check(whats && whats->report.package == "org.example.whats" && whats->report.versionCode == 8 && files::exists(whats->splitsDir + L"\\split_config.ru.apk") &&
+                  whats->at.rfind("shared=received\\", 0) == 0,
+              "take: the bundle's entry, with its split");
+        check(fb && fb->report.versionCode == 9, "take: the other bundle's");
+    }
+    for (const char* id : {"Plain.apk", "Whats_App__1_.apk", "Fb.apk"}) library.remove(id);
+    library.remove("Bundle.apk");
+    check(listing(all) == "none", "nothing is left of what came in: " + listing(all));
+    files::removeTree(gShared + L"\\apks");
+    readAll();
+}
+
+/// What an app hands Megler to install (shell/SharedApks.h: handCopy, handFolder): there until its request is answered, or for an
+/// hour from then.
+void testHanded() {
+    printf("what an app hands Megler to install\n");
+    const std::wstring incoming = gShared + L"\\incoming", app = gShared + L"\\apps\\org.example.store\\sdcard\\Download";
+    const auto now = [] {
+        FILETIME time;
+        GetSystemTimeAsFileTime(&time);
+        return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    const uint64_t hour = 36000000000ull;
+    const auto writtenAt = [](const std::wstring& path, uint64_t time) {
+        CREATEFILE2_EXTENDED_PARAMETERS params = {};
+        params.dwSize = sizeof(params);
+        params.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;  // (a folder too)
+        const HANDLE h = CreateFile2(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING, &params);
+        const FILETIME t = {DWORD(time), DWORD(time >> 32)};
+        const bool ok = h != INVALID_HANDLE_VALUE && SetFileTime(h, nullptr, nullptr, &t);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        return ok;
+    };
+    files::removeTree(incoming);
+    files::makeDirectories(app);
+
+    // An APK downloaded long before it is opened: its hour begins when it is handed over.
+    const std::wstring download = app + L"\\Downloaded.apk";
+    makeFile(download, 300 * 1024, 51);
+    const uint64_t begun = now(), old = begun - 30 * hour;
+    check(writtenAt(download, old) && sharedApks::handCopy(gShared, download, L"Downloaded.apk"), "handCopy: a file of the app's");
+    check(files::same(download, incoming + L"\\Downloaded.apk") && files::lastWrite(incoming + L"\\Downloaded.apk") + hour / 3600 >= begun && files::lastWrite(download) == old,
+          "handCopy: the whole of it, handed over now, and the app's own as it was");
+    sharedApks::sweepHanded(gShared, now());
+    check(files::exists(incoming + L"\\Downloaded.apk"), "sweepHanded: one written long ago stays until its request is answered");
+    makeFile(incoming + L"\\Left.apk", 5000, 53);
+    check(writtenAt(incoming + L"\\Left.apk", now() - hour - 1), "one handed over more than an hour ago");
+    sharedApks::sweepHanded(gShared, now());
+    check(listing(incoming) == "Downloaded.apk" && writtenLog().find("import: 1 APKs apps had handed over removed from the shared folder's incoming (") != std::string::npos,
+          "sweepHanded: that one goes: " + listing(incoming));
+    // Another under its name, before it is answered.
+    makeFile(download, 1000, 55);
+    check(sharedApks::handCopy(gShared, download, L"Downloaded.apk") && files::same(download, incoming + L"\\Downloaded.apk"), "handCopy: the same name again");
+    check(!sharedApks::handCopy(gShared, app + L"\\None.apk", L"None.apk") && !sharedApks::handCopy(L"", download, L"x.apk") && listing(incoming) == "Downloaded.apk",
+          "handCopy: no file, or no shared folder: refused, and nothing there");
+
+    check(sharedApks::isHanded(gShared, incoming + L"\\Downloaded.apk") && sharedApks::isHanded(gShared, gShared + L"\\Incoming\\x.apks") &&
+              !sharedApks::isHanded(gShared, download) && !sharedApks::isHanded(gShared, incoming) && !sharedApks::isHanded(gShared, incoming + L"\\") &&
+              !sharedApks::isHanded(gShared, incoming + L"\\a\\b.apk") && !sharedApks::isHanded(L"", L"\\incoming\\x.apk"),
+          "isHanded: a file or a folder of incoming\\, and no other");
+    check(sharedApks::handedName(L"com.example.app.apk") == L"com.example.app.apk" && sharedApks::handedName(L"").size() > 4 &&
+              sharedApks::handedName(L"A: \"b\"/c\\d?.apk") == L"A_ _b__c_d_.apk" && sharedApks::handedName(L"stream..x...y.apk") == L"stream__x__.y.apk",
+          "handedName: one the link to Megler takes: " + narrow(sharedApks::handedName(L"stream..x...y.apk")));
+    sharedApks::dropHanded(incoming + L"\\Downloaded.apk");
+    check(listing(incoming) == "none", "dropHanded: gone once its request is answered: " + listing(incoming));
+
+    // An installer session's folder, as Google Play fills it: Megler's as it is.
+    const std::wstring sessions = gShared + L"\\apps\\org.example.store\\sdcard\\Android\\data\\org.example.store\\.megler-sessions", session = sessions + L"\\megler-session-3";
+    const auto fill = [&](std::initializer_list<const wchar_t*> names) {
+        files::removeTree(session);
+        files::makeDirectories(session);
+        uint32_t seed = 60;
+        for (const wchar_t* name : names) {
+            makeFile(session + L"\\" + name, 4000, seed++);
+            writtenAt(session + L"\\" + name, old);
+        }
+        writtenAt(session, old);
+    };
+    std::wstring asCore = session;
+    std::replace(asCore.begin(), asCore.end(), L'\\', L'/');
+    fill({L"base.apk", L"config.en.apk", L"base.dm"});
+    const std::string base = files::identity(session + L"\\base.apk");
+    uint64_t before = now();
+    check(sharedApks::handFolder(gShared, asCore, L"org.example.game.apks") && !files::exists(session), "handFolder: a folder of an app's APKs, by the path the core has");
+    const std::wstring handed = incoming + L"\\org.example.game.apks";
+    check(listing(handed) == "base.apk, base.dm, config.en.apk" && !base.empty() && files::identity(handed + L"\\base.apk") == base && files::lastWrite(handed + L"\\base.apk") == old &&
+              files::lastWrite(handed) + hour / 3600 >= before,
+          "handFolder: the very files, moved, their folder handed over now: " + listing(handed));
+    sharedApks::sweepHanded(gShared, now());
+    check(files::exists(handed + L"\\base.apk") && files::isFolder(handed) && !files::isFolder(handed + L"\\base.apk") && !files::isFolder(incoming + L"\\none"),
+          "sweepHanded: a folder waits for its request's answer as a file does");
+    // Asked again, one split fewer: what the request before left goes.
+    fill({L"base.apk", L"config.ru.apk"});
+    check(sharedApks::handFolder(gShared, session + L"\\", L"org.example.game.apks") && listing(handed) == "base.apk, config.ru.apk", "handFolder: the same name again: " + listing(handed));
+    check(writtenAt(handed, now() - hour - 1), "a folder handed over more than an hour ago");
+    sharedApks::sweepHanded(gShared, now());
+    check(listing(incoming) == "none", "sweepHanded: that one goes, with all in it: " + listing(incoming));
+
+    // One APK is itself, with the session's name; what else there was is the session's to remove.
+    fill({L"stream..org.example.one.apk", L"base.dm"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.one.apk") && listing(incoming) == "org.example.one.apk" && !files::isFolder(incoming + L"\\org.example.one.apk") &&
+              listing(session) == "base.dm",
+          "handFolder: an app in one APK is that file: " + listing(incoming));
+    // (And over a folder of that name, and a folder over it.)
+    files::makeDirectories(incoming + L"\\org.example.two.apks\\sub");
+    fill({L"Some.xapk"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.two.apks") && files::size(incoming + L"\\org.example.two.apks") == 4000, "handFolder: a bundle's file, in the place of a folder");
+    fill({L"base.apk", L"config.en.apk"});
+    check(sharedApks::handFolder(gShared, session, L"org.example.two.apks") && files::isFolder(incoming + L"\\org.example.two.apks"), "handFolder: a folder in the place of a file");
+    sharedApks::dropHanded(incoming + L"\\org.example.two.apks");
+    sharedApks::dropHanded(incoming + L"\\org.example.one.apk");
+    check(listing(incoming) == "none", "dropHanded: a folder with all in it: " + listing(incoming));
+
+    // None of these: all of it stays where it was, for install_apk.
+    fill({L"base.dm", L"notes.txt"});
+    check(!sharedApks::handFolder(gShared, session, L"x.apks") && listing(session) == "base.dm, notes.txt", "handFolder: no APK in it: refused");
+    fill({L"base.apk", L"config.en.apk"});
+    const std::wstring elsewhere = gLocal + L"\\session";
+    files::makeDirectories(elsewhere);
+    makeFile(elsewhere + L"\\base.apk", 100, 1);
+    makeFile(elsewhere + L"\\config.en.apk", 100, 2);
+    check(!sharedApks::handFolder(gShared, elsewhere, L"x.apks") && listing(elsewhere) == "base.apk, config.en.apk", "handFolder: a folder not of the shared folder: refused");
+    check(!sharedApks::handFolder(gShared, session, L"x.apk") && !sharedApks::handFolder(gShared, session, L"..\\x.apks") && !sharedApks::handFolder(gShared, session, L"") &&
+              !sharedApks::handFolder(L"", session, L"x.apks") && !sharedApks::handFolder(gShared, gShared, L"x.apks") && !sharedApks::handFolder(gShared, gShared + L"\\", L"x.apks") &&
+              !sharedApks::handFolder(gShared, gShared + L"2\\s", L"x.apks") && !sharedApks::handFolder(gShared, session + L"9", L"x.apks"),
+          "handFolder: several as one APK, a name that is a path, no shared folder, the shared folder itself, one beside it, one not there: refused");
+    CREATEFILE2_EXTENDED_PARAMETERS params = {};
+    params.dwSize = sizeof(params);
+    HANDLE held = CreateFile2((session + L"\\base.apk").c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &params);
+    const bool refused = !sharedApks::handFolder(gShared, session, L"x.apks");
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    check(held != INVALID_HANDLE_VALUE && refused && listing(session) == "base.apk, config.en.apk" && listing(incoming) == "none" &&
+              writtenLog().find("import: x.apks could not be handed over as it is (error ") != std::string::npos,
+          "handFolder: refused while one of them is open, and all of it where it was");
+    files::removeTree(elsewhere);
+    files::removeTree(gShared + L"\\apps\\org.example.store");
 }
 
 /// The versions of an app's own packages (shell/PackageVersions.h): what made one, the next one a build makes, Windows' order.
@@ -2845,7 +3675,11 @@ int wmain(int argc, wchar_t** argv) {
     testLog();
     testStartup();
     testBundled();
+    testLibrary();
+    testReceived();
+    testHanded();
     testSharedApks(root);
+    testFreeSpace(root);
     testPackageVersions();
     testOwnUpdate();
     testHttpRange(root);

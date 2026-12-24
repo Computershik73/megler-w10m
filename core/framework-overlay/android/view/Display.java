@@ -39,7 +39,7 @@ public class Display {
     // Mode.getSupportedHdrTypes() into a list as it chose a display mode for its stream and ended on the null (issue #55).
     // The screen has no HDR type; its one mode is the surface's size at 60 frames a second.
     public HdrCapabilities getHdrCapabilities() { return new HdrCapabilities(); }
-    public static final class HdrCapabilities {
+    public static final class HdrCapabilities implements android.os.Parcelable {
         public static final int HDR_TYPE_INVALID = -1, HDR_TYPE_DOLBY_VISION = 1, HDR_TYPE_HDR10 = 2, HDR_TYPE_HLG = 3, HDR_TYPE_HDR10_PLUS = 4;
         public static final float INVALID_LUMINANCE = -1.0f;
         public static int[] HDR_TYPES = { HDR_TYPE_DOLBY_VISION, HDR_TYPE_HDR10, HDR_TYPE_HLG, HDR_TYPE_HDR10_PLUS };
@@ -85,7 +85,7 @@ public class Display {
     }
     public Mode getMode() { return new Mode(1, megler.Native.screenWidth(), megler.Native.screenHeight(), 60f); }
     public Mode[] getSupportedModes() { return new Mode[] { getMode() }; }
-    public static final class Mode {
+    public static final class Mode implements android.os.Parcelable {
         public static final int INVALID_MODE_ID = -1;
         public static final int FLAG_ARR_RENDER_RATE = 1, FLAG_SIZE_OVERRIDE = 2, FLAG_ANISOTROPY_CORRECTION = 4;
         public static android.view.Display.Mode[] EMPTY_ARRAY = new Mode[0];

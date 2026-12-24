@@ -305,13 +305,13 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
 
 /*
  * What Mesa's core calls, from its own thread, when an allocation of `bytes` found no room and its cache given back made none
- * either (drivers/mesa-arm32, fd_kmt.c): one of the reserves of addresses given back for it (mg_host_reserve_free_for), 1
- * where one was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
+ * either (drivers/mesa-arm32, fd_kmt.c): room given for it (mg_make_room: one of the reserves of addresses), 1
+ * where it was, and the core asks the kernel once more. Mesa is given its address in FDKMT_RESERVE_FN (mesa_load). Plain C,
  * as fd_kmt.c declares it: int (*)(unsigned long long).
  */
 int mg_egl_mesa_reserve_for(unsigned long long bytes)
 {
-    return mg_host_reserve_free_for((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+    return mg_make_room((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
 }
 
 static bool mesa_load(char *why, size_t size)
@@ -895,6 +895,15 @@ static int below_9_3(void)
 {
     const int level = mg_flag("egl-level-9_1") ? 0x9100 : mg_host_d3d11_hardware_level();
     return level > 0 && level < 0x9300 ? level : 0;
+}
+
+int mg_egl_angle_level_ahead(void)
+{
+    int level;
+    if (mg_flag("egl-level-9_3")) return 0x9300;
+    if (g_provider || g_mesa_asked || mg_flag("egl-default-display") || mg_flag("egl-level-9_1")) return 0;
+    level = mg_host_d3d11_hardware_level();
+    return level >= 0x9300 ? level : 0;
 }
 static bool g_said_software;
 
@@ -4918,14 +4927,14 @@ static bool mesa_read_current(int width, int height)
         }
         bgra = mg_egl_readback_bgra(es2, ext, get);
         read(0, 0, width, height, bgra ? GL_BGRA_EXT_ : GL_RGBA_, GL_UNSIGNED_BYTE_, g_readback_rgba);
-        mg_egl_readback_pack_finish(&pack, store, bind_buffer);
-        if (es3 && read_source != GL_BACK_) read_buffer((u32)read_source);
-        if (fb) bind_fb(fb_target, (u32)fb);
         mg_egl_poll_mesa_reset();
-        if (g_lost) {
+        if (g_lost || mg_egl_angle_lost()) {
             g_error = EGL_CONTEXT_LOST;
             return false;
         }
+        mg_egl_readback_pack_finish(&pack, store, bind_buffer);
+        if (es3 && read_source != GL_BACK_) read_buffer((u32)read_source);
+        if (fb) bind_fb(fb_target, (u32)fb);
         mg_host_frame_bgra(g_readback, g_readback_rgba, width, height, bgra);
     }
     return true;
@@ -4942,7 +4951,7 @@ i32 mg_egl_readback_surface_begin(void *display, void *draw, mg_egl_readback_sur
     EGLContext ctx;
     memset(saved, 0, sizeof(*saved));
     mg_egl_poll_mesa_reset();
-    if (g_lost) return EGL_CONTEXT_LOST;
+    if (g_lost || mg_egl_angle_lost()) return EGL_CONTEXT_LOST;
     if (!current || !draw || current(EGL_DRAW) != draw) return EGL_BAD_SURFACE;
     read = current(EGL_READ);
     if (read == draw) return 0;
@@ -4964,7 +4973,7 @@ i32 mg_egl_readback_surface_end(void *display, void *draw, const mg_egl_readback
 {
     static volatile i32 said;
     fn_make_current make;
-    if (g_lost) return EGL_CONTEXT_LOST;
+    if (g_lost || mg_egl_angle_lost()) return EGL_CONTEXT_LOST;
     if (!saved->ctx) return 0;
     make = A(fn_make_current, "eglMakeCurrent");
     if (make && make(display, draw, saved->read, saved->ctx)) return 0;

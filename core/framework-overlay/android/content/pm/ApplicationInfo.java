@@ -13,6 +13,10 @@
 // parser marks it: Android's own Settings offers an app's "Open supported links" only for such an app.
 // And an app whose manifest says android:isolatedSplits has PRIVATE_FLAG_ISOLATED_SPLIT_LOADING, and requestsIsolatedSplitLoading
 // says so (megler.Splits loads its feature splits so).
+// And storageUuid is the phone's own storage (StorageManager.UUID_DEFAULT), as Android's package manager gives it for an app on
+// it, where it was null: Android's Settings asks for an app's sizes by it (ApplicationsState), and the thread that measures
+// the apps for its lists ended with a NullPointerException.
+// And the app's own category and FLAG_IS_GAME are its manifest's (android:appCategory, android:isGame).
 // Everything else is the original's, unchanged.
 package android.content.pm;
 public class ApplicationInfo extends PackageItemInfo implements android.os.Parcelable {
@@ -31,9 +35,9 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     public int theme, descriptionRes, uiOptions, flags, uid = 10100, targetSdkVersion = 34, minSdkVersion = 21, compileSdkVersion = 34, category = CATEGORY_UNDEFINED, largestWidthLimitDp,
         requiresSmallestWidthDp, compatibleWidthLimitDp;
     public boolean enabled = true;
-    public java.util.UUID storageUuid;
+    public java.util.UUID storageUuid = android.os.storage.StorageManager.UUID_DEFAULT;
     public ApplicationInfo() {}
-    public ApplicationInfo(ApplicationInfo o) { super(o); taskAffinity = o.taskAffinity; processName = o.processName; className = o.className; sourceDir = o.sourceDir; publicSourceDir = o.publicSourceDir; dataDir = o.dataDir; nativeLibraryDir = o.nativeLibraryDir; theme = o.theme; flags = o.flags; uid = o.uid; targetSdkVersion = o.targetSdkVersion; minSdkVersion = o.minSdkVersion; enabled = o.enabled; }
+    public ApplicationInfo(ApplicationInfo o) { super(o); taskAffinity = o.taskAffinity; processName = o.processName; className = o.className; sourceDir = o.sourceDir; publicSourceDir = o.publicSourceDir; dataDir = o.dataDir; nativeLibraryDir = o.nativeLibraryDir; theme = o.theme; flags = o.flags; uid = o.uid; targetSdkVersion = o.targetSdkVersion; minSdkVersion = o.minSdkVersion; enabled = o.enabled; storageUuid = o.storageUuid; category = o.category; }
     /** A split under the name Android installs it as (split_config.arm64_v8a.apk): SoLoader picks the split holding native code
      *  by that name. A link to the file Megler has, in the app's data folder; the file itself when a link cannot be made. */
     private static String androidSplitPath(String dataDir, String real, String name) {
@@ -86,7 +90,9 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
             a.theme = megler.Manifest.appTheme; a.labelRes = megler.Manifest.appLabel; a.icon = megler.Manifest.appIcon;
             a.targetSdkVersion = megler.Manifest.targetSdk; a.minSdkVersion = megler.Manifest.minSdk;
             a.installLocation = megler.Manifest.installLocation;
+            a.category = megler.Manifest.appCategory;
             a.flags = FLAG_HAS_CODE | FLAG_INSTALLED | FLAG_ALLOW_BACKUP | FLAG_SUPPORTS_RTL | FLAG_HARDWARE_ACCELERATED | (megler.Manifest.debuggable ? FLAG_DEBUGGABLE : 0) | (megler.Manifest.largeHeap ? FLAG_LARGE_HEAP : 0)
+                | (megler.Manifest.isGame ? FLAG_IS_GAME : 0)
                 | (megler.Manifest.extractNativeLibs ? FLAG_EXTRACT_NATIVE_LIBS : 0)   /* Qt looks for its plugins in nativeLibraryDir then */
                 | (megler.Native.platformApp() ? FLAG_SYSTEM : 0);   /* the platform's own app, Android's Settings, is a system app */
             a.metaData = megler.GooglePackages.ownMetaData(a.packageName, megler.Manifest.appMetaData);

@@ -6,7 +6,7 @@ package android.view;
  * here (Android's virtual keyboard's Virtual.kcm is the same for these keys). getEvents gives the keys that type a text.
  * There were letters, digits and six signs, no shifted signs, no label or number, and getEvents gave nothing.
  */
-public class KeyCharacterMap {
+public class KeyCharacterMap implements android.os.Parcelable {
     public static final int VIRTUAL_KEYBOARD = -1, FULL = 4;
     public static final int NUMERIC = 1, PREDICTIVE = 2, ALPHA = 3, SPECIAL_FUNCTION = 5, BUILT_IN_KEYBOARD = 0;
     public static final int COMBINING_ACCENT = -2147483648;

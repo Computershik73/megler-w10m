@@ -306,6 +306,32 @@ public class Main extends Activity {
         } catch (RuntimeException e) {
             Log.i(T, "open refused " + message(e) + " cameras=" + Camera.getNumberOfCameras());
             step("denied", () -> "Fail to connect to camera service".equals(e.getMessage()) && Camera.getNumberOfCameras() == 2);
+            /*
+             * Enumerated again and again, as a web page's navigator.mediaDevices is through Chromium's VideoCapture (a
+             * Camera.open of each camera, or its characteristics): each open refused at once, the characteristics there all the
+             * same, as Android answers an app without the camera permission; Windows asked once a camera (the test counts it).
+             */
+            step("denied-again", () -> {
+                android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(Context.CAMERA_SERVICE);
+                int refusals = 0, described = 0;
+                long began = android.os.SystemClock.uptimeMillis();
+                for (int round = 0; round < 5; round++) {
+                    for (int id = 0; id < 2; id++) {
+                        final int which = id;
+                        try {
+                            onLooper(() -> Camera.open(which)).release();
+                        } catch (RuntimeException r) {
+                            if ("Fail to connect to camera service".equals(r.getMessage())) refusals++;
+                        }
+                        android.hardware.camera2.CameraCharacteristics ch = cm.getCameraCharacteristics(String.valueOf(id));
+                        Integer facing = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                        if (facing != null && facing == (id == 0 ? android.hardware.camera2.CameraMetadata.LENS_FACING_BACK
+                                                                 : android.hardware.camera2.CameraMetadata.LENS_FACING_FRONT)) described++;
+                    }
+                }
+                Log.i(T, "denied again refusals=" + refusals + " described=" + described + " took=" + (android.os.SystemClock.uptimeMillis() - began));
+                return refusals == 10 && described == 10;
+            });
             Log.i(T, "done ok=" + ok + " failed=" + failed);
             return;
         } catch (Exception e) {

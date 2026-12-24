@@ -59,6 +59,17 @@ bool endsWith(const std::wstring& s, const wchar_t* tail) {
     return s.size() >= n && _wcsicmp(s.c_str() + s.size() - n, tail) == 0;
 }
 
+/// The package's APKs the library lists: its id of each, and where the package has it.
+const struct {
+    const char* id;
+    const wchar_t* file;
+    bool offered; // once, at a first start; Android's Settings are listed where they are installed (ui/AndroidSettings.cpp)
+} kListed[] = {
+    {"bitgapps-PrebuiltGmsCore.apk", L"bitgapps\\PrebuiltGmsCore.apk", true},
+    {"bitgapps-Phonesky.apk", L"bitgapps\\Phonesky.apk", true},
+    {"platform-AndroidSettings.apk", L"platform-apps\\AndroidSettings.apk", false},
+};
+
 /// The package's Google APKs, bitgapps\*.apk.
 std::vector<std::wstring> originals() {
     const std::wstring folder = platform::installDirectory() + L"\\bitgapps";
@@ -292,7 +303,12 @@ void check(const std::wstring& library, const std::wstring& shared, bool asked, 
     }
     unsigned compared = 0, mendedCopies = 0, index = 0, fresh = 0;
     bool whole = true;
+    // (A file of two names -- the services' copy of an app's APK in the shared folder, files::link -- is read once.)
+    std::vector<std::string> seen;
     for (const auto& copy : copiesIn(library, shared)) {
+        const std::string file = files::identity(copy);
+        if (!file.empty() && std::find(seen.begin(), seen.end(), file) != seen.end()) continue;
+        if (!file.empty()) seen.push_back(file);
         // (One copy() made at this start was compared with the package's as it was made: a first start's are all such.)
         if (!asked && madeThisRun(copy)) {
             fresh++;
@@ -338,62 +354,98 @@ void check(const std::wstring& library, const std::wstring& shared, bool asked, 
 
 }  // namespace
 
-std::wstring originalOf(const std::wstring& path) { return originalAmong(originals(), path); }
+std::wstring originalOf(const std::wstring& path) {
+    // (The package's own, as the library lists it: nothing to read.)
+    const std::wstring own = platform::installDirectory() + L"\\bitgapps\\";
+    if (path.size() > own.size() && _wcsnicmp(path.c_str(), own.c_str(), own.size()) == 0) return path;
+    return originalAmong(originals(), path);
+}
 
-std::vector<Task> plan(const std::wstring& library, const std::wstring& shared, const std::function<bool(const std::string& marker)>& installedGone) {
-    using Kind = Task::Kind;
+std::wstring packagedFile(const std::string& id) {
+    for (const auto& listed : kListed) {
+        if (id != listed.id) continue;
+        const std::wstring path = platform::installDirectory() + L"\\" + listed.file;
+        return files::exists(path) ? path : std::wstring();
+    }
+    return {};
+}
+
+bool listPackaged(const std::wstring& library, const std::string& id, bool sameApk) {
+    const std::wstring path = packagedFile(id), own = library + L"\\" + widen(id);
+    if (path.empty()) return false;
+    // (Written before anything goes: a library that has neither has lost the entry.)
+    const std::string marker = "package=" + narrow(path.substr(platform::installDirectory().size() + 1)) + "\r\n";
+    if (!files::write(own + L".at.part", marker) || !files::move(own + L".at.part", own + L".at")) {
+        const DWORD error = GetLastError();
+        files::remove(own + L".at.part");
+        shellLog::write(format("library: %s could not be listed from Megler's package (error %lu)", id.c_str(), error));
+        return false;
+    }
+    files::remove(own);
+    files::remove(own + L".installed");
+    if (!sameApk) {
+        files::remove(own + L".json");
+        files::remove(own + L".icon");
+    }
+    return true;
+}
+
+void settleLibrary(const std::wstring& library, const std::function<bool(const std::string& marker)>& installedGone) {
+    const std::wstring stamp = library + L"\\bitgapps.added";
+    // Google Play services and Google Play Store are offered in the library once. Removing one of these entries must not
+    // silently put it back on the next launch, or replace an APK the user already installed.
+    bool offered = !packagedFile(kListed[0].id).empty() && !files::exists(stamp);
+    if (offered) {
+        std::string names;
+        for (const auto& listed : kListed) {
+            const std::wstring own = library + L"\\" + widen(listed.id);
+            if (!listed.offered || packagedFile(listed.id).empty() || files::exists(own) || files::exists(own + L".installed") || files::exists(own + L".at")) continue;
+            if (listPackaged(library, listed.id)) names += (names.empty() ? "" : ", ") + std::string(listed.id);
+            else offered = false;
+        }
+        if (offered) {
+            files::write(stamp, "offered");
+            shellLog::write("library: offered locally bundled BiTGApps APKs" + (names.empty() ? std::string() : ": " + names + ", read in Megler's package, not copied"));
+        }
+    }
+    for (const auto& listed : kListed) {
+        const std::wstring own = library + L"\\" + widen(listed.id), path = packagedFile(listed.id);
+        if (path.empty()) continue;
+        std::string marker;
+        if (files::read(own + L".installed", marker)) {
+            // An older update could leave an .installed marker pointing at a package that Windows removed during
+            // replacement: the package's APK again; otherwise Update tries to pack app.apk from the vanished package.
+            if (installedGone(marker) && listPackaged(library, listed.id))
+                shellLog::write("library: recovered " + std::string(listed.id) + " from this Megler's package");
+            continue;
+        }
+        if (!files::exists(own)) continue;
+        /*
+         * The copy an earlier Megler made here (up to 0.1.0.971): the package's own does as well, and the phone has 355 MB
+         * more. One that is not the package's -- a copy that never finished, whose report was "Not a ZIP archive (no end
+         * record)" and which could not be installed from the library, or an earlier build's APK -- was copied again until then.
+         */
+        const uint64_t size = files::size(own);
+        const bool same = files::sameEnd(own, path, 65536);
+        if (listPackaged(library, listed.id, same))
+            shellLog::write("library: " + std::string(listed.id) + " is read in Megler's package from now on: Megler's copy, " + formattedByteCount(size) +
+                            (same ? ", removed" : ", another build's or one that never finished, removed"));
+    }
+}
+
+std::vector<Task> plan(const std::wstring& shared) {
     std::vector<Task> tasks;
     const std::wstring bitgapps = platform::installDirectory() + L"\\bitgapps";
-    const auto what = [](const wchar_t* name) { return std::string(wcscmp(name, L"Phonesky.apk") ? "Google Play services" : "Google Play Store"); };
     // GSF has no launcher activity, so it is a shared service APK rather than a Windows app.
     // Publish it once for every client APPX of this publisher to mount from the same path.
     const std::wstring gsfSource = bitgapps + L"\\GoogleServicesFramework.apk", gsfTarget = shared + L"\\services\\gsf\\GoogleServicesFramework.apk";
     if (!shared.empty() && files::exists(gsfSource) && !files::exists(gsfTarget))
-        tasks.push_back({Kind::service, gsfSource, gsfTarget, std::string(), "Google Services Framework"});
-    // A locally bundled BiTGApps archive is offered once in the library.
-    // Removing one of these entries must not silently put it back on
-    // the next launch or replace an APK the user already installed.
-    const std::wstring stamp = library + L"\\bitgapps.added";
-    if (files::exists(bitgapps + L"\\PrebuiltGmsCore.apk") && !files::exists(stamp)) {
-        bool offering = false;
-        for (const wchar_t* name : {L"PrebuiltGmsCore.apk", L"Phonesky.apk"}) {
-            const std::wstring source = bitgapps + L"\\" + name, destination = library + L"\\bitgapps-" + name;
-            // (Through a .part, as every other copy here: one that does not finish -- Megler ended or suspended under it, the
-            // phone full -- is not taken for the APK.)
-            if (files::exists(destination) || files::exists(destination + L".installed") || !files::exists(source)) continue;
-            tasks.push_back({Kind::offer, source, destination, "bitgapps-" + narrow(name), what(name)});
-            offering = true;
-        }
-        if (!offering) {
-            files::write(stamp, "offered");
-            shellLog::write("library: offered locally bundled BiTGApps APKs");
-        }
-    }
-    /*
-     * A copy of the bundle's that never finished, which the first start made where it was to be, not through a
-     * .part (Megler before 576): the whole size, its end zeros. Its report was "Not a ZIP archive (no end
-     * record)", and Google Play services could not be installed from the library. Copied again when it is not the
-     * bundle's (its size and its end), which also brings the bundle's after an update of Megler.
-     */
-    for (const wchar_t* name : {L"PrebuiltGmsCore.apk", L"Phonesky.apk"}) {
-        const std::wstring own = library + L"\\bitgapps-" + name, source = bitgapps + L"\\" + name;
-        if (!files::exists(own) || files::exists(own + L".installed") || !files::exists(source) || files::sameEnd(own, source, 65536)) continue;
-        tasks.push_back({Kind::again, source, own, "bitgapps-" + narrow(name), what(name)});
-    }
-    // An older update could leave an .installed marker pointing at an APPX that Windows
-    // removed during replacement. Recover the bundled Google APK; otherwise Update tries
-    // to pack app.apk from the vanished APPX again.
-    for (const wchar_t* name : {L"PrebuiltGmsCore.apk", L"Phonesky.apk"}) {
-        const std::wstring own = library + L"\\bitgapps-" + name, source = bitgapps + L"\\" + name;
-        std::string text;
-        if (!files::read(own + L".installed", text) || !installedGone(text) || !files::exists(source)) continue;
-        tasks.push_back({Kind::recover, source, own, "bitgapps-" + narrow(name), what(name)});
-    }
+        tasks.push_back({gsfSource, gsfTarget, "Google Services Framework"});
     // microG's Google Play services, when the package brings them: published for apps set to them (shell/Settings.h,
     // googleServices) beside Google's own; again when this build's differs in size from the one published.
     const std::wstring microgSource = bitgapps + L"\\MicroGGmsCore.apk", microgTarget = shared + L"\\services\\microg\\GmsCore.apk";
     if (!shared.empty() && files::exists(microgSource) && (!files::exists(microgTarget) || files::size(microgTarget) != files::size(microgSource)))
-        tasks.push_back({Kind::service, microgSource, microgTarget, std::string(), "microG's Google Play services"});
+        tasks.push_back({microgSource, microgTarget, "microG's Google Play services"});
     return tasks;
 }
 

@@ -27,6 +27,22 @@
 //
 // -- with the report and the icon cached here as for a copy.
 //
+// Nor has one that is somewhere Megler can read it already, and a file says
+// where --
+//
+//   apks\Game.apk.at          "package=<path>", in Megler's own install folder:
+//                             what Megler's package brings (Google Play
+//                             services, Google Play Store, Android's Settings:
+//                             shell/BundledApks.h); or "shared=<folder>", a
+//                             folder of the shared folder: that of an APK (or
+//                             a bundle unpacked) that came in and is not
+//                             installed yet (received\<token>:
+//                             shell/SharedApks.h), or of an app uninstalled
+//                             since (apks\<identity>\<token>), for its next
+//                             package to be made with
+//
+// -- with the report and the icon cached here likewise.
+//
 // One package, one entry: an APK added for a package the library already has
 // replaces what was there once its report names the package, whatever its
 // file's name, its version or its signature -- a debug build over a release
@@ -44,6 +60,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -112,8 +129,9 @@ struct ApkReport {
 
 struct ApkEntry {
     std::string id;        // the copy's file name: "Game.apk"
-    std::wstring path;     // the copy, or the installed package's APK
+    std::wstring path;     // the copy, the installed package's APK, or where `at` says
     std::string installedPackage; // when the APK is the installed package's: its full name; Megler has no copy
+    std::string at;        // when it is neither: where it is, as its id.apk.at says ("package=...", "shared=...")
     std::wstring splitsDir; // its splits' folder (path + ".splits"), empty for an app in one APK
     uint64_t size = 0;     // the copy's, with its splits'
     bool analysed = false; // false until a report has been read or made
@@ -124,19 +142,31 @@ struct ApkEntry {
 
     /// The label, else the package, else the file name.
     std::string title() const;
+    /// Whether the APK is the entry's alone, and goes with it: Megler's copy, or what came in and is not installed yet.
+    bool ownCopy() const { return installedPackage.empty() && (at.empty() || at.rfind("shared=received\\", 0) == 0); }
+};
+
+/// What the splits a bundle's unpacking keeps are chosen for (megler_bundle_unpack).
+struct BundleFor {
+    int density = 320;              // the density a Java app is told the screen has (player/PlayerScreen)
+    std::string languages = "en";   // by their codes: "en,ru"
+    /// This phone's: 160 for each of Windows' view pixels, and English, in which an app's default strings are as a rule, with
+    /// the languages its owner prefers (Windows' list, the first three). On the UI thread, whose view the display is asked of.
+    static BundleFor thisPhone();
 };
 
 class Library {
 public:
     static Library& instance();
 
-    /// Lists LocalState\apks from the cache and queues what has to be read, and decides which copies of the package's
-    /// Google APKs are to be made (afterStart makes them). Once, on the UI thread, after megler_init: nothing in it takes
-    /// long, for the window is not shown until it is done.
+    /// Lists LocalState\apks from the cache and queues what has to be read, the APKs of Megler's own package among them
+    /// (bundledApks::settleLibrary), and decides which copies of the package's service APKs are to be made (afterStart makes
+    /// them). Once, on the UI thread, after megler_init: nothing in it takes long, for the window is not shown until it is
+    /// done.
     void load();
-    /// Once the window is shown (App.cpp): the copies of the package's Google APKs that load() found missing or wrong,
-    /// made on a thread of their own (bundledApks::start), each listed and read as it is made; then Megler's other
-    /// copies of them compared (bundledApks::checkLater). Once.
+    /// Once the window is shown (App.cpp): the copies of the package's service APKs that load() found missing or wrong,
+    /// made on a thread of their own (bundledApks::start); then Megler's other copies of its APKs compared
+    /// (bundledApks::checkLater). Once.
     void afterStart();
 
     std::vector<ApkEntry> entries() const;
@@ -151,12 +181,28 @@ public:
     static std::string idFor(const std::string& pickedName);
     /// Whether a picked file is a bundle of split APKs, by its name.
     static bool isBundle(const std::string& pickedName);
+    /// The bundle `name` at `bundle`, a path the core reads (a picked file's among them), or a folder of its APKs (an installer
+    /// session's), unpacked: its base as `apk`, the splits this phone needs beside it (splitsDirFor), its expansion files where the
+    /// app looks for them. `progress` is told the bytes done and all of them. Empty, or why not, and then nothing of it is left.
+    /// Not on the UI thread.
+    static std::string unpackBundle(const std::string& name, const std::wstring& bundle, const std::wstring& apk, const BundleFor& what,
+                                    std::function<void(uint64_t, uint64_t)> progress = nullptr);
     /// The folder a copy's splits are in, whether or not it is there.
     static std::wstring splitsDirFor(const std::wstring& path) { return path + L".splits"; }
     /// A complete copy now lies at directory()\id: lists it and reads it; once
     /// read, the entries of the same package that were there before go (their
     /// copies, splits and caches; the app's own files stay).
     void added(const std::string& id);
+    /// Likewise the APK in `folder` of the shared folder, app.apk, with its splits in app.apk.splits ("received\<token>", what
+    /// just came in; "apks\<identity>\<token>", an app's that a package was made of): listed where it is, nothing copied, and
+    /// read. False when that could not be written down.
+    bool addFromShared(const std::string& id, const std::wstring& folder);
+    /// The folder `from` of the shared folder, which the entry `id` reads, is `to` now, renamed (sharedApks::keep): nothing is
+    /// read again. An entry that reads another by now is left as it is.
+    void moved(const std::string& id, const std::wstring& from, const std::wstring& to);
+    /// The APK Megler's package brings for the entry `id` (bundledApks::packagedFile: Google Play Store's, Android's
+    /// Settings') listed where it is, nothing copied, and read. False when this package has it not.
+    bool addFromPackage(const std::string& id);
     /// The demo the package carries (demo\megler-demo.apk: a picture, touch and
     /// sound to judge by eye and ear), copied into the library. False when
     /// this package has none or the copy failed.
@@ -168,9 +214,13 @@ public:
     /// package has no such file or the copy failed.
     bool addPackaged(const std::string& name);
     static bool hasPackaged(const std::string& name);
-    /// Deletes the copy, its splits and its cache. The app's own files
+    /// Deletes the copy, its splits and its cache; what came in and was never
+    /// installed (received\<token>) likewise. The app's own files
     /// (LocalState\apps, with the expansion files a bundle brought) are the
-    /// core's and stay. An installed package's APK stays with the package.
+    /// core's and stay. An installed package's APK stays with the package,
+    /// one of Megler's package's there, and an app's folder of the shared
+    /// folder goes at a later listing of the apps' packages, when nothing
+    /// reads it (appPackage::settleSharedApks).
     void remove(const std::string& id);
 
     /// The app `id`, just installed as the package `fullName`, whose APK Megler
@@ -180,31 +230,43 @@ public:
     /// that APK's. The report and icon are to be in the cache already
     /// (directory()\id.json, .icon). Other entries of its package go.
     void adopt(const std::string& id, const std::string& fullName, const std::wstring& sharedApk = std::wstring());
-    /// The other way: the installed app's APK and splits copied back here
-    /// (before the package is uninstalled). Empty, or why not.
+    /// The other way, before the package is uninstalled: the entry reads the
+    /// same APK from now on, as one that is in the shared folder (or Megler's
+    /// package's own, which it is a copy of), and nothing is copied. An APK in
+    /// the package itself (made before 645) goes with it, and is copied back
+    /// here with its splits. Empty, or why not.
     std::string restore(const std::string& id);
-    /// The APKs a PC put in Pictures\Megler\apks taken into the library now, on a
-    /// thread of their own, as at each start (takeUsbApks): the library rescanned.
+    /// The APKs and the bundles of them a PC put in Pictures\Megler\apks taken into the library now, on a thread of their own,
+    /// as at each start (takeUsbApks): the library rescanned. UI thread (BundleFor::thisPhone).
     void takeUsbApksNow();
+    /// One of them: copied into the shared folder's received\ (a bundle unpacked there), read, and then deleted where it was.
+    /// False when it could not be, and then it is still there. Not on the UI thread.
+    bool take(winrt::Windows::Storage::StorageFile const& file, const BundleFor& what);
     /// The APK `id`, waiting to be read, read next: a job that waits for it (Update All's, after a new build has every
     /// APK read again) is not kept waiting behind the whole library.
     void readNext(const std::string& id);
 
 private:
     void queue(const std::string& id);
-    /// Under mutex_: the entry of the copy directory()\name, from the cache.
-    ApkEntry copyEntry(const std::wstring& name) const;
-    /// A copy of the package's APK just made here (afterStart): listed, or listed again, and read.
-    void bundledCopied(const std::string& id);
+    /// Under mutex_: the entry `id` of the APK at `apk`, its report and icon from the cache.
+    ApkEntry entryOf(const std::string& id, const std::wstring& apk) const;
     /// Under mutex_: the entry at `it` goes, its copy, splits and cache with it.
     void eraseLocked(std::vector<ApkEntry>::iterator it);
     /// APKs a PC put in Pictures\Megler\apks over USB taken into the library (Library.cpp). Off the UI thread.
-    void takeUsbApks();
+    void takeUsbApks(const BundleFor& what);
     void work();
     void analyse(const std::string& id);
     /// Under mutex_: an entry whose APK is an installed package's, from the cache: `marker` is its id.apk.installed, the
     /// package's full name, and, for a package made since 645, the folder of the shared folder its APK is in (adopt).
     ApkEntry installedEntry(const std::string& id, const std::string& marker) const;
+    /// Under mutex_: likewise one whose APK is where `marker`, its id.apk.at, says.
+    ApkEntry entryAt(const std::string& id, const std::string& marker) const;
+    /// Under mutex_: `entry` in the place of the one of its id, or at the end.
+    void setLocked(ApkEntry entry);
+    /// Under mutex_: the entry `id` reads app.apk in `folder` of the shared folder from now on: written down, not listed yet.
+    bool writeAt(const std::string& id, const std::wstring& folder);
+    /// Under mutex_: its id.apk.at goes, and with it what came in for it (received\<token>), unless that is in `but`.
+    void dropAt(const std::string& id, const std::wstring& but = std::wstring());
 
     mutable std::mutex mutex_;
     std::wstring directory_;
@@ -213,7 +275,7 @@ private:
     bool working_ = false;
     bool refreshingAll_ = false;
     unsigned generation_ = 1;
-    /// load()'s copies of the package's Google APKs, for afterStart.
+    /// load()'s copies of the package's service APKs, for afterStart.
     std::vector<bundledApks::Task> pendingCopies_;
     bool startedCopies_ = false;
 };

@@ -109,6 +109,63 @@ char *mg_dl_own_library(const char *path, bool *other)
 }
 
 /*
+ * A library named by a path into a ZIP file, "<zip>!/<entry>", that is no library of the APKs' lib/<abi>/ (mg_ld_has_lib
+ * finds those by name): Android's linker opens the archive and maps the entry from it, where the entry is stored (bionic's
+ * open_library_in_zipfile: a compressed one is "not found"). Here the entry is written out once to a file of the app's own,
+ * <data>/code_cache/megler-zip-libs/<its CRC-32>/<its name>, and that file is the library; its path as the app named it stays
+ * the library's (mg_ld_load_file_at). LSPatch's loader in a patched app loads its own library so,
+ * System.load("<base.apk>!/assets/lspatch/so/armeabi-v7a/liblspatch.so"): "not found", and its patched Spotify had none of
+ * its classes (report #297, 957). The host path of the file, or NULL (`why` then says why, when there is something to say).
+ */
+char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size)
+{
+    const char *bang = path ? strstr(path, "!/") : NULL, *entry = bang ? bang + 2 : NULL, *slash;
+    const char *internal = mg_fs_internal_dir();
+    char *apk, *host, *home, *dir = NULL, *file = NULL;
+    const mg_zip_entry *e;
+    mg_zip z;
+    mg_stat st;
+    char err[200];
+    bool ok = false;
+    if (why_size) why[0] = 0;
+    if (!bang || bang == path || !entry[0] || !internal || !internal[0]) return NULL;
+    slash = strrchr(entry, '/');
+    apk = (char *)mg_alloc((size_t)(bang - path) + 1);
+    memcpy(apk, path, (size_t)(bang - path));
+    apk[bang - path] = 0;
+    host = mg_fs_host_path(apk);
+    free(apk);
+    memset(&z, 0, sizeof(z));
+    if (!host || !mg_path_stat(host, &st, NULL) || st.is_dir || !mg_zip_open(&z, host, err, sizeof(err))) {
+        free(host);
+        return NULL;
+    }
+    free(host);
+    e = mg_zip_find(&z, entry);
+    if (e && e->method != 0) {
+        snprintf(why, why_size, "dlopen failed: \"%s\" is compressed in its archive: only a stored entry is loaded from one, as Android's linker loads it", path);
+    } else if (e && (home = mg_fs_host_path(internal)) != NULL) {
+        dir = mg_sprintf("%s/code_cache/megler-zip-libs/%08x", home, (unsigned)e->crc);
+        file = mg_sprintf("%s/%s", dir, slash ? slash + 1 : entry);
+        free(home);
+        /* (Written once: a file of the entry's size there is the entry's, its CRC-32 being the folder's name.) */
+        ok = mg_path_stat(file, &st, NULL) && !st.is_dir && st.size == e->usize;
+        if (!ok && mg_path_mkdirs(dir)) {
+            ok = mg_zip_extract(&z, e, file, NULL, NULL, err, sizeof(err));
+            if (ok) mg_info("dl: %s, an entry of its archive, written out to be loaded (%llu KB)", path, (unsigned long long)(e->usize >> 10));
+            else mg_warn("dl: %s could not be written out to be loaded: %s", path, err);
+        }
+    }
+    mg_zip_close(&z);
+    free(dir);
+    if (!ok) {
+        free(file);
+        return NULL;
+    }
+    return file;
+}
+
+/*
  * `caller`: where in guest code it was asked from. Asked by name from one of the runtime's own libraries (Android's ART, whose
  * libraries are the runtime's here: artvm/mg_artvm.c), the runtime's library of the name, as Android's linker finds it in the
  * caller's namespace: libart opens libjavacore.so and libopenjdk.so so, and libcore's System.loadLibrary("javacrypto") by
@@ -189,16 +246,37 @@ static void *open_from(const char *name, int flags, const void *caller)
         free(own);
     } else if (!lib) {
         if (!mg_ld_has_lib(base)) {
-            lib = root_public_lib(base);
-            if (lib) return lib;
-            set_error("dlopen failed: library \"%s\" not found", name);
-            return NULL;
+            char why[300];
+            /* (A stored entry of an archive, by its path into it: mg_dl_zip_entry_library.) */
+            if ((own = mg_dl_zip_entry_library(name, why, sizeof(why))) != NULL) {
+                lib = mg_ld_load_file_at(own, name);
+                free(own);
+            } else if (why[0]) {
+                set_error("%s", why);
+                return NULL;
+            } else {
+                lib = root_public_lib(base);
+                if (lib) return lib;
+                set_error("dlopen failed: library \"%s\" not found", name);
+                return NULL;
+            }
+        } else {
+            lib = mg_ld_load(base);
         }
-        lib = mg_ld_load(base);
     }
     if (!lib) {
         set_error("dlopen failed: \"%s\" could not be loaded", name);
         return NULL;
+    }
+    /* A library of the app's it needs that the app has nowhere: not loaded, as Android's linker says (mg_ld_absent_needed). */
+    {
+        const char *absent = mg_ld_absent_needed(lib);
+        if (absent) {
+            char why[400];
+            snprintf(why, sizeof(why), "dlopen failed: library \"%s\" not found: needed by %s", absent, name);
+            set_error("%s", why);
+            return NULL;
+        }
     }
     if (flags & G_RTLD_GLOBAL) mg_ld_make_global(lib);
     mg_ld_init(lib);

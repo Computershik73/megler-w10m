@@ -24,6 +24,7 @@
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
+#include "mg_storage_use.h"
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -646,7 +647,7 @@ static void other_apps_find(void *user)
  * whichever Google Play services it is run with -- the app may be on microG and the Play Store is not.
  */
 #define PLAY_SPLITS_GUEST "/data/megler-play-splits"
-static bool service_package(const char *package)
+bool mg_run_service_package(const char *package)
 {
     return !strcmp(package, "com.google.android.gms") || !strcmp(package, "com.google.android.gsf") ||
            (g_config.gms_package && !strcmp(package, g_config.gms_package));
@@ -662,9 +663,9 @@ static bool g_services_microg;
 static const char *services_folder(void) { return g_services_microg ? "data-microg" : "data"; }
 
 /* The host folder of an app's private files (/data/data/<package>), malloc'd: its own, or the services' shared one's part. */
-static char *internal_dir(const char *data_dir, const char *storage_dir, const char *package)
+char *mg_run_internal_dir(const char *data_dir, const char *storage_dir, const char *package)
 {
-    return service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
+    return mg_run_service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
 }
 
 /* A folder and everything in it. */
@@ -774,7 +775,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     external = mg_sprintf("%s/Android/data/%s", own, package);
     memset(&t, 0, sizeof(t));
@@ -807,7 +808,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     dirs[0] = mg_sprintf("%s/cache", internal);
     dirs[1] = mg_sprintf("%s/code_cache", internal);
@@ -930,7 +931,7 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_data_if_asked(data_dir, storage_dir, package);
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
     integrity_apply(storage_dir, package, internal);
 #endif
@@ -1140,6 +1141,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_nfc_set_host(&g_config.nfc);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
+    /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
+    mg_storage_use_watch(info.package, config->apk_path);
     /* adb's daemon (docs/ADB.md), which listens while USB debugging is on: the app's files are in place, its code not started yet. */
     mg_adbd_start_for_app(info.package, g_config.apps_dir, ask_adb_key, NULL, install_for_adb, NULL);
 
@@ -1164,9 +1167,9 @@ bool mg_run_start(const megler_run_config *config)
     /*
      * An app's thread that waits 100 ms for a core, every one taken by threads above it, is lifted until it has run: Windows
      * runs only the highest ready threads, where Linux gives each a share (mg_host.h, mg_thread_watch_starved; Windows only;
-     * the flag no-starved-watch keeps it off).
+     * the flag no-starved-watch keeps it off). Not a compile's, which is to wait while another app is busy.
      */
-    if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
+    if (mg_app_threads_give_way() && !mg_compile_only() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
     if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
@@ -1212,6 +1215,16 @@ bool mg_run_start(const megler_run_config *config)
         mg_flags_each("stack-cap-kb-", stack_cap_flag, &kb);
         if (mg_flag("no-stack-cap")) kb = 0;
         mg_pthread_set_stack_cap((u32)kb);
+    }
+    /*
+     * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
+     * KB committed at first (64 to 1024; 256 on Windows), stack-commit-whole every stack committed whole as before.
+     */
+    {
+        int kb = (int)mg_pthread_stack_lazy();
+        mg_flags_each("stack-commit-kb-", stack_cap_flag, &kb);
+        if (mg_flag("stack-commit-whole")) kb = 0;
+        mg_pthread_set_stack_lazy((u32)kb);
     }
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
@@ -1445,12 +1458,17 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
+    if (paused) mg_storage_use_paused();
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }
 
+static volatile i32 g_focus_gained;
+u32 mg_run_focus_gained(void) { return (u32)mg_atomic_add(&g_focus_gained, 0); }
+
 void mg_run_set_focused(bool focused)
 {
+    if (focused) mg_atomic_add(&g_focus_gained, 1);
     if (g_active && g_driver && g_driver->set_focused) g_driver->set_focused(focused);
 }
 

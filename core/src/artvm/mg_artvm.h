@@ -55,6 +55,9 @@ void mg_artvm_set_root(const char *root);
 bool mg_artvm_routed(void);
 bool mg_artvm_add_path(const char *host_path);
 void mg_artvm_app_follows(void);
+/* An app of the platform's own (drivers/mg_java.c, add_platform_framework), told before ART starts: Megler's generated
+ * stand-ins give their names to Android 9's definitions on the class path after them, as mg_dvm_fill_empty_interfaces. */
+void mg_artvm_fill_standins(void);
 /* An APK of the driver's: the framework's on the system class path; the app's left to the app's loader (set_app_loader). */
 bool mg_artvm_add_apk(const char *host_path);
 /*
@@ -74,6 +77,8 @@ void mg_artvm_note_gsf(const char *host_apk);
 /* Google Play services' compiled code, where it is there for these APKs, boot image and framework: mounted as
    /system/priv-app/GmsCore/oat, where ART looks for their odex files. After /system/priv-app/GmsCore is mounted. */
 void mg_artvm_gms_mount(void);
+/* The compile under way is ended with the process by who started it: its try at theirs is not counted (megler_compile_left). */
+void mg_artvm_compile_left(void);
 /* The app's class loader: classes C asks for by name and the system's loaders have not are looked for there. */
 void mg_artvm_set_app_loader(mg_jobj *loader);
 /* A slot C keeps an object in (mg_dvm_add_root): its handle keeps its object for good. */
@@ -137,6 +142,14 @@ const char *mg_artvm_app_libraries(void);
 /* A scope loader (megler.ServiceClassLoader under ART) and its scope: native methods of its classes run in that scope. */
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
+/*
+ * The main thread's sampler under ART (tools/android9-art/patch-art.py, "hotsampler"): mg_artvm_hot_start, on the main thread
+ * as the app starts on it (megler.Native.mainStarted), false where it does not run (the flag no-hot-art); mg_artvm_hot_say,
+ * the ten seconds' lines (drivers/mg_java.c, hot_main), false where it does not run; mg_artvm_hot_rest, it rests or goes on.
+ */
+bool mg_artvm_hot_start(void);
+bool mg_artvm_hot_say(void);
+void mg_artvm_hot_rest(bool rest);
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer);
 void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 /* ART's collector asked for what Megler's natives want (dvm/mg_dvm_gc.c routes here): a collection, finalization, native memory made. */
@@ -149,14 +162,29 @@ void mg_artvm_native_allocation(i64 bytes);
  * clamps it. mg_artvm_heap_short: the addresses run short (any thread, a literal `why`): the next check clamps the heap where
  * it does not need its tail. mg_artvm_heap_tick: that check, on the main thread as frames are drawn (it clears the limit
  * where the heap comes near it). mg_artvm_heap_give: a picture found no room (on its attached thread): the heap clamped now
- * where it does not need its tail, true where it was. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
+ * where it does not need its tail, true where it was. mg_artvm_heap_out: an allocation found no room (any thread, a literal
+ * `why`): as short, and where the heap is clamped already the next check lowers its limit to what it may still want.
+ * mg_artvm_heap_low: few addresses are left, though nothing was refused yet (likewise): as short, and then a first, smaller
+ * step of the same.
+ * mg_artvm_heap_await: for that thread, with nothing left to give it: waits up to a quarter of a second for that check, true
+ * where room was made meanwhile. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
  * line, or "".
  */
 void mg_artvm_heap_bound(bool large_heap);
 void mg_artvm_heap_short(const char *why);
+void mg_artvm_heap_out(const char *why);
+void mg_artvm_heap_low(const char *why);
+bool mg_artvm_heap_await(void);
 void mg_artvm_heap_tick(void);
 bool mg_artvm_heap_give(const char *why);
 void mg_artvm_heap_said(char *out, size_t cap);
+/*
+ * Whether that check has something to do: the limit still undecided, and the addresses said to run short or room made for an
+ * allocation that found none (mg_base.h, mg_make_room); or the heap clamped, and such an allocation since. For the main thread between its messages: a game's draws no frames.
+ */
+bool mg_artvm_heap_wanted(void);
+/* The addresses run short, or no longer: Java threads made meanwhile get a smaller stack (mg_artvm.c, STACK_EXTRA_SHORT_KB). */
+void mg_artvm_stacks_short(bool is_short);
 /* The heap's growth limit in MB (ActivityManager.getMemoryClass's), 0 where ART does not run or none is set. */
 u32 mg_artvm_heap_limit_mb(void);
 /* The bridge's handles: all, those holding a strong reference, the weak global references they hold, and those of live strings and arrays let go of unused so far. */

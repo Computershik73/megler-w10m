@@ -87,6 +87,9 @@ MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   " 2>&1 | tee "$A9/art-image.log"
 [ -f "$A9/image/arm/boot.oat" ] && echo "$BOOT_INPUTS" > "$A9/image/arm/.inputs"
 fi
+# Which libcore overlay the image holds (its first DEX file), for tools/dvm-android-root.sh to tell an image made before
+# the overlay changed: ART takes no image whose boot class path's checksums differ from the files it is given.
+[ -f "$A9/image/arm/boot.oat" ] && sha256sum < "$A9/root/framework/megler-libcore.dex" | cut -c1-64 > "$A9/image/arm/.libcore"
 if [ "$BOOT_SAME" = 1 ] && [ "$(cat "$A9/image/oat/arm/.inputs" 2>/dev/null)" = "$FRAMEWORK_INPUTS" ]; then
   echo "=== the framework's odex are up to date: kept ==="
   FRAMEWORK=""
@@ -115,11 +118,14 @@ done
 # (framework/org.apache.http.legacy.dex) -- compiled against the boot image with Megler's framework as their loader's parent,
 # into image/extra/<their folder>/oat/arm, which tools/dvm-android-root.sh puts beside them in the root: ART takes an APK's
 # odex from oat/<isa> beside it. Without, their classes were verified as they were first used, at every start of every app.
+# With Apache's, which is compiled against nothing but the framework, the framework is described as the compiler sees it
+# (--megler-describe-framework, tools/android9-art/include/megler/framework_facts.h): framework/arm/framework.facts, by
+# which an app's code is taken from its last compile after an update of Megler's (core/src/artvm/mg_aot.h).
 # Made again only when they, the boot image or the framework changed (image/extra/.inputs).
-EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" 2>/dev/null) | sha256sum | cut -c1-64)
-if [ -f "$A9/root/app/webview/webview.apk" ] && [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
+EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" 2>/dev/null; echo facts) | sha256sum | cut -c1-64)
+if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
   rm -rf "$A9/image/extra"
-  mkdir -p "$A9/image/extra/app/webview/oat/arm" "$A9/image/extra/framework/oat/arm"
+  mkdir -p "$A9/image/extra/framework/arm"
   FWCP=""
   for f in "$A9/root/framework/"megler-framework*.dex; do FWCP="$FWCP${FWCP:+:}/system/megler-art/$(basename "$f")"; done
   WARGS="--boot-image=/system/framework/boot.art '--class-loader-context=PCL[];PCL[$FWCP]' --instruction-set=arm"
@@ -131,20 +137,28 @@ if [ -f "$A9/root/app/webview/webview.apk" ] && [ "$(cat "$A9/image/extra/.input
   for spec in "app/webview/webview.apk:app/webview:webview" "framework/org.apache.http.legacy.dex:framework:org.apache.http.legacy"; do
     rel=${spec%%:*}; rest=${spec#*:}; folder=${rest%%:*}; name=${rest#*:}
     [ -f "$A9/root/$rel" ] || continue
+    mkdir -p "$A9/image/extra/$folder/oat/arm"
+    DESCRIBE="" FACTS=true
+    if [ "$folder" = framework ]; then
+      DESCRIBE="--megler-describe-framework=/data/oat/framework.facts"
+      FACTS="cp $OUT/oat/framework.facts '$R/$A9/image/extra/framework/arm/'"
+    fi
     MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
       mkdir -p $WB/android-root/megler-art $WB/android-root/$folder $OUT/oat/arm
       cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/megler-art/
       cp -u '$R/$A9/root/$rel' $WB/android-root/$rel
       echo '=== $rel, against the boot image and the framework ==='
       cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
-          $WB/android-root $OUT --dex-file=/system/$rel --dex-location=/system/$rel --oat-file=/data/oat/arm/$name.odex $WARGS
-      cp $OUT/oat/arm/$name.odex $OUT/oat/arm/$name.vdex '$R/$A9/image/extra/$folder/oat/arm/'" \
+          $WB/android-root $OUT --dex-file=/system/$rel --dex-location=/system/$rel --oat-file=/data/oat/arm/$name.odex $WARGS $DESCRIBE
+      cp $OUT/oat/arm/$name.odex $OUT/oat/arm/$name.vdex '$R/$A9/image/extra/$folder/oat/arm/'
+      $FACTS" \
       2>&1 | tee -a "$A9/art-image.log"
     [ -f "$A9/image/extra/$folder/oat/arm/$name.odex" ] || EXTRA_MADE=0
   done
+  [ -f "$A9/image/extra/framework/arm/framework.facts" ] || EXTRA_MADE=0
   [ "$EXTRA_MADE" = 1 ] && echo "$EXTRA_INPUTS" > "$A9/image/extra/.inputs"
 else
-  echo "=== the WebView's and Apache's odex are up to date (or there is no WebView): kept ==="
+  echo "=== the WebView's and Apache's odex and the framework's facts are up to date: kept ==="
 fi
 [ -f "$A9/image/arm/boot.oat" ] || die "no boot image was made ($A9/art-image.log says why)"
 MADE=1

@@ -1352,7 +1352,11 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
 
 static MG_THREAD_LOCAL u64 t_map_steps[6];
 
-static mg_lib *map_library(const char *name, const lib_source *src)
+/*
+ * The library mapped, its segments read and its code patched; NULL where it cannot be. `*again` set where it may be
+ * mapped again: its code's addresses were taken by another allocation as it was being mapped (mg_ld_text_make).
+ */
+static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
 {
     ElfW(Ehdr) ehdr;
     const ElfW(Ehdr) *eh = &ehdr;
@@ -1487,10 +1491,10 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
         if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
         /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
-        if (!lib->map && mg_host_reserve_held(NULL)) {
+        if (!lib->map) {
             char why[160];
             snprintf(why, sizeof(why), "%s, whose image found no room", name);
-            if (mg_host_reserve_free_for(lib->map_size, why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+            if (mg_make_room(lib->map_size, why)) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
         }
         if (!lib->map) {
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, stretch[4] = { 0, 0, 0, 0 };
@@ -1571,7 +1575,10 @@ static mg_lib *map_library(const char *name, const lib_source *src)
         committed += mg_ld_text_span_committed(lib);
     } else if (lib->parts && lib->thi) {
         /* The first copy: patched here, in the reservation of its span; the patch recorded and the span swapped for a text's views. */
-        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) goto bad;
+        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) {
+            *again = true;
+            goto bad;
+        }
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
     }
     t_map_steps[4] = mg_time_monotonic_ns();
@@ -1750,6 +1757,38 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
             (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
 }
 
+/*
+ * Whether the app has a library of this name anywhere it could be found: an APK of its own (every scope's, whatever scope
+ * loads now), one of its folders, or the runtime's (a public library of the Android root's, as libicuuc.so). Called with
+ * the loader's lock held. A library that needs one it has nowhere is not loaded by Android's linker (mg_ld_absent_needed).
+ */
+static bool lib_anywhere(const char *name)
+{
+    char path[300];
+    int i, a;
+    mg_stat st;
+    for (a = 0; a < (int)MG_COUNT(g_abis); a++) {
+        snprintf(path, sizeof(path), "lib/%s/%s", g_abis[a], name);
+        for (i = 0; i < g_napks; i++)
+            if (mg_zip_find(&g_apks[i], path)) return true;
+        for (i = 1; i < MG_LD_MAX_SCOPES; i++)
+            if (g_service_apk_ready[i] && mg_zip_find(&g_service_apks[i], path)) return true;
+    }
+    for (i = 0; i < g_ndirs; i++) {
+        char *p = mg_sprintf("%s/%s", g_dirs[i], name);
+        bool there = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
+        if (there) return true;
+    }
+    for (i = 0; i < g_nruntime_dirs; i++) {
+        char *p = mg_sprintf("%s/%s", g_runtime_dirs[i], name);
+        bool there = mg_path_stat(p, &st, NULL) && !st.is_dir;
+        free(p);
+        if (there) return true;
+    }
+    return false;
+}
+
 static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path)
 {
     mg_lib *lib;
@@ -1780,7 +1819,22 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         return NULL;
     }
     steps[2] = mg_time_monotonic_ns();
-    lib = map_library(name, &src);
+    /*
+     * Mapped again, at other addresses, where its code's were taken by another allocation as it was mapped (a few times:
+     * another thread's mappings land where a library's span was given back for a moment, mg_ld_text_make). Failed, the load
+     * left a library that needs it linked without it, its imports of it bound to 0: Discord on a Lumia 950 XL, 0.1.0.957.
+     */
+    for (i = 0;; i++) {
+        bool again = false;
+        lib = map_library(name, &src, &again);
+        if (lib || !again || i == 3) {
+            if (lib && i) mg_info("ld: %s: mapped again at other addresses (%d time%s): its code's had been taken by another allocation as it was loaded",
+                                  name, i, i == 1 ? "" : "s");
+            else if (!lib && again) mg_err("ld: %s: its code's addresses were taken by another allocation each of the %d times it was mapped: not loaded",
+                                           name, i + 1);
+            break;
+        }
+    }
     steps[3] = mg_time_monotonic_ns();
     if (owned) free((void *)src.file);
     close_lib_source(&src);
@@ -1809,6 +1863,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         /* Where this one came from, and nowhere else: an app's library is never handed one of the runtime's, nor the other way round. */
         lib->needed[i] = load_lib(lib->needed_names[i], runtime, NULL);
         if (!lib->needed[i]) mg_warn("ld: %s needs %s, which did not load", lib->name, lib->needed_names[i]);
+        if (!lib->needed[i] && !runtime && !lib->absent && !lib_anywhere(lib->needed_names[i])) lib->absent = lib->needed_names[i];
     }
     steps[4] = mg_time_monotonic_ns();
     build_scope(lib);
@@ -2100,6 +2155,18 @@ void *mg_ld_libc_function(const char *name)
 }
 
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
+
+const char *mg_ld_absent_needed(const mg_lib *lib)
+{
+    const char *absent = NULL;
+    int i;
+    if (!lib || lib->runtime || mg_flag("ld-absent-needed-loads")) return NULL;
+    load_lock();
+    for (i = 0; i < lib->nscope && !absent; i++) absent = lib->scope[i]->absent;
+    if (!lib->nscope) absent = lib->absent;
+    load_unlock();
+    return absent;
+}
 
 bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi)
 {
@@ -2706,4 +2773,18 @@ int mg_ld_after_call(mg_addr lr)
         }
     }
     return 0;
+}
+
+/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's. */
+int mg_ld_fork_locks(mg_lock **out, int max)
+{
+    mg_lock *mine[4];
+    int n = 0, i;
+    mine[0] = &g_load_lock;
+    mine[1] = &g_lock;
+    mine[2] = &g_code_range_lock;
+    mine[3] = mg_tls_fork_lock();
+    for (i = 0; i < 4 && n < max; i++) out[n++] = mine[i];
+    /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
+    return n + mg_ld_text_fork_locks(out + n, max - n);
 }

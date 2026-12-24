@@ -1,0 +1,19 @@
+
+    // Megler: Android 11's memfd_create (API 30), which Android 9's Os has not and Chrome calls (Chrome Canary 161 ended at
+    // its start: NoSuchMethodError android.system.Os.memfd_create, report #214). Android 9's libjavacore has no native for
+    // it: the guest's own memfd_create, through megler.Native.memfdCreate (the framework's, found by name), makes the shared
+    // memory, which every mapping of the descriptor sees, as Linux's. Its errors are the call's: EINVAL for a flag other than
+    // MFD_CLOEXEC, MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL and MFD_EXEC or a name longer than 249 bytes.
+    public static FileDescriptor memfd_create(String name, int flags) throws ErrnoException {
+        if (name == null) throw new NullPointerException("name == null");
+        int r;
+        FileDescriptor fd = new FileDescriptor();
+        try {
+            r = (Integer) Class.forName("megler.Native").getMethod("memfdCreate", String.class, int.class).invoke(null, name, flags);
+            if (r >= 0) FileDescriptor.class.getMethod("setInt$", int.class).invoke(fd, r);
+        } catch (ReflectiveOperationException e) {
+            throw new ErrnoException("memfd_create", OsConstants.ENOSYS);
+        }
+        if (r < 0) throw new ErrnoException("memfd_create", -r);
+        return fd;
+    }

@@ -212,9 +212,7 @@ public:
     /// device gone, as Direct2D's own failures are. Nothing for another
     /// device than device().
     void deviceFailed(const char* what, long hr, ID3D11Device* on);
-#if !MG_MOBILE_GRAPHICS
-    void reportDeviceLoss(HRESULT reason);
-#endif
+    void trimForSuspend();
     /// The flag gfx-profile: every call timed, the drawing flushed after each one, and the calls by their time in the log
     /// every five seconds (GfxHost.cpp, "The calls profiled"). The drawing is slower meanwhile.
     void setProfiling(bool on);

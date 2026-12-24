@@ -10,7 +10,8 @@
  * why, the files and the record they leave, the expansion file in the app's own storage, the icon found in a density
  * split, the report of the app as one; a second unpacking over the first, which leaves nothing of the first behind; a
  * damaged bundle and one with no base, which leave nothing at all. Bundles made here from the app's APKs (a stored ZIP
- * written by this file) stand for a bundle whose native code is for 64-bit ARM alone.
+ * written by this file) stand for a bundle whose native code is for 64-bit ARM alone. And a folder of the APKs, an installer
+ * session's, comes to what a bundle of them does, its files moved.
  *
  * The real bundles are the three the phone's owner has (copied from their Downloads; none is in the repository):
  * BiP 4.2.42 (.apks: its base, splits for four processors and seven densities), MangaDex 1.0.0.0 (.xapk: eighteen
@@ -339,7 +340,7 @@ static bool make_bundle(const char *from, const char *to, const char *const *nam
 /* ------------------------------------------------------- the test app */
 
 /* The splits the test app's bundles keep at 320 dpi with English and Russian, by the names their manifests give. */
-static const char *const k_kept[] = { "config.armeabi_v7a", "config.en", "config.mdpi", "config.ru", "config.xxhdpi", "extra", "pack", "pack1", "pack2",
+static const char *const k_kept[] = { "config.armeabi_v7a", "config.en", "config.mdpi", "config.ru", "config.xxhdpi", "extra", "more", "pack", "pack1", "pack2",
                                       "pack3", "pack4", "pack5" };
 
 static char *unpack(const char *bundle, const char *apk, const char *splits, int dpi, const char *languages, seen_progress *p)
@@ -540,6 +541,16 @@ static void test_engine_app_as(const char *java_dir, const char *scratch, const 
         CHECK(report && strstr(report, want) && strstr(report, "\"runnable\":true") && strstr(report, note) && (!note2 || strstr(report, note2)));
     }
     megler_free(report);
+    /* And whether the native code of the app's ABI has Flutter's engine (mg_apk_info.flutter: drivers/mg_java_compat.c). */
+    {
+        static mg_apk_info info;
+        bool flutter = false;
+        for (i = 0; i < nlibs; i++)
+            if (!strcmp(libs[i], "libflutter.so")) flutter = true;
+        memset(&info, 0, sizeof(info));
+        CHECK(mg_apk_read_info(apk, &info));
+        CHECK(info.flutter == (flutter && !strcmp(info.abi, "armeabi-v7a")));
+    }
 done:
     free(apk);
     free(dir);
@@ -969,6 +980,139 @@ done:
     free(dir);
     free(apk);
     free(splits);
+}
+
+/* The same of a bundle's APKs as files of a folder (make_bundle), each last written at `time_ns`. */
+static bool make_folder(const char *from, const char *to, const char *const *names, const char *const *as, int n, i64 time_ns)
+{
+    mg_zip src;
+    char err[160];
+    int i;
+    bool ok = true;
+    mg_path_mkdirs(to);
+    if (!mg_zip_open(&src, from, err, sizeof(err))) return false;
+    for (i = 0; i < n; i++) {
+        const mg_zip_entry *e = mg_zip_find(&src, names[i]);
+        char *path = mg_sprintf("%s/%s", to, as[i]);
+        ok = e && mg_zip_extract(&src, e, path, NULL, NULL, err, sizeof(err)) && mg_path_set_times(path, time_ns, time_ns, NULL) && ok;
+        free(path);
+    }
+    mg_zip_close(&src);
+    return ok;
+}
+
+static bool same_file(const char *a, const char *b)
+{
+    u32 one = 0, two = 1;
+    u64 n = 0, m = 1;
+    return mg_zip_file_crc(a, &one, &n) && mg_zip_file_crc(b, &two, &m) && one == two && n == m;
+}
+
+/* A file's own time of writing, which a move keeps and a copy does not. */
+static bool written_at(const char *path, i64 time_ns)
+{
+    mg_stat st;
+    return mg_path_stat(path, &st, NULL) && st.mtime_ns == time_ns;
+}
+
+/*
+ * A folder of one app's APKs in a bundle's place, as an installer session's is handed over (megler_system_host.install_folder):
+ * the answer is the one a bundle of the same files gets, and so is every file; but they are the folder's own, moved out of it,
+ * and the ones left out are still in it, as is what is no APK. With the names SAI gives them, RuStore's session, which say
+ * nothing, and Google Play's.
+ */
+static void test_folders(const char *java_dir, const char *scratch)
+{
+    static const char *const names[] = { "megler.test.splits.apk", "config.armeabi_v7a.apk", "config.arm64_v8a.apk", "config.en.apk", "config.de.apk",
+                                         "config.xxhdpi.apk", "config.mdpi.apk", "config.ldpi.apk", "extra.apk" };
+    static const struct { const char *what, *as[9]; } sets[] = {
+        { "SAI's names", { "base.apk", "split_config.armeabi_v7a.apk", "split_config.arm64_v8a.apk", "split_config.en.apk", "split_config.de.apk",
+                           "split_config.xxhdpi.apk", "split_config.mdpi.apk", "split_config.ldpi.apk", "split_extra.apk" } },
+        { "names that say nothing", { "8.apk", "7.apk", "6.apk", "5.apk", "4.apk", "3.apk", "2.apk", "1.apk", "0.apk" } },
+        { "Google Play's names", { "stream..megler.test.splits.apk", "config.armeabi_v7a.apk", "config.arm64_v8a.apk", "config.en.apk", "config.de.apk",
+                                   "config.xxhdpi.apk", "config.mdpi.apk", "config.ldpi.apk", "extra.apk" } },
+    };
+    enum { APKS = (int)MG_COUNT(names) };
+    const i64 then = 978307200000000000ll; /* 1 January 2001 */
+    char *xapk = mg_sprintf("%s/splits.xapk", java_dir), *dir = mg_sprintf("%s/folders", scratch);
+    char *zipped = mg_sprintf("%s/zip/app.apks", dir), *folder = mg_sprintf("%s/folder/app.apks", dir), *zips = mg_sprintf("%s/zip", dir);
+    char *apk1 = mg_sprintf("%s/one.apk", dir), *splits1 = mg_sprintf("%s/one.apk.splits", dir);
+    char *apk2 = mg_sprintf("%s/two.apk", dir), *splits2 = mg_sprintf("%s/two.apk.splits", dir), *json1, *json2, *path;
+    char kept[32][96];
+    int s, i, n;
+    say("a folder of an app's APKs in a bundle's place");
+    if (!exists(xapk)) {
+        say("  (no %s: tools/build-test-app.sh makes it; these checks are left out)", xapk);
+        goto done;
+    }
+    mg_path_mkdirs(zips);
+    for (s = 0; s < (int)MG_COUNT(sets); s++) {
+        seen_progress p;
+        int left = 0, moved = 0;
+        say("  %s", sets[s].what);
+        CHECK(make_bundle(xapk, zipped, names, sets[s].as, APKS) && make_folder(xapk, folder, names, sets[s].as, APKS, then));
+        path = mg_sprintf("%s/base.dm", folder);
+        mg_file_write_all(path, "profile", 7);
+        free(path);
+        memset(&p, 0, sizeof(p));
+        json1 = unpack(zipped, apk1, splits1, 320, "en,ru", NULL);
+        json2 = unpack(folder, apk2, splits2, 320, "en,ru", &p);
+        CHECK(json1 && json2 && strstr(json1, "\"ok\":true") && !strcmp(json1, json2));
+        CHECK(p.calls > 0 && !p.backwards && p.last_done == p.last_total && p.last_total > 0);
+        CHECK(same_file(apk1, apk2) && written_at(apk2, then) && !written_at(apk1, then));
+        n = json2 ? names_in(json2, "splits", kept, 32) : 0;
+        CHECK(n == 5 && has_name(kept, n, "config.armeabi_v7a") && has_name(kept, n, "config.xxhdpi") && has_name(kept, n, "config.mdpi") &&
+              has_name(kept, n, "config.en") && has_name(kept, n, "extra"));
+        for (i = 0; i < n; i++) {
+            char *a = mg_sprintf("%s/split_%s.apk", splits1, kept[i]), *b = mg_sprintf("%s/split_%s.apk", splits2, kept[i]);
+            CHECK(same_file(a, b) && written_at(b, then));
+            free(a);
+            free(b);
+        }
+        /* What is left in the folder: what was not wanted, for the caller to remove -- by its name, or read and left out. */
+        for (i = 0; i < APKS; i++) {
+            path = mg_sprintf("%s/%s", folder, sets[s].as[i]);
+            if (exists(path)) left++;
+            else moved++;
+            free(path);
+        }
+        path = mg_sprintf("%s/base.dm", folder);
+        say("  %d of its APKs moved out, %d still there", moved, left);
+        CHECK(moved >= 6 && moved + left == APKS && (s == 1 || left == 3) && exists(path));
+        free(path);
+        megler_free(json1);
+        megler_free(json2);
+        remove_tree(folder);
+    }
+
+    /* No base among them: refused, and all of them where they were. And a folder with none. */
+    CHECK(make_folder(xapk, folder, names + 1, names + 1, 3, then));
+    remove_tree(splits2);
+    mg_path_remove(apk2, NULL);
+    json2 = unpack(folder, apk2, splits2, 320, "en", NULL);
+    CHECK(json2 && strstr(json2, "\"ok\":false") && strstr(json2, "no base APK") && !exists(apk2) && !exists(splits2));
+    for (i = 1; i < 4; i++) {
+        path = mg_sprintf("%s/%s", folder, names[i]);
+        CHECK(written_at(path, then));
+        free(path);
+    }
+    megler_free(json2);
+    remove_tree(folder);
+    mg_path_mkdirs(folder);
+    json2 = unpack(folder, apk2, splits2, 320, "en", NULL);
+    CHECK(json2 && strstr(json2, "\"ok\":false") && strstr(json2, "there is no APK in the bundle") && !exists(apk2) && !exists(splits2));
+    megler_free(json2);
+    remove_tree(dir);
+done:
+    free(xapk);
+    free(dir);
+    free(zips);
+    free(zipped);
+    free(folder);
+    free(apk1);
+    free(splits1);
+    free(apk2);
+    free(splits2);
 }
 
 /*
@@ -1407,6 +1551,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
     test_app_bundle(java_dir, scratch, megler_data_dir(), false);
     test_app_bundle(java_dir, scratch, megler_data_dir(), true);
     test_odd_bundles(java_dir, scratch);
+    test_folders(java_dir, scratch);
     test_many_splits(java_dir, scratch);
     {
         static const char *const flutter[] = { "libflutter.so", "libapp.so" }, *const gdx[] = { "libgdx.so", "libgdx-freetype.so", "libdexprotector.so" };

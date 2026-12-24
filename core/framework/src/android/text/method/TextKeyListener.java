@@ -1,5 +1,5 @@
 package android.text.method;
-public class TextKeyListener extends BaseKeyListener {
+public class TextKeyListener extends BaseKeyListener implements android.text.SpanWatcher {
     public enum Capitalize { NONE, SENTENCES, WORDS, CHARACTERS }
     private final Capitalize mCap; private final boolean mAuto;
     public TextKeyListener(Capitalize cap, boolean autotext) { mCap = cap; mAuto = autotext; }

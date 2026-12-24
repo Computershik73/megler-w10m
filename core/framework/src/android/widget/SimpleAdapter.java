@@ -8,7 +8,7 @@ import android.view.ViewGroup;
 import java.util.List;
 import java.util.Map;
 
-public class SimpleAdapter extends BaseAdapter implements Filterable {
+public class SimpleAdapter extends BaseAdapter implements Filterable, ThemedSpinnerAdapter {
     public interface ViewBinder { boolean setViewValue(View view, Object data, String textRepresentation); }
     private final int[] mTo;
     private final String[] mFrom;

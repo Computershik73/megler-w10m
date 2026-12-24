@@ -113,6 +113,30 @@ parking, Unsafe or java.util.concurrent, so that a future's get is its caller's)
 and its 8 s `stuckMain`. Facebook's main thread was 21% in `Object.wait` while
 its feed was flung (0.1.0.877) and the line before said no more.
 
+Under ART (`docs/ART-PLAN.md`) those fields are never written, and the line said `outside Java 100%` every 10 s while the
+Play Store's main thread left frames undrawn for 12 s (0.1.0.957). There the main thread is sampled by ART itself
+(`tools/android9-art/patch-art.py`, "hotsampler"; started from `megler.Native.mainStarted`, `mg_artvm_hot_start`): a thread
+of ART's own takes, every 10 ms, the thread's state and the top 8 frames of its Java stack -- through a checkpoint the thread
+runs at its next suspend point while it runs Java, or at once, its suspend count raised, while it is in native code, waiting
+or blocked -- with the object a wait or a monitor's entry is on and the monitor's holder; every 40 ms while it waits for its
+looper's next message, each such sample counting 4. `hot_main` says three lines every 10 s in place of its own:
+
+    hot: the main thread (ART), 990 samples in 10 s: runnable 30%, waiting 39%, blocked 30%
+    hot: the main thread (ART), 990 samples, where it was: 30% runnable in megler.test.jit.Hot.spin from
+        megler.test.jit.Hot.run; 30% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate
+        from megler.test.jit.Hot.run, held by thread 12 "hot-holder"; 30% waiting in java.lang.Object.wait on a
+        megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits; 9% waiting in java.lang.Object.wait on a
+        android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)
+    hot: the main thread (ART), 990 samples, the methods most in its top 8 frames: 100% android.os.Looper.loop, ...
+
+(each a line of the log). The states are ART's: runnable (running Java), native, waiting (`Object.wait`, parked), sleeping,
+blocked (entering a monitor), suspended (a collection's pause, mostly), the collector (waiting for one), other, and **not
+answering**: running with Java's state and no suspend point for 100 ms, which is the runtime's own work -- classes loaded,
+linked or verified, a JNI call of native code into it; the samples while it does not answer count it, a wait of 100 ms ten.
+A place is a state with the method at the top, its caller (the first frame below of another name), and what a wait or an
+entry is on; a place under 1% is left out. The flag `no-hot-art` leaves the sampler off, `hot-art-ms-<N>` samples every N
+ms. Under qemu, 100 samples a second took 0.2% of a core on the sampler's thread, the main thread's wakes the same.
+
 With them, the threads Java started in those 10 s (`mg_dvm_art.c`, `mg_dvm_thread_starts_say`): `threads: 4 started by Java
 in 10 s, from start() to run() 76.0 ms on average (2 over 10 ms, 1 over 100); the slowest, "Foo", 290.1 ms: 0.4 to its
 first instruction, 1.2 its runtime's record, 288.0 its guest's (its id 287.5, the threads' lock held by place_observer),
@@ -243,6 +267,8 @@ collection, and the shell's input thread, queueing the next touch, waited for th
 methods sampled most with why, and writes `LocalState\cpu-profile.txt`: every method sampled ("method <interpreted>
 <interpreted with its code there> <compiled> <class.name> <signature>") and every native address ("run <module> 0x<offset>
 <count>"), which `tools/profile-names.py` names by function. **The flag `no-cpu`** (`MEGLER_CPU=off`) leaves the profile off.
+A process started to compile an app's code alone (`mg_compile_only`) samples every 200 ms, not every 25: its threads are always
+in a library's code, and each round stopped each of them.
 
 ## Numbers under qemu-arm (relative only)
 

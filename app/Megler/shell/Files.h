@@ -23,6 +23,7 @@ enum class Stage { copying, flushing, comparing };
 using Progress = std::function<void(Stage stage, uint64_t done, uint64_t total)>;
 
 bool exists(const std::wstring& path);
+bool isFolder(const std::wstring& path);
 uint64_t size(const std::wstring& path);
 bool makeDirectory(const std::wstring& path);
 /// The folder and those it is in that are not there yet.
@@ -35,6 +36,8 @@ bool read(const std::wstring& path, std::string& out);
 bool readRange(const std::wstring& path, uint64_t at, uint64_t n, std::string& out);
 /// When the file was last written, as a FILETIME's 100 ns since 1601 (UTC); 0 for none.
 uint64_t lastWrite(const std::wstring& path);
+/// `path`, a file or a folder, as one last written now.
+bool touch(const std::wstring& path);
 /// Creates or replaces the file.
 bool write(const std::wstring& path, std::string_view data);
 /// Opens, appends and closes: the Device Portal refuses to copy a file some
@@ -74,11 +77,21 @@ bool mend(const std::wstring& source, const std::wstring& copy, uint64_t& mended
 bool copyWhole(const std::wstring& from, const std::wstring& to, uint64_t& mended, const Progress& progress = nullptr);
 /// The size from which copyWhole copies past Windows's cache.
 constexpr uint64_t unbufferedFrom = 8u << 20;
+/// `to` made a second name of the file `from` (a hard link): one file on the disk, nothing copied and no room taken, and it
+/// stays until both names are removed. What is written into it by one name is read by the other, and its access rights are
+/// those it has, not the ones `to`'s folder gives: for files that are replaced and never changed, as APKs are, and two folders
+/// of one tree (the shared folder's). False, `to` not made, where Windows makes none, with GetLastError(): something is at `to`,
+/// another volume, a file system that has none (a memory card's), an app container refused it.
+bool link(const std::wstring& from, const std::wstring& to);
+/// Which file on the disk `path` names, the same for each of its names (link): for what goes through many files and need not
+/// read one twice. Empty when it cannot be told.
+std::string identity(const std::wstring& path);
 /// The files of `fromDir` whose names end with `extension` (".apk") copied whole into `toDir`, which is made where it is not
-/// there: each through a ".part" of its own (copyWhole, then renamed), as a copy that apps run from is made. One there already
-/// of the same size is kept. `copied`: how many were copied. False at the first that could not be (its .part removed; on
-/// failure GetLastError() says why); none to copy is no failure, and makes no folder.
-bool copyFilesWhole(const std::wstring& fromDir, const std::wstring& toDir, const std::wstring& extension, int& copied);
+/// there: each through a ".part" of its own (copyWhole, then renamed), as a copy that apps run from is made; with `links`, a
+/// second name of the file (link) in the place of a copy where Windows makes one. One there already of the same size is kept.
+/// `copied`: how many were copied or linked. False at the first that could not be (its .part removed; on failure
+/// GetLastError() says why); none to copy is no failure, and makes no folder.
+bool copyFilesWhole(const std::wstring& fromDir, const std::wstring& toDir, const std::wstring& extension, int& copied, bool links = false);
 
 /// A file read as the disk holds it, past Windows's cache of it (FILE_FLAG_NO_BUFFERING: whole sectors, into memory of
 /// its own aligned to a page); as any file where the file system will not open it so, or opens it so and then refuses its
@@ -118,10 +131,11 @@ uint64_t treeSize(const std::wstring& path);
 
 /// What a PC's NTFS never refuses and a memory card's file system may, for the tests of the ways round it
 /// (core/tests/mg_shell_windows.cpp): every CopyFile2 refused with `error`, every read past the cache (DiskFile) with
-/// `error`; 0 for none, as they are.
+/// `error`, every second name of a file (link) with `error`; 0 for none, as they are.
 namespace testing {
 void refuseCopyFile2(uint32_t error);
 void refuseUncachedReads(uint32_t error);
+void refuseLinks(uint32_t error);
 } // namespace testing
 
 /// One line per call into a file started afresh, each stamped with the time

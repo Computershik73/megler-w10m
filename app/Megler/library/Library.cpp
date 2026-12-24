@@ -5,12 +5,16 @@
 #include "shell/AppPackage.h"
 #include "shell/BundledApks.h"
 #include "shell/Files.h"
+#include "shell/PickedFile.h"
 #include "shell/Platform.h"
+#include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
 
 #include "megler.h"
+
+#include <winrt/Windows.System.UserProfile.h>
 
 #include <algorithm>
 
@@ -181,6 +185,16 @@ Installed installedOf(const std::string& marker) {
     return installed;
 }
 
+/// Where an id.apk.at says its APK is: in Megler's own install folder ("package=bitgapps\Phonesky.apk"), or app.apk in a folder
+/// of the shared folder ("shared=apks\<identity>\<token>"). Empty: nowhere.
+std::wstring placeOf(const std::string& marker) {
+    const std::string line = marker.substr(0, marker.find_first_of("\r\n"));
+    if (line.compare(0, 8, "package=") == 0 && line.size() > 8) return platform::installDirectory() + L"\\" + widen(line.substr(8));
+    const std::wstring shared = appPackage::sharedFolder();
+    if (line.compare(0, 7, "shared=") == 0 && line.size() > 7 && !shared.empty()) return shared + L"\\" + widen(line.substr(7)) + L"\\app.apk";
+    return {};
+}
+
 /// Copies an installed app's APK `apk` (in the shared folder, or in its package), and its splits, to `own` and own +
 /// ".splits": each beside its place and moved into it, so that nothing half copied is taken for the app. The splits are
 /// named by their folder's list, else by the app's report beside the APK: a package installed as the Store installs an app
@@ -241,11 +255,44 @@ void Library::load() {
                 const std::wstring folder = directory_ + L"\\" + name;
                 if (!files::exists(folder.substr(0, folder.size() - 7))) files::removeTree(folder);
             }
-            // A cache whose APK is gone (removed while it was still being read); an installed app's is its entry's.
+            // The package's Google APKs and Android's Settings, listed where they are.
+            bundledApks::settleLibrary(directory_, [](const std::string& marker) { return !appPackage::canRead(installedOf(marker).apk); });
+            // An entry whose APK is no longer where its .at says: its folder in the shared folder gone, or a package of
+            // Megler that brings it no more. And what came in and no entry has.
+            std::vector<std::wstring> received;
+            bool allRead = true;
+            for (const auto& name : files::list(directory_, L"*.apk.at")) {
+                std::string marker;
+                const std::wstring at = directory_ + L"\\" + name;
+                if (!files::read(at, marker)) {
+                    allRead = false;
+                    continue;
+                }
+                // (With no shared folder, as Windows may give none, what is in it is not known to be gone.)
+                const std::wstring place = placeOf(marker);
+                const bool here = place.empty() ? marker.compare(0, 7, "shared=") == 0 : files::exists(place);
+                // (A copy of Megler's of that name came after it: added.)
+                const bool copied = files::exists(at.substr(0, at.size() - 3));
+                if (here && !copied) {
+                    if (std::wstring folder = sharedApks::receivedFolder(appPackage::sharedFolder(), place); !folder.empty()) received.push_back(std::move(folder));
+                    continue;
+                }
+                files::remove(at);
+                if (!copied)
+                    shellLog::write("library: " + narrow(name.substr(0, name.size() - 3)) + " is gone: no APK where it was (" +
+                                    marker.substr(0, marker.find_first_of("\r\n")) + ")");
+            }
+            if (allRead) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                sharedApks::sweepReceived(appPackage::sharedFolder(), received, (uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime);
+            }
+            // A cache whose APK is gone (removed while it was still being read); an installed app's is its entry's, and so is
+            // that of an APK somewhere else.
             for (const wchar_t* pattern : {L"*.apk.json", L"*.apk.icon"}) {
                 for (const auto& name : files::list(directory_, pattern)) {
                     const std::wstring cached = directory_ + L"\\" + name, apk = cached.substr(0, cached.size() - 5);
-                    if (!files::exists(apk) && !files::exists(apk + L".installed")) files::remove(cached);
+                    if (!files::exists(apk) && !files::exists(apk + L".installed") && !files::exists(apk + L".at")) files::remove(cached);
                 }
             }
             // The demo, once added, is a copy like any other, and an update of
@@ -281,40 +328,44 @@ void Library::load() {
                     shellLog::write("library: Google Services Framework is used from the shared service cache, not listed");
                 }
             }
-            // The package's Google APKs where they are wanted: decided now, by names, sizes and the last 64 KB of two files,
-            // and copied after the window is shown, on a thread of their own (afterStart). A first start's are hundreds of
-            // megabytes, the better part of a minute on a slow phone, and Windows ends an app whose window it has not been
-            // shown in time: a Lumia 630's Megler 0.1.0.671 copied them here, on the UI thread before its window was shown,
-            // was ended at every start, and began them again at the next (each start removes the .part the last one left).
-            pendingCopies_ = bundledApks::plan(directory_, appPackage::sharedFolder(),
-                                               [](const std::string& marker) { return !appPackage::canRead(installedOf(marker).apk); });
+            // The package's service APKs where the apps want them: decided now, by names and sizes, and copied after the
+            // window is shown, on a thread of their own (afterStart). A first start's are a hundred megabytes, and Windows
+            // ends an app whose window it has not been shown in time: a Lumia 630's Megler 0.1.0.671 copied them here (and
+            // the library's then), on the UI thread before its window was shown, was ended at every start, and began them
+            // again at the next (each start removes the .part the last one left).
+            pendingCopies_ = bundledApks::plan(appPackage::sharedFolder());
         }
 
         std::string stamp;
         files::read(directory_ + L"\\reports.version", stamp);
         const bool stale = stamp != versionStamp();
         entries_.clear();
-        const auto copied = [this](const std::wstring& name) { return copyEntry(name); };
-        // (A copy of the library's that is to be made again after the start is read once it is: bundledCopied.)
-        const auto heldBack = [this](const std::string& id) {
-            return std::any_of(pendingCopies_.begin(), pendingCopies_.end(), [&id](const bundledApks::Task& t) { return t.id == id; });
-        };
         for (const auto& name : files::list(directory_, L"*.apk")) {
             // (Windows matches a pattern against short names too, which a memory card's FAT always has: "*.apk" finds "x.apks"
             // by its "X~1.APK".)
             if (name.size() < 4 || _wcsicmp(name.c_str() + name.size() - 4, L".apk") != 0) continue;
-            ApkEntry entry = copied(name);
-            if (heldBack(entry.id)) entry.analysing = true;
-            else if (stale || !entry.analysed) toRead.push_back(entry.id);
+            ApkEntry entry = entryOf(narrow(name), directory_ + L"\\" + name);
+            if (stale || !entry.analysed) toRead.push_back(entry.id);
+            entries_.push_back(std::move(entry));
+        }
+        const auto listed = [this](const std::string& id) {
+            return std::any_of(entries_.begin(), entries_.end(), [&id](const ApkEntry& e) { return e.id == id; });
+        };
+        // Those whose APK is somewhere else (before the installed ones: one that came in since for an installed app is what
+        // the app is to be updated with, as a copy of Megler's would be).
+        for (const auto& name : files::list(directory_, L"*.apk.at")) {
+            const std::string id = narrow(name.substr(0, name.size() - 3));
+            std::string marker;
+            if (listed(id) || !files::read(directory_ + L"\\" + name, marker)) continue;
+            ApkEntry entry = entryAt(id, marker);
+            if ((stale || !entry.analysed) && files::exists(entry.path)) toRead.push_back(entry.id);
             entries_.push_back(std::move(entry));
         }
         // The apps whose APK is an installed package's (Megler has no copy of it).
         for (const auto& name : files::list(directory_, L"*.apk.installed")) {
             const std::string id = narrow(name.substr(0, name.size() - 10));
             std::string marker;
-            if (std::any_of(entries_.begin(), entries_.end(), [&](const ApkEntry& e) { return e.id == id; }) ||
-                !files::read(directory_ + L"\\" + name, marker))
-                continue;
+            if (listed(id) || !files::read(directory_ + L"\\" + name, marker)) continue;
             ApkEntry entry = installedEntry(id, marker);
             const std::string fullName = entry.installedPackage;
             // An app in several APKs whose package (one made by 640 to 644, with the APK in it) shows Megler none of its
@@ -329,15 +380,14 @@ void Library::load() {
                 if (error.empty()) {
                     files::remove(directory_ + L"\\" + name);
                     shellLog::write("library: " + id + "'s APK and its splits copied back from " + fullName + ", whose folders Megler is not shown");
-                    entry = copied(widen(id));
+                    entry = entryOf(id, directory_ + L"\\" + widen(id));
                     toRead.push_back(entry.id);
                     entries_.push_back(std::move(entry));
                     continue;
                 }
                 shellLog::write("library: " + id + "'s splits, in " + fullName + ", whose folders Megler is not shown, could not be copied back: " + error);
             }
-            if (heldBack(entry.id)) entry.analysing = true;
-            else if ((stale || !entry.analysed) && files::exists(entry.path)) toRead.push_back(entry.id);
+            if ((stale || !entry.analysed) && files::exists(entry.path)) toRead.push_back(entry.id);
             entries_.push_back(std::move(entry));
         }
         refreshingAll_ = stale && !toRead.empty();
@@ -345,7 +395,7 @@ void Library::load() {
         ++generation_;
         shellLog::write(format("library: %u APKs in LocalState\\apks, %u to read%s%s", unsigned(entries_.size()), unsigned(toRead.size()),
                                stale ? " (the reports are another build's)" : "",
-                               pendingCopies_.empty() ? "" : format("; %u copies of the package's Google APKs to make once the window is shown",
+                               pendingCopies_.empty() ? "" : format("; %u copies of the package's service APKs to make once the window is shown",
                                                                     unsigned(pendingCopies_.size())).c_str()));
     }
     for (const auto& id : toRead) queue(id);
@@ -381,94 +431,43 @@ void Library::afterStart() {
         }).detach();
     }
     // APKs a PC put in Pictures\Megler\apks over USB, taken into the library on a thread of its own (takeUsbApks).
-    if (!appPackage::isSingleApp()) std::thread([this] { takeUsbApks(); }).detach();
-    using Kind = bundledApks::Task::Kind;
-    // The offers in the library: the stamp once each of them is made.
-    struct Offers {
-        int left = 0;
-        bool failed = false;
-    };
-    auto offers = std::make_shared<Offers>();
-    for (const auto& task : copies) offers->left += task.kind == Kind::offer;
-    const std::wstring stamp = directory_ + L"\\bitgapps.added";
-    // Each is made on bundledApks's thread, and what follows its copy is done there; then Megler's other copies of the
-    // package's APKs are compared with them (once for each build: bundledApks::checkLater).
-    bundledApks::start(std::move(copies), [this, offers, stamp](const bundledApks::Task& task, bool copied) {
-        const std::string file = narrow(task.source.substr(task.source.find_last_of(L'\\') + 1));
-        const std::wstring own = directory_ + L"\\" + widen(task.id);
-        switch (task.kind) {
-        case Kind::service:
-            shellLog::write(copied ? "library: published " + task.what + " in the shared service cache" : "library: could not publish " + task.what);
-            return;
-        case Kind::offer:
-            if (copied) {
-                bundledCopied(task.id);
-            } else {
-                offers->failed = true;
-                shellLog::write("library: could not offer BiTGApps " + file);
-            }
-            if (--offers->left == 0 && !offers->failed) {
-                files::write(stamp, "offered");
-                shellLog::write("library: offered locally bundled BiTGApps APKs");
-            }
-            return;
-        case Kind::again:
-            if (copied) {
-                files::remove(own + L".json");
-                files::remove(own + L".icon");
-                shellLog::write("library: " + task.id + " was not this Megler's bundle's (a copy that never finished, or an older one): copied again");
-                bundledCopied(task.id);
-            } else {
-                shellLog::write("library: " + task.id + " is not the bundle's and could not be copied again");
-                queue(task.id);
-            }
-            return;
-        case Kind::recover:
-            if (copied) {
-                files::remove(own + L".installed");
-                files::remove(own + L".json");
-                files::remove(own + L".icon");
-                shellLog::write("library: recovered " + file + " from this Megler's BiTGApps bundle");
-                bundledCopied(task.id);
-            } else {
-                shellLog::write("library: could not recover " + file + " from the BiTGApps bundle");
-                queue(task.id);
-            }
-            return;
-        }
+    takeUsbApksNow();
+    // Each is made on bundledApks's thread; then Megler's other copies of the package's APKs are compared with them (once for
+    // each build: bundledApks::checkLater).
+    bundledApks::start(std::move(copies), [](const bundledApks::Task& task, bool copied) {
+        shellLog::write(copied ? "library: published " + task.what + " in the shared service cache" : "library: could not publish " + task.what);
     });
 }
 
-ApkEntry Library::copyEntry(const std::wstring& name) const {
+ApkEntry Library::entryOf(const std::string& id, const std::wstring& apk) const {
+    const std::wstring own = directory_ + L"\\" + widen(id);
     ApkEntry entry;
-    entry.id = narrow(name);
-    entry.path = directory_ + L"\\" + name;
-    entry.size = files::size(entry.path);
-    if (files::exists(splitsDirFor(entry.path))) {
-        entry.splitsDir = splitsDirFor(entry.path);
+    entry.id = id;
+    entry.path = apk;
+    entry.size = files::size(apk);
+    if (files::exists(splitsDirFor(apk))) {
+        entry.splitsDir = splitsDirFor(apk);
         entry.size += files::folderSize(entry.splitsDir);
     }
     std::string json;
-    if (files::read(entry.path + L".json", json) && !json.empty()) {
+    if (files::read(own + L".json", json) && !json.empty()) {
         entry.report = ApkReport::parse(json);
         entry.analysed = entry.report.valid;
     }
-    if (files::exists(entry.path + L".icon")) entry.iconPath = entry.path + L".icon";
+    // The icon: the library's, else the one the app's package was made with (beside its APK), copied here, where the list
+    // shows icons from.
+    if (!files::exists(own + L".icon") && files::exists(apk + L".icon")) files::copy(apk + L".icon", own + L".icon");
+    if (files::exists(own + L".icon")) entry.iconPath = own + L".icon";
     return entry;
 }
 
-void Library::bundledCopied(const std::string& id) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ApkEntry entry = copyEntry(widen(id));
-        auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const ApkEntry& e) { return e.id == id; });
-        if (existing != entries_.end())
-            *existing = std::move(entry);
-        else
-            entries_.push_back(std::move(entry));
-        ++generation_;
-    }
-    queue(id);
+void Library::setLocked(ApkEntry entry) {
+    auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const ApkEntry& e) { return e.id == entry.id; });
+    if (existing != entries_.end())
+        *existing = std::move(entry);
+    else
+        entries_.push_back(std::move(entry));
+    ++generation_;
 }
 
 std::vector<ApkEntry> Library::entries() const {
@@ -505,19 +504,20 @@ bool Library::isBundle(const std::string& pickedName) {
 }
 
 /*
- * APKs a PC put in Pictures\Megler\apks over USB (MTP shows Pictures to any PC): each copied into the library and read, as an
- * APK picked in the phone's file manager is (added), and then removed from there; installing it is the user's, from its page,
+ * APKs a PC put in Pictures\Megler\apks over USB (MTP shows Pictures to any PC): each copied into the shared folder's received\
+ * (written once: its package is made with it there) and read, and then removed from there; installing it is the user's, from its page,
  * as for one picked. The way left where the Device Portal writes a file into Megler's LocalState and cannot give Megler the
  * right to open it: an HP Elite x3's portal answered "Update file access failed" (Access is denied) to every upload on
- * 2026-11-16, and the library said "The file cannot be opened" of each file so written. Plain APKs alone (a bundle is unpacked
- * where it is picked in Megler). Once a start, after the window is shown.
+ * 2026-11-16, and the library said "The file cannot be opened" of each file so written. A bundle of APKs (.apks, .xapk, .apkm) is
+ * unpacked there as one picked is: it was passed over without a word before, WhatsApp's and Facebook's on the HP on 2026-12-23.
+ * Once a start, after the window is shown.
  */
 void Library::takeUsbApksNow() {
     if (appPackage::isSingleApp()) return;
-    std::thread([this] { takeUsbApks(); }).detach();
+    std::thread([this, what = BundleFor::thisPhone()] { takeUsbApks(what); }).detach();
 }
 
-void Library::takeUsbApks() {
+void Library::takeUsbApks(const BundleFor& what) {
     // (One at a time: the start's and a rescan's would take the same files.)
     static std::atomic<bool> taking{false};
     if (taking.exchange(true)) return;
@@ -535,42 +535,121 @@ void Library::takeUsbApks() {
         const auto apksItem = megler ? megler.TryGetItemAsync(L"apks").get() : nullptr;
         const StorageFolder from = apksItem ? apksItem.try_as<StorageFolder>() : nullptr;
         if (!from) return;
-        const StorageFolder to = StorageFolder::GetFolderFromPathAsync(directory_).get();
-        for (auto const& file : from.GetFilesAsync().get()) {
-            const std::string name = narrow(std::wstring(file.Name()));
-            if (name.size() < 5 || _stricmp(name.c_str() + name.size() - 4, ".apk") != 0) continue;
-            const std::string id = idFor(name);
-            const std::wstring target = directory_ + L"\\" + widen(id), part = target + L".usb-part";
-            try {
-                // Copied under a name of its own, and put in the place of a file of that name there only once that one is
-                // gone: a copy that replaced it kept its access rights, and a file the portal wrote there Megler cannot open
-                // (the Elite x3's copies of both APKs read "The file cannot be opened" so, 0.1.0.718).
-                files::remove(part);
-                file.CopyAsync(to, widen(id) + L".usb-part", NameCollisionOption::ReplaceExisting).get();
-                if (files::exists(target) && !files::remove(target)) {
-                    shellLog::write(format("library: %s could not be taken: the file of its name in the library could not be removed (error %lu)",
-                                           name.c_str(), GetLastError()));
-                    files::remove(part);
-                    continue;
-                }
-                if (!files::move(part, target)) {
-                    shellLog::write(format("library: %s could not be taken: its copy could not be named %s (error %lu)", name.c_str(), id.c_str(),
-                                           GetLastError()));
-                    files::remove(part);
-                    continue;
-                }
-                file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
-                shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
-                added(id);
-            } catch (const hresult_error& e) {
-                shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be taken: " + narrow(e.message()));
-            }
-        }
+        for (auto const& file : from.GetFilesAsync().get()) take(file, what);
     } catch (const hresult_error& e) {
         shellLog::write("library: Pictures\\Megler\\apks could not be looked at: " + narrow(e.message()));
     } catch (...) {
         shellLog::write("library: Pictures\\Megler\\apks could not be looked at");
     }
+}
+
+bool Library::take(winrt::Windows::Storage::StorageFile const& file, const BundleFor& what) {
+    using namespace winrt::Windows::Storage;
+    const std::string name = narrow(std::wstring(file.Name()));
+    const bool bundle = isBundle(name);
+    if (!bundle && (name.size() < 5 || _stricmp(name.c_str() + name.size() - 4, ".apk") != 0)) return false;
+    const std::string id = idFor(name);
+    const std::wstring target = directory_ + L"\\" + widen(id), part = target + L".usb-part";
+    try {
+        // (Through the broker's handle, written by Megler itself, so that its other packages may read what it wrote; where
+        // there is none, an APK is copied by Windows into the library, below.)
+        const std::wstring shared = appPackage::sharedFolder(), folder = sharedApks::receive(shared);
+        if (!folder.empty()) {
+            const std::wstring apk = shared + L"\\" + folder + L"\\app.apk";
+            std::string error = "no handle of it";
+            {
+                const PickedFile there(file, target + (bundle ? L".bundle.picked" : L".picked"));
+                if (there.ok()) error = bundle ? unpackBundle(name, there.path(), apk, what) : there.copyTo(apk);
+            }
+            if (error.empty() && addFromShared(id, folder)) {
+                file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+                shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
+                return true;
+            }
+            files::removeTree(shared + L"\\" + folder);
+            if (error.empty()) error = "where it was put could not be written down";
+            shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be " + (bundle ? "unpacked" : "copied") + " into the shared folder (" + error +
+                            (bundle ? "): left where it is" : "): into the library"));
+        }
+        // (A bundle is read again at the next start: one that a PC was still writing is whole then.)
+        if (bundle) return false;
+        // Copied under a name of its own, and put in the place of a file of that name there only once that one is
+        // gone: a copy that replaced it kept its access rights, and a file the portal wrote there Megler cannot open
+        // (the Elite x3's copies of both APKs read "The file cannot be opened" so, 0.1.0.718).
+        files::remove(part);
+        file.CopyAsync(StorageFolder::GetFolderFromPathAsync(directory_).get(), widen(id) + L".usb-part", NameCollisionOption::ReplaceExisting).get();
+        if (files::exists(target) && !files::remove(target)) {
+            shellLog::write(format("library: %s could not be taken: the file of its name in the library could not be removed (error %lu)", name.c_str(),
+                                   GetLastError()));
+            files::remove(part);
+            return false;
+        }
+        if (!files::move(part, target)) {
+            shellLog::write(format("library: %s could not be taken: its copy could not be named %s (error %lu)", name.c_str(), id.c_str(), GetLastError()));
+            files::remove(part);
+            return false;
+        }
+        file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+        shellLog::write("library: " + name + " taken from Pictures\\Megler\\apks as " + id);
+        added(id);
+        return true;
+    } catch (const hresult_error& e) {
+        shellLog::write("library: " + name + " in Pictures\\Megler\\apks could not be taken: " + narrow(e.message()));
+    }
+    return false;
+}
+
+BundleFor BundleFor::thisPhone() {
+    BundleFor what;
+    double scale = 1.0;
+    try {
+        scale = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
+    } catch (const hresult_error&) {
+    }
+    what.density = std::max(120, std::min(640, int(160.0 * (scale > 0 ? scale : 1.0) + 0.5)));
+    int added = 0;
+    try {
+        for (auto const& tag : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
+            std::string code = narrow(tag);
+            const size_t dash = code.find('-');
+            if (dash != std::string::npos) code.resize(dash);
+            for (auto& ch : code) ch = char(tolower((unsigned char)ch));
+            if (code.empty() || ("," + what.languages + ",").find("," + code + ",") != std::string::npos) continue;
+            what.languages += "," + code;
+            if (++added == 3) break;
+        }
+    } catch (const hresult_error&) {
+    }
+    return what;
+}
+
+std::string Library::unpackBundle(const std::string& name, const std::wstring& bundle, const std::wstring& apk, const BundleFor& what,
+                                  std::function<void(uint64_t, uint64_t)> progress) {
+    const bool asFolder = files::isFolder(bundle);
+    shellLog::write(format("import: %s %s for %d dpi, languages %s", asFolder ? "what this phone needs taken out of the folder" : "unpacking", name.c_str(),
+                           what.density, what.languages.c_str()));
+    std::string answer;
+    if (char* json = megler_bundle_unpack(
+            narrow(bundle).c_str(), narrow(apk).c_str(), narrow(splitsDirFor(apk)).c_str(), what.density, what.languages.c_str(),
+            [](void* user, uint64_t done, uint64_t total) {
+                auto& tell = *static_cast<std::function<void(uint64_t, uint64_t)>*>(user);
+                if (tell) tell(done, total);
+            },
+            &progress)) {
+        answer = json;
+        megler_free(json);
+    }
+    JsonObject o{nullptr};
+    if (!JsonObject::TryParse(hs(answer), o) || !o || !boolOf(o, L"ok")) {
+        const std::string why = o ? stringOf(o, L"error") : std::string();
+        return why.empty() ? "the bundle could not be unpacked" : why;
+    }
+    const auto count = [&](const wchar_t* key) {
+        return o.HasKey(key) && o.GetNamedValue(key).ValueType() == JsonValueType::Array ? unsigned(o.GetNamedArray(key).Size()) : 0u;
+    };
+    shellLog::write(format("import: %s %s: its base and %u splits kept, %u left out, %u expansion files", name.c_str(),
+                           asFolder ? "taken as it was written, nothing copied" : "unpacked", count(L"splits"), count(L"leftOut"), count(L"expansions")));
+    return std::string();
 }
 
 std::string Library::idFor(const std::string& pickedName) {
@@ -593,9 +672,10 @@ void Library::added(const std::string& id) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const std::wstring path = directory_ + L"\\" + widen(id);
-        // The cache of a copy this one replaces describes another file.
+        // The cache of a copy this one replaces describes another file; and an APK somewhere else is not this entry's now.
         files::remove(path + L".json");
         files::remove(path + L".icon");
+        dropAt(id);
         ApkEntry entry;
         entry.id = id;
         entry.path = path;
@@ -605,15 +685,76 @@ void Library::added(const std::string& id) {
             entry.splitsDir = splitsDirFor(path);
             entry.size += files::folderSize(entry.splitsDir);
         }
-        auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const ApkEntry& e) { return e.id == id; });
-        if (existing != entries_.end())
-            *existing = std::move(entry);
-        else
-            entries_.push_back(std::move(entry));
-        ++generation_;
+        setLocked(std::move(entry));
     }
     shellLog::write("library: added " + id);
     queue(id);
+}
+
+bool Library::writeAt(const std::string& id, const std::wstring& folder) {
+    const std::wstring at = directory_ + L"\\" + widen(id) + L".at";
+    if (files::write(at + L".part", "shared=" + narrow(folder) + "\r\n") && files::move(at + L".part", at)) return true;
+    const DWORD error = GetLastError();
+    files::remove(at + L".part");
+    shellLog::write(format("library: %s could not be written (error %lu)", narrow(at.substr(directory_.size() + 1)).c_str(), error));
+    return false;
+}
+
+void Library::dropAt(const std::string& id, const std::wstring& but) {
+    const std::wstring at = directory_ + L"\\" + widen(id) + L".at", shared = appPackage::sharedFolder();
+    std::string marker;
+    if (files::read(at, marker)) {
+        const std::wstring received = sharedApks::receivedFolder(shared, placeOf(marker));
+        if (!received.empty() && _wcsicmp(received.c_str(), but.c_str()) != 0) files::removeTree(shared + L"\\" + received);
+    }
+    files::remove(at);
+}
+
+bool Library::addFromShared(const std::string& id, const std::wstring& folder) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::wstring own = directory_ + L"\\" + widen(id);
+        // What was there of that name goes, as where a copy replaces it: what came in before, Megler's copy, the cache of either.
+        dropAt(id, folder);
+        if (!writeAt(id, folder)) return false;
+        files::remove(own);
+        files::removeTree(splitsDirFor(own));
+        files::remove(own + L".json");
+        files::remove(own + L".icon");
+        ApkEntry entry = entryAt(id, "shared=" + narrow(folder));
+        entry.replaces = true;
+        setLocked(std::move(entry));
+    }
+    shellLog::write("library: added " + id + ", read in the shared folder's " + narrow(folder));
+    queue(id);
+    return true;
+}
+
+void Library::moved(const std::string& id, const std::wstring& from, const std::wstring& to) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : entries_) {
+        if (entry.id != id || entry.at != "shared=" + narrow(from)) continue;
+        writeAt(id, to);
+        const ApkEntry now = entryAt(id, "shared=" + narrow(to));
+        entry.path = now.path;
+        entry.splitsDir = now.splitsDir;
+        entry.at = now.at;
+        ++generation_;
+    }
+}
+
+bool Library::addFromPackage(const std::string& id) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string marker;
+        if (!bundledApks::listPackaged(directory_, id) || !files::read(directory_ + L"\\" + widen(id) + L".at", marker)) return false;
+        ApkEntry entry = entryAt(id, marker);
+        entry.replaces = true;
+        setLocked(std::move(entry));
+    }
+    shellLog::write("library: added " + id + ", read in Megler's package");
+    queue(id);
+    return true;
 }
 
 namespace {
@@ -654,13 +795,14 @@ bool Library::addDemo() {
 }
 
 void Library::eraseLocked(std::vector<ApkEntry>::iterator it) {
-    // The cache is here for either kind; the APK and its splits only for a copy.
+    // The cache is here for every kind; the APK and its splits only for a copy.
     const std::wstring own = directory_ + L"\\" + widen(it->id);
-    if (it->installedPackage.empty()) {
+    if (it->installedPackage.empty() && it->at.empty()) {
         files::remove(it->path);
         if (!it->splitsDir.empty()) files::removeTree(it->splitsDir);
     }
     files::remove(own + L".installed");
+    dropAt(it->id);
     files::remove(own + L".json");
     files::remove(own + L".icon");
     // Not read after it has gone: its report would describe a file that is not there.
@@ -823,26 +965,15 @@ void Library::analyse(const std::string& id) {
 }
 
 ApkEntry Library::installedEntry(const std::string& id, const std::string& marker) const {
-    const std::wstring own = directory_ + L"\\" + widen(id);
     const Installed installed = installedOf(marker);
-    ApkEntry entry;
-    entry.id = id;
+    ApkEntry entry = entryOf(id, installed.apk);
     entry.installedPackage = installed.fullName;
-    entry.path = installed.apk;
-    entry.size = files::size(entry.path);
-    if (files::exists(splitsDirFor(entry.path))) {
-        entry.splitsDir = splitsDirFor(entry.path);
-        entry.size += files::folderSize(entry.splitsDir);
-    }
-    std::string json;
-    if (files::read(own + L".json", json) && !json.empty()) {
-        entry.report = ApkReport::parse(json);
-        entry.analysed = entry.report.valid;
-    }
-    // The icon: the library's, else the one the app's package was made with (beside its APK), copied here, where the list
-    // shows icons from.
-    if (!files::exists(own + L".icon") && files::exists(entry.path + L".icon")) files::copy(entry.path + L".icon", own + L".icon");
-    if (files::exists(own + L".icon")) entry.iconPath = own + L".icon";
+    return entry;
+}
+
+ApkEntry Library::entryAt(const std::string& id, const std::string& marker) const {
+    ApkEntry entry = entryOf(id, placeOf(marker));
+    entry.at = marker.substr(0, marker.find_first_of("\r\n"));
     return entry;
 }
 
@@ -856,14 +987,12 @@ void Library::adopt(const std::string& id, const std::string& fullName, const st
     }
     const bool hadCopy = files::exists(own);
     files::remove(own);
+    // (What came in is there still where Windows would not rename it to be the package's, which has a copy: sharedApks::keep.)
+    dropAt(id);
     files::removeTree(splitsDirFor(own));
     ApkEntry entry = installedEntry(id, marker);
     const std::string package = entry.report.package;
-    auto existing = std::find_if(entries_.begin(), entries_.end(), [&](const ApkEntry& e) { return e.id == id; });
-    if (existing != entries_.end())
-        *existing = std::move(entry);
-    else
-        entries_.push_back(std::move(entry));
+    setLocked(std::move(entry));
     // The other entries of its package, as an added APK replaces them.
     for (auto it = entries_.begin(); it != entries_.end();) {
         if (it->id != id && !package.empty() && it->report.package == package) {
@@ -888,16 +1017,43 @@ std::string Library::restore(const std::string& id) {
         apk = it->path;
         own = directory_ + L"\\" + widen(id);
     }
+    /*
+     * Megler's own package's APK, which the app's was made from (or, where an earlier Megler's was, the one this one brings),
+     * is listed where it is; any other stays in the folder of the shared folder it is in, which is the library's while the
+     * entry names it (appPackage::settleSharedApks) and which the app's next package is made with. Copied back here, as it
+     * was up to 0.1.0.971, an app's APK took as long to uninstall it as to install it, and again to install it anew.
+     */
+    const std::wstring packaged = bundledApks::packagedFile(id);
+    if (!packaged.empty()) {
+        const bool same = files::sameEnd(apk, packaged, 65536);
+        bool listed = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::string marker;
+            listed = bundledApks::listPackaged(directory_, id, same) && files::read(own + L".at", marker);
+            if (listed) setLocked(entryAt(id, marker));
+        }
+        if (listed) {
+            shellLog::write("library: " + id + " is read in Megler's package again" + (same ? "" : ", which brings another APK of it than the installed app had"));
+            if (!same) queue(id);
+            return std::string();
+        }
+    }
+    if (appPackage::inSharedApks(apk) && files::exists(apk)) {
+        const size_t from = appPackage::sharedFolder().size() + 1;
+        const std::wstring folder = apk.substr(from, apk.find_last_of(L'\\') - from);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (writeAt(id, folder)) {
+            files::remove(own + L".installed");
+            setLocked(entryAt(id, "shared=" + narrow(folder)));
+            shellLog::write("library: " + id + "'s APK stays in " + narrow(folder) + ", for the app's next package: nothing copied back");
+            return std::string();
+        }
+    }
     if (const std::string error = copyFromInstalled(apk, own); !error.empty()) return error;
     std::lock_guard<std::mutex> lock(mutex_);
     files::remove(own + L".installed");
-    for (auto& e : entries_) {
-        if (e.id != id) continue;
-        e.installedPackage.clear();
-        e.path = own;
-        e.splitsDir = files::exists(splitsDirFor(own)) ? splitsDirFor(own) : std::wstring();
-    }
-    ++generation_;
+    setLocked(entryOf(id, own));
     shellLog::write("library: " + id + "'s APK copied back from the installed app");
     return std::string();
 }

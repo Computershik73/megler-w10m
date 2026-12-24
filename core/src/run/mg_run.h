@@ -43,6 +43,8 @@ bool mg_run_gamepad_axes_now(int device_id, float *axes);
 int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
+/* How many times the app's window has had the focus again (mg_run_set_focused true): a refusal of Windows' kept until then (the camera's) is asked again. */
+u32 mg_run_focus_gained(void);
 void mg_run_stop(void);
 /*
  * mg_run_stop for a reason of Megler's own (a graphics device lost for good: ndk/mg_egl.c): the reason is megler_last_error's,
@@ -86,6 +88,11 @@ bool mg_run_clear_data_asked(const char *storage_dir, const char *package);
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package);
 bool mg_run_clear_cache_asked(const char *storage_dir, const char *package);
+/* Whether a package is one of Google Play services' (or a microG of another name): its private files are in the shared folder's
+   services, every app's to read. */
+bool mg_run_service_package(const char *package);
+/* The host folder of an app's private files (/data/data/<package>), malloc'd: <data_dir>/apps/<package>/data, or a service package's. */
+char *mg_run_internal_dir(const char *data_dir, const char *storage_dir, const char *package);
 /*
  * The host folder that holds an app's own part of the shared storage (its Android/data/<package> and Android/obb/<package>
  * are under it, as under /storage/emulated/0): <data_dir>/apps/<package>/sdcard, malloc'd. Where mg_run_files mounts it,

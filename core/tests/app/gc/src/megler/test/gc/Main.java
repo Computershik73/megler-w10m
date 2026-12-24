@@ -258,6 +258,64 @@ public class Main extends Activity {
             collect();
             return true;
         });
+        step("lowered", () -> {
+            /*
+             * The addresses are few, says the test at this line (mg_artvm_heap_low), and then out (mg_artvm_heap_out): under ART
+             * the heap's growth limit goes down to twice what the heap holds, 128 MB at the least and then 96, and what was kept
+             * past it is the system's (core/src/artvm/mg_artvm.c, heap_lower).
+             * The heap is the same under it: what was there is as it was, it fills up to the new limit and no further, and once
+             * that is let go of there is room again. Four threads allocate while the limit goes down.
+             */
+            Runtime r = Runtime.getRuntime();
+            long before = r.maxMemory();
+            byte[][] kept = new byte[2000][];
+            for (int i = 0; i < kept.length; i++) {
+                kept[i] = new byte[4000];
+                java.util.Arrays.fill(kept[i], (byte) i);
+            }
+            final boolean[] over = new boolean[1];
+            Thread[] busy = new Thread[4];
+            final AtomicInteger wrong = new AtomicInteger();
+            for (int t = 0; t < busy.length; t++) {
+                busy[t] = new Thread(() -> {
+                    while (!over[0]) {
+                        int[] next = { 0 };
+                        Node root = tree(9, next);
+                        if (sum(root) != (long) next[0] * (next[0] - 1) / 2) wrong.incrementAndGet();
+                    }
+                }, "gc-busy-" + t);
+                busy[t].start();
+            }
+            Log.i(T, "lowered ready");
+            for (int i = 0; i < 200 && r.maxMemory() > 96L << 20; i++) Thread.sleep(50);
+            long now = r.maxMemory();
+            over[0] = true;
+            for (Thread t : busy) t.join();
+            if (now == before) {
+                detail = "it stays " + (now >> 20) + " MB";
+                return wrong.get() == 0;
+            }
+            int filled = 0;
+            boolean out = false;
+            byte[][] blocks = new byte[(int) (now / 8000) + 1000][];
+            try {
+                for (; filled < blocks.length; filled++) {
+                    blocks[filled] = new byte[8000];
+                    blocks[filled][7999] = (byte) filled;
+                }
+            } catch (OutOfMemoryError e) {
+                out = true;
+            }
+            for (int i = 0; i < filled; i++) if (blocks[i][7999] != (byte) i) wrong.incrementAndGet();
+            blocks = null;
+            collect();
+            byte[][] again = new byte[2000][];
+            for (int i = 0; i < again.length; i++) again[i] = new byte[8000];
+            for (int i = 0; i < kept.length; i++) if (kept[i][0] != (byte) i || kept[i][3999] != (byte) i) wrong.incrementAndGet();
+            detail = "from " + (before >> 20) + " MB to " + (now >> 20) + ", filled " + (filled * 8000L >> 20) + " MB, " + (out ? "then out of memory" : "no end")
+                    + ", and " + (again.length * 8000L >> 20) + " MB more after it; " + wrong.get() + " wrong";
+            return out && wrong.get() == 0 && filled * 8000L > now / 2 && filled * 8000L < now;
+        });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
         runOnUiThread(this::finish);
     }

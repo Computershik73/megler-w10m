@@ -48,7 +48,7 @@ import java.util.List;
  * off-screen ones go to a recycler by view type, flings run on OverScroller, taps/long presses become item clicks, and the
  * pressed item gets the list selector behind it. Subclasses fill: fillDown/fillUp from a position and an edge.
  */
-public abstract class AbsListView extends AdapterView<ListAdapter> implements Filterable {
+public abstract class AbsListView extends AdapterView<ListAdapter> implements Filterable, android.text.TextWatcher, android.view.ViewTreeObserver.OnGlobalLayoutListener, Filter.FilterListener, android.view.ViewTreeObserver.OnTouchModeChangeListener {
     public static final int TRANSCRIPT_MODE_DISABLED = 0, TRANSCRIPT_MODE_NORMAL = 1, TRANSCRIPT_MODE_ALWAYS_SCROLL = 2;
     public static final int CHOICE_MODE_NONE = 0, CHOICE_MODE_SINGLE = 1, CHOICE_MODE_MULTIPLE = 2, CHOICE_MODE_MULTIPLE_MODAL = 3;
     public interface OnScrollListener {

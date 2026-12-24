@@ -5,12 +5,15 @@
 // Each is acted on once, when it is first seen, and then removed: one left there would act again whenever Megler starts.
 // A new name asks again:
 //   ui-shot-<name>          a picture of the window as it is now: LocalState\shot-ui-<name>.bmp (tools/phone.py shots)
+//   ui-frame-<name>         the running app's picture: LocalState\shot-frame-<name>.bmp; a Java app's page is drawn again for it
 //   ui-tab-<name>-<n>       the tab n (0 Library, 1 Device, 2 Log, 3 Settings)
 //   ui-open-<name>-<n>      the library's app number n (from 0), its page
 //   ui-back-<name>          Back, as the phone's button (an app on its first screen goes to the back with it, as on
 //                           Android 12: only the button has Windows take the window away then; ui-quit closes it)
 //   ui-quit-<name>          the running app stopped as its Quit stops it, and Megler closed once it has ended
 //   ui-dialog-<name>-<n>    the dialog up now answered with its button n, from the left (Google Play's question: 0 microG, 1 Google Play)
+//   ui-buttons-<name>       the buttons and switches of the page in front, in the log, numbered from 0, with their texts
+//   ui-press-<name>-<n>     the one numbered n so pressed, as a finger does; for a page tried from the PC (Free Up Space)
 //   ui-update-all           Update All (ui/SeparateApps.h): each app package made by another Megler made and installed again
 //   ui-update-<package>     the same for the one app of that Android package (ui-update-com.here.app.maps), outdated or not
 //   ui-gles-<package>-<g>   that app's own Graphics set to g (mesa, angle, or default: Megler's), as its Settings set it;
@@ -30,7 +33,7 @@
 //   ui-saver, ui-saver-<n>  the screen saver at once, over whatever screen of Megler's is in front (ui/ScreenSaver.h), as
 //                           if its minutes without input had passed; ui-back-<n> takes it away, as Back does
 //
-// Every flag here but the pictures (ui-shot, ui-frame), ui-saver, ui-stacks and the probes stands for the user's doing something: the
+// Every flag here but the pictures (ui-shot, ui-frame), ui-buttons, ui-saver, ui-stacks and the probes stands for the user's doing something: the
 // screen saver's time starts again, and a saver that is up goes before the flag is acted on.
 #pragma once
 

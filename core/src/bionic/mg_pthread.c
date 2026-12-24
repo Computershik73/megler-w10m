@@ -504,14 +504,32 @@ static int key_slot_of(int key)
     return (key & KEY_VALID_FLAG) && i < MG_PTHREAD_KEYS ? i : -1;
 }
 
+/* The keys process `scope` holds now (a slot taken and not yet given its scope counts for no one). */
+static int keys_held(int scope)
+{
+    int i, n = 0;
+    for (i = 0; i < MG_PTHREAD_KEYS; i++)
+        if (g_keys[i].used && g_keys[i].scope == scope) n++;
+    return n;
+}
+
+/* A free slot of the app's table, as long as the calling thread's process holds fewer than its own MG_PTHREAD_KEYS_PROCESS
+   (mg_bionic.h): else EAGAIN, as bionic says when a process's table is full. The slot is taken first and counted with the
+   rest, so two threads of one process cannot both take the last. */
 static int g_key_create(int *key, mg_addr dtor)
 {
-    int i;
+    int i, scope = mg_ld_scope();
     for (i = 0; i < MG_PTHREAD_KEYS; i++) {
         if (mg_atomic_cas(&g_keys[i].used, 0, 1) == 0) {
+            g_keys[i].dtor = 0;
+            g_keys[i].scope = scope;
+            if (keys_held(scope) > MG_PTHREAD_KEYS_PROCESS) {
+                g_keys[i].scope = 0;
+                mg_atomic_xchg(&g_keys[i].used, 0);
+                return G_EAGAIN;
+            }
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
-            g_keys[i].scope = mg_ld_scope();
             *key = i | KEY_VALID_FLAG;
             return 0;
         }
@@ -614,10 +632,34 @@ static void thread_finish(mg_gthread *t)
     }
 }
 
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+/* A translated pthread entry can be a generated thunk which returns with
+ * its argument pair still on the stack. Recover the caller's SP from the
+ * callee-saved frame pointer before restoring FP/LR, as for a dynamic frame. */
+extern void *mg_translated_pthread_call(void *(*entry)(void *), void *arg);
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".hidden mg_translated_pthread_call\n"
+        ".type mg_translated_pthread_call, %function\n"
+        "mg_translated_pthread_call:\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x29, sp\n"
+        "mov x16, x0\n"
+        "mov x0, x1\n"
+        "blr x16\n"
+        "mov sp, x29\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ret\n"
+        ".size mg_translated_pthread_call, .-mg_translated_pthread_call\n");
+#endif
+
 static MG_HOSTCB void thread_main(void *p)
 {
     mg_gthread *t = (mg_gthread *)p;
-    void **tp = mg_tls_thread_pointer();
+    void **tp;
+    /* (Before any Android code runs on it: its stack committed as it grows, ART's threads', see stack_lazy_kb.) */
+    if (t->stack_lazy_kb) mg_thread_stack_lazy((size_t)t->stack_lazy_kb << 10);
+    tp = mg_tls_thread_pointer();
     t->tp = tp;
     tp[1] = t;                                 /* (slot 2 is the app's: mg_gthread_self) */
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
@@ -634,7 +676,12 @@ static MG_HOSTCB void thread_main(void *p)
         t->park = 1;
         mg_signals_check();
     }
-    t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        t->retval = mg_translated_pthread_call(MG_GFN(void *(*)(void *), t->start), t->arg);
+    else
+#endif
+        t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
 }
 
@@ -749,6 +796,25 @@ static struct { char name[40]; u32 n; } g_cap_by[CAP_LIBS];     /* (by name: a l
 void mg_pthread_set_stack_cap(u32 kb) { g_stack_cap_kb = kb; }
 u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
 
+/*
+ * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
+ * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
+ * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
+ * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
+ * page or the exception handler brings more. Other threads keep their stacks whole: an engine's (Unity's graphics thread
+ * had a frame of 300 KB) may move sp further than any guard.
+ */
+static volatile u32 g_stack_lazy_kb = MG_HOST_WINDOWS ? 256 : 0;
+void mg_pthread_set_stack_lazy(u32 kb) { g_stack_lazy_kb = kb; }
+u32 mg_pthread_stack_lazy(void) { return g_stack_lazy_kb; }
+
+static u32 stack_lazy_kb(const mg_lib *in)
+{
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    return name && !strcmp(name, "libart.so") ? g_stack_lazy_kb : 0;
+}
+
 /* ART's own libraries, which size their threads themselves, and the engines whose threads keep what they asked for. */
 static bool no_cap(const mg_lib *in)
 {
@@ -816,6 +882,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
         stack = stack_capped(stack, in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
+        t->stack_lazy_kb = stack_lazy_kb(in);
     }
     mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->detached = attr && (attr->flags & 1) ? 1 : 0;

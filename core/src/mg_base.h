@@ -255,6 +255,12 @@ typedef void (*mg_log_sink)(int level, const char *line, void *user);
 void mg_log_set_sink(mg_log_sink sink, void *user);
 /* The sink now (the tests', which put one of their own in its place for a while). */
 void mg_log_get_sink(mg_log_sink *sink, void **user);
+/* Whether lines go to the host's own output too (a debugger's, standard error): not in a fork's child on Windows. */
+void mg_log_set_host_print(bool on);
+/* This file's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
+struct mg_lock;
+int mg_base_fork_locks(struct mg_lock **out, int max);
+int mg_api_fork_locks(struct mg_lock **out, int max);      /* the flags' (mg_api.c) */
 void mg_log_set_level(int min_level);
 /*
  * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the
@@ -348,6 +354,33 @@ u32 mg_big_count(u64 *bytes);
 void *mg_big_alloc_pixels(size_t n, const char *whose);
 void mg_big_set_region(u32 mb, u32 from_mb);
 bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free);
+/*
+ * The bitmaps' region given back to the system where nothing is in it, for an allocation of `bytes` (0: any) or as the
+ * addresses run short; not made again in this run. True where it was.
+ */
+bool mg_big_region_give_up(u64 bytes, const char *why);
+/*
+ * Room for an allocation of `bytes` that found none, `why` naming it for the log ("an app's mapping that found no room"):
+ * true where it is worth asking once more -- the bitmaps' region given for it where nothing is in it, or a reserve of
+ * addresses (mg_host.h), or room given to another thread since this one last asked (mg_base.c). mg_room_given: how many
+ * times room was given so far; mg_room_note: room was made some other way (the heap's tail, artvm/mg_artvm.c).
+ */
+bool mg_make_room(u64 bytes, const char *why);
+void mg_room_note(void);
+u32 mg_room_given(void);
+/*
+ * A thread that faulted at a page another thread made ready meanwhile goes on and tries again; one that faults there
+ * MG_PAGE_TRIES times more, running, met no such race -- its access is one the page does not allow -- and the fault is its
+ * own (for hosts that do not say a page's access). Whether `thread` is to try `page` again, counted in `tries`: a word a
+ * thread, by its number modulo MG_PAGE_TRY_SLOTS -- the page, and in the bits below a page's the rest of the thread's number
+ * and the count -- read whole and written whole.
+ * (The number and the page were two words. Two threads of one slot at one page at once: the one read its own number there,
+ * from its fault before, and then the page the other had just written, so that its first try was taken for its second. A
+ * dex2oat under qemu, whose threads 666285 and 666349 were such two, ended at a read of its own code.) A slot two threads
+ * share costs them a few tries more.
+ */
+enum { MG_PAGE_TRY_SLOTS = 64, MG_PAGE_TRIES = 3 };
+bool mg_page_try_again(volatile mg_addr tries[MG_PAGE_TRY_SLOTS], u32 thread, mg_addr page);
 /* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
 bool mg_big_region_for_tests(u32 mb, u32 from_mb);
 /*

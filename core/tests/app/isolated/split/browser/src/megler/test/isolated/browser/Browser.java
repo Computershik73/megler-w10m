@@ -126,6 +126,15 @@ public class Browser extends Activity {
             return isolated && Arrays.asList(ai.splitNames).contains("browser") && Arrays.asList(ai.splitNames).contains("more") && "browser".equals(info.splitName);
         });
 
+        // A drawable of the app's resources whose class is this split's, as Chrome 159's tab switcher names one of its split
+        // "chrome" (report #252): found by the split's loader, as Android's DrawableInflater finds it with the split context's.
+        step("split-drawable", () -> {
+            int id = getResources().getIdentifier("split_dot", "drawable", getPackageName());
+            android.graphics.drawable.Drawable d = getResources().getDrawable(id, getTheme());
+            detail = d == null ? "null" : d.getClass().getName();
+            return d instanceof SplitDot && d.getClass().getClassLoader() == mine;
+        });
+
         // As Chromium's BundleUtils.replaceClassLoader: the application's base context given the split's loader, by reflection on
         // ContextImpl's mClassLoader; the application context has it then (SplitChromeApplication does so for its split "chrome").
         step("replace-loader", () -> {

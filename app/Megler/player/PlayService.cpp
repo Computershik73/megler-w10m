@@ -14,6 +14,7 @@
 #include "shell/Platform.h"
 #include "shell/Relaunch.h"
 #include "shell/ShellLog.h"
+#include "shell/Startup.h"
 #include "shell/Strings.h"
 
 #include <winrt/Windows.ApplicationModel.AppService.h>
@@ -40,10 +41,22 @@ long long msSince(Clock::time_point t) {
 
 std::string seconds(long long ms) { return format("%.1f s", double(ms) / 1000.0); }
 
+/// The files a compile out of sight and those who wait for it say things by, in <shared>\aot\<package>.<what>: "result", how it
+/// went (compiledHere, compileAhead); "progress", how far it is, in hundredths, while it goes on; "opened", that the app's
+/// user wants the app (waitForHeadlessEnd); "suspended", that what cut it off was not its own process's end, which the next
+/// compile counts (artvm/mg_artvm.c, compile_app); "wanted", that it is to be made (ui/SeparateApps.cpp, compileWanted).
+std::wstring aotFile(const std::string& package, const wchar_t* what) {
+    return appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L"." + what;
+}
+/// The result of a compile left for the app's user: its file's first line, beside MEGLER_COMPILED's numbers.
+constexpr int AOT_OPENED = 100;
+/// What a package whose app runs answers to aotRequest.
+constexpr const char* AOT_RUNS = "the app runs here: its code is compiled when it does not";
+
 /// The requests a package of Megler's may be started for: megler.PlayLicensing's and megler.PlaySplits' words and an app's
 /// package (what megler.AppRunner.startRequested takes up without an activity).
 bool requestKnown(const std::string& r) {
-    if (r == aotRequest) return true;
+    if (r == aotRequest || r == storageRequest) return true;
     // A channel's: its file's name in the services' folder, made of a package's characters and "~" (megler.Ipc).
     if (isIpcRequest(r)) {
         const size_t n = strlen(ipcRequest);
@@ -71,6 +84,8 @@ bool requestKnown(const std::string& r) {
 
 struct Outgoing {
     std::string package, request;
+    /// Why the package did not take the request, as it said itself (its answer's "why"); guarded by gOutMutex.
+    std::string refused;
     AppServiceConnection connection{nullptr};
     std::atomic<int> state{MEGLER_BACKGROUND_OPENING};
     std::atomic<bool> ended{false};
@@ -94,6 +109,8 @@ void failedOut(const std::shared_ptr<Outgoing>& o, const std::string& why) {
 
 fire_and_forget openOut(std::shared_ptr<Outgoing> o, std::wstring family) {
     co_await winrt::resume_background();
+    // (Its process compiles the app's code just now, and the app does not run there: left for this request, as for its user.)
+    if (o->request != aotRequest && o->request != storageRequest) leaveCompileOf(o->package);
     try {
         AppServiceConnection c;
         c.AppServiceName(serviceName);
@@ -133,6 +150,10 @@ fire_and_forget openOut(std::shared_ptr<Outgoing> o, std::wstring family) {
         const bool taken = answer && answer.HasKey(L"taken") && unbox_value_or<bool>(answer.Lookup(L"taken"), false);
         if (!taken) {
             const std::string why = answer && answer.HasKey(L"why") ? narrow(unbox_value_or<hstring>(answer.Lookup(L"why"), L"")) : std::string("no reason given");
+            {
+                std::lock_guard<std::mutex> lock(gOutMutex);
+                o->refused = why;
+            }
             failedOut(o, "it did not take the request: " + why);
             co_return;
         }
@@ -231,6 +252,13 @@ int stateOut(const std::string& package, const std::string& request) {
     return o->state.load();
 }
 
+/// Why the package did not take the request; empty where it did, or said nothing.
+std::string refusedOut(const std::string& package, const std::string& request) {
+    std::lock_guard<std::mutex> lock(gOutMutex);
+    auto it = gOut.find(keyOf(package, request));
+    return it == gOut.end() ? std::string() : it->second->refused;
+}
+
 // ---- the package asked
 
 struct Incoming {
@@ -259,6 +287,11 @@ Clock::time_point gHeadlessAt;
 std::function<void()> gCoreStarter;
 std::once_flag gCoreOnce;
 std::mutex gStartMutex;
+/// The compile of the app's code this process was started for (aotRequest): that it was, while it goes on, when it began, and
+/// when the app's user opened the app meanwhile, in ms from then (-1: not).
+std::atomic<bool> gCompileOnly{false}, gCompiling{false};
+Clock::time_point gCompileBegan;
+std::atomic<long long> gOpenedAt{-1};
 
 /// This process, started for requests alone, let go of: the app stopped, its databases and files settled, the log written out,
 /// and the process ended (Windows would only suspend it).
@@ -267,12 +300,24 @@ void endProcess(const std::string& why) {
     std::thread([why] {
         shellLog::write("play service: this process was started for another app's requests and ends now (" + why + "), " +
                         seconds(msSince(gHeadlessAt)) + " after the app started here; memory: " + platform::memorySummary());
-        if (session::snapshot().state == session::State::running || session::snapshot().state == session::State::starting) {
+        // (One that only compiled its app's code has no app to stop and no database: only the files dex2oat wrote.)
+        const bool app = !gCompileOnly.load();
+        // (Ended in the middle of the compile by anything but the ten minutes it may take -- Megler was closed or updated, and its
+        // connection went with it --: said for the next one, which counts a compile its own process's end cut off.)
+        if (gCompiling.load()) {
+            const std::string package = appPackage::single().package;
+            if (msSince(gCompileBegan) < LONGEST_MS - 60000) {
+                files::write(aotFile(package, L"suspended"), "cut off as its process was ended (" + why + ")\r\n");
+                megler_compile_left();
+            }
+            files::remove(aotFile(package, L"progress"));
+        }
+        if (app && (session::snapshot().state == session::State::running || session::snapshot().state == session::State::starting)) {
             session::stop();
             for (int i = 0; i < 60 && (session::snapshot().state == session::State::running || session::snapshot().state == session::State::starting); i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        if (!megler_settle_databases(2000)) shellLog::write("play service: a database was still locked as the process ended");
+        if (app && !megler_settle_databases(2000)) shellLog::write("play service: a database was still locked as the process ended");
         megler_settle_files();
         if (gRelaunch.load()) {
             const std::string why = systemHost::startAgain(appPackage::single().package);
@@ -342,32 +387,101 @@ const char* cancellationName(BackgroundTaskCancellationReason reason) {
     }
 }
 
-/// Where the app's package started for aotRequest says how its compile went (compileAhead): <shared>\aot\<package>.result,
-/// its first line MEGLER_COMPILED and the rest, the second what the core said.
-std::wstring aotResultFile(const std::string& package) { return appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L".result"; }
+/// How much is left of the compile here, by how far it is and how long that took; a lot while nothing can be said.
+long long compileLeftMs() {
+    const int permille = megler_compile_progress();
+    return permille > 20 ? msSince(gCompileBegan) * (1000 - permille) / permille : 3600000;
+}
+
+/// The compile here is left: the app's user opened the app, and it starts now. Said for the Megler that waits for the compile
+/// and for the next one, and the process ends at once -- of the app nothing runs here, and what dex2oat has written so far is
+/// taken away by the app's start (artvm/mg_artvm.c, compile_app). `again`: it was opened here, and is started again from here;
+/// else who asked starts it.
+void leaveCompile(bool again) {
+    if (gEnding.exchange(true)) return; // (The compile was over just now: its own end starts the app again.)
+    const std::string package = appPackage::single().package;
+    files::write(aotFile(package, L"suspended"), "cut off by the app's user, who opened the app\r\n");
+    megler_compile_left();
+    files::write(aotFile(package, L"wanted"), "left when the app's user opened the app\r\n");
+    files::write(aotFile(package, L"result"), format("%d\nthe app's user opened it, %d%% of the compile done\n", AOT_OPENED, std::max(0, megler_compile_progress()) / 10));
+    files::remove(aotFile(package, L"progress"));
+    shellLog::write(format("play service: the app's user opened it while its code was compiled here, %d%% done after ", std::max(0, megler_compile_progress()) / 10) +
+                    seconds(msSince(gCompileBegan)) + ": the compile is left, and the app starts now");
+    if (again) {
+        const std::string why = systemHost::startAgain(package);
+        shellLog::write(why.empty() ? std::string("play service: the app is started again, shown") : "play service: the app could not be started again, shown: " + why);
+    }
+    shellLog::flush();
+    logMirror::now();
+    try {
+        winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
+    } catch (...) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
+/// While the app's code is compiled here: how far it is written for who waits, and its user's wish for the app looked for.
+void watchCompile(const std::string& package) {
+    std::thread([package] {
+        const std::wstring progress = aotFile(package, L"progress"), opened = aotFile(package, L"opened");
+        int written = -1;
+        for (; gCompiling.load() && !gEnding.load(); std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
+            const int now = std::max(0, megler_compile_progress()) / 10;
+            if (now > written && files::write(progress, std::to_string(now))) written = now;
+            // (Asked by the package that starts this one in front: "opened" is taken once.)
+            const bool asked = files::exists(opened);
+            if (asked) files::remove(opened);
+            if (asked && gOpenedAt.load() < 0) {
+                if (compileLeftMs() > NEARLY_COMPILED_MS) return leaveCompile(false);
+                gOpenedAt = msSince(gCompileBegan);
+            }
+            const long long at = gOpenedAt.load();
+            if (at >= 0 && msSince(gCompileBegan) - at > 2 * NEARLY_COMPILED_MS) return leaveCompile(gRelaunch.load());
+        }
+    }).detach();
+}
 
 /// megler_compile_ahead_only's answer, on the core's thread: written where the asking Megler reads it, and this process ended.
 void MEGLER_CB compiledHere(void*, int result, const char* said) {
     const std::string package = appPackage::isSingleApp() ? appPackage::single().package : std::string();
+    gCompiling = false;
+    if (gEnding.load()) return; // (Left for its user a moment ago: leaveCompile has said so.)
     const std::string line = format("%d\n", result) + (said ? said : "") + "\n";
     if (!package.empty()) {
         files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
-        if (!files::write(aotResultFile(package), line))
+        files::remove(aotFile(package, L"progress"));
+        if (!files::write(aotFile(package, L"result"), line))
             shellLog::write(format("play service: how the compile went could not be written (error %lu)", GetLastError()));
     }
     shellLog::write(format("play service: the app's code compiled ahead of time here (%d): ", result) + (said ? said : ""));
     endProcess("the app's code was compiled ahead of time, which was all it was started for");
 }
 
-/// The app started here, with no window and no activity, for `request`: its first. Empty when it started; else why not.
-/// For aotRequest, the core only compiles the app's code ahead of time and ends (megler_compile_ahead_only).
-std::string startHeadless(const std::string& request) {
-    if (!appPackage::isSingleApp()) return "Megler's own package serves no request so";
+/// This process, started for requests alone: marked so, with the file that says, to a package that starts this one in front,
+/// that it still runs (waitForHeadlessEnd), held until it ends.
+void markHeadless(const std::string& package) {
+    static bool held = false;
+    gHeadlessAt = Clock::now();
+    gHeadless = true;
+    if (held) return;
+    held = relaunch::hold(appPackage::sharedFolder(), package + ".background");
+    if (!held) shellLog::write(format("play service: the file that says this process runs could not be held (error %lu)", GetLastError()));
+}
+
+void makeCore() {
     std::call_once(gCoreOnce, [] {
         const Clock::time_point t = Clock::now();
         if (gCoreStarter) gCoreStarter();
         shellLog::write("play service: the core and the library made without a window, in " + seconds(msSince(t)));
     });
+}
+
+/// The app started here, with no window and no activity, for `request`: its first. Empty when it started; else why not.
+/// For aotRequest, the core only compiles the app's code ahead of time and ends (megler_compile_ahead_only).
+std::string startHeadless(const std::string& request) {
+    if (!appPackage::isSingleApp()) return "Megler's own package serves no request so";
+    makeCore();
     if (!appPackage::singleAppProblem().empty()) return "the app cannot run here: " + appPackage::singleAppProblem();
     std::optional<ApkEntry> entry;
     for (int i = 0; i < 100; i++) {
@@ -378,22 +492,48 @@ std::string startHeadless(const std::string& request) {
     if (!entry || !entry->analysed) return "the library has not read the app";
     if (!entry->report.ready()) return "the app is not ready to run";
     appPackage::takeHandover();
-    if (request == aotRequest) megler_compile_ahead_only(compiledHere, nullptr);
-    else megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
-    gHeadlessAt = Clock::now();
-    gHeadless = true;
-    // The file that says, to a package that starts this one in front, that this process still runs (waitForHeadlessEnd):
-    // held until it ends.
-    if (!relaunch::hold(appPackage::sharedFolder(), entry->report.package + ".background"))
-        shellLog::write(format("play service: the file that says this process runs could not be held (error %lu)", GetLastError()));
+    if (request == aotRequest) {
+        megler_compile_ahead_only(compiledHere, nullptr);
+        files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
+        files::remove(aotFile(entry->report.package, L"opened"));
+        gCompileBegan = Clock::now();
+        gCompileOnly = true;
+        gCompiling = true;
+    } else {
+        megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
+    }
+    markHeadless(entry->report.package);
     // (no sound output, no extended execution, none of the phone's devices: player/Session.h)
     session::setHeadless(true);
     // (A surface nobody sees: the app starts no activity, and draws nothing; its size is a phone's.)
     if (!session::start(*entry, winrt::Windows::UI::Xaml::Controls::SwapChainPanel{nullptr}, 720, 1280, 320, 0, /*gamepadConnected=*/false)) {
         gHeadless = false;
+        gCompiling = gCompileOnly = false;
         return "an app has run in this process already";
     }
+    if (request == aotRequest) watchCompile(entry->report.package);
     shellLog::write("play service: " + entry->report.package + " started here with no window for " + request + "; memory: " + platform::memorySummary());
+    return std::string();
+}
+
+/// storageRequest, with `running` the app's code running here. Empty when it was seen to.
+std::string settleHere(bool running) {
+    const std::string package = appPackage::single().package;
+    if (package.empty()) return "this package has no app";
+    makeCore();
+    // (A process with a window goes on when this is over; one started for it ends once its connections have.)
+    if (!running && !startup::isShown() && !gHeadless.load()) markHeadless(package);
+    std::string apk;
+    if (const std::optional<ApkEntry> entry = Library::instance().find(appPackage::singleAppId())) apk = narrow(entry->path);
+    const Clock::time_point t = Clock::now();
+    const bool settled = megler_settle_storage(package.c_str(), apk.empty() ? nullptr : apk.c_str());
+    shellLog::write("play service: the storage of " + package + " seen to" + (running ? " while it runs" : "") + ", in " + seconds(msSince(t)) +
+                    (settled ? "" : ": what was asked to be cleared is not all gone"));
+    // Its data goes with the app stopped, as Android stops one: the process ends, and the next one it is asked of clears it.
+    if (!settled && running && megler_clear_data_asked(package.c_str())) {
+        if (!gHeadless.load()) gHeadlessAt = Clock::now();
+        endProcess("the app's data is to be cleared, which takes a process it does not run in");
+    }
     return std::string();
 }
 
@@ -401,11 +541,18 @@ std::string startHeadless(const std::string& request) {
 std::string takeRequest(const std::string& request) {
     if (!requestKnown(request)) return "no request of a kind known: " + request;
     if (isIpcRequest(request)) gServedIpc = true;
-    std::lock_guard<std::mutex> lock(gStartMutex);
+    std::unique_lock<std::mutex> lock(gStartMutex);
     if (gEnding.load()) return "this process is ending";
     const session::State state = session::snapshot().state;
+    if (request == storageRequest) {
+        const bool running = state == session::State::running || state == session::State::starting;
+        // (An app that runs has its other requests taken meanwhile; none is started here while its files go.)
+        if (running) lock.unlock();
+        return settleHere(running);
+    }
+    if (request == aotRequest && gCompiling.load()) return std::string(); // (Asked again: under way, and said in the same files.)
     if (request == aotRequest && (state == session::State::running || state == session::State::starting))
-        return "the app runs here: its code is compiled when it does not";
+        return AOT_RUNS;
     if (state == session::State::running || state == session::State::starting) {
         megler_start_activity((std::string(MEGLER_BACKGROUND_PREFIX) + request).c_str());
         shellLog::write(std::string("play service: ") + request + " handed to the app that runs here" + (gHeadless.load() ? " (with no window)" : ""));
@@ -435,7 +582,8 @@ fire_and_forget answer(std::shared_ptr<Incoming> in, AppServiceRequestReceivedEv
     if (!requestKnown(request)) why = "no request of a kind known: " + request;
     else if (gEnding.load()) why = "this process is ending";
     else if (!appPackage::isSingleApp()) why = "Megler's own package serves no request so";
-    else if (session::spent() && session::snapshot().state != session::State::running && session::snapshot().state != session::State::starting) why = "the app's run in this process has ended";
+    else if (request == aotRequest && !gCompileOnly.load() && (session::snapshot().state == session::State::running || session::snapshot().state == session::State::starting)) why = AOT_RUNS;
+    else if (request != storageRequest && session::spent() && session::snapshot().state != session::State::running && session::snapshot().state != session::State::starting) why = "the app's run in this process has ended";
     ValueSet r;
     r.Insert(L"taken", box_value(why.empty()));
     if (!why.empty()) r.Insert(L"why", box_value(widen(why)));
@@ -465,10 +613,13 @@ int backgroundApp(const std::string& package, const std::string& request, int wh
     return 0;
 }
 
-void waitForHeadlessEnd(const std::string& package) {
+void waitForHeadlessEnd(const std::string& package, bool opened) {
     const std::wstring shared = appPackage::sharedFolder();
     if (shared.empty() || relaunch::holdFile(shared, package + ".background").empty()) return;
     const Clock::time_point t = Clock::now();
+    if (relaunch::waitForEnd(shared, package + ".background", 0)) return;
+    // (A compile, by the file it says how far it is in: not left for the asking Megler's own next try of it.)
+    if (opened && files::exists(aotFile(package, L"progress"))) files::write(aotFile(package, L"opened"), "1");
     const bool ended = relaunch::waitForEnd(shared, package + ".background", HEADLESS_END_WAIT_MS);
     const long long ms = msSince(t);
     if (ms > 100 || !ended)
@@ -476,11 +627,16 @@ void waitForHeadlessEnd(const std::string& package) {
                         (ended ? " for that process to end" : ", and it still runs: started all the same"));
 }
 
+void leaveCompileOf(const std::string& package) {
+    // (Its progress is there while it goes on, or was left there by a process that Windows ended, which holds no file.)
+    if (!package.empty() && files::exists(aotFile(package, L"progress"))) waitForHeadlessEnd(package);
+}
+
 void setCoreStarter(std::function<void()> start) { gCoreStarter = std::move(start); }
 
-std::string compileAhead(const std::string& package, bool* cutOff) {
+std::string compileAhead(const std::string& package, bool* cutOff, const std::function<void(int)>& progress) {
     if (cutOff) *cutOff = false;
-    const std::wstring result = aotResultFile(package);
+    const std::wstring result = aotFile(package, L"result"), progressFile = aotFile(package, L"progress");
     const Clock::time_point t = Clock::now();
     std::string got, why;
     /*
@@ -493,17 +649,26 @@ std::string compileAhead(const std::string& package, bool* cutOff) {
      */
     for (int attempt = 1;; attempt++) {
         files::remove(result);
+        files::remove(progressFile);
         why.clear();
         // (The process of the try before, where it still ends, has its end waited for: a start meanwhile would find it ending.)
-        if (attempt > 1) waitForHeadlessEnd(package);
+        if (attempt > 1) waitForHeadlessEnd(package, false);
         const extendedExecution::Stopwatch watch;
         if (!startOut(package, aotRequest)) return "its package could not be started out of sight";
-        int failedFor = 0;
+        int failedFor = 0, told = -1;
         bool hidden = !extendedExecution::visible();
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             if (files::read(result, got) && !got.empty()) break;
             got.clear();
+            std::string percent;
+            if (progress && files::read(progressFile, percent) && !percent.empty() && atoi(percent.c_str()) != told) progress(told = atoi(percent.c_str()));
+            // (Its app runs, or its user opened it before it took the request: when it does not run any more.)
+            if (refusedOut(package, aotRequest) == AOT_RUNS) {
+                endOut(package, aotRequest);
+                if (cutOff) *cutOff = true;
+                return "the app runs now";
+            }
             hidden = hidden || !extendedExecution::visible();
             const int state = stateOut(package, aotRequest);
             // (Closed by the other side as its process ends: its result is written first, and read on the next turns.)
@@ -519,13 +684,14 @@ std::string compileAhead(const std::string& package, bool* cutOff) {
             }
         }
         endOut(package, aotRequest);
+        files::remove(progressFile);
         if (why.empty()) break;
         const bool interrupted = watch.interrupted();
         if (!interrupted && !hidden) break;
         // Said for the app's next compile (artvm/mg_artvm.c, compile_app): the cut it finds in its stamp was Megler's, not
         // its process's own end -- Windows ending it, over its memory -- which it counts, and compiles light after two.
         files::makeDirectories(appPackage::sharedFolder() + L"\\aot");
-        if (!files::write(appPackage::sharedFolder() + L"\\aot\\" + widen(package) + L".suspended", "cut off by Megler's suspension or its going out of sight\r\n"))
+        if (!files::write(aotFile(package, L"suspended"), "cut off by Megler's suspension or its going out of sight\r\n"))
             shellLog::write(format("play service: %s.suspended could not be written (error %lu)", package.c_str(), GetLastError()));
         const std::string how = std::string(interrupted ? "Megler was suspended or its extended execution session taken back" : "Megler was out of sight") +
                                 " during it (" + extendedExecution::duration(watch.totalMs()) + ", " + extendedExecution::duration(watch.awakeMs()) +
@@ -548,20 +714,55 @@ std::string compileAhead(const std::string& package, bool* cutOff) {
     const int code = atoi(got.c_str());
     std::string said = nl == std::string::npos ? std::string() : got.substr(nl + 1);
     while (!said.empty() && (said.back() == '\n' || said.back() == '\r')) said.pop_back();
+    if (code == AOT_OPENED) {
+        shellLog::write("play service: " + package + "'s compile ahead of time was left after " + seconds(msSince(t)) + ": " + said);
+        if (cutOff) *cutOff = true;
+        return said;
+    }
     shellLog::write(format("play service: %s's code compiled ahead of time out of sight (%d) in ", package.c_str(), code) + seconds(msSince(t)) + ": " + said);
     return code == MEGLER_COMPILED || code == MEGLER_COMPILED_ALREADY || code == MEGLER_COMPILE_NONE ? std::string() : said;
 }
 
+bool settleStorage(const std::string& package) {
+    const auto measuredAt = [&package] {
+        megler_storage_use use;
+        return megler_storage_used(package.c_str(), nullptr, &use) ? use.measured_ms : 0;
+    };
+    const extendedExecution::Stopwatch watch;
+    const int64_t before = measuredAt();
+    if (!startOut(package, storageRequest)) return false;
+    // (The ask goes as the cache does, and the app is measured right after.)
+    while ((megler_clear_cache_asked(package.c_str()) || measuredAt() == before) && watch.awakeMs() < SETTLE_WAIT_MS) {
+        const int state = stateOut(package, storageRequest);
+        if (state == MEGLER_BACKGROUND_FAILED || state == MEGLER_BACKGROUND_NONE) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    endOut(package, storageRequest);
+    return !megler_clear_cache_asked(package.c_str());
+}
+
 bool headless() { return gHeadless.load(); }
+bool compiling() { return gCompiling.load(); }
 
 void launchedWhileHeadless() {
     gRelaunch = true;
-    shellLog::write("play service: the user opens the app, which runs here with no window for another app's request: it is started again, shown, "
-                    "once that is over");
     try {
-        systemHost::attach(systemHost::Hooks{});
+        systemHost::attach(systemHost::Hooks{}); // (Windows is asked from this window's thread to start the app again.)
     } catch (...) {
     }
+    if (gCompiling.load()) {
+        const long long left = compileLeftMs();
+        if (left > NEARLY_COMPILED_MS) {
+            // (Off the UI thread, which startAgain asks to open Megler.)
+            std::thread([] { leaveCompile(true); }).detach();
+            return;
+        }
+        gOpenedAt = msSince(gCompileBegan);
+        shellLog::write("play service: the user opens the app, whose compile here has some " + seconds(left) + " left: it is started again, shown, once that is over");
+        return;
+    }
+    shellLog::write("play service: the user opens the app, which runs here with no window for another app's request: it is started again, shown, "
+                    "once that is over");
     bool none;
     {
         std::lock_guard<std::mutex> lock(gInMutex);

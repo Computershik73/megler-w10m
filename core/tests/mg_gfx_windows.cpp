@@ -15,6 +15,7 @@
 
 #include "player/GfxHost.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -516,6 +517,113 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     const auto memory = source;
     h->canvas_discard(h->user, sc);
     check(source == memory && gfx.counts().readBacks == before.readBacks, "  FAIL discarding a temporary read it back");
+    // Deferred draw_canvas flush: mutating or discarding the source before the destination is flushed must preserve
+    // what was drawn into the destination (copy-on-write and deferred pool return of pinned GPU targets).
+    {
+        std::vector<uint32_t> s1(16 * 16, 0), s2(16 * 16, 0), dstPx(32 * 32, 0);
+        void* cs1 = h->canvas_new(h->user, s1.data(), 16, 16, 64);
+        void* cs2 = h->canvas_new(h->user, s2.data(), 16, 16, 64);
+        void* cd = h->canvas_new(h->user, dstPx.data(), 32, 32, 128);
+        check(cs1 && cs2 && cd, "  FAIL deferred draw_canvas fixture could not be created");
+        if (cs1 && cs2 && cd) {
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1;
+            const float left[] = {0, 0, 16, 16}, right[] = {16, 0, 32, 16};
+            h->draw_color(h->user, cd, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs1, 0xFF2040E0u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs2, 0xFFE08020u, MEGLER_GFX_BLEND_SRC);
+            check(h->draw_canvas(h->user, cd, cs1, src, left, &paint), "  FAIL deferred draw_canvas (mutate) rejected");
+            check(h->draw_canvas(h->user, cd, cs2, src, right, &paint), "  FAIL deferred draw_canvas (discard) rejected");
+            // Mutate cs1 and discard cs2 BEFORE flushing cd.
+            h->draw_color(h->user, cs1, 0xFF10FF10u, MEGLER_GFX_BLEND_SRC);
+            h->canvas_discard(h->user, cs2);
+            h->flush(h->user, cd);
+            h->flush(h->user, cs1);
+            check(dstPx[8 * 32 + 8] == 0xFF2040E0u, "  FAIL mutating a pinned draw_canvas source corrupted the unflushed destination");
+            check(dstPx[8 * 32 + 24] == 0xFFE08020u, "  FAIL discarding a pinned draw_canvas source corrupted the unflushed destination");
+            check(s1[8 * 16 + 8] == 0xFF10FF10u, "  FAIL mutating a pinned draw_canvas source did not update the source itself");
+            h->canvas_free(h->user, cs1);
+            h->canvas_free(h->user, cd);
+        }
+    }
+    // An unfiltered canvas over the picture goes by DrawBitmap, any other through an image brush: the same pixels by both,
+    // turned, scaled, smoothed at its edges and between its pixels, at an alpha (a filter that keeps the colours takes the brush).
+    {
+        const float turned[] = {0.94f, 0.34f, -0.34f, 0.94f, 9.0f, -2.0f}, scaled[] = {0.83f, 0, 0, 1.37f, 2.3f, -3.6f}, plain[] = {1, 0, 0, 1, 0, 0};
+        const float* matrices[] = {plain, scaled, turned};
+        std::vector<uint32_t> s(16 * 16, 0);
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) {
+                const uint32_t a = x < 5 ? 255u : 90u + unsigned(y) * 10u, c = ((x ^ y) & 1) ? a : a / 3;
+                s[size_t(y * 16 + x)] = a << 24 | c << 16 | (a - c) << 8 | (x > 10 ? a : 0u);
+            }
+        void* cs = h->canvas_new(h->user, s.data(), 16, 16, 64);
+        int worst = 0, cases = 0;
+        check(cs != nullptr, "  FAIL no source for the two ways of laying a canvas");
+        for (int m = 0; cs && m < 3; m++)
+            for (unsigned flags : {0u, unsigned(MEGLER_GFX_FILTER_BITMAP), unsigned(MEGLER_GFX_ANTI_ALIAS), unsigned(MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_ANTI_ALIAS)})
+                for (uint32_t alpha : {255u, 120u}) {
+                    megler_gfx_paint p = paint;
+                    p.blend = MEGLER_GFX_BLEND_SRC_OVER; p.color = alpha << 24 | 0xFFFFFFu; p.flags = int(flags);
+                    for (int way = 0; way < 2; way++) {
+                        void* c = way ? ec : ac;
+                        h->draw_color(h->user, c, 0xFF305070u, MEGLER_GFX_BLEND_SRC);
+                        h->save(h->user, c);
+                        h->set_matrix(h->user, c, matrices[m]);
+                        p.filter_mode = way ? int(MEGLER_GFX_BLEND_DST) : -1; p.filter_color = 0;
+                        check(h->draw_canvas(h->user, c, cs, src, dst, &p), "  FAIL a canvas was not laid by one of the two ways");
+                        h->restore(h->user, c);
+                        h->flush(h->user, c);
+                    }
+                    int most = 0;
+                    for (size_t i = 0; i < actual.size(); ++i)
+                        for (int shift = 0; shift < 32; shift += 8)
+                            most = std::max(most, std::abs(int((actual[i] >> shift) & 255) - int((expected[i] >> shift) & 255)));
+                    cases++;
+                    worst = std::max(worst, most);
+                    if (most > 3) {
+                        char text[140]; snprintf(text, sizeof(text), "  FAIL DrawBitmap and the brush differ by %d: matrix %d, flags 0x%x, alpha %u", most, m, flags, alpha);
+                        check(false, text);
+                    } else check(true, "");
+                }
+        char text[120]; snprintf(text, sizeof(text), "  DrawBitmap and the image brush: %d cases, by %d of 255 apart at most", cases, worst);
+        line(text, nullptr);
+        if (cs) h->canvas_free(h->user, cs);
+    }
+    // One picture made and laid again and again before the canvas it goes into is flushed: each time as it was then; and what
+    // such pictures take meanwhile is bounded (the batch handed over once they are more than the pool keeps).
+    {
+        enum { side = 1024, times = 12 };
+        std::vector<uint32_t> s(size_t(side) * side, 0), d(size_t(times) * 8 * 8, 0);
+        void* cs = h->canvas_new(h->user, s.data(), side, side, side * 4);
+        void* cd = h->canvas_new(h->user, d.data(), times * 8, 8, times * 8 * 4);
+        check(cs && cd, "  FAIL no canvases for a picture laid again and again");
+        if (cs && cd) {
+            const float whole[] = {0, 0, float(side), float(side)};
+            megler_gfx_paint p = paint;
+            p.color = 0xFFFFFFFFu; p.blend = MEGLER_GFX_BLEND_SRC_OVER; p.filter_mode = -1; p.flags = 0;
+            h->draw_color(h->user, cd, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            const uint64_t sessions = gfx.counts().sessions;
+            for (int i = 0; i < times; i++) {
+                const float to[] = {float(i * 8), 0, float(i * 8 + 8), 8};
+                h->draw_color(h->user, cs, 0xFF000000u | unsigned(i + 1) * 0x0F1105u, MEGLER_GFX_BLEND_SRC);
+                check(h->draw_canvas(h->user, cd, cs, whole, to, &p), "  FAIL a picture laid again was rejected");
+                // (Twice, half of it again: one reader of it all the same.)
+                check(h->draw_canvas(h->user, cd, cs, whole, to, &p), "  FAIL a picture laid twice was rejected");
+            }
+            const uint64_t ended = gfx.counts().sessions - sessions;
+            h->flush(h->user, cd);
+            bool right = true;
+            for (int i = 0; i < times; i++)
+                if (d[size_t(4 * times * 8 + i * 8 + 4)] != (0xFF000000u | unsigned(i + 1) * 0x0F1105u)) right = false;
+            check(right, "  FAIL a picture laid before its canvas was drawn over is not as it was then");
+            // (Each of the source's drawings is a session of its own; the rest are the destination's, handed over for the pictures held.)
+            check(ended >= times + 1 && ended < 2 * times, "  FAIL the pictures held for one batch are not bounded, or each ended it");
+            char text[140]; snprintf(text, sizeof(text), "  a picture of 4 MB drawn over and laid %d times: %u sessions in all", int(times), unsigned(ended));
+            line(text, nullptr);
+        }
+        if (cs) h->canvas_free(h->user, cs);
+        if (cd) h->canvas_free(h->user, cd);
+    }
     h->canvas_free(h->user, ac); h->canvas_free(h->user, ec);
     h->bitmap_gone(h->user, 0x7F000001u);
     // A changing upload must preserve earlier unflushed drawings, other

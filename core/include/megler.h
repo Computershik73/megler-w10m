@@ -240,7 +240,10 @@ MEGLER_API bool megler_apk_describe_activities(const char *apk_path, const char 
  * A bundle of split APKs as they go about outside Google Play: an .apks file (SAI's, bundletool's, APKPure's: the base
  * APK and its splits in a ZIP archive, perhaps with APKPure's manifest.json and an icon) or an .xapk (APKPure's:
  * manifest.json, the APK or the base and its splits, an icon, and perhaps expansion files under Android/obb/<package>/)
- * or an .apkm (APKMirror's: base.apk and split_*.apk, an info.json and an icon.png).
+ * or an .apkm (APKMirror's: base.apk and split_*.apk, an info.json and an icon.png). Or a folder with the APKs of one app
+ * (an installer session's: megler_system_host.install_folder): its .apk files are the bundle's, read where they are, and
+ * those kept are moved out of it into place, not written again (copied where they cannot be moved: another volume). The folder
+ * and what is left in it are the caller's to remove, and what was moved out of it is not put back should the rest fail.
  * It is unpacked into what this phone can use, as an installer picks what to install:
  *
  *   apk_path      where the base APK is written (replaced if it is there)
@@ -1792,11 +1795,13 @@ typedef struct megler_display_host {
  *   open_url     A link to open, UTF-8: what the app starts with Intent.ACTION_VIEW (or SENDTO, DIAL) when none of its own
  *                activities takes it -- an http(s) page, mailto:, tel:, a Play Store page (market:// made https://).
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
- *   install_apk  An APK the app wants installed, a host path the shell can read (in the app's data folder or the shared
- *                storage): what it opens with ACTION_VIEW or ACTION_INSTALL_PACKAGE (a file manager, a browser's download,
- *                an app store's), or the files of a PackageInstaller session it commits, then a folder with the APKs of
- *                one app (its base and its splits). `name` is the file's name, for showing. True: the shell took it, and
- *                the app is told its install goes on; false: the app is told it cannot be installed.
+ *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
+ *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
+ *                ACTION_INSTALL_PACKAGE (a file manager, a browser's download, an app store's), or, where install_folder does
+ *                not take them, the files of a PackageInstaller session it commits: its one APK, or a bundle (.apks) the
+ *                framework makes of several. The file stays the app's: the shell copies what it keeps. `name` is the
+ *                file's name, for showing. True: the shell took it, and the app is told its install goes on; false: the app
+ *                is told it cannot be installed.
  *   launch_app   Another app the phone has, to start: an Android package and the activity's class name, or NULL for its
  *                launcher activity (a launcher's tap, an app opening another). True: the shell starts it. The name may
  *                be more than a class ("<class>~<the file of the Intent>"): the shell hands it to that app's
@@ -1851,6 +1856,15 @@ typedef struct megler_display_host {
  *                it was closed: the app is not to be had now) or _NONE; MEGLER_BACKGROUND_END, the connection closed (the app's
  *                process ends then, if it was started for this), 0. Keyed by the package and the request. Any thread; returns
  *                at once. Left NULL: no app is started so (START answers 0).
+ *   install_folder  The files of a PackageInstaller session the app commits, in the folder they were written into: the APKs of
+ *                one app, its base and its splits or the one there is (and perhaps files that are none, a .dm); or one file,
+ *                an APK or a bundle, the framework copied out of an app's provider for this. The folder is in the app's part
+ *                of the shared storage (<storage_dir>/apps/<package>/sdcard/Android/data/<package>), and the shell's to take:
+ *                it moves the folder, or the file, to a place of its own before it returns, and nothing is written again -- an
+ *                app from Google Play was written five times on its way to its package. `name` as install_apk's, the session's
+ *                app's package: "<package>.apks" for several APKs, "<package>.apk" for one. True: the shell has it, as with
+ *                install_apk, and removes what it does not keep; false: it took nothing, all is where it was, and install_apk
+ *                is called as above. Left NULL: the same as false. The app's thread.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -1919,6 +1933,7 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *pick)(void *user, const megler_pick_request *request);
     int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
     int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
+    bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
 } megler_system_host;
 
 /*
@@ -2704,6 +2719,11 @@ MEGLER_API void megler_keyboard_closed(void);
 MEGLER_API void megler_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover, in pixels, for a Java app: see megler_system_bars_host. Any thread. */
 MEGLER_API void megler_set_insets(int left, int top, int right, int bottom);
+/*
+ * A Java app's windows drawn again whole, as if each of its views had asked for it: for a picture of a page where nothing
+ * moves, and which so shows nothing new by itself (the shell's flag ui-frame). Nothing for any other app. Any thread.
+ */
+MEGLER_API void megler_redraw(void);
 /* The app's surface resized or turned, for any app: see megler_display_host. Any thread. */
 MEGLER_API void megler_set_surface(int width, int height, int density_dpi, int rotation);
 /* The app went to the background or came back; lost or gained input focus. */
@@ -2753,6 +2773,17 @@ enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED =
 typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
 MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
 /*
+ * How far that compile is, in thousandths of its work, for who waits for it to be told: from 0 as it begins, as dex2oat's
+ * threads go over the app's classes; never less than said before. -1 where nothing compiles: before, after, or where there is
+ * nothing to compile. Any thread, as often as wanted.
+ */
+MEGLER_API int megler_compile_progress(void);
+/*
+ * That compile is about to be ended with the process by who started it -- the app's user opened the app, Megler was closed --,
+ * and not by itself: said first, so that it is not counted among those that failed so. Any thread.
+ */
+MEGLER_API void megler_compile_left(void);
+/*
  * Whether the app that has ended asked to be started again: its own process ended (Runtime.exit, System.exit,
  * Process.killProcess of its pid) with activities still to come, or with one of another of its processes on the screen --
  * ProcessPhoenix's way of restarting an app, its activity of ":phoenix" started and the main process ended. On Android that
@@ -2797,6 +2828,26 @@ MEGLER_API void megler_set_integrity_profile(const char *package, const char *na
 MEGLER_API bool megler_ask_clear_cache(const char *package);
 /* Whether such an ask waits for the app's next start. Needs megler_init. */
 MEGLER_API bool megler_clear_cache_asked(const char *package);
+/*
+ * What an app takes of the storage, in bytes, as Android says it: `code` its APK, native libraries and compiled code, `cache`
+ * what Clear Cache takes, `data` everything else of its own (its Android/obb too). An app's private files are its own
+ * package's to read alone: each app measures itself while it runs, on a thread of the lowest priority, and leaves the
+ * figures in <storage_dir>/apps/<package>/storage.txt, which this reads; `measured_ms` (since 1970) says when. 0: they
+ * never were, and the figures are what the shared folder holds of the app alone -- its APK, its part of /sdcard -- which is
+ * not to be shown as all its data. `apk_path` its APK (its splits in <apk>.splits), NULL where not known. Walks folders:
+ * never the UI thread. False when nothing is known of the package. Needs megler_init.
+ */
+typedef struct megler_storage_use {
+    uint64_t code, data, cache;
+    int64_t measured_ms;
+} megler_storage_use;
+MEGLER_API bool megler_storage_used(const char *package, const char *apk_path, megler_storage_use *use);
+/*
+ * In the app's own package: what megler_ask_clear_cache and megler_ask_clear_data asked is done now, not at the app's next
+ * start, and the app measured (the request "megler.Storage", player/PlayService.h). While the app runs in this process its
+ * cache alone goes; an ask for its data stays, and false says so. Any thread but the UI's. Needs megler_init.
+ */
+MEGLER_API bool megler_settle_storage(const char *package, const char *apk_path);
 /* Frames presented since the app started. */
 MEGLER_API uint32_t megler_frames(void);
 

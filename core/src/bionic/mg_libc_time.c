@@ -14,9 +14,23 @@ static char g_local_name[16] = "LOC";
 
 /* ------------------------------------------------------------- the clocks */
 
+/* Exact unsigned division by 1,000,000,000 (2^9 * 5^9) without 64-bit software division on 32-bit ARM.
+   Proof: floor(n / 10^9) = floor((n >> 9) / 1953125); M = ceil(2^84 / 1953125) = 0x89705f4136b4a598, and
+   (M * 1953125 - 2^84) * (2^55 - 1) < 2^21 * 2^55 = 2^76 << 2^84, so exact for every u64 in [0, 2^64 - 1]. */
+static u64 div_1e9(u64 n)
+{
+    const u64 a = n >> 9;
+    const u64 a0 = (u32)a, a1 = a >> 32;
+    const u64 m0 = 0x36b4a598ull, m1 = 0x89705f41ull;
+    const u64 p00 = a0 * m0, p01 = a0 * m1, p10 = a1 * m0, p11 = a1 * m1;
+    const u64 mid = (p00 >> 32) + (u32)p01 + (u32)p10;
+    const u64 hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return hi >> 20;
+}
+
 static gtime g_time(gtime *out)
 {
-    gtime t = (gtime)(mg_time_realtime_ns() / 1000000000ull);
+    gtime t = (gtime)div_1e9(mg_time_realtime_ns());
     if (out) *out = t;
     return t;
 }
@@ -26,9 +40,37 @@ static int g_gettimeofday(g_timeval *tv, void *tz)
     u64 now = mg_time_realtime_ns();
     (void)tz;
     if (tv) {
-        tv->tv_sec = (gtime)(now / 1000000000ull);
-        tv->tv_usec = (glong)(now % 1000000000ull / 1000);
+        const u64 sec = div_1e9(now);
+        tv->tv_sec = (gtime)sec;
+        tv->tv_usec = (glong)((u32)(now - sec * 1000000000ull) / 1000u);
     }
+    return 0;
+}
+
+/*
+ * ftime, bionic's (sys/timeb.h): the time in seconds and milliseconds, rounded as bionic rounds them, and the kernel's time
+ * zone -- none, on Android (0 minutes west, no daylight saving). It was not there: iVMS-4500's libraries call it (report
+ * #226: "guest code called ftime, which nothing provides"), and were given nothing in their struct.
+ */
+typedef struct {
+    gtime time;
+    u16 millitm;
+    i16 zone;           /* (timezone, dstflag) */
+    i16 dst;
+} g_timeb;
+static int g_ftime(g_timeb *tb)
+{
+    u64 now = mg_time_realtime_ns();
+    gtime sec = (gtime)(now / 1000000000ull);
+    u32 ms = (u32)((now % 1000000000ull / 1000 + 500) / 1000);
+    if (ms == 1000) {
+        sec++;
+        ms = 0;
+    }
+    tb->time = sec;
+    tb->millitm = (u16)ms;
+    tb->zone = 0;
+    tb->dst = 0;
     return 0;
 }
 
@@ -72,8 +114,11 @@ static int g_clock_gettime(int clock, g_timespec *ts)
         }
         break;
     }
-    ts->tv_sec = (gtime)(now / 1000000000ull);
-    ts->tv_nsec = (glong)(now % 1000000000ull);
+    {
+        const u64 sec = div_1e9(now);
+        ts->tv_sec = (gtime)sec;
+        ts->tv_nsec = (glong)(now - sec * 1000000000ull);
+    }
     return 0;
 }
 
@@ -746,7 +791,7 @@ void mg_time_init(void)
 u64 mg_time_process_start_ns(void) { return g_process_start; }
 
 const mg_sym mg_tab_time[] = {
-    MG_WRAP("time", g_time), MG_WRAP("gettimeofday", g_gettimeofday), MG_WRAP("clock_gettime", g_clock_gettime), MG_WRAP("clock_getcpuclockid", g_clock_getcpuclockid),
+    MG_WRAP("time", g_time), MG_WRAP("gettimeofday", g_gettimeofday), MG_WRAP("ftime", g_ftime), MG_WRAP("clock_gettime", g_clock_gettime), MG_WRAP("clock_getcpuclockid", g_clock_getcpuclockid),
     MG_WRAP("clock_getres", g_clock_getres), MG_WRAP("nanosleep", g_nanosleep), MG_WRAP("clock_nanosleep", g_clock_nanosleep),
     MG_WRAP("usleep", g_usleep), MG_WRAP("sleep", g_sleep), MG_WRAP("clock", g_clock), MG_WRAP("times", g_times),
     MG_WRAP("gmtime", g_gmtime), MG_WRAP("gmtime_r", g_gmtime_r), MG_WRAP("localtime", g_localtime), MG_WRAP("localtime_r", g_localtime_r),

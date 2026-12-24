@@ -179,6 +179,29 @@ public class Main extends Activity {
         }
     }
 
+    /*
+     * And one whose message on the main thread throws (exteraGram's ":widgets", report #240): that process ends alone, its
+     * client is told, and the app goes on, as Android ends a process whose own main thread throws.
+     */
+    private void mainThrower() {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "m", getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.MAIN_THROW, 0); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "main-thrower disconnected");
+                    unbindService(this);
+                    crasher(0);
+                }
+            });
+        if (!ok) {
+            Log.e(T, "main-thrower: not bound");
+            finish();
+        }
+    }
+
     private void thrower() {
         boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "t", getMainExecutor(),
             new ServiceConnection() {
@@ -189,7 +212,7 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "thrower disconnected");
                     unbindService(this);
-                    crasher(0);
+                    mainThrower();
                 }
             });
         if (!ok) {

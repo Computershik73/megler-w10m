@@ -56,6 +56,8 @@ void mg_java_start_activity(const char *activity_class);
 void mg_java_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover (megler.h, megler_set_insets). Kept for the next app when none runs. */
 void mg_java_set_insets(int left, int top, int right, int bottom);
+/* Every window drawn again whole (megler.h, megler_redraw). */
+void mg_java_redraw(void);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
 /*
@@ -105,12 +107,13 @@ void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
 int mg_mcodec_gpu_decodes(int kind);
 /*
  * Compatibility profiles (mg_java_compat.c): what Megler tells a known app of its own accord on a phone where it needs it
- * (TikTok Lite where no H.265 is decoded on the graphics processor). Decided for the app's package before its runtime
- * starts, after mg_java_media_set_host and the flags string-swap- (its string swaps follow theirs); said in the log; off
- * with the flag no-compat-profile. Then the name of the one applied (NULL: none), its API level (0: none) and its system
- * properties, the user's props.txt to go over them.
+ * (TikTok Lite where no H.265 is decoded on the graphics processor; an app built with Flutter where ANGLE draws at feature
+ * level 9_x). Decided for the app's package -- whether its native code has Flutter's engine, its minSdkVersion (0: none
+ * named) -- before its runtime starts, after mg_java_media_set_host and the flags string-swap- (its string swaps follow
+ * theirs); said in the log; off with the flag no-compat-profile. Then the name of the one applied (NULL: none), its API
+ * level (0: none) and its system properties, the user's props.txt to go over them.
  */
-void mg_java_compat_decide(const char *package);
+void mg_java_compat_decide(const char *package, bool flutter, int min_sdk);
 const char *mg_java_compat_name(void);
 int mg_java_compat_sdk(void);
 void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
@@ -188,6 +191,8 @@ int mg_jcamera_count(void);
 bool mg_jcamera_info(int index, megler_camera_info *out);
 int mg_jcamera_features(void);
 mg_jcamera *mg_jcamera_open(int index, int *error);
+/* Whether Windows refused camera `index` a short while ago: an open is then refused at once, as Android refuses an app without the permission. */
+bool mg_jcamera_refused(int index);
 const megler_camera_caps *mg_jcamera_caps(mg_jcamera *c);
 bool mg_jcamera_start(mg_jcamera *c, int width, int height, int fps);
 void mg_jcamera_stop(mg_jcamera *c);

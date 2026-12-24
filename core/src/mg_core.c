@@ -558,6 +558,15 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, pc + 4);
             return true;
         }
+        /* A barrier by CP15 (mcr p15, 0, Rt, c7, c10, 5 and its kin) in ARM code, which Windows refuses: made here, as Linux
+           makes it (arm/mg_kuser.h), and the thread on after it. */
+        if (f->cpsr && !(*f->cpsr & 0x20u) && !(f->regs[15] & 3u) && mg_kuser_cp15_barrier((const u8 *)pc, *f->cpsr)) {
+            static volatile i32 said;
+            if (!said && !mg_atomic_xchg(&said, 1))
+                mg_info("a CP15 barrier in the app's ARM code (ARMv6's mcr p15, c7), which Windows refuses: each one is a fault, made a barrier in its place");
+            mg_fault_resume_at(f, pc + 4);
+            return true;
+        }
 #endif
         if (mg_ld_plt_target(pc, &target) || mg_stubs_once_target(pc, &target)) {
             mg_fault_resume_at(f, target);
@@ -609,6 +618,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+    /*
+     * A fault in the app's code of a process another of the app's traces (a fork's child that traces its parent): its signal
+     * is the tracer's to see first, as Linux stops a traced process at every signal before its handler (bionic/mg_proc.c);
+     * the tracer's PTRACE_CONT with the signal passes it on to the process's own handlers below -- ART's among them.
+     */
+    if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_proc_fault(f)) return true;
     /*
      * One of ART's implicit checks -- a null object's first access in its compiled code, or a probe of the stack's end --
      * which ART's own fault handler turns into an exception (bionic/mg_libc_misc.c, mg_signal_runtime_fault). After every
@@ -874,6 +889,15 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
                 }
                 gt->fault_guard = jb;
             }
+        }
+        /*
+         * A fork's copy (bionic/mg_proc.c): a fault in the app's code, which nothing else can take, ends it here, quietly, as
+         * its signal ends it on Linux; one in the system's code is left to the system's own handlers, and the copy's last
+         * chance ends it if none takes it. The shell's report is never made there: the shell is the app's process's.
+         */
+        if (mg_proc_slot() > 0) {
+            if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) mg_proc_fault_end(f);
+            return false;
         }
         {
             /*

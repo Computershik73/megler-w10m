@@ -5,14 +5,17 @@
 // Two ways in, as on Android. An intent: ACTION_INSTALL_PACKAGE, or ACTION_VIEW of an APK (its type
 // application/vnd.android.package-archive, or a name ending .apk, .apks or .xapk) with no activity of its own named --
 // what a file manager, a browser's download or an app store opens; a file:// URI is the file itself, a content:// one (an
-// androidx FileProvider's) is copied out of its provider into the app's cache first. And a PackageInstaller session
-// (android.content.pm.PackageInstaller): the files written into it, committed; one file is that APK, several are one app's
-// base and splits -- what Google Play installs of an app built as a bundle -- handed over as one .apks file of them, which
-// Megler's installer unpacks as it does a bundle from the file manager (the splits for this phone's screen, languages and
-// processor). The files go by the app's package name (<package>.apk, <package>.apks), not by the names the app wrote them
-// under: Google Play's are "stream..<package>", which Megler's link refuses for its "..". The dex metadata Google Play
-// writes beside an app's APKs (a .dm file: ART's profile) is kept in the session and not handed over: Megler's installer
-// takes APKs.
+// androidx FileProvider's) is copied out of its provider first, into a folder beside the sessions'. And a PackageInstaller
+// session (android.content.pm.PackageInstaller): the files written into it, committed; one file is that APK, several are one
+// app's base and splits -- what Google Play installs of an app built as a bundle. The session's folder is Megler's then, as it is
+// (Native.installFolder, megler_system_host.install_folder): it is in the shared storage, and nothing of it is written again
+// until the app's package reads it. Up to 0.1.0.971 several were made one .apks file here, that file was copied into the
+// shared folder, unpacked by Megler and copied once more, some 15 s for 100 MB on a phone; a shell that takes no folder still
+// has them so (Native.installApk), and unpacks the .apks as it does a bundle from the file manager (the splits for this
+// phone's screen, languages and processor). The files go by the app's package name (<package>.apk, <package>.apks), not by the
+// names the app wrote them under: Google Play's are "stream..<package>", which Megler's link refuses for its "..". The dex
+// metadata Google Play writes beside an app's APKs (a .dm file: ART's profile) is nothing Megler's installer takes: it goes
+// with the session.
 //
 // A committed session is told its outcome through its IntentSender as Android tells it, once there is one: STATUS_SUCCESS
 // when the phone's apps (PhoneApps) have the app at the APK's version -- Google Play looks for that version as soon as it
@@ -33,10 +36,11 @@
 // A session not yet committed outlives the process that made it, as Android's do (they are the system's, not the app's): its
 // folder keeps what it is (RECORD), and the next run of the app has it again (restore) -- getMySessions lists it,
 // getSessionInfo and openSession find it, its files written are there -- until it is committed or abandoned, or three days
-// pass, as Android keeps one. The folders are in the app's data folder (.megler-sessions), not its cache, which "Clear
-// cache" empties: Android keeps an app's sessions apart from it. Google Play makes a session at the start of a download and goes on with it when it starts
-// anew; Windows ended it while it was out of sight, and it found its session "closed", failed the install (status 5426, "No
-// open Session ... was found") and with it TikTok Lite's feature module (issue #6).
+// pass, as Android keeps one. The folders are in the app's part of the shared storage (Android/data/<package>/.megler-sessions;
+// up to 0.1.0.971 in its data folder, where one left open is still found), not in its cache, which "Clear cache" empties:
+// Android keeps an app's sessions apart from it. Google Play makes a session at the start of a download and goes on with it
+// when it starts anew; Windows ended it while it was out of sight, and it found its session "closed", failed the install
+// (status 5426, "No open Session ... was found") and with it TikTok Lite's feature module (issue #6).
 //
 // What a run leaves when its process ends before a session's outcome -- a committed session's files, a handed APK's copy, and
 // the sessions earlier versions kept in the cache -- the next run removes at its start (sweep).
@@ -83,7 +87,7 @@ public final class Installs {
         }
         new Thread(() -> {
             String name = nameOf(u);
-            File dir = new File(from.getCacheDir(), "megler-install");
+            File dir = new File(sessions(from), HANDED + System.nanoTime());
             dir.mkdirs();
             File out = new File(dir, name);
             try (InputStream in = from.getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(out)) {
@@ -92,9 +96,12 @@ public final class Installs {
                 for (int n; (n = in.read(buf)) > 0;) o.write(buf, 0, n);
             } catch (Exception e) {
                 android.util.Log.w("Megler", "install: " + u + " could not be read: " + e);
+                deleteTree(dir);
                 return;
             }
-            Native.installApk(out.getPath(), name);
+            // (Given by its path, the copy is still to be read when this returns: the next run's sweep takes it.)
+            if (Native.installFolder(dir.getPath(), name)) deleteTree(dir);
+            else Native.installApk(out.getPath(), name);
         }, "Megler install").start();
     }
 
@@ -109,7 +116,7 @@ public final class Installs {
 
     // ---- PackageInstaller's sessions
 
-    /** A session: its folder in the app's cache, the files written into it, what it was made for. */
+    /** A session: its folder (sessions), the files written into it, what it was made for. */
     public static final class Session {
         final int id;
         final File dir;
@@ -192,11 +199,35 @@ public final class Installs {
         }
     }
 
-    /** The folder of the app's sessions, and of the bundles of their files (megler-session-<id>, .apks). */
+    /** A folder with the copy of one APK an install intent handed over from a provider: its name, and a number. */
+    private static final String HANDED = "megler-install-";
+
+    /**
+     * The folder of the app's sessions (megler-session-<id>, and <id>.apks, a bundle made of one's files) and of the copies install
+     * intents hand over: in its own part of the shared storage, where Megler can take a folder as it is. What is moved keeps the
+     * rights it was made with, and Megler cannot read what an app's package made in its data folder.
+     */
     private static File sessions(Context app) {
-        File dir = new File(app.getDataDir(), ".megler-sessions");
+        File dir = new File(Native.externalDir(), "Android/data/" + app.getPackageName() + "/.megler-sessions");
+        if (dir.isDirectory() || dir.mkdirs()) return dir;
+        dir = sessionsBefore(app);
         dir.mkdirs();
         return dir;
+    }
+
+    /** Where versions up to 0.1.0.971 kept them: the app's data folder. */
+    private static File sessionsBefore(Context app) { return new File(app.getDataDir(), ".megler-sessions"); }
+
+    /** What is in the folders of the app's sessions, and in `more`, by the start of its name. */
+    private static java.util.Set<File> kept(Context app, String prefix, File... more) {
+        java.util.LinkedHashSet<File> found = new java.util.LinkedHashSet<>();
+        java.util.ArrayList<File> places = new java.util.ArrayList<>(java.util.Arrays.asList(sessions(app), sessionsBefore(app)));
+        places.addAll(java.util.Arrays.asList(more));
+        for (File place : places) {
+            File[] here = place.listFiles((d, n) -> n.startsWith(prefix));
+            if (here != null) found.addAll(java.util.Arrays.asList(here));
+        }
+        return found;
     }
 
     /**
@@ -208,10 +239,8 @@ public final class Installs {
         Context app = AppRunner.application();
         if (app == null) return;
         sRestored = true;
-        File[] dirs = sessions(app).listFiles((d, n) -> n.startsWith("megler-session-") && !n.endsWith(".apks"));
-        if (dirs == null) return;
         StringBuilder found = new StringBuilder();
-        for (File dir : dirs) {
+        for (File dir : kept(app, "megler-session-")) {
             int id;
             try { id = Integer.parseInt(dir.getName().substring("megler-session-".length())); } catch (NumberFormatException e) { continue; }
             sNext = Math.max(sNext, id + 1);
@@ -297,9 +326,10 @@ public final class Installs {
         PhoneApps.App had = PhoneApps.find(pkg);
         long hadVersion = had != null ? had.versionCode : -1;
         String told = outcome(name);
-        boolean handed = false;
-        if (files.length == 1) handed = Native.installApk(files[0].getPath(), name);
-        else if (files.length > 1) {
+        // The folder as it is, which is Megler's from here on; else its one APK, or a bundle made of several.
+        boolean whole = files.length > 0 && Native.installFolder(s.dir.getPath(), name);
+        boolean handed = whole || files.length == 1 && Native.installApk(files[0].getPath(), name);
+        if (!handed && files.length > 1) {
             File bundle = new File(s.dir.getParentFile(), s.dir.getName() + ".apks");
             try {
                 bundle(files, bundle);
@@ -310,7 +340,7 @@ public final class Installs {
             }
         }
         android.util.Log.i("Megler", "install: session " + id + " committed, " + files.length + " file(s) as " + name + ": "
-            + (handed ? "Megler has it" + (want >= 0 ? ", version " + want + " awaited" : "") : "Megler could not take it"));
+            + (handed ? "Megler has it" + (whole ? " as it was written" : "") + (want >= 0 ? ", version " + want + " awaited" : "") : "Megler could not take it"));
         if (!handed) {
             finish(s, status, pkg, 1 /* STATUS_FAILURE */, "Megler could not take it");
             return;
@@ -544,9 +574,9 @@ public final class Installs {
      * What earlier runs of the app left, removed once at its start, off the main thread: a committed session's folder and its
      * bundle (megler-session-<id>, .apks), which stay when the process ends before the session has its outcome -- Update All
      * closes the app, the user leaves it --, a session kept longer than Android keeps one, the sessions earlier versions kept
-     * in the cache, and the copies of APKs install intents handed over (megler-install). Play Store kept a Gmail update's
-     * session so, 228 MB of a Lumia 650's last 600 (package 663). An open session is not left over (restore), and what this
-     * run has made since its start is newer than that, and stays.
+     * in the cache, and the copies of APKs install intents handed over (HANDED; in the cache's megler-install before). Play
+     * Store kept a Gmail update's session so, 228 MB of a Lumia 650's last 600 (package 663). An open session is not left over
+     * (restore), and what this run has made since its start is newer than that, and stays.
      */
     public static void sweep(final Context app) {
         final long started = System.currentTimeMillis();
@@ -557,11 +587,7 @@ public final class Installs {
             synchronized (Installs.class) { restore(); }
             long freed = 0;
             int count = 0;
-            File[] here = sessions(app).listFiles((d, n) -> n.startsWith("megler-session-")), before = cache.listFiles((d, n) -> n.startsWith("megler-session-"));
-            java.util.ArrayList<File> old = new java.util.ArrayList<>();
-            if (here != null) old.addAll(java.util.Arrays.asList(here));
-            if (before != null) old.addAll(java.util.Arrays.asList(before));
-            for (File f : old) {
+            for (File f : kept(app, "megler-session-", cache)) {
                 if (f.lastModified() >= started) continue;
                 String id = f.getName().substring("megler-session-".length());
                 if (id.endsWith(".apks")) id = id.substring(0, id.length() - 5);
@@ -577,8 +603,10 @@ public final class Installs {
                 deleteTree(f);
                 count++;
             }
-            File[] handed = new File(cache, "megler-install").listFiles();
-            if (handed != null) for (File f : handed) {
+            java.util.Set<File> handed = kept(app, HANDED);
+            File[] before = new File(cache, "megler-install").listFiles();
+            if (before != null) handed.addAll(java.util.Arrays.asList(before));
+            for (File f : handed) {
                 if (f.lastModified() >= started) continue;
                 freed += sizeOf(f);
                 deleteTree(f);

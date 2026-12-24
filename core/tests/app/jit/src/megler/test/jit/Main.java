@@ -546,6 +546,26 @@ public class Main extends Activity {
             if (built.length() != 18 || !built.startsWith("megler-swap") || !built.endsWith("-before")) { detail = "built " + built; return false; }
             return loop == expected && first == first.intern() && late == late.intern();
         });
+        step("hot", () -> {
+            // The main thread made to spend known time in known places, for the sampler of it under ART (Megler's "hot: the
+            // main thread (ART)" lines, mg_java_tests.c checks them): running in Hot.spin, blocked entering a monitor the
+            // thread hot-holder holds, in Hot.blocked, and waiting on an object in Hot.waits, about 3 s each.
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final String[] said = new String[1];
+            runOnUiThread(() -> {
+                try {
+                    said[0] = Hot.run(3000);
+                } catch (Throwable t) {
+                    said[0] = t.toString();
+                }
+                done.countDown();
+            });
+            if (!done.await(120, java.util.concurrent.TimeUnit.SECONDS)) { detail = "the main thread did not finish"; return false; }
+            Log.i(T, "hot: " + said[0]);
+            // (The sampler's lines come every 10 s: one more passes before the app goes on to its end.)
+            Thread.sleep(11000);
+            return said[0].startsWith("spun ");
+        });
         step("bench", () -> {
             // Not a check: the best of 12 rounds once compiled, for comparing builds (implicit against explicit checks).
             Pt[] pts = new Pt[4096];
@@ -577,6 +597,60 @@ public class Main extends Activity {
         int h = 1;
         for (int i = 0; i < n; i++) h = h * 1103515245 + 12345 + (h >>> 16) * i;
         return h;
+    }
+}
+
+/** Where the step hot keeps the main thread, each for `ms`: running, blocked on a monitor, waiting on an object. */
+final class Hot {
+    /** The monitor the thread hot-holder holds while the main thread waits to enter it. */
+    static final class Gate {}
+    /** The object the main thread waits on. */
+    static final class Bell {}
+
+    static String run(long ms) throws InterruptedException {
+        long spun = spin(ms);
+        final Gate gate = new Gate();
+        final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            synchronized (gate) {
+                held.countDown();
+                try { Thread.sleep(ms); } catch (InterruptedException e) { /* (none) */ }
+            }
+        }, "hot-holder");
+        holder.start();
+        held.await();
+        long t0 = System.nanoTime();
+        blocked(gate);
+        long blockedMs = (System.nanoTime() - t0) / 1000000;
+        holder.join();
+        t0 = System.nanoTime();
+        waits(new Bell(), ms);
+        long waitedMs = (System.nanoTime() - t0) / 1000000;
+        return "spun " + spun + " blocked " + blockedMs + " ms waited " + waitedMs + " ms";
+    }
+
+    /* Busy for `ms`: no call it would make shows above it, so the samples find it at the top. */
+    static long spin(long ms) {
+        final long end = System.nanoTime() + ms * 1000000L;
+        long x = 1, rounds = 0;
+        while (true) {
+            for (int i = 0; i < 4096; i++) x = x * 6364136223846793005L + 1442695040888963407L;
+            rounds++;
+            if ((rounds & 15) == 0 && System.nanoTime() >= end) break;
+        }
+        return rounds + (x & 1);
+    }
+
+    static void blocked(Gate gate) {
+        synchronized (gate) {
+            gate.hashCode();
+        }
+    }
+
+    static void waits(Bell bell, long ms) throws InterruptedException {
+        synchronized (bell) {
+            bell.wait(ms);
+        }
     }
 }
 

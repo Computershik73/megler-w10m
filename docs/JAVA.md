@@ -769,13 +769,22 @@ EGL14 pbuffer on a thread of the app's own.
   second). Then `RENDERMODE_WHEN_DIRTY`: no frame in a second, exactly one for
   one `requestRender`; an event queued with `queueEvent` runs on `GLThread 1`
   with the context current.
-- A thread of the app's on the `SurfaceView`, as older apps do: `EGL10`, six
-  configurations for "565 with depth 16", one of them exactly 565, a context
+- A thread of the app's on the `SurfaceView`, as older apps do: `EGL10`, twelve
+  configurations for "565 with depth 16" (six, and the same with four samples
+  a pixel), the first exact one of them 565, a context
   with no attributes (version 1, made with the configuration of the surface,
   as ANGLE makes it: "OpenGL ES-CM 1.1 (stand-in)"; in the readback run, where
   the stand-in has no version 1, 2, and the log says so once), a window
   surface on the `SurfaceHolder` the view's size, `GL10` clearing to green,
   five swaps.
+- A thread of the app's on a small `TextureView` over the GL view: `EGL10`,
+  the first configuration of two samples a pixel or more, as Telegram asks
+  for its first page's picture (there was none, and the page was without it);
+  one that asks for no samples is still given one without first. Frames of
+  orange over violet, the right way up, and again once the view is wider, its
+  surface as wide from the swap that found it so. They stay on the graphics
+  processor, the shell's picture of the texture; in the readback run, whose
+  shell keeps no pictures, each is read back.
 - The picture: the frame under the hole, the triangle the right way up, the
   label over the frame, the bottom view green (`build/java-pictures/gl-1.bmp`).
 - `getHolder().setFixedSize` to half the view's size: a new surface,
@@ -1580,7 +1589,7 @@ the framework should not let it think (not looked into).
 | `PackageManager` knowing more than the app itself (installed APKs in the library) | QuickShortcutMaker's whole purpose | small in Java, a decision for the shell |
 | EGL and OpenGL ES from Java (`megler.EGLNative`, `GLES20` over ANGLE) | Device Info's GPU page; any `GLSurfaceView` | done (2026-10-14): "OpenGL ES from Java" above; on a phone not yet tried |
 | `megler.Web` (a `WebView`) | ads, licence and help pages in all three | done (2026-10-16): Android's System WebView, Chromium 128, in the app's process ("The WebView") |
-| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: "no such program" (`error=2`), for every program, `sh` included. An app that wants `getprop`'s output gets the exception, not an empty answer. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
+| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: an app's own program (an ELF executable built position-independent, in its library or files folder) is forked and exec'd with pipes for its streams, as libcore's native does (docs/ARCHITECTURE.md, "The app's processes"); any other program is "no such program" (`error=2`), `sh`, `su` and `getprop` included (there is no `/system/bin`). An app that wants `getprop`'s output gets the exception, not an empty answer. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
 | TLS (conscrypt's `libjavacrypto.so`) | anything that talks HTTPS | done (2026-10-14): the library is built like the other seven, over Android 9's own `libssl.so` ("The security providers"); TLS 1.2 on loopback and https through Android's HTTP client under qemu; on a phone not yet tried |
 | `invoke-custom`, method handles | not met in these three (d8 desugared them) | large |
 
@@ -2895,6 +2904,58 @@ refused, every mutator, the copies, a round trip through `ObjectOutputStream`,
 a collector's parts combined as a parallel stream combines them, a merge in the
 stream's order.
 
+**`java.lang.ClassValue`** (Android 14's, Java 7's API: `computeValue`, `get`,
+`remove`) is the overlay's too (`java/lang/ClassValue.java`). Google Play
+services 26.45's Password Manager, opened from the Credential Manager's chooser,
+met `NoClassDefFoundError: java.lang.ClassValue` as it opened (0.1.0.957;
+what closed it was another thing, `SET_NEW_PASSWORD` resolving to nothing,
+below at "Android's screens where the phone's lock is set"): kotlinx.coroutines
+keeps the constructors it copies exceptions with, as it recovers their stack
+traces, in one (`copyForStackTraceRecovery`;
+26.41.31's `iqtc`, 26.50.31's `jahf`), and Play Store 53.7 and the Ads module
+reference it as well. Android 14 keeps a class's values in the class's
+`ClassExt` (`classValueMap`, a field ART 14 added), which neither ART 9's
+`mirror::ClassExt` nor Megler's runtime has. They are kept by the class's
+loader instead: in its `proxyCache`, the map
+Android 9's `ClassLoader` declares "so that these generated classes can be
+unloaded with their class loader" and that nothing reads any more (`Proxy`
+caches elsewhere), under a key of `ClassValue`'s own, a store of the values of
+the loader's classes. A value so lives as long as its class can, and one that
+refers to its class or its loader keeps nothing alive that would otherwise go;
+a primitive type's are kept in a static store. Within a class, each
+`ClassValue`'s slot refers to the `ClassValue` weakly, and a collected one's
+slots are dropped as its reference queue says. Races go as OpenJDK's:
+`computeValue` runs with no lock held; of two threads computing a class's
+value at once, the first to install it wins and both get it; a value computed
+while another was installed and removed is thrown away and `get` is done again
+(a stale value is never installed); `remove` of a class without a value does
+nothing. `get` finds a class's slot with no lock, in a table of the
+`ClassValue`'s own (weak references to slots, by the class's identity hash;
+grown to 4096). The data app's step "class-value" (`ClassValues.java`, built
+against a stub of the class: Android 10's `android.jar` has none) checks a
+value computed once per class -- a boot class, the app's own, a primitive,
+arrays, 200 array classes --, each `ClassValue`'s own values, null as a value,
+an exception recorded as nothing, `remove` and a second computation, two
+threads at once, a late computation losing to an installed value, a stale one
+thrown away, the values found in the loader's `proxyCache` (the app's loader's
+and the boot loader's), and the app's loader making proxies afterwards.
+
+What else Google Play services and the Play Store reference of `java.*`,
+`javax.*`, `sun.*`, `dalvik.*` and `libcore.*` that Megler's boot class path
+lacks (`tools/core-census.py`, which resolves every reference of an app's code
+against a boot class path and says who refers to what, from which features,
+behind which SDK checks; run on 26.41.31, 26.50.31 and its modules and Play
+Store 53.7.23, against Megler's boot class path and Android 14's own jars):
+`StackWalker` (only
+JNA's `Native.register`, which nothing calls), `HexFormat` (Wallet's NFC
+observe mode, an Android 15 callback), the XEC and EdEC keys and specs (Play
+services' BouncyCastle for X25519 and X448, and digital ID documents),
+`InputStream.readAllBytes` and `readNBytes` (Wallet), and the desugared
+library's wrappers of `FileStore` and of streams' `takeWhile` and `dropWhile`;
+none on the sign-in, account, Credential Manager or Password Manager paths.
+`Thread.threadId()` (Android 16) and Java 24's stream gatherers are not
+Android 14's either, and their callers check for a later Android.
+
 **Methods core-libart's classes lack** cannot be added that way: core-libart
 (ICU4J among it) is a file of DEX code here, without its sources. A reference
 to such a method that a class does not have is looked for in the framework's
@@ -3557,6 +3618,46 @@ on port 53317, joins its multicast group and hears its own announcement.
 The stand-in runs no shaders, so a picture taken there is the frame's clear
 colour alone: what a Flutter app draws is still a phone's to show.
 
+**Impeller or Skia, by the API level.** Flutter's engine (`flutter_main.cc`,
+`SelectedRenderingAPI`, since 2025) draws with Impeller from API 29 up --
+Vulkan where there is one, else OpenGL ES -- and with Skia below API 29 and on
+Vivante's drivers; the level is Java's `Build.VERSION.SDK_INT`, handed to the
+engine at its start. Megler says 34, so every recent Flutter app took
+Impeller's OpenGL ES backend, and on a phone where ANGLE draws at Direct3D
+feature level 9_3 (a Lumia 640, 650 or 930: Adreno 3xx) 11 of Impeller's
+pipelines did not compile: its gradients (linear, radial, sweep and three
+conical ones: `vec4 colors[256]` or stop pairs indexed by a loop whose bound is
+a uniform), its Gaussian blur (`sample_data[50]`, the same loop), its
+morphology filter and its three downsampling shaders. A pixel shader of 9_x
+(`ps_4_0_level_9_3`) has 32 constant registers -- ANGLE gives 28 of them as
+`GL_MAX_FRAGMENT_UNIFORM_VECTORS` -- and no loops but by constants, and
+ANGLE's translator holds an OpenGL ES 2 shader there to ESSL 1.00's Appendix A:
+"'for' : Invalid init declaration", "Index expression can only contain const
+or loop symbols", "Loop index cannot be initialized with non-constant
+expression", "FRAGMENT shader uniforms count exceeds
+MAX_FRAGMENT_UNIFORM_VECTORS(28)". Impeller then refuses each draw of them
+("Attempted to add an invalid command to the render pass"): Чтения
+(`com.alekoleg.reading`) and AO3 reader stayed black, Privat24 half drawn
+(reports #229, #232, #254, #230, #178). No translation fits those shaders into
+a 9_x pixel shader. Skia writes its shaders for the context it finds, within
+OpenGL ES 2's minimum where that is all there is (WebGL 1's rules: a gradient
+of few stops unrolled, of more read from a texture). So where ANGLE is to draw
+at feature level 9_x (`mg_egl_angle_level_ahead`: the graphics processor's own
+level, or the flag `egl-level-9_3`), an app whose native code has
+`libflutter.so` is told API 28, Android 9 -- the Android of Megler's runtime
+itself -- by a compatibility profile (`drivers/mg_java_compat.c`, "compat:
+Flutter gets the profile of API 28 ..."), and its engine draws with Skia. Not
+where the app's `minSdkVersion` is above 28 (said in the log), not under the
+user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere (feature
+level 10_0 and up, Mesa's freedreno) it is told 34 and draws with Impeller as
+before. On this PC, `mg_tests --java app` with ANGLE itself
+(`MG_JAVA_ANGLE`) and Чтения 8.3.2's x86_64 code showed the same 11 failures
+with the flags `egl-level-9_3` and `no-compat-profile`; with `egl-level-9_3`
+alone it was told API 28, its engine took Skia (its log's "Impeller opt-out
+deprecated", no "Using the Impeller rendering backend") and no shader was
+refused. (That runner shows no picture of this app's `SurfaceView`: the app's
+frames are a phone's to show.)
+
 ### A SurfaceView drawn by native code
 
 A game whose activity is Java and whose engine is native hands the engine the
@@ -3698,15 +3799,20 @@ surface when it likes. Nothing of this waits for the main thread.
 **A `SurfaceTexture`'s `Surface`** (a `TextureView`'s, or one an app made on a
 texture of its own) has a window of the texture: its size the texture's default
 buffer size (a `TextureView` sets it to its own), `RGBA_8888`, valid until the
-texture is released. Its frames go to the texture through the framework's way
-in for a native producer's frame (`SurfaceTexture.meglerPostRgba`), as `MeglerEGL`'s
-read-back for a `TextureView` goes in through the texture's canvas: an EGL
-surface on it is a pbuffer on no view, whose frame is read back at each swap as
-R, G, B, A and handed over the right way up; a software buffer is handed over as R, G, B, A (565 and RGBX
-turned to it, opaque). The `TextureView` draws the texture's front buffer
-scaled to its size. Read back from the graphics processor at each frame and
-drawn again by the shell, this is the slow way, as it is for Java's EGL on a
-`TextureView`.
+texture is released. An EGL surface on it is a pbuffer on no view. Where a
+`TextureView` shows the texture, each frame swapped stays on the graphics
+processor: the shell copies it as its picture of the texture's id
+(`SurfaceTexture.meglerGpuId`, `megler_gfx_host.texture_frame`), and the view
+draws that picture (`Canvas.meglerDrawTexture`). So it is for native code's
+surfaces (`mg_java_gl_window_swap`) and for those of Java's EGL
+(`MeglerEGL.swapTexture`), whose size follows the texture's default buffer size
+from one swap to the next. A texture the app samples itself, and a shell that
+keeps no such pictures, gets the frame read back as R, G, B, A and handed over the
+right way up, native code's through the framework's way in for a native
+producer's frame (`SurfaceTexture.meglerPostRgba`), Java's through the texture's
+canvas: the slow way. A software buffer is handed over as R, G, B, A (565 and
+RGBX turned to it, opaque). The `TextureView` draws the texture's front buffer
+scaled to its size.
 
 **A `SurfaceTexture` consumed with OpenGL ES** (made with a texture's name, or
 `attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
@@ -5329,9 +5435,13 @@ What a Java app asks of the phone beyond its window goes to the shell through
     Google Play showed "Uninstalling..." for ever.
   - Megler asks the user, then installs the APK as one picked in the Library.
     In an app's own package, the APK is copied into the shared folder's
-    `incoming\`, and Megler is opened with `megler:install?name=` (its package
-    family name as the target). The scheme of these links is the protocol the
-    package declares (`appPackage::linkScheme`, read from its manifest; an
+    `incoming\` (or a folder is moved there, below), and Megler is opened with
+    `megler:install?name=` (its package family name as the target). What waits
+    there goes when its request is answered, or an hour after it was handed
+    over (`sharedApks::sweepHanded`; up to 0.1.0.971 an hour after the APK was
+    *written*, so that one downloaded in the morning and opened in the evening
+    could be gone before the user had said yes). The scheme of these links is
+    the protocol the package declares (`appPackage::linkScheme`, read from its manifest; an
     app's package has its Megler's, `megler` for the release's), and Megler's
     family name is the one the app's package was made by (`megler=` in its
     `MeglerApp.ini`; the release's, `Megler_<publisher id>`, for a package
@@ -5340,10 +5450,24 @@ What a Java app asks of the phone beyond its window goes to the shell through
     identity's Play Store (MeglerTest, `meglertest:`) that sent `megler:` to
     `Megler_<publisher id>`, which was not there, had Windows ask which of the
     release Megler and its apps should open it.
-  - A session of several APKs (a base and its splits, as Google Play installs
-    an app built as a bundle) is handed over as one `.apks` of them, a ZIP of
-    the APKs stored as they are, which Megler's installer unpacks as it does a
-    bundle from the file manager.
+  - A session's files are handed over **as they were written** (since
+    0.1.0.972): its folder is in the app's part of the shared storage
+    (`Android/data/<package>/.megler-sessions/megler-session-<id>`), and Megler
+    takes the folder itself (`megler_system_host.install_folder`,
+    `sharedApks::handFolder`): a rename into `incoming\`, of its one APK or,
+    with several (a base and its splits, as Google Play installs an app built
+    as a bundle), of the folder, which `megler_bundle_unpack` takes in a
+    bundle's place and moves what this phone needs out of. The next rename
+    makes them the app's own package's (docs/PER-APP-PACKAGES.md, "What has to
+    be written is written once"). So an app from Google Play is on the disk
+    once, as Google Play wrote it. Before, a session was made one `.apks` file
+    of its APKs, that was copied into `incoming\`, unpacked into Megler's
+    library and copied into the shared folder: four times more, and 14 to 16 s
+    for 100 MB on an HP Elite x3. It is still done so for a shell that takes no
+    folder (`install_folder` not given, as on iOS and Android), for a session
+    left open by an earlier version (in the app's data folder, whose files only
+    that app may read, wherever they are moved), and where Windows will not
+    rename it (a file in it is open, tried for a second).
 - **Play Store's own updates.** Play Store asks Google's server for its own
   binary, downloads it, and installs it through a session of its own package,
   but only once none of its activities has been resumed for ten seconds while
@@ -5609,7 +5733,11 @@ The test app `data` checks the core's side. Its apps folder has one other app
 `LauncherApps` has it, and starting its launch intent reaches `launch_app`.
 It opens an APK by `ACTION_VIEW` (`install-intent`) and commits a session of
 one file (`install-session`) and one of a base and a split (`install-splits`).
-The harness hears them on `install_apk`, by their apps' names. It says no to
+The harness hears them on `install_folder`, by their apps' names, and moves
+the folders away as Megler does; in the app's second run it has none, and
+hears them on `install_apk`, the second session as an `.apks` of two. That run
+also finds the session the first left open (`install-kept`), and one of a
+Megler up to 0.1.0.971, in the app's data folder. The harness says no to
 the first in `installs\`, and the app hears `STATUS_FAILURE_ABORTED`. It adds
 the second to `apps.txt`; the app hears `ACTION_PACKAGE_ADDED`, then
 `STATUS_SUCCESS`. Then the app uninstalls it through `PackageInstaller.uninstall`; the
@@ -5688,7 +5816,8 @@ The package brings Android's Settings app as Android 9 has it -- AOSP's, the APK
 Google's emulator image unchanged (`tools/android9-unpack.sh settings`,
 `platform-apps/AndroidSettings.apk`, 45 MB) -- and Megler installs it once as an app of
 its own (`app/Megler/ui/AndroidSettings.cpp`; `megler.androidSettings` = "installed"
-after that, so a user who removes it is not given it again). Android 9's, not 14's:
+after that, so a user who removes it is not given it again). No app's own package has the
+APK: each carried it from 736 to 971, 45 MB of its 63. Android 9's, not 14's:
 Megler's `framework-res.apk` and the platform's framework it falls back on are Android
 9's, so the private resources and hidden classes it was built against are there as it
 expects them.
@@ -5703,7 +5832,12 @@ platform's own (`J.platform_app`, `megler.Native.platformApp()`):
   (`core/framework/gen-src`: `INotificationManager`, `IBackupManager`,
   `IConnectivityManager`...) gives its place to the platform's
   (`mg_dvm_fill_empty_interfaces`, 102 of them), or the platform's own Stub and Proxy
-  were called through the empty one. And a hidden class Megler's has only as such a
+  were called through the empty one. Under ART the class linker does the same for such an
+  app (`mg_artvm_fill_standins`; libart's `MeglerFillStandIns`,
+  tools/android9-art/patch-art.py "fillstandinsfind"): a class path lookup that finds a
+  stand-in first takes the first whole definition of its kind in a later file. Without it
+  Settings on 0.1.0.957 ended at Display (`IOverlayManager.getOverlayInfosForTarget`,
+  report #293) and its VPN summary threw (`IConnectivityManager.getVpnConfig`). And a hidden class Megler's has only as such a
   stand-in -- abstract, with no instance field, which nothing can make -- gives its place
   to the platform's where that is a class that is not abstract (`PasswordMetrics`,
   `RecurrenceRule`, `RemoteCallback`, `NetworkTemplate`, `Fingerprint`...: ten of those
@@ -5842,6 +5976,25 @@ the search, "display" finds its screens and a result opens with its preference
 highlighted; the Wi-Fi list keeps the network the phone is on connected and opens its
 details; Sound's Phone ringtone opens the sound picker.
 
+What 967 showed on the HP Elite x3 (2026-12-23), Settings on ART: Storage > Other apps, and
+every list of apps, ended Settings with `VerifyError: Verifier rejected class
+android.app.INotificationManager$Stub`: Android 9's code writes a `StatusBarNotification[]` as
+a `Parcelable[]`, and Megler's `StatusBarNotification` had every member of `Parcelable` and did
+not say `implements`. ART refuses a whole class for that, where Megler's own runtime, on which
+these screens were checked, has no such verifier. 56 classes of the framework said less than
+Android's of their name (`Icon`, `Region`, `AssetFileDescriptor`, `ExtractedText`, the spans,
+`View` with `AccessibilityEventSource`, ...); they say it now, and
+`tools/framework-supertypes.py` holds the framework to it at each build. In an app such a class
+was an `IncompatibleClassChangeError` where the app calls through the interface, a
+`ClassCastException` where it casts to it. `tools/android9-art-verify.sh platform <apk>` says
+which classes a running app's ART would refuse, without running it (docs/ART-PLAN.md). Checked
+under qemu-arm on ART: the list ends Settings with 967's framework and opens with this one. Of
+the 206 screens its manifest names 177 open on ART by their names alone; the others need to be told
+of what (an app, a rule, a device), NFC, or a decoder of JPEG, which the test has none of. One
+was Megler's: Developer options > Memory > Memory used by apps divided by the number of the
+system's uses of memory, none in the statistics `IProcessStats` gave; they have the phone's memory
+in use and free now.
+
 ### Jobs, and an app's other processes
 
 `android.app.job` (overlaid): the app's jobs are run, once for the app whichever
@@ -5912,10 +6065,24 @@ base context of its own with that process's class loader, Application and
 intent's objects made again by that scope's classes; the app's Instrumentation
 is not asked for it. The test app `procs` runs both ways (its launcher in the
 package's process; started for its activity in `:far`), each component saying
-the process it is told and the Application it has. Not done:
-the providers of every process are made in the own scope as the app starts (on
-Android a process installs its own, and another's starts that process when
-asked), and a receiver of the manifest in another process than the own
+the process it is told and the Application it has.
+
+A provider of a process other than the package's own and the own scope's
+(`android:process`) is made in that process's scope, between its
+Application's attach and its `onCreate`, as `handleBindApplication` installs a
+process's providers; the first use of its authority starts that process
+(`Processes.deferProvider`, `providerElsewhere`: on the main thread, a
+caller on another thread waiting for it up to 5 seconds), and its `call`
+answer's objects are made again by the caller's classes
+(`Processes.answerFor`). Yandex Passport keeps its `InternalProvider` in
+`:passport` and takes the process its provider was created in for the
+passport's own: made in the app's own scope, it told Yandex Market's main
+activity it was not in the main process ("You must init passport api only on
+main application process", reports #269 #270 #281), and Yandex Smart Home's
+`:passport` sign-in waited a minute for its graph ("Dagger init timeout",
+report #284). The providers of the package's own process stay the own
+scope's, whichever process that is (the data app's step `provider-process`).
+Not done: a receiver of the manifest in another process than the own
 scope's is not run (`megler.Broadcasts`); `/proc/self` says the own scope's
 process to a scope's code too, there being one native process, and
 `ActivityThread.currentApplication` is the own scope's Application. Google
@@ -8134,6 +8301,18 @@ call to make it and one to free it (`test_malloc_map_from`). Chromium's WebView 
 (`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
 in mappings of its own), so its memory is among the app's mappings, not here.
 
+A block the heap has no room for, with no reserve of addresses left to give it and
+nothing past the Java heap's limit, is made **out of the gaps** (`gap_block`,
+2026-12-24): the heap wants a megabyte for a segment, at a multiple of a megabyte,
+and refuses 17 KB while 88 MB are free in smaller stretches (Arknights on the HP
+Elite x3, 0.1.0.977, 0.3 s before it ended). Windows gives addresses 64 KB at a
+time, so a piece of 64 KB holds the blocks of one size (to 256 bytes in steps of
+32, above that four sizes to a doubling), and one of more than 28 KB is a mapping
+of its own. The heap is asked first for every block, so none is made so while it
+has room; a piece goes back with its last block. The log says the pieces as they
+are 1, 4, 16, ... ("malloc: what the host's heap has no room for is made of the
+gaps between others' addresses"); `test_malloc_gaps`.
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks
@@ -9524,7 +9703,8 @@ on a looper thread of its own and takes it back with `next()`.
   `StorageStats` with nothing counted. Firefox 152 times `queryStatsForUid` for
   its telemetry, Kotlin checks that the result is not null, and the
   `NullPointerException` on its worker thread ended the app. The data app's
-  step "storage-stats" asks for its own.
+  step "storage-stats" asks for its own. Since 2026-12-22 they are counted:
+  "What the apps take of the storage", below.
 - `android/os/storage/StorageManager.java`, the old way to list the storage:
   `getVolumeList`, `getVolumePaths`, `getVolumeState` and the static
   `getVolumeList(userId, flags)` were signatures answering null. They are
@@ -9685,13 +9865,15 @@ on a looper thread of its own and takes it back with `next()`.
 - `javax/microedition/khronos/egl/MeglerEGL.java`: on a GL thread the real
   context and surface (so another thread can share the context); window
   surfaces made with their view; nine configurations (8888, 888, 565, each
-  with depth 24 and stencil 8, depth 16, neither) in EGL's order, all one
-  underneath, so that a chooser that wants an exact match finds one.
+  with depth 24 and stencil 8, depth 16, neither) and the same nine with four
+  samples a pixel, in EGL's order, all one underneath, so that a chooser that
+  wants an exact match, or samples, finds one.
 - `android/content/pm/ConfigurationInfo.java`, one statement: the device's
   OpenGL ES version is what a context can be made of here (3.0, or 2.0 at
   Direct3D's feature level 9_3), not 3.2.
 - `megler/EGLNative.java.members`: `createWindowSurface`, `place`, `forget`,
-  `glesVersion` (core/src/drivers/mg_java_gl.c).
+  `glesVersion`, `resizeSurface`, `error`, and for a `TextureView`'s frames
+  `swapTexture` and `pace` (core/src/drivers/mg_java_gl.c).
 - `android/os/Build.java` and `SystemProperties.java` (one fault, two files):
   the processor is 32-bit ARM's -- `CPU_ABI` armeabi-v7a, `CPU_ABI2`
   armeabi, `SUPPORTED_ABIS` and `SUPPORTED_32_BIT_ABIS` both, no 64-bit one,
@@ -10981,7 +11163,16 @@ enrolling a fingerprint or a face) open Windows' sign-in options
 (`ms-settings:signinoptions`, `AppRunner`), a caller that asked for a result
 hearing `RESULT_CANCELED` once it is in front again (the data app's step
 `lock-screens`); Sberbank Online's "set up a screen lock" ended on an
-`ActivityNotFoundException` before.
+`ActivityNotFoundException` before. They resolve as on a phone, where Android's
+Settings has every one of them: `resolveActivity` and `queryIntentActivities`
+answer with Settings' activity (`SetNewPasswordActivity`, the security page,
+the enrollments), a system app's (`AppRunner.lockScreenResolveInfo`), and that
+component started opens Windows' sign-in options as the action does, ahead of
+an installed AOSP Settings, whose lock is not Windows'. Google Play services'
+Password Manager asks `resolveActivity(SET_NEW_PASSWORD)` as it opens and,
+answered nothing, sent the user to passwords.google.com in the browser and
+finished ("Need to start password manager in browser"): the Credential
+Manager chooser's "Open Google Password Manager" closed at once (0.1.0.957).
 
 **A call's sound** goes where the app's `AudioManager` says, as on a phone:
 in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`, or with a communication device
@@ -12736,3 +12927,46 @@ Things found while working that the plan leans on:
 The tests do not depend on any of these: the fixtures are assembled by
 `tools/dexasm.py`, and the two programs javac and d8 made are kept as they made
 them.
+
+## What the apps take of the storage
+
+Android's Settings' Storage page and an app's App info showed 0 bytes of every
+app (`StorageStatsManager` answered a `StorageStats` with nothing counted), and
+"Free up space" went to Windows' storage settings, which free nothing of
+Megler's. Since 2026-12-22:
+
+- **An app measures itself** (`core/src/run/mg_storage_use.c`). Its private
+  files are in its own Windows package, which no other package can read. A
+  thread of low priority measures them 25 seconds after the app's start and
+  again when it goes to the background (not more than once a minute), and after
+  a compile ahead of time; the figures are left in the shared folder,
+  `<shared>/apps/<package>/storage.txt`: code (native libraries, compiled
+  code, inflated DEX files), data, cache, when, and the volume they are on. The
+  log says `storage: <package> takes: code ... KB (its APK ...), data ... KB,
+  cache ... KB (measured in ... ms)`. The flag `no-storage-measure` keeps it off.
+- **`megler.StorageUse` answers** `queryStatsForPackage`, `queryStatsForUid`,
+  `queryStatsForUser` and `queryExternalStatsForUser` from those records, with
+  the APK and the app's part of /sdcard measured where they are. As on Android
+  the data has the cache in it. /sdcard's files are counted by kind from their
+  names; a folder of the phone's own reached by two paths is counted once, one on
+  another volume (a memory card) not at all. The shared files never come to
+  more than the apps leave of what is used, so that Settings' "System" is never
+  less than nothing.
+- **An app that never measured itself** (its package made by an older Megler,
+  and not started since) has its code and its shared files counted; its private
+  data is not known, and is not passed off as 0: Android's Settings has its
+  package started out of sight to measure itself (the request `megler.Storage`,
+  `player/PlayService.h`; none of the app's code runs), waits some seconds, and
+  a line on the screen and in the log says that some apps are still being
+  counted. An exception would be more honest still, but Settings 9's list of apps
+  stops at the first one.
+- **Clear cache and Clear data** in Android's Settings are done at once, by the
+  same request: the app's package clears what was asked and measures itself
+  again. A running app loses its cache from under it, as on Android; for its data
+  its process ends and a new one clears it. Where the package cannot be started,
+  it stays asked for the app's next start, and a line on the screen says so.
+- **"Free up space"** (`StorageManager.ACTION_MANAGE_STORAGE`) opens Megler's own
+  page (`megler:storage`; docs/PER-APP-PACKAGES.md, "Free Up Space").
+
+The data app's steps `storage-use`, `storage-use-other`, `storage-use-external`
+and `storage-clear-now` and `test_storage_use` of `mg_storage_tests.c` check it.

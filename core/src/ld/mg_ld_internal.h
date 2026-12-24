@@ -123,6 +123,7 @@ struct mg_lib {
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
     char *android_path;        /* its path as Android's has it, /system/lib64/<name> or the app's file (mg_ld_lib_path), made once */
+    const char *absent;        /* a library of the app's it needs that no APK or folder has: what loading it says it lacks (mg_ld_absent_needed) */
     bool go;                   /* one of Go's: its build ID note (mg_ld_lib_is_go) */
     /*
      * In the global group, as bionic's linker has it: opened by dlopen with RTLD_GLOBAL (it and the libraries that call
@@ -195,7 +196,11 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
 void mg_ld_text_own_parts(const mg_lib *lib, mg_addr lo, mg_addr hi, mg_addr out[2][2], int *n);
 /* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code past the text, as the text's are. */
 bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src);
-/* The first copy: patched where it is mapped, the patch recorded, its text made and its span swapped for its views. */
+/*
+ * The first copy: patched where it is mapped, the patch recorded, its text made and its span swapped for its views. False
+ * only where its span was taken by another allocation in the moment it was given back for the views: the library is then
+ * mapped again, at other addresses (map_library's caller).
+ */
 bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 /* A copy of a text's: its islands, traps and counts as the first copy's patch made them. */
 void mg_ld_text_clone(mg_lib *lib);
@@ -205,6 +210,14 @@ void mg_ld_text_release(mg_lib *lib);
 u64 mg_ld_text_span_committed(const mg_lib *lib);
 /* Tests: texts made from now on with their second granule each copy's own, as 32-bit ARM's PLT makes one (any processor). */
 void mg_ld_text_test_own(bool on);
+/*
+ * Tests: the next `times` first copies' spans taken by an allocation of the tests' own in the moment they are given back
+ * for their text's views, as another thread's mapping takes one (mg_ld_text_make); mg_ld_text_test_spans_free gives those
+ * back. How many were taken so far.
+ */
+void mg_ld_text_test_take_spans(int times);
+int mg_ld_text_test_spans_taken(void);
+void mg_ld_text_test_spans_free(void);
 /* 32-bit ARM's patcher: a word at `at` written with an address of the library's own, which another copy's differs in. */
 void mg_patch_abs(mg_lib *lib, u8 *at);
 /* What makes a patcher's output differ beside the library's bytes: its flags (trap-svc and the like). */

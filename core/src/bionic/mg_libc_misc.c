@@ -207,6 +207,11 @@ static void g_exit(int status)
     process_exit(status, "exit");
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, "exit");
     mg_info("guest: exit(%d)", status);
+    /* A fork's child: its exit handlers (the parent's, copied), then its end, told to its parent (mg_proc.c). */
+    if (mg_proc_pid() != 4242) {
+        run_exit_fns();
+        mg_proc_exit((status & 0xff) << 8);
+    }
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     if (mg_guest_exit_stays) {
         mg_info("guest: the process stays, a test's (mg_guest_exit_stays): the thread that called exit stops here");
@@ -217,6 +222,7 @@ static void g_exit(int status)
         _Exit(status);
     }
     run_exit_fns();
+    mg_proc_exit((status & 0xff) << 8);
     exit(status);
 }
 
@@ -228,6 +234,8 @@ static void exit_now(int status, const char *how)
     /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
     if (mg_guarded_exit_hook) mg_guarded_exit_hook(status, how);
     mg_info("guest: %s(%d)", how, status);
+    /* Told to the parent first (mg_proc.c); a fork's child ends there. */
+    mg_proc_exit((status & 0xff) << 8);
     if (mg_guest_exit_hook) mg_guest_exit_hook(status);
     _Exit(status);
 }
@@ -312,9 +320,18 @@ static int g_getpid(void)
 {
     int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
     if (pid) return pid;
-    return g_virtual_process ? process_call(MEGLER_PROCESS_PID, 0, 0, 0) : 4242;
+    return g_virtual_process ? process_call(MEGLER_PROCESS_PID, 0, 0, 0) : mg_proc_pid();
 }
-static int g_getppid(void) { return g_virtual_process ? process_call(MEGLER_PROCESS_PPID, 0, 0, 0) : 1; }
+/*
+ * The parent: init's 1 for the app's process (and its isolated ones), the forking process for a fork's child (mg_proc.c);
+ * the ARM64 translator's own process model answers for its processes.
+ */
+static int g_getppid(void)
+{
+    int scope = mg_ld_scope();
+    if (g_virtual_process) return process_call(MEGLER_PROCESS_PPID, 0, 0, 0);
+    return scope && mg_bionic_process_pid(scope) ? 1 : mg_proc_ppid();
+}
 static int g_getuid(void) { return 10100; }
 static int g_fail_nosys(void)
 {
@@ -400,6 +417,22 @@ static int g_setenv(const char *name, const char *value, int overwrite)
     }
     mg_lock_release(&g_env_lock);
     return 0;
+}
+
+/* The environment an exec'd image is given, in place of the process's (mg_proc.c, execve). NULL: none; its own: kept. */
+void mg_bionic_env_replace(char *const *envp)
+{
+    int i;
+    if (envp && envp == (char *const *)g_environ) return;
+    mg_lock_acquire(&g_env_lock);
+    g_nenv = 0;
+    env_reserve();
+    for (i = 0; envp && envp[i]; i++) {
+        env_reserve();
+        g_environ[g_nenv++] = mg_strdup(envp[i]);
+    }
+    g_environ[g_nenv] = NULL;
+    mg_lock_release(&g_env_lock);
 }
 
 static char *g_getenv(const char *name)
@@ -860,8 +893,13 @@ static int g_unshare(int flags)
 
 static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c, unsigned long d)
 {
+    bool answered;
+    int r;
     (void)b; (void)c; (void)d;
     mg_trace("prctl(%d, 0x%lx)", option, a);
+    /* The process's own: whether it may be traced and by whom, the signal at its parent's end (mg_proc.c). */
+    r = mg_proc_prctl(option, a, &answered);
+    if (answered) return r;
     if (option == 0x53564d41) {                                                                                             /* PR_SET_VMA */
         mg_set_errno(GE_INVAL);
         return -1;
@@ -977,6 +1015,13 @@ static int g_tkill(int tid, int sig);
 typedef struct g_vm_iovec g_vm_iovec;
 static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags);
 static gssize g_process_vm_writev(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags);
+/* (The processes' calls, below.) */
+static int g_kill(int pid, int sig);
+static int g_fork(void);
+static int g_vfork(void);
+static int g_wait4(int pid, int *status, int options, void *rusage);
+static int g_waitid(int idtype, int id, void *info, int options);
+static int g_execve(const char *path, char *const *argv, char *const *envp);
 
 /*
  * syscall(): the handful that code calls by number. ARM EABI numbers. Gecko's mozglue installs its signal handlers with
@@ -1097,6 +1142,12 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 158: mg_g_sched_yield(); return 0;                                /* sched_yield */
     case 238: return g_tkill((int)a, (int)b);                              /* tkill */
     case 268: return g_tgkill((int)a, (int)b, (int)c);                     /* tgkill */
+    case 37: return g_kill((int)a, (int)b);                                /* kill */
+    /* The app's processes (mg_proc.c): vfork, the waits, ptrace, exec; fork, clone, wait4 and exit below. */
+    case 190: return g_vfork();                                            /* vfork */
+    case 280: return g_waitid((int)a, (int)b, (void *)(mg_addr)c, (int)d);                                    /* waitid */
+    case 26: return mg_proc_ptrace((int)a, (int)b, (mg_addr)c, (mg_addr)d);                                   /* ptrace, raw */
+    case 11: return g_execve((const char *)(mg_addr)a, (char *const *)(mg_addr)b, (char *const *)(mg_addr)c); /* execve */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
     case 345: return mg_g_getcpu((u32 *)(mg_addr)a, (u32 *)(mg_addr)b);    /* getcpu */
     case 350: return ((timerfd_create_fn)mg_bionic_find("timerfd_create"))((int)a, (int)b);
@@ -1192,9 +1243,31 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 1:                                                               /* exit */
     case 2:                                                               /* fork */
     case 114:                                                             /* wait4 */
-    case 120:                                                             /* clone, fork-style only */
-        /* (A process of the ARM64 translator's alone has these, megler_set_arm64_process_host; anywhere else they are not
-         * answered, as before, and said with their caller as any other: an anti-debugging fork shows where it is made.) */
+    case 120:                                                             /* clone: flags, stack, ptid, tls, ctid */
+        if (!g_virtual_process) {
+            /* The app's processes (mg_proc.c): fork, clone without CLONE_VM, wait4; exit ends a fork's child, of one
+               thread (the app's own process has no thread that ends so: unanswered, as before). */
+            switch (nr) {
+            case 2: return g_fork();
+            case 114: return g_wait4((int)a, (int *)(mg_addr)b, (int)c, (void *)(mg_addr)d);
+            case 120:
+                if (a & 0x100) {
+                    mg_note_once("syscall(clone, flags 0x%lx): a thread made by number is not had here (ENOSYS)", a);
+                    mg_set_errno(GE_NOSYS);
+                    return -1;
+                }
+                if (b) mg_note_once("syscall(clone, flags 0x%lx, stack 0x%lx): the child goes on on its copy of the caller's stack", a, b);
+                return mg_proc_fork((u32)a, (void *)(mg_addr)c, (void *)(mg_addr)e, "clone");
+            default:
+                if (mg_proc_pid() != 4242) {
+                    t_syscall_site = 0;
+                    exit_now((int)a, "exit");
+                }
+                break;
+            }
+        }
+        /* (A process of the ARM64 translator's has these from its own process model, megler_set_arm64_process_host;
+         * anywhere else an exit is not answered, as before, and said with its caller as any other.) */
         if (!g_virtual_process || (nr == 120 && !(a == 17 && !b && !c && !d && !e))) {
             syscall_unanswered(nr, a, b, c, d, t_syscall_site ? (const void *)t_syscall_site : SYSCALL_CALLER());
             mg_set_errno(GE_NOSYS);
@@ -1305,6 +1378,17 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 78: return ((buf2_fn)mg_bionic_find("gettimeofday"))((void *)(mg_addr)a, (void *)(mg_addr)b);                   /* gettimeofday */
     case 125: return ((mprotect_fn)mg_bionic_find("mprotect"))((void *)(mg_addr)a, (size_t)b, (int)c);                   /* mprotect */
     case 168: return ((poll_fn)mg_bionic_find("poll"))((void *)(mg_addr)a, (unsigned)b, (int)c);                         /* poll */
+    case 335: { /* pselect6 packs the signal mask and its size in argument six. */
+        typedef int (*pselect_fn)(int, u32 *, u32 *, u32 *, const void *, const gulong *);
+        const gulong *arg = (const gulong *)(mg_addr)f;
+        const gulong *mask = arg ? (const gulong *)(mg_addr)arg[0] : 0;
+        if (mask && arg[1] != 8) {
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
+        return ((pselect_fn)mg_bionic_find("pselect"))((int)a, (u32 *)(mg_addr)b,
+            (u32 *)(mg_addr)c, (u32 *)(mg_addr)d, (const void *)(mg_addr)e, mask);
+    }
     case 336: return ((ppoll_fn)mg_bionic_find("ppoll"))((void *)(mg_addr)a, (unsigned)b, (const void *)(mg_addr)c, (const void *)(mg_addr)d);  /* ppoll */
     case 191: return ((rlimit_fn)mg_bionic_find("getrlimit"))((int)a, (void *)(mg_addr)b);                               /* ugetrlimit */
     case 75: return 0;                                                                                                   /* setrlimit */
@@ -1830,6 +1914,40 @@ typedef struct g_sigaction {
 #endif
 static g_sigaction g_sigs[65];
 
+/* At an exec (mg_proc.c): the old image's exit handlers gone with it; the new one's own register themselves. */
+void mg_bionic_exit_fns_clear(void)
+{
+    mg_lock_acquire(&g_exit_lock);
+    g_nexit = 0;
+    mg_lock_release(&g_exit_lock);
+}
+
+/* At an exec (mg_proc.c): every signal's handler back to its default, as the kernel makes them for a new image; one ignored stays so. */
+void mg_signals_reset_for_exec(void)
+{
+    int i;
+    for (i = 1; i < 65; i++)
+        if (g_sigs[i].handler > 1) memset(&g_sigs[i], 0, sizeof(g_sigs[i]));
+}
+
+/*
+ * bionic's __libc_init, which an executable's _start (crtbegin_dynamic) calls with its first stack, its main and its
+ * constructors' lists: here an image an exec started (mg_proc.c). argc, argv and envp from the stack, the environment
+ * envp, main called, and exit with what it returns. (The image's constructors the loader has run, as Android's linker
+ * runs them before _start.)
+ */
+static void g_exit(int status);
+static void g_libc_init(void *raw_args, void (*onexit)(void), int (*slingshot)(int, char **, char **), const void *structors)
+{
+    gulong *raw = (gulong *)raw_args;
+    int argc = (int)raw[0];
+    char **argv = (char **)(raw + 1), **envp = argv + argc + 1;
+    (void)onexit;
+    (void)structors;
+    mg_bionic_env_replace(envp);
+    g_exit(MG_GFN(int (*)(int, char **, char **), slingshot)(argc, argv, envp));
+}
+
 #define SIG_BIT(sig) (1u << ((sig) - 1))
 /* A sigset_t's real-time half: none in 32-bit Android. */
 static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
@@ -2322,6 +2440,8 @@ static int raise_now(int sig)
 {
     g_sigaction a;
     if (sig < 1 || sig > 64) return -1;
+    /* A traced process's own signal is its tracer's to see first (mg_proc.c). */
+    if (mg_proc_raise_traced(sig)) return 0;
     a = g_sigs[sig];
     if (a.handler == 1) return 0;                  /* SIG_IGN */
     if (a.handler == 0) {                          /* SIG_DFL */
@@ -2358,6 +2478,8 @@ MG_HOSTCB void mg_signals_check(void)
 {
     mg_gthread *t = mg_gthread_self();
     if (t->park && !t->parked) process_park(t);
+    /* A stop of the process (a tracer's, SIGSTOP: mg_proc.c): the thread waits here until it goes on. */
+    if (mg_proc_stop_all) mg_proc_thread_stop(t);
     for (;;) {
         u32 ready = (u32)t->sig_pending & ~t->sig_blocked, ready_rt = (u32)t->sig_pending_rt & ~t->sig_blocked_rt, bit, saved, saved_rt;
         /* (And the process's that this thread does not block: g_sig_shared, above.) */
@@ -2447,7 +2569,16 @@ static void sig_kick(mg_gthread *t)
     if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
         mg_addr lo = 0, hi = 0;
         kick_stack(t, &lo, &hi);
-        mg_thread_interrupt_on(t->sig_thread, lo, hi);
+        /*
+         * Only a host thread that is there now: a record's host thread may have ended long ago -- any thread that called
+         * into the layer has a record (mg_gthread_self), kept after it ends, its host thread's freed -- and interrupting
+         * that killed the process (a stop for a tracer kicks every record: the arm suite's t_fork_ptrace after the earlier
+         * groups' threads, SIGSEGV in pthread_kill). A thread mg_thread_start did not start is not in the host's list: the
+         * first one (the process's main thread, which the layer did not start) is interrupted as before, any other looks
+         * when it next comes into the layer.
+         */
+        if (!mg_thread_interrupt_live(t->sig_thread, lo, hi) && (t->tid == 1 || t->tid == mg_proc_pid()))
+            mg_thread_interrupt_on(t->sig_thread, lo, hi);
     }
 }
 
@@ -2492,6 +2623,11 @@ static void sigpump_add(mg_gthread *t)
 {
     int i;
     mg_lock_acquire(&G_SIGPUMP.lock);
+    /* (A thread whose end has begun is never put back: its record may be freed, its host thread gone, once it is out.) */
+    if (t->sig_gone) {
+        mg_lock_release(&G_SIGPUMP.lock);
+        return;
+    }
     for (i = 0; i < G_SIGPUMP.count && G_SIGPUMP.threads[i] != t; i++) { }
     if (i == G_SIGPUMP.count && G_SIGPUMP.count < (int)MG_COUNT(G_SIGPUMP.threads)) G_SIGPUMP.threads[G_SIGPUMP.count++] = t;
     if (!G_SIGPUMP.thread) {
@@ -2502,6 +2638,39 @@ static void sigpump_add(mg_gthread *t)
     mg_atomic_xchg(&G_SIGPUMP.busy, 1);
     mg_lock_release(&G_SIGPUMP.lock);
     mg_futex_wake(&G_SIGPUMP.busy, true);
+}
+
+/* A thread told to look at once (mg_proc.c: a stop for a tracer), and again every millisecond until it has looked. */
+void mg_signals_kick(mg_gthread *t)
+{
+    if (!t || t == mg_gthread_self()) return;
+    sigpump_add(t);
+    /*
+     * (Under the pump's lock, as the pump kicks: a thread whose end has begun is left alone. A stop kicks every thread of
+     * the process, and one in the middle of its end -- its host thread about to leave, its record about to be freed if
+     * it was detached -- could be put back in the pump after mg_signals_thread_gone and kicked after it had gone.)
+     */
+    mg_lock_acquire(&G_SIGPUMP.lock);
+    if (!t->sig_gone) sig_kick(t);
+    mg_lock_release(&G_SIGPUMP.lock);
+}
+
+/* In a fork's child: the pump's thread is the parent's and not here; one is started again when a signal needs it. */
+void mg_signals_after_fork_child(void)
+{
+    mg_lock_init(&G_SIGPUMP.lock);
+    G_SIGPUMP.count = 0;
+    G_SIGPUMP.thread = NULL;
+    G_SIGPUMP.busy = 0;
+}
+
+/* The locks of this file a fork's child must not find held (mg_proc.c). */
+int mg_libc_misc_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_env_lock;
+    if (n < max) out[n++] = &g_exit_lock;
+    return n;
 }
 
 /* ------------------------------------------------ the end of one of the app's other processes */
@@ -2688,6 +2857,7 @@ void mg_signals_thread_gone(mg_gthread *t)
 {
     int i;
     mg_lock_acquire(&G_SIGPUMP.lock);
+    mg_atomic_xchg(&t->sig_gone, 1);
     for (i = 0; i < G_SIGPUMP.count; i++)
         if (G_SIGPUMP.threads[i] == t) G_SIGPUMP.threads[i--] = G_SIGPUMP.threads[--G_SIGPUMP.count];
     mg_lock_release(&G_SIGPUMP.lock);
@@ -2932,16 +3102,36 @@ int mg_signal_mask(int how, const gulong *set, gulong *old)
  * (g_sig_shared), where the signalfd reads it -- Apple's libdispatch blocks the signals of its signal sources and sends each
  * on with kill(getpid(), signo) for its signalfd. Any other is handled at once on the sending thread, as before.
  */
-static int g_kill(int pid, int sig)
+static int kill_own(int sig)
 {
-    mg_trace("kill(%d, %d)", pid, sig);
-    if (!(pid == g_getpid() || pid == 0) || !sig) return 0;
     if (sig >= 1 && sig <= 64 && g_sigfd_watch[sig] > 0 && sig_blocked_by(mg_gthread_self(), sig)) {
         sig_set(&g_sig_shared, &g_sig_shared_rt, sig);
         mg_fd_signals_changed();
         return 0;
     }
     return raise_now(sig);
+}
+/* kill: another of the app's processes (mg_proc.c) by its pid, a group of them; this one's own by its pid or 0. */
+static int g_kill(int pid, int sig)
+{
+    int r;
+    mg_trace("kill(%d, %d)", pid, sig);
+    if (pid > 0 && pid != g_getpid()) {
+        r = mg_proc_kill(pid, sig);
+        return r < 0 ? -1 : 0;
+    }
+    if (pid <= 0) {
+        /* A group -- its own (0), another (-pgid) -- or every process but this one (-1): the app's other processes in it
+           (bionic/mg_proc.c), and this one's own last when it is in it. */
+        bool self = false;
+        int others = mg_proc_kill_group(pid == 0 ? 0 : pid == -1 ? -1 : -pid, sig, &self);
+        if (!others && !self) {
+            mg_set_errno(GE_SRCH);
+            return -1;
+        }
+        return self && sig ? kill_own(sig) : 0;
+    }
+    return sig ? kill_own(sig) : 0;
 }
 /*
  * tgkill and tkill: to the thread of that id, as pthread_kill sends to one (mg_gthread_signal_tid). Both raised the signal
@@ -2958,6 +3148,11 @@ static int g_tgkill(int tgid, int tid, int sig)
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    if (tgid > 0 && tgid != g_getpid()) {
+        /* A thread of another of the app's processes: that process is signalled (mg_proc.c). */
+        r = mg_proc_kill(tgid, sig);
+        if (r != 0) return r < 0 ? -1 : 0;
+    }
     if (tid == (int)mg_gthread_self()->tid || tid == g_getpid()) return sig ? g_raise(sig) : 0;
     r = mg_gthread_signal_tid(tid, sig);
     if (r) {
@@ -2967,43 +3162,235 @@ static int g_tgkill(int tgid, int tid, int sig)
     return 0;
 }
 static int g_tkill(int tid, int sig) { return g_tgkill(-1, tid, sig); }
-static int g_fork(void)
+/* sigqueue: kill with a value, which no handler here is given (they take no siginfo). */
+static int g_sigqueue(int pid, int sig, void *value)
+{
+    (void)value;
+    return g_kill(pid, sig);
+}
+/*
+ * fork, and vfork as a fork: a copy of the process (mg_proc.c). A process of the ARM64 translator's forks by its own process
+ * model (megler_set_arm64_process_host), as before.
+ */
+static int g_fork_virtual(void)
+{
+    const int scope = mg_ld_scope();
+    if ((scope && mg_bionic_process_pid(scope)) || mg_mmap_fork_unsupported()) {
+        mg_set_errno(GE_OPNOTSUPP);
+        return -1;
+    }
+    /* Snapshot an unlocked descriptor table in both processes on return. */
+    mg_fd_lock();
+    const int result = process_call(MEGLER_PROCESS_FORK, 0, 0, 0);
+    if (result == 0) mg_fd_fork_child();
+    mg_fd_unlock();
+    return result;
+}
+static int g_fork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "fork"); }
+static int g_vfork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 | 0x4000 /* CLONE_VFORK */, NULL, NULL, "vfork"); }
+/* daemon: forked, the parent ends with 0, the child a session's leader in "/" with 0, 1 and 2 on /dev/null, as bionic's. */
+static int g_daemon(int nochdir, int noclose)
+{
+    typedef int (*chdir_fn)(const char *);
+    typedef int (*open_fn)(const char *, int, unsigned);
+    typedef int (*dup2_fn)(int, int);
+    typedef int (*close_fn)(int);
+    int pid = g_fork(), fd;
+    if (pid < 0) return -1;
+    if (pid > 0) exit_now(0, "_exit");
+    if (!nochdir) ((chdir_fn)mg_bionic_find("chdir"))("/");
+    if (!noclose && (fd = ((open_fn)mg_bionic_find("open"))("/dev/null", 2, 0)) >= 0) {
+        ((dup2_fn)mg_bionic_find("dup2"))(fd, 0);
+        ((dup2_fn)mg_bionic_find("dup2"))(fd, 1);
+        ((dup2_fn)mg_bionic_find("dup2"))(fd, 2);
+        if (fd > 2) ((close_fn)mg_bionic_find("close"))(fd);
+    }
+    return 0;
+}
+/* The waits for a child (mg_proc.c; the ARM64 translator's process model in its processes). wait4's rusage says nothing was used. */
+static int g_wait4(int pid, int *status, int options, void *rusage)
 {
     if (g_virtual_process) {
-        const int scope = mg_ld_scope();
-        if ((scope && mg_bionic_process_pid(scope)) || mg_mmap_fork_unsupported()) {
-            mg_set_errno(GE_OPNOTSUPP);
-            return -1;
-        }
-        /* Snapshot an unlocked descriptor table in both processes on return. */
-        mg_fd_lock();
-        const int result = process_call(MEGLER_PROCESS_FORK, 0, 0, 0);
-        if (result == 0) mg_fd_fork_child();
-        mg_fd_unlock();
-        return result;
+        if (rusage) return g_fail_nosys();
+        return process_call(MEGLER_PROCESS_WAIT, (u32)pid, (mg_addr)status, (u32)options);
     }
-    mg_trace("fork() = -1 ENOSYS");
-    return g_fail_nosys();
+    if (rusage) memset(rusage, 0, MG_GUEST_LP64 ? 144 : 72);
+    return mg_proc_wait(pid, options | 4, status, NULL);
 }
-
-static int g_wait4(int pid, int *status, int flags, void *usage)
-{
-    if (usage) return g_fail_nosys();
-    return process_call(MEGLER_PROCESS_WAIT, (u32)pid, (mg_addr)status, (u32)flags);
-}
-
-static int g_waitpid(int pid, int *status, int flags) { return g_wait4(pid, status, flags, NULL); }
+static int g_waitpid(int pid, int *status, int options) { return g_wait4(pid, status, options, NULL); }
 static int g_wait(int *status) { return g_waitpid(-1, status, 0); }
-/*
- * posix_spawn and posix_spawnp start a program as fork and exec would, and fail as they do here, ENOSYS -- given as their
- * result, as they give every error, errno left alone, and no child's pid written. Chrome 158's crashpad starts its handler
- * with them (spawn_subprocess.cc); they were missing, and the loader's stub answered 0, a child started, whose pid was
- * never written.
- */
-static int g_posix_spawn(void)
+/* waitid: P_ALL 0, P_PID 1, P_PGID 2; the siginfo of SIGCHLD filled as Linux fills it (signo, code, pid, uid, status). */
+static int g_waitid(int idtype, int id, void *info, int options)
 {
-    mg_trace("posix_spawn() = ENOSYS");
-    return GE_NOSYS;
+    int status = 0, code = 0, sel = idtype == 1 ? id : idtype == 2 ? (id ? -id : 0) : -1, pid;
+    if (idtype < 0 || idtype > 2 || !(options & (4 | 2 | 8))) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    pid = mg_proc_wait(sel, options, &status, &code);
+    if (pid < 0) return -1;
+    if (info) {
+        i32 *si = (i32 *)info;
+        const int base = MG_GUEST_LP64 ? 4 : 3;      /* the union after si_signo, si_errno, si_code (and a pad on 64-bit) */
+        memset(info, 0, 128);
+        if (pid > 0) {
+            si[0] = 17;
+            si[2] = code;
+            si[base] = pid;
+            si[base + 1] = 10100;
+            si[base + 2] = (status & 0x7f) == 0 ? (status >> 8) & 0xff : (status & 0x7f) == 0x7f ? (status >> 8) & 0xff : status & 0x7f;
+        }
+    }
+    return 0;
+}
+/*
+ * clone, libc's: a child that runs fn(arg) and ends with what it returns. Without CLONE_VM a copy of the process (its new
+ * stack left unused: the copy's own stack is a copy, as good); with it a thread, which pthread_create is for here (ENOSYS).
+ */
+static int g_clone(int (*fn)(void *), void *stack, int flags, void *arg, void *ptid, void *tls, void *ctid)
+{
+    int pid;
+    (void)stack;
+    (void)tls;
+    if (flags & 0x100) {
+        mg_note_once("clone(CLONE_VM, flags 0x%x): a thread made so is not had here (ENOSYS)", (unsigned)flags);
+        mg_set_errno(GE_NOSYS);
+        return -1;
+    }
+    pid = mg_proc_fork((u32)flags, ptid, ctid, "clone");
+    if (pid != 0) return pid;
+    exit_now(fn(arg), "_exit");
+    return 0;
+}
+/* bionic's __register_atfork, which pthread_atfork calls: handlers run around each fork (mg_proc.c). */
+static int g_register_atfork(void *prepare, void *parent, void *child, void *dso)
+{
+    (void)dso;
+    return mg_proc_register_atfork(prepare, parent, child);
+}
+/*
+ * The exec family (mg_proc_exec: the image replaced by an app's own program; what is not one is said as Linux says it, and
+ * the caller goes on). Those without an environment pass the process's; the p ones look for a name without a slash in
+ * PATH's folders, bionic's default PATH where it is not set, as bionic's execvpe does: ENOENT when none has it (there is
+ * no /system/bin here), EACCES when one had it and could not run it. The l ones take their arguments as the call made
+ * them, up to the null pointer -- as named parameters, which every ABI here passes as it passes variadic ones of a
+ * pointer's size -- and execle the environment after it.
+ */
+static int exec_p(const char *file, char *const *argv, char *const *envp, const char *how)
+{
+    const char *path, *at;
+    char full[512];
+    int e, seen = GE_NOENT;
+    if (!file || !*file) {
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    if (strchr(file, '/')) return mg_proc_exec(file, argv, envp, how);
+    path = g_getenv("PATH");
+    if (!path) path = "/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
+    for (at = path; *at;) {
+        const char *end = strchr(at, ':');
+        size_t n = end ? (size_t)(end - at) : strlen(at);
+        if (n && n + 1 + strlen(file) < sizeof(full)) {
+            memcpy(full, at, n);
+            full[n] = '/';
+            strcpy(full + n + 1, file);
+            e = mg_proc_exec_check(full, how);
+            if (!e) return mg_proc_exec(full, argv, envp, how);
+            if (e == GE_ACCES || e == GE_NOEXEC) seen = e;
+        }
+        at = end ? end + 1 : at + n;
+    }
+    mg_set_errno(seen);
+    return -1;
+}
+
+#define EXEC_L_MAX 15
+#define EXEC_L_PARAMS const char *a0, const char *a1, const char *a2, const char *a3, const char *a4, const char *a5, \
+    const char *a6, const char *a7, const char *a8, const char *a9, const char *a10, const char *a11, const char *a12, \
+    const char *a13, const char *a14
+#define EXEC_L_ARGS { a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14 }
+
+/* An l call's arguments as an argv (*envp: what follows its null pointer); false when there are more than this takes. */
+static bool exec_l_argv(const char *const *in, char **argv, char *const **envp, const char *how)
+{
+    int i;
+    for (i = 0; i < EXEC_L_MAX - 1 && in[i]; i++) argv[i] = (char *)in[i];
+    if (i == EXEC_L_MAX - 1) {
+        mg_note_once("%s: more than %d arguments: E2BIG", how, EXEC_L_MAX - 2);
+        mg_set_errno(GE_2BIG);
+        return false;
+    }
+    argv[i] = NULL;
+    if (envp) *envp = (char *const *)in[i + 1];
+    return true;
+}
+
+static int g_execve(const char *path, char *const *argv, char *const *envp) { return mg_proc_exec(path, argv, envp, "execve"); }
+static int g_execv(const char *path, char *const *argv) { return mg_proc_exec(path, argv, g_environ, "execv"); }
+static int g_execvp(const char *file, char *const *argv) { return exec_p(file, argv, g_environ, "execvp"); }
+static int g_execvpe(const char *file, char *const *argv, char *const *envp) { return exec_p(file, argv, envp, "execvpe"); }
+static int g_execl(const char *path, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    return exec_l_argv(in, argv, NULL, "execl") ? mg_proc_exec(path, argv, g_environ, "execl") : -1;
+}
+static int g_execlp(const char *file, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    return exec_l_argv(in, argv, NULL, "execlp") ? exec_p(file, argv, g_environ, "execlp") : -1;
+}
+static int g_execle(const char *path, EXEC_L_PARAMS)
+{
+    const char *in[EXEC_L_MAX] = EXEC_L_ARGS;
+    char *argv[EXEC_L_MAX];
+    char *const *envp = NULL;
+    return exec_l_argv(in, argv, &envp, "execle") ? mg_proc_exec(path, argv, envp, "execle") : -1;
+}
+static int g_fexecve(int fd, char *const *argv, char *const *envp)
+{
+    (void)argv;
+    (void)envp;
+    mg_info("fexecve(%d): %s", fd, fd < 0 ? "no descriptor: EBADF" : "a program by its descriptor is not run here: ENOEXEC");
+    mg_set_errno(fd < 0 ? GE_BADF : GE_NOEXEC);
+    return -1;
+}
+/*
+ * posix_spawn and posix_spawnp start a program as fork and exec would: the exec's failure is posix_spawn's result, as
+ * bionic's says it (its child reports the exec's errno through a pipe and is reaped), errno left alone, no child's pid
+ * written. Here the program is looked at first (mg_proc_exec_check): one this system cannot run is that answer at once,
+ * with no fork (ENOENT, ENOEXEC, EACCES); one it can (an ELF executable of the app's, mg_proc.c) is a fork whose child
+ * execs it, and posix_spawn gives the child's pid. Its file actions and attributes are not applied. Chrome 158's crashpad
+ * starts its handler with them (spawn_subprocess.cc); they were missing, and the loader's stub answered 0, a child
+ * started, whose pid was never written.
+ */
+static int g_posix_spawn(int *pid, const char *path, const void *actions, const void *attr, char *const *argv, char *const *envp)
+{
+    int saved = *mg_errno_ptr(), e, child;
+    (void)actions;
+    (void)attr;
+    e = mg_proc_exec_check(path, "posix_spawn");
+    if (e) {
+        /* (Its error is its answer: errno as it was, as bionic's leaves it.) */
+        *mg_errno_ptr() = saved;
+        return e;
+    }
+    if (actions || attr) mg_note_once("posix_spawn: its file actions and attributes are not applied here");
+    child = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "posix_spawn");
+    if (child < 0) {
+        e = *mg_errno_ptr();
+        *mg_errno_ptr() = saved;
+        return e;
+    }
+    if (child == 0) {
+        mg_proc_exec(path, argv, envp, "posix_spawn");
+        exit_now(127, "_exit");
+    }
+    if (pid) *pid = child;
+    *mg_errno_ptr() = saved;
+    return 0;
 }
 static int g_sigprocmask(int how, const gulong *set, gulong *old)
 {
@@ -3341,8 +3728,30 @@ static int g_getpwnam_r(const char *name, g_passwd *pw, char *buf, size_t n, g_p
     (void)name;
     return g_getpwuid_r(10100, pw, buf, n, result);
 }
-static const char *g_progname = "app_process";
+/*
+ * The process's argument area, which __progname points into, as bionic's points into argv[0]: writable, as the kernel's
+ * copy of the arguments on the main thread's stack is, and named by zygote's setArgv0 as the app's process is (Android's
+ * Process.setArgV0: the process's name written over the area). A program may name itself anew by writing there: Clash of
+ * Clans' protection writes 11 bytes over __progname in its fork's child, which faulted when __progname was a string of the
+ * layer's read-only data. Its size is room for zygote's own command line, as Android's area has. /proc/self/cmdline says
+ * what the area holds once the process wrote it itself (mg_bionic_argv0_written).
+ */
+static char g_argv_area[256] = "app_process";
+static char g_argv_said[256] = "app_process";
+static const char *g_progname = g_argv_area;
 static const char *g_getprogname(void) { return g_progname; }
+
+void mg_bionic_set_argv0(const char *name)
+{
+    memset(g_argv_area, 0, sizeof(g_argv_area));
+    mg_strlcpy(g_argv_area, name, sizeof(g_argv_area));
+    memcpy(g_argv_said, g_argv_area, sizeof(g_argv_said));
+}
+
+const char *mg_bionic_argv0_written(void)
+{
+    return memcmp(g_argv_area, g_argv_said, sizeof(g_argv_area)) ? g_argv_area : NULL;
+}
 
 /* One group as there is one user, the app's own, under the same name. Any other is not found, which is an answer and not an error. */
 typedef struct g_group {
@@ -3402,14 +3811,23 @@ static int g_initgroups(const char *user, u32 group)
     return g_set_one_id(group);
 }
 /* One process, a group of its own. */
+/* Process groups: the app's process leads its own; a fork's child is in its parent's until it moves (mg_proc.c). */
 static int g_getpgid(int pid)
 {
+    int pgid = mg_proc_pgid(pid == g_getpid() ? 0 : pid);
+    if (pgid > 0) return pgid;
     if (pid == 0 || pid == g_getpid()) return g_getpid();
     mg_set_errno(GE_SRCH);
     return -1;
 }
+static int g_getpgrp(void) { return g_getpgid(0); }
 static int g_setpgid(int pid, int pgid)
 {
+    if (pid < 0 || pgid < 0) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (mg_proc_set_pgid(pid == g_getpid() ? 0 : pid, pgid)) return 0;
     if (pid != 0 && pid != g_getpid()) {
         mg_set_errno(GE_SRCH);
         return -1;
@@ -3417,6 +3835,12 @@ static int g_setpgid(int pid, int pgid)
     if (pgid == 0 || pgid == g_getpid()) return 0;
     mg_set_errno(GE_PERM);
     return -1;
+}
+static int g_setsid(void)
+{
+    int sid = mg_proc_setsid();
+    /* (The app's process, or code of one of its isolated processes, which says its own pid as before.) */
+    return sid == 4242 ? g_getpid() : sid;
 }
 
 /* Capabilities: an app has none. Version 1 of the call has one set of three words, versions 2 and 3 have two; any other is told which is spoken. */
@@ -3435,35 +3859,34 @@ static int g_capget(u32 *header, u32 *data)
     return -1;
 }
 /*
- * ptrace: no process here may trace another, nor itself be traced, which is what Android answers an app that is not a
- * debugger of a debuggable app. Crash reporters use it to read the registers of the app's other threads; they take EPERM.
+ * ptrace, bionic's: between the app's processes as Linux has it (mg_proc.c); PEEKTEXT, PEEKDATA and PEEKUSER return the
+ * word (the call itself writes it at `data`). A process traces none of its own threads here (EPERM, as before for itself):
+ * crash reporters ask so to read the registers of the app's other threads.
  */
 static long g_ptrace(int request, int pid, void *addr, void *data)
 {
-    (void)addr; (void)data;
-    mg_trace("ptrace(%d, %d) = -1 EPERM", request, pid);
-    mg_set_errno(GE_PERM);
-    return -1;
+    gulong word = 0;
+    long r;
+    bool peek = request == 1 || request == 2 || request == 3;
+    r = mg_proc_ptrace(request, pid, (mg_addr)addr, peek ? (mg_addr)&word : (mg_addr)data);
+    if (r == 0 && peek) return (long)word;
+    return r;
 }
 
 /* setpgrp(): bionic's is setpgid(0, 0). */
 static int g_setpgrp(void) { return g_setpgid(0, 0); }
 /*
  * killpg: a signal to a process group, which bionic sends as kill(-group, signal) after refusing a negative group
- * (EINVAL). The one group here is the process's own (getpgid), named by its number or by 0: the signal is the process's,
- * as kill(0, signal) is; any other group is not there (ESRCH). Discord's libappmodules.so imports it.
+ * (EINVAL): every process of the app's in it (g_kill), the caller's own named by its number or by 0; a group none is in is
+ * ESRCH. Discord's libappmodules.so imports it; Clash of Clans' protection looks it up beside fork.
  */
 static int g_killpg(int group, int sig)
 {
-    if (group < 0) {
+    if (group < 0 || group == 1) {
         mg_set_errno(GE_INVAL);
         return -1;
     }
-    if (group != 0 && group != g_getpid()) {
-        mg_set_errno(GE_SRCH);
-        return -1;
-    }
-    return g_kill(0, sig);
+    return g_kill(group ? -group : 0, sig);
 }
 
 /*
@@ -3495,10 +3918,13 @@ static void *g_getmntent_r(void *file, void *entry, char *buf, int n)
 static int g_endmntent(void *file) { (void)file; return 1; }
 static char *g_getlogin(void) { return (char *)"u0_a100"; }
 
+/* system: bionic's spawns /system/bin/sh, which is no program here: -1 with posix_spawn's answer in errno; none for NULL. */
 static int g_system(const char *cmd)
 {
-    (void)cmd;
-    return cmd ? -1 : 0;
+    if (!cmd) return 0;
+    mg_info("system(\"%.200s\"): no shell to run it (/system/bin/sh is no program here): -1 ENOENT", cmd);
+    mg_set_errno(GE_NOENT);
+    return -1;
 }
 
 /*
@@ -3853,8 +4279,9 @@ static void g_syslog(int priority, const char *fmt, ...)
 }
 
 /*
- * process_vm_readv and process_vm_writev: this process's own memory only (getpid() is 4242 here), copied between the two
- * lists of pieces (struct iovec: a base and a length); another process is ESRCH. As Linux's, a piece of the process's that
+ * process_vm_readv and process_vm_writev: this process's own memory (its pid as it sees it, an isolated process's too), copied
+ * between the two lists of pieces (struct iovec: a base and a length); another of the app's processes, a fork's, through
+ * mg_proc.c; any other is ESRCH. As Linux's, a piece of the process's that
  * cannot be read (or written) ends the copy there: what was copied before it is the answer, or EFAULT where nothing was.
  * Protection code reads its own process's memory so, as a read that cannot fault: AppGuard (Ark ReCode's) reads each
  * symbol's name of the libraries it looks into with process_vm_readv, by number (376 on 32-bit ARM), and gave up -- abort()
@@ -3887,9 +4314,9 @@ static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_v
     gulong li = 0, ri = 0;
     size_t loff = 0, roff = 0;
     gssize done = 0;
-    if (pid != 4242) {
-        mg_set_errno(GE_SRCH);
-        return -1;
+    if (pid != g_getpid() && pid != mg_proc_pid()) {
+        /* Another of the app's processes (a fork's parent or child): through its handle or its agent (mg_proc.c). */
+        return (gssize)mg_proc_vm(pid, (const gulong *)local, nlocal, (const gulong *)remote, nremote, !read);
     }
     if ((nlocal && !local) || (nremote && !remote)) {
         mg_set_errno(GE_FAULT);
@@ -3952,14 +4379,16 @@ const mg_sym mg_tab_misc[] = {
     M("__cxa_guard_abort", g_cxa_guard_abort),
     M("getpid", g_getpid), M("getppid", g_getppid), M("getuid", g_getuid), M("geteuid", g_getuid), M("getgid", g_getuid),
     M("getegid", g_getuid), M("setuid", g_zero), M("setgid", g_zero), M("setresuid", g_zero), M("setresgid", g_zero), M("getresuid", g_getresuid), M("getresgid", g_getresuid),
-    M("getdtablesize", g_getdtablesize), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpid), M("setsid", g_getpid),
+    M("getdtablesize", g_getdtablesize), M("setgroups", g_zero), M("getgroups", g_getgroups), M("getpgrp", g_getpgrp), M("setsid", g_setsid),
     /* The exec family, all of bionic's, ENOSYS: no program is started here. WhatsApp's libessential.so imports execle, which
        was not provided ("1 imports are not provided: execle", 0.1.0.734): a call of it had the loader's stub, which answers 0,
        and an exec that returns at all says -1 and why. daemon forks first, as bionic's does, and so fails as fork does (VLC's
        libvlc.so imports it, issue #28). */
-    M("fork", g_fork), M("vfork", g_fail_nosys), M("daemon", g_fail_nosys), M("execv", g_fail_nosys), M("execve", g_fail_nosys), M("execvp", g_fail_nosys),
-    M("execl", g_fail_nosys), M("execlp", g_fail_nosys), M("execle", g_fail_nosys), M("execvpe", g_fail_nosys), M("fexecve", g_fail_nosys),
-    M("wait", g_wait), M("waitpid", g_waitpid), M("wait4", g_wait4), M("system", g_system),
+    M("fork", g_fork), M("vfork", g_vfork), M("_Fork", g_fork), M("daemon", g_daemon), M("execv", g_execv), M("execve", g_execve),
+    M("execvp", g_execvp), M("execl", g_execl), M("execlp", g_execlp), M("execle", g_execle), M("execvpe", g_execvpe),
+    M("fexecve", g_fexecve), M("wait", g_wait), M("waitpid", g_waitpid), M("wait4", g_wait4), M("waitid", g_waitid), M("system", g_system),
+    M("clone", g_clone), M("process_vm_readv", g_process_vm_readv), M("process_vm_writev", g_process_vm_writev),
+    M("__libc_init", g_libc_init),
     M("posix_spawn", g_posix_spawn), M("posix_spawnp", g_posix_spawn),
     M("getenv", g_getenv), M("setenv", g_setenv), M("unsetenv", g_unsetenv), M("putenv", g_putenv), M("clearenv", g_clearenv),
     M("secure_getenv", g_getenv), MG_DATA("environ", &g_environ),
@@ -3971,7 +4400,6 @@ const mg_sym mg_tab_misc[] = {
     M("__system_property_foreach", g_property_foreach), M("__system_property_find_nth", mg_sysprop_find_nth),
     M("getauxval", g_getauxval), M("prctl", g_prctl), M("unshare", g_unshare), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
     M("openlog", g_openlog), M("closelog", g_closelog), M("setlogmask", g_setlogmask), M("syslog", g_syslog), M("vsyslog", g_vsyslog),
-    M("process_vm_readv", g_process_vm_readv), M("process_vm_writev", g_process_vm_writev),
     M("getrlimit", g_getrlimit), M("getrlimit64", g_getrlimit64), M("setrlimit", g_setrlimit), M("setrlimit64", g_setrlimit64),
     M("prlimit", g_prlimit), M("prlimit64", g_prlimit64), M("getrusage", g_getrusage),
     M("getpriority", g_getpriority), M("setpriority", g_setpriority), M("nice", g_nice),
@@ -3985,7 +4413,7 @@ const mg_sym mg_tab_misc[] = {
     M("arc4random", g_arc4random), M("arc4random_uniform", g_arc4random_uniform), M("arc4random_buf", g_arc4random_buf),
     M("getentropy", g_getentropy), M("getrandom", g_getrandom),
     M("sigaction", g_sigaction_fn), M("signal", g_signal), M("bsd_signal", g_signal), M("sysv_signal", g_signal), M("raise", g_raise),
-    M("kill", g_kill), M("killpg", g_killpg), M("tgkill", g_tgkill), M("tkill", g_tkill), M("sigprocmask", g_sigprocmask), M("sigemptyset", g_sigemptyset),
+    M("kill", g_kill), M("killpg", g_killpg), M("tgkill", g_tgkill), M("tkill", g_tkill), M("sigqueue", g_sigqueue), M("sigprocmask", g_sigprocmask), M("sigemptyset", g_sigemptyset),
     M("sigfillset", g_sigfillset), M("sigaddset", g_sigaddset), M("sigdelset", g_sigdelset), M("sigismember", g_sigismember),
     M("sigpending", g_sigpending), M("sigsuspend", g_sigsuspend), M("pause", g_pause), M("sigwait", g_sigwait), M("sigaltstack", g_sigaltstack),
     M("__libc_current_sigrtmin", g_sigrtmin), M("__libc_current_sigrtmax", g_sigrtmax),
@@ -4001,7 +4429,7 @@ const mg_sym mg_tab_misc[] = {
     M("getpgid", g_getpgid), M("setpgid", g_setpgid), M("capget", g_capget), M("capset", g_capset),
     M("setpgrp", g_setpgrp), M("ptrace", g_ptrace), MG_DATA("__page_size", &g_page_size), MG_DATA("__page_shift", &g_page_shift),
     M("setmntent", g_setmntent), M("getmntent_r", g_getmntent_r), M("endmntent", g_endmntent),
-    /* A process that never forks has no use for what is to be done around a fork. */
-    M("__register_atfork", g_zero),
+    /* What is done around each fork: pthread_atfork's handlers (mg_proc.c). */
+    M("__register_atfork", g_register_atfork),
     MG_END
 };

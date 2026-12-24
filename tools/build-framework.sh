@@ -132,5 +132,10 @@ if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
     { cat "$OUT/finals.txt"; echo "the framework makes final what Android leaves open (tools/framework-finals.py)"
       # (Its DEX files go, so that the next build does not take them for up to date.)
       rm -f "$OUT"/megler-framework*.dex; exit 1; }
+  # And every class what Android's of its name is: a superclass or an interface left out is a ClassCastException, or a whole
+  # class that ART refuses, where an app or Android's own code takes it for one (tools/framework-supertypes.py).
+  "${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-supertypes.py" "$DEXDUMP" "$SDKJAR" "$OUT"/megler-framework*.dex > "$OUT/supertypes.txt" ||
+    { cat "$OUT/supertypes.txt"; echo "classes of the framework are not what Android's are (tools/framework-supertypes.py)"
+      rm -f "$OUT"/megler-framework*.dex; exit 1; }
 fi
 echo "$INTEGRITY" > "$OUT/integrity-tools"

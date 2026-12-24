@@ -5,7 +5,7 @@ package android.media;
  * micStop), as 16-bit samples made 8-bit or float where the app asked for those. Where there is no microphone, or the user
  * said no, a record is silence at the pace a microphone would give it, as it always was.
  */
-public class AudioRecord implements AudioRouting {
+public class AudioRecord implements AudioRouting, AudioRecordingMonitor, MicrophoneDirection {
     public static final int STATE_UNINITIALIZED = 0, STATE_INITIALIZED = 1, RECORDSTATE_STOPPED = 1, RECORDSTATE_RECORDING = 3;
     public static final int SUCCESS = 0, ERROR = -1, ERROR_BAD_VALUE = -2, ERROR_INVALID_OPERATION = -3, ERROR_DEAD_OBJECT = -6, READ_BLOCKING = 0, READ_NON_BLOCKING = 1;
     public interface OnRecordPositionUpdateListener { void onMarkerReached(AudioRecord r); void onPeriodicNotification(AudioRecord r); }

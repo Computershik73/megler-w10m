@@ -86,9 +86,9 @@ void unregisterServiceApk(const std::string& installedFullName);
 /// each install of its package (every Update All), some 266 MB each, and none ever went. A copy a running app still has
 /// open, which Windows does not let go, stays until the next time. Slow: off the UI thread.
 void removeUnusedServiceCopies();
-/// The APKs apps' own packages handed over for Megler to install (<shared>\incoming) that are over an hour old: what was
-/// left there before Megler removed each once its request was answered (ui/AppShell.cpp); and a package's copy left in
-/// <shared>\install-copy (installWithPackageManager). Slow: off the UI thread.
+/// What apps' own packages handed over for Megler to install over an hour ago and nothing answered (<shared>\incoming,
+/// sharedApks::sweepHanded); and a package's copy left in <shared>\install-copy (installWithPackageManager). Slow: off the UI
+/// thread.
 void removeOldHandedApks();
 /// What the shared folder holds, said in the log once a run: each of its folders' size (an app's own storage the largest).
 /// The Device Portal cannot look there. Slow: off the UI thread.
@@ -273,6 +273,8 @@ bool portalWantsSignIn();
 /// Home, and Megler let reach the console's own address (CheckNetIsolation's loopback exemption, from an SSH session, after
 /// every start of the console).
 std::string portalHelp();
+// Encoded in Assets/Xbox/Loopback.png with QRCoder (ECC M, quiet zone included).
+inline constexpr char loopbackGuide[] = "https://github.com/Pedro1234-code/DesktopMode_uwp/blob/main/LOOPBACK.md";
 #endif
 
 /// This Megler's version, "0.1.0.358" (in an app's own package, that of the Megler that made it: madeByVersion).
@@ -343,6 +345,14 @@ std::string ownUpdateRefusedText(const std::string& version, const std::string& 
 /// (selfUpdateFailure) set to that. Whether it is there now. Off the UI thread. `why`, where it is not empty, is what the
 /// Library says instead: the update that waits for power is kept so too (InstallResult::waitsForPower).
 bool keepRefusedUpdate(const std::wstring& appx, const std::wstring& certificate, const std::string& version, const std::string& why = {});
+/// Megler's own packages in Pictures\Megler (any processor's) that are installed already: of this Megler's version or an older
+/// one (freeSpace::oldPackage). With `remove`, they are deleted for good, and what is said is what went. Off the UI thread.
+struct MeglerPackages {
+    std::vector<std::string> names;
+    uint64_t bytes = 0;
+    unsigned failed = 0;  // `remove`: how many could not be
+};
+MeglerPackages installedMeglerPackages(bool remove);
 /// Whether Megler's last try of its update to `version` was refused for access (LocalState\update-tried-<version>): GitHub's
 /// package of it is not offered again by itself (ui/Ota.cpp), for it waits in Pictures\Megler.
 bool updateRefusedForAccess(const std::string& version);

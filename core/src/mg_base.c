@@ -72,6 +72,10 @@ static mg_lock g_log_lock = MG_LOCK_NAMED("the log's lock");
 /* Who holds g_log_lock (mg_log_holder): the host thread, since when, and the line, in its own frame while it writes it. */
 static mg_holder g_log_hold = MG_HOLDER_INIT;
 
+/* Whether a line goes to the host too (mg_host_print): not in a copy of the process whose lines the first process writes. */
+static volatile bool g_host_print = true;
+void mg_log_set_host_print(bool on) { g_host_print = on; }
+
 void mg_log_set_sink(mg_log_sink sink, void *user)
 {
     g_sink = sink;
@@ -106,13 +110,13 @@ void mg_logv(int level, const char *fmt, va_list ap)
          * the lock is this thread's already, and taken again it would never come (the profiler's thread stood so, and
          * every thread that logged after it). The line goes out without it.
          */
-        mg_host_print(line);
+        if (g_host_print) mg_host_print(line);
         if (g_sink) g_sink(level, line, g_sink_user);
         return;
     }
     mg_lock_acquire(&g_log_lock);
     mg_holder_take(&g_log_hold, line);
-    mg_host_print(line);
+    if (g_host_print) mg_host_print(line);
     mg_holder_let_go(&g_log_hold);
     mg_lock_release(&g_log_lock);
     /*
@@ -131,7 +135,7 @@ bool mg_log_holder(mg_hold_seen *seen, char *line, size_t size) { return mg_hold
 
 void mg_log_unlocked(int level, const char *line)
 {
-    mg_host_print(line);
+    if (g_host_print) mg_host_print(line);
     if (g_sink) g_sink(level, line, g_sink_user);
 }
 
@@ -213,6 +217,20 @@ void mg_trace_dump(int level, int newest)
 static u32 g_notes[NOTE_SLOTS];
 static mg_lock g_note_lock = MG_LOCK_INIT;
 
+static mg_lock g_big_lock, g_sr_lock;
+
+/* The locks of this file a fork's child must not find held (bionic/mg_proc.c): the notes', the large blocks', the stacks'
+   region's, then the log's, taken last. */
+int mg_base_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_note_lock;
+    if (n < max) out[n++] = &g_big_lock;
+    if (n < max) out[n++] = &g_sr_lock;
+    if (n < max) out[n++] = &g_log_lock;
+    return n;
+}
+
 void mg_note_once(const char *fmt, ...)
 {
     char line[512];
@@ -244,7 +262,7 @@ void mg_note_once(const char *fmt, ...)
  * Destroyer ended so on 0.1.0.844 (ANGLE), the core's 8 MB for a 1920x1080 picture of a film of Unity's, with both
  * reserves still kept. True: one was given, try again.
  */
-static bool reserve_for(size_t n) { return mg_host_reserve_free_for(n ? n : 1, "an allocation of the core's own that found no room"); }
+static bool reserve_for(size_t n) { return mg_make_room(n ? n : 1, "an allocation of the core's own that found no room"); }
 
 void *mg_try_alloc(size_t n)
 {
@@ -520,6 +538,63 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb)
     return done;
 }
 
+bool mg_big_region_give_up(u64 bytes, const char *why)
+{
+    u8 *region = NULL, *map = NULL;
+    size_t size = 0;
+    /* (Not waited for: a thread that holds the lock is making or freeing a big block, and may be the one that found no room.) */
+    if (!g_region || !mg_lock_try(&g_big_lock)) return false;
+    if (g_region && !g_region_blocks && bytes <= (u64)g_region_grains * REGION_GRAIN) {
+        region = g_region;
+        map = g_region_map;
+        size = (size_t)g_region_grains * REGION_GRAIN;
+        g_region = g_region_map = NULL;
+        g_region_grains = g_region_used = 0;
+    }
+    mg_lock_release(&g_big_lock);
+    if (!region) return false;
+    mg_mem_release(region, size);
+    free(map);
+    mg_info("big blocks: the bitmaps' region, %u MB at %p with nothing in it, given back to the system for %s; bitmaps' pixels go where other "
+            "big blocks go from now on", (unsigned)(size >> 20), (void *)region, why ? why : "an allocation");
+    return true;
+}
+
+/*
+ * Room for an allocation that found none, whoever makes it: the bitmaps' region first, where nothing is in it and it holds
+ * the allocation; else the smallest reserve of addresses that does (mg_host.h). And where nothing is left to give, true all
+ * the same if room was given since this thread last asked: two threads' allocations fail together, the first to come here has
+ * the last reserve, and the other's block fits what is left of it. Arknights ended so on the HP Elite x3 (0.1.0.974, 30 s after
+ * its start): a block of 17 KB of libil2cpp's malloc answered NULL, 0.4 s after the last 48 MB were given back for a block of
+ * another thread's and with 47 MB of them free in one stretch -- the bitmaps' region's 64 MB empty meanwhile. A thread asks
+ * again once for each time room was given, whoever it was given to: never without end.
+ */
+static volatile i32 g_room_given;
+static MG_THREAD_LOCAL i32 t_room_seen;
+
+void mg_room_note(void) { mg_atomic_add(&g_room_given, 1); }
+u32 mg_room_given(void) { return (u32)mg_atomic_add(&g_room_given, 0); }
+
+bool mg_make_room(u64 bytes, const char *why)
+{
+    i32 given;
+    if (mg_big_region_give_up(bytes, why) || mg_host_reserve_free_for(bytes, why)) mg_room_note();
+    given = (i32)mg_room_given();
+    if (given == t_room_seen) return false;
+    t_room_seen = given;
+    return true;
+}
+
+bool mg_page_try_again(volatile mg_addr tries[MG_PAGE_TRY_SLOTS], u32 thread, mg_addr page)
+{
+    enum { COUNT = 3 };         /* the count's bits, below the number's */
+    volatile mg_addr *slot = &tries[thread % MG_PAGE_TRY_SLOTS];
+    const mg_addr mine = page | (((mg_addr)(thread / MG_PAGE_TRY_SLOTS) * (COUNT + 1)) & (MG_PAGE - 1)), was = *slot;
+    const mg_addr tried = (was & ~(mg_addr)COUNT) == mine ? was & COUNT : 0;
+    *slot = tried == MG_PAGE_TRIES ? 0 : mine + tried + 1;
+    return tried != MG_PAGE_TRIES;
+}
+
 void *mg_big_alloc(size_t n, const char *whose)
 {
     const size_t size = (n + 0xFFFF) & ~(size_t)0xFFFF;
@@ -532,7 +607,9 @@ void *mg_big_alloc(size_t n, const char *whose)
         p = NULL;
     }
     if (!p) p = (u8 *)mg_host_reserve_carve(size, whose ? whose : "a big block of the core's");
-    /* (A reserve whose place another thread took meanwhile was given back whole: there is room there now.) */
+    /* (A reserve whose place another thread took meanwhile was given back whole: there is room there now. And the bitmaps' region
+       where nothing is in it, for a block that is not a bitmap's or one that did not fit it.) */
+    if (!p) (void)mg_make_room(size, whose ? whose : "a big block of the core's");
     if (!p && (p = (u8 *)mg_mem_reserve_high(size)) != NULL && !mg_mem_commit(p, size, MG_PROT_RW)) {
         mg_mem_release(p, size);
         p = NULL;

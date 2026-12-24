@@ -176,7 +176,9 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             shellLog::write(format("app: Windows gives %lld ms to suspend in, %d of them for the databases' locks", leftMs, int(databasesMs)));
             if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
             // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
+            if (platform::isXbox()) shellLog::write("app: settling shared files for suspension");
             megler_settle_files();
+            if (platform::isXbox()) shellLog::write("app: trimming graphics for suspension");
             session::trimGraphicsForSuspend();
             shellLog::flush();
             // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
@@ -294,13 +296,14 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     }
 
     /// Opened by its user while its app runs here with no window for another app's request (player/PlayService.h): a line says
-    /// so, and the app is started again, shown, once that is over (its run here has no screen to give). True then.
+    /// so, and the app is started again, shown, once that is over (its run here has no screen to give); at once where the app's
+    /// code is compiled here, which is left for later. True then.
     bool busyInBackground() {
         if (!playService::headless()) return false;
         try {
             using namespace winrt::Windows::UI::Xaml::Controls;
             TextBlock text;
-            text.Text(hs(i18n::t("app.busyInBackground")));
+            text.Text(hs(i18n::t(playService::compiling() ? "app.compiledInBackground" : "app.busyInBackground")));
             text.TextWrapping(TextWrapping::Wrap);
             text.Margin(ThicknessHelper::FromUniformLength(24));
             text.VerticalAlignment(VerticalAlignment::Center);

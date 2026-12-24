@@ -60,5 +60,7 @@ public final class Native {
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */
     public static native int thrownInService(Throwable t);
+    /** The guest's memfd_create: the descriptor, or -errno (libcore's android.system.Os.memfd_create, core/libcore-overlay; core: mg_java.c). */
+    public static native int memfdCreate(String name, int flags);
     public static native long uptimeNanos();
 }

@@ -4,7 +4,6 @@
 
 #include "library/Library.h"
 #include "shell/AppPackage.h"
-#include "shell/BundledApks.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/Settings.h"
@@ -23,11 +22,10 @@ namespace {
 constexpr const char* package = "com.android.settings";
 constexpr const char* libraryId = "platform-AndroidSettings.apk";
 
-/// A failed install, or a copy that could not be made, is tried again after this long.
+/// A failed install, or an entry that could not be made, is tried again after this long.
 constexpr ULONGLONG retryMs = 60000;
 
-ULONGLONG gInstallAsked = 0, gCopyAsked = 0;
-bool gCopying = false;
+ULONGLONG gInstallAsked = 0, gListAsked = 0;
 bool gLoggedDone = false;
 
 std::wstring bundleFile() { return platform::installDirectory() + L"\\platform-apps\\AndroidSettings.apk"; }
@@ -38,25 +36,12 @@ std::optional<ApkEntry> entry() {
     return std::nullopt;
 }
 
-/// The package's APK put in the library, on a worker thread.
-void copyToLibrary(AppShell& shell) {
-    if (gCopying || bundledApks::copying()) return;
+/// The package's APK listed in the library, where the package has it.
+void listInLibrary() {
     const ULONGLONG now = GetTickCount64();
-    if (gCopyAsked && now - gCopyAsked < retryMs) return;
-    gCopyAsked = now;
-    gCopying = true;
-    const std::wstring source = bundleFile(), target = Library::instance().directory() + L"\\" + widen(libraryId);
-    auto copied = std::make_shared<bool>(false);
-    shell.runInBackground([source, target, copied] { *copied = bundledApks::copy(source, target, "Android Settings"); },
-                          [copied] {
-                              gCopying = false;
-                              if (!*copied) {
-                                  shellLog::write("android settings: could not be put in the library from Megler's package");
-                                  return;
-                              }
-                              shellLog::write("android settings: put in the library from Megler's package");
-                              Library::instance().added(libraryId);
-                          });
+    if (gListAsked && now - gListAsked < retryMs) return;
+    gListAsked = now;
+    if (!Library::instance().addFromPackage(libraryId)) shellLog::write("android settings: could not be listed in the library from Megler's package");
 }
 
 } // namespace
@@ -71,13 +56,13 @@ void tick(AppShell& shell) {
         gLoggedDone = true;
         return;
     }
-    // Once Windows has listed the phone's apps, while nothing else is being installed or copied, and once the question where
-    // Megler's apps are kept was answered (as ui/GooglePlay.cpp waits).
+    // Once Windows has listed the phone's apps, while nothing else is being installed, and once the question where Megler's
+    // apps are kept was answered (as ui/GooglePlay.cpp waits).
     const bool listed = separateApps::list() == separateApps::List::ready && separateApps::listProblem().empty();
-    if (!listed || !separateApps::working().empty() || gCopying || bundledApks::copying() || separateApps::placePutOff()) return;
+    if (!listed || !separateApps::working().empty() || separateApps::placePutOff()) return;
     const auto e = entry();
     if (!e) {
-        copyToLibrary(shell);
+        listInLibrary();
         return;
     }
     if (!e->analysed || !e->report.ready()) return;

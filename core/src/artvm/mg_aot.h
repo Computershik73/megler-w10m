@@ -17,14 +17,15 @@ extern "C" {
 /*
  * What dex2oat is given (mg_aot_plan_for): its threads (-j), its heap's start and most (-Xms, -Xmx, MB), and a swap file for
  * the code it compiles (--swap-fd), which it takes for an app of 2 DEX files and 20 MB of DEX or more, or for any where
- * `swap_always` (the flag art-aot-swap-always: a test app's small compile tries it). `weak`: a phone of WEAK_PHONE_MB or
- * less. `physical`: the memory it went by, bytes (0: not known); `said`: where that came from ("the phone's", "the flag
+ * `swap_always` (the flag art-aot-swap-always: a test app's small compile tries it); and where the DEX is only verified,
+ * its files `together` rather than one by one (--megler-dex-files-together). `weak`: a phone of WEAK_PHONE_MB or less. `physical`: the memory it went by, bytes (0: not known); `said`: where that came from ("the phone's", "the flag
  * art-aot-memory-<MB>'s").
  */
 typedef struct mg_aot_plan {
     u32 threads;
     u32 heap_start_mb, heap_max_mb;
     bool swap, swap_always;
+    bool together;
     bool weak;
     u64 physical;
     const char *said;
@@ -32,6 +33,10 @@ typedef struct mg_aot_plan {
 
 /* A weak phone: 1.5 GB or less, as Windows counts it (the Lumia 650's 1 GB is 927 MB; the Lumia 930's 2 GB, 1.88 GB). */
 #define MG_AOT_WEAK_PHONE_MB 1536u
+/* A phone with room: for a thread on each of its cores, up to 8, where one of less has 4 at most, and for all classes of an
+   app at once where they are only verified. 2.5 GB or more (the Lumia 950's six cores and 950 XL's eight, 3 GB each, 2.86
+   as Windows counts them). */
+#define MG_AOT_ROOMY_PHONE_MB 2560u
 
 /* The plan for a phone of `physical` bytes (0: not known, as a phone of more) with `cores` processors (0: not known). */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
@@ -69,6 +74,58 @@ bool mg_aot_cutoffs_write(const char *path, u32 cutoffs, const char *last);
 /* Whether the last compile cut off was of an APK of `apk_size` bytes (its stamp, "apk <size> ...", said in the file). */
 bool mg_aot_cutoffs_of_apk(const char *path, u64 apk_size);
 
+/* ---------------------------------------------------------------------------- what the last compile's verifier found */
+
+/*
+ * An app is compiled again where Megler's framework or the boot image is another and its APK the same. What the verifier
+ * found of its classes the last time is taken then where it still holds, by the notes that compile's vdex has (dex2oat's
+ * --megler-verified-before; tools/android9-art/include/megler/verified_before.h) -- by the same rules of the verifier's
+ * alone (gMeglerVerifierRules, libdex2oat's), and only as they were written: a class said verified that is not would run
+ * unchecked. Where the vdex has the APK's DEX files too, those an APK holds compressed, the notes are in a file dex2oat
+ * leaves for that beside it (--megler-verified; ".checks"), in the form of a vdex without them, with what else the next
+ * compile needs. The app's stamp says both: "; verifier <rules> <the sum of the base's notes> <of the splits'>".
+ *
+ * mg_aot_verifier_same: whether the stamp file's text `was` (`n` bytes) speaks of such notes for a compile that `stamp`
+ * begins -- of the same APK, and with `splits` of the same splits as well --, and in `sum` what their sum is to be (not 0).
+ * Where it says that compile ended, they are beside the code; where it was cut off (mg_aot_stamp_cut), in the file put
+ * aside for it.
+ */
+bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum);
+/* The sum (FNV-1a, 64 bits) of the vdex at `path`; 0 where there is none, or the APK's DEX files are in it, which does not
+   say all the next compile needs. */
+u64 mg_aot_vdex_sum(const char *path);
+/* Such a vdex copied to `to` with its sum behind it (nothing of ART's reads past what its header names); and whether the
+   file at `path` is one, whole. */
+bool mg_aot_vdex_keep(const char *vdex, const char *to);
+bool mg_aot_vdex_kept(const char *path);
+
+/* ------------------------------------------------------------------------------- what the last compile's code still is */
+
+/*
+ * After an update of Megler's an app is compiled again: its APK is the same, the compiler and the boot image mostly as well,
+ * and Megler's framework is another one, whose changes come to few of the app's methods. The others' code is taken from
+ * what the last compile wrote (dex2oat's --megler-compiled-before; tools/android9-art/include/megler/compiled_before.h): by
+ * the notes it left beside the code (--megler-notes), and by the facts of the framework it was compiled against and of
+ * today's. dex2oat looks itself whether all of that fits; what it does not take it compiles.
+ *
+ * A framework's facts are in Megler's Android root (framework/arm/framework.facts, tools/android9-art-image.sh), and go with
+ * it. So an app's compile leaves them for its next one in the folder that every app's compile has, <shared>/aot, as
+ * framework-<their id>.facts, and beside them, in <package>.framework, which ones they are (mg_aot_facts_keep); what no
+ * package names any more goes.
+ */
+
+/* Whether the last compile, of which `was` (`n` bytes) is the stamp file's text, was of the same DEX files as the one that
+   `stamp` begins: the base's, or with `splits` the splits' too. */
+bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
+/* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
+u64 mg_aot_framework_of(const char *path);
+/* Where the facts of the framework `id` are for every app, in `aot`. */
+char *mg_aot_facts_path(const char *aot, u64 id);
+/* The facts at `facts` left in `aot` for the next compile of `package`; false where they could not be. */
+bool mg_aot_facts_keep(const char *facts, const char *aot, const char *package);
+/* `package` has no code that any are needed for. */
+void mg_aot_facts_drop(const char *aot, const char *package);
+
 /* ------------------------------------------------------------------------------------------ the census */
 
 /* The compile process's memory at a moment (mg_aot_census_take). */
@@ -94,11 +151,31 @@ u64 mg_aot_census_figure(const mg_aot_census *c);
 void mg_aot_census_say(char *out, size_t cap, const char *when, const mg_aot_census *c);
 
 /*
- * The watch over a compile (compile_app's, compile_gms's): its census at its start said now, and then sampled every 100 ms
- * on a thread of its own until mg_aot_watch_end, which says it at its peak and at its end. `what`: which compile.
+ * The watch over a compile (compile_app's, compile_gms's): its census at its start said now, and then its figure asked
+ * every 100 ms on a thread of its own until mg_aot_watch_end, which says the census at its peak and at its end. `what`:
+ * which compile.
  */
 void mg_aot_watch_begin(const char *what);
 void mg_aot_watch_end(void);
+
+/* ---------------------------------------------------------------------------------------- how far it is */
+
+/*
+ * How far the process's compile is (megler_compile_progress): its runs of dex2oat one after another -- the app's base, its
+ * splits, Google Play services' APKs -- each a share of the whole by its work (mg_aot_work), and within one by dex2oat's own
+ * count (gMeglerDex2oatProgress, thousandths, which it writes as its threads go over the classes).
+ */
+void mg_aot_progress_plan(u64 work);
+/* A run of `work` begins, its count at `permille` (NULL: dex2oat says none); and is over, whatever came of it. */
+void mg_aot_progress_one(const volatile u32 *permille, u64 work);
+void mg_aot_progress_one_done(void);
+/* None any more: the compile is over. */
+void mg_aot_progress_end(void);
+/* Thousandths of the whole, never less than said before; -1 where nothing compiles. */
+int mg_aot_progress(void);
+/* The work of a run by its DEX's bytes and its filter ("--compiler-filter=..."): compiled whole takes some five times what
+   verified and quickened does, compiled by a profile some twice (under qemu: Telegram, the Play Store). */
+u64 mg_aot_work(u64 dex_bytes, const char *filter);
 
 #ifdef __cplusplus
 }

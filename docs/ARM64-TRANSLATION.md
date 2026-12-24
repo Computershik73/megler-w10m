@@ -19,7 +19,7 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 | Component | Responsibility |
 | --- | --- |
 | `app/Megler/shell/Arm64Runtime.cpp` | Checks whether the translation components are available, determines whether an app can launch, and connects the translator to the player's window, controls, audio, and keyboard. |
-| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 8. |
+| `core/include/megler_arm64_runtime.h` | Defines the contract between the x64 player and the translator DLL. The current launch ABI is 16. Rebuild the DLL with the core when the layout of megler_run_config changes. |
 | `tools/arm64-translation/runtime_api.cpp` and `core_runtime.cpp` | Receive the player configuration, load the ARM64 core, and forward session events. |
 | `guest_elf.cpp`, `guest_cpu.h`, and `guest_scheduler.h` | Map ELF images, resolve relocations, run A64 code through Dynarmic, and schedule guest threads. |
 | `core_bridge.cpp` | Bridges host services, arguments, and buffers between the Android guest and Windows. |
@@ -52,5 +52,14 @@ See [the translation probe README](../tools/arm64-translation/README.md) for the
 
 The desktop test established that an offline OpenTTD session is playable through the translator. Broader app compatibility, Play Store catalog behavior, clean shutdown in OpenTTD, and deployment and execution on a physical Xbox still need validation or additional work. The local DLL was updated for both x64 Visual Studio configurations. These tests did not generate an APPX.
 
-Use `megler-arm64-probe.exe --java <ARM64 core> <APK> <ARM64 Android root> [log marker]` to isolate Java and JNI startup. To test the graphics path of a real APK, configure `MEGLER_ARM64_TEST_NATIVE_GFX=ON` and use `--android-app <ARM64 core> <APK> <ARM64 Android root> <x64 ANGLE directory> [log marker]`. The probe reports missing imports, memory faults, presented frames, and guest thread state on timeout. In the Megler player, translator messages carry the `arm64:` prefix.
+Use `megler-arm64-probe.exe --java <ARM64 core> <APK> <ARM64 Android root> [log marker]` to isolate Java and JNI startup. To test the graphics path of a real APK, configure `MEGLER_ARM64_TEST_NATIVE_GFX=ON` and use `--android-app <ARM64 core> <APK> <ARM64 Android root> <x64 ANGLE directory> [log marker]`. The probe reports missing imports, memory faults, presented frames, and guest thread state on timeout. After the core has gained host functions, `python tools/arm64-translation/unbound.py <ARM64 core>` names those the translator does not bind yet: it stops at the first call of one. In the Megler player, translator messages carry the `arm64:` prefix.
 
+
+
+## Translated CPU exits and memory
+
+The x64 translator runs Android code in Dynarmic. The CPU stops on raw Linux AArch64 `svc #0` and resumes inside the ARM64 core at `mg_arm64_translated_syscall`. The bridge passes x0–x5, the syscall number from x8 and the address of the calling instruction. The core uses its existing Bionic dispatcher, including its Android file paths and negative errno results. A saved guest context follows the scheduled thread through a yield or fork. On return, only x0 carries the result. An older core without this export rejects the call. Host import thunks and the guest return sentinel use separate SVC numbers.
+
+Jadyx's `src/core/arm/dynarmic/arm_dynarmic_64.cpp` illustrates separating supervisor calls from CPU faults and specializing instruction reads. Megler uses its own Android syscall table and memory model. Aligned instruction reads reuse a segment index and check current execute permissions. They never retain a host pointer across an unmap. The translator treats YIELD, WFI and WFE as cooperative scheduling points. SEV and SEVL are hints. This does not model hardware event latches.
+
+Run `megler-arm64-probe.exe` without arguments for CPU, fault, mapping, write-watch and fork checks. Run it with `--init <megler-core-arm64.so>` to verify the actual core. For a split APK, place its selected splits in a sibling directory named after the base file with `.splits` appended, for example `base.apk.splits/`. Both the Java and Android graphics probes discover it automatically.

@@ -753,11 +753,284 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | `malloc`/`memalign`/`free` | one `free` for all; jemalloc's per-thread caches | every block has a header saying where the host's block starts; a thread that allocates fast keeps the small blocks it frees (4 KB and less, 32 KB of them at most) in a cache of its own, given back when it ends, and counts what it allocates there: threads that allocate at once wait neither for one word all of them add to nor for the host heap's lock (`bionic/mg_libc_mem.c`, "each thread's cache"; flag `no-malloc-cache`: none) |
 | file descriptors | pipes, eventfd, epoll, sockets | this layer's own table; pipes and eventfds are implemented here, sockets are the host's behind it (see "The network") |
 | paths | `/data/data/<pkg>`, `/sdcard`, `/proc/cpuinfo` | a mount table onto folders under `LocalState` (see "Files and the shared storage"); the `/proc` and `/sys` files code reads are made up |
-| signals | delivered asynchronously | between the app's own threads they are: a thread in the middle of Android code is stopped, sent to the handler and put back (`SuspendThread`, `SetThreadContext`, the vectored handler); one that waits or sleeps in this layer is woken for it. Nothing comes from outside the process |
+| signals | delivered asynchronously | between the app's own threads they are: a thread in the middle of Android code is stopped, sent to the handler and put back (`SuspendThread`, `SetThreadContext`, the vectored handler); one that waits or sleeps in this layer is woken for it. From another of the app's processes (a fork's child or parent) its agent delivers them ("The app's processes", below) |
 | a thread's stack | all there from the start; code moves `sp` by any amount and writes | Windows hands a stack out a page at a time, through a guard page that code built for Windows touches in order. Android code does not, and a write beyond the guard page ends the process with no handler run. So the whole stack is committed, down to a guard page of its own, the first time a thread is given a guest thread pointer (`mg_thread_whole_stack`) |
-| `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets. Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's); any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. So is one mapped with `MAP_FIXED` over memory of the app's, where it begins at the start of that reservation or goes on from where the copy of the file there ends (`fixed_file_join`): Realm reserves 64 MB with no access for its reader's view of a database and maps the file over it page by page, and read its commits there as zeros. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
+| `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets; `mprotect`, and `mmap` with `MAP_FIXED`, over regions that lie side by side are done region by region, as one range (Boehm's garbage collector gives a free block of its heap back so, whatever mappings it grew over: `t_mmap_over_two`). Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's), and so is a private mapping of a regular file the Java runtime makes, copy-on-write (ART maps the DEX files stored in an APK straight from it); the same bytes mapped so again get the view there is (`view_again`; `cow_again` while none of its pages is written and no mapping of it may be written), as each of the app's processes is a class scope over its APK in the one 2 GB and ART maps a stored DEX once for each class loader: Instagram's ":fbns" mapped its 196 MB of DEX a second time and ran out of addresses (report #296; the flag `mmap-cow-own-views`: a view each). Any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. So is one mapped with `MAP_FIXED` over memory of the app's, where it begins at the start of that reservation or goes on from where the copy of the file there ends (`fixed_file_join`): Realm reserves 64 MB with no access for its reader's view of a database and maps the file over it page by page, and read its commits there as zeros. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
 | shared memory (ashmem, `memfd_create`, `ASharedMemory`) | every `MAP_SHARED` mapping of a region is the same memory | a section of the host's (`mg_section`: a pagefile-backed file mapping on Windows, `MapViewOfFileFromApp`; a memfd on Linux), of which each mapping is a view at an address of its own; the descriptor holds no view of its own, its read and write mapping what they copy for the copy (a view of its own took a region's size in address space once more while the descriptor was open: Spotify's WebView ended out of memory on an image of 126 MB). Chromium maps a region twice, once where it writes and once where it reads (Mojo's data pipes, which carry everything between its browser and its renderer); with each mapping a copy of the region, as mappings of a file still are, every page the WebView loaded arrived empty |
 | address space | about 4 GB for a 32-bit process on a 64-bit kernel | 2 GB. An APK is read, never mapped; large textures an app uploads as plain RGBA8 are kept as DXT5 once it has asked for a great deal (and, while the process is short of addresses, those of 1024x1024 and more as BC1 or DXT5 at once), and ETC textures, which ANGLE would keep as RGBA8, go to it as BC1 or DXT5, their own size (`mg_gltex.c`); ASTC ones, which it has not at all, are decoded on their way and go as BC1 or DXT5 too (`mg_astc.c`). Go's runtime's reservations for its heap up front (512 MB and more) are refused, and it grows its heap as it uses it ("Go's heap's addresses", above). The Java heap gives the arenas a collection leaves empty back whole, and its collections' budget stays within a quarter of the free addresses beyond 192 MB; short of 128 MB free, every thread that allocates waits for them while they mark alongside, the others going on ([JAVA.md](JAVA.md), "When it runs"). The memory line of an app's log says the addresses free and the largest stretch, and the line after it ("addresses by kind") whose the private allocations are: the Java heap's arenas, a library's mappings or Go's runtime in one, a library's image, the runtime's frame stacks, the stacks for system calls, threads' stacks. As they run short (or the phone's limit for the app's memory does), the app is told so as Android tells a process whose memory runs low: onTrimMemory's RUNNING levels, and onLowMemory with a collection at the critical one ([JAVA.md](JAVA.md), "Memory") |
+
+## The app's processes
+
+An app is one process, but its code may make others: a protection forks a child
+that traces its parent (Google Play's PairIP, `libpairipcore.so`; Clash of
+Clans' library), a crash reporter forks to read the crashed process, `daemon`
+and the exec family fork first. Here **fork is real**: the host copies the
+whole process (`bionic/mg_proc.c`, `mg_host_fork`), and the copy goes on from
+the call with one thread, its own pid, its private memory a copy of the
+parent's and its shared memory the same pages, until it ends; its parent waits
+for it and is told how it ended.
+
+**The copy.** On Windows, ntdll's `RtlCloneUserProcess` (`host/
+mg_host_fork_win32.c`): `NtCreateUserProcess` with no program, made from the
+caller's address space -- every private page shared copy-on-write, every view
+handed down as its inheritance says (`ViewShare`: the same section's pages;
+`ViewUnmap`: none), the handles marked inheritable copied at the same values --
+and one thread, which returns from the call with `STATUS_PROCESS_CLONED`
+(0x129) where the parent's returns 0. The copy's thread has the parent's
+thread's TEB address, so its TLS slots and thread variables are as they were.
+Every view the host makes is `ViewShare` for that reason (the libraries' code
+shared between copies is such a view: `ViewUnmap` would leave a child without
+it). `RtlCloneUserProcess` itself (Windows 11's, 64-bit and WOW64's 32-bit alike)
+lets the loader's work drain and holds the loader's, the PEB's, the TLS
+tables' and the heap manager's locks across the clone; taking any of those from
+outside deadlocks against it (a thread in the middle of a load waits for the
+heap; tried), and 300 copies made while two threads allocated, freed and loaded
+DLLs all along ended well, on x64 and x86. Windows 10 Mobile 15254's leaves two
+of ntdll's locks held in the copy for good (the one over its `.mrdata`, which
+the vectored handlers, the function tables and the loader take, and the
+protected policies'), and a copy waited for ever at the first of those: the
+parent keeps ntdll's `.data` before the clone and the copy releases what was 0
+there and is 1 in it (`clone_locks_mend`; only where ntdll has no
+`RtlPrepareForProcessCloning`). No ntdll's clone covers the lock of the
+vectored handlers' list, which every exception of every thread takes for a
+moment: a copy made in such a moment hung at its own first exception (on the HP
+the lock was held in 5 of 60 copies made while two threads raised them), so the
+copy, whose only thread cannot hold it, sets it free (`handler_locks_mend`,
+found from a handler's own node). The layer holds its own --
+the log's, the threads', the descriptors', the sockets', the flags', the
+mappings', the linker's, the exit handlers' -- taken by trying, all or none, so that no order among them
+need be known, and let go of in both. The descriptors' files and shared
+memory's sections are made inheritable for the moment of the clone, so the
+child has the parent's open files, as Linux's fork gives it the open file
+descriptions. The layer's own pipes (memory of the process's) open at the fork
+are moved into memory the copies share (`mg_fd_fork_pipes`), each process's
+ends counted by its slot: what one process writes the other reads, a reader
+sees the end once every process's writers are closed, and the ends of a process
+that ended -- by itself, closing nothing on its way out, or killed -- are let
+go with it (a wait for such a pipe looks again every 2 ms: another process's
+write wakes nothing). An eventfd open at the fork is moved the same way, its
+counter one for both (a parent and its child signal each other so), and a poll
+or an epoll_wait on a shared pipe or eventfd looks again every 5 ms while
+another process has it open (each keeps which do); once the others have closed
+it or ended, its waits wait as before. An epoll
+set or a socket is the child's copy, shared with nobody. On POSIX (qemu-user under Linux, the tests) it is the host's
+`fork(2)`.
+
+What the child runs is the parent's code as it is: a library's text filled as
+touched (`ld/mg_ld_text.c`) goes on being filled there, from the same file into
+the same section, so each text's file and section, and each lazy mapping's file
+(`mg_libc_mem.c`), is made inheritable for the moment of the clone too, and in
+the child each text's fill lock is made anew (a fill is the same bytes again;
+the lists of the texts and of the lazy mappings are among the locks held across
+the clone). A file's private (`MAP_PRIVATE`) view and a DEX file's view with its
+code left out are `ViewShare` as well: ART's oat, vdex and art files are such
+views, and Linux's fork hands them down, the pages the parent wrote its copy's.
+
+**An ART process.** Only the forking thread goes on in the child, as in any
+fork on Linux: ART's other threads -- the collector's, the JIT's, the signal
+catcher, the daemons -- are gone there, and the child must not call into Java
+(an app's protection does not: its child is native code that traces its
+parent). Android's own model is zygote's fork, which stops its daemons first;
+an app's native fork has no such step on Android either. Runtime.exec under ART
+goes through Megler's `UNIXProcess.forkAndExec` (the natives ART binds from
+`dvm/mg_dvm_art.c`'s ART table), which answers a program that is not the app's
+own before any copy is made: an app's `su` or `getprop` probe costs no clone.
+`__progname` points into a writable argument area, as bionic's points into
+`argv[0]` (zygote names it with the app's process): a child may write a name of
+its own there, as Clash of Clans' does, and `/proc/self/cmdline` says it.
+
+**What a copy costs.** Windows charges a copy its parent's whole private commit
+at once, written to or not, and ends an app that goes over its limit. A fork
+that would is refused with ENOMEM, as Linux refuses one with no memory left
+(`mg_proc_copy_fits`: what the app uses, its private commit once more and 64 MB,
+against its limit; a limit under 1 GB is a soft one, and the machine's memory
+the bound).
+
+**A copy that hangs** is not to happen, and is said if it does: one that is
+killed before it has said it runs is written to the log with its registers and
+its stack ("it hung"). The test app `megler.test.forks`
+(`core/tests/app/forks`) makes 164 copies, 140 of them while other threads
+allocate, start threads and raise exceptions: on the HP Elite x3 0.1.0.966 made
+492 in three runs and none hung.
+
+**What a copy has not.** What lives in another process or in the shell: the
+window, the graphics device, audio, the XAML and WinRT objects; and what is
+made of handles the clone does not inherit. An app container checks handles
+strictly: a call on a handle the copy does not have raises
+`STATUS_INVALID_HANDLE` (0xC0000008) through `KiRaiseUserExceptionDispatcher`.
+The thread pool does so at once (its worker factory's handle), and so does
+Winsock (`socket`, `send`): a fork's child has no sockets and no thread pool
+(the probe below). Nor does a clone have the views the system mapped with
+`ViewUnmap`: the CSR's shared section first (`PEB.ReadOnlySharedMemoryBase`,
+where KernelBase's `BaseStaticServerData` points), without which
+`GetLocalTime`, `GetTimeZoneInformation` and `GetSystemDirectory` fault in any
+copy -- and in Megler's packaged process some DLL's thread attach calls
+`GetLocalTime`, so a copy's every new thread did. So the copy, first thing,
+makes each read-only mapped view of the parent's that it lacks again as
+private memory at the same addresses, the parent's bytes read through its
+handle, with their protection (`clone_views_mend`: a snapshot, which those
+views need; on this PC the CSR's 1 MB in a WOW64 and in an x64 process), 64 MB
+at most, and says so in its first log line. A view with a writable page (a
+graphics driver's, the compositor's: shared with another process) is left out:
+a snapshot would only pretend to share it, and the copy has no use for it. Threads, memory, sections, files, events and waits, the heap
+and `malloc` work. So in a copy the layer forgets the parent's other threads
+(their records stay, ended, with no host thread: nothing stops, signals or waits
+for one) and its log goes into the processes' table, which the app's first
+process writes to the app's log, each line marked `[pid N]` (on POSIX too when
+the shell has a sink: it may take a lock another thread held); a copy ends with
+`NtTerminateProcess` (no DLL's end, which in a process without the shell's
+threads would wait for them).
+
+**What every process knows.** The kernel's part -- who is whose parent, who has
+ended and how, who traces whom, who is stopped and why, which signals wait for
+whom, whether a process is dumpable and who may trace it, the signal it wants at
+its parent's end -- is a table in memory every copy is handed down
+(`mg_shared_alloc`: a `ViewShare` view of a pagefile-backed section; on POSIX
+`MAP_SHARED | MAP_ANONYMOUS`), made at the app's first fork, 64 processes at
+most. Its waits wake by 2 x 64 events every copy inherits (Windows) or futex
+words in shared memory (POSIX). Each process in it runs an **agent** (a thread
+of the layer's) that does to it what the kernel does from outside: stops its
+threads for a tracer or SIGSTOP and lets them go, delivers the signals other
+processes send it, finds a child that ended without a word (a fault, killed
+from outside: its handle signalled, its exit code read -- an access violation as
+SIGSEGV, an illegal instruction as SIGILL), sends the signal of
+`PR_SET_PDEATHSIG` when its parent is gone, and, where the host cannot reach
+another process's memory, reads and writes its own for its tracer.
+
+**Pids.** The app's process is 4242, as always; a fork's child takes one from
+20000 up (below the isolated processes' 30000 + scope), and its forking thread
+takes the pid as its thread id, as a process's first thread has on Linux.
+`getpid`, `getppid`, `/proc/self/status`'s `Pid`, `PPid` and `TracerPid`,
+`/proc/self/stat` and `/proc/<pid>/{status,stat,cmdline}` of the app's other
+processes say them.
+
+**Waits and signals.** `wait`, `waitpid`, `wait4` and `waitid` (by number too:
+114, 280) as Linux has them: a child, any child, a group; `WNOHANG`,
+`WUNTRACED`, `WCONTINUED`, `WNOWAIT`, and a child that sends no SIGCHLD at its
+end (`clone` with another exit signal, or none) waited for only with `__WCLONE`
+or `__WALL`; Linux's statuses (an exit's code, a signal's, a stop's with the
+ptrace event above it, 0xffff for a continue); a zombie until reaped; ECHILD
+with none. The child's end sends its exit signal to the parent. `kill`,
+`tgkill` (37, 268) reach another process: SIGKILL ends it at once through its
+handle; SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU stop it and SIGCONT lets it go on;
+any other is delivered by its agent to its first thread, a handler's or noted
+as having none. A group's signal -- `kill(0)`, `kill(-pgid)`, `killpg` --
+and `kill(-1)` reach every process of the app's in it, the caller's own last;
+ESRCH when none is. `pthread_atfork`'s handlers (bionic's `__register_atfork`) run
+around every fork, prepare last-first, parent and child in order.
+
+**ptrace** between the app's processes, as Linux has it: `TRACEME`, `ATTACH`,
+`SEIZE`, `INTERRUPT`, `DETACH`, `CONT`, `KILL`, `PEEK`/`POKE` `TEXT`/`DATA`/
+`USER`, `GETREGS`, `GETFPREGS`/`GETVFPREGS`, `GETREGSET` (`NT_PRSTATUS`,
+`NT_PRFPREG`, `NT_ARM_VFP`), `GETSIGINFO`/`SETSIGINFO`, `GETEVENTMSG`,
+`SETOPTIONS` (`TRACEFORK`, `TRACEVFORK`, `TRACECLONE`: a forked child starts
+stopped and traced, the forking tracee stops with the event; `EXITKILL`),
+`process_vm_readv` and `process_vm_writev`. Who may: Android's rules -- the
+tracee dumpable (`PR_SET_DUMPABLE`: an app is not, until it says so), and,
+Yama's, the tracer its ancestor or the one `PR_SET_PTRACER` named, or anyone
+after `PR_SET_PTRACER_ANY`; EPERM when already traced; ESRCH for a pid that is
+none of the app's processes, as for another app's. `ATTACH` stops the tracee:
+its agent sets every guest thread to stop where it next looks
+(`mg_signals_check`, reached at once by those in guest code: they are
+interrupted), those in the layer's waits stay as they are and stop where the
+wait ends, and the tracer's `waitpid` sees `WIFSTOPPED` with SIGSTOP; every
+signal sent to a traced process -- by another, or by itself (`raise`, `kill` of
+its own pid) -- stops it instead and is delivered only by the tracer's `CONT`.
+A process has one stop at a time (`stop_take`): what comes during it, a signal, a
+fault or a tracer's request, waits until it goes on and is a stop of its own
+then, the signals in the order of their numbers, `ATTACH`'s SIGSTOP among them.
+(Up to 0.1.0.971 a stop for a signal that was on its way as the tracer attached
+dropped the attach's, and the tracer waited for good.)
+**A fault** in the app's code of a traced process is such a stop too
+(`mg_proc_fault`, from the fault handler before it would end the app): the
+process stops with the fault's signal (SIGSEGV, SIGILL, SIGTRAP, SIGBUS,
+SIGFPE), the faulting thread's registers are GETREGS' and SETREGS changes them,
+and given `CONT` with no signal the thread goes on with them -- the instruction
+made again, or wherever the tracer put the pc -- as a debugger-style protection
+that mends its own code from a child needs; with a signal, the fault ends the
+app as before. `PTRACE_O_TRACEEXIT` stops a process before it ends. Memory goes
+through the host: `NtReadVirtualMemory` and `NtWriteVirtualMemory` on a handle
+(a child is handed its parent's before the clone; a parent has its child's; any
+other is opened by its host id), and under qemu, which has no
+`process_vm_readv` (ENOSYS) and whose Yama refuses `/proc/<pid>/mem`, the
+stopped tracee's agent copies the bytes. Registers: those of the code the
+process's first thread was interrupted in as it stopped (`mg_thread_interrupted_
+regs`: the interruption's saved context, Windows' `CONTEXT` or the signal's
+`ucontext`), or, for a thread that stopped in one of the layer's waits, as far
+as a thread suspended for a moment shows them; the floating-point sets are
+zeros. Setting registers outside a fault's stop, `SYSCALL` and `SINGLESTEP` are
+EIO (said once in the log).
+
+**exec** runs a program of the app's own (`mg_proc_exec`): an ELF executable
+of the app's processor built position-independent (`ET_DYN`, as Android has
+built every executable since 5.0), in its library or files folder. The image is
+replaced in the process that calls it -- a fork's child, mostly -- as the kernel
+replaces it: the descriptors marked close-on-exec closed, the signals' handlers
+back to their defaults (ignored ones stay ignored), `atexit`'s handlers
+forgotten, the environment the one given, the pid kept; the program loaded by
+the layer's linker as a library is (its libraries the app's and the system's)
+and entered at its `e_entry` on a first stack laid out as Linux lays it out --
+argc, argv, envp and the auxiliary vector (`AT_PHDR`, `AT_PHENT`, `AT_PHNUM`,
+`AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, the others the process's) -- by a jump
+written as the processor's own code (`exec_jump`). Its `_start` hands that stack
+to bionic's `__libc_init` with `main`, as crtbegin's does, and the program's
+`exit` ends the process. A traced process stops with `PTRACE_EVENT_EXEC` for a
+tracer that asked. The old image's memory stays mapped, unused. What cannot be
+run is said as Linux says it, before anything is given up, and the caller goes
+on as after a failed exec: ENOENT for no such file and for a script (its
+interpreter, `/system/bin/sh`, is not here: the Android root has no
+`/system/bin`), EACCES for a folder, ENOEXEC for any other file (another
+processor's, not an ELF, a program not built position-independent).
+`posix_spawn` checks first and gives that answer as its result, as bionic's
+does, with no child; a program it can run, it forks and execs (its file
+actions and attributes not applied: said once in the log). `system` is -1 ENOENT (bionic's spawns
+`/system/bin/sh`). `Runtime.exec` (`UNIXProcess.forkAndExec`) forks and execs
+as libcore's own native does, with pipes for the streams, and says
+`IOException: error=2` (8, 13) for what cannot be run.
+
+**Memory.** Windows charges a clone the parent's whole private commit at once
+(copy-on-write pages are committed for both), against the same limit: a fork
+of an app of 300 MB costs 300 MB more of commit while the child lives. The
+flag `no-fork` refuses forks again (ENOSYS), as before they were real.
+
+**The probe**, flag `fork-probe` (`mg_host_probe_fork`, at the core's start):
+whether the system lets the app's process clone itself, and what works in the
+copy, with the commit charge before and after; in the log as `fork-probe:` lines
+and in `LocalState\fork-probe.txt` (`fork-probe-big`: the same with 256 MB more
+of private memory written, as a big app has it).
+
+`/proc/<pid>/maps`, `smaps`, `statm`, `status`, `stat`, `cmdline` and `auxv`
+of another of the app's processes are what that process says of itself: the
+asker puts the name in the table and the other's agent makes the file as its
+own `/proc/self` one; a zombie's, or one with no agent, from the table alone.
+`/proc/<pid>/mem` and `task` of another process are not there.
+
+The tests (`core/tests/guest/t_basic.c`, run by `mg_tests.c` on every ABI's
+tests but a package's Self-test, a watchdog ending the children after 120 s):
+`t_fork` -- a child's pid and parent, its memory a copy, its exit code waited
+for, one killed, `exit_group` by number, `clone(0)`'s `__WCLONE` child,
+`pthread_atfork`'s order, ECHILD; `t_fork_ptrace` -- PairIP's way: a child by
+`clone(0)` that attaches to its parent, waits for its SIGSTOP, finds
+`TracerPid` and `State: t` in the parent's `/proc/<pid>/status` and code in its
+maps, reads the parent's word with `PEEKDATA` and writes another with
+`POKEDATA`, detaches and exits 0 while the parent waits in `wait4(__WCLONE)`,
+and the attach refused (EPERM) once the parent is not dumpable;
+`t_fork_ptrace_signals` -- twelve attaches, each with two signals on their way to
+the parent, the SIGSTOP of each seen;
+`t_fork_stop` -- SIGSTOP and SIGCONT from the parent seen with `WUNTRACED` and
+`WCONTINUED`, the child's memory read with `process_vm_readv`;
+`t_fork_traceme` -- `PTRACE_TRACEME` and a raised SIGUSR1's stop, its siginfo
+and registers; `t_fork_pipe` -- pipes both ways across the fork, their end at
+the child's exit and at its kill; `t_fork_mend` -- the parent, traced, runs an undefined
+instruction, stops with SIGILL, and the child moves its pc past it with the
+register sets, alone and with another signal sent at the same moment;
+`t_fork_eventfd` -- an eventfd made before the fork, the
+child's write waking the parent's poll and the parent's its read, and a poll on
+a shared pipe woken by the child's write; `t_fork_exec` -- `execve` of a missing file (ENOENT) and of one
+that is no program (ENOEXEC), the caller going on, then a child that execs `t_exec`
+(`libt_exec.so`, an executable of `_start` and `__libc_init`, copied into the
+scratch folder) with an argv and an environment that its `main` checks, a pipe
+kept across the exec and one closed by it, and `posix_spawn` of the same.
 
 ## Loading a library
 
@@ -781,6 +1054,24 @@ the first sized free executed it: "access violation executing at pc ... in
 libreactnative.so sdallocx", in ARM state, the variable's address being even
 (0.1.0.758, a Surface 2). The guest libraries `libt_weak*.so` (`t_weak.c`,
 `test_weak_imports`) are that case, the global group and a sibling's export.
+
+A library that needs one of the app's that the app has nowhere -- no APK of any
+scope, no folder, no runtime library of the name -- is not handed out by `dlopen`,
+`android_dlopen_ext` or `System.load` ("dlopen failed: library ... not found: needed
+by ..."), as Android's linker loads no such library (`mg_ld_absent_needed`); one
+whose dependency failed for a reason of Megler's own (a scope that does not see the
+APK, a mapping that failed) still loads, with what it needs unbound. React Native's
+loader tries `libjscexecutor.so` and falls back to Hermes when it does not load; an
+APK of Hermes alone has no `libjsc.so`, and Discord 233 ran the JavaScriptCore
+executor with its 51 imports bound to 0 (report #260). The flag
+`ld-absent-needed-loads` loads such a library as before.
+
+A path into an archive, `<zip>!/<entry>`, names that entry, as Android's linker
+maps a stored entry from the archive: one that is no library of the APKs'
+`lib/<abi>/` is written out once to `<data>/code_cache/megler-zip-libs/<CRC-32>/`
+and loaded from there under the path given; a deflated entry is refused, as bionic
+refuses it (`mg_dl_zip_entry_library`). LSPatch's loader loads its
+`assets/lspatch/so/<abi>/liblspatch.so` so (report #297).
 
 One reservation holds `[island] image [island]`. Segments are committed read-write,
 filled, relocated (REL, Android's packed APS2, RELR) and patched, and then each gets
@@ -864,7 +1155,18 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   only where nothing is reserved, and part of a reservation cannot be given back. So
   such a library's addresses are found as one range, given back, and reserved again at
   once in parts -- the island below, the span, the rest -- again elsewhere should
-  another thread take some of it meanwhile. Views of a section that run code may be
+  another thread take some of it meanwhile. The first copy's span is given back once
+  more, for a moment, when its reservation is swapped for the text's views; should
+  another thread's mapping land there then (the app's go to the highest free stretch
+  on a 32-bit host, and a library just mapped at the top is that stretch), the
+  library is mapped again from the start at other addresses, up to four times, and the
+  log says "mapped again at other addresses". That load failed before, and a library
+  that needed it was linked without it: Discord 359.20 on a Lumia 950 XL (0.1.0.957)
+  lost `libreact_codegen_RNCSlider.so` so, and Fabric read `libappmodules.so`'s import
+  of `RNCSliderProps`'s VTT, bound to 0, at address 8. `test_text_span_taken` takes
+  the span in that moment (`mg_ld_text_test_take_spans`); on a device the flags
+  `ld-span-taken` and `ld-span-taken-<library's file name>` do it to that library
+  once. Views of a section that run code may be
   refused in an app container: probed once (`mg_section_code_views`), and where they
   are, every copy stays private, as before. A library placed in the app's own
   reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
@@ -1588,8 +1890,12 @@ a pbuffer surface, a window surface (a pbuffer the size of its view, bound to th
 view), make current, swap, destroy. Every context and every surface is one
 configuration, 8 bits a channel, 24 bits of depth and 8 of stencil; the Java side
 offers the app several configurations (8888, 888, 565, each with and without
-depth and stencil) so that a chooser looking for an exact match finds one, and
-all of them are that one underneath. A version-1 context (`GL10`, the default of
+depth and stencil, and each of these with four samples a pixel too) so that a
+chooser looking for an exact match finds one, and one looking for samples, which
+every phone's graphics processor has -- Telegram's first page asks for two at
+least, and drew nothing while there were none. All of them are that one
+underneath, of one sample, as a window of native code's that asks for more is
+(`surface_configs`). A version-1 context (`GL10`, the default of
 `GLSurfaceView`) is ANGLE's OpenGL ES 1: its front end makes version 1 itself,
 drawing the fixed-function pipeline with OpenGL ES 3 shaders of its own, but
 only for a context made with a configuration -- one made without, as every
@@ -1837,9 +2143,11 @@ layer's (`ndk/mg_egl.c`), which stands for the window's pbuffer now; a swap
 that finds the size changed makes a new pbuffer, current in the old one's
 place, and EGL's calls that take a surface are given whichever it stands for.
 A `SurfaceTexture`'s `Surface` (a `TextureView`'s) has a window of the texture
-the same way; its EGL surface is a pbuffer on no layer, whose frame is read
-back at each swap and handed to the texture in memory, as Java's EGL on a
-`TextureView` does.
+the same way; its EGL surface is a pbuffer on no layer, whose frame the shell
+keeps on the graphics processor for the view to draw (`texture_frame`), native
+code's and Java's EGL's alike. Only for a texture the app samples itself, or
+where the shell keeps none, is it read back at each swap and handed to the
+texture in memory (docs/JAVA.md, "A `SurfaceTexture`'s `Surface`").
 
 ## Sound
 
@@ -1851,6 +2159,13 @@ callback (where apps queue the next buffer, as from Android's audio thread), and
 hands the result to the shell's output, which paces it. With no output the queues
 are still consumed in real time, so an app that paces itself by its audio callbacks
 keeps running.
+
+A player whose queue has run out is told so once (`SL_PLAYEVENT_HEADATEND`), as
+Android tells it. SoLoud (Mindustry) gives its next buffer for that event, from a
+thread of its own: where the last end was followed within 20 ms, the mixer waits up
+to 4 ms for what follows this one, and plays it in the same ten milliseconds; before,
+the rest of them was silence after every buffer. For all the players together it
+waits no more than 4 ms in a chunk's time.
 
 *Proven:* a guest playing three buffers at 22050 Hz mono through the callback chain
 arrives as the right number of frames at the right level on both channels.
@@ -2491,6 +2806,13 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   (a link for each descriptor open now); `status` and `stat` say the
   process's real number of threads. AppGuard (Ark ReCode's protection) lists
   both (`t_proc_tasks`);
+- the folders all of these lie in -- `/proc`, `/proc/self`, `/proc/sys`,
+  `/sys/devices/system/cpu` and each processor's -- by `stat`, `access` and
+  `open` as well as by `opendir` (`synthetic_dir`, `t_proc_folders`). C#'s
+  `FileStream`, Mono's and IL2CPP's, asks for a file's folder before it opens
+  the file: while `stat` said there was none, no .NET code could read
+  `/proc/self/status` or `/proc/meminfo` (Subway Surfers looked for its memory
+  there). `/proc/self` is a link to the process's number, as on Linux;
 - `/proc/self/smaps`, the same regions, each followed by Linux's fields with
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
