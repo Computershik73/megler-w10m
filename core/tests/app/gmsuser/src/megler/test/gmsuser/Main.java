@@ -38,8 +38,8 @@ import java.util.concurrent.TimeUnit;
  *              this app of the ones they change
  *   passkey    a passkey asked of the credential manager, which asks their provider: given on their screen; none, in their
  *              words; and a request cancelled, which their provider hears
- *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
- *              theirs given back, made by their package
+ *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), an IntentSender
+ *              of it too, and a PendingIntent of theirs given back, made by their package
  *   letgo      a service of theirs let go of while it is being bound: not told of here, and destroyed there; and ten bound and
  *              let go of in turn, whose connections nothing here keeps
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -62,9 +62,9 @@ import java.util.concurrent.TimeUnit;
 public class Main extends Activity {
     private static final String TAG = "GmsUser", GMS = "com.google.android.gms";
     private static final long TOKEN = new java.util.Random().nextLong();
-    private final CountDownLatch pendingHeard = new CountDownLatch(1), started = new CountDownLatch(1);
+    private final CountDownLatch pendingHeard = new CountDownLatch(2), started = new CountDownLatch(1);
     private volatile CountDownLatch pong = new CountDownLatch(1);
-    private volatile int pendingCode = -1, pongN = -1;
+    private volatile int pendingCode, pongN = -1;
     private final java.util.List<Integer> pongs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private final CountDownLatch allPongs = new CountDownLatch(20);
     private volatile long startedToken;
@@ -77,7 +77,11 @@ public class Main extends Activity {
         registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 Log.i(TAG, "heard " + i.getAction());
-                if ("megler.test.gmsuser.PENDING".equals(i.getAction())) { pendingCode = "the stand-in".equals(i.getStringExtra("from")) ? 7 : 0; pendingHeard.countDown(); }
+                if ("megler.test.gmsuser.PENDING".equals(i.getAction())) {
+                    String from = i.getStringExtra("from");
+                    pendingCode += "the stand-in".equals(from) ? 1 : (getPackageName() + "'s sender").equals(from) ? 10 : 100;
+                    pendingHeard.countDown();
+                }
                 else if ("megler.test.gmsstand.STARTED".equals(i.getAction())) { startedToken = i.getLongExtra("token", 0); started.countDown(); }
                 else if ("megler.test.gmsstand.GONE".equals(i.getAction())) gone.countDown();
                 else if ("megler.test.gmsstand.PONG".equals(i.getAction())) {
@@ -505,11 +509,12 @@ public class Main extends Activity {
             PendingIntent mine = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsuser.PENDING").setPackage(getPackageName()), 0);
             d = Parcel.obtain(); r = Parcel.obtain();
             d.writeParcelable(mine, 0);
+            d.writeParcelable(mine.getIntentSender(), 0);
             b.transact(2, d, r, 0);
             String sawCreator = r.readString();
             PendingIntent theirs = r.readParcelable(PendingIntent.class.getClassLoader());
             d.recycle(); r.recycle();
-            if (!pendingHeard.await(20, TimeUnit.SECONDS) || pendingCode != 7) { fail("pending: this app's PendingIntent not heard (" + pendingCode + ")"); return; }
+            if (!pendingHeard.await(20, TimeUnit.SECONDS) || pendingCode != 11) { fail("pending: this app's PendingIntent and IntentSender not heard (" + pendingCode + ")"); return; }
             if (!getPackageName().equals(sawCreator) || theirs == null || !GMS.equals(theirs.getCreatorPackage())) {
                 fail("pending: they saw " + sawCreator + ", theirs " + (theirs == null ? null : theirs.getCreatorPackage())); return;
             }

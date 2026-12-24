@@ -11,7 +11,8 @@ import android.util.Log;
 /**
  * The stand-in's bound API, its transactions by hand:
  *   1  the caller as this process sees it: its uid (Binder.getCallingUid), and this process's package and a number it chose
- *   2  a PendingIntent of the client's sent from here (the client hears its broadcast), and one of this process's given back
+ *   2  a PendingIntent of the client's and an IntentSender of it sent from here (the client hears both broadcasts), and a
+ *      PendingIntent of this process's given back
  *   3  all this process is told of its caller (Who), who is called back meanwhile
  *   4  a PendingIntent of a screen of its own (SignIn), with objects of its own classes in the intent
  *   5  how many requests for a passkey were cancelled before it answered (Keys)
@@ -66,6 +67,10 @@ public class Api extends Service {
                 try {
                     if (theirs != null) theirs.send(Api.this, 7, new Intent().putExtra("from", "the stand-in"));
                 } catch (PendingIntent.CanceledException e) { Log.e(TAG, "the client's PendingIntent was canceled", e); }
+                android.content.IntentSender sender = data.readParcelable(android.content.IntentSender.class.getClassLoader());
+                try {
+                    if (sender != null) sender.sendIntent(Api.this, 7, new Intent().putExtra("from", sender.getCreatorPackage() + "'s sender"), null, null);
+                } catch (android.content.IntentSender.SendIntentException e) { Log.e(TAG, "the client's IntentSender was canceled", e); }
                 PendingIntent mine = PendingIntent.getBroadcast(Api.this, 0, new Intent("megler.test.gmsstand.PING").setPackage(getPackageName()), 0);
                 reply.writeString(theirs == null ? null : theirs.getCreatorPackage());
                 reply.writeParcelable(mine, 0);
