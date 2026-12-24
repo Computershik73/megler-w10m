@@ -3565,14 +3565,30 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
  * A channel's file between two processes (mg_host.h): Linux's locks of an open file description alone, which each open of
  * the file holds as its own and lets go when it is closed or its process ends; a wait is F_OFD_SETLKW (an interruption by a
  * signal waits again), a wait by time F_OFD_SETLK tried every millisecond. Where the kernel has none, no channel: the
- * per-process kind lets go of every lock of the process on the file when any of its descriptors is closed.
+ * per-process kind lets go of every lock of the process on the file when any of its descriptors is closed. A wait is ended
+ * from outside (mg_xfile_cancel) by a signal of its own, whose handler does nothing: the one signal here that breaks into a
+ * call for good (no SA_RESTART).
  */
+#define XFILE_SIGNAL (SIGRTMIN + 9)
 #ifndef F_OFD_SETLKW
 #define F_OFD_SETLKW 38
 #endif
 struct mg_xfile {
     int fd;
+    volatile i32 cancelled;
+    volatile i32 waiting;       /* `waiter` waits on a byte, or is about to */
+    mg_thread *waiter;
 };
+static void on_xfile_signal(int sig) { (void)sig; }
+static void xfile_setup(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_xfile_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(XFILE_SIGNAL, &sa, NULL);
+}
+static pthread_once_t g_xfile_once = PTHREAD_ONCE_INIT;
 
 static int xfile_lock(int fd, int cmd, short type, u64 at)
 {
@@ -3616,7 +3632,9 @@ mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
         close(fd);
         return NULL;
     }
+    pthread_once(&g_xfile_once, xfile_setup);
     f = (mg_xfile *)mg_alloc(sizeof(*f));
+    memset(f, 0, sizeof(*f));
     f->fd = fd;
     if (err) *err = MG_E_OK;
     return f;
@@ -3634,10 +3652,12 @@ bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
 {
     u64 until;
     if (timeout_ms == MG_XFILE_FOREVER) {
-        for (;;) {
-            if (xfile_lock(f->fd, F_OFD_SETLKW, F_WRLCK, at) == 0) return true;
-            if (errno != EINTR) return false;
-        }
+        bool took = false;
+        f->waiter = mg_thread_current();
+        mg_atomic_xchg(&f->waiting, 1);
+        while (!f->cancelled && !(took = xfile_lock(f->fd, F_OFD_SETLKW, F_WRLCK, at) == 0) && errno == EINTR) { }
+        mg_atomic_xchg(&f->waiting, 0);
+        return took;
     }
     until = mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull;
     for (;;) {
@@ -3649,6 +3669,16 @@ bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
 }
 
 void mg_xfile_give(mg_xfile *f, u64 at) { xfile_lock(f->fd, F_OFD_SETLK, F_UNLCK, at); }
+
+void mg_xfile_cancel(mg_xfile *f)
+{
+    mg_atomic_xchg(&f->cancelled, 1);
+    /* (A signal that comes just before the wait is lost on it: sent again until none waits.) */
+    while (f->waiting) {
+        thread_signal(f->waiter, XFILE_SIGNAL);
+        mg_sleep_ns(1000000ull);
+    }
+}
 
 void *mg_xfile_map(mg_xfile *f, size_t size)
 {

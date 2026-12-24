@@ -17568,6 +17568,33 @@ static void test_ipc(const char *scratch)
 #endif
         if (c2) mg_ipc_close(c2);
     }
+    /* A client's end while the other side holds its bytes and does nothing, as a process does that Windows has suspended: the
+       client's own waits, a call's answer and its watch, end at once. */
+    {
+        mg_ipc *c4 = mg_ipc_create(path2, 10100, 3, &err), *still = c4 ? mg_ipc_attach(path2, 10050, 2, &err) : NULL;
+        ipc_caller_t k;
+        mg_thread *call, *watch;
+        u64 t0;
+        CHECK(c4 != NULL && still != NULL);
+        if (still) {
+            memset(&k, 0, sizeof(k));
+            k.c = c4;
+            k.calls = 1;
+            call = mg_thread_start(ipc_calls, &k, 0, "ipc-call");
+            watch = mg_thread_start(ipc_watching, c4, 0, "ipc-watch");
+            mg_sleep_ns(100000000ull);
+            CHECK(!mg_ipc_dead(c4));
+            t0 = mg_time_monotonic_ns();
+            mg_ipc_close(c4);
+            mg_thread_join(call);
+            mg_thread_join(watch);
+            CHECK_INT(k.failed, 1);
+            say("  a client's end, the other side holding still: its own waits ended in %.1f ms", (double)(mg_time_monotonic_ns() - t0) / 1e6);
+            mg_ipc_close(still);
+        } else if (c4) {
+            mg_ipc_close(c4);
+        }
+    }
     /* A client's file is swept up once nobody has it, and not before. */
     {
         mg_stat st;

@@ -2057,6 +2057,7 @@ mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
 void mg_xfile_close(mg_xfile *f) { (void)f; }
 bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
 void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
+void mg_xfile_cancel(mg_xfile *f) { (void)f; }
 void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
 void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
 

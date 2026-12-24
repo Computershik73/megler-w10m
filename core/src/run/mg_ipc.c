@@ -413,14 +413,16 @@ void mg_ipc_close(mg_ipc *c)
     mg_lock_release(&c->lock);
     /*
      * This side's bytes let go: its alive byte (the other side's watch learns of the end) and both of its direction in each
-     * slot (a wait of the other side's on one ends, and finds nothing new). Its own waits end as the other side does the
-     * same, or ends; the last of them takes the handles and the view away (unhold).
+     * slot (a wait of the other side's on one ends, and finds nothing new). Its own waits end here and now, whatever the other
+     * side does, which may be suspended; the last of them takes the handles and the view away (unhold).
      */
     if (c->alive) mg_xfile_give(c->alive, c->server ? ALIVE_SERVER : ALIVE_CLIENT);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         if (c->s[s].x) {
             mg_xfile_give(c->s[s].x, SIGNAL(s, d, 0));
             mg_xfile_give(c->s[s].x, SIGNAL(s, d, 1));
+            mg_xfile_cancel(c->s[s].x);
         }
+    if (c->watch) mg_xfile_cancel(c->watch);
     unhold(c);
 }
