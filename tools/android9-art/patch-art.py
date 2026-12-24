@@ -4050,6 +4050,68 @@ patch('compiler/driver/compiler_driver.cc', [
   }
 ''', 'replace'),
 ])
+# One word for the verifier's nothing: 12 bytes made and thrown away for each of an app's methods, of 503,000 of Spotify's 506,000.
+patch('compiler/dex/verified_method.h', [
+    ('onefornothing', '''  const SafeCastSet* GetSafeCastSet() const {
+''', '''  // MEGLER: onefornothing -- what there is to say of nearly every method, which is nothing: one for all of them, for good.
+  static const VerifiedMethod* MeglerNothing();
+  struct MeglerDelete {
+    void operator()(const VerifiedMethod* method) const {
+      if (method != MeglerNothing()) {
+        delete method;
+      }
+    }
+  };
+
+''', 'before'),
+])
+patch('compiler/dex/verified_method.cc', [
+    ('nothingmade', '''const VerifiedMethod* VerifiedMethod::Create(verifier::MethodVerifier* method_verifier) {
+  DCHECK(Runtime::Current()->IsAotCompiler());
+''', '''const VerifiedMethod* VerifiedMethod::MeglerNothing() {  // MEGLER: nothingmade
+  static const VerifiedMethod* const nothing =
+      new VerifiedMethod(/* encountered_error_types */ 0u, /* has_runtime_throw */ false);
+  return nothing;
+}
+
+const VerifiedMethod* VerifiedMethod::Create(verifier::MethodVerifier* method_verifier) {
+  DCHECK(Runtime::Current()->IsAotCompiler());
+  if (method_verifier->GetEncounteredFailureTypes() == 0u && !method_verifier->HasInstructionThatWillThrow() &&
+      !method_verifier->HasCheckCasts()) {
+    return MeglerNothing();
+  }
+''', 'replace'),
+])
+patch('compiler/dex/verification_results.cc', [
+    ('nothingleft', '''  STLDeleteValues(&verified_methods_);
+  atomic_verified_methods_.Visit([](const DexFileReference& ref ATTRIBUTE_UNUSED,
+                                    const VerifiedMethod* method) {
+    delete method;
+  });
+''', '''  for (const auto& entry : verified_methods_) {  // MEGLER: nothingleft
+    VerifiedMethod::MeglerDelete()(entry.second);
+  }
+  verified_methods_.clear();
+  atomic_verified_methods_.Visit([](const DexFileReference& ref ATTRIBUTE_UNUSED,
+                                    const VerifiedMethod* method) {
+    VerifiedMethod::MeglerDelete()(method);
+  });
+''', 'replace'),
+    ('nothingkept', '''  std::unique_ptr<const VerifiedMethod> verified_method(VerifiedMethod::Create(method_verifier));
+''', '''  std::unique_ptr<const VerifiedMethod, VerifiedMethod::MeglerDelete> verified_method(  // MEGLER: nothingkept
+      VerifiedMethod::Create(method_verifier));
+''', 'replace'),
+    ('nothingtwice', '''      CHECK_NE(verified_method.get(), existing);
+''', '''      CHECK(verified_method.get() != existing || existing == VerifiedMethod::MeglerNothing());  // MEGLER: nothingtwice
+''', 'replace'),
+    ('nothingcreated', '''  std::unique_ptr<VerifiedMethod> verified_method = std::make_unique<VerifiedMethod>(
+      /* encountered_error_types */ 0, /* has_runtime_throw */ false);
+''', '''  if (megler_count == 0u) {  // MEGLER: nothingcreated
+    atomic_verified_methods_.Insert(ref, /*expected*/ nullptr, VerifiedMethod::MeglerNothing());
+    return;
+  }
+''', 'before'),
+])
 # What dex2oat writes went to the disk at every step: after each DEX file it took out of the APK, after each part of the OAT
 # file and of the vdex -- three dozen times for Spotify, waited for each time. The files are flushed once, as they are closed;
 # until then Windows writes behind.

@@ -790,6 +790,9 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   makes some of the profile stale, and all of ART is compiled again with a new one). It is optimized as it is linked too, as
   Android has these libraries (`lto: { thin: true }`; `MEGLER_ART_LTO=0` leaves it out): 11 to 13% less. `-O3` for `-O2` made
   them larger and an app's compile 1% longer.
+* *The end of a compile.* The HP needed 4.1 s after Spotify's compile was done (Subway Surfers 3.1, Telegram 1.9): the
+  compiler let go of half a million methods one by one, and of the swap file they were in. All goes at once now; and the files
+  are written out to the phone's storage once, not at each of some forty flushes.
 * *Megler's side.* Pages of a copy-on-write view given in growing runs, `strlen` and `strcmp` by sixteen bytes, the memory
   watch's census only as the figure grows, the sampler five times a second. A thread for each core, eight at most, on a phone
   of 2.5 GB or more.
