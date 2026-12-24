@@ -4727,6 +4727,7 @@ patch('compiler/driver/compiler_driver.h', [
     ('forwardbefore', '''class ArtField;
 class BitVector;
 ''', '''class MeglerVerifiedBefore;  // MEGLER: forwardbefore
+class MeglerVerifierNotes;
 ''', 'before'),
     ('depsnamed', '''namespace verifier {
 class MethodVerifier;
@@ -4738,10 +4739,13 @@ class VerifierDepsTest;
 ''', 'replace'),
     ('takesbefore', '''  // Set dex files associated with the oat file being compiled.
   void SetDexFilesForOatFile(const std::vector<const DexFile*>& dex_files);
-''', '''  // MEGLER: takesbefore -- the notes an earlier compile's verifier made of the DEX files of the oat file; `ahead`, the DEX
-  // files between the boot class path and them.
+''', '''  // MEGLER: takesbefore -- the notes an earlier compile's verifier made of the DEX files of the oat file, and what more there
+  // is to know where they are quickened, or null; `ahead`, the DEX files between the boot class path and them.
   void MeglerSetVerifiedBefore(std::unique_ptr<verifier::VerifierDeps> deps,
+                               std::unique_ptr<MeglerVerifierNotes> notes,
                                const std::vector<const DexFile*>& ahead);
+  // Once all is compiled: what the next compile is to know of the verifier's (megler/verifier_notes.h).
+  void MeglerNoteVerified(jobject class_loader, MeglerVerifierNotes* notes);
   bool MeglerVerifiedByEarlier(mirror::Class* klass, VerificationResults* results)
       REQUIRES_SHARED(Locks::mutator_lock_);
 
@@ -4764,9 +4768,26 @@ patch('compiler/driver/compiler_driver.cc', [
     ('beforehere', '''void CompilerDriver::Verify(jobject jclass_loader,
 ''', '''// MEGLER: beforehere
 void CompilerDriver::MeglerSetVerifiedBefore(std::unique_ptr<verifier::VerifierDeps> deps,
+                                             std::unique_ptr<MeglerVerifierNotes> notes,
                                              const std::vector<const DexFile*>& ahead) {
   megler_verified_before_.reset(new MeglerVerifiedBefore(
-      dex_files_for_oat_file_, ahead, std::move(deps), GetCompilerOptions().IsAotCompilationEnabled()));
+      dex_files_for_oat_file_, ahead, std::move(deps), std::move(notes), GetCompilerOptions().IsAotCompilationEnabled()));
+}
+
+void CompilerDriver::MeglerNoteVerified(jobject jclass_loader, MeglerVerifierNotes* notes) {
+  notes->files.resize(dex_files_for_oat_file_.size());
+  InitializeThreadPools();
+  ParallelCompilationManager all(Runtime::Current()->GetClassLinker(), jclass_loader, this, /* dex_file */ nullptr,
+                                 dex_files_for_oat_file_, parallel_thread_pool_.get());
+  all.ForAllLambda(0u, notes->files.size(), [this, jclass_loader, notes](size_t index) {
+    ScopedObjectAccess soa(Thread::Current());
+    if (index == 0u) {
+      notes->unnamed = MeglerVerifierNotes::Unnamed();
+    }
+    notes->Note(index, dex_files_for_oat_file_, soa.Decode<mirror::ClassLoader>(jclass_loader), verification_results_,
+                soa.Self());
+  }, parallel_thread_count_);
+  FreeThreadPools();
 }
 
 bool CompilerDriver::MeglerVerifiedByEarlier(mirror::Class* klass, VerificationResults* results) {
@@ -4821,17 +4842,21 @@ patch('dex2oat/dex2oat.cc', [
     ('beforenamed', '''class Dex2Oat FINAL {
 ''', '''// MEGLER: beforenamed -- the vdex an earlier compile of the same APK left (--megler-verified-before=).
 static std::string g_megler_verified_before;
+// Where this one is to leave what the next can take instead of its vdex, if that has the DEX files too (--megler-verified=).
+static std::string g_megler_verified;
 
 ''', 'before'),
     ('beforeargument', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
 ''', '''static dex2oat::ReturnCode Dex2oat(int argc, char** argv) {
   g_megler_verified_before.clear();  // MEGLER: beforeargument -- one run may follow another in a process.
+  g_megler_verified.clear();
   argc = std::remove_if(argv, argv + argc, [](const char* argument) {
-    static constexpr char kBefore[] = "--megler-verified-before=";
-    if (strncmp(argument, kBefore, sizeof(kBefore) - 1u) != 0) {
+    static constexpr char kBefore[] = "--megler-verified-before=", kNow[] = "--megler-verified=";
+    const bool before = strncmp(argument, kBefore, sizeof(kBefore) - 1u) == 0;
+    if (!before && strncmp(argument, kNow, sizeof(kNow) - 1u) != 0) {
       return false;
     }
-    g_megler_verified_before = argument + sizeof(kBefore) - 1u;
+    (before ? g_megler_verified_before : g_megler_verified) = strchr(argument, '=') + 1;
     return true;
   }) - argv;
 
@@ -4846,9 +4871,7 @@ static std::string g_megler_verified_before;
   jobject CompileDexFiles(const std::vector<const DexFile*>& dex_files) {
 ''', '''  // MEGLER: beforereader
   void MeglerReadBefore() {
-    // Only for DEX files that are not quickened (megler/verified_before.h).
-    if (g_megler_verified_before.empty() || IsBootImage() ||
-        (compiler_options_->IsQuickeningCompilationEnabled() && !driver_->MeglerDexStays())) {
+    if (g_megler_verified_before.empty() || IsBootImage()) {
       return;
     }
     std::string error_msg;
@@ -4869,13 +4892,63 @@ static std::string g_megler_verified_before;
       LOG(WARNING) << "The earlier verification is of other DEX files: " << g_megler_verified_before;
       return;
     }
+    std::unique_ptr<MeglerVerifierNotes> notes;
+    if (compiler_options_->IsQuickeningCompilationEnabled() && !driver_->MeglerDexStays()) {
+      notes = MeglerVerifierNotes::Read(*before, dex_files_);
+      if (notes == nullptr) {  // (Which casts to take out as the DEX files are quickened: megler/verifier_notes.h.)
+        LOG(WARNING) << "The earlier verification says nothing of casts: " << g_megler_verified_before;
+        return;
+      }
+    }
     callbacks_->MeglerSetDriver(driver_.get());
     driver_->MeglerSetVerifiedBefore(
         std::make_unique<verifier::VerifierDeps>(dex_files_, before->GetVerifierDepsData()),
+        std::move(notes),
         class_loader_context_->FlattenOpenedDexFiles());
   }
 
+  void MeglerKeepVerified(jobject class_loader) {
+    // (Nothing is quickened by the filter verify: the vdex says it all then too.)
+    if (g_megler_verified.empty() || IsImage() || class_loader == nullptr || driver_->MeglerDexStays() ||
+        !compiler_options_->IsQuickeningCompilationEnabled()) {
+      return;
+    }
+    TimingLogger::ScopedTiming t("Keep Verification", timings_);
+    MeglerVerifierNotes notes;
+    driver_->MeglerNoteVerified(class_loader, &notes);
+    notes.Write(g_megler_verified, dex_files_, *callbacks_->GetVerifierDeps());
+  }
+
 ''', 'before'),
+])
+# (Of an app whose APK holds its DEX files compressed the vdex has them too, quickened, by a word of the verifier's more:
+# include/megler/verifier_notes.h, --megler-verified=.)
+patch('compiler/dex/verified_method.h', [
+    ('castsgiven', '''  // Returns true if the cast can statically be verified to be redundant
+''', '''  // MEGLER: castsgiven -- as GenerateSafeCastSet found them at an earlier compile.
+  void MeglerSetSafeCasts(const uint32_t* pcs, size_t count) {
+    if (count != 0u) {
+      safe_cast_set_.reset(new SafeCastSet(pcs, pcs + count));
+    }
+  }
+
+''', 'before'),
+])
+patch('compiler/dex/verification_results.h', [
+    ('castsasked', '''  void CreateVerifiedMethodFor(MethodReference ref)
+''', '''  // MEGLER: castsasked -- `megler_casts`: the places of the method's casts that cannot fail.
+  void CreateVerifiedMethodFor(MethodReference ref, const uint32_t* megler_casts = nullptr, size_t megler_count = 0u)
+''', 'replace'),
+])
+patch('compiler/dex/verification_results.cc', [
+    ('castsread', '''void VerificationResults::CreateVerifiedMethodFor(MethodReference ref) {
+''', '''void VerificationResults::CreateVerifiedMethodFor(MethodReference ref,
+                                                  const uint32_t* megler_casts,
+                                                  size_t megler_count) {  // MEGLER: castsread
+''', 'replace'),
+    ('castsset', '''      /* encountered_error_types */ 0, /* has_runtime_throw */ false);
+''', '''  verified_method->MeglerSetSafeCasts(megler_casts, megler_count);  // MEGLER: castsset
+''', 'after'),
 ])
 
 
@@ -5335,6 +5408,9 @@ patch('dex2oat/dex2oat.cc', [
 ''', '''#include "megler/compiled_before.h"  // MEGLER: includescompiled
 #include "megler_verifier_rules.h"
 ''', 'after'),
+    ('includesnotes', '''#include "megler/compiled_before.h"  // MEGLER: includescompiled
+''', '''#include "megler/verifier_notes.h"  // MEGLER: includesnotes
+''', 'after'),
     ('compilednamed', '''// MEGLER: togetherflag -- the DEX files gone over at once whatever the filter (--megler-dex-files-together).
 ''', '''// MEGLER: compilednamed -- an earlier compile's code to take, and the notes of this one to keep (megler/compiled_before.h).
 static MeglerCompiledBefore::Asked g_megler_compiled;
@@ -5452,6 +5528,10 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
 ''', '''  if (!dex2oat.MeglerKeepCompiled(class_loader.get())) {  // MEGLER: compiledkept
     return dex2oat::ReturnCode::kOther;
   }
+
+''', 'before'),
+    ('verifiedkept', '''  if (!dex2oat.MeglerKeepCompiled(class_loader.get())) {  // MEGLER: compiledkept
+''', '''  dex2oat.MeglerKeepVerified(class_loader.get());  // MEGLER: verifiedkept
 
 ''', 'before'),
 ])

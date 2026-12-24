@@ -2262,7 +2262,8 @@ static void dex2oat_begins(mg_lib *lib, u64 work)
  * them by; each NULL where there is none.
  */
 typedef struct aot_files {
-    char *verified;                          /* what the last compile's verifier found, in its vdex */
+    char *verified;                          /* what the last compile's verifier found, in its vdex or beside it */
+    char *checks;                            /* where this one's goes, if its vdex has the APK's DEX files too */
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
     bool more;                               /* another of the app's splits follows, with this one's context and this one */
@@ -2270,7 +2271,7 @@ typedef struct aot_files {
 
 static void aot_files_free(aot_files *f)
 {
-    free(f->verified); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes);
+    free(f->verified); free(f->checks); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes);
     memset(f, 0, sizeof(*f));
 }
 
@@ -2297,6 +2298,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *threads_arg = mg_sprintf("-j%u", (unsigned)plan->threads), *xms_arg = mg_sprintf("-Xms%um", (unsigned)plan->heap_start_mb);
     char *xmx_arg = mg_sprintf("-Xmx%um", (unsigned)plan->heap_max_mb), *swap_arg = swap_fd >= 0 ? mg_sprintf("--swap-fd=%d", swap_fd) : NULL;
     char *verified_arg = files->verified ? mg_sprintf("--megler-verified-before=%s", files->verified) : NULL;
+    char *checks_arg = files->checks ? mg_sprintf("--megler-verified=%s", files->checks) : NULL;
     char *code_arg = files->code ? mg_sprintf("--megler-compiled-before=%s", files->code) : NULL;
     char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
     char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
@@ -2353,6 +2355,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = xmx_arg;
     if (dir_arg) argv[argc++] = dir_arg;
     if (verified_arg) argv[argc++] = verified_arg;
+    if (checks_arg) argv[argc++] = checks_arg;
     if (code_arg) {
         argv[argc++] = code_arg;
         argv[argc++] = code_notes_arg;
@@ -2369,7 +2372,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     rc = MG_GFN(i32 (*)(i32, char **), entry)(argc, argv);
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
-    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg);
+    free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
     free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg);
     return rc;
 }
@@ -2387,21 +2390,40 @@ static char *beside_oat(const char *oat, const char *what)
     return mg_sprintf("%.*s.%s", (int)(strrchr(oat, '.') - oat), oat, what);
 }
 
+/* What the verifier found of an APK's classes, beside its code at `host_oat`: the vdex, or, where the APK's DEX files are in
+   that, the file dex2oat left for it ("....checks"; mg_aot.h). */
+static char *verified_file(const char *host_oat)
+{
+    char *checks = beside_oat(host_oat, "checks");
+    mg_stat st;
+    if (mg_path_stat(checks, &st, NULL)) return checks;
+    free(checks);
+    return beside_oat(host_oat, "vdex");
+}
+
+static void checks_gone(const char *host_oat)
+{
+    char *checks = beside_oat(host_oat, "checks");
+    mg_path_remove(checks, NULL);
+    free(checks);
+}
+
 /*
- * What the verifier found of an APK's classes, put aside for the compile that is to write the code at `host_oat` anew
- * ("....verified"; mg_aot.h): from the vdex beside that code, or with `left` from the one put aside before for a compile
- * that was left. Its sum is to be `sum` (0: nothing is taken). What else may lie there goes. True where there is one.
+ * That file put aside for the compile that is to write the code at `host_oat` anew ("....verified"), or with `left` the one
+ * put aside before for a compile that was left. Its sum is to be `sum` (0: nothing is taken). What else may lie there goes.
+ * True where there is one.
  */
 static bool verified_aside(const char *host_oat, bool left, u64 sum)
 {
-    char *vdex = beside_oat(host_oat, "vdex"), *aside = beside_oat(host_oat, "verified");
-    bool have = sum && mg_aot_vdex_sum(left ? aside : vdex) == sum;
+    char *now = verified_file(host_oat), *aside = beside_oat(host_oat, "verified");
+    bool have = sum && mg_aot_vdex_sum(left ? aside : now) == sum;
     if (have && !left) {
         mg_path_remove(aside, NULL);
-        have = mg_path_rename(vdex, aside, NULL);
+        have = mg_path_rename(now, aside, NULL);
     }
     if (!have) mg_path_remove(aside, NULL);
-    free(vdex);
+    checks_gone(host_oat);
+    free(now);
     free(aside);
     return have;
 }
@@ -2481,10 +2503,11 @@ static char *split_oat_path(const char *pkg, int k)
     return mg_sprintf("/data/dalvik-cache/arm/data@app@%s-1@split_%s.apk@classes.dex", pkg, P.split_names[k]);
 }
 
-/* The sum of what the verifier found of split `k`'s classes, in the file with the end `what` beside its code. */
-static u64 split_sum(const char *pkg, int k, const char *what)
+/* The sum of what the verifier found of split `k`'s classes, beside its code or with `aside` put aside. */
+static u64 split_sum(const char *pkg, int k, bool aside)
 {
-    char *oat = split_oat_path(pkg, k), *host = mg_fs_host_path(oat), *path = host ? beside_oat(host, what) : NULL;
+    char *oat = split_oat_path(pkg, k), *host = mg_fs_host_path(oat);
+    char *path = !host ? NULL : aside ? beside_oat(host, "verified") : verified_file(host);
     const u64 sum = mg_aot_vdex_sum(path);
     free(path);
     free(host);
@@ -2493,12 +2516,12 @@ static u64 split_sum(const char *pkg, int k, const char *what)
 }
 
 /* And of all of them as one; 0: the app has no splits. */
-static u64 splits_sum(const char *pkg, const char *what)
+static u64 splits_sum(const char *pkg, bool aside)
 {
     u64 h = 0xcbf29ce484222325ull;
     int k;
     for (k = 0; k < P.nsplits; k++) {
-        const u64 one = split_sum(pkg, k, what);
+        const u64 one = split_sum(pkg, k, aside);
         h = fnv64(h, &one, sizeof(one));
     }
     return P.nsplits ? h : 0;
@@ -2535,6 +2558,7 @@ static void remove_split_oats(const char *pkg)
             mg_path_remove(host, NULL);
             mg_path_remove(vdex, NULL);
             mg_path_remove(notes, NULL);
+            checks_gone(host);
             verified_done(host);
             code_done(host);
             free(notes);
@@ -2601,6 +2625,7 @@ static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, 
     if (ok) {
         mg_path_remove(stamp_path, NULL);
         remove_swap(host_oat);
+        checks_gone(host_oat);
         verified_done(host_oat);
         code_done(host_oat);
         remove_split_oats(pkg);
@@ -2917,6 +2942,7 @@ stamped:
             remove_swap(host_oat);
             /* (And what the compiles that were cut off had put aside of the one before them; its splits' code, which is of
                that one's framework.) */
+            checks_gone(host_oat);
             verified_done(host_oat);
             code_done(host_oat);
             remove_split_oats(pkg);
@@ -3005,10 +3031,11 @@ stamped:
         }
         if (verified_aside(host_oat, left, base)) files.verified = beside_oat(oat, "verified");
         else base = 0;
-        if (splits && splits_sum(pkg, left ? "verified" : "vdex") != splits) splits = 0;
+        files.checks = beside_oat(oat, "checks");
+        if (splits && splits_sum(pkg, left) != splits) splits = 0;
         for (k = 0; k < P.nsplits; k++) {
             char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
-            if (host && verified_aside(host, left, splits ? split_sum(pkg, k, left ? "verified" : "vdex") : 0)) verified_splits |= 1u << k;
+            if (host && verified_aside(host, left, splits ? split_sum(pkg, k, left) : 0)) verified_splits |= 1u << k;
             free(host);
             free(split);
         }
@@ -3140,9 +3167,9 @@ stamped:
     {
         mg_stat oat_st;
         bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
-        char *line, *vdex_now = beside_oat(host_oat, "vdex");
-        verified_sum = made ? mg_aot_vdex_sum(vdex_now) : 0;
-        free(vdex_now);
+        char *line, *verified_now = verified_file(host_oat);
+        verified_sum = made ? mg_aot_vdex_sum(verified_now) : 0;
+        free(verified_now);
         free(verifier_said);
         verifier_said = verifier_words(rules, verified_sum, 0);
         line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
@@ -3165,9 +3192,9 @@ stamped:
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
-            char *vdex = beside_oat(host_oat, "vdex");
-            keep_gms_verified(vdex, host_apk, rules);
-            free(vdex);
+            char *found = verified_file(host_oat);
+            keep_gms_verified(found, host_apk, rules);
+            free(found);
         }
         /* (Compiled whole after one cut off, or by the flag art-aot-full: none counted from now on.) */
         if (made && level == MG_AOT_FULL && cutoffs) {
@@ -3209,6 +3236,7 @@ stamped:
             split_oat = split_oat_path(pkg, k);
             split_host = mg_fs_host_path(split_oat);
             if (verified_splits & (1u << k)) split_files.verified = beside_oat(split_oat, "verified");
+            split_files.checks = beside_oat(split_oat, "checks");
             if (keeps && split_host) code_files(split_oat, split_host, (code_splits & (1u << k)) != 0, &split_files);
             for (next = k + 1; next < P.nsplits && !apk_has_dex(P.split_hosts[next]); next++) {}
             split_files.more = next < P.nsplits;
@@ -3226,9 +3254,9 @@ stamped:
                 verified_done(split_host);
                 code_done(split_host);
                 if (split_rc == 0 && gms_own_package(pkg)) {
-                    char *vdex = beside_oat(split_host, "vdex");
-                    keep_gms_verified(vdex, P.split_hosts[k], rules);
-                    free(vdex);
+                    char *found = verified_file(split_host);
+                    keep_gms_verified(found, P.split_hosts[k], rules);
+                    free(found);
                 }
             }
             {
@@ -3250,7 +3278,7 @@ stamped:
             /* (Where not every split was compiled, one's vdex may be another APK's: nothing said of them.) */
             char *line;
             free(verifier_said);
-            verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, "vdex") : 0);
+            verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, false) : 0);
             line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);

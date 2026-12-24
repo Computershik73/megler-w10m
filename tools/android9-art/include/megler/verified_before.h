@@ -20,7 +20,8 @@
  * type of an expression is known only where its class is there (ReferenceTypePropagation, LookupResolvedType). They are
  * loaded here, each name in a DEX file once.
  *
- * Only for DEX files dex2oat does not quicken: there the verifier says which of a method's casts cannot fail as well.
+ * Where dex2oat quickens the DEX files the verifier says which of a method's casts cannot fail as well: those the earlier
+ * compile left beside its vdex (megler/verifier_notes.h).
  */
 #ifndef MEGLER_ANDROID9_ART_VERIFIED_BEFORE_H_
 #define MEGLER_ANDROID9_ART_VERIFIED_BEFORE_H_
@@ -47,6 +48,7 @@
 #include "dex/utf.h"
 #include "dex/verification_results.h"
 #include "handle_scope-inl.h"
+#include "megler/verifier_notes.h"
 #include "mirror/class-inl.h"
 #include "mirror/class_loader.h"
 #include "mirror/dex_cache-inl.h"
@@ -57,13 +59,15 @@ namespace art {
 
 class MeglerVerifiedBefore {
  public:
-  // `deps`: what the earlier compile noted for `dex_files`. `ahead`: the DEX files ahead of them on the class path, after the
-  // boot class path's. `compiles`: whether methods are compiled after this.
+  // `deps`: what the earlier compile noted for `dex_files`. `notes`: what more, where they are quickened, or null. `ahead`: the
+  // DEX files ahead of them on the class path, after the boot class path's. `compiles`: whether methods are compiled after this.
   MeglerVerifiedBefore(const std::vector<const DexFile*>& dex_files,
                        const std::vector<const DexFile*>& ahead,
                        std::unique_ptr<verifier::VerifierDeps> deps,
+                       std::unique_ptr<MeglerVerifierNotes> notes,
                        bool compiles)
-      : deps_(std::move(deps)), compiles_(compiles), files_(dex_files.size()), taken_(0u) {
+      : deps_(std::move(deps)), notes_(std::move(notes)), compiles_(compiles || notes_ != nullptr), files_(dex_files.size()),
+        taken_(0u) {
     for (size_t i = 0; i != dex_files.size(); ++i) {
       files_[i].dex_file = dex_files[i];
       by_dex_file_.emplace(dex_files[i], &files_[i]);
@@ -85,7 +89,9 @@ class MeglerVerifiedBefore {
       REQUIRES_SHARED(Locks::mutator_lock_) {
     File& file = files_[index];
     const DexFile& dex_file = *file.dex_file;
-    file.holds = deps_->MeglerWhatChanged(class_loader, dex_file, self, &file.changed);
+    file.holds = deps_->MeglerWhatChanged(class_loader, dex_file, self, &file.changed) &&
+        (notes_ == nullptr || (notes_->unnamed == MeglerVerifierNotes::Unnamed() &&
+                               AskAncestry(notes_->files[index].ancestry, &file, class_loader, self)));
     if (!file.holds) {
       LOG(INFO) << "The earlier verification of " << dex_file.GetLocation() << " does not hold any more";
       return;
@@ -151,7 +157,10 @@ class MeglerVerifiedBefore {
         ClassDataItemIterator methods(dex_file, class_data);
         for (methods.SkipAllFields(); methods.HasNextMethod(); methods.Next()) {
           if (methods.GetMethodCodeItem() != nullptr) {
-            results->CreateVerifiedMethodFor(MethodReference(&dex_file, methods.GetMemberIndex()));
+            const MethodReference method(&dex_file, methods.GetMemberIndex());
+            const ArrayRef<const uint32_t> casts =
+                notes_ == nullptr ? ArrayRef<const uint32_t>() : notes_->files[&file - files_.data()].CastsOf(method.index);
+            results->CreateVerifiedMethodFor(method, casts.data(), casts.size());
           }
         }
       }
@@ -181,6 +190,31 @@ class MeglerVerifiedBefore {
   };
 
   using Descriptors = std::unordered_set<const char*, HashDescriptor, SameDescriptor>;
+
+  // Says of which of the class path's classes the ancestry is another. False where nothing can be made of that.
+  static bool AskAncestry(const std::vector<uint32_t>& ancestry,
+                          File* file,
+                          Handle<mirror::ClassLoader> class_loader,
+                          Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
+    static constexpr size_t kMost = 256u;
+    ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
+    std::vector<uint32_t>* const changed = &file->changed.types;
+    for (size_t i = 0; i != ancestry.size(); i += 2u) {
+      const char* const descriptor = file->dex_file->StringByTypeIdx(dex::TypeIndex(ancestry[i]));
+      ObjPtr<mirror::Class> klass = class_linker->FindClass(self, descriptor, class_loader);
+      if (klass == nullptr) {
+        self->ClearException();
+      }
+      if ((klass == nullptr || MeglerVerifierNotes::Ancestry(klass) != ancestry[i + 1u]) &&
+          std::find(changed->begin(), changed->end(), ancestry[i]) == changed->end()) {
+        if (changed->size() == kMost) {
+          return false;
+        }
+        changed->push_back(ancestry[i]);
+      }
+    }
+    return true;
+  }
 
   void AddAhead(const DexFile& dex_file) {
     for (uint32_t i = 0; i != dex_file.NumClassDefs(); ++i) {
@@ -490,6 +524,7 @@ class MeglerVerifiedBefore {
   }
 
   std::unique_ptr<verifier::VerifierDeps> deps_;
+  const std::unique_ptr<MeglerVerifierNotes> notes_;
   const bool compiles_;
   Descriptors ahead_;  // The classes ahead of the app's.
   std::vector<File> files_;

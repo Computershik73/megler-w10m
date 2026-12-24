@@ -81,16 +81,18 @@ bool mg_aot_cutoffs_of_apk(const char *path, u64 apk_size);
  * found of its classes the last time is taken then where it still holds, by the notes that compile's vdex has (dex2oat's
  * --megler-verified-before; tools/android9-art/include/megler/verified_before.h) -- by the same rules of the verifier's
  * alone (gMeglerVerifierRules, libdex2oat's), and only as they were written: a class said verified that is not would run
- * unchecked. The app's stamp says both: "; verifier <rules> <the base's vdex's sum> <the splits' vdexes'>".
+ * unchecked. Where the vdex has the APK's DEX files too, those an APK holds compressed, the notes are in a file dex2oat
+ * leaves for that beside it (--megler-verified; ".checks"), in the form of a vdex without them, with what else the next
+ * compile needs. The app's stamp says both: "; verifier <rules> <the sum of the base's notes> <of the splits'>".
  *
  * mg_aot_verifier_same: whether the stamp file's text `was` (`n` bytes) speaks of such notes for a compile that `stamp`
  * begins -- of the same APK, and with `splits` of the same splits as well --, and in `sum` what their sum is to be (not 0).
- * Where it says that compile ended, they are in the vdex beside the code; where it was cut off (mg_aot_stamp_cut), in the
- * one put aside for it.
+ * Where it says that compile ended, they are beside the code; where it was cut off (mg_aot_stamp_cut), in the file put
+ * aside for it.
  */
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum);
-/* The sum (FNV-1a, 64 bits) of the vdex at `path`; 0 where there is none, or the APK's DEX files are in it: of such a one
-   dex2oat takes nothing, as it quickens those, by what the verifier says of each method. */
+/* The sum (FNV-1a, 64 bits) of the vdex at `path`; 0 where there is none, or the APK's DEX files are in it, which does not
+   say all the next compile needs. */
 u64 mg_aot_vdex_sum(const char *path);
 /* Such a vdex copied to `to` with its sum behind it (nothing of ART's reads past what its header names); and whether the
    file at `path` is one, whole. */

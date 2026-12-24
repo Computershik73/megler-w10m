@@ -800,8 +800,15 @@ verifies only the classes that name something that is not as it was (`include/me
 and what makes it verify a DEX file whole). Megler gives it where the app's stamp says the vdex is of the same APK, by the
 same rules of the verifier's (`gMeglerVerifierRules`, a hash of its sources) and has the sum written there: `...; verifier
 <rules> <base> <splits>`. Google Play services', which are compiled twice, are kept beside their shared code
-(`<shared>/aot/verified-<rules>-<dex>.vdex`). Only for DEX files that stay in the APK. The log says "what the verifier found
-of the app's classes at its last compile is taken where it still holds" and "Verified by the earlier compile: N of M classes".
+(`<shared>/aot/verified-<rules>-<dex>.vdex`). The log says "what the verifier found of the app's classes at its last compile is
+taken where it still holds" and "Verified by the earlier compile: N of M classes".
+
+An APK that holds its DEX files compressed has them in the vdex, quickened, and there the verifier says one thing more: which
+casts of a method cannot fail, for those are taken out. dex2oat leaves a file for the next compile then (`....checks` beside the
+code; `--megler-verified`, `include/megler/verifier_notes.h`): what the vdex would be without the DEX files, the casts of each
+method, and of each class of the class path that a DEX file names a hash of all it extends and implements. The last is for the
+casts that could fail: of those the verifier notes nothing, and a class of the framework with one interface more can make one
+safe.
 
 *And the code that compile made.* Of an update of Megler's the compiler sees the framework alone: the APK, the boot image and
 the compiler are mostly the same, and few of an app's methods come to anything that changed in it (over the frameworks of
