@@ -5070,7 +5070,13 @@ Megler's own look.
   others). References inside the platform's own resources keep Android 9's
   meaning. The data app's `system-colors` checks both.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
-  theme follows it.
+  theme follows it. Android's own Settings (AOSP 9), whose themes are the
+  platform's and light alone in Android 9's resources, is dark with it too, as
+  Android 10 and later have those themes (`Resources.nightSettings`): its
+  screens, its dialogs (`nightDialog`; a list in a light one was white on white),
+  and what it draws in black with no tint for a light screen alone -- 19 of its
+  208 vectors take the theme's colour of icons, the line before a row's switch
+  that of the theme's dividers (`nightIcon`).
 - Unless Android's own night mode says otherwise, as Android's Settings sets it
   for every app (Developer options > Night mode: `UiModeManager.setNightMode`,
   which only an app of the platform's own may change, as Android 9 locks it to

@@ -6301,7 +6301,7 @@ static int run_data(void)
                                          /* And the night mode met while the app runs: a theme made then has the night's styles
                                             (values-night, and the platform's Theme.DeviceDefault.Settings dark, which Android's
                                             Settings is of), and the day's once it is back. */
-                                         "night-styles",
+                                         "night-styles", "night-icons",
                                          /* And Settings' Display > Device theme, the same night mode (megler.Look). */
                                          "device-theme",
                                          /* And a framework fragment's request answered to the fragment (Settings' Sound's ringtone

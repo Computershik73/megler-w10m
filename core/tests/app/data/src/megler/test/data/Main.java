@@ -3301,6 +3301,7 @@ public class Main extends Activity {
         wifiCurrentNetwork();
         platform9Members();
         nightStyles();
+        nightIcons();
         deviceTheme();
         fragmentResult();
         mathUtils();
@@ -18167,6 +18168,47 @@ public class Main extends Activity {
                     && backBackground == dayBackground
                     && dialogs.equals("ff000000 ff000000, by night ffffffff ffffffff, back ff000000 ff000000");
         });
+    }
+    /*
+     * What Android's own Settings draws in black for a light screen alone, by night (megler: Resources.nightIcon): an icon of black
+     * paths takes the theme's colour of icons, a line of black the text's at 12 %; an icon and a line of another colour stay.
+     */
+    private void nightIcons() {
+        step("night-icons", () -> {
+            android.content.res.Resources r = getResources();
+            java.lang.reflect.Method night = android.content.res.Resources.class.getDeclaredMethod("nightIcon", android.graphics.drawable.Drawable.class, android.content.res.Resources.Theme.class);
+            night.setAccessible(true);
+            android.content.res.Resources.Theme dark = r.newTheme();
+            dark.applyStyle(android.R.style.Theme_DeviceDefault, true);
+            android.graphics.drawable.Drawable arrow = r.getDrawable(R.drawable.night_arrow, null), icon = r.getDrawable(R.drawable.night_icon, null),
+                    orange = r.getDrawable(R.drawable.thumb_icon, null);
+            String before = middle(arrow) + " " + middle(icon) + " " + middle(orange);
+            night.invoke(null, arrow, dark);
+            night.invoke(null, icon, dark);
+            night.invoke(null, orange, dark);
+            String off = middle(icon);
+            for (android.graphics.drawable.Drawable d : new android.graphics.drawable.Drawable[] { arrow, icon, orange }) d.setState(new int[] { android.R.attr.state_enabled });
+            String after = middle(arrow) + " " + middle(icon) + " " + middle(orange);
+            android.graphics.drawable.GradientDrawable line = new android.graphics.drawable.GradientDrawable(), blue = new android.graphics.drawable.GradientDrawable(),
+                    none = new android.graphics.drawable.GradientDrawable();
+            line.setColor(0x64000000);
+            blue.setColor(0x640000ff);
+            night.invoke(null, line, dark);
+            night.invoke(null, blue, dark);
+            night.invoke(null, none, dark);
+            String lines = Integer.toHexString(line.getColor().getDefaultColor()) + " " + Integer.toHexString(blue.getColor().getDefaultColor()) + " " + none.getColor();
+            detail = "the icons " + before + ", by night " + after + ", one of a row that is off " + off + "; the lines by night " + lines;
+            // (The dark theme's icons are white at 70 %, and at 30 % where the view they are in is not enabled. A tint leaves a path no
+            // stronger than it is: the arrow's black at 54 % is white at 54 %.)
+            return before.equals("8a000000 ff000000 ffff8000") && after.equals("8affffff b3ffffff ffff8000") && off.equals("4dffffff") && lines.equals("1fffffff 640000ff null");
+        });
+    }
+    /* The colour in the middle of a drawable drawn 24 pixels wide and high over nothing. */
+    private static String middle(android.graphics.drawable.Drawable d) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888);
+        d.setBounds(0, 0, 24, 24);
+        d.draw(new android.graphics.Canvas(b));
+        return Integer.toHexString(b.getPixel(12, 12));
     }
     /* An attribute's value in a theme of the platform's Theme.DeviceDefault.Settings made now. */
     private int settingsAttr(int attr) { return attrOf(android.R.style.Theme_DeviceDefault_Settings, attr); }

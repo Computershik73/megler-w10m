@@ -246,11 +246,11 @@ public class VectorDrawable extends Drawable {
         return true;
     }
 
-    /** Whether it is drawn in black alone and has no tint: an icon made for a light screen (Resources.nightIcon). */
-    public boolean meglerBlack() { return mTintList == null && black(mRoot) > 0; }
-    /* How many paths of a group are drawn in black; less than none once one is drawn in anything else. */
+    /** The alpha of its strongest path where it is drawn in black alone and has no tint -- an icon made for a light screen (Resources.nightIcon) --, else 0. */
+    public int meglerBlack() { return mTintList == null ? Math.max(0, black(mRoot)) : 0; }
+    /* The alpha of a group's strongest path, all of them black; less than none once one is drawn in anything else. */
     private static int black(Group g) {
-        int n = 0;
+        int most = 0;
         for (Node k : g.kids) {
             int one = 0;
             if (k instanceof Group) one = black((Group) k);
@@ -260,13 +260,13 @@ public class VectorDrawable extends Drawable {
                 for (ColorStateList c : new ColorStateList[] { p.fill, p.stroke }) {
                     if (c == null || c.getDefaultColor() >>> 24 == 0) continue;
                     if (c.isStateful() || (c.getDefaultColor() & 0xFFFFFF) != 0) return -1;
-                    one++;
+                    one = Math.max(one, c.getDefaultColor() >>> 24);
                 }
             }
             if (one < 0) return -1;
-            n += one;
+            most = Math.max(most, one);
         }
-        return n;
+        return most;
     }
 
     /** From <vector> (the parser on it): its groups, paths and clip paths. */

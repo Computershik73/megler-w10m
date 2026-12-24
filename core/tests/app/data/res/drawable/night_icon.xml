@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As Android's own Settings has most of its icons for a light screen alone: black, and no tint (night-icons). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <group android:pivotX="12" android:pivotY="12" android:rotation="90"><path android:fillColor="#ff000000" android:pathData="M4,4h16v16h-16z" /></group>
+</vector>

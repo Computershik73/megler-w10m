@@ -81,7 +81,7 @@
 // theme (its Theme.SettingsBase): the night mode chosen in it (Developer options > Night mode, Display > Device theme) turned
 // every app of Megler's dark but Settings itself. Megler tells apps it is Android 14, whose Settings theme follows the night.
 // Its dialogs' themes are dark with it (nightDialog), and its icons that are black and have no tint of their own, drawn for a
-// light screen alone, take the theme's colour of icons (nightIcon).
+// light screen alone, take the theme's colour of icons, as its one black line takes the theme's lines' (nightIcon).
 //
 // And the tables (tableOf): a resources.arsc that its APK stores rather than deflates -- as an app built for Android 11 or
 // later must -- is read where it lies in the APK, through a buffer over the file (megler.Native.mapApkFile), not copied into
@@ -887,13 +887,26 @@ public class Resources {
         if (d != null && !file.endsWith(".xml")) { Drawable.ConstantState s = d.getConstantState(); if (s != null) cache.put(rid, s); }
         return d;
     }
-    /* Android's own Settings by night: see the top. (The arrow of a screen's "Advanced" is one; an icon the app gives a tint of its own keeps that.) */
+    /* Android's own Settings by night: see the top. (The arrow of a screen's "Advanced" is one, of black at 54 %, a light theme's icons: a tint only
+       weakens a path, so its is stronger by what the path is weaker. An icon the app gives a tint of its own keeps that.
+       The line is the upright one before a row's switch, a shape of black at 39 %: the text's colour at 12 % by night, as the theme's own dividers.) */
     private static void nightIcon(Drawable d, Theme theme) {
-        if (!(d instanceof android.graphics.drawable.VectorDrawable) || !((android.graphics.drawable.VectorDrawable) d).meglerBlack()) return;
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            ColorStateList solid = ((android.graphics.drawable.GradientDrawable) d).getColor();
+            int line = solid == null || solid.isStateful() ? 0 : solid.getDefaultColor();
+            if (line >>> 24 == 0 || (line & 0xffffff) != 0) return;
+            TypedArray a = theme.obtainStyledAttributes(new int[] { android.R.attr.colorForeground });
+            int text = a.getColor(0, 0);
+            a.recycle();
+            if (text != 0) ((android.graphics.drawable.GradientDrawable) d).setColor(text & 0xffffff | 0x1f000000);
+            return;
+        }
+        int black = d instanceof android.graphics.drawable.VectorDrawable ? ((android.graphics.drawable.VectorDrawable) d).meglerBlack() : 0;
+        if (black == 0) return;
         TypedArray a = theme.obtainStyledAttributes(new int[] { android.R.attr.colorControlNormal });
         ColorStateList icons = a.getColorStateList(0);
         a.recycle();
-        if (icons != null) d.setTintList(icons);
+        if (icons != null) d.setTintList(black == 255 ? icons : icons.withAlpha(Math.min(255, (icons.getDefaultColor() >>> 24) * 255 / black)));
     }
     /** A preloaded drawable of that key, made for these resources and given the theme, as ResourcesImpl.loadDrawable does; null when there is none. */
     private Drawable meglerPreloaded(android.util.LongSparseArray<Drawable.ConstantState> preloaded, long key, Theme theme) {
