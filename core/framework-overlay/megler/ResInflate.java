@@ -338,11 +338,9 @@ public final class ResInflate {
         }
         case "vector": return VectorDrawable.meglerInflate(r, p, t, set);
         case "animated-vector": {
-            TypedArray a = attrs(r, t, set, S.AnimatedVectorDrawable);
-            Drawable d = a.getDrawable(S.AnimatedVectorDrawable_drawable);
-            a.recycle();
-            skip(p);
-            return new AnimatedVectorDrawable(d != null ? d : new ColorDrawable(0));
+            AnimatedVectorDrawable d = new AnimatedVectorDrawable();
+            d.inflate(r, p, set, t);
+            return d;
         }
         case "adaptive-icon": case "maskable-icon": {
             Drawable background = null, foreground = null, monochrome = null;

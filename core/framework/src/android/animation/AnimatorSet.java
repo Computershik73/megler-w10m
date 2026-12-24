@@ -71,8 +71,18 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
     private ArrayList<Node> mPlaying = new ArrayList<>();
     private boolean mInitialized;       /* every child has read what it starts from */
     private int mRun;                   /* the number of its starts: a listener may have started it anew meanwhile */
+    private boolean mRewinds;           /* every start finds all of them at their first values */
 
     public AnimatorSet() {}
+    /** (Hidden: an animated vector's.) Played together; every start finds all of them at their first values, also those that begin later. */
+    public static AnimatorSet meglerOfParts(List<Animator> all) {
+        AnimatorSet s = new AnimatorSet();
+        s.mRewinds = true;
+        s.playTogether(all);
+        return s;
+    }
+    /** (Hidden, likewise.) At rest, and at the first values. */
+    public void meglerReset() { if (mStarted) cancel(); skipTo(false); }
 
     /*
      * A null child is no child: Chrome's WindowAndroid started a set one of whose children was null, and the set ended the
@@ -305,7 +315,7 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         for (Node n : mNodes) { n.ended = false; n.animator.removeListener(n); n.animator.addListener(n); }
         if (mSelfPulse) AnimationHandler.get().add(this);
         // An app made for Android 8 or later finds every property where its animation begins, a later child's too.
-        if (megler.Manifest.targetSdk >= 26) skipTo(mReversing);
+        if (mRewinds || megler.Manifest.targetSdk >= 26) skipTo(mReversing);
         mDone = mReversing ? mEvents.length : 0;
         if (run == mRun && mStarted && (mReversing || mStartDelay == 0 || mSeek >= 0)) play(mSeek < 0 ? 0 : mReversing ? mLength - mSeek : mSeek);
     }

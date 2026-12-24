@@ -58,6 +58,7 @@ final class Animations {
                 small(bad);
                 xml(bad, c);
                 curves(bad, c);
+                Vectors.moved(bad, c);
             } catch (Throwable e) {
                 bad.append(e);
                 for (StackTraceElement s : e.getStackTrace()) bad.append(" < ").append(s);
