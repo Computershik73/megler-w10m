@@ -81,24 +81,26 @@ final class Notifications {
         if (messages != null && messages.length == 2) same(bad, "message", "Hi 1000 Anna", ((Bundle) messages[0]).get("text") + " " + ((Bundle) messages[0]).get("time") + " " + ((Bundle) messages[0]).get("sender"));
         java.util.ArrayList<Person> people = n.extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST);
         same(bad, "people", "Anna tel:1 true", people == null || people.size() != 1 ? null : people.get(0).getName() + " " + people.get(0).getUri() + " " + people.get(0).isImportant());
+        // (Its title is the conversation's and the last sender's, its text that message's: the style writes both.)
+        same(bad, "title", "Trip: Anna", extra(n, Notification.EXTRA_TITLE));
         // A copy and one through a parcel: with the same, and with buttons and extras of their own.
         Notification copy = n.clone();
         copy.extras.putString(Notification.EXTRA_TITLE, "Boris");
         same(bad, "copy", "direct Reply", copy.getChannelId() + " " + copy.actions[0].title);
-        same(bad, "copy's own", true, copy.actions[0] != n.actions[0] && "Anna".equals(String.valueOf(extra(n, Notification.EXTRA_TITLE))));
+        same(bad, "copy's own", true, copy.actions[0] != n.actions[0] && "Trip: Anna".equals(String.valueOf(extra(n, Notification.EXTRA_TITLE))));
         Parcel p = Parcel.obtain();
         n.writeToParcel(p, 0);
         p.setDataPosition(0);
         Notification read = Notification.CREATOR.createFromParcel(p);
         p.recycle();
-        same(bad, "through a parcel", "direct g1 Reply Anna", read.getChannelId() + " " + read.getGroup() + " " + read.actions[0].title + " " + extra(read, Notification.EXTRA_TITLE));
+        same(bad, "through a parcel", "direct g1 Reply Trip: Anna", read.getChannelId() + " " + read.getGroup() + " " + read.actions[0].title + " " + extra(read, Notification.EXTRA_TITLE));
         // A builder recovered of it: what it has stays, its style too, and what is set goes into the notification itself.
         Notification.Builder again = Notification.Builder.recoverBuilder(c, n);
         Notification.Style style = again.getStyle();
         same(bad, "recovered style", "Trip 2", !(style instanceof Notification.MessagingStyle) ? style
             : ((Notification.MessagingStyle) style).getConversationTitle() + " " + ((Notification.MessagingStyle) style).getMessages().size());
-        Notification later = again.setContentText("Later").setOngoing(true).build();
-        same(bad, "recovered", "direct 1 Later", later.getChannelId() + " " + later.actions.length + " " + extra(n, Notification.EXTRA_TEXT));
+        Notification later = again.setContentText("Later").setSubText("later").setOngoing(true).build();
+        same(bad, "recovered", "direct 1 later Hi", later.getChannelId() + " " + later.actions.length + " " + extra(n, Notification.EXTRA_SUB_TEXT) + " " + extra(n, Notification.EXTRA_TEXT));
         same(bad, "ongoing", true, later == n && (n.flags & Notification.FLAG_ONGOING_EVENT) != 0);
         // Text styles, each with its own words.
         Notification big = new Notification.Builder(c, "x").setStyle(new Notification.BigTextStyle().bigText("long").setSummaryText("sum").setBigContentTitle("head")).build();
