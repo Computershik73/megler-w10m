@@ -6594,8 +6594,12 @@ static int run_data(void)
      * the main thread's lines, mg_dvm_art.c), with the slowest start's steps and the HandlerThreads' run() to their looper.
      */
     CHECK(find_line("I/DataTest: thread-starts bench: 12 threads, start() to run() ", 0) >= 0);
-    CHECK(wait_line(" started by Java in 10 s, from start() to run() ", 0, 30) >= 0);
-    CHECK(find_line(" its runtime's record, ", 0) >= 0 && find_line(" HandlerThreads from run() to their looper's notify (what getLooper() waits for) ", 0) >= 0);
+    /* (What Megler's own runtime alone says -- this census, the lines of its DEX files, stubs and waits below -- is not
+       looked for under ART: such a run had thirteen failures for good, and two real ones went unseen among them.) */
+    if (!mg_artvm_routed()) {
+        CHECK(wait_line(" started by Java in 10 s, from start() to run() ", 0, 30) >= 0);
+        CHECK(find_line(" its runtime's record, ", 0) >= 0 && find_line(" HandlerThreads from run() to their looper's notify (what getLooper() waits for) ", 0) >= 0);
+    }
     /* The service of the step "start-ids": a stop by its first start's id did not stop it, one by its latest did. */
     CHECK(wait_line("I/DataTest: start-ids ok early=false latest=true", 0, 30) >= 0);
     /* The step "install-kept": the installer session the first run left open, found again by the second, as Android keeps one. */
@@ -6612,18 +6616,24 @@ static int run_data(void)
        of its own. */
     CHECK(wait_line("I/DataTest: process-scope process=megler.test.data:elsewhere marker=0 loader=ServiceClassLoader application=true here=false", 0, 30) >= 0);
     /* Its scope has the APK's DEX files read for the app's own, not a copy (dvm/mg_dvm_apk.c). */
-    CHECK(find_line("of its DEX files are the ones read before, shared", 0) >= 0);
+    if (!mg_artvm_routed()) CHECK(find_line("of its DEX files are the ones read before, shared", 0) >= 0);
     /* Its loader is a PathClassLoader under the boot class path's, as Android's loader of a process is, read by reflection as
        Facebook Lite's shell reads it (megler.ServiceClassLoader): one dexElement, the APK's DexFile, which defines the process's
        own Twin for the loader; the app's library folder on its path; a parent the app put there asked for a class the process
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
-       loader's after, with the APK's Twin). */
-    CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+       loader's after, with the APK's Twin). Under ART the platform's own libraries follow the APK, and no loader has the
+       classes of a DEX file opened for none, as on Android. */
+    if (mg_artvm_routed()) {
+        int said = wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=", 0, 30);
+        CHECK(said >= 0 && strstr(line_at(said), " apk=true libraries=true defined=true above=true opened=false/false twin=none") != NULL);
+    } else {
+        CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+    }
     /* A binder of another process throwing: the app's own kind of exception logged there and the call false with an empty reply,
        an IllegalStateException on to the caller, as Binder.execTransact has them (WeChat, reports #200 and #202). */
     CHECK(wait_line("I/DataTest: process-exception unknown=false/0 known=java.lang.IllegalStateException: elsewhere refuses", 0, 30) >= 0);
     CHECK(find_line("W/Binder: *** Uncaught remote exception!", 0) >= 0);
-    CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
+    if (!mg_artvm_routed()) CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
     /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */
     CHECK(wait_line("E/Megler: process megler.test.data:elsewhere's thread ElsewhereEnds ended with an uncaught exception; its process ends with it, as on Android", 0, 30) >= 0);
@@ -6632,13 +6642,14 @@ static int run_data(void)
      * Its DEX file, which the APK deflates, inflated into the data folder on the first run and viewed from there, not read into
      * memory; the second run finds it there and makes none (dvm/mg_dvm_apk.c).
      */
-    CHECK(find_line(g_script_count && !strcmp(g_script[0], "run:2") ? "1 inflated into the data folder's dex (0 of them now)"
-                                                                     : "1 inflated into the data folder's dex (1 of them now)", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line(g_script_count && !strcmp(g_script[0], "run:2") ? "1 inflated into the data folder's dex (0 of them now)"
+                                                                         : "1 inflated into the data folder's dex (1 of them now)", 0) >= 0);
     /*
      * And a copy of it named the old way, with a hash of the APK's path, which the version in that path made anew at every
      * update of Megler: put there in the first run, removed when the second reads its DEX files.
      */
-    {
+    if (!mg_artvm_routed()) {
         int at = find_line(" of its DEX files are views of files", 0);
         const char *line = at >= 0 ? line_at(at) : NULL, *dvm = line ? strstr(line, "dvm: ") : NULL, *colon = dvm ? strchr(dvm + 5, ':') : NULL;
         char base[64] = "", *stale;
@@ -6793,7 +6804,8 @@ static int run_data(void)
     /* The account the step "account-removed" added and removed: told as removed, with its name and type. */
     CHECK(wait_line("I/DataTest: account-removed-broadcast ok removed=removed by run ", 0, 30) >= 0);
     /* The stub the step "stub-said" called: its first call said, with the app's method that called it (megler-stubs.txt). */
-    CHECK(find_line("api: android/app/Fragment.getEnterTransition()Landroid/transition/Transition; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line("api: android/app/Fragment.getEnterTransition()Landroid/transition/Transition; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
     /* The sync the step "sync" asked for: on the adapter's own thread, with the provider's client, the account syncable. */
     CHECK(wait_line("I/DataTest: sync-performed ok thread=SyncAdapterThread-", 0, 30) >= 0);
     /* The sound the step "audio-track" and those after it started: each MediaPlayer played to its end, the SoundPool's sound played once loaded. */
@@ -6939,8 +6951,9 @@ static int run_data(void)
     megler_key(142, true);
     megler_key(142, false);
     expect_line("I/DataTest: stuck-main ok", &at, 60);
-    CHECK(find_line("stuck: the main thread has stood ", 0) >= 0 && find_line("in wait() of a java/lang/Object", 0) >= 0
-          && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line("stuck: the main thread has stood ", 0) >= 0 && find_line("in wait() of a java/lang/Object", 0) >= 0
+              && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
@@ -6955,9 +6968,11 @@ static int run_data(void)
         int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
         CHECK(head >= 0);
         CHECK(wait_line("stacks: native round now", head, 30) >= 0); /* (After the last of them: each is a line of its own, and they take a while.) */
-        for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
-        CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
-        CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        if (!mg_artvm_routed()) {
+            for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
+            CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
+            CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        }
     }
     /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
@@ -6965,13 +6980,16 @@ static int run_data(void)
      * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
      * said on what.
      */
-    CHECK(find_line("waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
+    CHECK(find_line(mg_artvm_routed() ? "waiting in java.lang.Object.wait on a android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)"
+                                      : "waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
     /* Then a monitor another thread holds for 6 s while it sleeps: the report says the holder's stack as well as the main
        thread's. Smash Hit's said only the holder's number (0.1.0.681). */
     expect_line("I/DataTest: stuck-holder ok", &at, 60);
-    CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
-    CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
-          && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
+    if (!mg_artvm_routed()) {
+        CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
+        CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
+              && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
+    }
     /* An Instrumentation of the app's own put in ActivityThread.mInstrumentation (F10, Main.replacedInstrumentation): it is asked
        for the next activity started, makes one of another class for a name of no class, and is called at each step of that
        one's life before the activity is, as TikTok Lite's "mini" app has its own make the activities of a feature module it

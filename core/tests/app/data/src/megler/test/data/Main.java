@@ -1629,17 +1629,20 @@ public class Main extends Activity {
         step("input-devices", () -> (detail = InputEvents.devices()).isEmpty());
         // The frame stacks of threads Java starts: two thousand calls deep on a thread of the default size, twenty thousand
         // on one that asked for 16 MB, and a recursion without end the StackOverflowError it is on Android, caught there.
+        // (Fifteen hundred under ART, whose interpreter takes some 400 bytes of the thread's own stack a call: a thread of the
+        // default size has 796 KB here, not Android's 1041 -- artvm/mg_artvm.c, STACK_EXTRA_KB.)
         step("thread-stack", () -> {
             final int[] got = { -1, -1 };
             final boolean[] overflow = { false };
-            Thread small = new Thread(() -> { got[0] = depth(2000); try { depth(Integer.MAX_VALUE); } catch (StackOverflowError e) { overflow[0] = true; } });
+            final int deep = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null)) ? 1500 : 2000;
+            Thread small = new Thread(() -> { got[0] = depth(deep); try { depth(Integer.MAX_VALUE); } catch (StackOverflowError e) { overflow[0] = true; } });
             Thread big = new Thread(null, () -> got[1] = depth(20000), "deep", 16 << 20);
             small.start();
             big.start();
             small.join(60000);
             big.join(60000);
             detail = "small=" + got[0] + " big=" + got[1] + " overflow=" + overflow[0];
-            return got[0] == 2000 && got[1] == 20000 && overflow[0];
+            return got[0] == deep && got[1] == 20000 && overflow[0];
         });
         // Another thread's priority, set and read by the id Process.myTid gave it, as Facebook's threads raise its UI thread and
         // its UI thread puts a helper in the background: the main thread's (4242) too. And the caller's own.
@@ -7517,7 +7520,8 @@ public class Main extends Activity {
          * app's; a class that DexFile defines for the loader is this process's own; a loader the app puts in its parent field
          * is asked for what the process has not; and a DEX file this process opens for no loader (DexFile.loadDex, as Facebook
          * Lite opens the ones it unpacks) has its classes in this process: its ModuleProbe is found here, and its Twin is the
-         * APK's, which comes first.
+         * APK's, which comes first. (Under Megler's own runtime alone: ART, as on Android, has such a file's classes for who
+         * asks the DexFile itself.)
          */
         static String loader(android.content.Context c) {
             try {
@@ -7555,10 +7559,11 @@ public class Main extends Activity {
                 boolean before;
                 try { l.loadClass("megler.test.data.ModuleProbe"); before = true; } catch (ClassNotFoundException e) { before = false; }
                 dalvik.system.DexFile.loadDex(dex.getPath(), null, 0);
-                Class<?> probe = l.loadClass("megler.test.data.ModuleProbe");
+                Class<?> probe;
+                try { probe = l.loadClass("megler.test.data.ModuleProbe"); } catch (ClassNotFoundException e) { probe = null; }
                 return "path=" + (l instanceof dalvik.system.PathClassLoader) + " parent=" + (made == null ? "null" : made.getClass().getSimpleName()) + " elements=" + elements.length
                         + " apk=" + c.getApplicationInfo().sourceDir.equals(apk.getName()) + " libraries=" + libraries + " defined=" + (defined == Twin.class)
-                        + " above=" + (above == Elsewhere.class) + " opened=" + before + "/" + (probe.getClassLoader() == l) + " twin=" + probe.getMethod("twin").invoke(null);
+                        + " above=" + (above == Elsewhere.class) + " opened=" + before + "/" + (probe != null && probe.getClassLoader() == l) + " twin=" + (probe == null ? "none" : probe.getMethod("twin").invoke(null));
             } catch (Throwable e) {
                 return String.valueOf(e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e);
             }
