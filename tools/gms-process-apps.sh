@@ -66,7 +66,9 @@ until_said() { # <its process> <its log> <what it says then>
   wait "$1"
 }
 SAID="GmsUser: (PASS|FAIL)"
-[ "$MODE" = real ] && SAID="never said: the whole time is wanted, for the census"
+# (MEGLER_GMS_CENSUS: the six minutes, for what they do on their own meanwhile)
+[ "$MODE" = real ] && SAID="GmsClientTest: isLimitAdTrackingEnabled"
+[ -n "${MEGLER_GMS_CENSUS:-}" ] && SAID="never said: the whole time is wanted"
 [ "$MODE" = none ] && SAID="GmsUser: FAIL|asked whether it takes channels"
 cd "$WB"
 start_host() {
