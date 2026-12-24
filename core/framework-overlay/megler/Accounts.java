@@ -467,6 +467,7 @@ public final class Accounts {
     }
     private static void keepTold() {
         if (sToldFile == null || sTold == null) return;
+        sToldFile.getParentFile().mkdirs();   // (a phone no account was ever added to has none)
         try (FileOutputStream out = new FileOutputStream(sToldFile)) {
             JSONArray list = new JSONArray();
             for (Account a : sTold) list.put(a.name).put(a.type);
