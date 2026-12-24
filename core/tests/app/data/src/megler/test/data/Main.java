@@ -3645,6 +3645,7 @@ public class Main extends Activity {
             MediaBrowsing.start(this);
             Copies.start(this);
             Animations.start();
+            States.start(this);
         }, 500);
     }
 

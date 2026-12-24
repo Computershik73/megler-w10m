@@ -41,6 +41,7 @@ public class CheckedTextView extends TextView implements Checkable {
     @Override protected int[] onCreateDrawableState(int extra) { int[] s = super.onCreateDrawableState(extra + 1); if (isChecked()) mergeDrawableStates(s, CHECKED_STATE_SET); return s; }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); if (mCheckMark != null && mCheckMark.isStateful()) mCheckMark.setState(getDrawableState()); invalidate(); }
     @Override protected boolean verifyDrawable(Drawable who) { return who == mCheckMark || super.verifyDrawable(who); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mCheckMark != null) mCheckMark.jumpToCurrentState(); }
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         if (mCheckMark != null) {

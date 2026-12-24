@@ -374,7 +374,12 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (mMeglerLayoutPass && !mDataChanged) {
             // Megler: the row this position had before the layout, as it is: the adapter is not asked again (Android's getActiveView)
             View active = mMeglerActiveViews.get(position);
-            if (active != null) { mMeglerActiveViews.remove(position); outMetadata[0] = true; return active; }
+            if (active != null) {
+                mMeglerActiveViews.remove(position);
+                if (active.getLayoutParams() instanceof LayoutParams) ((LayoutParams) active.getLayoutParams()).scrappedFromPosition = position;
+                outMetadata[0] = true;
+                return active;
+            }
         }
         final View scrapView = mRecycler.getScrapView(position);
         final View child = mAdapter.getView(position, scrapView, this);
@@ -394,6 +399,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     void setupChildChecked(View child, int position) {
         if (mChoiceMode != CHOICE_MODE_NONE && mCheckStates != null) { if (child instanceof Checkable) ((Checkable) child).setChecked(mCheckStates.get(position)); else child.setActivated(mCheckStates.get(position)); }
+    }
+    /* A row shown for another position than before: its drawables are at once what its state says (a new one's are as it is attached). */
+    static void meglerJump(View child, boolean used, int position) {
+        if (used && ((LayoutParams) child.getLayoutParams()).scrappedFromPosition != position) child.jumpDrawablesToCurrentState();
     }
     @Override protected ViewGroup.LayoutParams generateDefaultLayoutParams() { return new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0); }
     @Override protected ViewGroup.LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) { return new LayoutParams(p); }
@@ -690,6 +699,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (!mEdgeGlowBottom.isFinished()) { int s = c.save(); int w = getWidth() - mPaddingLeft - mPaddingRight; c.translate(-w + mPaddingLeft, getHeight()); c.rotate(180, w, 0); mEdgeGlowBottom.setSize(w, getHeight()); if (mEdgeGlowBottom.draw(c)) invalidate(); c.restoreToCount(s); }
     }
     @Override protected boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mSelector != null) mSelector.jumpToCurrentState(); }
     @Override public void invalidateDrawable(Drawable d) { if (d == mSelector) { android.graphics.Rect b = d.getBounds(); invalidate(b.left, b.top, b.right, b.bottom); } else super.invalidateDrawable(d); }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (mAdapter != null && mDataSetObserver == null) { mDataSetObserver = new AdapterDataSetObserver(); mAdapter.registerDataSetObserver(mDataSetObserver); mDataChanged = true; mOldItemCount = mItemCount; mItemCount = mAdapter.getCount();
             // Megler: see the top of this file. Without a layout after this, mDataChanged stays set and no touch finds a row.

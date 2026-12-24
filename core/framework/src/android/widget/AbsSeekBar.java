@@ -53,6 +53,7 @@ public abstract class AbsSeekBar extends ProgressBar {
     public int getKeyProgressIncrement() { return mKeyProgressIncrement; }
     @Override public synchronized void setMax(int m) { super.setMax(m); int range = getMax() - getMin(); if (mKeyProgressIncrement == 0 || range / mKeyProgressIncrement > 20) setKeyProgressIncrement(Math.max(1, Math.round((float) range / 20))); }
     @Override protected boolean verifyDrawable(Drawable who) { return who == mThumb || super.verifyDrawable(who); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mThumb != null) mThumb.jumpToCurrentState(); }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); if (mThumb != null && mThumb.isStateful()) mThumb.setState(getDrawableState()); }
     private float trackLeft() { return getPaddingLeft() + mThumbOffset; }
     private float trackWidth() { return getWidth() - getPaddingLeft() - getPaddingRight() - 2 * mThumbOffset; }

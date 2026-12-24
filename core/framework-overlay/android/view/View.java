@@ -540,7 +540,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mRoot = null;
         mRtlResolved = false;               /* (resolved again before its next measure, as Android's resetRtlProperties at a detach) */
     }
-    protected void onAttachedToWindow() {}
+    /** As Android's, its drawables are at once what the view's state says: nothing is still coming in, or turning, as a view appears. */
+    protected void onAttachedToWindow() {
+        mMeglerAttaching = true;
+        try { jumpDrawablesToCurrentState(); } finally { mMeglerAttaching = false; }
+    }
+    boolean mMeglerAttaching;               /* (a group's children do it for themselves as each is attached) */
     protected void onDetachedFromWindow() {}
     protected void onWindowVisibilityChanged(int v) {}
     public int getWindowVisibility() { return mRoot != null ? VISIBLE : GONE; }
@@ -827,11 +832,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         boolean changed = false;
         if (mBackground != null && mBackground.isStateful()) changed |= mBackground.setState(s);
         if (mForeground != null && mForeground.isStateful()) changed |= mForeground.setState(s);
+        if (!isAggregatedVisible()) jumpDrawablesToCurrentState();          /* nobody sees it change */
         if (changed) invalidate();
     }
     public void drawableHotspotChanged(float x, float y) { if (mBackground != null) mBackground.setHotspot(x, y); if (mForeground != null) mForeground.setHotspot(x, y); }
     public void dispatchDrawableHotspotChanged(float x, float y) {}
-    public void jumpDrawablesToCurrentState() { if (mBackground != null) mBackground.jumpToCurrentState(); if (mForeground != null) mForeground.jumpToCurrentState(); }
+    public void jumpDrawablesToCurrentState() {
+        if (mBackground != null) mBackground.jumpToCurrentState();
+        if (mForeground != null) mForeground.jumpToCurrentState();
+    }
     protected boolean verifyDrawable(Drawable who) { return who == mBackground || who == mForeground || (mOverlay != null && mOverlay.meglerHas(who)); }
     public void invalidateDrawable(Drawable d) {
         if (!verifyDrawable(d)) return;
@@ -842,18 +851,25 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (b == null) meglerDirty(0, 0, getWidth(), getHeight(), true);
         else meglerDirty(Math.min(0, b.left), Math.min(0, b.top), Math.max(getWidth(), b.right), Math.max(getHeight(), b.bottom), true);
     }
-    public void scheduleDrawable(Drawable who, Runnable what, long when) { if (verifyDrawable(who) && what != null) anyHandler().postAtTime(what, when); }
-    public void unscheduleDrawable(Drawable who, Runnable what) { if (verifyDrawable(who) && what != null) anyHandler().removeCallbacks(what); }
-    public void unscheduleDrawable(Drawable who) {}
+    public void scheduleDrawable(Drawable who, Runnable what, long when) { if (verifyDrawable(who) && what != null) anyHandler().postAtTime(what, who, when); }
+    public void unscheduleDrawable(Drawable who, Runnable what) { if (verifyDrawable(who) && what != null) anyHandler().removeCallbacks(what, who); }
+    /** All that a drawable asked for is taken back: one let go in the middle of its frames had one more of them, and then said for ever that it ran. */
+    public void unscheduleDrawable(Drawable who) { if (who != null) anyHandler().removeCallbacksAndMessages(who); }
     public StateListAnimator getStateListAnimator() { return mStateListAnimator; }
     public void setStateListAnimator(StateListAnimator a) { mStateListAnimator = a; }
 
+    /* A drawable that is not the view's any more: one that moves stops. */
+    private void meglerLetGo(Drawable d) {
+        if (mRoot != null) d.setVisible(false, false);
+        d.setCallback(null);
+        unscheduleDrawable(d);
+    }
     // ---- background and foreground
     public Drawable getBackground() { return mBackground; }
     public void setBackground(Drawable d) { setBackgroundDrawable(d); }
     @Deprecated public void setBackgroundDrawable(Drawable d) {
         if (d == mBackground) return;
-        if (mBackground != null) { mBackground.setCallback(null); }
+        if (mBackground != null) meglerLetGo(mBackground);
         mBackground = d;
         if (d != null) {
             Rect p = new Rect();
@@ -886,9 +902,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public Drawable getForeground() { return mForeground; }
     public void setForeground(Drawable d) {
-        if (mForeground != null) mForeground.setCallback(null);
+        if (d == mForeground) return;
+        if (mForeground != null) meglerLetGo(mForeground);
         mForeground = d;
-        if (d != null) { if (d.isStateful()) d.setState(getDrawableState()); applyForegroundTint(); mForeground.setCallback(this); }
+        if (d != null) {
+            if (d.isStateful()) d.setState(getDrawableState());
+            applyForegroundTint();
+            if (mRoot != null) mForeground.setVisible(isShown(), false);
+            mForeground.setCallback(this);
+        }
         invalidate();
     }
     public int getForegroundGravity() { return mForegroundGravity; }

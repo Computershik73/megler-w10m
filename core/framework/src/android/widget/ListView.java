@@ -242,8 +242,10 @@ public class ListView extends AbsListView {
         p.viewType = mAdapter.getItemViewType(position);
         if (child.getParent() == this) detachViewFromParent(child);
         if (child.getParent() != null) ((ViewGroup) child.getParent()).removeView(child);
-        addViewInLayout(child, flowDown ? -1 : 0, p, true);
+        /* The state first: what is added is at once drawn as it says (View.onAttachedToWindow), a tick is not drawn anew in every row that comes. */
         setupChildChecked(child, position);
+        addViewInLayout(child, flowDown ? -1 : 0, p, true);
+        meglerJump(child, mIsScrap[0], position);
         int childWidthSpec = ViewGroup.getChildMeasureSpec(mWidthMeasureSpec, mListPadding.left + mListPadding.right, p.width);
         int lpHeight = p.height;
         int childHeightSpec = lpHeight > 0 ? MeasureSpec.makeMeasureSpec(lpHeight, MeasureSpec.EXACTLY) : MeasureSpec.makeSafeMeasureSpec(getMeasuredHeight(), MeasureSpec.UNSPECIFIED);

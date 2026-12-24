@@ -180,8 +180,9 @@ public class GridView extends AbsListView {
             p.viewType = mAdapter.getItemViewType(pos);
             if (child.getParent() != null) ((ViewGroup) child.getParent()).removeView(child);
             int index = flow ? -1 : pos - startPos;
-            addViewInLayout(child, index, p, true);
             setupChildChecked(child, pos);
+            addViewInLayout(child, index, p, true);
+            meglerJump(child, mIsScrap[0], pos);
             int childHeightSpec = getChildMeasureSpec(MeasureSpec.makeSafeMeasureSpec(0, MeasureSpec.UNSPECIFIED), 0, p.height);
             int childWidthSpec = getChildMeasureSpec(MeasureSpec.makeMeasureSpec(columnWidth, MeasureSpec.EXACTLY), 0, p.width);
             child.measure(childWidthSpec, childHeightSpec);

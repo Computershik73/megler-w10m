@@ -46,9 +46,17 @@ public class Switch extends CompoundButton {
         if (mTrack != null) mTrack.setCallback(this);
         mPos = isChecked() ? 1 : 0;
     }
-    public void setThumbDrawable(Drawable d) { mThumb = d; applyTints(); requestLayout(); } public Drawable getThumbDrawable() { return mThumb; }
+    public void setThumbDrawable(Drawable d) { if (mThumb != null) mThumb.setCallback(null); mThumb = d; if (d != null) d.setCallback(this); applyTints(); requestLayout(); } public Drawable getThumbDrawable() { return mThumb; }
     public void setThumbResource(int r) { setThumbDrawable(getContext().getDrawable(r)); }
-    public void setTrackDrawable(Drawable d) { mTrack = d; applyTints(); requestLayout(); } public Drawable getTrackDrawable() { return mTrack; }
+    public void setTrackDrawable(Drawable d) { if (mTrack != null) mTrack.setCallback(null); mTrack = d; if (d != null) d.setCallback(this); applyTints(); requestLayout(); } public Drawable getTrackDrawable() { return mTrack; }
+    @Override protected boolean verifyDrawable(Drawable who) { return who == mThumb || who == mTrack || super.verifyDrawable(who); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mThumb != null) mThumb.jumpToCurrentState(); if (mTrack != null) mTrack.jumpToCurrentState(); }
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        boolean changed = mThumb != null && mThumb.isStateful() && mThumb.setState(getDrawableState());
+        changed |= mTrack != null && mTrack.isStateful() && mTrack.setState(getDrawableState());
+        if (changed) invalidate();
+    }
     public void setTrackResource(int r) { setTrackDrawable(getContext().getDrawable(r)); }
     private megler.Tint thumbTint() { if (mThumbTint == null) mThumbTint = new megler.Tint(); return mThumbTint; }
     private megler.Tint trackTint() { if (mTrackTint == null) mTrackTint = new megler.Tint(); return mTrackTint; }

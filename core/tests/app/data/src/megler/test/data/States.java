@@ -1,5 +1,6 @@
 package megler.test.data;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -18,10 +19,22 @@ import android.graphics.drawable.DrawableContainer;
 import android.graphics.drawable.LevelListDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.CheckBox;
+import android.widget.CheckedTextView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Drawables that show one of several: what they tell the one they show, how they fade and play from one to another. */
+/** Drawables that show one of several: what they tell the one they show, how they fade and play from one to another, and who makes them jump. */
 final class States {
     private States() {}
     private static final int[] ON = { android.R.attr.state_checked }, OFF = {}, PRESSED = { android.R.attr.state_pressed };
@@ -261,5 +274,81 @@ final class States {
         Animations.is(bad, "turned twice on its way, and begun again", "1 2 2 1 1 2 1", seen.append(shown(f).substring(7)));
         f.jumpToCurrentState();
         Animations.is(bad, "at last", "on", shown(f));
+    }
+
+    /** With a real window: what a view shows is made to jump as the view is attached, and is let go when it is not the view's any more. */
+    static void start(Activity a) {
+        StringBuilder bad = new StringBuilder();
+        try {
+            Told[] all = new Told[10];
+            for (int i = 0; i < all.length; i++) all[i] = new Told(255, 0, 10);
+            LinearLayout group = new LinearLayout(a);
+            ImageView image = new ImageView(a);
+            image.setImageDrawable(all[0]);
+            image.setBackground(all[1]);
+            image.setForeground(all[2]);
+            CheckBox box = new CheckBox(a);
+            box.setButtonDrawable(all[3]);
+            TextView text = new TextView(a);
+            text.setCompoundDrawables(all[4], null, null, null);
+            CheckedTextView mark = new CheckedTextView(a);
+            mark.setCheckMarkDrawable(all[5]);
+            SeekBar bar = new SeekBar(a);
+            bar.setThumb(all[6]);
+            bar.setProgressDrawable(all[7]);
+            Switch turn = new Switch(a);
+            turn.setThumbDrawable(all[8]);
+            turn.setTrackDrawable(all[9]);
+            for (View v : new View[] { image, box, text, mark, bar, turn }) group.addView(v);
+            ViewGroup content = (ViewGroup) a.findViewById(android.R.id.content);
+            content.addView(group);
+            StringBuilder jumps = new StringBuilder();
+            for (Told t : all) jumps.append(t.jumps).append(' ');
+            Animations.is(bad, "jumps", "1 1 1 1 1 1 1 1 1 1 ", jumps);
+            image.setImageDrawable(null);
+            image.setBackground(null);
+            image.setForeground(null);
+            Animations.is(bad, "let go", "false false false true", all[0].isVisible() + " " + all[1].isVisible() + " " + all[2].isVisible() + " " + (all[1].getCallback() == null));
+            content.removeView(group);
+            rows(bad, a);
+        } catch (Throwable e) {
+            bad.append(e);
+            for (StackTraceElement s : e.getStackTrace()) bad.append(" < ").append(s);
+        }
+        Log.i("DataTest", "states-seen " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+    }
+    /* A list's row that comes again for another position. */
+    private static void rows(StringBuilder bad, Activity a) {
+        final List<Told> made = new ArrayList<>();
+        ListView list = new ListView(a);
+        list.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return 40; }
+            @Override public Object getItem(int i) { return i; }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View old, ViewGroup parent) {
+                if (old != null) return old;
+                TextView v = new TextView(a);
+                v.setHeight(20);
+                Told t = new Told();
+                v.setBackground(t);
+                made.add(t);
+                return v;
+            }
+        });
+        ViewGroup content = (ViewGroup) a.findViewById(android.R.id.content);
+        content.addView(list);
+        int w = View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY), h = View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY);
+        int before = -1;
+        for (int from : new int[] { 0, 0, 20, 10 }) {        /* (the rows that go wait for the next move, as Android has it) */
+            before = made.size();
+            for (Told t : made) t.jumps = 0;
+            if (from != 0) list.setSelection(from);
+            list.measure(w, h);
+            list.layout(0, 0, 100, 100);
+        }
+        int jumped = 0;
+        for (Told t : made) if (t.jumps != 0) jumped++;
+        if (list.getFirstVisiblePosition() != 10 || made.size() != before || jumped != 5) bad.append("rows: from ").append(list.getFirstVisiblePosition()).append(", ").append(before).append(" and then ").append(made.size()).append(" made, ").append(jumped).append(" jumped; ");
+        content.removeView(list);
     }
 }

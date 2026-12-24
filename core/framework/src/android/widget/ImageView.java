@@ -116,7 +116,11 @@ public class ImageView extends View {
     public void setCropToPadding(boolean c) { if (mCropToPadding != c) { mCropToPadding = c; requestLayout(); invalidate(); } }
     public void animateTransform(Matrix m) { setImageMatrix(m); }
     private void updateDrawable(Drawable d) {
-        if (mDrawable != null) { mDrawable.setCallback(null); unscheduleDrawable(mDrawable); }
+        if (mDrawable != null) {
+            mDrawable.setCallback(null);
+            unscheduleDrawable(mDrawable);
+            if (mDrawable != d && isAttachedToWindow()) mDrawable.setVisible(false, false);
+        }
         mDrawable = d;
         if (d != null) {
             d.setCallback(this);
