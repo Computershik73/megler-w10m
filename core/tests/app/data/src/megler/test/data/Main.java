@@ -3644,6 +3644,7 @@ public class Main extends Activity {
             getWindowManager().removeView(root);
             MediaBrowsing.start(this);
             Copies.start(this);
+            Animations.start();
         }, 500);
     }
 
@@ -18479,7 +18480,8 @@ public class Main extends Activity {
                 public android.graphics.PointF get(Object o) { return at[0]; }
                 public void set(Object o, android.graphics.PointF p) { at[0] = p; }
             };
-            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(new Object(), point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
+            final Object target = new Object();      /* (an animator holds its target weakly) */
+            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(target, point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
             along.setInterpolator(new android.view.animation.LinearInterpolator());
             along.setDuration(1000);
             along.setCurrentFraction(0.5f);
@@ -18491,7 +18493,7 @@ public class Main extends Activity {
             android.animation.TypeConverter<android.graphics.PointF, Float> toX = new android.animation.TypeConverter<android.graphics.PointF, Float>(android.graphics.PointF.class, Float.class) {
                 public Float convert(android.graphics.PointF p) { return p.x; }
             };
-            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(new Object(),
+            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(target,
                     android.animation.PropertyValuesHolder.ofObject(xp, toX, path));
             converted.setInterpolator(new android.view.animation.LinearInterpolator());
             converted.setDuration(1000);
@@ -18508,7 +18510,7 @@ public class Main extends Activity {
                      ", eased " + eased;
             return points.length == 9 && Math.abs(points[3] - 2 / 3f) < 1e-4 && points[4] == 100 && points[5] == 0 && points[6] == 1 && points[8] == 50 &&
                    along != null && at[0] != null && Math.abs(at[0].x - 75) < 0.01 && at[0].y == 0 && Math.abs(x[0] - 37.5f) < 0.01 && !hadValue && k.hasValue() &&
-                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4;
+                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4 && along.getTarget() == target;
         });
     }
 
@@ -18752,6 +18754,7 @@ public class Main extends Activity {
         step("colour-filters", () -> (detail = ColorFilters.all(this)).isEmpty());
         step("tints", () -> (detail = Tints.all(this)).isEmpty());
         step("text-measures", () -> (detail = Measures.all(this)).isEmpty());
+        step("animations", () -> (detail = Animations.all()).isEmpty());
     }
 
     /*

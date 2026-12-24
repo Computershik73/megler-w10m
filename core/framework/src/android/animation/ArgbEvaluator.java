@@ -1,4 +1,5 @@
 package android.animation;
+/* Colours mixed as light, by a gamma of 2.2, as Android's (sRGB's own curve gives a shade or two of 255 otherwise). */
 public class ArgbEvaluator implements TypeEvaluator {
     private static final ArgbEvaluator sInstance = new ArgbEvaluator();
     public static ArgbEvaluator getInstance() { return sInstance; }
@@ -9,6 +10,6 @@ public class ArgbEvaluator implements TypeEvaluator {
         float al = sa + f * (ea - sa), r = srgb(sr + f * (er - sr)), g = srgb(sg + f * (eg - sg)), bl = srgb(sb + f * (eb - sb));
         return Math.round(al * 255) << 24 | Math.round(r * 255) << 16 | Math.round(g * 255) << 8 | Math.round(bl * 255);
     }
-    private static float lin(float c) { return c <= 0.04045f ? c / 12.92f : (float) Math.pow((c + 0.055f) / 1.055f, 2.4); }
-    private static float srgb(float c) { return c <= 0.0031308f ? c * 12.92f : (float) (1.055 * Math.pow(c, 1 / 2.4) - 0.055); }
+    private static float lin(float c) { return (float) Math.pow(c, 2.2); }
+    private static float srgb(float c) { return (float) Math.pow(c, 1 / 2.2); }
 }
