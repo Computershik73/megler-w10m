@@ -4311,6 +4311,75 @@ patch('dex2oat/linker/oat_writer.cc', [
     ('tablesthreads', '''    if (!table_visitor.VisitDexMethods(*dex_files_)) {
 ''', '''    table_visitor.megler_threads = megler_threads_;  // MEGLER: tablesthreads
 ''', 'before'),
+    ('codeclasses', '''// Visit all methods from all classes in all dex files with the specified visitor.
+bool OatWriter::VisitDexMethods(DexMethodVisitor* visitor) {
+  for (const DexFile* dex_file : *dex_files_) {
+    const size_t class_def_count = dex_file->NumClassDefs();
+    for (size_t class_def_index = 0; class_def_index != class_def_count; ++class_def_index) {
+      if (UNLIKELY(!visitor->StartClass(dex_file, class_def_index))) {
+        return false;
+      }
+      if (MayHaveCompiledMethods()) {
+''', '''// MEGLER: codeclasses -- which of an app's classes have a method with code is found once, on all threads: another's are nothing to
+// any of the visitors. Of Spotify's 500,000 methods 3,000 are compiled, and each of seven passes went over all.
+void OatWriter::MeglerFindCode() {
+  struct Piece {
+    const DexFile* dex_file;
+    uint32_t begin, end;
+    size_t first;
+  };
+  static constexpr uint32_t kPiece = 1024u;
+  std::vector<Piece> pieces;
+  size_t count = 0u;
+  for (const DexFile* dex_file : *dex_files_) {
+    for (uint32_t begin = 0u; begin < dex_file->NumClassDefs(); begin += kPiece) {
+      const uint32_t end = std::min(begin + kPiece, dex_file->NumClassDefs());
+      pieces.push_back(Piece { dex_file, begin, end, count });
+      count += end - begin;
+    }
+  }
+  megler_has_code_.resize(count);
+  megler::ParallelFor(pieces.size(), megler_threads_, [&](size_t i) {
+    const Piece& piece = pieces[i];
+    for (uint32_t index = piece.begin; index != piece.end; ++index) {
+      const uint8_t* const class_data = piece.dex_file->GetClassData(piece.dex_file->GetClassDef(index));
+      if (class_data != nullptr) {
+        ClassDataItemIterator it(*piece.dex_file, class_data);
+        bool has = false;
+        for (it.SkipAllFields(); it.HasNextMethod() && !has; it.Next()) {
+          has = HasCompiledCode(
+              compiler_driver_->GetCompiledMethod(MethodReference(piece.dex_file, it.GetMemberIndex())));
+        }
+        megler_has_code_[piece.first + (index - piece.begin)] = has ? 1u : 0u;
+      }
+    }
+  });
+}
+
+// Visit all methods from all classes in all dex files with the specified visitor.
+bool OatWriter::VisitDexMethods(DexMethodVisitor* visitor) {
+  const bool all = HasImage() || !MayHaveCompiledMethods();
+  if (!all && megler_has_code_.empty()) {
+    MeglerFindCode();
+  }
+  size_t number = 0u;
+  for (const DexFile* dex_file : *dex_files_) {
+    const size_t class_def_count = dex_file->NumClassDefs();
+    for (size_t class_def_index = 0; class_def_index != class_def_count; ++class_def_index) {
+      if (UNLIKELY(!visitor->StartClass(dex_file, class_def_index))) {
+        return false;
+      }
+      if (MayHaveCompiledMethods() && (all || megler_has_code_[number++] != 0u)) {
+''', 'replace'),
+])
+patch('dex2oat/linker/oat_writer.h', [
+    ('codeclassesmembers', '''  // This pointer is only non-null after InitOatCodeDexFiles succeeds.
+  std::unique_ptr<OrderedMethodList> ordered_methods_;
+''', '''  // MEGLER: codeclassesmembers -- of the DEX files' classes one after the other, once it is known: whether a method has code.
+  void MeglerFindCode();
+  std::vector<uint8_t> megler_has_code_;
+
+''', 'before'),
 ])
 patch('runtime/base/mutex.cc', [
     ('briefly', '''Mutex::Mutex(const char* name, LockLevel level, bool recursive)
