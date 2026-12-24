@@ -8,7 +8,9 @@
 // for a class loader; and a method's list only grows, so that what was first found in it always is.
 //
 // One for each thread that verifies ahead of time, in its VerifierDeps; a running app's verifier has none and does
-// everything as before.
+// everything as before. While the VerifierDeps is a thread's the garbage collector goes over the classes here with the
+// thread's own (memoryroots, patch-art.py); as it is taken off the thread they are forgotten, for of DEX files compiled one
+// by one each has a class loader of its own, and the next one's may be where the last one's was.
 #ifndef MEGLER_VERIFIER_MEMORY_H_
 #define MEGLER_VERIFIER_MEMORY_H_
 

@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 art = Path(sys.argv[1])
-MARK = '// MEGLER: '
+MARK = r'\bMEGLER: '
 
 
 def write(p, s):
@@ -31,16 +31,23 @@ def write(p, s):
     p.write_bytes(s.encode('utf-8'))
 
 
+def marked(tag, s):
+    """Whether the marker of `tag` is in `s`: as a whole word, as another edit's tag may begin with it."""
+    return re.search(MARK + re.escape(tag) + r'(?!\w)', s) is not None
+
+
 def patch(rel, edits):
     p = art / rel
     s = p.read_text(encoding='utf-8')
     changed = False
     for tag, anchor, text, where in edits:
-        if MARK + tag in s:
+        if marked(tag, s):
             continue
         if s.count(anchor) != 1:
             sys.exit(f'patch-art: {rel}: the text for {tag} is there {s.count(anchor)} times, not once')
         s = s.replace(anchor, text + anchor if where == 'before' else text if where == 'replace' else anchor + text)
+        if not marked(tag, s):
+            sys.exit(f'patch-art: {rel}: the edit {tag} does not say its own name')
         changed = True
     if changed:
         write(p, s)
@@ -54,7 +61,7 @@ def unpatch(rel, edits):
     s = p.read_text(encoding='utf-8')
     changed = False
     for tag, anchor, text, where in edits:
-        if MARK + tag not in s:
+        if not marked(tag, s):
             continue
         made = text + anchor if where == 'before' else text if where == 'replace' else anchor + text
         if s.count(made) != 1:
@@ -3011,6 +3018,10 @@ patch('runtime/verifier/verifier_deps.h', [
     }
     return megler_memory_.get();
   }
+  // The collector sees what is remembered (memoryroots, thread.cc) only while this is a thread's: what is taken off a
+  // thread forgets it. Of DEX files compiled one by one each has a class loader of its own, gone with its classes before
+  // the next is made -- at the same address, maybe.
+  void MeglerForgetMemory() { megler_memory_.reset(); }
   void MeglerVisitRoots(RootVisitor* visitor, const RootInfo& info)
       REQUIRES_SHARED(Locks::mutator_lock_) {
     if (megler_memory_ != nullptr) {
@@ -4751,6 +4762,7 @@ void CompilerDriver::MeglerAskBefore(jobject jclass_loader, verifier::VerifierDe
       delete thread_deps;
     }
     Thread::Current()->SetVerifierDeps(nullptr);
+    verifier_deps->MeglerForgetMemory();  // (memoryof, verifier_deps.h, says why)
     if (megler_before_asked_ && dex_files.back() == dex_files_for_oat_file_.back()) {  // MEGLER: saysbefore
       size_t classes = 0u;
       for (const DexFile* dex_file : dex_files_for_oat_file_) {
