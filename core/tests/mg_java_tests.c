@@ -6621,10 +6621,10 @@ static int run_data(void)
        Facebook Lite's shell reads it (megler.ServiceClassLoader): one dexElement, the APK's DexFile, which defines the process's
        own Twin for the loader; the app's library folder on its path; a parent the app put there asked for a class the process
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
-       loader's after, with the APK's Twin). Under ART the platform's own libraries follow the APK, and no loader has the
-       classes of a DEX file opened for none, as on Android. */
+       loader's after, with the APK's Twin). Under ART its parent is the framework's own loader, the system's PathClassLoader,
+       the platform's own libraries follow the APK, and no loader has the classes of a DEX file opened for none, as on Android. */
     if (mg_artvm_routed()) {
-        int said = wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=", 0, 30);
+        int said = wait_line("I/DataTest: process-loader path=true parent=PathClassLoader elements=", 0, 30);
         CHECK(said >= 0 && strstr(line_at(said), " apk=true libraries=true defined=true above=true opened=false/false twin=none") != NULL);
     } else {
         CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
