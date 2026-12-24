@@ -195,6 +195,10 @@ public class Echo extends Service {
             reply.writeNoException();
             return true;
         }
+        case 15:
+            reply.writeNoException();
+            reply.writeString(held);
+            return true;
         case 14: {
             java.util.ArrayList<android.os.Parcelable> all = new java.util.ArrayList<>();
             for (int n = data.readInt(); n > 0; n--) {
@@ -237,8 +241,12 @@ public class Echo extends Service {
         return n;
     }
 
+    /* What the binding's intent held (transaction 15). */
+    private String held;
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "bound for " + intent);
+        megler.test.ipcshared.Named n = intent.getParcelableExtra("named");
+        held = n == null ? null : n.name;
         return binder;
     }
 }

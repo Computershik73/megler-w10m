@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
  *   nested     the host calls this process back inside the call this process makes
  *   bundle     a Bundle back with the service's own binder in it: the same proxy object as the service's
  *   process    the service runs in megler.test.ipchost's process, not this one
+ *   intent     a Parcelable of a class both apps have, in the intent the service was bound with
  *   fd-...     file descriptors handed over and got back (Descriptors)
  *   kept-...   the framework's objects that a parcel keeps, handed over and got back (Kept)
  *   death      the host ended: the binder's death recipient told, onServiceDisconnected, and a call after fails
@@ -43,7 +44,8 @@ public class Main extends Activity {
         text.setText("IPC client");
         setContentView(text);
         final long began = SystemClock.uptimeMillis();
-        boolean asked = bindService(new Intent().setComponent(new ComponentName("megler.test.ipchost", "megler.test.ipchost.Echo")),
+        boolean asked = bindService(new Intent().setComponent(new ComponentName("megler.test.ipchost", "megler.test.ipchost.Echo"))
+                .putExtra("named", new megler.test.ipcshared.Named("of the client")),
             new ServiceConnection() {
                 @Override public void onServiceConnected(ComponentName name, IBinder b) {
                     Log.i(TAG, "connected to " + name.flattenToShortString() + " in " + (SystemClock.uptimeMillis() - began) + " ms: " + b);
@@ -145,6 +147,14 @@ public class Main extends Activity {
             d.recycle(); r.recycle();
             if (!"megler.test.ipchost".equals(hostPackage) || token == TOKEN) { fail("process: " + hostPackage + ", the same token " + (token == TOKEN)); return; }
             Log.i(TAG, "process: ok, the service runs in " + hostPackage + "'s process");
+
+            d = ask(); r = Parcel.obtain();
+            b.transact(15, d, r, 0);
+            r.readException();
+            String held = r.readString();
+            d.recycle(); r.recycle();
+            if (!"of the client".equals(held)) { fail("intent: its Parcelable of the app's own is " + held + " there"); return; }
+            Log.i(TAG, "intent: ok, a Parcelable of the app's own in the binding's intent");
 
             String fd = new Descriptors(this, b).check();
             if (fd != null) { fail(fd); return; }

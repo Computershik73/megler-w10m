@@ -207,6 +207,12 @@ public final class AppRunner {
             Native.setAppClassLoader(sLoader);
             Thread.currentThread().setContextClassLoader(sLoader);
         } catch (Throwable t) { android.util.Log.w("Megler", "the app's class loader: " + t); }
+        finally { sLoaderTried.countDown(); }
+    }
+    private static final java.util.concurrent.CountDownLatch sLoaderTried = new java.util.concurrent.CountDownLatch(1);
+    /** Until the app's class loader is made, `ms` at most: a call of another app's process may come before it (megler.Ipc). */
+    static void awaitClassLoader(long ms) {
+        try { sLoaderTried.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     private static AppComponentFactory sFactory = AppComponentFactory.DEFAULT;

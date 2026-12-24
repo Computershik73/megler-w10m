@@ -51,7 +51,8 @@ final class Fields {
     /* (On ART the framework has a loader of its own, over the runtime's.) */
     private static final ClassLoader OWN = Fields.class.getClassLoader();
     /** Whether the class is the runtime's or the framework's, not an app's. */
-    static boolean boot(Class<?> k) { ClassLoader l = k.getClassLoader(); return l == OWN || l == Object.class.getClassLoader(); }
+    static boolean boot(ClassLoader l) { return l == OWN || l == Object.class.getClassLoader(); }
+    static boolean boot(Class<?> k) { return boot(k.getClassLoader()); }
 
     private static final ConcurrentHashMap<Class<?>, Boolean> CREATORS = new ConcurrentHashMap<>();
     /** Whether something reads the framework's class back from what it writes: its CREATOR. */

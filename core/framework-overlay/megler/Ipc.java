@@ -556,12 +556,18 @@ public final class Ipc {
             int n = int32(m, at);
             byte[] bytes = java.util.Arrays.copyOfRange(m, at + 4, at + 4 + n);
             int tn = int32(m, at + 4 + n);
-            // (A class of the framework's own says nothing of the app's: its loader is the boot one.)
-            if (l == null || l == Object.class.getClassLoader()) l = ContextImpl.app().getClassLoader();
+            // (A class of the framework's own, as this side's root is, says nothing of the app's.)
+            if (l == null || Fields.boot(l)) l = appLoader();
             IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made = new IdentityHashMap<>();
             Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, this, made);
             p.meglerRestore(bytes, table, made.isEmpty() ? null : made);
         }
+    }
+
+    /* The app's classes, for what a call brings. (A channel is taken up before the app's class loader is made: waited for.) */
+    private static ClassLoader appLoader() {
+        AppRunner.awaitClassLoader(30000);
+        return ContextImpl.app().getClassLoader();
     }
 
     private static int int32(byte[] m, int at) {
@@ -1208,10 +1214,10 @@ public final class Ipc {
                 android.database.MatrixCursor m = new android.database.MatrixCursor(columns, rows);
                 for (int k = 0; k < rows; k++) {
                     Object[] row = new Object[columns.length];
-                    for (int j = 0; j < columns.length; j++) row[j] = r.readValue(getClass().getClassLoader());
+                    for (int j = 0; j < columns.length; j++) row[j] = r.readValue(appLoader());
                     m.addRow(row);
                 }
-                Bundle extras = r.readBundle(getClass().getClassLoader());
+                Bundle extras = r.readBundle(appLoader());
                 if (extras != null) m.setExtras(extras);
                 return m;
             } finally { r.recycle(); }
@@ -1244,7 +1250,7 @@ public final class Ipc {
         @Override public Bundle call(String method, String arg, Bundle extras) {
             Parcel r = ask(P_CALL, null, method, arg, extras);
             if (r == null) { android.content.ContentProvider h = here(r); return h == null ? null : h.call(method, arg, extras); }
-            try { return r.readBundle(getClass().getClassLoader()); } finally { r.recycle(); }
+            try { return r.readBundle(appLoader()); } finally { r.recycle(); }
         }
         @Override public Bundle call(String authority, String method, String arg, Bundle extras) { return call(method, arg, extras); }
     }
