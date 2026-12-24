@@ -81,6 +81,12 @@ What there is now:
   The streams' messages have the last slot of each direction to themselves, so that calls that fill the others cannot keep
   back the bytes they wait for. The descriptors a parcel carries are the parcel's until they are read
   (`android.os.Parcel.mOwned`), and what nobody read is closed with it;
+- the framework's objects that a Parcel here keeps as themselves (`megler.Parcels.kept`: some 170 classes, a Notification, an
+  IntentFilter, a PackageInfo, the credential requests), by the fields they hold (`megler.Fields`): the class's name, and each
+  field that is not at its default, by its name, so that two packages of two versions of Megler's understand each other. One
+  object held twice, or holding itself, is one on the other side too. What is bound to its process (a context, a view, a
+  surface, anything with an address of the core's in it) is null there, and the log says so once for its class. A picture goes
+  as its pixels, a set or a map as the class it is of;
 - the shell takes the request `megler.Ipc:<file>` (`player/PlayService.cpp`) and keeps such a connection as long as the
   asking app does.
 
@@ -97,10 +103,8 @@ What there is now:
   (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
   memory against the shell's limit.
 
-Not yet: their activities in their own package (they run in the app as before), a client's process ended and started again
-while their process keeps its state for it, and the framework's classes that a Parcel here keeps as objects
-(`megler.Parcels.kept`: a Notification, RemoteViews, ApplicationInfo...), which are null on the other side. Without the
-flag they are hosted in each app's process as below.
+Not yet: their activities in their own package (they run in the app as before), and a client's process ended and started
+again while their process keeps its state for it. Without the flag they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 

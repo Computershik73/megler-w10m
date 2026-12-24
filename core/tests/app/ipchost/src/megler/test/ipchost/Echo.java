@@ -36,6 +36,8 @@ import java.io.OutputStream;
  *  11 open        how many descriptors this process has open
  *  12 bundled     a Bundle with a ParcelFileDescriptor and an AssetFileDescriptor in it read, and one back with a descriptor
  *  13 shared      a file of the services' folder, open for writing at the client's: a word written where it stands
+ *  14 kept        so many of the framework's Parcelables, each after its class's name, read with its CREATOR and written back;
+ *                 IntentFilters in a typed array, a Bundle and a word likewise
  */
 public class Echo extends Service {
     private static final String TAG = "IpcHost", DESCRIPTOR = "megler.test.ipchost.IEcho";
@@ -191,6 +193,27 @@ public class Echo extends Service {
             ParcelFileDescriptor fd = ParcelFileDescriptor.CREATOR.createFromParcel(data);
             try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) { out.write("HOST".getBytes("UTF-8")); }
             reply.writeNoException();
+            return true;
+        }
+        case 14: {
+            java.util.ArrayList<android.os.Parcelable> all = new java.util.ArrayList<>();
+            for (int n = data.readInt(); n > 0; n--) {
+                String cls = data.readString();
+                android.os.Parcelable p;
+                try {
+                    p = (android.os.Parcelable) ((android.os.Parcelable.Creator<?>) Class.forName(cls).getField("CREATOR").get(null)).createFromParcel(data);
+                } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+                if (p == null) throw new IllegalArgumentException("a " + cls + " is null here");
+                all.add(p);
+            }
+            android.content.IntentFilter[] filters = data.createTypedArray(android.content.IntentFilter.CREATOR);
+            Bundle b = data.readBundle(getClassLoader());
+            String end = data.readString();
+            reply.writeNoException();
+            for (android.os.Parcelable p : all) p.writeToParcel(reply, 0);
+            reply.writeTypedArray(filters, 0);
+            reply.writeBundle(b);
+            reply.writeString(end);
             return true;
         }
         }

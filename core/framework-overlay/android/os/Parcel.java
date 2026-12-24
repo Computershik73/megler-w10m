@@ -431,7 +431,11 @@ public final class Parcel {
         if (v != null) System.arraycopy(v, 0, o, 0, Math.min(v.length, o.length));
     }
     public void writeParcelableArray(Parcelable[] v, int flags) { writeObj(v); }
-    public <T> T[] readParcelableArray(ClassLoader l, Class<T> c) { return (T[]) adaptArray((Object[]) readObj(), l); }
+    public <T> T[] readParcelableArray(ClassLoader l, Class<T> c) {
+        Object[] a = adaptArray((Object[]) readObj(), l);
+        // (One of another process's is a Parcelable[]: the class asked for makes the array.)
+        return (T[]) (a == null || c == null || c.isAssignableFrom(a.getClass().getComponentType()) ? a : java.util.Arrays.copyOf(a, a.length, ((T[]) java.lang.reflect.Array.newInstance(c, 0)).getClass()));
+    }
     public Parcelable[] readParcelableArray(ClassLoader l) { return (Parcelable[]) adaptArray((Object[]) readObj(), l); }
     public void writeParcelableList(List<? extends Parcelable> v, int flags) { writeObj(v == null ? null : new ArrayList<>(v)); }
     public <T extends Parcelable> List<T> readParcelableList(List<T> o, ClassLoader l) { List<T> v = (List<T>) readObj(); o.clear(); if (v != null) for (T t : v) o.add((T) adapt(t, l)); return o; }

@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
  *   bundle     a Bundle back with the service's own binder in it: the same proxy object as the service's
  *   process    the service runs in megler.test.ipchost's process, not this one
  *   fd-...     file descriptors handed over and got back (Descriptors)
+ *   kept-...   the framework's objects that a parcel keeps, handed over and got back (Kept)
  *   death      the host ended: the binder's death recipient told, onServiceDisconnected, and a call after fails
  * and says "IpcClient: PASS", or "IpcClient: FAIL <why>".
  */
@@ -147,6 +148,8 @@ public class Main extends Activity {
 
             String fd = new Descriptors(this, b).check();
             if (fd != null) { fail(fd); return; }
+            String kept = new Kept(this, b).check();
+            if (kept != null) { fail(kept); return; }
 
             final CountDownLatch died = new CountDownLatch(1);
             b.linkToDeath(died::countDown, 0);
