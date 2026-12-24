@@ -752,8 +752,9 @@ MG_NORETURN void mg_guest_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 extern volatile i32 mg_guest_exit_stays;
 /*
  * exit() from guest code ends the process at once once the hook has been through, its exit handlers not run, as a killed
- * process runs none: an app that ends to be started again (mg_run_restart_asked), whose next process waits for this one
- * to be gone, and whose handlers took seconds and faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
+ * process runs none: one that is killed (Process.killProcess, megler.Native.killing), and an app that ends to be started
+ * again (mg_run_restart_asked), whose next process waits for this one to be gone, and whose handlers took seconds and
+ * faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
  */
 extern volatile i32 mg_guest_exit_now;
 

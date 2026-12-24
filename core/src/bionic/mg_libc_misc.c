@@ -237,7 +237,7 @@ static void g_exit(int status)
         for (;;) mg_sleep_ns(3600ull * 1000000000ull);
     }
     if (mg_guest_exit_now) {
-        mg_info("guest: the process ends at once, its exit handlers not run (mg_guest_exit_now: the app is to be started again)");
+        mg_info("guest: the process ends at once, its exit handlers not run (mg_guest_exit_now: it was killed, or is to be started again)");
         _Exit(status);
     }
     run_exit_fns();

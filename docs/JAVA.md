@@ -6208,7 +6208,13 @@ starts: the main process ends with `ProcessPhoenix` to come, the app runs as
 the next start runs as the main process. An exit with nothing to come ends
 the app as before. A record older than a minute is not taken (the user's
 next start is then the launcher's), and an app that has asked so ten times
-in a row, each within a minute of its start, ends the eleventh time. The test
+in a row, each within a minute of its start, ends the eleventh time.
+`Process.killProcess` of the app's own pid ends it as a killed process ends on
+Android: neither the shutdown hooks nor the exit handlers of its native code
+run (`Native.killing`, `mg_guest_exit_now`), which `Runtime.halt` runs there
+too. They ran, beside the app's threads that went on: Bilibili concept, killed
+by its crash reporter, had libc++ abort in one ("terminating": a thread still
+joinable) and ended with status 134 (issue #141). The test
 app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
 there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose

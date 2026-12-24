@@ -199,6 +199,9 @@
      * start the app again, a new process, for them (megler_restart_asked). `activity` is the first of them, for the log.
      */
     public static native void restartAsked(String activity);
+    /** The app's process is about to be killed (android.os.Process.killProcess, which then halts): it ends with the exit handlers
+     *  of its native code not run, as SIGKILL ends it on Android (mg_guest_exit_now). */
+    public static native void killing();
     /** The Android process the app runs as (megler.Processes.own: its first activity's), for /proc/self's cmdline and status to
      *  say it (core/src/drivers/mg_java.c). */
     public static native void setProcessName(String process);

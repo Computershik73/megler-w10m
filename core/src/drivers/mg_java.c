@@ -1779,6 +1779,9 @@ N(Native_requestedActivity)
 /* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
 N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
 
+/* killing(): Process.killProcess of the app's own process, which halts next: no exit handlers of its native code run. */
+N(Native_killing) { (void)c; mg_atomic_xchg(&mg_guest_exit_now, 1); }
+
 /*
  * backgroundApp(package, request, what): another app the phone has, started out of sight for a request (MEGLER_BACKGROUND_START),
  * how that stands (MEGLER_BACKGROUND_STATE) or its end (MEGLER_BACKGROUND_END), as megler_system_host.background_app answers;
@@ -2487,6 +2490,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "launchApp", NULL, Native_launchApp },
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
+    { "megler/Native", "killing", NULL, Native_killing },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
     { "megler/Native", "ipcVersion", NULL, Native_ipcVersion },

@@ -3,7 +3,8 @@
 # WSL: the test app ipchost started first, with the flag ipc-host-scan (it takes up the channels made for it, which no shell
 # asks it to here), then ipcclient, which binds ipchost's service over a channel (the flag ipc-bind-megler.test.ipchost) and
 # checks Binder's ways between two processes, the host's end last. Both on one data folder, as two packages of Megler's
-# share the publisher's folder. The result is ipcclient's line "IpcClient: PASS".
+# share the publisher's folder. The result is ipcclient's line "IpcClient: PASS", and that ipchost, which ends itself with
+# Process.killProcess, ended as a killed process does, the exit handlers of its native code not run.
 #
 #   tools/ipc-apps.sh [art]     (from Git Bash; after tools/build-tests.sh arm, which builds the apps and mg_tests in WSL)
 #
@@ -18,7 +19,9 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   OUT="$ROOT/build/ipc-apps${1:+-$1}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/ipc-apps.sh" "$(w "$ROOT")" "$WB" "${1:-}" > "$OUT" 2>&1
   grep -a -E "IpcClient: |IpcHost: |MeglerIpc: |client exit|host exit" "$OUT" | cut -c1-240
-  grep -aq "IpcClient: PASS" "$OUT" && { echo "ipc-apps: PASS ($OUT)"; exit 0; }
+  killed=0
+  grep -aq "guest: the process ends at once, its exit handlers not run" "$OUT" && killed=1 || echo "the host's killProcess: its exit handlers ran"
+  [ $killed = 1 ] && grep -aq "IpcClient: PASS" "$OUT" && { echo "ipc-apps: PASS ($OUT)"; exit 0; }
   echo "ipc-apps: FAIL ($OUT)"
   exit 1
 fi

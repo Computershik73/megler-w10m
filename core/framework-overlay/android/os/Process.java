@@ -75,7 +75,13 @@ public class Process {
             return;
         }
         android.util.Log.i("Megler", "Process.killProcess: the app ends its process", new Throwable("asked here"));
-        /* (halt, not exit: no shutdown hooks, as a killed process runs none.) */
+        /*
+         * (halt, not exit: no shutdown hooks, as a killed process runs none. Nor its native code's exit handlers, which halt
+         * runs as Android's does: with the app's threads running on, a library's destructor of a thread still joinable had
+         * libc++ abort, and Bilibili concept, killed by its own crash reporter, ended with status 134, issue #141. Where
+         * another of the app's processes asks, halt ends that one, and the app goes on.)
+         */
+        if (myPid() == 4242) megler.Native.killing();
         Runtime.getRuntime().halt(0);
     }
     /* when the process started: the first use of this class, early in the app's start */
