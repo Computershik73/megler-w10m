@@ -49,8 +49,9 @@ R="$1"; WB="$2"; MODE="$3"; GMS="$4"; ART="${5:-}"
 case "$WB" in "~"*) WB="$HOME${WB#\~}" ;; esac
 Q="qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf $WB/mg_tests --java app"
 if [ "$MODE" != real ]; then
-  for a in gmsstand gmsuser; do cp -u "$R/build/guest/java/$a.apk" "$WB/" || exit 1; done
+  for a in gmsstand gmsuser gsfstand; do cp -u "$R/build/guest/java/$a.apk" "$WB/" || exit 1; done
   HOST_APK="$WB/gmsstand.apk"; CLIENT_APK="$WB/gmsuser.apk"; CLIENT_WAIT=120000
+  export MG_JAVA_GSF_APK="$WB/gsfstand.apk"   # (Google Services Framework, of which each process has its own)
 else
   cp -u "$R/build/guest/java/gmsclient.apk" "$WB/" || exit 1
   HOST_APK="$GMS"; CLIENT_APK="$WB/gmsclient.apk"; CLIENT_WAIT=360000

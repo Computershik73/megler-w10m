@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit;
  *              words; and a request cancelled, which their provider hears
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), an IntentSender
  *              of it too, and a PendingIntent of theirs given back, made by their package
+ *   module     a module of theirs, whose code this app loads itself from the path they say
+ *   settings   Google's settings (GServices), of which each process has a provider of its own: one their process sets is told and
+ *              read here, though this app had asked for it before (the Android ID of their check-in), and one set here there
  *   letgo      a service of theirs let go of while it is being bound: not told of here, and destroyed there; and ten bound and
  *              let go of in turn, whose connections nothing here keeps
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -498,6 +501,44 @@ public class Main extends Activity {
         return null;
     }
 
+    private static final Uri SETTINGS = Uri.parse("content://com.google.android.gsf.gservices");
+    private String setting(String name) {
+        try (Cursor c = getContentResolver().query(SETTINGS, null, null, new String[] { name }, null)) {
+            return c == null ? "no provider" : c.moveToFirst() ? c.getString(1) : "no row";
+        }
+    }
+    /* What their process reads for it, which sets it first where there is a value. */
+    private static String settingThere(IBinder b, String name, String value) throws android.os.RemoteException {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeString(name);
+            d.writeString(value);
+            b.transact(12, d, r, 0);
+            return r.readString();
+        } finally { d.recycle(); r.recycle(); }
+    }
+    private String settings(IBinder b) throws Exception {
+        final String id = Long.toString(android.os.SystemClock.elapsedRealtimeNanos()), before = setting("android_id");
+        final CountDownLatch told = new CountDownLatch(1);
+        android.database.ContentObserver o = new android.database.ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
+            @Override public void onChange(boolean self, Uri u) { told.countDown(); }
+        };
+        getContentResolver().registerContentObserver(SETTINGS, true, o);
+        String there = settingThere(b, "android_id", id);
+        boolean heard = told.await(10, TimeUnit.SECONDS);
+        getContentResolver().unregisterContentObserver(o);
+        String here = setting("android_id");
+        if (!heard || !id.equals(there) || !id.equals(here)) return "settings: " + id + " set there, told " + heard + ", read there " + there + ", here " + here + " (before " + before + ")";
+        ContentValues v = new ContentValues();
+        v.put("megler_test", id);
+        getContentResolver().update(Uri.withAppendedPath(SETTINGS, "main_diff"), v, null, null);
+        here = setting("megler_test");
+        there = settingThere(b, "megler_test", null);
+        if (!id.equals(here) || !id.equals(there)) return "settings: " + id + " set here, read here " + here + ", there " + there;
+        Log.i(TAG, "settings: ok, one set there is told and read here (it was " + before + "), one set here is read there");
+        return null;
+    }
+
     private void steps(IBinder b) {
         try {
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
@@ -540,6 +581,7 @@ public class Main extends Activity {
             Log.i(TAG, "pending: ok, sent from their process and heard here; theirs made by " + theirs.getCreatorPackage());
 
             wrong = module(b);
+            if (wrong == null) wrong = settings(b);
             if (wrong == null) wrong = letGo();
             if (wrong != null) { fail(wrong); return; }
 

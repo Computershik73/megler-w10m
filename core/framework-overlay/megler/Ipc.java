@@ -942,6 +942,7 @@ public final class Ipc {
         c.start();
         Peers.introduce(c);
         if (!finds) startKeeping();
+        Gsf.check();
         return c;
     }
 
@@ -1684,8 +1685,12 @@ public final class Ipc {
     private static void changedThere(Parcel data) {
         ArrayList<android.net.Uri> uris = new ArrayList<>();
         for (String u : data.createStringArrayList()) uris.add(android.net.Uri.parse(u));
+        tellHere(uris, data.readInt());
+    }
+    /** What another process changed told to the observers of this one alone. */
+    static void tellHere(java.util.Collection<android.net.Uri> uris, int flags) {
         sTelling.set(Boolean.TRUE);
-        try { ContextImpl.app().getContentResolver().notifyChange(uris, null, data.readInt()); } finally { sTelling.remove(); }
+        try { ContextImpl.app().getContentResolver().notifyChange(uris, null, flags); } finally { sTelling.remove(); }
     }
 
     // ------------------------------------------------------------------------------------------------ the server

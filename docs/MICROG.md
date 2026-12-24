@@ -129,6 +129,11 @@ What there is now:
   process says. That path is in their own data folder, `/data/data/com.google.android.gms`, which an app's process knows only
   as a part of the shared folder: so the modules' (`device_protected/app_chimera`) has its name there as well
   (`mg_run_files` in `core/src/run/mg_run.c`);
+- Google's settings (GServices, `content://com.google.android.gsf.gservices`) are not asked for over the channel. Every process has
+  a provider of Google Services Framework's own over one database, which keeps them in memory; before each query the database
+  is asked whether another process changed it, and the provider made anew if so (`megler.Gsf`). So an app has the Android ID as
+  soon as their check-in, in their process, has it. That they changed is told as any other change of rows, and, where nobody
+  could tell it, as the app comes back in front or opens a channel;
 - an account request (`android.accounts.AccountManager`) reaches the authenticator in their process as Android's service
   reaches one: by a one-way transaction with a response, to which the answer or the error comes back
   (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as

@@ -101,9 +101,7 @@ public final class Gsf {
                 ContentProvider found = g.running.get(p.name);
                 if (found != null) return found;
                 try {
-                    found = (ContentProvider) g.loader().loadClass(p.name).newInstance();
-                    found.attachInfo(g.context, p);
-                    if ((GooglePackages.GSF + ".gservices.GservicesProvider").equals(p.name)) found = new Gservices(found);
+                    found = GSERVICES.equals(p.name) ? new Gservices(g, p) : g.make(p);
                     g.running.put(p.name, found);
                     return found;
                 } catch (Throwable t) {
@@ -113,6 +111,26 @@ public final class Gsf {
             }
         }
         return null;
+    }
+    private static final String GSERVICES = GooglePackages.GSF + ".gservices.GservicesProvider";
+    /* A provider of the package's, as its process makes it when it starts. */
+    private ContentProvider make(ProviderInfo p) throws ReflectiveOperationException {
+        ContentProvider made = (ContentProvider) loader().loadClass(p.name).newInstance();
+        made.attachInfo(context, p);
+        return made;
+    }
+    /**
+     * This app is in front again, or has a channel to Google Play services' own process: what was written to GServices while
+     * this process could not be told of it, those who watch them here are told now, as Android's system would have.
+     */
+    static void check() {
+        Gsf g;
+        synchronized (Gsf.class) { g = instance; }   // (not made for this)
+        if (g == null) return;
+        ContentProvider p;
+        synchronized (g.running) { p = g.running.get(GSERVICES); }
+        if (p != null && ((Gservices) p).changedMeanwhile())
+            Ipc.tellHere(java.util.Collections.singletonList(android.net.Uri.parse("content://com.google.android.gsf.gservices")), 0);
     }
     /*
      * GServices as the apps here read them from GSF's provider: as Google's checkin server sent them, but for two things.
@@ -125,14 +143,69 @@ public final class Gsf {
      *    com.google.android.gms.auth_account, which reads GServices without a prefix), and without one the server refused the
      *    account ("MissingDroidguard"). A stand-in for the server's value, not the server's.
      * What is written goes to GSF's provider as it is.
+     *
+     * That provider is one for all on Android, in a process of its own (com.google.process.gservices). Here every process has one
+     * over the same database, and it asks the database only as it is made and after a write of its own, and answers from its
+     * memory. What another process wrote since it did not have: Google Play services in a process of their own check the
+     * device in there, and Play Store, which had asked before, had no Android ID for as long as it ran ("Unexpected
+     * android-id = 0"), and Google's server refused what it asked. So before each query the database is asked whether it was
+     * changed (PRAGMA data_version, over a connection of this class's own), and if so the provider is made anew, as one whose
+     * process starts then.
      */
     private static final java.util.Set<String> HIDDEN = new java.util.HashSet<>(java.util.Arrays.asList(
         "update_url", "update_token", "update_title", "update_description", "update_size", "update_size_value",
         "update_streaming_property_files", "update_urgency"));
     private static final java.util.Map<String, String> GIVEN = java.util.Collections.singletonMap("enable_droidguard", "true");
     private static final class Gservices extends ContentProvider {
-        private final ContentProvider real;
-        Gservices(ContentProvider real) { this.real = real; }
+        private final Gsf gsf;
+        private final ProviderInfo info;
+        private volatile ContentProvider real;
+        private long db, ask;   // (that connection, and its statement)
+        /* The database's version the provider was made at, and the last one told of (changedMeanwhile); -1: not known. */
+        private long madeAt, toldOf = -1;
+        private long notBefore;
+        Gservices(Gsf gsf, ProviderInfo info) throws ReflectiveOperationException {
+            this.gsf = gsf;
+            this.info = info;
+            // (Asked before the provider reads it. There is none before the first start of all, and it is made anew once then.)
+            madeAt = version();
+            real = gsf.make(info);
+        }
+        /* Another number each time somebody else has changed the database, this process's provider among them; -1 where it cannot
+           be said now: somebody writes. That is not waited for: Windows may have suspended a process that does. */
+        private synchronized long version() {
+            if (ask == 0) {
+                String path = gsf.context.getDatabasePath("gservices.db").getPath();
+                if (db == 0 && new File(path).isFile()) db = Sqlite.open(path, 0);
+                if (db == 0) return -1;
+                Sqlite.busyTimeout(db, 0);
+                ask = Sqlite.prepare(db, "PRAGMA data_version");
+                if (ask == 0) return -1;
+            }
+            long v = Sqlite.step(ask) == Sqlite.ROW ? Sqlite.columnLong(ask, 0) : -1;
+            Sqlite.reset(ask);
+            return v;
+        }
+        /* The provider, made anew where its database was changed since. */
+        private synchronized ContentProvider current() {
+            long now = version(), t0 = android.os.SystemClock.uptimeMillis();
+            if (now == -1 || now == madeAt || t0 < notBefore) return real;
+            try {
+                real = gsf.make(info);
+                madeAt = now;
+                android.util.Log.i("MeglerGservices", "changed: read again in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+            } catch (Throwable t) {
+                notBefore = android.os.SystemClock.uptimeMillis() + 5000;
+                android.util.Log.w("MeglerGservices", "changed, and could not be read again: as they were, for five seconds", t);
+            }
+            return real;
+        }
+        synchronized boolean changedMeanwhile() {
+            long now = version();
+            if (now == -1 || now == madeAt || now == toldOf) return false;
+            toldOf = now;
+            return true;
+        }
         @Override public boolean onCreate() { return true; }
         /* A query by names (no path: a row for each name, its value or null) or by prefixes (the path "prefix"). */
         /*
@@ -168,7 +241,7 @@ public final class Gsf {
             return c;
         }
         private android.database.Cursor timedQuery(android.net.Uri u, String[] proj, String sel, String[] args, String sort) {
-            android.database.Cursor c = real.query(u, proj, sel, args, sort);
+            android.database.Cursor c = current().query(u, proj, sel, args, sort);
             String path = u.getLastPathSegment();
             boolean prefix = "prefix".equals(path);
             if (c == null || args == null || (path != null && !prefix)) return c;

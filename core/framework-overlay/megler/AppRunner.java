@@ -1726,6 +1726,8 @@ public final class AppRunner {
         if (!pause) Look.check();
         // and the phone's own settings another process changed meanwhile (auto-rotate)
         if (!pause) PhoneSettings.check();
+        // and Google's (GServices), which another app's check-in may have changed
+        if (!pause) Gsf.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();

@@ -22,6 +22,7 @@ import android.util.Log;
  *   9  the broadcast Screen.SAID sent from here, to this package and to all
  *  10  the caller's attribution source held against who calls (Sources)
  *  11  a module of theirs for the caller's process to load, as Dynamite's are: the path of its APK, in the folder they keep them in
+ *  12  one of Google's settings (GServices) as this process reads it, set here first where the caller gives a value
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -46,6 +47,19 @@ public class Api extends Service {
             case 11:
                 try { reply.writeString(module().getPath()); } catch (java.io.IOException e) { throw new IllegalStateException("the module could not be made", e); }
                 return true;
+            case 12: {
+                android.net.Uri settings = android.net.Uri.parse("content://com.google.android.gsf.gservices");
+                String name = data.readString(), value = data.readString();
+                if (value != null) {
+                    android.content.ContentValues v = new android.content.ContentValues();
+                    v.put(name, value);
+                    getContentResolver().update(android.net.Uri.withAppendedPath(settings, "main_diff"), v, null, null);
+                }
+                try (android.database.Cursor c = getContentResolver().query(settings, null, null, new String[] { name }, null)) {
+                    reply.writeString(c != null && c.moveToFirst() ? c.getString(1) : null);
+                }
+                return true;
+            }
             case 9:
                 sendBroadcast(new Intent(Screen.SAID).setPackage(getPackageName()).putExtra("what", "theirs"));
                 sendBroadcast(new Intent(Screen.SAID).putExtra("what", "all"));
