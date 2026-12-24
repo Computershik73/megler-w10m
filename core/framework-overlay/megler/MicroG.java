@@ -1465,7 +1465,7 @@ public final class MicroG {
         // refused, "internal location usage has a forbidden attribution tag \"null\"" (Weather Channel, package 505).
         @Override public Context createAttributionContext(String tag) { return tag == null ? this : new Attributed(this, tag); }
         @Override public Context createContextForSplit(String split) { return this; }
-        @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c); }
+        @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c, flags); }
         @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
         @Override public boolean stopService(Intent i) { return Services.stop(i); }
         @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }

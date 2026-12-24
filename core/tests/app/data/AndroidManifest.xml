@@ -139,6 +139,8 @@
         <service android:name=".Main$Stopped" android:exported="false" />
         <!-- Bound, stopping itself in its onBind (Main's step "bound-service-lifetime"). -->
         <service android:name=".Main$Bound" android:exported="false" />
+        <!-- Bound for one intent and another by several connections (Main's step "service-bindings"). -->
+        <service android:name=".Main$Lived" android:exported="false" />
         <!-- Started twice, and stopped by its starts' ids (Main's step "start-ids"). -->
         <service android:name=".Main$Twice" android:exported="false" />
         <service android:name=".Main$Again" android:exported="false" />

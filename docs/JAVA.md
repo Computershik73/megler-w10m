@@ -12980,3 +12980,29 @@ Megler's. Since 2026-12-22:
 
 The data app's steps `storage-use`, `storage-use-other`, `storage-use-external`
 and `storage-clear-now` and `test_storage_use` of `mg_storage_tests.c` check it.
+
+## The app's services, as they are bound
+
+`megler.Services` keeps what each of the app's services is bound for as
+Android's activity manager does (since 2026-12-24):
+
+- a **binding for each intent** a service is bound with, whatever its extras
+  (`Intent.FilterComparison`): `onBind` is called once for it, and every
+  connection gets that binder. It was called for each connection, so a service
+  that makes its binder there made one for each, and its clients shared
+  nothing;
+- **`onUnbind`** as the last connection of an intent goes, and **`onRebind`** for
+  the next one where `onUnbind` answered true (it was never called). The service
+  goes with the last connection of all, unless it is started;
+- a connection **let go of before it was made** (`unbindService` right after
+  `bindService`) hears nothing: the service is made, bound, unbound and
+  destroyed. The unbind found nothing to undo, so the service stayed bound for
+  good and the connection was told of it afterwards;
+- one bound **without `BIND_AUTO_CREATE`** neither makes the service nor keeps
+  it: it hears of the service something else makes, and of its end
+  (`onServiceDisconnected`, `onBindingDied`). It made the service;
+- one bound twice is told once; one bound with an **executor** (Android 10)
+  hears on it, where that was the main thread. The members with Android 14's
+  `BindServiceFlags`, which answered false, bind.
+
+The data app's step `service-bindings` checks each.

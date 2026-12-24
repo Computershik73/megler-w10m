@@ -63,6 +63,9 @@ public class ContextWrapper extends Context {
     @Override public ComponentName startService(Intent s) { return b().startService(s); }
     @Override public boolean stopService(Intent s) { return b().stopService(s); }
     @Override public boolean bindService(Intent s, ServiceConnection c, int flags) { return b().bindService(s, c, flags); }
+    @Override public boolean bindService(Intent s, int flags, java.util.concurrent.Executor e, ServiceConnection c) { return b().bindService(s, flags, e, c); }
+    @Override public boolean bindService(Intent s, ServiceConnection c, BindServiceFlags flags) { return b().bindService(s, c, flags); }
+    @Override public boolean bindService(Intent s, BindServiceFlags flags, java.util.concurrent.Executor e, ServiceConnection c) { return b().bindService(s, flags, e, c); }
     @Override public void unbindService(ServiceConnection c) { b().unbindService(c); }
     @Override public int checkPermission(String p, int pid, int uid) { return b().checkPermission(p, pid, uid); }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException { return b().createPackageContext(pkg, flags); }
@@ -87,16 +90,18 @@ public class ContextWrapper extends Context {
     public boolean bindIsolatedService(android.content.Intent p0, int p1, java.lang.String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
         return b().bindIsolatedService(p0, p1, p2, p3, p4);
     }
-    public boolean bindService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, java.util.concurrent.Executor p2, android.content.ServiceConnection p3) { return false; }
-    public boolean bindService(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2) { return false; }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.Handler p3, android.os.UserHandle p4) {
-        return bindService(p0, p1, p2);
+        return b().bindServiceAsUser(p0, p1, p2, p3, p4);
     }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
         return bindService(p0, p1, p2);
     }
-    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.Handler p3, android.os.UserHandle p4) { return false; }
-    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) { return false; }
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.Handler p3, android.os.UserHandle p4) {
+        return b().bindServiceAsUser(p0, p1, p2, p3, p4);
+    }
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) {
+        return b().bindServiceAsUser(p0, p1, p2, p3);
+    }
     public boolean canLoadUnsafeResources() { return false; }
     public boolean canStartActivityForResult() { return false; }
     public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) { return 0; }

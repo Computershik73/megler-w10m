@@ -535,6 +535,7 @@ public class Main extends Activity {
         broadcastExplicit();
         serviceStopThread();
         boundServiceLifetime();
+        serviceBindings();
         // A stop by a start's id stops the service only when that was its latest start, as on Android (Twice says so).
         step("start-ids", () -> {
             startService(new android.content.Intent(this, Twice.class));
@@ -7774,6 +7775,104 @@ public class Main extends Activity {
                 @Override public void onServiceDisconnected(android.content.ComponentName name) {}
             };
             return bindService(new android.content.Intent(this, Bound.class), conn, BIND_AUTO_CREATE);
+        });
+    }
+
+    /** A service that writes down its life: made, bound for an intent, let go of, bound for it again, started, destroyed. */
+    public static final class Lived extends android.app.Service {
+        static final java.util.List<String> life = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        @Override public void onCreate() { life.add("made"); }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { life.add("bind " + i.getAction()); return new android.os.Binder(); }
+        @Override public boolean onUnbind(android.content.Intent i) { life.add("unbind " + i.getAction()); return true; }
+        @Override public void onRebind(android.content.Intent i) { life.add("rebind " + i.getAction()); }
+        @Override public int onStartCommand(android.content.Intent i, int flags, int id) { life.add("start"); return START_NOT_STICKY; }
+        @Override public void onDestroy() { life.add("destroyed"); }
+    }
+    /** A connection that writes down what it hears, and on which thread. */
+    private static final class Hearing implements android.content.ServiceConnection {
+        final StringBuffer heard = new StringBuffer();
+        volatile android.os.IBinder binder;
+        volatile Thread on;
+        @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { heard.append('c'); binder = b; on = Thread.currentThread(); }
+        @Override public void onServiceDisconnected(android.content.ComponentName n) { heard.append('d'); }
+        @Override public void onBindingDied(android.content.ComponentName n) { heard.append('x'); }
+    }
+    private static String lived() {
+        android.os.SystemClock.sleep(50);
+        final java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(1);
+        // (what the calls posted, and what that posted)
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> new android.os.Handler(android.os.Looper.getMainLooper()).post(idle::countDown));
+        try { idle.await(600, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { /* (as it is) */ }   // (behind the steps that follow)
+        synchronized (Lived.life) {
+            String s = String.join(", ", Lived.life);
+            Lived.life.clear();
+            return s;
+        }
+    }
+
+    /**
+     * The app's service bound as Android binds one: onBind once for an intent, whatever its extras, whose binder each connection
+     * gets, and once more for another intent; onUnbind as the last connection of an intent goes, onRebind for the next where that
+     * answered true; destroyed with the last of all. One let go of at once is told nothing, though the service lived for it. One
+     * without BIND_AUTO_CREATE makes no service: it hears of the one that is started, and of its end. A connection bound twice is
+     * told once; one bound with an executor hears on it.
+     */
+    private void serviceBindings() {
+        step("service-bindings", () -> {
+            new Thread(() -> {
+                final Hearing a = new Hearing(), b = new Hearing(), c = new Hearing(), d = new Hearing(), e = new Hearing(), f = new Hearing(), g = new Hearing(), h = new Hearing();
+                final android.content.Intent one = new android.content.Intent("one", null, this, Lived.class), two = new android.content.Intent("two", null, this, Lived.class);
+                StringBuilder wrong = new StringBuilder();
+                java.util.function.BiConsumer<String, Boolean> check = (what, ok) -> { if (!ok) wrong.append(' ').append(what); };
+                boolean asked = bindService(one, a, BIND_AUTO_CREATE) & bindService(new android.content.Intent(one).putExtra("x", 1), b, BIND_AUTO_CREATE) & bindService(two, c, BIND_AUTO_CREATE);
+                String was = lived();
+                check.accept("bound:" + was, asked && "made, bind one, bind two".equals(was) && a.binder != null && a.binder == b.binder && c.binder != null && c.binder != a.binder);
+                unbindService(a);
+                was = lived();
+                check.accept("one-of-two-gone:" + was, was.isEmpty());
+                unbindService(b);
+                was = lived();
+                check.accept("both-gone:" + was, "unbind one".equals(was));
+                bindService(one, d, BIND_AUTO_CREATE);
+                was = lived();
+                check.accept("again:" + was, "rebind one".equals(was) && d.binder == a.binder);
+                unbindService(d);
+                unbindService(c);
+                was = lived();
+                check.accept("all-gone:" + was, "unbind one, unbind two, destroyed".equals(was));
+                bindService(one, e, BIND_AUTO_CREATE);
+                unbindService(e);
+                was = lived();
+                check.accept("let-go-at-once:" + was + e.heard, "made, bind one, unbind one, destroyed".equals(was) && e.heard.length() == 0);
+                asked = bindService(one, f, 0);
+                was = lived();
+                check.accept("not-made:" + was + f.heard, asked && was.isEmpty() && f.heard.length() == 0);
+                startService(two);
+                was = lived();
+                check.accept("started:" + was + f.heard, "made, bind one, start".equals(was) && "c".contentEquals(f.heard));
+                stopService(two);
+                was = lived();
+                check.accept("stopped:" + was + f.heard, "unbind one, destroyed".equals(was) && "cdx".contentEquals(f.heard));
+                unbindService(f);
+                bindService(one, g, BIND_AUTO_CREATE);
+                bindService(one, g, BIND_AUTO_CREATE);
+                was = lived();
+                check.accept("twice:" + was + g.heard, "made, bind one".equals(was) && "c".contentEquals(g.heard));
+                unbindService(g);
+                was = lived();
+                check.accept("twice-gone:" + was, "unbind one, destroyed".equals(was));
+                final java.util.concurrent.ExecutorService own = java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "service-hearer"));
+                bindService(one, BIND_AUTO_CREATE, own, h);
+                was = lived();
+                android.os.SystemClock.sleep(200);
+                check.accept("executor:" + was + h.heard, h.on != null && "service-hearer".equals(h.on.getName()) && "c".contentEquals(h.heard));
+                unbindService(h);
+                was = lived();
+                check.accept("executor-gone:" + was, "unbind one, destroyed".equals(was));
+                own.shutdown();
+                Log.i("DataTest", "service-bindings-lived " + (wrong.length() == 0 ? "ok" : "FAILED" + wrong));
+            }, "service-binder").start();
+            return true;
         });
     }
 
