@@ -12,6 +12,7 @@ import android.util.Log;
  * The stand-in's bound API, its transactions by hand:
  *   1  the caller as this process sees it: its uid (Binder.getCallingUid), and this process's package and a number it chose
  *   2  a PendingIntent of the client's sent from here (the client hears its broadcast), and one of this process's given back
+ *   3  all this process is told of its caller (Who), who is called back meanwhile
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -23,6 +24,9 @@ public class Api extends Service {
                 reply.writeInt(Binder.getCallingUid());
                 reply.writeString(getPackageName());
                 reply.writeLong(TOKEN);
+                return true;
+            case 3:
+                try { reply.writeBundle(Who.of(Api.this, data.readStrongBinder())); } catch (android.os.RemoteException e) { throw new IllegalStateException(e); }
                 return true;
             case 2: {
                 PendingIntent theirs = data.readParcelable(PendingIntent.class.getClassLoader());

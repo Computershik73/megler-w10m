@@ -24,8 +24,8 @@ public class ContentResolver {
         if (authorities == null) return;
         synchronized (sProviders) { for (String a : authorities.split(";")) sProviders.put(a.trim(), p); }
     }
-    private static ContentProvider provider(Uri u) { if (u == null || !SCHEME_CONTENT.equals(u.getScheme())) return null; return byAuthority(u.getAuthority()); }
-    private static ContentProvider byAuthority(String a) {
+    private ContentProvider provider(Uri u) { if (u == null || !SCHEME_CONTENT.equals(u.getScheme())) return null; return byAuthority(u.getAuthority()); }
+    private ContentProvider byAuthority(String a) {
         ContentProvider p; synchronized (sProviders) { p = sProviders.get(a); }
         /* (One of another of the app's processes, that process started for it now: megler.Processes.providerElsewhere.) */
         if (p == null) p = megler.Processes.providerElsewhere(a);
@@ -45,7 +45,7 @@ public class ContentResolver {
         /* the WebView's developer-mode flags, which the WebView DevTools app would provide (megler.WebViewFlags) */
         ContentProvider web = megler.WebViewFlags.provider(a);
         if (web != null) return web;
-        return megler.GmsProviders.forAuthority(a);
+        return megler.GmsProviders.forAuthority(a, mContext);
     }
     public final ContentProviderClient acquireContentProviderClient(Uri u) { ContentProvider p = provider(u); return p == null ? null : new ContentProviderClient(p); }
     public final ContentProviderClient acquireContentProviderClient(String a) { ContentProvider p = byAuthority(a); return p == null ? null : new ContentProviderClient(p); }

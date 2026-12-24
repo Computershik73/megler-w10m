@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Binds megler.test.ipchost's service from this process and checks, one step at a time ("IpcClient: <step>: ok"):
- *   echo       a call and its answer; the host sees this app's uid as its caller
+ *   echo       a call and its answer; the host sees another app as its caller, by a uid that is not its own
  *   big        200 KB each way, in many pieces
  *   calls      1000 calls of a few bytes, timed
  *   callback   a binder of this process's handed over; the host calls it from a thread of its own, then three one-way
@@ -81,7 +81,7 @@ public class Main extends Activity {
         try {
             int[] uid = new int[1];
             String e = echo(b, "hi", uid);
-            if (!"echo:hi".equals(e) || uid[0] != android.os.Process.myUid()) { fail("echo: " + e + " uid " + uid[0] + " (mine " + android.os.Process.myUid() + ")"); return; }
+            if (!"echo:hi".equals(e) || uid[0] == android.os.Process.myUid() || uid[0] < 10000) { fail("echo: " + e + " uid " + uid[0] + " (mine " + android.os.Process.myUid() + ")"); return; }
             Log.i(TAG, "echo: ok, the host sees uid " + uid[0]);
             if (!"megler.test.ipchost.IEcho".equals(b.getInterfaceDescriptor())) { fail("descriptor " + b.getInterfaceDescriptor()); return; }
 

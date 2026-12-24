@@ -119,7 +119,7 @@ public class ContextWrapper extends Context {
     }
     public android.content.Context createTokenContext(android.os.IBinder p0, android.view.Display p1) { return null; }
     public void enforceCallingOrSelfUriPermission(android.net.Uri p0, int p1, java.lang.String p2) {}
-    public void enforceCallingPermission(java.lang.String p0, java.lang.String p1) {}
+    public void enforceCallingPermission(java.lang.String p0, java.lang.String p1) { super.enforceCallingPermission(p0, p1); }
     public void enforceCallingUriPermission(android.net.Uri p0, int p1, java.lang.String p2) {}
     public void enforceUriPermission(android.net.Uri p0, int p1, int p2, int p3, java.lang.String p4) {}
     public void enforceUriPermission(android.net.Uri p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5, java.lang.String p6) {}

@@ -131,13 +131,21 @@ public abstract class Context {
     public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h, int flags) { return megler.Broadcasts.register(this, r, f, h); }
     public ComponentName startForegroundService(Intent service) { return startService(service); }
     public boolean bindService(Intent service, int flags, java.util.concurrent.Executor e, ServiceConnection c) { return bindService(service, c, flags); }
-    public int checkCallingOrSelfPermission(String p) { return checkPermission(p, android.os.Process.myPid(), android.os.Process.myUid()); }
+    /* The caller is the app itself, whose own permissions are asked for then -- but for a call from another app's process
+       (megler.Ipc) and one of Google Play services' hosted code (megler.Callers): theirs. */
+    public int checkCallingOrSelfPermission(String p) { return checkPermission(p, android.os.Binder.getCallingPid(), android.os.Binder.getCallingUid()); }
     public int checkSelfPermission(String p) { return checkPermission(p, android.os.Process.myPid(), android.os.Process.myUid()); }
-    public int checkCallingPermission(String p) { return checkSelfPermission(p); }
+    public int checkCallingPermission(String p) { return checkCallingOrSelfPermission(p); }
     public int checkUriPermission(android.net.Uri u, int pid, int uid, int flags) { return PackageManager.PERMISSION_GRANTED; }
     public int checkCallingUriPermission(android.net.Uri u, int flags) { return PackageManager.PERMISSION_GRANTED; }
-    public void enforceCallingOrSelfPermission(String p, String m) {}
-    public void enforcePermission(String p, int pid, int uid, String m) {}
+    public void enforceCallingOrSelfPermission(String p, String m) { meglerEnforce(p, checkCallingOrSelfPermission(p), true, android.os.Binder.getCallingUid(), m); }
+    public void enforceCallingPermission(String p, String m) { meglerEnforce(p, checkCallingPermission(p), false, android.os.Binder.getCallingUid(), m); }
+    public void enforcePermission(String p, int pid, int uid, String m) { meglerEnforce(p, checkPermission(p, pid, uid), false, uid, m); }
+    /* (Another app is refused what it does not hold. The app itself never was here, whatever its manifest says of its own.) */
+    private static void meglerEnforce(String p, int held, boolean orSelf, int uid, String m) {
+        if (held == PackageManager.PERMISSION_GRANTED || uid == android.os.Process.myUid()) return;
+        throw new SecurityException((m != null ? m + ": " : "") + (orSelf ? "Neither user " + uid + " nor current process has " : "uid " + uid + " does not have ") + p + ".");
+    }
     public void grantUriPermission(String pkg, android.net.Uri u, int flags) {}
     public void revokeUriPermission(android.net.Uri u, int flags) {}
     public void registerComponentCallbacks(ComponentCallbacks c) { getApplicationContext().registerComponentCallbacks(c); }
@@ -432,7 +440,6 @@ public abstract class Context {
     public android.content.Context createTokenContext(android.os.IBinder p0, android.view.Display p1) { return this; }
     public void destroy() {}
     public void enforceCallingOrSelfUriPermission(android.net.Uri p0, int p1, java.lang.String p2) {}
-    public void enforceCallingPermission(java.lang.String p0, java.lang.String p1) {}
     public void enforceCallingUriPermission(android.net.Uri p0, int p1, java.lang.String p2) {}
     public void enforceUriPermission(android.net.Uri p0, int p1, int p2, int p3, java.lang.String p4) {}
     public void enforceUriPermission(android.net.Uri p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5, java.lang.String p6) {}

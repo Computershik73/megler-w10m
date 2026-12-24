@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -23,8 +24,12 @@ import java.util.concurrent.TimeUnit;
 /**
  * Reaches the stand-in of Google Play services (gmsstand) in its own process, one step at a time ("GmsUser: <step>: ok"),
  * after a query of their provider on the main thread as the app starts ("GmsUser: main-thread query: ... in N ms"):
- *   bind       their API bound ("megler.test.gmsstand.API" in their package), and called: the caller it sees is this app,
- *              and it runs in their package's process
+ *   bind       their API bound ("megler.test.gmsstand.API" in their package), and called: it runs in their package's process
+ *   who        what their process is told of its caller: this app by a uid of its own, its package, certificate, target and
+ *              meta-data, the permissions it holds and no others; and this app of theirs, as they call it back. (Where they
+ *              run in this app: that they do.)
+ *   permission the location, asked of the user here: their process knows it held as soon as the app does
+ *   screen     a screen of theirs, which runs in this app: to their process it is theirs, not this app
  *   pending    a PendingIntent of this app's handed to them and sent from there (its broadcast heard here), and one of
  *              theirs given back, made by their package
  *   start      a service of theirs started: it answers with a broadcast for this app
@@ -139,6 +144,61 @@ public class Main extends Activity {
         return null;
     }
 
+    private final CountDownLatch screenDone = new CountDownLatch(1), permissionDone = new CountDownLatch(1);
+    private volatile String screenSaid = "nothing";
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == 5) { screenSaid = data == null ? "no result" : data.getStringExtra("said"); screenDone.countDown(); }
+    }
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) { permissionDone.countDown(); }
+
+    /* What they see of this app, and this app of them as they call it back; null where all of it is as it should be. */
+    private Bundle asked(IBinder b, Binder back) throws android.os.RemoteException {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeStrongBinder(back);
+            b.transact(3, d, r, 0);
+            return r.readBundle(getClassLoader());
+        } finally { d.recycle(); r.recycle(); }
+    }
+    @SuppressWarnings("deprecation")
+    private String who(IBinder b) throws Exception {
+        final android.content.pm.PackageManager pm = getPackageManager();
+        Bundle w = asked(b, new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                Bundle s = new Bundle();
+                s.putInt("uid", Binder.getCallingUid());
+                s.putInt("pid", Binder.getCallingPid());
+                s.putStringArray("packages", pm.getPackagesForUid(Binder.getCallingUid()));
+                s.putBoolean("location", checkCallingPermission("android.permission.ACCESS_FINE_LOCATION") == android.content.pm.PackageManager.PERMISSION_GRANTED);
+                reply.writeBundle(s);
+                return true;
+            }
+        });
+        int uid = w.getInt("uid"), pid = w.getInt("pid");
+        String me = getPackageName(), packages = java.util.Arrays.toString(w.getStringArray("packages"));
+        if (uid == w.getInt("myUid") || pid == w.getInt("myPid") || !("[" + me + "]").equals(packages) || !me.equals(w.getString("name")) || !w.getBoolean("sameUid")
+                || w.getInt("infoUid") != uid) return "uid " + uid + " and pid " + pid + " of " + packages + ", named " + w.getString("name") + ", in " + w;
+        byte[] signature = pm.getPackageInfo(me, android.content.pm.PackageManager.GET_SIGNATURES).signatures[0].toByteArray();
+        if (!java.util.Arrays.equals(signature, w.getByteArray("signature")) || w.getInt("version") != 1 || w.getInt("target") != 28 || !"a game".equals(w.getString("game"))
+                || !w.getBoolean("running")) return "certificate " + java.util.Arrays.equals(signature, w.getByteArray("signature")) + ", of " + w;
+        if (!w.getBoolean("internet") || w.getBoolean("location") || w.getBoolean("byPackage") || w.getBoolean("contacts") || w.getStringArray("asks") == null || w.getStringArray("asks").length != 2
+                || !("the list: uid " + uid + " does not have android.permission.READ_CONTACTS.").equals(w.getString("refused"))) return "permissions, of " + w;
+        if (!("Package com.example.another does not belong to " + uid).equals(w.getString("another")) || w.getString("notItself") != null) return "another package, of " + w;
+        if (w.getInt("after") != uid || w.getInt("cleared") != w.getInt("myUid") || w.getInt("clearedPid") != w.getInt("myPid") || w.getInt("restored") != uid) return "after a call back, of " + w;
+        Bundle s = w.getBundle("back");
+        java.util.List<String> theirs = s == null || s.getStringArray("packages") == null ? new java.util.ArrayList<>() : java.util.Arrays.asList(s.getStringArray("packages"));
+        if (!theirs.contains(GMS) || theirs.contains(me) || s.getInt("uid") == android.os.Process.myUid() || s.getInt("pid") == android.os.Process.myPid() || !s.getBoolean("location"))
+            return "called back by " + s;
+        Log.i(TAG, "who: ok, uid " + uid + " there, its certificate, version, target, meta-data and permissions; they are uid " + s.getInt("uid") + " here");
+
+        runOnUiThread(() -> requestPermissions(new String[] { "android.permission.ACCESS_FINE_LOCATION" }, 9));
+        if (!permissionDone.await(20, TimeUnit.SECONDS)) return "the location is not answered";
+        w = asked(b, null);
+        if (!w.getBoolean("location") || !w.getBoolean("byPackage") || w.getBoolean("contacts")) return "the location granted here, of " + w;
+        Log.i(TAG, "permission: ok, the location is held there too as soon as it is granted here");
+        return null;
+    }
+
     private void steps(IBinder b) {
         try {
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
@@ -147,8 +207,16 @@ public class Main extends Activity {
             String pkg = r.readString();
             long token = r.readLong();
             d.recycle(); r.recycle();
-            if (uid != android.os.Process.myUid() || !GMS.equals(pkg) || token == TOKEN) { fail("bind: uid " + uid + ", " + pkg + ", same token " + (token == TOKEN)); return; }
-            Log.i(TAG, "bind: ok, their API sees this app's uid " + uid + " from their own process");
+            if (!GMS.equals(pkg) || token == TOKEN) { fail("bind: " + pkg + ", same token " + (token == TOKEN)); return; }
+            Log.i(TAG, "bind: ok, their API answers from their package's process");
+            if (uid == android.os.Process.myUid()) Log.i(TAG, "who: they run in this app, uid " + uid);
+            else {
+                String why = who(b);
+                if (why != null) { fail("who: " + why); return; }
+            }
+            startActivityForResult(new Intent().setClassName(GMS, "megler.test.gmsstand.Screen"), 5);
+            if (!screenDone.await(20, TimeUnit.SECONDS) || !"ok".equals(screenSaid)) { fail("screen: " + screenSaid); return; }
+            Log.i(TAG, "screen: ok, a screen of theirs here is theirs to their process");
 
             PendingIntent mine = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsuser.PENDING").setPackage(getPackageName()), 0);
             d = Parcel.obtain(); r = Parcel.obtain();

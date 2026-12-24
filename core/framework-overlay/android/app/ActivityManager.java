@@ -239,6 +239,8 @@ public class ActivityManager {
             if (a != null) info.uid = a.uid;
             l.add(info);
         }
+        // The apps this process serves over channels (Google Play services' own process: megler.Peers).
+        l.addAll(megler.Peers.running());
         return l;
     }
     public java.util.List<RunningTaskInfo> getRunningTasks(int max) { return new java.util.ArrayList<>(); }

@@ -176,7 +176,7 @@ public final class Services {
         // (Megler's text-to-speech engine, a system package's service made in this process: megler.Speech)
         if (Speech.bind(from, i, conn)) return true;
         // (a service of another app's process, over a channel to it: megler.Ipc, the flag ipc-bind-<its package>)
-        if (Ipc.routes(i)) return Ipc.bind(from, i, conn);
+        if (Ipc.routes(i)) return Ipc.bind(from, i, conn, false);
         if (MicroG.bind(from, i, conn)) return true;
         // (the Play Store's licensing service, whose checks go to the Play Store the phone has: megler.PlayLicensing)
         Boolean licensing = PlayLicensing.bind(from, i, conn);

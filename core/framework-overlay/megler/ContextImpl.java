@@ -214,8 +214,12 @@ public final class ContextImpl extends Context {
      */
     @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.Handler h, android.os.UserHandle u) { return bindService(s, c, flags); }
     @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.UserHandle u) { return bindService(s, c, flags); }
-    /* The app's own, as its manifest and the user have it (megler.Permissions): one process, so whoever asks is the app. */
-    @Override public int checkPermission(String p, int pid, int uid) { return Permissions.check(p); }
+    /* The app's own, as its manifest and the user have it (megler.Permissions); of another app whose process this one is
+       connected with, what it says it holds (megler.Peers). Any other uid is the app itself, one process. */
+    @Override public int checkPermission(String p, int pid, int uid) {
+        Integer theirs = uid == android.os.Process.myUid() ? null : Peers.permission(uid, p);
+        return theirs != null ? theirs : Permissions.check(p);
+    }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
         if (pkg.equals(getPackageName()) || "android".equals(pkg)) return this;
         Context external = MicroG.context(pkg);

@@ -11,8 +11,9 @@
 // finds its own object again when the number is one of its own. A call waits on the slot it was made on; a call the other
 // side makes back while it serves one (to a binder this side passed it) comes on that same slot, and runs on the thread
 // that waits there, as Binder runs it on the waiting thread. A one-way call is acknowledged as it arrives, and run in
-// order. The callee sees the caller's uid (Binder.getCallingUid). A proxy the caller lets go of is said to the side that
-// made the binder, which lets go of it once every proxy of it is gone. A file descriptor goes as megler.IpcFd says.
+// order. The callee sees the caller's uid (Binder.getCallingUid; megler.Peers: who the other side is). A proxy the caller
+// lets go of is said to the side that made the binder, which lets go of it once every proxy of it is gone. A file descriptor
+// goes as megler.IpcFd says.
 //
 // Each side holds a byte of the file for as long as it lives, and the system lets go of a process's locks however it ends:
 // the other side learns of the end at once (a thread waits on that byte), its proxies are dead (DeadObjectException,
@@ -69,10 +70,13 @@ public final class Ipc {
     static final int LEVEL = 1;
     /* A reply's status. */
     private static final int OK = 0, NOT_HANDLED = 1, NO_TARGET = 2;
-    /* The root's handle, and its transactions. */
-    static final int ROOT = 0;
+    /* The root's handle, that of the same root for Google Play services' own code in an app's process (Speaker), and its
+       transactions. */
+    static final int ROOT = 0, OWN_ROOT = -1;
     private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, BROADCAST = 5, P_QUERY = 6, P_INSERT = 7, P_UPDATE = 8,
         P_DELETE = 9, P_TYPE = 10, P_CALL = 11, P_OPEN = 12, P_OPEN_TYPED = 13, P_STREAM_TYPES = 14;
+    /* What the client is, and the permissions it holds now (megler.Peers). */
+    static final int INTRODUCE = 15, PERMISSIONS = 16;
     /* The client's root: what the server's process sends the client's app (a broadcast for it). */
     private static final int DELIVER = 21;
     /* Either's: a provider's rows changed (changed()). */
@@ -86,15 +90,17 @@ public final class Ipc {
     // ------------------------------------------------------------------------------------------------ a channel's side
 
     /** One side of a channel: its exported binders, its proxies of the other side's, the threads that serve its slots. */
-    public static final class Connection implements Flat.Live {
+    public static final class Connection {
         final long ch;
         final boolean server;
         final String peerPackage;
+        /* The other app's uid as this process knows it, and a pid for its process (megler.Peers). */
         final int peerUid, peerPid, peerLevel;
         private volatile boolean dead;
         private final Object lock = new Object();
         private final HashMap<Integer, Export> exports = new HashMap<>();
-        private final IdentityHashMap<IBinder, Export> exported = new IdentityHashMap<>();
+        /* By their binder: what the app was handed, or handed over, and what Google Play services' own code was (Speaker). */
+        private final IdentityHashMap<IBinder, Export> exported = new IdentityHashMap<>(), exportedOwn = new IdentityHashMap<>();
         private int nextId = 1;
         private final HashMap<Integer, ProxyRef> proxies = new HashMap<>();
         private final ArrayList<Runnable> onDeath = new ArrayList<>();
@@ -107,8 +113,8 @@ public final class Ipc {
             this.ch = ch;
             this.server = server;
             this.peerPackage = peerPackage;
-            this.peerUid = Native.ipcPeer(ch, 1);
-            this.peerPid = Native.ipcPeer(ch, 0);
+            this.peerUid = Peers.uidOf(peerPackage);
+            this.peerPid = Peers.pid();
             this.peerLevel = Native.ipcPeer(ch, 2);
             this.oneway = inOrder("ipc-oneway " + peerPackage);
             this.outgoing = inOrder("ipc-out " + peerPackage);
@@ -150,16 +156,18 @@ public final class Ipc {
             r.run();
         }
 
-        /** The proxy of the other side's root: what a client asks of the server. */
-        IBinder root() { return proxy(ROOT, false); }
+        /** The proxy of the other side's root: what a client asks of the server, the app or (own) Google Play services' own code. */
+        IBinder root(boolean own) { return proxy(own ? OWN_ROOT : ROOT, false, own); }
 
-        /** This side's root: what the server answers the client's requests with (handle 0). */
+        /** This side's root: what the server answers the client's requests with (handle 0, and OWN_ROOT). */
         void setRoot(IBinder root) {
             synchronized (lock) {
-                Export e = new Export(ROOT, root);
-                e.sent = Integer.MAX_VALUE;
+                Export e = new Export(ROOT, root, false), own = new Export(OWN_ROOT, root, true);
+                e.sent = own.sent = Integer.MAX_VALUE;
                 exports.put(ROOT, e);
+                exports.put(OWN_ROOT, own);
                 exported.put(root, e);
+                exportedOwn.put(root, own);
             }
         }
 
@@ -176,6 +184,7 @@ public final class Ipc {
                 proxies.clear();
                 exports.clear();
                 exported.clear();
+                exportedOwn.clear();
                 ends = new ArrayList<>(streams.values());
             }
             Log.i(TAG, "the channel to " + peerPackage + " (pid " + peerPid + ") is closed: " + gone.size() + " proxies dead");
@@ -195,7 +204,28 @@ public final class Ipc {
 
         // ---- binders, written and read for the other side (megler.Flat)
 
-        @Override public void writeBinder(DataOutputStream out, IBinder b) throws IOException {
+        /*
+         * Who speaks over a channel from an app to Google Play services: the app -- or (own) their own code, which runs in the
+         * app's process as their screens do (megler.MicroG.activity), and is them to their process and not the app. Whoever a
+         * call is made as, every binder in it and in its answer is his: his calls through it are made so, and the other side's
+         * come to it so. So a binder that both of them hold has two numbers, and its number says who calls (Export.own); the
+         * roots are two to begin with (ROOT, OWN_ROOT).
+         */
+        private final class Speaker implements Flat.Live {
+            final boolean own;
+            Speaker(boolean own) { this.own = own; }
+            @Override public void writeBinder(DataOutputStream out, IBinder b) throws IOException { Connection.this.writeBinder(out, b, own); }
+            @Override public IBinder readBinder(DataInputStream in) throws IOException { return Connection.this.readBinder(in, own); }
+            @Override public void writePending(DataOutputStream out, android.app.PendingIntent pi) throws IOException { Connection.this.writePending(out, pi, own); }
+            @Override public android.app.PendingIntent readPending(DataInputStream in) throws IOException { return Connection.this.readPending(in, own); }
+            @Override public long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException {
+                return IpcFd.write(Connection.this, out, fd, from, count);
+            }
+            @Override public java.io.FileDescriptor readDescriptor(DataInputStream in) throws IOException { return IpcFd.read(Connection.this, in); }
+        }
+        private final Speaker app = new Speaker(false), theirs = new Speaker(true);
+
+        private void writeBinder(DataOutputStream out, IBinder b, boolean own) throws IOException {
             if (b == null) { out.writeByte(0); return; }
             if (b instanceof RemoteBinder) {
                 RemoteBinder r = (RemoteBinder) b;
@@ -207,11 +237,12 @@ public final class Ipc {
             Export e;
             synchronized (lock) {
                 if (dead) throw new IOException("the channel is closed");
-                e = exported.get(b);
+                IdentityHashMap<IBinder, Export> made = own ? exportedOwn : exported;
+                e = made.get(b);
                 if (e == null) {
-                    e = new Export(nextId++, b);
+                    e = new Export(nextId++, b, own);
                     exports.put(e.id, e);
-                    exported.put(b, e);
+                    made.put(b, e);
                 }
                 if (e.sent != Integer.MAX_VALUE) e.sent++;
             }
@@ -219,22 +250,17 @@ public final class Ipc {
             out.writeInt(e.id);
         }
 
-        @Override public IBinder readBinder(DataInputStream in) throws IOException {
+        private IBinder readBinder(DataInputStream in, boolean own) throws IOException {
             int kind = in.readByte();
             if (kind == 0) return null;
             int id = in.readInt();
             if (kind == 2) {
                 synchronized (lock) { Export e = exports.get(id); return e == null ? null : e.binder; }
             }
-            return proxy(id, true);
+            return proxy(id, true, own);
         }
 
-        // ---- file descriptors, and the streams of those that go so (megler.IpcFd)
-
-        @Override public long writeDescriptor(DataOutputStream out, java.io.FileDescriptor fd, long from, long count) throws IOException {
-            return IpcFd.write(this, out, fd, from, count);
-        }
-        @Override public java.io.FileDescriptor readDescriptor(DataInputStream in) throws IOException { return IpcFd.read(this, in); }
+        // ---- file descriptors: the streams of those that go so (megler.IpcFd)
 
         /* The streams between the two processes, this side's ends of them: the maker numbers a stream, the server with numbers below 0. */
         private final HashMap<Integer, IpcFd.End> streams = new HashMap<>();
@@ -281,7 +307,7 @@ public final class Ipc {
          * there (PendingIntent.meglerRemote); an activity's of Google Play services' is started in the app's process, where
          * their activities run.
          */
-        @Override public void writePending(DataOutputStream out, android.app.PendingIntent pi) throws IOException {
+        private void writePending(DataOutputStream out, android.app.PendingIntent pi, boolean own) throws IOException {
             IBinder sender = pi.meglerRemoteSender();
             if (sender == null) sender = Pending.of(pi);
             out.writeUTF(pi.getCreatorPackage());
@@ -291,15 +317,15 @@ public final class Ipc {
             byte[] intent = Flat.intent(pi.meglerIntent());
             out.writeInt(intent.length);
             out.write(intent);
-            writeBinder(out, sender);
+            writeBinder(out, sender, own);
         }
 
-        @Override public android.app.PendingIntent readPending(DataInputStream in) throws IOException {
+        private android.app.PendingIntent readPending(DataInputStream in, boolean own) throws IOException {
             String creator = in.readUTF();
             int kind = in.readInt(), request = in.readInt(), flags = in.readInt();
             byte[] intent = new byte[in.readInt()];
             in.readFully(intent);
-            IBinder sender = readBinder(in);
+            IBinder sender = readBinder(in, own);
             if (sender instanceof Pending) return ((Pending) sender).pi;
             if (sender == null) return null;
             synchronized (lock) {
@@ -314,13 +340,13 @@ public final class Ipc {
         /* The PendingIntents made for the other side's, by their sender's proxy: one PendingIntent for one of theirs. */
         private final java.util.WeakHashMap<IBinder, java.lang.ref.WeakReference<android.app.PendingIntent>> pendings = new java.util.WeakHashMap<>();
 
-        private RemoteBinder proxy(int id, boolean counted) {
+        private RemoteBinder proxy(int id, boolean counted, boolean own) {
             synchronized (lock) {
                 ProxyRef r = proxies.get(id);
                 RemoteBinder p = r == null ? null : r.get();
                 if (p == null) {
                     reap();
-                    p = new RemoteBinder(this, id);
+                    p = new RemoteBinder(this, id, own);
                     r = new ProxyRef(p, this, id);
                     proxies.put(id, r);
                     if (dead) p.died();
@@ -333,7 +359,7 @@ public final class Ipc {
         /* A proxy the collector took: the other side told, with how many times it was handed this binder. */
         void collected(ProxyRef r) {
             synchronized (lock) { if (proxies.get(r.id) == r) proxies.remove(r.id); }
-            if (dead || r.id == ROOT || r.received == 0) return;
+            if (dead || r.id == ROOT || r.id == OWN_ROOT || r.received == 0) return;
             try {
                 ByteArrayOutputStream b = new ByteArrayOutputStream(16);
                 DataOutputStream out = new DataOutputStream(b);
@@ -349,13 +375,13 @@ public final class Ipc {
                 Export e = exports.get(id);
                 if (e == null || e.sent == Integer.MAX_VALUE) return;
                 e.sent -= count;
-                if (e.sent <= 0) { exports.remove(id); exported.remove(e.binder); }
+                if (e.sent <= 0) { exports.remove(id); (e.own ? exportedOwn : exported).remove(e.binder); }
             }
         }
 
         // ---- a call of this side's
 
-        boolean call(int id, int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        boolean call(int id, boolean own, int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (dead) throw new DeadObjectException("the process of " + peerPackage + " has ended");
             boolean oneWay = (flags & IBinder.FLAG_ONEWAY) != 0;
             byte[] msg;
@@ -366,13 +392,13 @@ public final class Ipc {
                 out.writeInt(id);
                 out.writeInt(code);
                 out.writeInt(flags);
-                writeParcel(out, data);
+                writeParcel(out, data, own);
                 msg = b.toByteArray();
             } catch (IOException e) {
                 throw new IllegalStateException(e);   // (a stream in memory does not fail)
             }
             if (oneWay) { post(msg, false); return true; }
-            byte[] answer = exchange(msg, reply);
+            byte[] answer = exchange(msg, reply, own);
             int status = ((answer[1] & 0xff) << 24) | ((answer[2] & 0xff) << 16) | ((answer[3] & 0xff) << 8) | (answer[4] & 0xff);
             if (status == NO_TARGET) throw new DeadObjectException("the binder is gone from the process of " + peerPackage);
             return status == OK;
@@ -393,7 +419,7 @@ public final class Ipc {
                 outBytes += msg.length;
                 try {
                     outgoing.execute(() -> {
-                        try { exchange(msg, null); } catch (RemoteException e) { /* (its process ended) */ }
+                        try { exchange(msg, null, false); } catch (RemoteException e) { /* (its process ended) */ }
                         finally { synchronized (outgoing) { outBytes -= msg.length; } }
                     });
                 } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -407,7 +433,7 @@ public final class Ipc {
          * it serves one) or on a slot of its own; whatever the other side sends meanwhile on that slot -- a call back of its
          * own, a one-way call, a release -- is served here. The reply's parcel is read into `reply`.
          */
-        private byte[] exchange(byte[] msg, Parcel reply) throws RemoteException {
+        private byte[] exchange(byte[] msg, Parcel reply, boolean as) throws RemoteException {
             Serving here = Serving.top();
             // (a one-way call being run has no slot of its own to call back on: Serving's slot -1)
             boolean own = here == null || here.conn != this || here.slot < 0;
@@ -419,7 +445,7 @@ public final class Ipc {
                     byte[] m = Native.ipcReceive(ch, slot);
                     if (m == null || m.length == 0) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
                     if (m[0] == REPLY || m[0] == ACK) {
-                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, Thread.currentThread().getContextClassLoader());
+                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, Thread.currentThread().getContextClassLoader(), as);
                         return m;
                     }
                     served(slot, m);
@@ -481,18 +507,19 @@ public final class Ipc {
 
         /* A call of the other side's run on its target, as the caller's; its REPLY (or null for a one-way call). */
         private byte[] run(int slot, int id, int code, int flags, byte[] m, int at, boolean answer) {
-            IBinder target;
-            synchronized (lock) { Export e = exports.get(id); target = e == null ? null : e.binder; }
+            final IBinder target;
+            final boolean own;
+            synchronized (lock) { Export e = exports.get(id); target = e == null ? null : e.binder; own = e != null && e.own; }
             Parcel data = Parcel.obtain(), reply = answer ? Parcel.obtain() : null;
             int status;
-            Serving outer = Serving.top();
-            Serving.push(new Serving(this, slot));
-            Binder.meglerCallingUid(peerUid);
+            Serving.push(new Serving(this, slot, own));
+            // (own: a call within Google Play services, from another process of theirs. A one-way call's caller has no pid, as on Android.)
+            Object outer = Binder.meglerCaller(own ? android.os.Process.myUid() : peerUid, answer ? peerPid : 0);
             try {
                 if (target == null) status = NO_TARGET;
                 else {
                     ClassLoader l = target.getClass().getClassLoader();
-                    readParcel(m, at, data, l);
+                    readParcel(m, at, data, l, own);
                     try {
                         status = target.transact(code, data, reply, flags) ? OK : NOT_HANDLED;
                     } catch (RemoteException | RuntimeException e) {
@@ -519,8 +546,7 @@ public final class Ipc {
                 status = NOT_HANDLED;
             } finally {
                 Serving.pop();
-                if (outer != null) Binder.meglerCallingUid(outer.conn.peerUid);
-                else Binder.meglerCallingUid(-1);
+                Binder.meglerCallerWas(outer);
                 data.recycle();
             }
             if (!answer) return null;
@@ -529,7 +555,7 @@ public final class Ipc {
                 DataOutputStream out = new DataOutputStream(b);
                 out.writeByte(REPLY);
                 out.writeInt(status);
-                writeParcel(out, status == OK ? reply : null);
+                writeParcel(out, status == OK ? reply : null, own);
                 return b.toByteArray();
             } catch (IOException e) {
                 throw new IllegalStateException(e);
@@ -540,26 +566,26 @@ public final class Ipc {
 
         // ---- a parcel: its bytes, and its table of objects written out (megler.Flat), its Binders through this channel
 
-        private void writeParcel(DataOutputStream out, Parcel p) throws IOException {
+        private void writeParcel(DataOutputStream out, Parcel p, boolean own) throws IOException {
             if (p == null) { out.writeInt(0); out.writeInt(0); return; }
             byte[] bytes = p.meglerBytes();
             Object[] table = p.meglerObjects();
             out.writeInt(bytes.length);
             out.write(bytes);
             if (table.length == 0) { out.writeInt(0); return; }
-            byte[] t = Flat.objects(table, this);
+            byte[] t = Flat.objects(table, own ? theirs : app);
             out.writeInt(t.length);
             out.write(t);
         }
 
-        private void readParcel(byte[] m, int at, Parcel p, ClassLoader l) {
+        private void readParcel(byte[] m, int at, Parcel p, ClassLoader l, boolean own) {
             int n = int32(m, at);
             byte[] bytes = java.util.Arrays.copyOfRange(m, at + 4, at + 4 + n);
             int tn = int32(m, at + 4 + n);
             // (A class of the framework's own, as this side's root is, says nothing of the app's.)
             if (l == null || Fields.boot(l)) l = appLoader();
             IdentityHashMap<Object, java.util.List<android.os.ParcelFileDescriptor>> made = new IdentityHashMap<>();
-            Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, this, made);
+            Object[] table = tn == 0 ? null : Flat.objects(m, at + 8 + n, tn, l, own ? theirs : app, made);
             p.meglerRestore(bytes, table, made.isEmpty() ? null : made);
         }
     }
@@ -577,10 +603,22 @@ public final class Ipc {
         m[at] = (byte) (v >> 24); m[at + 1] = (byte) (v >> 16); m[at + 2] = (byte) (v >> 8); m[at + 3] = (byte) v;
     }
 
-    /** The package of the other app whose call this thread serves now (a provider's getCallingPackage), or null. */
+    /** The package whose call from another process this thread serves now (a provider's getCallingPackage), or null. */
     public static String callingPackage() {
         Serving s = Serving.top();
-        return s == null ? null : s.conn.peerPackage;
+        return s == null ? null : s.cleared ? Native.packageName() : s.own ? GooglePackages.GMS : s.conn.peerPackage;
+    }
+    /** ContentProvider.clearCallingIdentity on such a thread: the package is this app's from here on. 0 on any other thread, else what restoreCallingPackage puts back. */
+    public static int clearCallingPackage() {
+        Serving s = Serving.top();
+        if (s == null) return 0;
+        int was = s.cleared ? 2 : 1;
+        s.cleared = true;
+        return was;
+    }
+    public static void restoreCallingPackage(int was) {
+        Serving s = Serving.top();
+        if (s != null && was == 1) s.cleared = false;
     }
 
     /** A PendingIntent of this process's, sent for the other side (Connection.writePending): its binder, one for each. */
@@ -625,19 +663,22 @@ public final class Ipc {
         }
     }
 
-    /** A binder this side handed the other: its number, and how many times it went (the other side's proxies of it). */
+    /** A binder this side handed the other: its number, who calls it (Speaker), and how many times it went (the other side's proxies of it). */
     private static final class Export {
         final int id;
         final IBinder binder;
+        final boolean own;
         int sent;
-        Export(int id, IBinder binder) { this.id = id; this.binder = binder; }
+        Export(int id, IBinder binder, boolean own) { this.id = id; this.binder = binder; this.own = own; }
     }
 
     /** The call a thread serves now, for a call it makes back on the same slot. */
     private static final class Serving {
         final Connection conn;
         final int slot;
-        Serving(Connection conn, int slot) { this.conn = conn; this.slot = slot; }
+        final boolean own;      /* Google Play services' own (Speaker) */
+        boolean cleared;        /* clearCallingPackage */
+        Serving(Connection conn, int slot, boolean own) { this.conn = conn; this.slot = slot; this.own = own; }
         private static final ThreadLocal<ArrayDeque<Serving>> STACK = ThreadLocal.withInitial(ArrayDeque::new);
         static Serving top() { return STACK.get().peek(); }
         static void push(Serving s) { STACK.get().push(s); }
@@ -650,13 +691,14 @@ public final class Ipc {
     public static final class RemoteBinder implements IBinder {
         final Connection conn;
         final int id;
+        final boolean own;      /* its calls are Google Play services' own (Speaker) */
         private final ArrayList<DeathRecipient> recipients = new ArrayList<>();
         private boolean gone;
-        RemoteBinder(Connection conn, int id) { this.conn = conn; this.id = id; }
+        RemoteBinder(Connection conn, int id, boolean own) { this.conn = conn; this.id = id; this.own = own; }
 
         @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (data != null) data.setDataPosition(0);
-            boolean r = conn.call(id, code, data, reply, flags);
+            boolean r = conn.call(id, own, code, data, reply, flags);
             if (reply != null) reply.setDataPosition(0);
             return r;
         }
@@ -696,7 +738,7 @@ public final class Ipc {
                 try { r.binderDied(this); } catch (RuntimeException e) { Log.w(TAG, "a death recipient threw", e); }
             }
         }
-        @Override public String toString() { return "RemoteBinder{" + conn.peerPackage + " #" + id + "}"; }
+        @Override public String toString() { return "RemoteBinder{" + conn.peerPackage + " #" + id + (own ? ", as itself" : "") + "}"; }
     }
 
     /* The proxies the collector takes, told to the side that made their binders (Connection.collected). */
@@ -846,6 +888,7 @@ public final class Ipc {
         final String request = MARKER + name;
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
         c.start();
+        Peers.introduce(c);
         return c;
     }
 
@@ -953,8 +996,17 @@ public final class Ipc {
         t.start();
     }
 
+    /** The live channels of this process: those it serves, or those it asks others over. */
+    static java.util.List<Connection> connected(boolean served) {
+        HashMap<String, Connection> all = served ? sServed : sClients;
+        ArrayList<Connection> l = new ArrayList<>(0);
+        synchronized (all) { for (Connection c : all.values()) if (!c.dead()) l.add(c); }
+        return l;
+    }
+
     /* A service bound over a channel: its connection, the root's number for it, and the binder it gave. */
     private static final class Remote {
+        final boolean own;      /* bound by Google Play services' own code here (Speaker) */
         final Context from;
         final Intent intent;
         final ServiceConnection conn;
@@ -963,15 +1015,18 @@ public final class Ipc {
         volatile int number;
         volatile ComponentName name;
         volatile boolean unbound;
-        Remote(Context from, Intent intent, ServiceConnection conn, String pkg) { this.from = from; this.intent = intent; this.conn = conn; this.pkg = pkg; }
+        Remote(Context from, Intent intent, ServiceConnection conn, String pkg, boolean own) {
+            this.from = from; this.intent = intent; this.conn = conn; this.pkg = pkg; this.own = own;
+        }
     }
     private static final java.util.IdentityHashMap<ServiceConnection, Remote> sBound = new java.util.IdentityHashMap<>();
 
-    /** bindService over a channel (routes): the binder comes to onServiceConnected on the main thread; false at once only for nothing to bind. */
-    public static boolean bind(Context from, Intent intent, ServiceConnection conn) {
+    /** bindService over a channel (routes), for the app or (own) for Google Play services' own code here: the binder comes to
+     *  onServiceConnected on the main thread; false at once only for nothing to bind. */
+    public static boolean bind(Context from, Intent intent, ServiceConnection conn, boolean own) {
         String pkg = packageOf(intent);
         if (pkg == null) return false;
-        Remote r = new Remote(from, new Intent(intent), conn, pkg);
+        Remote r = new Remote(from, new Intent(intent), conn, pkg, own);
         synchronized (sBound) {
             if (sBound.containsKey(conn)) return true;
             sBound.put(conn, r);
@@ -995,7 +1050,7 @@ public final class Ipc {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeValue(r.intent);
-            c.root().transact(BIND, data, reply, 0);
+            c.root(r.own).transact(BIND, data, reply, 0);
             reply.readException();
             int number = reply.readInt();
             String name = reply.readString();
@@ -1066,7 +1121,7 @@ public final class Ipc {
                 Parcel data = Parcel.obtain();
                 try {
                     data.writeInt(number);
-                    c.root().transact(UNBIND, data, null, IBinder.FLAG_ONEWAY);
+                    c.root(false).transact(UNBIND, data, null, IBinder.FLAG_ONEWAY);
                 } catch (RemoteException e) { /* (its process ended) */ }
                 finally { data.recycle(); }
             }, "ipc-unbind " + r.pkg);
@@ -1095,7 +1150,7 @@ public final class Ipc {
             Parcel data = Parcel.obtain();
             try {
                 data.writeValue(copy);
-                c.root().transact(code, data, null, IBinder.FLAG_ONEWAY);
+                c.root(false).transact(code, data, null, IBinder.FLAG_ONEWAY);
             } catch (RemoteException e) {
                 Log.w(TAG, "the process of " + pkg + " ended before " + copy + " reached it");
             } finally { data.recycle(); }
@@ -1110,14 +1165,15 @@ public final class Ipc {
     /** A broadcast to the other app's receivers. */
     public static void broadcast(String pkg, Intent intent) { oneWay(pkg, BROADCAST, intent); }
 
-    /** A service of the other app's bound at once, as the system binds one (Geocoder's provider): its binder, or null. */
+    /** A service of Google Play services' bound at once, as the system binds one (Geocoder's provider): its binder, or null.
+     *  (The system has every right there, as they themselves have: called as they call.) */
     public static IBinder bindNow(String pkg, Intent intent, long timeoutMs) {
         Connection c = Looper.myLooper() == Looper.getMainLooper() ? connectForCall(pkg, "a binding of " + intent) : connect(pkg, (int) Math.min(timeoutMs, OPEN_MS));
         if (c == null) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeValue(intent);
-            c.root().transact(BIND, data, reply, 0);
+            c.root(true).transact(BIND, data, reply, 0);
             reply.readException();
             int number = reply.readInt();
             reply.readString();
@@ -1132,12 +1188,14 @@ public final class Ipc {
         }
     }
 
-    private static final HashMap<String, RemoteProvider> sProviders = new HashMap<>();
-    /** A provider of the other app's process, by its authority: its calls go there (one object for each authority). */
-    public static android.content.ContentProvider provider(String pkg, String authority) {
+    private static final HashMap<String, RemoteProvider> sProviders = new HashMap<>(), sOwnProviders = new HashMap<>();
+    /** A provider of the other app's process, by its authority: its calls go there (one object for each authority), as the app's
+     *  or (own) as Google Play services' own code's. */
+    public static android.content.ContentProvider provider(String pkg, String authority, boolean own) {
         synchronized (sProviders) {
-            RemoteProvider p = sProviders.get(authority);
-            if (p == null) sProviders.put(authority, p = new RemoteProvider(pkg, authority));
+            HashMap<String, RemoteProvider> all = own ? sOwnProviders : sProviders;
+            RemoteProvider p = all.get(authority);
+            if (p == null) all.put(authority, p = new RemoteProvider(pkg, authority, own));
             return p;
         }
     }
@@ -1149,7 +1207,8 @@ public final class Ipc {
      */
     static final class RemoteProvider extends android.content.ContentProvider {
         private final String pkg, authority;
-        RemoteProvider(String pkg, String authority) { this.pkg = pkg; this.authority = authority; }
+        private final boolean own;
+        RemoteProvider(String pkg, String authority, boolean own) { this.pkg = pkg; this.authority = authority; this.own = own; }
         @Override public boolean onCreate() { return true; }
 
         private Parcel ask(int code, android.net.Uri u, Object... values) {
@@ -1160,7 +1219,7 @@ public final class Ipc {
                 data.writeString(authority);
                 data.writeString(u == null ? null : u.toString());
                 for (Object v : values) data.writeValue(v);
-                c.root().transact(code, data, reply, 0);
+                c.root(own).transact(code, data, reply, 0);
                 reply.readException();   // (what the provider threw is the caller's, as on Android)
                 return reply;
             } catch (RemoteException e) {
@@ -1172,7 +1231,7 @@ public final class Ipc {
             }
         }
         /* The provider that runs here instead, for a call that got no answer; null where there is none. */
-        private android.content.ContentProvider here(Parcel answer) { return answer == null && hostedHere(pkg) ? MicroG.provider(authority) : null; }
+        private android.content.ContentProvider here(Parcel answer) { return answer == null && hostedHere(pkg) ? MicroG.provider(authority, null) : null; }
         /* A file of the provider's (IpcFd: a descriptor of this process's own), or what it says there is none for. */
         private android.content.res.AssetFileDescriptor file(Parcel r, android.net.Uri u) throws java.io.FileNotFoundException {
             if (r == null) throw new java.io.FileNotFoundException("no answer of the provider of " + u);
@@ -1320,7 +1379,7 @@ public final class Ipc {
             Parcel data = Parcel.obtain();
             try {
                 data.writeValue(copy);
-                to.root().transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
+                to.root(false).transact(DELIVER, data, null, IBinder.FLAG_ONEWAY);
             } catch (RemoteException e) { Log.w(TAG, "the process of " + pkg + " ended before a broadcast for it reached it"); }
             finally { data.recycle(); }
         }, "ipc-deliver " + pkg);
@@ -1348,7 +1407,7 @@ public final class Ipc {
             try {
                 data.writeStringList(theirs);
                 data.writeInt(flags);
-                c.root().transact(CHANGED, data, null, IBinder.FLAG_ONEWAY);
+                c.root(false).transact(CHANGED, data, null, IBinder.FLAG_ONEWAY);
             } catch (RemoteException e) { /* (its process ended, or has more to hear than it can take) */ }
             finally { data.recycle(); }
         }
@@ -1522,6 +1581,14 @@ public final class Ipc {
                 provide(code, data, reply);
                 return true;
             case CHANGED: changedThere(data); return true;
+            case INTRODUCE:
+                Peers.introduced(conn, (android.content.pm.PackageInfo) data.readValue(null), data.readString());
+                reply.writeNoException();
+                return true;
+            case PERMISSIONS:
+                Peers.permissions(conn, data.createStringArrayList());
+                reply.writeNoException();
+                return true;
             case UNBIND: {
                 ServiceConnection sc;
                 synchronized (bound) { sc = bound.remove(data.readInt()); }

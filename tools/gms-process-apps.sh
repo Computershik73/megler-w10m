@@ -55,6 +55,7 @@ DATA="$WB/java-data-gmsproc-$MODE$ART"
 LOG="$WB/gmsproc-client-$MODE$ART.log" HOSTLOG="$WB/gmsproc-host-$MODE$ART.log"
 rm -rf "$DATA"; mkdir -p "$DATA/flags"
 touch "$DATA/flags/ipc-host-scan" "$DATA/flags/gms-process"
+export MG_JAVA_ASK=location     # (the client's user is asked for it as it runs)
 [ "$ART" = art ] && touch "$DATA/flags/art"
 # The client's run, ended two seconds after it has said how it went (its waiting time is for one that does not say it).
 until_said() { # <its process> <its log> <what it says then>
@@ -112,6 +113,12 @@ echo "host exit $?"
 echo '==== host'; cat "$HOSTLOG"
 echo '==== client'; cat "$LOG"
 ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
+# What their process is told of its caller: the client, whose uid there is one of its own (none where they run in the client).
+if [ "$MODE" = stand ] || [ "$MODE" = late ]; then
+  grep -aq "GmsUser: who: ok" "$LOG" && grep -aq "GmsUser: permission: ok" "$LOG" || { echo "RESULT FAIL (their process does not know its caller)"; exit; }
+elif [ "$MODE" != real ]; then
+  grep -aq "GmsUser: who: they run in this app" "$LOG" || { echo "RESULT FAIL (they do not run in the client)"; exit; }
+fi
 if [ "$MODE" = stand ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
