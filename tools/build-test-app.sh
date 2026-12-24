@@ -52,6 +52,12 @@
 # whole for the compiler: it declares what the app calls of it. A file stubs-of
 # names another app, whose stubs/ folder is used.
 #
+# An app with a src-later/ folder has more classes, compiled by themselves with
+# the classes of stubs-later/ before android.jar's: those that call a class
+# android.jar has too by what a later Android says of it, where the rest of the
+# app calls it as Android 10 has it (the data app's LaterBuffers: Android 14's
+# java.nio).
+#
 # The one picture among the resources (res/drawable/mark.png of `hello`) is
 # written by this script the first time, so that the tests know every pixel of
 # it: 16 x 16, 8-bit RGBA, the left half opaque orange (255, 128, 0), the
@@ -181,7 +187,15 @@ build_app() {
       || { grep -v '^Note:\|^warning:' "$W/javac.log" | head -40 >&2; echo "javac failed for $name's stubs" >&2; exit 1; }
     BOOT="$(m "$W/stubs");$BOOT"
   fi
-  "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$BOOT" -d "$(m "$W/classes")" "@$(m "$W/sources.arg")" 2> "$W/javac.log" \
+  if [ -d "$app/src-later" ]; then
+    mkdir -p "$W/stubs-later"
+    find "$app/stubs-later" -name '*.java' | sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|' > "$W/stubs-later.arg"
+    find "$app/src-later" -name '*.java' | sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|' > "$W/later.arg"
+    { "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$(m "$JAR")" -d "$(m "$W/stubs-later")" "@$(m "$W/stubs-later.arg")" 2> "$W/javac.log" \
+      && "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$(m "$W/stubs-later");$BOOT" -d "$(m "$W/classes")" "@$(m "$W/later.arg")" 2> "$W/javac.log"; } \
+      || { grep -v '^Note:\|^warning:' "$W/javac.log" | head -40 >&2; echo "javac failed for $name's src-later" >&2; exit 1; }
+  fi
+  "$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$BOOT" -classpath "$(m "$W/classes")" -d "$(m "$W/classes")" "@$(m "$W/sources.arg")" 2> "$W/javac.log" \
     || { grep -v '^Note:\|^warning:' "$W/javac.log" | head -40 >&2; echo "javac failed for $name" >&2; exit 1; }
   (cd "$W/classes" && "$JDK/bin/jar" cf ../classes.jar .)
   "$JDK/bin/java" -cp "$(m "$BT/lib/d8.jar")" com.android.tools.r8.D8 --release --min-api 26 --lib "$(m "$JAR")" --output "$(m "$W/dex")" "$(m "$W/classes.jar")" 2> "$W/d8.log" \

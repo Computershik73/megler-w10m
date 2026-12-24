@@ -11,7 +11,8 @@ another's was never made.)
 class_linker.cc: what an app built for a later Android names that Android 9's boot classes lack, found as Megler's own
 runtime finds it (core/src/dvm/mg_dvm_class.c):
   - java.nio's covariant returns: ByteBuffer.position(I)Ljava/nio/ByteBuffer; is Buffer's position(I)Ljava/nio/Buffer;
-    (Java 9 gave the buffers their own; Android 9's libcore has only Buffer's, which returns the same buffer);
+    (Java 9 gave the buffers their own; Android 9's libcore has only Buffer's, which returns the same buffer), and to the
+    verifier the call gives what it names (covariantreturn, method_verifier.cc);
   - a static method or static field a boot class lacks is megler.members.<the class>'s of the same name and signature,
     the class's or one of its superclasses' (core/framework-overlay/megler/members), for app code only.
 
@@ -1306,6 +1307,20 @@ patch('runtime/verifier/method_verifier.cc', [
     return nullptr;
   }
 ''', 'before'),
+    # (Taken by the method found, what ByteBuffer.position(int) gave back was a Buffer, and the ByteBuffer's call made on it
+    # refused the whole class as the app ran: Chrome's and Edge's message readers, on their first message.)
+    ('covariantreturn', '''      ArtMethod* called_method = VerifyInvocationArgs(inst, type, is_range);
+      const RegType* return_type = nullptr;
+''', '''      // MEGLER: covariantreturn -- Buffer's method that answers for one of java.nio's covariant returns
+      // (MeglerFallbackMethod, class_linker.cc) gives back the buffer it was called on: its type is what the call names. Every
+      // other method that is found has the call's own signature.
+      if (called_method != nullptr && called_method->GetDeclaringClass()->IsBootStrapClassLoaded() &&
+          strcmp(called_method->GetReturnTypeDescriptor(),
+                 dex_file_->GetReturnTypeDescriptor(dex_file_->GetMethodPrototype(
+                     dex_file_->GetMethodId(GetMethodIdxOfInvoke(inst))))) != 0) {
+        called_method = nullptr;
+      }
+''', 'after'),
 ])
 
 # The closest user class loader on the stack is the app's or one of its processes' (megler.Processes.current, code_scope):

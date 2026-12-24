@@ -3276,6 +3276,7 @@ public class Main extends Activity {
         pendingActivities();
         intentMembers();
         intentUris();
+        laterBuffers();
         tzdataVersion();
         memoryStats();
         smallValues();
@@ -18559,6 +18560,14 @@ public class Main extends Activity {
         });
     }
     private static void uri(StringBuilder bad, String what, String got, String wanted) { if (!wanted.equals(got)) bad.append("; ").append(what).append(": ").append(got).append(", not ").append(wanted); }
+
+    /* java.nio's buffers as an app built for Android 14 calls them: what ByteBuffer.position(int) gives back is a ByteBuffer (LaterBuffers, compiled apart). */
+    private void laterBuffers() {
+        step("later-buffers", () -> {
+            detail = LaterBuffers.all();
+            return "8 4 4030201 3 4; 8 4 4030201 3 4; 5 8 5 true 6; 2 8 2 false 3; bc40".equals(detail);
+        });
+    }
 
     /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
     private void tzdataVersion() {

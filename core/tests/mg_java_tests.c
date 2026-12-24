@@ -6341,6 +6341,8 @@ static int run_data(void)
                                          /* And Intent.normalizeMimeType, toURI and the typed array extra. */
                                          "intent-members",
                                          "intent-uris",
+                                         /* java.nio's buffers by Android 14's signatures (Chrome's message reader). */
+                                         "later-buffers",
                                          /* And the time zone data's version (Google's libraries as they start). */
                                          "tzdata-version",
                                          /* And the process's memory and getMemoryStat's summaries (Google's Primes). */

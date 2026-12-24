@@ -278,7 +278,12 @@ libcore's jars in `framework/art`). What it took:
   `MEGLER:` and made anew by each run, on the files as they were fetched), for what Megler's runtime does when it resolves a
   member:
   - **java.nio's covariant returns** (`ByteBuffer.position(I)Ljava/nio/ByteBuffer;` is Buffer's): codecs and DRM in
-    the data test;
+    the data test. The verifier takes what such a call gives by the call, not by Buffer's method (`covariantreturn`, since
+    2026-12-24): until then a class whose next call is made on it (`position(4).slice()`), or that returns or keeps it as a
+    ByteBuffer, was refused whole as the app ran (`VerifyError`: "'this' argument 'Reference: java.nio.Buffer' not instance
+    of 'Reference: java.nio.ByteBuffer'"). In 0.1.0.953 to 0.1.0.980 that ended every Chrome and Edge at its start (their
+    message readers; reports 299, 306, 307, 311, 317, 323, 330 and 331). Step `later-buffers` of the data test, compiled
+    against Android 14's signatures (`src-later`, tools/build-test-app.sh);
   - **megler.members** (core/framework-overlay/megler/members): a *static* method or static field a boot class lacks
     is that class's, for app code (ICU's `ListFormatter.getInstance(Locale, Type, Width)`, `MeasureUnit.PERCENT`);
   - **Class.forName from the framework finds the app's classes** (`MeglerSetAppLoader`, told the app's loader by
