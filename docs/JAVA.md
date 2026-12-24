@@ -8519,7 +8519,8 @@ keeps a local reference in a local, which is what local references are for.
     most every 30 s. The line is `gc: large objects a word of a thread's
     stack or registers reached first: [I 9.6 MB by a word of "..." (thread
     N): its C stack, 64 bytes in, pointing 1296 bytes into it`. It also says
-    how many loose words into large arrays were let go.
+    how many loose words into large arrays were let go; a line that tells
+    only that has 30 s of its own.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An
