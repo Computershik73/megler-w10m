@@ -1376,24 +1376,18 @@ N(VMStack_getClosestUserClassLoader)
  * the other processes, which here are in this one. And the list of security providers (sun.security.jca.Providers,
  * core/libcore-overlay/sun/security/jca/Providers.java.members): each of the app's processes has its own.
  */
-N(code_scope)
+static int code_scope_of(mg_dvm_thread *self)
 {
-    mg_dvm_thread *self = mg_dvm_self();
     mg_dvm_frame *f;
     for (f = self->top; f; f = f->prev) {
         mg_dvm_class *k = f->m ? f->m->cls : NULL;
         if (!k) continue;
-        if (k->scope > 0) {
-            c->ret.i = mg_dvm_scope_root(k->scope);
-            return;
-        }
-        if (mg_dvm_class_is_app(k)) {
-            c->ret.i = mg_dvm_dex_process_scope(k->dex);
-            return;
-        }
+        if (k->scope > 0) return mg_dvm_scope_root(k->scope);
+        if (mg_dvm_class_is_app(k)) return mg_dvm_dex_process_scope(k->dex);
     }
-    c->ret.i = self->owner_scope;
+    return self->owner_scope;
 }
+N(code_scope) { c->ret.i = code_scope_of(mg_dvm_self()); }
 
 N(VMStack_getThreadStackTrace)
 {
@@ -2760,18 +2754,54 @@ N(Runtime_nativeExit_art)
     ((void (*)(i32))mg_bionic_find("exit"))(status);  /* the layer's exit, as the app's own would be */
 }
 
+/*
+ * mg_code_process_hook (bionic/mg_bionic.h): the process whose Java code a native method of the platform's runs for. Under ART
+ * only while such a method runs on the thread (mg_artvm_in_platform_native) with nothing thrown: elsewhere the thread may be
+ * in no state to call Java -- ART's own code, native code of the app's in the middle of a JNI function, a thread ART does not
+ * know --, and the code is the app's own process's there, as its scope says.
+ */
+static int code_process_dvm(void)
+{
+    mg_dvm_thread *self = mg_dvm_self_existing();
+    return self && self->top ? mg_dvm_library_scope(code_scope_of(self)) : 0;
+}
+
+static int code_process_art(void)
+{
+    mg_jvalue r;
+    r.l = NULL;
+    if (!mg_artvm_in_platform_native() || mg_dvm_pending()) return 0;
+    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
+        mg_dvm_clear_pending();
+        return 0;
+    }
+    return mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+}
+
+/* libcore.io.Linux.getpid (android.system.Os.getpid): the pid of the process whose code asks, as Process.myPid says it. */
+N(Linux_getpid)
+{
+    const int scope = mg_bionic_code_process();
+    c->ret.i = scope ? mg_bionic_process_pid(scope) : ((int (*)(void))mg_bionic_find("getpid"))();
+}
+
 static const mg_jhle k_art_on_art[] = {
     { "megler/ServiceClassLoader", "openApk", NULL, ServiceClassLoader_openApk_art },
     { "megler/ServiceClassLoader", "addAppLibraries", NULL, ServiceClassLoader_addAppLibraries_art },
     { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope_art },
     { "sun/security/jca/Providers", "meglerScope", NULL, code_scope_art },
+    { "libcore/io/Linux", "getpid", NULL, Linux_getpid },
     { "java/lang/Runtime", "nativeExit", NULL, Runtime_nativeExit_art },
     { "java/lang/UNIXProcess", "forkAndExec", NULL, UNIXProcess_forkAndExec },
     { "java/lang/UNIXProcess", "initIDs", NULL, UNIXProcess_initIDs },
     { NULL, NULL, NULL, NULL },
 };
 
-void mg_dvm_art_register_on_art(void) { mg_dvm_register(k_art_on_art); }
+void mg_dvm_art_register_on_art(void)
+{
+    mg_dvm_register(k_art_on_art);
+    mg_code_process_hook = code_process_art;
+}
 
 static const mg_jhle k_art_nothing[] = {
     { "dalvik/system/VMRuntime", NULL, NULL, nothing },
@@ -2840,6 +2870,7 @@ static const mg_jhle k_art[] = {
     { "dalvik/system/VMStack", "getClosestUserClassLoader", NULL, VMStack_getClosestUserClassLoader },
     { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope },
     { "sun/security/jca/Providers", "meglerScope", NULL, code_scope },
+    { "libcore/io/Linux", "getpid", NULL, Linux_getpid },
     { "dalvik/system/VMStack", "fillStackTraceElements", NULL, nothing },
     { "dalvik/system/VMStack", "getAnnotatedThreadStackTrace", NULL, Class_null },
 
@@ -2943,6 +2974,7 @@ bool mg_dvm_art_start(void)
     g_dvm.before_init = before_init;
     mg_dvm_register(k_art_nothing);
     mg_dvm_register(k_art);
+    mg_code_process_hook = code_process_dvm;
     mg_dvm_art_reflect_start();
     mg_dvm_art_annot_start();
     mg_dvm_art_host_start();

@@ -5,8 +5,12 @@ import android.app.ActivityManager;
 import android.app.Application;
 import android.app.Service;
 import android.content.Context;
+import android.system.Os;
 import android.util.Log;
+import java.io.BufferedReader;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileReader;
 import java.security.MessageDigest;
 import java.security.MessageDigestSpi;
 import java.security.Provider;
@@ -90,8 +94,9 @@ public class App extends Application {
 
     /**
      * What a component is told of its process, every way an app asks -- Application.getProcessName, ActivityThread's and
-     * Process's by reflection (as Play Store asks), the ActivityManager of its context for this pid, /proc/self/cmdline --
-     * and the Application it has (its own and its context's), and the kind of loader its classes came from.
+     * Process's by reflection (as Play Store asks), the ActivityManager of its context for this pid, /proc/self/cmdline,
+     * /proc/<Process.myPid()>/cmdline on a thread of its own (byPid) -- and the Application it has (its own and its
+     * context's), and the kind of loader its classes came from.
      */
     static String report(Context c) {
         String am = "none";
@@ -100,7 +105,7 @@ public class App extends Application {
             for (ActivityManager.RunningAppProcessInfo p : m.getRunningAppProcesses()) if (p.pid == android.os.Process.myPid()) { am = p.processName; break; }
         Application own = c instanceof Activity ? ((Activity) c).getApplication() : c instanceof Service ? ((Service) c).getApplication() : null;
         return "process=" + Application.getProcessName() + " thread=" + asked("android.app.ActivityThread", "currentProcessName")
-            + " my=" + asked("android.os.Process", "myProcessName") + " am=" + am + " cmdline=" + cmdline()
+            + " my=" + asked("android.os.Process", "myProcessName") + " am=" + am + " cmdline=" + cmdline() + " bypid=" + byPid()
             + " app=" + which(own) + " context=" + which(c.getApplicationContext()) + " loader=" + App.class.getClassLoader().getClass().getSimpleName();
     }
 
@@ -125,6 +130,33 @@ public class App extends Application {
         } catch (Throwable t) {
             return "none(" + t.getClass().getSimpleName() + ")";
         }
+    }
+
+    /**
+     * The process's name as Bugly's instructions have an app find it, and Bilibili's ProcessUtils does (megler-w10m issue
+     * 141): the line of /proc/<Process.myPid()>/cmdline, trimmed, on a thread the process's code started. "wrong: " and what
+     * was wrong where the process's other files, or Os.getpid, say another process.
+     */
+    private static String byPid() {
+        final String[] name = new String[1];
+        Thread t = new Thread(() -> {
+            int pid = android.os.Process.myPid();
+            try (BufferedReader r = new BufferedReader(new FileReader("/proc/" + pid + "/cmdline"))) {
+                String line = r.readLine();
+                name[0] = line == null ? "null" : line.trim();
+                String self = Os.readlink("/proc/self"), of = null;
+                try (BufferedReader s = new BufferedReader(new FileReader("/proc/self/status"))) {
+                    for (String l = s.readLine(); l != null; l = s.readLine()) if (l.startsWith("Pid:")) of = l.substring(4).trim();
+                }
+                if (Os.getpid() != pid || !self.equals(String.valueOf(pid)) || !String.valueOf(pid).equals(of) || !new File("/proc/" + pid + "/task").isDirectory())
+                    name[0] = "wrong: pid " + pid + ", getpid " + Os.getpid() + ", self " + self + ", status " + of;
+            } catch (Exception e) {
+                name[0] = "none(" + e + ")";
+            }
+        });
+        t.start();
+        try { t.join(); } catch (InterruptedException e) { return "interrupted"; }
+        return name[0];
     }
 
     private static String cmdline() {

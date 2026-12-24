@@ -6055,7 +6055,8 @@ place that names the process says the own scope's: `Application.getProcessName`,
 `ActivityManager.getRunningAppProcesses` and `getMyMemoryState`
 (`Processes.current`: a scope's code is told its scope's), and the core's
 `/proc/self/cmdline` and the `Name` of `/proc/self/status`
-(`Native.setProcessName`, `mg_fs_set_process`); and hosted Google Play
+(`Native.setProcessName`, `mg_fs_set_process`; the other processes' own files,
+"Each process's own files under /proc" below); and hosted Google Play
 services' application, which takes the process its code is told for its main
 one (`megler.MicroG`). The package's own process is then a scope like any
 other, for its services and activities. An activity of another process than
@@ -6130,6 +6131,30 @@ done: the scope is over the base APK alone (code in a split is not in it),
 and a class a DEX reference does not find never asks the loader (a loader of
 the app's that opens a file only when a class is missing is asked by
 `loadClass` and `Class.forName` alone).
+
+Each process's own files under /proc. `/proc/<pid>` of any of the app's
+processes is that process's `/proc/self`, whichever of them asks (Android
+hides other processes there, those of the app's own user too, so no app is
+told less than on a phone), and `/proc/self` is that of the process whose code
+asks: `cmdline`, `comm`, `status`, `stat`, `statm` and `task` say its name, its
+pid, its threads (`mg_libc_io.c`, `proc_self`, `t_proc_scope`; the name from
+`Native.processScope`). Native code of a process is known by the linker's scope
+its thread runs in. Java's is not: `FileInputStream` opens a file in a native
+method of libcore's, which is of no process's scope, so there the core asks the
+runtime whose Java code the method runs for (`mg_bionic_code_process`,
+`mg_code_process_hook`): Megler's own by its frames, ART by
+`VMStack.getClosestUserClassLoader`, asked only while the thread runs a native
+method of the platform's and nothing is thrown. `android.system.Os.getpid`
+answers so too, as `Process.myPid` does. Before, Java code of any process but
+the app's own had `FileNotFoundException` for `/proc/<Process.myPid()>/cmdline`
+and the app's own process's name in `/proc/self/cmdline`. Bugly's instructions
+and many an app's `ProcessUtils` take the process's name from the first:
+Bilibili concept's ":pushservice" and ":ijkservice" had null for it, compared
+it (`endsWith`), and each ended with a `NullPointerException` as it started,
+and the app with them (megler-w10m issue 141; every version since each process
+has a pid of its own, issue #93). Tests: `procs` (`bypid=`, and `Os.getpid`,
+`/proc/self`'s link, `status` and `task` in `App.byPid`), `isoproc` (`named`,
+the same from native code).
 
 An uncaught exception of a thread of such a process ends that thread alone,
 as one of Google Play services' does, and the log says whose it was

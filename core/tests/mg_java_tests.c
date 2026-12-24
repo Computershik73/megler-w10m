@@ -8060,13 +8060,13 @@ static int run_plugin(void)
     return g_failed;
 }
 
-/* What a component of the test app procs says of its process (App.report): told `process` every way an app asks, the
-   process's cmdline `cmdline` (the own scope's: one native process), the Application made in `process` and the first there,
-   its classes from `loader`. */
-static void procs_line(char *out, size_t size, const char *who, const char *process, const char *cmdline, const char *loader)
+/* What a component of the test app procs says of its process (App.report): told `process` every way an app asks -- by
+   /proc/self/cmdline, and by the file of its pid, too --, the Application made in `process` and the first there, its classes
+   from `loader`. */
+static void procs_line(char *out, size_t size, const char *who, const char *process, const char *loader)
 {
-    snprintf(out, size, "I/ProcsTest: %s process=%s thread=%s my=%s am=%s cmdline=%s app=%s#1 context=%s#1 loader=%s", who, process, process,
-             process, process, cmdline, process, process, loader);
+    snprintf(out, size, "I/ProcsTest: %s process=%s thread=%s my=%s am=%s cmdline=%s bypid=%s app=%s#1 context=%s#1 loader=%s", who, process,
+             process, process, process, process, process, process, process, loader);
 }
 
 /* The line activity `who` of `process` says of the security provider ProcsTest (`what`: "providers" and the like): its own
@@ -8083,9 +8083,9 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * intent reached FarAlias (the script's `alias`: procs_request), an alias of Far's that names no process, it runs as ":far"
  * -- its Application made for that process, /proc/self/cmdline saying it -- Far's intent names the alias, and the package's
  * own process is the scope. Either way each component is told its own process by Application.getProcessName,
- * ActivityThread.currentProcessName, Process.myProcessName, its ActivityManager and (for the own scope's)
- * /proc/self/cmdline, and has its process's Application, one made there; the other activity, of the other process,
- * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
+ * ActivityThread.currentProcessName, Process.myProcessName, its ActivityManager, /proc/self/cmdline and the cmdline of
+ * its Process.myPid (issue #141), and has its process's Application, one made there; the other activity, of the other
+ * process, answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
  * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
  * in ":exiting"), and a component of it made later starts it again; one whose thread throws to its end ends too, its
@@ -8110,14 +8110,14 @@ static int run_procs(void)
     } else {
         expect_line("I/ProcsTest: main intent megler.test.procs.Main via=null", &at, 120);
     }
-    procs_line(line, sizeof(line), far ? "far" : "main", own, own, "PathClassLoader");
+    procs_line(line, sizeof(line), far ? "far" : "main", own, "PathClassLoader");
     expect_line(line, &at, 120);
     /* The services: the own process's in the app's scope, the other's in that process's, whose Application is made once. */
-    procs_line(line, sizeof(line), far ? "far-service" : "near-service", own, own, "PathClassLoader");
+    procs_line(line, sizeof(line), far ? "far-service" : "near-service", own, "PathClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(made, sizeof(made), "I/ProcsTest: application made in %s #1", other);
     CHECK(wait_line(made, 0, 120) >= 0);
-    procs_line(line, sizeof(line), far ? "near-service" : "far-service", other, own, "ServiceClassLoader");
+    procs_line(line, sizeof(line), far ? "near-service" : "far-service", other, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
@@ -8139,7 +8139,7 @@ static int run_procs(void)
         }
     }
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
-    procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
+    procs_line(line, sizeof(line), far ? "main" : "far", other, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard %s: -1 from %s", far ? "far" : "main", far ? "Main" : "Far", other);
     CHECK(wait_line(line, 0, 120) >= 0);
@@ -8456,6 +8456,8 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: held true true", 0, 60) >= 0);
     /* Its /proc/self/statm is its own memory -- the 4 MB it holds -- not the whole app's (Chrome's renderer, 0.1.0.806). */
     CHECK(wait_line("I/IsoprocTest: statm own=true apart=true", 0, 60) >= 0);
+    /* Its cmdline is its own name, by /proc/self and by its pid (both: 3), and the app's process's the package's. */
+    CHECK(wait_line("I/IsoprocTest: named own=3 app=3", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
     CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0

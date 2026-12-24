@@ -38,7 +38,8 @@
 // System.exit ends alone too, and a component of it made later starts it again (exiting, end).
 //
 // Each of these processes has a pid of its own (make), as on Android: Process.myPid and getpid in its native code say it,
-// /proc/<it> is its /proc/self, its native exit and _exit end it alone, and Process.killProcess of it ends it. Gecko keeps its
+// /proc/<it> is its /proc/self, for its Java code too, which opens a file in a native method of libcore's
+// (mg_bionic_code_process), its native exit and _exit end it alone, and Process.killProcess of it ends it. Gecko keeps its
 // child processes by pid, and with the app's in every one Fennec's parent took a child for itself (issue #93).
 //
 // An intent that goes from one scope to another -- a broadcast, a service's start or binding -- has the objects among its
@@ -635,7 +636,7 @@ public final class Processes {
             s = new Scope(process, loader, pid, isolated);
             s.appInfo = appInfo;
             // (Before any of its code runs: its native code's getpid and exit are the process's from the first.)
-            Native.processScope(loader.scope(), pid);
+            Native.processScope(loader.scope(), pid, process);
             sAnyOther = true;
             android.util.Log.i("Megler", "process " + process + ": " + (isolated ? "isolated, " : "") + "pid " + pid + ", class scope "
                 + loader.scope() + ", its native libraries copies of its own");

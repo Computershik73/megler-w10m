@@ -710,12 +710,14 @@ N(Native_setProcessName)
     mg_info("java: the app runs as the process %s", text_of(c->args[0].l));
 }
 /*
- * processScope(scope, pid): one of the app's other processes (megler.Processes) has the class scope `scope`, whose native code
- * is the linker's scope of that number: getpid there answers `pid`, and exit and _exit there end that process alone
- * (mg_bionic_set_process); pid 0 forgets it. Such an end is told to megler.Processes.exited (process_exited).
+ * processScope(scope, pid, name): one of the app's other processes (megler.Processes) has the class scope `scope`, whose
+ * native code is the linker's scope of that number: getpid there answers `pid`, /proc/<pid> is that process's by the name
+ * given (mg_fs_set_scope_process), and exit and _exit there end that process alone (mg_bionic_set_process); pid 0 forgets
+ * it. Such an end is told to megler.Processes.exited (process_exited).
  */
 N(Native_processScope)
 {
+    mg_fs_set_scope_process(mg_dvm_library_scope(c->args[0].i), c->args[2].l ? text_of(c->args[2].l) : "");
     mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i);
     /*
      * And the addresses as it starts, its loader's DEX files opened (bionic/mg_libc_mem.c, mg_mmap_census_line): each such

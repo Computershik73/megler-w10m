@@ -610,6 +610,8 @@ void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name
 void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
+/* The name of the app's other process whose code has the linker's scope `ld_scope` (mg_bionic_set_process), for its files. */
+void mg_fs_set_scope_process(int ld_scope, const char *process);
 /* The process's argument area, which __progname points into (mg_libc_misc.c): named as zygote names an app's process; what
    the process wrote there itself, NULL while it has not. */
 void mg_bionic_set_argv0(const char *name);
@@ -766,6 +768,16 @@ extern volatile i32 mg_guest_exit_now;
  */
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
+/* The scope whose process has that pid; 0: none of them (the app's own process, whose pid is no scope's, too). */
+int mg_bionic_pid_scope(int pid);
+/*
+ * The scope of the process of the calling code; 0: the app's own. Its native code's is the thread's scope. Java's is asked
+ * of the runtime by mg_code_process_hook, where a native method of the platform's runs for it: a file is opened from Java in
+ * a method of libcore's, which is of no process's scope. The hook answers the scope of the innermost class of an app's on
+ * the stack, 0 where no such method runs; it is asked only once the app has another process than its own.
+ */
+int mg_bionic_code_process(void);
+extern int (*mg_code_process_hook)(void);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
 /*
  * A fatal fault in guest code -- an illegal instruction (Chromium's IMMEDIATE_CRASH after its out-of-memory report), an

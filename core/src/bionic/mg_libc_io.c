@@ -589,12 +589,30 @@ void mg_fs_set_process(const char *process)
     mg_bionic_set_argv0(g_process[0] ? g_process : g_package);
 }
 
-static const char *process_name(void) { return g_process[0] ? g_process : g_package; }
+/*
+ * The names of the app's other processes, by the linker's scope of their code (mg_bionic_set_process), and the process the
+ * path under /proc the calling thread names last is of (proc_self): its scope, 0 the app's own process.
+ */
+static char g_scope_process[MG_LD_MAX_SCOPES][160];
+static MG_THREAD_LOCAL int t_proc_scope;
 
-/* /proc/self/cmdline's text: what the process wrote over its argument area itself, else its name. */
+void mg_fs_set_scope_process(int ld_scope, const char *process)
+{
+    if (ld_scope > 0 && ld_scope < MG_LD_MAX_SCOPES) mg_strlcpy(g_scope_process[ld_scope], process ? process : "", sizeof(g_scope_process[0]));
+}
+
+/* The name of the process asked about (t_proc_scope). */
+static const char *process_name(void)
+{
+    const int scope = t_proc_scope;
+    if (scope > 0 && scope < MG_LD_MAX_SCOPES && g_scope_process[scope][0]) return g_scope_process[scope];
+    return g_process[0] ? g_process : g_package;
+}
+
+/* /proc/self/cmdline's text: what the app's own process wrote over its argument area itself, else the process's name. */
 static const char *cmdline_text(void)
 {
-    const char *own = mg_bionic_argv0_written();
+    const char *own = t_proc_scope ? NULL : mg_bionic_argv0_written();
     return own ? own : process_name();
 }
 
@@ -631,30 +649,40 @@ static char *without_alias(char *g)
  * (bionic/mg_libc_misc.c), and the files made up for /proc/self are the process's. Tuya Smart's libthing_security.so
  * reads /proc/<getpid()>/status, went on with fopen's NULL, and ended in fgets (0.1.0.673); Google Play services' safeboot
  * said "Unable to access /proc/pid/status: /proc/4242/status". Takes `g`.
+ *
+ * And /proc/<pid> of the app's other processes (megler.Processes), whichever thread asks: /proc/self of that process, whose
+ * scope t_proc_scope is until the thread's next path under /proc, for the files made of it. And /proc/self is the process's
+ * of the code that asks, Java's too (mg_bionic_code_process): Java opens a file in a native method of libcore's, of no
+ * process's scope, and there /proc/<Process.myPid()>/cmdline, by which Bugly's instructions and many an app's ProcessUtils
+ * find the process's name, was no file for any process but the app's own, and /proc/self the app's own's. Bilibili
+ * concept's ":pushservice" and ":ijkservice" had null for their names, and each ended as it started (megler-w10m issue 141).
  */
-
 static char *proc_self(char *g)
 {
-    /* (And /proc/<pid> of the app's other process whose code asks, which getpid answers there: megler.Processes.) */
-    char own[24], other[24];
-    const char *names[3] = { own, "/proc/thread-self", NULL };
-    int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
+    static const char *const files[] = { "", "/", "/cmdline", "/comm", "/stat", "/statm", "/status", "/task" };
+    const char *rest = g + 6;
+    int scope = 0, pid = 0;
     size_t i;
-    /* (The process's own pid: 4242, or a fork's child's, whose parent's /proc/4242 is another process's, mg_proc.c.) */
-    snprintf(own, sizeof(own), "/proc/%d", mg_proc_pid());
-    if (pid) {
-        snprintf(other, sizeof(other), "/proc/%d", pid);
-        names[2] = other;
+    char *out;
+    if (strncmp(g, "/proc/", 6)) return g;
+    if (!strncmp(rest, "self", 4) || !strncmp(rest, "thread-self", 11)) {
+        rest += *rest == 's' ? 4 : 11;
+        /* (Only the files that differ between the app's processes are worth a look at Java's stack: maps, fd and the rest are
+           the one process's here, and a runtime reads its maps itself, with locks of its own held.) */
+        for (i = 0; i < MG_COUNT(files) && strcmp(rest, files[i]); i++) {}
+        if (i < MG_COUNT(files) || !strncmp(rest, "/task/", 6)) scope = mg_bionic_code_process();
+    } else {
+        while (*rest >= '0' && *rest <= '9' && pid < 100000000) pid = pid * 10 + (*rest++ - '0');
+        /* (The process's own pid: 4242, or a fork's child's, whose parent's /proc/4242 is another process's, mg_proc.c.) */
+        if (!pid) return g;
+        if (pid != mg_proc_pid() && !(scope = mg_bionic_pid_scope(pid))) return g;
     }
-    for (i = 0; i < MG_COUNT(names) && names[i]; i++) {
-        size_t n = strlen(names[i]);
-        if (!strncmp(g, names[i], n) && (!g[n] || g[n] == '/')) {
-            char *out = mg_sprintf("/proc/self%s", g + n);
-            free(g);
-            return out;
-        }
-    }
-    return g;
+    if (*rest && *rest != '/') return g;
+    t_proc_scope = scope;
+    if (g[6] == 's') return g;
+    out = mg_sprintf("/proc/self%s", rest);
+    free(g);
+    return out;
 }
 
 /*
@@ -1349,9 +1377,9 @@ static void kernel_uuid(textbuf *t, bool boot)
 static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
 
 /*
- * The process's threads as /proc/self/task lists them: each guest thread of the calling thread's process (the app's other
- * processes are theirs: mg_bionic_process_pid of its scope; the app's own is 4242) that has not ended, by the id gettid()
- * gives it, with its name.
+ * The process's threads as /proc/self/task lists them: each guest thread of the process asked about (t_proc_scope; the app's
+ * other processes are theirs: mg_bionic_process_pid of its scope; the app's own is 4242) that has not ended, by the id
+ * gettid() gives it, with its name.
  */
 typedef struct task_list {
     i32 pid;
@@ -1379,7 +1407,7 @@ static task_list *process_tasks(void)
 {
     task_list *l = (task_list *)mg_alloc(sizeof(*l));
     memset(l, 0, sizeof(*l));
-    l->pid = process_of_scope(mg_ld_scope());
+    l->pid = process_of_scope(t_proc_scope);
     mg_gthreads_each(task_one, l);
     return l;
 }
@@ -1534,7 +1562,7 @@ static void cpu_mask(textbuf *t, int from, int to, int cpus)
  */
 static int process_sizes(u64 *resident, u64 *shared)
 {
-    const int scope = mg_ld_scope();
+    const int scope = t_proc_scope;
     const bool whole = mg_flag("statm-whole");
     u64 own, views, others = 0;
     int k;
@@ -1666,9 +1694,9 @@ static char *synthetic(const char *g, size_t *size)
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
            starts, with its maps and map_files. */
-        /* (The process's ids as getpid and getppid say them -- 4242, that of the app's other process whose code asks, or a
+        /* (The process's ids as getpid and getppid say them -- 4242, that of the app's other process asked about, or a
            fork's child's, mg_proc.c -- and its tracer's.) */
-        const int me = process_of_scope(mg_ld_scope()), ppid = ((int (*)(void))mg_bionic_find("getppid"))(), tracer = mg_proc_tracer(me);
+        const int me = process_of_scope(t_proc_scope), ppid = ((int (*)(void))mg_bionic_find("getppid"))(), tracer = mg_proc_tracer(me);
         /* (Its state: running as it reads, or stopped for its tracer while another of the app's processes asks.) */
         char state = 'R';
         int unused_ppid = 0, unused_tracer = 0;
@@ -1720,7 +1748,7 @@ static char *synthetic(const char *g, size_t *size)
         u32 rss = process_rss_kb();
         char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
-        const int me = process_of_scope(mg_ld_scope()), ppid = ((int (*)(void))mg_bionic_find("getppid"))();
+        const int me = process_of_scope(t_proc_scope), ppid = ((int (*)(void))mg_bionic_find("getppid"))();
         tb_add(&t, "%d (%s) R %d %d %d 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
                    "%llu %llu %llu %llu %llu %llu %llu 0\n",
                task_tid ? (int)task_tid : me, comm, ppid, me, me, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
@@ -1843,6 +1871,7 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
 {
     char g[64];
     snprintf(g, sizeof(g), "/proc/self/%s", leaf);
+    t_proc_scope = 0;
     return synthetic(g, size);
 }
 
@@ -5098,7 +5127,7 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
     }
     /* /proc/self: the process's number, as getpid says it; /proc/thread-self: the thread's folder in the process's. */
     if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
-        const i32 pid = process_of_scope(mg_ld_scope());
+        const i32 pid = process_of_scope(mg_bionic_code_process());
         char to[48];
         size_t len;
         if (path[6] == 's') snprintf(to, sizeof(to), "%d", (int)pid);
@@ -5561,12 +5590,11 @@ static g_dir *g_opendir_listed(const char *path)
     if (!strcmp(g, "/proc")) {
         static const char *const files[] = { "cpuinfo", "meminfo", "stat", "version" };
         char name[16];
-        int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
         d = (g_dir *)mg_alloc(sizeof(*d));
         d->fd = -1;
         dir_add(".", true, d);
         dir_add("..", true, d);
-        snprintf(name, sizeof(name), "%d", pid ? pid : 4242);
+        snprintf(name, sizeof(name), "%d", (int)process_of_scope(mg_bionic_code_process()));
         dir_add(name, true, d);
         dir_add("self", false, d);
         d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
