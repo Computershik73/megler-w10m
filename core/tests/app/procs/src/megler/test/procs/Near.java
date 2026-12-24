@@ -19,6 +19,7 @@ public class Near extends Service {
     public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && i.getBooleanExtra("throw", false)) {
             final String process = android.app.Application.getProcessName();
+            App.kept("near-service");
             Log.i("ProcsTest", "near-service throws on a thread in " + process);
             new Thread(() -> { throw new IllegalStateException("procs: a thread of " + process + " throws on purpose"); }, "Thrower").start();
         }

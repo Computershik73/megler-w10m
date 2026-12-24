@@ -28,6 +28,7 @@ public class FarService extends Service {
     public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && i.getBooleanExtra("throw", false)) {
             final String process = android.app.Application.getProcessName();
+            App.kept("far-service");
             Log.i("ProcsTest", "far-service throws on a thread in " + process);
             new Thread(() -> { throw new IllegalStateException("procs: a thread of " + process + " throws on purpose"); }, "Thrower").start();
         }

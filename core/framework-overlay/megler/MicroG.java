@@ -916,7 +916,8 @@ public final class MicroG {
         if (application == null) {
             Application a = attached();
             a.onCreate(); application = a;
-            Thread.setDefaultUncaughtExceptionHandler(new ServiceCrashes(Thread.getDefaultUncaughtExceptionHandler()));
+            // (Over the app's own process's, which GmsCore's Application has set, whichever process of the app's asked first.)
+            Processes.defaultHandler(0, new ServiceCrashes(Processes.defaultHandler(0)));
             boot();
         }
         return application;

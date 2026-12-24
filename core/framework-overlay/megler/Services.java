@@ -496,7 +496,7 @@ public final class Services {
                         s = (android.app.Service) p.classLoader().loadClass(name).getDeclaredConstructor().newInstance();
                         s.meglerAttach(p.application());
                         p.services.put(name, s);
-                        Processes.keepDefaultHandler(p, s::onCreate);
+                        s.onCreate();
                     }
                     // (onBind once for a service, as Android asks it once and gives every binding that binder.)
                     if (!p.binders.containsKey(name)) p.binders.put(name, s.onBind(Processes.forLoader(i, p.classLoader())));

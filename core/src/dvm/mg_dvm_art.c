@@ -2791,6 +2791,7 @@ static const mg_jhle k_art_on_art[] = {
     { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope_art },
     { "sun/security/jca/Providers", "meglerScope", NULL, code_scope_art },
     { "libcore/io/Linux", "getpid", NULL, Linux_getpid },
+    { "java/lang/Thread", "meglerScope", NULL, code_scope_art },
     { "java/lang/Runtime", "nativeExit", NULL, Runtime_nativeExit_art },
     { "java/lang/UNIXProcess", "forkAndExec", NULL, UNIXProcess_forkAndExec },
     { "java/lang/UNIXProcess", "initIDs", NULL, UNIXProcess_initIDs },
@@ -2853,6 +2854,7 @@ static const mg_jhle k_art[] = {
     { "java/lang/Thread", "nativeSetPriority", NULL, Thread_nothing },
     { "java/lang/Thread", "sleep", "(Ljava/lang/Object;JI)V", Thread_sleep },
     { "java/lang/Thread", "yield", NULL, Thread_yield },
+    { "java/lang/Thread", "meglerScope", NULL, code_scope },
 
     { "java/lang/Throwable", "nativeFillInStackTrace", NULL, Throwable_nativeFillInStackTrace },
     { "java/lang/Throwable", "nativeGetStackTrace", NULL, Throwable_nativeGetStackTrace },

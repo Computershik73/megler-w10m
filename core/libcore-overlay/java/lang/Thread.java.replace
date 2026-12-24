@@ -1,0 +1,23 @@
+<<<
+         defaultUncaughtExceptionHandler = eh;
+===
+         // Megler: that of the process of the code that asks, each of the app's other processes having its own
+         // (Thread.java.members)
+         UncaughtExceptionHandler[] place = meglerPlace();
+         if (place == null) {
+             defaultUncaughtExceptionHandler = eh;
+         } else {
+             synchronized (place) {
+                 place[0] = eh;
+             }
+         }
+>>>
+<<<
+        return defaultUncaughtExceptionHandler;
+===
+        UncaughtExceptionHandler[] place = meglerPlace();
+        if (place == null) return defaultUncaughtExceptionHandler;
+        synchronized (place) {
+            return place[0];
+        }
+>>>

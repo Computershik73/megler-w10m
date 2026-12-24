@@ -457,10 +457,11 @@ public final class AppRunner {
         if (sMakingApplication && sApp == null) processApplication(app);
     }
     /* Android's LoggingHandler: FATAL EXCEPTION, the thread, the process and the stack. A thread of Google Play services' (or of
-       another of the app's own processes, megler.Processes: the line names whose, Processes.threadsOf) ends
+       another package's hosted here: the line names whose, Processes.threadsOf) ends
        alone, as GmsCore's own process would on Android: as the pre-handler runs before any other, it gives the thread a handler
        of its own that says so and goes no further. MicroG's default one (ServiceCrashes) did that, but an app's handler made
-       default later sits over it: Weather Channel's Taboola handler called System.exit(0) when a thread of GmsCore's crashed. */
+       default later sits over it: Weather Channel's Taboola handler called System.exit(0) when a thread of GmsCore's crashed.
+       A thread of another of the app's own processes has its own handler, or its process's (Processes.uncaught). */
     static final class UncaughtLogging implements Thread.UncaughtExceptionHandler {
         volatile Throwable logged;
         public void uncaughtException(Thread t, Throwable e) {
@@ -469,8 +470,10 @@ public final class AppRunner {
                 t.setUncaughtExceptionHandler(PROCESS_EXITED);
                 return;
             }
-            if (t != Looper.getMainLooper().getThread() && Native.thrownInService(e) != 0) {
-                t.setUncaughtExceptionHandler(SERVICE_THREAD_ENDS);
+            int scope = t != Looper.getMainLooper().getThread() ? Native.thrownInService(e) : 0;
+            if (scope != 0) {
+                if (Processes.ownPid(scope)) Processes.uncaught(scope, t, e);
+                else t.setUncaughtExceptionHandler(SERVICE_THREAD_ENDS);
                 return;
             }
             logged = e;
@@ -479,14 +482,9 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    /* (And one of the app's other processes, which has a pid of its own, ends with it, as on Android: Processes.endForUncaught.) */
-    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
-        int scope = Native.thrownInService(e);
-        boolean ends = Processes.ownPid(scope);
-        android.util.Log.e("Megler", Processes.threadsOf(scope) + " thread " + t.getName() + " ended with an uncaught exception; "
-            + (ends ? "its process ends with it, as on Android" : "on Android its process would, and the app goes on"), e);
-        if (ends) Processes.endForUncaught(scope, t.getName());
-    };
+    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
+        android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName()
+            + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {
         final UncaughtLogging logging = new UncaughtLogging();
         public void uncaughtException(Thread t, Throwable e) {

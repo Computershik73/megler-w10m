@@ -61,7 +61,10 @@
 // Each process has a list of security providers of its own (java.security.Security), as on Android: libcore keeps one for
 // each of these scopes, a fresh process's at first (ownProviders; core/libcore-overlay/sun/security/jca/Providers.java.members).
 // The Google app's Application puts Google's SslGuard first in the list of every process it runs in and ends when it cannot;
-// with one list for all, its ":search" ended so whenever ":googleapp" had put SslGuard there before it.
+// with one list for all, its ":search" ended so whenever ":googleapp" had put SslGuard there before it. And a default handler
+// of uncaught exceptions of its own (Thread.setDefaultUncaughtExceptionHandler: core/libcore-overlay/java/lang/
+// Thread.java.members), at first the platform's, which ends that process alone (Crash): a crash reporter in a process made
+// later stood over the app's own, and what nothing caught there went down both and ended the app (issue #141).
 package megler;
 
 import android.app.ActivityManager;
@@ -217,7 +220,7 @@ public final class Processes {
 
     /**
      * Whether class scope `scope` (Native.thrownInService) is that of one of the app's other processes, which has a pid of its
-     * own (make) and ends when a thread of it ends with an uncaught exception (endForUncaught).
+     * own (make) and ends when a thread of it ends with an uncaught exception (endForUncaught, and Crash below).
      */
     static boolean ownPid(int scope) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
@@ -238,6 +241,59 @@ public final class Processes {
     static boolean endForUncaught(int scope, String thread) {
         Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
         return s != null && s.pid != 0 && end(s, "its thread " + thread + " ended with an uncaught exception");
+    }
+
+    /*
+     * The default handler of uncaught exceptions of the process of class scope `scope`, 0: the app's own process, told of or
+     * set whoever asks; Thread.getDefaultUncaughtExceptionHandler and set... are those of the process of the code that asks
+     * (core/libcore-overlay/java/lang/Thread.java.members).
+     */
+    static Thread.UncaughtExceptionHandler defaultHandler(int scope) {
+        try {
+            return (Thread.UncaughtExceptionHandler) Thread.class.getMethod("meglerDefaultHandler", int.class).invoke(null, scope);
+        } catch (ReflectiveOperationException e) {
+            android.util.Log.w("Megler", "the app's processes have one default uncaught-exception handler between them: " + e);
+            return Thread.getDefaultUncaughtExceptionHandler();
+        }
+    }
+    static void defaultHandler(int scope, Thread.UncaughtExceptionHandler h) {
+        try {
+            Thread.class.getMethod("meglerDefaultHandler", int.class, Thread.UncaughtExceptionHandler.class).invoke(null, scope, h);
+        } catch (ReflectiveOperationException e) {
+            android.util.Log.w("Megler", "the app's processes have one default uncaught-exception handler between them: " + e);
+        }
+    }
+
+    /* A process's default handler until its code sets another, which then mostly passes on to it: the platform's, which ends
+       the process on Android (RuntimeInit's KillApplicationHandler), and ends it alone here. */
+    private static final class Crash implements Thread.UncaughtExceptionHandler {
+        private final Scope s;
+        Crash(Scope s) { this.s = s; }
+        @Override public void uncaughtException(Thread t, Throwable e) {
+            if (e instanceof Exited) return;
+            android.util.Log.e("Megler", "process " + s.name + "'s thread " + t.getName()
+                + " ended with an uncaught exception; its process ends with it, as on Android, and the app goes on", e);
+            end(s, "its thread " + t.getName() + " ended with an uncaught exception");
+        }
+    }
+    /* What a thread that still runs in a process that has ended, or in one whose default handler is none, ends with. */
+    private static final Thread.UncaughtExceptionHandler LOGGED = (t, e) -> { };
+
+    /**
+     * A thread ends with an exception nothing caught, thrown in the process of class scope `scope`, one with a pid of its own
+     * (ownPid; megler.AppRunner's pre-handler, on that thread): it is logged as Android's runtime logs it, and the thread's own
+     * handler has it, or else its process's default one. That is given to the thread here, as it has no frame of its process's
+     * code left by which Thread would know whose it is.
+     */
+    static void uncaught(int scope, Thread t, Throwable e) {
+        Scope s = scopeOf(ServiceClassLoader.ofScope(scope));
+        if (s == null) return;
+        android.util.Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: " + s.name + ", PID: " + s.pid, e);
+        Thread.UncaughtExceptionHandler own = t.getUncaughtExceptionHandler();
+        if (own != null && !(own instanceof ThreadGroup)) return;
+        for (ThreadGroup g = (ThreadGroup) own; g != null; g = g.getParent()) if (g.getClass() != ThreadGroup.class) return;
+        Thread.UncaughtExceptionHandler h = s.dead ? null : defaultHandler(scope);
+        t.setUncaughtExceptionHandler(h != null ? h : LOGGED);
     }
 
     /**
@@ -313,6 +369,8 @@ public final class Processes {
         }
         android.util.Log.i("Megler", "process " + s.name + (s.pid != 0 ? " (pid " + s.pid + ")" : "") + " ends: " + why
             + ", as Android ends that process alone; its services are gone, and the app's other processes go on");
+        // (Its handler with it: a thread of it that runs on and throws has nobody to tell.)
+        if (s.pid != 0) defaultHandler(s.pid - PID_BASE, LOGGED);
         Services.ended(s);
         if (s.isolated) {
             Services.died(s);
@@ -553,27 +611,6 @@ public final class Processes {
     }
 
     /**
-     * `step` -- an isolated process's Application or service being made -- run with the app's default uncaught-exception
-     * handler kept: one the process's code sets would be its own process's on Android, and here Thread has one default for
-     * every scope. Chromium's ChildProcessService sets one that kills its own pid, which took the app's own handler's place
-     * (its crash reports, its own end) for every thread of the app. A thread of the isolated process that throws to its end
-     * still ends that process (endForUncaught).
-     */
-    static void keepDefaultHandler(Scope s, Runnable step) {
-        Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
-        try {
-            step.run();
-        } finally {
-            Thread.UncaughtExceptionHandler set = Thread.getDefaultUncaughtExceptionHandler();
-            if (s != null && s.isolated && set != app) {
-                Thread.setDefaultUncaughtExceptionHandler(app);
-                android.util.Log.i("Megler", "process " + s.name + " set the default uncaught-exception handler (" + (set == null ? "none" : set.getClass().getName())
-                    + "): it would be its own process's on Android; the app keeps its own");
-            }
-        }
-    }
-
-    /**
      * A descriptor detached by code of one of the app's isolated processes (ParcelFileDescriptor.detachFd) is that process's
      * own from now on, as the one a process was handed is on Android: its end closes it (Native.fdProcess). Nothing for the
      * app's own process's code.
@@ -647,6 +684,7 @@ public final class Processes {
         String cls = appClass != null ? appClass : Application.class.getName();
         named(s, true);
         ownProviders(s);
+        defaultHandler(s.pid - PID_BASE, new Crash(s));
         /*
          * While its Application is made and created, the thread's context class loader is the process's, as the main thread of
          * that process has its own loader on Android (handleBindApplication): java.util.ServiceLoader and its copies load the
@@ -660,13 +698,12 @@ public final class Processes {
         try {
             Application a = Application.class.getName().equals(cls) ? new Application()
                 : (Application) s.loader.loadClass(cls).getDeclaredConstructor().newInstance();
-            final Scope made = s;
-            keepDefaultHandler(made, () -> a.meglerAttach(made.context));
+            a.meglerAttach(s.context);
             s.app = a;
             // (Its providers after its Application's attach and before its onCreate, as handleBindApplication installs them.)
             if (!isolated && appInfo == null) installDeferred(s);
             android.util.Log.i("Megler", "process " + process + ": a class scope of its own, and its Application, " + cls);
-            keepDefaultHandler(made, a::onCreate);
+            a.onCreate();
         } catch (Throwable t) {
             /*
              * On Android the process ends here: ActivityThread.handleBindApplication throws "Unable to create application"

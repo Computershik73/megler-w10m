@@ -2865,6 +2865,13 @@ members as Android 9's); what it uses that `android.jar` lacks,
 `VMRuntime.getTargetSdkVersion()` and `System.logE` (the warning for Bouncy
 Castle's deprecated algorithms), it reaches by reflection.
 
+**The default handler of uncaught exceptions of each of an app's processes**
+is the overlay's too (`java/lang/Thread.java.members` and `.replace`; why in
+"Jobs"): Android 9's `Thread` with `getDefaultUncaughtExceptionHandler` and
+`setDefaultUncaughtExceptionHandler` answered by the process of the code that
+asks. `ThreadGroup`, of whose package-private members `Thread` uses two, is in
+the overlay unchanged (`.uses`).
+
 **Java 9 and 10's collection factories** are added that way to Android 9's
 `List`, `Set` and `Map` (Android's `Map.java` says it took them out):
 `List.of` and `Set.of` of 0 to 10 elements and of an array, `Map.of` of 0 to 10
@@ -6156,10 +6163,36 @@ has a pid of its own, issue #93). Tests: `procs` (`bypid=`, and `Os.getpid`,
 `/proc/self`'s link, `status` and `task` in `App.byPid`), `isoproc` (`named`,
 the same from native code).
 
-An uncaught exception of a thread of such a process ends that thread alone,
-as one of Google Play services' does, and the log says whose it was
-("process com.facebook.lite:fbns's thread ..."; `megler.Processes.threadsOf`):
-it said "Google Play services' thread" for every scope.
+An uncaught exception of a thread of such a process ends that process alone, as
+Android ends it, and the log says whose it was ("process
+com.facebook.lite:fbns's thread ...": it said "Google Play services' thread"
+for every scope; one of Google Play services', or of another package hosted
+here, still ends its thread alone). It goes the way it goes on Android:
+`AppRunner.UncaughtLogging`, the runtime's pre-handler, logs "FATAL
+EXCEPTION" with that process's name and pid; a handler of the thread's own has
+it next, and the process then goes on; else the process's default handler.
+Every process has one of its own there, the platform's at first
+(`RuntimeInit`'s, which ends the process) and over it whatever its code sets
+with `Thread.setDefaultUncaughtExceptionHandler`, mostly a crash reporter's,
+which keeps the one it found and passes on to it. `java.lang.Thread` is the
+platform's, one for all of the app's processes here, and so was that default:
+the reporter of a process made later stood over the app's own, and what it
+passed on went down to the reporter of the app's own process. Only an
+exception thrown to a thread's end was kept from that. Kotlin's coroutines
+hand one that nobody handles to the thread's handler themselves: Bilibili
+concept's ":ijkservice" had such a one, the last in the row was Bugly's of the
+app's own process, and its `Process.killProcess(Process.myPid())` ended the
+whole app (megler-w10m issue 141). Now `Thread` (the libcore overlay:
+`Thread.java.members` and `.replace`) keeps a default handler for each of the
+app's other processes and answers and sets the one of the process of the code
+that asks (`meglerScope`, as for the security providers below); a process has
+its first, which ends it alone (`Processes.Crash`), before any of its code
+runs, and one that has ended has none. The app's own process, the packages
+hosted here and the platform's threads have the one there was. Tests: `procs`
+-- each process's Application finds the platform's handler and sets one over
+it as a crash reporter does; ":exiting" ends of an exception handed over so,
+the app's own handler never told; a thread with a handler of its own ends
+nothing -- `isoproc`, `data` ("ElsewhereEnds").
 
 `System.exit`, `Runtime.exit` and `Runtime.halt` (so `Process.killProcess` of
 its own pid) called by the code of such a process end that process alone, as
@@ -7266,12 +7299,10 @@ runs on the renderer's threads here (a binder's call back is made on the
 caller's thread), so one of the browser's may be counted the renderer's;
 closing them made the browser's own later close fail (EBADF), and Chromium's
 `ScopedFD` ends the app on that.
-Its renderer's process also sets the default uncaught-exception handler,
-which here is the whole app's (`Thread` is the platform's, one for every
-scope), and that handler kills its own pid: the app's own handler is kept
-now, and the isolated process's is said in the log and dropped
-(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
-throws to its end still ends that process). And its
+Its renderer's process also sets the default uncaught-exception handler, one
+that kills its own pid, and it was the whole app's. It is the renderer's
+process's own now, as every process's is ("Jobs", at `megler.Processes`; for a
+while what an isolated process set was only dropped). And its
 `onCreate` loads its library on the app's main thread (Android runs it on the
 renderer's own), which blocks the app's frames while it loads.
 

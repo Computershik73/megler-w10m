@@ -8218,7 +8218,10 @@ static int run_procs(void)
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
      * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
-     * Process.killProcess of its own pid, which does not return: its client hears it disconnected, and finishes.
+     * Process.killProcess of its own pid, which does not return: its client hears it disconnected. A third one has a thread
+     * hand an exception to its handler, as kotlinx.coroutines does with one nobody handles: the process's default handler,
+     * the app's of that process over the platform's, has it, and the process ends alone. It was the last handler any process
+     * had set, over those of the others, and the app's own ended the app (Bilibili concept, issue #141).
      */
     third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
     CHECK(third > second);
@@ -8230,27 +8233,44 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("I/ProcsTest: handler of megler.test.procs:exiting told of Coroutine in megler.test.procs:exiting: procs: handed over on purpose", third, 60) > third);
+    CHECK(wait_line(") ends: its thread Coroutine ended with an uncaught exception", third, 60) > third);
+    snprintf(made, sizeof(made), "I/ProcsTest: %s handler=%s", far ? "far" : "main", own);
+    CHECK(wait_line(made, third, 60) > third);
+    CHECK(count_lines(line) == 2);
     CHECK(count_lines(") ends: its code called exit(0)") == 1 && count_lines(") ends: Process.killProcess") == 1);
     /*
      * Then a thread of the other process -- not isolated -- throws to its end: that process ends, as on Android, and the first
      * activity, bound to its service since the start, hears it disconnected and finishes. Fennec's GPU process went on with
-     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93).
+     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93). Its process's default handler is
+     * told first, and a thread before it that has a handler of its own ended nothing.
      */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s kept Kept: procs: kept on purpose", far ? "near-service" : "far-service");
+    CHECK(wait_line(line, third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s throws on a thread in %s", far ? "near-service" : "far-service", other);
+    CHECK(wait_line(line, third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: handler of %s told of Thrower in %s: procs: a thread of %s throws on purpose", other, other, other);
     CHECK(wait_line(line, third, 60) > third);
     CHECK(wait_line("thread Thrower ended with an uncaught exception; its process ends with it, as on Android", third, 60) > third);
     CHECK(wait_line(") ends: its thread Thrower ended with an uncaught exception", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected %s", far ? "far" : "main", far ? ".Near" : ".FarService");
     CHECK(wait_line(line, third, 60) > third);
-    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
+    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 3);
     CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
     CHECK(g_exited && g_status == 0);
     if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
     else say("  the app did not end with its first activity");
-    CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
+    /* (Broken's, and of the two threads that threw to their ends; the one handed over goes to no log but its handler's.) */
+    CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 3);
+    snprintf(line, sizeof(line), "Process: %s, PID: 3000", other);
+    CHECK(find_line("E/AndroidRuntime: FATAL EXCEPTION: Kept", third) > third && find_line("E/AndroidRuntime: FATAL EXCEPTION: Thrower", third) > third
+          && find_line(line, third) > third);
+    /* Each process found the platform's handler as it started, set its own over it, and no handler was told of another's. */
+    CHECK(count_lines("I/ProcsTest: handler in ") == 6 && count_lines(" found=the platform's set=megler.test.procs") == 6);
+    CHECK(count_lines("I/ProcsTest: handler of ") == 2);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
-    CHECK(count_lines("I/ProcsTest: application made in ") == 5);
+    CHECK(count_lines("I/ProcsTest: application made in ") == 6);
     /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
        context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
     if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
@@ -8990,8 +9010,6 @@ static int run_webview(void)
         /* (Its renderer's copy of the library, loaded by Chromium's own System.loadLibrary in that process's scope.) */
         CHECK(count_lines("webview: libwebviewchromium.so loaded at ") == 1);
         CHECK(find_line("binding org.chromium.content.app.SandboxedProcessService", 0) < 0);
-        /* Its ChildProcessService sets the default uncaught-exception handler, its own process's on Android: the app keeps its own. */
-        CHECK(find_line("set the default uncaught-exception handler (", 0) >= 0 && find_line(": it would be its own process's on Android; the app keeps its own", 0) >= 0);
     } else {
         CHECK(find_line("SandboxedProcessService", 0) < 0);
     }

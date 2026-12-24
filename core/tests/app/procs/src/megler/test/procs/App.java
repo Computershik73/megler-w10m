@@ -49,8 +49,39 @@ public class App extends Application {
         // thread has its own on Android: java.util.ServiceLoader loads by it (CCTV News' ":channel" found its provider of the
         // app's own scope "not a subtype" of its own interface).
         Log.i("ProcsTest", "context loader in " + madeIn + ": " + (Thread.currentThread().getContextClassLoader() == App.class.getClassLoader() ? "own" : "other"));
+        // Its process's default handler of uncaught exceptions too: the platform's at first, which ends the process, and over it
+        // the app's, as a crash reporter puts its own there as the Application is made and passes on to the one it found.
+        Thread.UncaughtExceptionHandler found = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Crashes(madeIn, found));
+        Log.i("ProcsTest", "handler in " + madeIn + " found=" + (found == null ? "none" : found.getClass().getName().startsWith("megler.test.") ? "an app's" : "the platform's")
+            + " set=" + handler());
         // (the Application of ":broken" fails: on Android that process crashes as it starts, Broken)
         if (madeIn != null && madeIn.endsWith(":broken")) throw new IllegalStateException("procs: the Application of :broken fails on purpose");
+    }
+
+    /** A crash reporter's handler: it says whose it is, and passes the exception on to the one its Application found. */
+    static final class Crashes implements Thread.UncaughtExceptionHandler {
+        final String process;
+        private final Thread.UncaughtExceptionHandler found;
+        Crashes(String process, Thread.UncaughtExceptionHandler found) { this.process = process; this.found = found; }
+        @Override public void uncaughtException(Thread t, Throwable e) {
+            Log.i("ProcsTest", "handler of " + process + " told of " + t.getName() + " in " + getProcessName() + ": " + e.getMessage());
+            if (found != null) found.uncaughtException(t, e);
+        }
+    }
+
+    /** The process whose default handler of uncaught exceptions the code here has. */
+    static String handler() {
+        Thread.UncaughtExceptionHandler h = Thread.getDefaultUncaughtExceptionHandler();
+        return h instanceof Crashes ? ((Crashes) h).process : String.valueOf(h);
+    }
+
+    /** A thread with a handler of its own, which keeps the exception it ends with: its process goes on. */
+    static void kept(String who) {
+        Thread t = new Thread(() -> { throw new IllegalStateException("procs: kept on purpose"); }, "Kept");
+        t.setUncaughtExceptionHandler((thread, e) -> Log.i("ProcsTest", who + " kept " + thread.getName() + ": " + e.getMessage()));
+        t.start();
+        try { t.join(); } catch (InterruptedException e) { Log.i("ProcsTest", who + " kept FAILED: " + e); }
     }
 
     /** The provider each process's Application puts first, of one name in all, which says its process; it has a digest. */
